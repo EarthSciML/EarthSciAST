@@ -293,7 +293,8 @@ func fileVersionGates(view map[string]any) error {
 // mountedContentVersionGates is the part of fileVersionGates a MOUNTED leaf is
 // held to, against the leaf's own `esm`: apply_operator (0.4.0),
 // the §9.7 template constructs (0.8.0), the top-level `solver` block (1.1.0),
-// unit-bearing expression nodes (1.2.0) and variable bounds (2.1.0). The `solver.external` and
+// unit-bearing expression nodes (1.2.0) and variable bounds (2.1.0, the
+// expression form 2.7.0). The `solver.external` and
 // `solver.time_span` gates are the root's alone: those fields do not cross
 // the mount (esm-spec §2.2.6 "Mounting";
 // tests/conformance/solver_external/fixtures/mount_leaf_v120.esm).
@@ -303,7 +304,7 @@ func mountedContentVersionGates(view map[string]any) error {
 		RejectTemplateImportsPreV08,
 		RejectSolverPreV11,
 		rejectConstUnitsPreV12,
-		rejectVariableBoundsPreV21,
+		rejectVariableBoundsByVersion,
 	} {
 		if err := gate(view); err != nil {
 			return err
@@ -409,18 +410,12 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 		if err := rejectSolverTimeSpanInvalid(view); err != nil {
 			return nil, err
 		}
-		// esm-spec §4.9.1.3: the schema's `ComponentKey` pattern refuses a
-		// dotted key too, but only this names the code and the key's pointer.
-		if errs := dottedTopLevelKeyErrors(view); len(errs) > 0 {
-			msgs := make([]string, len(errs))
-			for i, e := range errs {
-				msgs[i] = e.Path + ": " + e.Message
-			}
-			return nil, &ExpressionTemplateError{
-				Code:    ErrorDottedDeclarationKey,
-				Message: strings.Join(msgs, "; ") + " (esm-spec §4.9.1.3)",
-				Path:    errs[0].Path,
-			}
+		// esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6: the schema's `ComponentKey`
+		// and `independent_variable` patterns refuse a dotted or empty key and
+		// a dotted independent variable too, but only this names the code and
+		// the name's pointer.
+		if err := nameRuleError(rawNameErrors(view)); err != nil {
+			return nil, err
 		}
 		// esm-spec §4.9.1.4: models and reaction systems share one namespace.
 		if err := firstDuplicateComponentKeyError(rawDuplicateComponentKeyErrors(view)); err != nil {

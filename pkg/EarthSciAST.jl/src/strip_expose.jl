@@ -337,7 +337,8 @@ end
 # A component's own events, namespaced as flatten namespaces them, appended to
 # `out` as `(prefix, kind, event)`, continuous before discrete.
 function _component_events!(out, comp, prefix::String, local_names)
-    ns(e) = namespace_expr(e, prefix, local_names)
+    subsystem_names = Set{String}(keys(comp.subsystems))
+    ns(e) = namespace_expr(e, prefix, local_names; subsystem_names)
     cv, dv = ContinuousEvent[], DiscreteEvent[]
     _collect_events!(cv, dv, comp.continuous_events, comp.discrete_events, prefix, ns)
     foreach(e -> push!(out, (prefix, "continuous", e)), cv)
@@ -374,7 +375,6 @@ end
 # takes `algebraic`. An unresolved subsystem reference is kept as it is.
 function _strip_model(model::Model, prefix::String, classes, events, updates)
     local_names = Set{String}(keys(model.variables))
-    union!(local_names, keys(model.subsystems))
     _component_events!(events, model, prefix, local_names)
     variables = OrderedDict{String, ModelVariable}()
     for (n, v) in model.variables
@@ -404,7 +404,6 @@ function _strip_reaction_system(
     local_names = Set{String}()
     foreach(sp -> push!(local_names, sp.name), rs.species)
     foreach(p -> push!(local_names, p.name), rs.parameters)
-    union!(local_names, keys(rs.subsystems))
     _component_events!(events, rs, prefix, local_names)
     parameters = Parameter[]
     for p in rs.parameters
@@ -430,8 +429,8 @@ what is reported and what is removed. Coupling-level events stay in the
 document: no build lowers one, and keeping them keeps the coupling indices of
 the stripped document's provenance the original's.
 """
-function _strip_document(file::EsmFile, classes::Vector{String})
-    flat = flatten(file)
+function _strip_document(file::EsmFile, classes::Vector{String}; supplied_names = ())
+    flat = _flatten_for_build(file; supplied_names)
     s = _empty_stripped(classes)
     found = Any[]
     names = String[]

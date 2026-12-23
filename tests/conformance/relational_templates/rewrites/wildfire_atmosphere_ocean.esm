@@ -75,6 +75,8 @@
         }
       },
       "equations": [
+        {"lhs": {"op": "D", "args": ["wind_u"], "wrt": "t"}, "rhs": 0},
+        {"lhs": {"op": "D", "args": ["wind_v"], "wrt": "t"}, "rhs": 0},
         {
           "lhs": {
             "op": "ic",
@@ -162,6 +164,7 @@
         }
       },
       "equations": [
+        {"lhs": {"op": "D", "args": ["phi"], "wrt": "t"}, "rhs": 0},
         {
           "lhs": {
             "op": "ic",
@@ -511,6 +514,7 @@
         }
       },
       "equations": [
+        {"lhs": {"op": "D", "args": ["u_ocean"], "wrt": "t"}, "rhs": 0},
         {
           "_comment": "Component 1 of the former `rg_src_bin` bin key: an integer join column.",
           "lhs": {

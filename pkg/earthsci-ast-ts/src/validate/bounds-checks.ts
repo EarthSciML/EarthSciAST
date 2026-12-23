@@ -9,18 +9,25 @@
  *    `variable_bound_circular`;
  * 4. two number bounds with `lb > ub` — `variable_bounds_inverted`.
  *
- * A reference resolves exactly as a variable reference in the owning model's
- * expressions: {@link scopedNameFrom}, the resolver the `circular_dependency`
- * graph uses (esm-spec §4.9.7). Rule 3 walks the same observed definitions as
- * that graph ({@link documentObservedReads}). Rules 2 and 3 are skipped for a
- * reference rule 1 reports.
+ * A bound is a number, a reference (a string), or (Q-151) any expression, whose
+ * every free reference is checked by rules 1-3 at the bound's pointer, with
+ * `details.reference` the offending reference inside it. A reference resolves
+ * exactly as a variable reference in the declaring model's expressions (esm-spec
+ * §4.6, "References inside a component"; Q-150): {@link scopedNameFrom}, the
+ * resolver the `circular_dependency` graph uses (esm-spec §4.9.7). As in an
+ * equation, an expression bound may read the independent variable and the
+ * conventional spatial coordinates without declaring them. Rule 3 walks the same
+ * observed definitions as that graph ({@link documentObservedReads}). Rules 2
+ * and 3 are skipped for a reference rule 1 reports.
  */
 
 import { ERROR_CODES } from '../errors.js'
 import { numericValue } from '../numeric-literal.js'
 import type { EsmFile, Model, ReactionSystem, SubsystemRef } from '../types.js'
 import type { StructuralError } from './types.js'
-import { isInlineModel, scopedNameFrom } from './expr-utils.js'
+import { forEachUnboundName, isExprNode } from '../expression.js'
+import { indexSymbolsAt, isInlineModel, scopedNameFrom } from './expr-utils.js'
+import { implicitNames } from './model-checks.js'
 import { documentObservedReads, type ObservedReads } from './coupling-checks.js'
 
 const SIDES = ['lb', 'ub'] as const
@@ -32,6 +39,19 @@ function declaredShape(shape: unknown): string[] {
 
 function sameShape(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((name, i) => name === b[i])
+}
+
+/**
+ * The references a bound makes: the string itself in the reference form, every
+ * free reference of an expression bound (binder symbols excluded), and none for
+ * a number.
+ */
+function boundReferences(bound: unknown): Iterable<string> {
+  if (typeof bound === 'string') return bound === '' ? [] : [bound]
+  if (!isExprNode(bound)) return []
+  const references = new Set<string>()
+  forEachUnboundName(bound, (name) => references.add(name), indexSymbolsAt)
+  return references
 }
 
 function showShape(shape: string[]): string {
@@ -109,12 +129,17 @@ function dependenceChain(
 
 /**
  * Check the bounds of every variable of the inline models and subsystems of
- * `esmFile`, at any depth (esm-spec §6.3.2).
+ * `esmFile`, at any depth (esm-spec §6.3.2). Flatten uses resolution-only
+ * mode because a bound travels through namespacing as reference metadata.
  */
-export function validateVariableBounds(esmFile: EsmFile): StructuralError[] {
+export function validateVariableBounds(
+  esmFile: EsmFile,
+  { resolutionOnly = false } = {},
+): StructuralError[] {
   const errors: StructuralError[] = []
   let shapes: Map<string, string[]> | undefined
   let reads: Map<string, ObservedReads> | undefined
+  let implicit: Set<string> | undefined
 
   const checkModel = (scope: string, path: string, model: Model): void => {
     // A name relative to this model, for messages: `a` rather than `M.a`.
@@ -127,53 +152,62 @@ export function validateVariableBounds(esmFile: EsmFile): StructuralError[] {
       const self = `${scope}.${name}`
 
       for (const side of SIDES) {
-        const reference: unknown = variable[side]
-        if (typeof reference !== 'string' || reference === '') continue
-        shapes ??= declaredShapes(esmFile)
-        reads ??= documentObservedReads(esmFile).reads
-        const at = `${varPath}/${side}`
+        const bound: unknown = variable[side]
+        const expression = typeof bound !== 'string'
+        for (const reference of boundReferences(bound)) {
+          shapes ??= declaredShapes(esmFile)
+          implicit ??= implicitNames(esmFile)
+          const at = `${varPath}/${side}`
+          // In an expression bound, `reference` is one name inside it.
+          const what = `The ${side} of '${name}' ${expression ? 'reads' : 'refers to'}`
 
-        // A bare name is a variable of this model; `shapes` holds every
-        // declared one, so a lookup miss is an unresolved reference.
-        const target = scopedNameFrom(reference, scope, model, esmFile)
-        const targetShape = target === undefined ? undefined : shapes.get(target)
-        if (target === undefined || targetShape === undefined) {
-          errors.push({
-            path: at,
-            code: ERROR_CODES.UNDEFINED_VARIABLE,
-            message: `Variable "${reference}" referenced as the ${side} of '${name}' but not declared`,
-            details: { variable: reference, bound: side },
-          })
-          continue
-        }
+          // A bare name is a variable of this model; `shapes` holds every
+          // declared one, so a lookup miss is an unresolved reference.
+          const target = scopedNameFrom(reference, scope, model, esmFile)
+          const targetShape = target === undefined ? undefined : shapes.get(target)
+          if (target === undefined || targetShape === undefined) {
+            if (expression && implicit.has(reference)) continue
+            errors.push({
+              path: at,
+              code: ERROR_CODES.UNDEFINED_VARIABLE,
+              message: `Variable "${reference}" referenced as the ${side} of '${name}' but not declared`,
+              details: { variable: reference, bound: side },
+            })
+            continue
+          }
 
-        const ownShape = declaredShape(variable.shape)
-        if (targetShape.length > 0 && !sameShape(targetShape, ownShape)) {
-          errors.push({
-            path: at,
-            code: ERROR_CODES.VARIABLE_BOUND_SHAPE_MISMATCH,
-            message:
-              `The ${side} of '${name}' references '${reference}', shaped ${showShape(targetShape)}; ` +
-              `a bound must be scalar or the bounded variable's shape ${showShape(ownShape)}`,
-            details: { variable: name, bound: side, reference },
-          })
-        }
+          if (resolutionOnly) continue
 
-        const chain = target === self ? [self] : dependenceChain(target, self, reads, esmFile)
-        if (chain !== undefined) {
-          errors.push({
-            path: at,
-            code: ERROR_CODES.VARIABLE_BOUND_CIRCULAR,
-            message:
-              target === self
-                ? `The ${side} of '${name}' refers to '${name}' itself`
-                : `The ${side} of '${name}' refers to '${reference}', whose definition depends on ` +
-                  `'${name}' (${chain.map(local).join(' -> ')})`,
-            details: { variable: name, bound: side, reference },
-          })
+          const ownShape = declaredShape(variable.shape)
+          if (targetShape.length > 0 && !sameShape(targetShape, ownShape)) {
+            errors.push({
+              path: at,
+              code: ERROR_CODES.VARIABLE_BOUND_SHAPE_MISMATCH,
+              message:
+                `The ${side} of '${name}' ${expression ? 'reads' : 'references'} '${reference}', shaped ${showShape(targetShape)}; ` +
+                `a bound must be scalar or the bounded variable's shape ${showShape(ownShape)}`,
+              details: { variable: name, bound: side, reference },
+            })
+          }
+
+          reads ??= documentObservedReads(esmFile).reads
+          const chain = target === self ? [self] : dependenceChain(target, self, reads, esmFile)
+          if (chain !== undefined) {
+            errors.push({
+              path: at,
+              code: ERROR_CODES.VARIABLE_BOUND_CIRCULAR,
+              message:
+                target === self
+                  ? `${what} '${name}' itself`
+                  : `${what} '${reference}', whose definition depends on ` +
+                    `'${name}' (${chain.map(local).join(' -> ')})`,
+              details: { variable: name, bound: side, reference },
+            })
+          }
         }
       }
 
+      if (resolutionOnly) continue
       const lb = numericValue(variable.lb)
       const ub = numericValue(variable.ub)
       if (lb !== undefined && ub !== undefined && lb > ub) {

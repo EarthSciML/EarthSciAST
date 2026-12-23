@@ -289,6 +289,17 @@ def _derivative_targets(lhs: Any) -> set[str]:
     return set()
 
 
+def lhs_targets(lhs: Any) -> set[str]:
+    """The variables one equation LHS TARGETS (esm-spec §4.9.4): the base of
+    a derivative (:func:`_derivative_targets`), else the base name of a bare
+    or indexed LHS (:func:`_base_name`). An expression LHS targets nothing."""
+    found = _derivative_targets(lhs)
+    if found:
+        return found
+    name = _base_name(lhs)
+    return {name} if name else set()
+
+
 def is_implicit_lhs(lhs: Any) -> bool:
     """True for an equation LHS that constrains its operands only implicitly
     (``H*H*SO4 ~ Ksp``, ``s - f(s) ~ 0``, ``D(a + b) ~ 3``): not an unknown (bare,

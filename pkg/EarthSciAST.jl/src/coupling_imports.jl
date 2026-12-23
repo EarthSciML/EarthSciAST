@@ -59,6 +59,11 @@ function _rewrite_scoped_ref(ref::AbstractString, bind::AbstractDict)::String
     return String(actual) * tail
 end
 
+# Apply `fn` to `ref` only when it is SCOPED (carries a dot). A bare name is not
+# a role site (esm-spec §10.10.2): neither an Expression operand like `"t"`, nor
+# a bare `translate` endpoint (`"O3"`), nor the `_var` placeholder.
+_scoped_only(fn) = ref -> occursin('.', ref) ? fn(ref) : String(ref)
+
 """
 Rewrite/visit every scoped reference inside a (native) Expression tree.
 
@@ -93,8 +98,13 @@ end
 Apply `structfn` to every structural system/scoped reference of a coupling entry
 and `exprfn` to every scoped reference inside its Expression fields (esm-spec
 §10.10.2). Mutates the (native) `entry` dict in place (callers pass a clone).
+
+A `translate` key or value and an event affect's `lhs` may be bare (`"O3"`,
+`_var`); only a SCOPED one is a role site, so `structfn` sees those fields only
+when they carry a dot.
 """
 function _rewrite_entry!(entry::AbstractDict, structfn, exprfn)
+    scopedfn = _scoped_only(structfn)
     t = get(entry, "type", nothing)
     if t == "variable_map"
         if haskey(entry, "from") && entry["from"] isa AbstractString
@@ -135,13 +145,13 @@ function _rewrite_entry!(entry::AbstractDict, structfn, exprfn)
         if tr isa AbstractDict
             next = Dict{String, Any}()
             for (k, v) in pairs(tr)
-                nk = structfn(string(k))
+                nk = scopedfn(string(k))
                 if v isa AbstractString
-                    next[nk] = structfn(v)
+                    next[nk] = scopedfn(v)
                 elseif v isa AbstractDict
                     vv = _to_ordered(v)
                     if haskey(vv, "var") && vv["var"] isa AbstractString
-                        vv["var"] = structfn(vv["var"])
+                        vv["var"] = scopedfn(vv["var"])
                     end
                     next[nk] = vv
                 else
@@ -158,7 +168,7 @@ function _rewrite_entry!(entry::AbstractDict, structfn, exprfn)
         rewrite_affect = function (a)
             a isa AbstractDict || return a
             if haskey(a, "lhs") && a["lhs"] isa AbstractString
-                a["lhs"] = structfn(a["lhs"])
+                a["lhs"] = scopedfn(a["lhs"])
             end
             if haskey(a, "rhs")
                 a["rhs"] = _rewrite_expr!(a["rhs"], exprfn)
@@ -184,10 +194,11 @@ function _rewrite_entry!(entry::AbstractDict, structfn, exprfn)
 end
 
 """
-Collect the top-level role segments a library edge references. Structural ref
-fields (systems[], from/to, translate keys, event var lists) always name a role;
-Expression strings name a role only when they are scoped references (contain a
-dot) — bare Expression operands like `"t"` are incidental.
+Collect the top-level role segments a library edge references, at the sites
+[`_rewrite_entry!`](@ref) visits (esm-spec §10.10.2). `systems[]` elements and
+`variable_map`/connector `from`/`to` always name a role; a `translate` endpoint,
+an event affect `lhs` and an Expression operand name one only when scoped (a
+bare `"O3"`, `_var` or `"t"` is not a role site and so is no use of a role).
 """
 function _collect_role_segments(edge)::Set{String}
     seen = Set{String}()
@@ -196,11 +207,7 @@ function _collect_role_segments(edge)::Set{String}
         push!(seen, _head_segment(ref))
         return ref
     end
-    exprfn = function (ref)
-        occursin('.', ref) && push!(seen, _head_segment(ref))
-        return ref
-    end
-    _rewrite_entry!(clone, structfn, exprfn)
+    _rewrite_entry!(clone, structfn, _scoped_only(structfn))
     return seen
 end
 
@@ -473,7 +480,7 @@ function _expand_edges(edges, bind::AbstractDict)::Vector{CouplingEntry}
     expanded = CouplingEntry[]
     for edge in edges
         clone = _to_ordered(edge)   # fresh native copy: the rewrite mutates it
-        _rewrite_entry!(clone, rw, rw)
+        _rewrite_entry!(clone, rw, _scoped_only(rw))
         push!(expanded, coerce_coupling_entry(clone))
     end
     return expanded

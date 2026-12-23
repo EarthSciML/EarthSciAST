@@ -27,15 +27,24 @@ from conftest import CONFORMANCE_DIR, FIXTURES_ROOT, canonical_expr
 
 from earthsci_ast import (
     Contribution,
+    CoupleAdditiveNoTendencyError,
+    CoupleReplacementNotAlgebraicError,
     FlattenedEquation,
     TermOrigin,
-    flatten,
     expression_names,
+    flatten,
     load_path,
+    load_string,
     print_math,
 )
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.expression import free_variables
+from earthsci_ast.flatten import (
+    FlattenMetadata,
+    _apply_couple,
+    _apply_couplings,
+    _collect_components,
+)
 from earthsci_ast.numpy_interpreter import EvalContext, eval_expr
 from earthsci_ast.serialize import _serialize_expression
 
@@ -242,18 +251,120 @@ def test_chained_compose_names_every_author():
     assert eq.source_system == "Src"
 
 
-def test_additive_couple_appends_and_creates_with_the_coupling_index():
-    flat = _flatten(TP_DIR / "couple_additive.esm")
+def test_additive_couple_appends_with_the_coupling_index():
+    flat = _flatten(TP_DIR / "couple_additive_tendency.esm")
     co2 = _equation(flat, _ddt("Atm.CO2"))
     assert [_origins(c) for c in co2.contributions] == [[{"component": "Atm"}], [{"coupling": 1}]]
     # The variable_map that ran afterwards rewrote the input, not the author.
     assert canonical_expr(co2.contributions[1].expr) == canonical_expr("Ocean.Fref")
-    o2 = _equation(flat, _ddt("Atm.O2"))
-    assert [_origins(c) for c in o2.contributions] == [[{"coupling": 1}], [{"coupling": 1}]]
-    # A parameter target takes no tendency.
-    assert not [
-        eq for eq in flat.equations if "Atm.flux" in expression_names(_serialize_expression(eq.lhs))
-    ]
+
+
+def test_additive_couple_without_a_tendency_is_refused():
+    # esm-spec §10.3: an additive term needs an existing D(to); it never
+    # creates one (Atm.O2) and never drops silently.
+    with pytest.raises(CoupleAdditiveNoTendencyError, match="Atm.O2"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_additive_unknown_no_tendency.esm")
+    with pytest.raises(CoupleAdditiveNoTendencyError, match="Atm.ratio"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_additive_no_tendency.esm")
+
+
+def test_couple_to_wrapped_tendency():
+    source = (FIXTURES_ROOT / "coupling" / "couple_wrapped_tendency.esm").read_text()
+    (eq,) = flatten(load_string(source)).equations
+    assert canonical_expr(eq.rhs) == canonical_expr(ExprNode(op="+", args=[1, "B.source"]))
+    with pytest.raises(CoupleReplacementNotAlgebraicError, match=r"A\.u"):
+        flatten(load_string(source.replace('"additive"', '"replacement"')))
+
+
+@pytest.mark.parametrize("shape", [[], ["cells"]])
+def test_couple_new_definition_matches_authored_variable_maps(shape):
+    doc = {
+        "esm": "2.0.0",
+        "metadata": {"name": "Replacement definition"},
+        "index_sets": {"cells": {"kind": "interval", "size": 3}},
+        "models": {
+            "A": {
+                "variables": {"x": {"type": "unknown", "shape": shape}, "y": {"type": "unknown"}},
+                "equations": [{"lhs": "y", "rhs": 1}],
+            },
+            "B": {"variables": {"p": {"type": "parameter", "shape": shape}}, "equations": []},
+        },
+        "coupling": [
+            {
+                "type": "couple",
+                "systems": ["A", "B"],
+                "connector": {
+                    "equations": [{"from": "B.p", "to": "A.x", "transform": "replacement"}]
+                },
+            }
+        ],
+    }
+    coupled = flatten(load_string(json.dumps(doc)))
+    del doc["coupling"]
+    doc["models"]["A"]["equations"].append({"lhs": "x", "rhs": "B.p"})
+    authored = flatten(load_string(json.dumps(doc)))
+    assert list(coupled.state_variables) == list(authored.state_variables) == []
+    assert list(coupled.observed_variables) == list(authored.observed_variables) == ["A.x", "A.y"]
+
+
+def test_couple_restores_observed_order_once_across_entries():
+    doc = {
+        "esm": "2.0.0",
+        "metadata": {"name": "Separate replacement entries"},
+        "models": {
+            "A": {
+                "variables": {name: {"type": "unknown"} for name in ("x", "y", "z")},
+                "equations": [{"lhs": "y", "rhs": 1}],
+            },
+            "B": {"variables": {"p": {"type": "parameter"}}, "equations": []},
+        },
+        "coupling": [
+            {
+                "type": "couple",
+                "systems": ["A", "B"],
+                "connector": {
+                    "equations": [{"from": "B.p", "to": target, "transform": "replacement"}]
+                },
+            }
+            for target in ("A.z", "A.x")
+        ],
+    }
+
+    class CountedDeclarations(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    file = load_string(json.dumps(doc))
+    components, _ = _collect_components(file)
+    declarations = CountedDeclarations(components["A"].declaration_order)
+    components["A"].declaration_order = declarations
+
+    _apply_couplings(file, components, FlattenMetadata(), file.coupling)
+
+    assert list(components["A"].observed) == ["A.x", "A.y", "A.z"]
+    assert declarations.scans == 1
+
+
+def test_replacement_couple_replaces_the_algebraic_value():
+    flat = _flatten(TP_DIR / "couple_replacement.esm")
+    ratio = _equation(flat, "Atm.ratio")
+    assert [_origins(c) for c in ratio.contributions] == [[{"coupling": 0}]]
+    assert canonical_expr(ratio.rhs) == canonical_expr("Ocean.R")
+    mix = _equation(flat, "Atm.mix")
+    assert [_origins(c) for c in mix.contributions] == [[{"coupling": 0}]]
+    assert "Atm.mix" in flat.observed_variables and "Atm.mix" not in flat.state_variables
+    with pytest.raises(CoupleReplacementNotAlgebraicError, match="Atm.CO2"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_replacement_not_algebraic.esm")
+
+
+def test_replacement_couple_onto_an_implicitly_determined_unknown_is_refused():
+    # esm-spec §10.3: `Atm.c` occurs in the implicit equation `0 ~ c - k`, which
+    # may be the one determining it; adding `Atm.c ~ Ocean.f` could define it twice.
+    with pytest.raises(CoupleReplacementNotAlgebraicError, match=r"Atm\.c"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_replacement_implicit.esm")
 
 
 def test_multiplicative_couple_collapses_to_the_union():
@@ -322,19 +433,6 @@ def test_an_equation_built_outside_flatten_has_one_unattributed_contribution():
     assert eq.contributions[0].origins == []
 
 
-def test_multiplicative_couple_scales_the_tendency_not_a_later_bare_equation():
-    """The factor applies to the last `D(to, t)` equation, the ODE right-hand
-    side, even when a bare `to ~ g` comes after it (esm-libraries-spec §4.7.2)."""
-    flat = _flatten(TP_DIR / "couple_multiplicative_tendency_first.esm")
-    d = _equation(flat, _ddt("Chem.O3"))
-    k1_o3 = {"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, "Chem.O3"]}
-    assert canonical_expr(d.rhs) == canonical_expr({"op": "*", "args": [k1_o3, "Light.f"]})
-    assert [_origins(c) for c in d.contributions] == [[{"component": "Chem"}, {"coupling": 0}]]
-    bare = _equation(flat, "Chem.O3")
-    assert canonical_expr(bare.rhs) == canonical_expr("Chem.O3_ref")
-    assert [_origins(c) for c in bare.contributions] == [[{"component": "Chem"}]]
-
-
 def test_an_emptied_contribution_list_reads_as_the_rhs():
     from earthsci_ast.flatten import _authoritative_contributions
 
@@ -342,3 +440,22 @@ def test_an_emptied_contribution_list_reads_as_the_rhs():
     eq.contributions = []
     (only,) = _authoritative_contributions(eq)
     assert only.expr is eq.rhs and only.origins == []
+
+
+def test_replacements_index_the_equation_pool_once_per_batch():
+    class CountedEquations(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    doc = json.loads((TP_DIR / "couple_replacement.esm").read_text())
+    file = load_string(json.dumps(doc))
+    components, _ = _collect_components(file)
+    equations = CountedEquations(components["Atm"].equations)
+    components["Atm"].equations = equations
+    _apply_couple(components, file.coupling[0], 0, "t", set())
+
+    assert equations.scans == 1
+    assert components["Atm"].observed["Atm.mix"].type == "observed"

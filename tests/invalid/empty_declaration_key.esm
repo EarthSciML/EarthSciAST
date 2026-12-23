@@ -1,0 +1,62 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "EmptyDeclarationKey",
+    "description": "Invalid: a top-level model keyed with the empty string (esm-spec §4.9.1.6). The empty string is not a usable segment of a scoped path. Expected error: empty_declaration_key @ /models/ (and the schema's minLength on `$defs/ComponentKey`).",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "": {
+      "variables": {
+        "c": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "c"
+            ]
+          }
+        }
+      ]
+    },
+    "Host": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "State."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  }
+}

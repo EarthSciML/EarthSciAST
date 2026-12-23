@@ -1,0 +1,115 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_index_forms_refused_nested_rank_column",
+    "description": "`u` (over `lev` and `sp`) adds a rank-1 `makearray` to an element of `a`: valid alone (an anonymous operand broadcasts positionally, esm-spec 4.3.4), but a nested `makearray` whose rank is not the result's has no per-column reading (esm-spec 4.7). Mounted by index-forms-refused-nested-rank-host.esm."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "sp": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Col": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 1.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "k",
+                    "s"
+                  ]
+                },
+                {
+                  "op": "makearray",
+                  "args": [],
+                  "regions": [
+                    [
+                      [
+                        1,
+                        3
+                      ]
+                    ]
+                  ],
+                  "values": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        1,
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "u"
+        }
+      ]
+    }
+  }
+}

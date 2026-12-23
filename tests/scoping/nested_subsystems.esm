@@ -282,6 +282,7 @@
           "subsystems": {
             "Turbulence": {
               "variables": {
+                "u": {"type": "unknown", "units": "1", "default": 0.0, "description": "The mixed quantity the turbulence operator writes (D(u)); declared so the operator's equation targets a variable."},
                 "eddy_diffusivity": {
                   "type": "parameter",
                   "units": "m^2/s",

@@ -1651,7 +1651,7 @@ impl<'m> TapeBuilder<'m> {
             && tbuf
                 .iter()
                 .chain(fbuf.iter())
-                .all(|(i, _)| Self::hoistable(i))
+                .all(|(i, _)| self.hoistable(i))
         {
             let home = self.home;
             for (i, p) in tbuf.into_iter().chain(fbuf) {
@@ -1690,7 +1690,7 @@ impl<'m> TapeBuilder<'m> {
             let pure = tbuf
                 .iter()
                 .chain(fbuf.iter())
-                .all(|(i, _)| Self::hoistable(i) || matches!(i, Instr::JmpIfZero { .. }));
+                .all(|(i, _)| self.hoistable(i) || matches!(i, Instr::JmpIfZero { .. }));
             if pure { want.min(self.home) } else { self.home }
         } else {
             self.home

@@ -1711,3 +1711,226 @@ fn an_array_parameter_read_through_an_operator_is_read_at_the_cell() {
         }
     }
 }
+
+/// `D(e)` as a read at one element of an elementwise operation:
+/// `index(elec − 0.5 e e, k, b, s) − e poor`, or, `by_hand`, the same with
+/// each operand read at the element.
+fn e_rate_of_operation(by_hand: bool) -> Value {
+    let kbs = ["k", "b", "s"];
+    let operation = if by_hand {
+        json!({"op": "-", "args": [ix("elec", &kbs),
+            {"op": "*", "args": [0.5, ix("e", &kbs), ix("e", &kbs)]}]})
+    } else {
+        let mut args = vec![json!({"op": "-", "args": ["elec",
+            {"op": "*", "args": [0.5, "e", "e"]}]})];
+        args.extend(kbs.iter().map(|s| json!(s)));
+        json!({"op": "index", "args": args})
+    };
+    json!({"op": "-", "args": [operation,
+        {"op": "*", "args": [ix("e", &kbs), ix("poor", &["k", "b"])]}]})
+}
+
+/// A read at one element of an elementwise operation over arrays is the
+/// operation of its operands at that element (esm-spec §4.3.4): the cell
+/// program reads each array operand at the cell, the observed `elec` a
+/// lane computes and the state `e` alike, and the scalar `0.5` as it is.
+/// Every listed cell is the whole-domain value bit for bit, and the cell
+/// program computes what the same rule written operand by operand does.
+#[test]
+fn an_elementwise_operation_read_at_the_cell() {
+    let c = evaluated_case(
+        program(&doc(e_rate_of_operation(false))),
+        varied(program(&doc(e_rate())).layout().u_len),
+    );
+    let by_hand = program(&doc(e_rate_of_operation(true)));
+    let whole_census = |p: &RhsProgram| p.tape_census().expect("a native census").operations;
+    assert_eq!(whole_census(&c.prog), whole_census(&by_hand));
+    for capacity in [1, 4] {
+        let cp = c
+            .prog
+            .cell_program(&sets(), capacity)
+            .expect("cell program");
+        let cells = [(3, 2), (1, 1), (5, 3), (2, 3), (4, 1)];
+        let du = eval_at(&c, &cp, &cells);
+        for &cell in &cells {
+            for s in slots_on(&c.prog, cell) {
+                assert_eq!(
+                    du[s].to_bits(),
+                    c.whole[s].to_bits(),
+                    "capacity {capacity}, cell {cell:?}, slot {s}"
+                );
+            }
+        }
+        let hand = by_hand
+            .cell_program(&sets(), capacity)
+            .expect("cell program of the rule operand by operand");
+        assert_eq!(
+            cp.tape_census().operations,
+            hand.tape_census().operations,
+            "capacity {capacity}"
+        );
+    }
+}
+
+/// A read one salt back, `index(elec + 0.5 e e + 1, k, b, s − 1)`: at
+/// `s = 1` it is outside the operation's axes, where its value is the zero
+/// ghost (esm-spec §4.3.3), while the operation of its operands read there
+/// would be `0 + 0.5 · 0 · 0 + 1 = 1`. The cell program does not take such
+/// a read apart: it is refused, naming the rule, while the whole-domain
+/// program builds.
+#[test]
+fn an_elementwise_operation_read_off_its_axes_is_not_taken_apart() {
+    let shifted = json!({"op": "index", "args": [
+        {"op": "+", "args": ["elec", {"op": "*", "args": [0.5, "e", "e"]}, 1.0]},
+        "k", "b", {"op": "-", "args": ["s", 1]}]});
+    let prog = program(&doc(shifted));
+    let err = prog
+        .cell_program(&sets(), 1)
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        err.contains("subscripts an array expression a lane cannot restrict"),
+        "{err}"
+    );
+}
+
+fn column_elementwise_program(rhs: Value) -> RhsProgram {
+    let ranges = json!({"i": {"from": "lon"}, "j": {"from": "lev"}});
+    let mut equation = deq("a", &["i", "j"], ranges, rhs.clone());
+    if rhs["output_idx"] == json!(["i", "j"]) {
+        equation["rhs"] = rhs;
+    }
+    program(&json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "column_elementwise"},
+        "index_sets": {
+            "lon": {"kind": "interval", "size": 2},
+            "lev": {"kind": "interval", "size": 3}
+        },
+        "models": {"M": {
+            "variables": {"a": {"type": "unknown", "shape": ["lon", "lev"], "default": 0.5}},
+            "equations": [equation]
+        }}
+    }))
+}
+
+fn check_elementwise_columns(prog: RhsProgram) {
+    let c = evaluated_case(prog, varied(6));
+    let lanes = c
+        .prog
+        .lanes(
+            LaneKind::Columns {
+                sets: vec!["lon".into()],
+            },
+            2,
+        )
+        .expect("column program");
+    // Visit both columns in reverse order, including all three levels.
+    let slots = [1, 0, 3, 2, 5, 4];
+    let u = slots.map(|i| c.u[i]);
+    let mut du = [f64::NAN; 6];
+    lanes
+        .eval_into(
+            &u,
+            &c.aux,
+            &c.p,
+            0.0,
+            &c.prog.default_forcing(),
+            &[2, 1],
+            2,
+            &mut du,
+            &mut lanes.new_workspace(),
+        )
+        .expect("column evaluation");
+    assert_eq!(du.map(f64::to_bits), slots.map(|i| c.whole[i].to_bits()));
+}
+
+#[test]
+fn column_elementwise_read_keeps_the_bottom_level_zero_ghost() {
+    let prog = column_elementwise_program(json!({"op": "index", "args": [
+        {"op": "+", "args": ["a", 1]}, "i", {"op": "-", "args": ["j", 1]}
+    ]}));
+    let c = evaluated_case(prog, varied(6));
+    assert_eq!(&c.whole[..2], &[0.0, 0.0]);
+    assert_eq!(c.whole[2], c.u[0] + 1.0);
+    let err = c
+        .prog
+        .lanes(
+            LaneKind::Columns {
+                sets: vec!["lon".into()],
+            },
+            2,
+        )
+        .expect_err("shifted read cannot be projected");
+    assert!(
+        err.to_string()
+            .contains("subscripts an array expression a lane cannot restrict"),
+        "{err}"
+    );
+}
+
+#[test]
+fn column_elementwise_read_projects_nested_operations() {
+    let mut base = json!("a");
+    for _ in 0..16 {
+        base = json!({"op": "sin", "args": [base]});
+    }
+    check_elementwise_columns(column_elementwise_program(
+        json!({"op": "index", "args": [base, "i", "j"]}),
+    ));
+}
+
+#[test]
+fn column_elementwise_read_accepts_explicit_broadcast() {
+    for base in [
+        json!({"op": "+", "args": ["a", 1]}),
+        json!({"op": "broadcast", "fn": "+", "args": ["a", 1]}),
+    ] {
+        check_elementwise_columns(column_elementwise_program(
+            json!({"op": "index", "args": [base, "i", "j"]}),
+        ));
+    }
+}
+
+#[test]
+fn column_elementwise_read_accepts_scalar_coefficients() {
+    check_elementwise_columns(column_elementwise_program(json!({"op": "index", "args": [
+        {"op": "*", "args": [
+            "a",
+            {"op": "index", "args": [{"op": "const", "args": [], "value": [2, 3, 5]}, "j"]},
+            {"op": "const", "args": [], "value": 0.25, "units": "1/s"}
+        ]},
+        "i", "j"
+    ]})));
+}
+
+#[test]
+fn column_elementwise_read_uses_static_contraction_bounds() {
+    let term = json!({"op": "index", "args": [
+        {"op": "+", "args": ["a", 1]}, "i", "k"
+    ]});
+    for reduction in [
+        faq(&[], json!({"k": {"from": "lev"}}), term.clone()),
+        faq(
+            &["i", "j"],
+            json!({
+                "i": {"from": "lon"}, "j": {"from": "lev"}, "k": {"from": "lev"}
+            }),
+            term,
+        ),
+    ] {
+        check_elementwise_columns(column_elementwise_program(reduction));
+    }
+}
+
+#[test]
+fn column_elementwise_read_uses_a_fixed_faq_output_index() {
+    let array = faq(
+        &["p", "q"],
+        json!({"p": {"from": "lon"}, "q": {"from": "lev"}}),
+        json!({"op": "index", "args": [{"op": "+", "args": ["a", 1]}, "p", "q"]}),
+    );
+    check_elementwise_columns(column_elementwise_program(
+        json!({"op": "index", "args": [array, "i", 2]}),
+    ));
+}

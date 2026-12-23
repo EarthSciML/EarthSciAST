@@ -52,6 +52,32 @@ def is_empty_region(region) -> bool:
     return any(int(hi) < int(lo) for lo, hi in region)
 
 
+def region_value_axes(rank: int, singleton: list[bool]) -> list[int]:
+    """The axes of a ``makearray`` region an array-valued region value of rank
+    ``rank`` covers, given which of the region's axes are singletons (esm-spec
+    §4.3.2: "an array-valued expression must match the region's shape
+    (excluding singleton dimensions)"). A value of the region's rank covers
+    every axis in order. A value of lower rank covers the region's
+    non-singleton axes in order and must have one dimension per such axis. The interpreter places a
+    value by this rule, and the lift over horizontal axes (§4.7) reads one at
+    the cell by it. Raises ``ValueError`` when the value does not fit."""
+    if rank == len(singleton):
+        return list(range(rank))
+    free = [d for d, s in enumerate(singleton) if not s]
+    if rank > len(singleton):
+        raise ValueError(
+            f"an array region value of rank {rank} fills a region of rank {len(singleton)} "
+            "(§4.3.2: it must match the region's shape, singleton axes excluded)"
+        )
+    if rank != len(free):
+        raise ValueError(
+            f"an array region value of rank {rank} fills a region of rank {len(singleton)} "
+            f"with {len(free)} non-singleton axes (§4.3.2: a value of lower rank covers "
+            "exactly the region's non-singleton axes)"
+        )
+    return free
+
+
 def makearray_extents(regions) -> list[int]:
     """The extent of an assembled ``makearray`` on each axis (esm-spec §4.3.2):
     ``1 … max stop``, the maximum taken over the NON-EMPTY regions only; 0 on

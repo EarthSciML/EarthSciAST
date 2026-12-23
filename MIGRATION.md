@@ -1605,6 +1605,67 @@ as `{"op": "partial", "args": [f], "wrt": "x"}`. Any `esm convert` or binding
 emit does this for you. Update any code that matches error codes by their
 template-era names.
 
+## esm 2.7.0
+
+The format version moves to **`esm: 2.7.0`**. One change is new syntax and
+needs the version; the rest refuse documents whose meaning was never defined,
+whatever `esm` they declare. Each topic below is its own list.
+
+**Expression bounds** (esm-spec §6.3.2):
+
+- `format`: a variable's `lb` or `ub` MAY be an Expression, such as
+  `{"op": "*", "args": [0.9, "E_NaCl_max"]}`, besides a number or a single
+  name. Its free references are read in the scope of the component that
+  declares the variable, and each is checked like a reference bound
+  (`undefined_variable`, `variable_bound_shape_mismatch`,
+  `variable_bound_circular`, reported at the bound's pointer).
+- `format`: a document declaring `esm` below 2.7.0 that writes an expression
+  bound is refused at load with `variable_bounds_version_too_old`. Saving a
+  document that carries one raises its version to 2.7.0. Number and
+  single-name bounds still need only 2.1.0.
+- To migrate: nothing, unless you want an expression bound; then declare
+  `esm: 2.7.0`.
+
+**Names that cannot be a scoped path** (esm-spec §4.9.1):
+
+- `format`: a dotted `domain.independent_variable` is refused with
+  `dotted_independent_variable` (Q-133).
+- `format`: an empty declaration key, subsystem key or component key is
+  refused with `empty_declaration_key`.
+- To migrate: rename the key or the independent variable.
+
+**References inside a subsystem** (esm-spec §4.6):
+
+- `semantics`: a dotted reference whose first segment is a key of its own
+  component's `subsystems` is read below that component only. It no longer
+  falls back to a top-level component of the same name; when the subsystem
+  does not declare it, validate and flatten report `unresolved_scoped_ref`,
+  at any nesting depth.
+- `format`: a bare name in a subsystem's equation that the subsystem does not
+  declare is `undefined_variable` at validate and at flatten. Flatten used to
+  prefix it into a name nothing declares.
+- `semantics`: a variable's `update` expressions, its bounds, its events and
+  its guesses are read in the scope of the component that declares it, the
+  same way as its equations.
+- To reach a top-level component, use a path such as `Top.Sub.x` when `Top`
+  is unshadowed. If a local subsystem has the same name, rename that
+  subsystem and update its references. To read a local member, declare it
+  in the subsystem.
+
+**Equation balance of arrayed unknowns** (esm-spec §4.9.4):
+
+- `semantics`: at validate, an arrayed unknown counts as one unknown, and all
+  its region equations together count as one equation. Documents with an
+  interior stencil plus one equation per boundary no longer report
+  `equation_count_mismatch`.
+- `format`: flatten checks that an arrayed unknown's region equations cover
+  its index space exactly once. A gap or an overlap is refused with
+  `equation_count_mismatch`, naming the unknown and the element. A region the
+  check cannot read (a strided range, a `faq` with a filter or join) is not
+  refused.
+- To migrate: add the missing boundary equation, or narrow the overlapping
+  range.
+
 # Part V — What did NOT change
 
 Listed because knowing the boundary is what stops you over-migrating.
@@ -1869,6 +1930,70 @@ with `float32_unsupported`, including Julia's ModelingToolkit compiler.
 | Rust | a Float32 document refused by `solve`, `init` and `initial_state` with `float32_unsupported` | integrated in binary32 | `semantics` |
 
 ---
+
+## 2.7.0
+
+Flatten refusals from the coupling track (PR #1129). Each topic below used to
+flatten without a word and now fails; none of them changes what a document
+that flattens means.
+
+### Q-140: an `additive` connector needs a tendency
+
+esm-spec §10.3 and esm-libraries-spec §4.7.2 now say which equation a `couple`
+connector acts on. `additive` and `multiplicative` act on the last
+`D(to) ~ …` equation.
+
+- **What breaks.** An `additive` connector whose `to` has no tendency is
+  refused with `couple_additive_no_tendency`: a parameter, an observed, an
+  algebraic unknown, an unknown with no equation, or a name nothing declares.
+  Before, one onto a parameter or an undeclared name was skipped silently, and
+  one onto an observed added its expression to the observed's definition.
+  (`multiplicative` already refused these, with
+  `couple_multiplicative_no_tendency`.)
+- **What to write instead.** Point the connector at a state (a variable with a
+  `D(to)` equation). To feed a parameter, use a `variable_map` entry.
+- **Pinned by** `tests/coupling/couple_additive_no_tendency.esm`,
+  `couple_additive_unknown_no_tendency.esm` and the shared flatten case
+  `term_provenance_couple_additive_tendency`.
+
+### Q-141 and Q-148: a `replacement` needs an algebraic value to replace
+
+A `replacement` connector acts on the last bare `to ~ …` equation, or adds a
+new `to ~ e` for an unknown with none (which makes it an observed).
+
+- **What breaks (Q-141).** A `replacement` is refused with
+  `couple_replacement_not_algebraic` when `to` has a tendency, is a
+  parameter, or names nothing. Before, it replaced whichever equation for
+  `to` came last, a tendency included, and was skipped when `to` had none.
+- **What breaks (Q-148).** It is also refused when `to` occurs, on either
+  side, in an **implicit** equation: one whose left-hand side is not a bare
+  name, `D(…)`, `ic(…)`, an `index(…)` element or a `faq` definition, such as
+  `0 ~ f(to)`. Such an equation may be the one that determines `to`, and
+  adding `to ~ e` next to it would define `to` twice. Before, the connector
+  added `to ~ e` and kept the implicit equation.
+- **What to write instead.** To set an algebraic value, give `to` a bare
+  definition `to ~ g` (the connector then replaces it), or remove the implicit
+  equation the connector is meant to supersede. To change a state, use
+  `additive` or `multiplicative`.
+- **Pinned by** `tests/coupling/couple_replacement_not_algebraic.esm`,
+  `couple_replacement_implicit.esm` and the shared flatten case
+  `term_provenance_couple_replacement`.
+
+### Q-154: a `translate` endpoint must name a variable
+
+- **What breaks.** Every `operator_compose` `translate` key and value, once
+  qualified (a bare key against `systems[0]`, a bare value against
+  `systems[1]`, a dotted one as written), must name a variable some component
+  declares. The only exemption is a value of `"_var"` or `"B._var"`. Any other
+  endpoint, a misspelling or `A._var` say, is refused with
+  `unresolved_scoped_ref`, by `validate()` and by flatten. Before, such an
+  entry was silently ignored, so the composition lacked the mapping its author
+  wrote.
+- **What to write instead.** Fix the misspelled name, or delete the entry if
+  it never did anything. In this repository's own corpus, three such entries
+  in two valid documents were removed. A `translate` value object must use
+  the schema's `var` key; Rust no longer reads `to` or `target` there.
+- **Pinned by** `tests/coupling/compose_translate_endpoint_unresolved.esm`.
 
 ## Where the contract lives
 

@@ -1,12 +1,12 @@
 /**
  * Variable bounds `lb` / `ub` (esm-spec §6.3.2): round-trip, the four
- * structural rules, the esm 2.1.0 version gate, and flattening
+ * structural rules, the esm 2.1.0 and 2.7.0 version gates, and flattening
  * (esm-libraries-spec §4.7.5, "Bounds follow the renaming").
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { flatten } from './flatten.js'
 import { loadString } from './parse.js'
 import { resolveSubsystemRefsSync } from './ref-loading.js'
@@ -15,8 +15,14 @@ import { errCode, readFixture } from './test-helpers.js'
 import type { EsmFile, Model } from './types.js'
 import { validate, validateText } from './validate.js'
 import { EsmMachineryError } from './lower-expression-templates.js'
+import * as couplingChecks from './validate/coupling-checks.js'
 
-const VALID = ['variable_bounds.esm', 'variable_bounds_shaped.esm', 'variable_bounds_coupled.esm']
+const VALID = [
+  'variable_bounds.esm',
+  'variable_bounds_shaped.esm',
+  'variable_bounds_coupled.esm',
+  'variable_bound_expression.esm',
+]
 
 interface PinnedError {
   path: string
@@ -47,8 +53,11 @@ function boundsOf(doc: unknown): Record<string, unknown> {
   return out
 }
 
-/** A one-model 2.1.0 document whose variables and equations are given. */
-function doc(model: object, esm = '2.1.0'): EsmFile {
+/**
+ * A one-model document whose variables and equations are given, at 2.7.0 by
+ * default so a bound in the expression form passes the version gate.
+ */
+function doc(model: object, esm = '2.7.0'): EsmFile {
   return { esm, metadata: { name: 'bounds' }, models: { M: model } } as unknown as EsmFile
 }
 
@@ -63,7 +72,8 @@ describe('round-trip (esm-spec §6.3.2)', () => {
     const authored = boundsOf(JSON.parse(text))
     expect(Object.keys(authored).length).toBeGreaterThan(0)
     const emitted = JSON.parse(toJson(loadString(text)))
-    // A number stays a number and a reference stays its string; nothing is added.
+    // A number stays a number, a reference its string and an expression the
+    // expression written; nothing is added.
     expect(boundsOf(emitted)).toEqual(authored)
   })
 
@@ -72,6 +82,44 @@ describe('round-trip (esm-spec §6.3.2)', () => {
     expect(result.structural_errors).toEqual([])
     expect(result.schema_errors).toEqual([])
     expect(result.is_valid).toBe(true)
+  })
+
+  it('keeps the authored version for a canonical numeric bound', () => {
+    const file = doc(
+      {
+        variables: {
+          i: { type: 'unknown', default: 1, lb: 0 },
+          k: { type: 'parameter', default: 1 },
+        },
+        equations: [decay('i')],
+      },
+      '2.6.0',
+    )
+    const parsed = loadString(JSON.stringify(file), { canonical: true })
+    const emitted = JSON.parse(toJson(parsed, { canonical: true }))
+    expect(emitted.esm).toBe('2.6.0')
+    expect(emitted.models.M.variables.i.lb).toBe(0)
+  })
+
+  it('escapes model, subsystem, and variable keys in a version finding', () => {
+    const file = {
+      esm: '2.6.0',
+      metadata: { name: 'escaped version finding' },
+      models: {
+        'M/~': {
+          subsystems: {
+            'S/~': {
+              variables: {
+                'NO/NO2': { ub: { op: '+', args: [1, 2] } },
+              },
+            },
+          },
+        },
+      },
+    }
+    expect(() => loadString(JSON.stringify(file))).toThrow(
+      '/models/M~1~0/subsystems/S~1~0/variables/NO~1NO2/ub',
+    )
   })
 
   it('writes no bound a variable does not declare', () => {
@@ -119,6 +167,25 @@ describe('the shared invalid fixtures', () => {
 describe('validation edge cases', () => {
   const codesAt = (file: EsmFile) =>
     validate(file).structural_errors.map((e) => [e.code, e.path] as const)
+
+  it('finds a circular free reference beside a FAQ that shadows it', () => {
+    const sum = {
+      op: 'faq',
+      args: [],
+      expr: 'i',
+      output_idx: [],
+      ranges: { i: [1, 2] },
+      reduce: '+',
+    }
+    const file = doc({
+      variables: {
+        i: { type: 'unknown', default: 1, ub: { op: '+', args: ['i', sum] } },
+        k: { type: 'parameter', default: 1 },
+      },
+      equations: [decay('i')],
+    })
+    expect(codesAt(file)).toContainEqual(['variable_bound_circular', '/models/M/variables/i/ub'])
+  })
 
   it('pins a finding inside a subsystem at the subsystem variable', () => {
     const file = doc({
@@ -279,6 +346,171 @@ describe('validation edge cases', () => {
   })
 })
 
+describe('expression bounds (esm-spec §6.3.2, Q-151)', () => {
+  const variables = (extra: Record<string, object>) => ({
+    x: { type: 'unknown', units: '1', default: 0, ...extra },
+    cap: { type: 'parameter', units: '1', default: 2 },
+    k: { type: 'parameter', units: '1/s', default: 0.1 },
+  })
+  const errorsOf = (extra: Record<string, object>, more: Record<string, object> = {}) =>
+    validate(
+      doc({ variables: { ...variables(extra), ...more }, equations: [decay('x')] }),
+    ).structural_errors.map(({ code, path, details }) => ({ code, path, details }))
+  const times = (...args: unknown[]) => ({ op: '*', args })
+
+  it('accepts an expression over declared variables and the independent variable', () => {
+    expect(errorsOf({ ub: times(0.9, 'cap'), lb: { op: '-', args: ['t'] } })).toEqual([])
+  })
+
+  it('checks every free reference inside, at the bound’s pointer (rule 1)', () => {
+    expect(errorsOf({ ub: times('cap', 'nope') })).toEqual([
+      {
+        code: 'undefined_variable',
+        path: '/models/M/variables/x/ub',
+        details: { variable: 'nope', bound: 'ub' },
+      },
+    ])
+  })
+
+  it('reports a shaped reference inside an expression (rule 2)', () => {
+    expect(
+      errorsOf({ ub: times(2, 'row') }, { row: { type: 'parameter', units: '1', shape: ['n'] } }),
+    ).toEqual([
+      {
+        code: 'variable_bound_shape_mismatch',
+        path: '/models/M/variables/x/ub',
+        details: { variable: 'x', bound: 'ub', reference: 'row' },
+      },
+    ])
+  })
+
+  it('reports the bounded variable inside its own bound (rule 3)', () => {
+    expect(errorsOf({ lb: times(0.5, 'x') })).toEqual([
+      {
+        code: 'variable_bound_circular',
+        path: '/models/M/variables/x/lb',
+        details: { variable: 'x', bound: 'lb', reference: 'x' },
+      },
+    ])
+  })
+
+  it('does not read a loop symbol the expression binds as a reference', () => {
+    const sum = {
+      op: 'faq',
+      args: [],
+      output_idx: [],
+      ranges: { i: [1, 2] },
+      reduce: '+',
+      expr: { op: 'index', args: ['cap2', 'i'] },
+    }
+    const errors = errorsOf(
+      { ub: sum },
+      { cap2: { type: 'parameter', units: '1', shape: ['n'], default: [1, 2] } },
+    )
+    // `cap2` is shaped and `x` scalar: rule 2 fires for `cap2`, never rule 1 for `i`.
+    expect(errors.map((e) => e.code)).toEqual(['variable_bound_shape_mismatch'])
+  })
+
+  it('reads a dotted reference by its first segment in the declaring component (Q-150)', () => {
+    // `Sub.cap` names M's own subsystem; `Other.cap` the top-level model.
+    const file = {
+      esm: '2.7.0',
+      metadata: { name: 'bounds-scope' },
+      models: {
+        M: {
+          variables: {
+            x: {
+              type: 'unknown',
+              units: '1',
+              default: 0,
+              ub: { op: '+', args: ['Sub.cap', 'Other.cap'] },
+            },
+            k: { type: 'parameter', units: '1/s', default: 0.1 },
+          },
+          equations: [decay('x')],
+          subsystems: {
+            Sub: {
+              variables: { cap: { type: 'parameter', units: '1', default: 1 } },
+              equations: [],
+            },
+          },
+        },
+        Other: {
+          variables: { cap: { type: 'parameter', units: '1', default: 1 } },
+          equations: [],
+        },
+      },
+    } as unknown as EsmFile
+    const result = validate(file)
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.filter((e) => e.path.endsWith('/ub'))).toEqual([])
+    // flatten namespaces the local head and leaves the top-level path.
+    const flat = flatten(file)
+    expect(flat.stateVariables['M.x'].ub).toEqual({
+      op: '+',
+      args: ['M.Sub.cap', 'Other.cap'],
+    })
+    // A local head whose subsystem lacks the name does not fall back.
+    const missing = JSON.parse(JSON.stringify(file))
+    missing.models.M.variables.x.ub = { op: '+', args: ['Sub.nope', 1] }
+    expect(
+      validate(missing).structural_errors.filter((e) => e.path === '/models/M/variables/x/ub'),
+    ).toEqual([expect.objectContaining({ code: 'undefined_variable' })])
+  })
+
+  it('reports one diagnostic per free bound reference', () => {
+    const file = doc({
+      variables: { x: { type: 'unknown', ub: { op: '+', args: ['missing', 'missing'] } } },
+      equations: [{ lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 0 }],
+    })
+    expect(
+      validate(file).structural_errors.filter((e) => e.path === '/models/M/variables/x/ub'),
+    ).toEqual([
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: { variable: 'missing', bound: 'ub' },
+      }),
+    ])
+    expect(() => flatten(file)).toThrow(expect.objectContaining({ code: 'undefined_variable' }))
+  })
+
+  it('resolves a bound during flatten without building its dependency graph', () => {
+    const file = doc({
+      variables: {
+        x: { type: 'unknown', ub: 'limit' },
+        limit: { type: 'unknown' },
+      },
+      equations: [
+        { lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 0 },
+        { lhs: 'limit', rhs: 'x' },
+      ],
+    })
+    const observedReads = vi.spyOn(couplingChecks, 'documentObservedReads')
+    try {
+      expect(flatten(file).stateVariables['M.x']?.ub).toBe('M.limit')
+      expect(observedReads).not.toHaveBeenCalled()
+      expect(validate(file).structural_errors).toContainEqual(
+        expect.objectContaining({ code: 'variable_bound_circular' }),
+      )
+    } finally {
+      observedReads.mockRestore()
+    }
+  })
+
+  it('flattens tests/valid/variable_bound_expression.esm with every reference renamed', () => {
+    const flat = flatten(loadString(readFixture('valid', 'variable_bound_expression.esm')))
+    expect(flat.stateVariables['MESA.E_NaCl'].ub).toEqual({
+      op: '*',
+      args: [0.9, 'MESA.E_NaCl_max'],
+    })
+    expect(flat.parameters['MESA.theta'].lb).toEqual({
+      op: '-',
+      args: ['MESA.theta_hi', { op: '*', args: [0.5, 'MESA.theta_hi'] }],
+    })
+    expect(flat.parameters['MESA.theta'].ub).toBe('MESA.theta_hi')
+  })
+})
+
 describe('version gate (esm 2.1.0)', () => {
   it('rejects the shared fixture with variable_bounds_version_too_old at the first bound', () => {
     const text = readFixture('invalid', 'variable_bounds_version_too_old.esm')
@@ -361,6 +593,96 @@ describe('version gate (esm 2.1.0)', () => {
 
       // The same leaf declaring 2.0.0 is refused, by its own version.
       writeFileSync(path.join(dir, 'leaf.esm'), leaf('2.0.0'))
+      const stale = loadString(host, { basePath: dir })
+      expect(errCode(() => resolveSubsystemRefsSync(stale, dir))).toBe(
+        'variable_bounds_version_too_old',
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('version gate (esm 2.7.0, expression bounds)', () => {
+  const model = (x: object) => ({
+    variables: {
+      x: { type: 'unknown', units: '1', default: 0, ...x },
+      cap: { type: 'parameter', units: '1', default: 2 },
+      k: { type: 'parameter', units: '1/s', default: 0.1, lb: 0 },
+    },
+    equations: [decay('x')],
+  })
+  const twice = { ub: { op: '*', args: [2, 'cap'] } }
+
+  it('rejects the shared fixture with variable_bounds_version_too_old at the expression bound', () => {
+    const name = 'variable_bound_expression_version_too_old.esm'
+    const text = readFixture('invalid', name)
+    expect(expectedErrors[name].resolver_error_code).toBe('variable_bounds_version_too_old')
+    expect(errCode(() => loadString(text))).toBe('variable_bounds_version_too_old')
+    expect(() => loadString(text)).toThrow(/\/models\/M\/variables\/x\/ub/)
+    expect(() => loadString(text)).toThrow(/expression form requires esm >= 2\.7\.0/)
+  })
+
+  it('accepts number and single-name bounds at 2.6.0, and an expression at 2.7.0', () => {
+    const text = (x: object, esm: string) => JSON.stringify(doc(model(x), esm))
+    expect(() => loadString(text({ ub: 'cap' }, '2.6.0'))).not.toThrow()
+    expect(() => loadString(text({ lb: -1, ub: 3 }, '2.1.0'))).not.toThrow()
+    expect(errCode(() => loadString(text(twice, '2.6.0')))).toBe('variable_bounds_version_too_old')
+    expect(() => loadString(text(twice, '2.7.0'))).not.toThrow()
+    // Below 2.1.0 the first bound of any form is named, with the 2.1.0 message.
+    expect(() => loadString(text({ lb: 0 }, '2.0.0'))).toThrow(
+      /require esm >= 2\.1\.0; file declares 2\.0\.0\. Offending path: \/models\/M\/variables\/x\/lb/,
+    )
+  })
+
+  it('names an expression bound inside a subsystem', () => {
+    const raw = { variables: {}, equations: [], subsystems: { S: model(twice) } }
+    expect(() => loadString(JSON.stringify(doc(raw, '2.6.0')))).toThrow(
+      /\/models\/M\/subsystems\/S\/variables\/x\/ub/,
+    )
+  })
+
+  it('raises the saved version to 2.7.0 for an expression bound, and never lowers it', () => {
+    const file = loadString(JSON.stringify(doc(model({ ub: 'cap' }), '2.6.0')))
+    expect(JSON.parse(toJson(file)).esm).toBe('2.6.0')
+    const x = (file.models!.M as Model).variables!.x as { ub?: unknown }
+    x.ub = twice.ub
+    const text = toJson(file)
+    expect(JSON.parse(text).esm).toBe('2.7.0')
+    expect(file.esm).toBe('2.6.0')
+    expect(() => loadString(text)).not.toThrow()
+    // From 2.0.0 the expression floor wins over the 2.1.0 one.
+    expect(JSON.parse(toJson({ ...file, esm: '2.0.0' })).esm).toBe('2.7.0')
+    expect(JSON.parse(toJson({ ...file, esm: '2.8.0' })).esm).toBe('2.8.0')
+  })
+
+  it('holds each file to its own declared version across a mount', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'esm-variable-bounds-expr-'))
+    try {
+      const leaf = (esm: string) =>
+        JSON.stringify({ esm, metadata: { name: 'leaf' }, models: { Leaf: model(twice) } })
+      const host = JSON.stringify({
+        esm: '2.6.0',
+        metadata: { name: 'host' },
+        models: {
+          H: {
+            variables: { k: { type: 'parameter', units: '1/s', default: 0.1 } },
+            equations: [],
+            subsystems: { L: { ref: './leaf.esm' } },
+          },
+        },
+      })
+
+      // A 2.6.0 host mounting a 2.7.0 leaf with an expression bound is valid,
+      // and the resolved document is raised to 2.7.0 so it re-loads.
+      writeFileSync(path.join(dir, 'leaf.esm'), leaf('2.7.0'))
+      const resolved = loadString(host, { basePath: dir })
+      resolveSubsystemRefsSync(resolved, dir)
+      expect(resolved.esm).toBe('2.7.0')
+      expect(() => loadString(toJson(resolved))).not.toThrow()
+
+      // The same leaf declaring 2.6.0 is refused, by its own version.
+      writeFileSync(path.join(dir, 'leaf.esm'), leaf('2.6.0'))
       const stale = loadString(host, { basePath: dir })
       expect(errCode(() => resolveSubsystemRefsSync(stale, dir))).toBe(
         'variable_bounds_version_too_old',

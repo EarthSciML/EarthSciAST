@@ -10,35 +10,40 @@
 """
     reject_variable_bounds_pre_v21(raw_data)
 
-Reject `lb` or `ub` on a model variable in a file declaring `esm` < 2.1.0
+Reject `lb` or `ub` on a model variable in a file declaring `esm` < 2.1.0, and a
+bound in the expression form (a JSON object) in a file declaring `esm` < 2.7.0
 (esm-spec §6.3.2, "Version gate"), with `variable_bounds_version_too_old` at the
 pointer of the first such field. Runs on the raw JSON before schema validation,
 so the author sees the version hint rather than an unknown-property error. Only
 this file's inline models and subsystems are read: a `{ref}` subsystem is
 another file, gated against its own version when it is mounted.
-The rule is the `variable_bounds` row of [`_VERSION_GATES`](@ref).
+The rules are the `variable_bounds` and `variable_bound_expressions` rows of
+[`_VERSION_GATES`](@ref).
 """
-reject_variable_bounds_pre_v21(raw_data) =
+function reject_variable_bounds_pre_v21(raw_data)
     _check_version_gate(_VERSION_GATES.variable_bounds, raw_data)
+    return _check_version_gate(_VERSION_GATES.variable_bound_expressions, raw_data)
+end
 
-# The pointer of the first `lb` / `ub` in a raw model or inline subsystem, in
-# document order (a variable's `lb` before its `ub`, a model's own variables
-# before its subsystems), or `nothing`.
-function _first_raw_bound(model, at::String)
+# The pointer of the first `lb` / `ub` in a raw model or inline subsystem whose
+# value `keep` accepts, in document order (a variable's `lb` before its `ub`, a
+# model's own variables before its subsystems), or `nothing`.
+function _first_raw_bound(model, at::String; keep = Returns(true))
     _is_object(model) || return nothing
     vars = _raw_get(model, "variables")
     if vars !== nothing && _is_object(vars)
         for (vname, v) in pairs(vars)
             _is_object(v) || continue
             for field in ("lb", "ub")
-                _raw_haskey(v, field) && return _pointer(at, "variables", vname, field)
+                _raw_haskey(v, field) && keep(_raw_get(v, field)) &&
+                    return _pointer(at, "variables", vname, field)
             end
         end
     end
     subs = _raw_get(model, "subsystems")
     if subs !== nothing && _is_object(subs)
         for (sname, sub) in pairs(subs)
-            p = _first_raw_bound(sub, _pointer(at, "subsystems", sname))
+            p = _first_raw_bound(sub, _pointer(at, "subsystems", sname); keep = keep)
             p === nothing || return p
         end
     end
@@ -64,25 +69,33 @@ inline subsystem, at `/models/M[/subsystems/S…]/variables/v`:
 4. two numeric bounds with `lb > ub` are `variable_bounds_inverted` at the
    variable.
 
-A reference resolves as a variable reference in the owning model's expressions
-does (§4.9.7 precedence), through the same resolver and observed-definition
+A bound in the expression form (Q-151) is checked by rules 1-3 at every free
+reference inside it, each finding at the bound's own pointer with `reference`
+the offending reference. A reference resolves as a variable reference in the
+declaring component's expressions does (§4.6, "References inside a component":
+by its first segment, a local subsystem head never falling back to the top
+level), through the same resolver and observed-definition
 graph [`validate_coupling_cycles`](@ref) uses (`_scoped_observed_graph`), so the
 two walks cannot disagree about what a name means or where a definition stops.
 An unresolved reference is not checked against rules 2 and 3.
 """
 function validate_variable_bounds(
-        file::EsmFile; toplevel = nothing, index = nothing
+        file::EsmFile; toplevel = nothing, index = nothing, resolution_only = false
     )::Vector{StructuralError}
     errors = StructuralError[]
     file.models === nothing && return errors
     _any_bound(file) || return errors
     index === nothing && (index = _scoped_index(file))
-    g = _scoped_observed_graph(file; toplevel = toplevel)
+    g = resolution_only ? nothing : _scoped_observed_graph(file; toplevel, index)
+    resolve = g === nothing ? _scoped_resolver(
+            toplevel === nothing ? index.members : toplevel, index.components
+        ) : g.resolve
+    indep = _indep_var(file)
     for name in sort!(collect(keys(file.models)))
         _foreach_component(
             file.models[name], _pointer("", "models", name); scope = name, sorted = true
         ) do m, p, _, s
-            _check_variable_bounds!(errors, index, g, m, s, p)
+            _check_variable_bounds!(errors, index, g, resolve, m, s, p, indep)
         end
     end
     return errors
@@ -94,21 +107,29 @@ function _any_bound(file::EsmFile)
     return any(has, values(file.models))
 end
 
+# The references a bound makes, each checked by rules 1-3: a reference form's
+# name, or every free reference of an expression form in sorted order (the
+# independent variable `indep` is a reference to no variable); none for a
+# number.
+_bound_references(::Any, ::String) = ()
+_bound_references(b::String, ::String) = (b,)
+_bound_references(b::ASTExpr, indep::String) =
+    sort!(String[r for r in free_variables(b) if r != indep])
+
 # The bounds of one component's own variables (not its subsystems').
 function _check_variable_bounds!(
-        errors::Vector{StructuralError}, index::_ScopedIndex, g,
-        model::Model, scoped_path::String, pointer::String
+        errors::Vector{StructuralError}, index::_ScopedIndex, g, resolve,
+        model::Model, scoped_path::String, pointer::String, indep::String
     )
     for vname in sort!(collect(keys(model.variables)))
         var = model.variables[vname]
         vpointer = _pointer(pointer, "variables", vname)
-        for (field, bound) in (("lb", var.lb), ("ub", var.ub))
-            bound isa String || continue
+        for (field, bound) in (("lb", var.lb), ("ub", var.ub)), ref in _bound_references(bound, indep)
             _check_bound_reference!(
-                errors, index, g, var, vname, scoped_path, field, bound, _pointer(vpointer, field)
+                errors, index, g, resolve, var, vname, scoped_path, field, ref, _pointer(vpointer, field)
             )
         end
-        if var.lb isa Real && var.ub isa Real && var.lb > var.ub
+        if g !== nothing && var.lb isa Real && var.ub isa Real && var.lb > var.ub
             _report!(
                 errors, ERROR_CODES.VARIABLE_BOUNDS_INVERTED,
                 vpointer,
@@ -121,11 +142,11 @@ function _check_variable_bounds!(
 end
 
 function _check_bound_reference!(
-        errors::Vector{StructuralError}, index::_ScopedIndex, g, var::ModelVariable,
+        errors::Vector{StructuralError}, index::_ScopedIndex, g, resolve, var::ModelVariable,
         vname::String, scoped_path::String, field::String, ref::String, pointer::String
     )
     # Rule 1: the reference resolves as an expression's free variable would.
-    target = g.resolve(scoped_path, ref)
+    target = resolve(scoped_path, ref)
     if target === nothing
         _report!(
             errors, ERROR_CODES.UNDEFINED_VARIABLE,
@@ -135,6 +156,7 @@ function _check_bound_reference!(
         )
         return
     end
+    g === nothing && return
     details = Dict{String, Any}("variable" => vname, "bound" => field, "reference" => ref)
 
     # Rule 2: declared shapes, compared by index-set name. A reaction-system

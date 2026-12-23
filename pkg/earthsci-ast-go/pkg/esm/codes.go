@@ -275,11 +275,23 @@ const (
 	// dropping the connector equation — what this binding did before — is the
 	// one outcome a coupling mis-specification must not have: the document
 	// declares a coupling and the flattened system carries no trace of it.
-	//
-	// `additive` deliberately has NO counterpart code: zero is the additive
-	// identity, so an additive term against an absent tendency simply becomes
-	// the tendency. There is no multiplicative identity that would do the same.
 	CodeCoupleMultiplicativeNoTendency = "couple_multiplicative_no_tendency"
+
+	// CodeCoupleAdditiveNoTendency: a `couple` connector equation applies the
+	// `additive` transform (also the default when `transform` is absent) to a
+	// `to` target with no `D(to)` equation in the flattened system — a
+	// parameter, an observed, an algebraic unknown, an unknown with no
+	// equation, or an undeclared name. esm-spec §10.3 and §4.7.2 define
+	// `additive`, like `multiplicative`, against the target's EXISTING tendency;
+	// an additive term neither creates one nor is dropped.
+	CodeCoupleAdditiveNoTendency = "couple_additive_no_tendency"
+
+	// CodeCoupleReplacementNotAlgebraic: a `couple` connector equation applies
+	// the `replacement` transform to a `to` target that is not an unknown
+	// without a tendency — a state with a `D(to)` equation, a parameter, or an
+	// undeclared name. `replacement` replaces an algebraic value (esm-spec
+	// §10.3, §4.7.2), and such a target has none.
+	CodeCoupleReplacementNotAlgebraic = "couple_replacement_not_algebraic"
 
 	// CodeOperatorComposeNoMerge is an ERROR (esm-libraries-spec §4.7.1 step 5):
 	// an `operator_compose` entry merged NONE of the equations Systems[1]
@@ -496,6 +508,19 @@ const (
 	// structural finding pinned at the key's pointer
 	// (tests/invalid/dotted_declaration_key_*.esm).
 	ErrorDottedDeclarationKey = "dotted_declaration_key"
+	// ErrorEmptyDeclarationKey is an empty key in one of the maps
+	// ErrorDottedDeclarationKey walks (esm-spec §4.9.1.6): the empty string is
+	// not a usable segment of a scoped path. Reported at the key's pointer
+	// (`/models/` for a model keyed "")
+	// (tests/invalid/empty_declaration_key.esm).
+	ErrorEmptyDeclarationKey = "empty_declaration_key"
+	// ErrorDottedIndependentVariable is a `domain.independent_variable`
+	// containing `.` (esm-spec §4.9.1.5). Every flat name of a declared
+	// variable contains a `.`, so a dotted time symbol could equal one of them
+	// and the flattened system could no longer tell the two apart. Reported at
+	// `/domain/independent_variable`
+	// (tests/invalid/dotted_independent_variable.esm).
+	ErrorDottedIndependentVariable = "dotted_independent_variable"
 	// ErrorDuplicateComponentKey is a key present in both the top-level
 	// `models` and `reaction_systems` maps (esm-spec §4.9.1.4). The first
 	// segment of a scoped reference is looked up in either map, so the two
@@ -786,11 +811,12 @@ const (
 
 // DiagnosticError is implemented by the package's code-bearing error types
 // (EvaluationError, ExpressionTemplateError, RuleEngineError, EnumLoweringError,
-// CoupleMultiplicativeNoTendencyError, OperatorComposeNoMergeError,
+// CoupleMultiplicativeNoTendencyError, CoupleAdditiveNoTendencyError,
+// CoupleReplacementNotAlgebraicError, OperatorComposeNoMergeError,
 // OperatorComposeAmbiguousBareNameError, OperatorComposeRequireMatchError). It
 // lets a caller recover the stable diagnostic code from any of them uniformly —
 // errors.As(err, &de) then de.DiagnosticCode() — without switching over the
-// concrete types. All eight render Error() in the shared "[code] message" form.
+// concrete types. Each renders Error() in the shared "[code] message" form.
 type DiagnosticError interface {
 	error
 	DiagnosticCode() string
@@ -804,6 +830,8 @@ var (
 	_ DiagnosticError = (*RuleEngineError)(nil)
 	_ DiagnosticError = (*EnumLoweringError)(nil)
 	_ DiagnosticError = (*CoupleMultiplicativeNoTendencyError)(nil)
+	_ DiagnosticError = (*CoupleAdditiveNoTendencyError)(nil)
+	_ DiagnosticError = (*CoupleReplacementNotAlgebraicError)(nil)
 	_ DiagnosticError = (*OperatorComposeNoMergeError)(nil)
 	_ DiagnosticError = (*OperatorComposeAmbiguousBareNameError)(nil)
 	_ DiagnosticError = (*OperatorComposeRequireMatchError)(nil)

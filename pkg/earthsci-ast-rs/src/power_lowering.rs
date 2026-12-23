@@ -29,12 +29,11 @@
 //! it once.
 //!
 //! The pass runs on the flattened system a build compiles ([`lower_flattened`]),
-//! at the build-owned flattening sites. Public flattening preserves powers.
+//! at the build-owned flattening sites ([`crate::document_passes`]). Public
+//! flattening preserves powers.
 //! Programs built from a Problem inherit its switches.
 //! [`lower_powers`] is the same rewrite over a document's JSON, which the
 //! conformance corpus (`tests/conformance/power_lowering/`) pins.
-
-use std::cell::Cell;
 
 use serde_json::Value;
 
@@ -335,69 +334,6 @@ pub(crate) fn lower_flattened(flat: &mut FlattenedSystem) -> usize {
         }
     }
     fired
-}
-
-thread_local! {
-    /// Whether the document passes of the build open on this thread lower
-    /// powers, and the most powers it rewrote in one flattened system (a
-    /// build flattens its document more than once, and some of those systems
-    /// are parts of the whole).
-    static SCOPE: Cell<Option<bool>> = const { Cell::new(None) };
-    static LAST_FIRED: Cell<usize> = const { Cell::new(0) };
-}
-
-/// A Problem build's document-pass settings and counts. Only build-owned
-/// flattening sites consult this scope.
-pub(crate) struct Scope {
-    previous: Option<bool>,
-    previous_fired: usize,
-}
-
-impl Scope {
-    pub(crate) fn enter(switches: crate::passes::PassSwitches) -> Scope {
-        let lower = switches.on(crate::passes::Pass::PowerLowering);
-        Scope {
-            previous: SCOPE.with(|s| s.replace(Some(lower))),
-            previous_fired: LAST_FIRED.with(|c| c.replace(0)),
-        }
-    }
-}
-
-impl Drop for Scope {
-    fn drop(&mut self) {
-        SCOPE.with(|s| s.set(self.previous));
-        LAST_FIRED.with(|c| c.set(self.previous_fired));
-    }
-}
-
-/// A copy of `flat`, a system a caller flattened, with the pass applied, when
-/// the open build's scope asks for it and the system has a power to rewrite.
-pub(crate) fn lowered_copy(flat: &FlattenedSystem) -> Option<FlattenedSystem> {
-    if SCOPE.with(Cell::get) != Some(true) {
-        return None;
-    }
-    let mut copy = flat.clone();
-    let n = lower_flattened(&mut copy);
-    LAST_FIRED.with(|c| c.set(c.get().max(n)));
-    (n > 0).then_some(copy)
-}
-
-/// Flatten for a Problem build and apply its document pass before compiling.
-pub(crate) fn flatten_for_build(
-    file: &crate::EsmFile,
-) -> Result<FlattenedSystem, crate::flatten::FlattenError> {
-    let mut flat = crate::flatten::flatten(file)?;
-    if SCOPE.with(Cell::get) == Some(true) {
-        let n = lower_flattened(&mut flat);
-        LAST_FIRED.with(|c| c.set(c.get().max(n)));
-    }
-    Ok(flat)
-}
-
-/// How many powers the pass rewrote in the largest system flattened on this
-/// thread since the scope opened.
-pub(crate) fn last_fired() -> usize {
-    LAST_FIRED.with(Cell::get)
 }
 
 #[cfg(test)]

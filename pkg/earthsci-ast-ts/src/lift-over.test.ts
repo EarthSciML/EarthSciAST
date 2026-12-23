@@ -454,4 +454,184 @@ describe('mount-edge lift_over', () => {
       ),
     ).toThrow(expect.objectContaining({ code: 'lift_over_unsupported' }))
   })
+
+  // esm-spec §4.3.2: a `makearray` region value of lower rank than its region
+  // covers the region's non-singleton axes; one with a literal output index
+  // counts it. Lifted, every region value is read at the cell on every axis:
+  // one named output loop for the lifted axis and one per axis of the variable.
+  for (const columns of [1, 3]) {
+    it(`lifts region values of both §4.3.2 forms over ${columns} column(s)`, () => {
+      const file = loadPath(`${fixture}/region-forms-host-${columns}.esm`, {
+        onUnitWarning: () => {},
+      })
+      resolveSubsystemRefsSync(file, fixture)
+      const equations = model(file, 'Col').equations
+      for (const name of ['m', 'f', 'c']) {
+        const rhs = equations.find((e) => e.lhs === name)!.rhs as ExpressionNode
+        expect(rhs.op).toBe('makearray')
+        for (const [i, value] of (rhs.values as ExpressionNode[]).entries()) {
+          const outputs = value.output_idx as unknown[]
+          expect(outputs).toHaveLength(3)
+          expect(outputs.every((o) => typeof o === 'string')).toBe(true)
+          expect((rhs.regions as unknown[][])[i][0]).toEqual([1, columns])
+        }
+        const [first, second] = rhs.values as ExpressionNode[]
+        if (name === 'm') {
+          expect(first.output_idx![2]).toBe(second.output_idx![2])
+        }
+        if (name === 'f') {
+          expect(first.output_idx!.map((loop) => first.ranges![String(loop)])).toEqual([
+            { from: 'x' },
+            [1, 1],
+            { from: 'sp' },
+          ])
+        }
+      }
+    })
+  }
+
+  it('preserves literal slots and gathers a nested single-species region at its offset', () => {
+    const file = loadPath(`${fixture}/region-forms-single-species-host.esm`, {
+      onUnitWarning: () => {},
+    })
+    resolveSubsystemRefsSync(file, fixture)
+    const equations = model(file, 'Col').equations
+    const f = equations.find((e) => e.lhs === 'f')!.rhs as ExpressionNode
+    const [face] = f.values as ExpressionNode[]
+    expect(face.output_idx!.map((loop) => face.ranges![String(loop)])).toEqual([
+      { from: 'x' },
+      [1, 1],
+      { from: 'sp' },
+    ])
+
+    const g = equations.find((e) => e.lhs === 'g')!.rhs as ExpressionNode
+    const [column, level, species] = g.output_idx!
+    const [, regions] = (g.expr as ExpressionNode).args as [number, ExpressionNode]
+    const [, interior, boundary] = regions.args as ExpressionNode[]
+    expect(interior).toEqual({
+      op: 'index',
+      args: ['a', column, { op: 'max', args: [1, { op: '+', args: [level, -1] }] }, 1],
+    })
+    expect(boundary).toMatchObject({
+      op: 'ifelse',
+      args: [
+        expect.anything(),
+        { op: '*', args: [3, { op: 'index', args: ['a', column, 1, species] }] },
+        0,
+      ],
+    })
+  })
+
+  for (const [name, reason] of [
+    ['higher-rank', 'rank 3 fills a region of rank 2'],
+    ['count-mismatch', '2 non-singleton axes'],
+  ]) {
+    it(`refuses a region value that does not fit (${name})`, () => {
+      const file = loadPath(`${fixture}/region-forms-refused-${name}-host.esm`, {
+        onUnitWarning: () => {},
+      })
+      expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
+        expect.objectContaining({
+          code: 'lift_over_unsupported',
+          message: expect.stringContaining(reason),
+        }),
+      )
+    })
+  }
+
+  // esm-spec §4.7 item 2: `index(E, s…)` at a lifted cell is `E` with that
+  // cell's inputs, indexed on `E`'s own axes. An index into a makearray of
+  // scalar values keeps the makearray, its regions unchanged, each value read
+  // at the cell; a whole array read as an operand is read over its own axes.
+  for (const columns of [1, 3]) {
+    it(`reads an index into an expression at the cell over ${columns} column(s)`, () => {
+      const file = loadPath(`${fixture}/index-forms-host-${columns}.esm`, {
+        onUnitWarning: () => {},
+      })
+      resolveSubsystemRefsSync(file, fixture)
+      const equations = model(file, 'Col').equations
+      const rhs = (name: string) => equations.find((e) => e.lhs === name)!.rhs as ExpressionNode
+      const p = rhs('p')
+      expect(p.output_idx).toHaveLength(3)
+      const read = p.expr as ExpressionNode
+      expect(read.op).toBe('index')
+      const [base, subscript] = read.args as [ExpressionNode, unknown]
+      expect(base.op).toBe('makearray')
+      expect(base.regions).toEqual([[[1, 1]], [[2, 2]]])
+      expect(subscript).toBe('s')
+      const [x] = p.output_idx as string[]
+      expect(JSON.stringify(base.values)).toContain(`"args":["a","${x}","k",1]`)
+      // An elementwise operation over arrays of the subscripts' rank: the index read
+      // operand by operand, `index(a*a+1, k, s)` as `index(a, x, k, s)*index(a, x, k, s)+1`.
+      const e = rhs('e').expr as ExpressionNode
+      expect(e.op).toBe('+')
+      expect(JSON.stringify(e)).toContain(`{"op":"index","args":["a","${x}","k","s"]}`)
+      expect(JSON.stringify(e)).not.toContain('"op":"faq"')
+    })
+  }
+
+  // An elementwise operation is read operand by operand only where that keeps
+  // its meaning: one subscript back (`index(a + 1, k - 1)`) reads the computed
+  // array's zero ghost at `k = 1` (esm-spec §4.3.3), so the base stays an
+  // array read at the cell.
+  it('does not take apart an index off its axes', () => {
+    const file = loadPath(`${fixture}/index-shift-host.esm`, { onUnitWarning: () => {} })
+    resolveSubsystemRefsSync(file, fixture)
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    const read = rhs.expr as ExpressionNode
+    expect(read.op).toBe('index')
+    expect((read.args[0] as ExpressionNode).op).toBe('+')
+  })
+
+  it.each([
+    { range: [0, 2], op: 'index' },
+    { range: [1, 2, 5], op: 'index' },
+    { range: [1, 1, 3], op: '+' },
+    { range: [3, -1, 1], op: '+' },
+  ])('uses inline range $range to prove gather bounds', ({ range, op }) => {
+    const file = mount(
+      {
+        ...host,
+        index_sets: { x: interval(1) },
+        models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { lev: interval(3) },
+          models: {
+            Col: {
+              variables: {
+                a: { ...parameter, shape: ['lev'], default: [2, 4, 8] },
+                y: { ...unknown, shape: ['lev'] },
+              },
+              equations: [
+                {
+                  lhs: 'y',
+                  rhs: {
+                    op: 'faq',
+                    args: ['a'],
+                    output_idx: ['k'],
+                    ranges: { k: range },
+                    expr: { op: 'index', args: [{ op: '+', args: ['a', 1] }, 'k'] },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    )
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    expect((rhs.expr as ExpressionNode).op).toBe(op)
+  })
+
+  it('still refuses a nested makearray whose rank is not the result rank', () => {
+    const file = loadPath(`${fixture}/index-forms-refused-nested-rank-host.esm`, {
+      onUnitWarning: () => {},
+    })
+    expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
+      expect.objectContaining({ code: 'lift_over_unsupported' }),
+    )
+  })
 })

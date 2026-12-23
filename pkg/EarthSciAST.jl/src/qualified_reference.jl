@@ -58,7 +58,10 @@ form a path through the subsystem hierarchy.
 ## Throws
 - `QualifiedReferenceError` if reference cannot be resolved
 """
-function resolve_qualified_reference(esm_file::EsmFile, reference::String)::ReferenceResolution
+resolve_qualified_reference(esm_file::EsmFile, reference::String)::ReferenceResolution =
+    _resolve_qualified_reference(esm_file, reference, nothing)
+
+function _resolve_qualified_reference(esm_file::EsmFile, reference::String, members)::ReferenceResolution
     if isempty(reference)
         throw(QualifiedReferenceError("Empty reference string", reference, String[], ERROR_CODES.INVALID_REFERENCE_SYNTAX))
     end
@@ -100,7 +103,18 @@ function resolve_qualified_reference(esm_file::EsmFile, reference::String)::Refe
     end
 
     # Validate that the variable exists in the final system
-    if !variable_exists_in_system(current_system, variable_name)
+    exists = if members !== nothing && current_system isa ReactionSystem
+        member = get(members, reference, nothing)
+        # Invalid dotted keys or duplicate roots can shadow the walked
+        # declaration in the index. Keep the resolver's precedence in that case.
+        member !== nothing && (
+            (member.owner === current_system && member.decl.name == variable_name) ||
+                variable_exists_in_system(current_system, variable_name)
+        )
+    else
+        variable_exists_in_system(current_system, variable_name)
+    end
+    if !exists
         throw(QualifiedReferenceError("Variable '$(variable_name)' not found in system", reference, system_path, ERROR_CODES.UNDEFINED_VARIABLE))
     end
 

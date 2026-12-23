@@ -1,5 +1,6 @@
 //! Variable bounds, `lb` / `ub` on a model variable (esm-spec §6.3.2):
-//! round-trip, the four `validate` rules, the esm 2.1.0 version gate, and
+//! round-trip, the four `validate` rules, the esm 2.1.0 and 2.7.0 version
+//! gates, and
 //! flattening's renaming of a reference bound (esm-libraries-spec §4.7.5).
 
 use earthsci_ast::{
@@ -199,8 +200,108 @@ fn version_gate_reads_each_files_own_version() {
     );
 }
 
+/// A bound in the expression form arrives at esm 2.7.0 (esm-spec §6.3.2
+/// "Version gate"): the shared fixture is refused at the expression's own
+/// pointer, while numbers and single names still need only 2.1.0.
+#[test]
+fn version_gate_rejects_expression_bounds_below_2_7_0() {
+    let err = load_path(tests_dir().join("invalid/variable_bound_expression_version_too_old.esm"))
+        .expect_err("a 2.6.0 document with an expression bound is refused");
+    let msg = err.to_string();
+    assert!(msg.contains("[variable_bounds_version_too_old]"), "{msg}");
+    assert!(msg.contains("/models/M/variables/x/ub"), "{msg}");
+    assert!(msg.contains("2.7.0"), "{msg}");
+
+    let escaped = doc(
+        "2.6.0",
+        json!({"M/~":{"subsystems":{"S/~":{"variables":{
+            "NO/NO2":{"ub":{"op":"+","args":[1,2]}}
+        }}}}}),
+    );
+    let err = load_string(&escaped).expect_err("old version with escaped variable path");
+    assert!(
+        err.to_string()
+            .contains("/models/M~1~0/subsystems/S~1~0/variables/NO~1NO2/ub"),
+        "{err}"
+    );
+
+    let models = |ub: Value| {
+        json!({"M": {
+            "variables": {
+                "x": {"type": "unknown", "default": 1.0, "ub": ub, "lb": 0},
+                "x_max": {"type": "parameter", "default": 2.0}
+            },
+            "equations": [decay("x")]
+        }})
+    };
+    load_string(&doc("2.6.0", models(json!("x_max"))))
+        .expect("a 2.6.0 document with number and name bounds loads");
+    let expr = json!({"op": "*", "args": [2, "x_max"]});
+    let err = load_string(&doc("2.6.0", models(expr.clone())))
+        .expect_err("2.6.0 expression bound refused");
+    assert!(
+        err.to_string().contains("/models/M/variables/x/ub"),
+        "{err}"
+    );
+    load_string(&doc("2.7.0", models(expr))).expect("2.7.0 loads an expression bound");
+}
+
+/// Each file is judged by its own version for the expression form too, and a
+/// resolved document that came to hold an expression bound through a mount
+/// is saved as 2.7.0 (esm-spec §4.7 "Save-time version floors").
+#[test]
+fn expression_bound_gate_reads_each_files_own_version_and_floors_the_save() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("variable_bound_expression_mount");
+    std::fs::create_dir_all(&dir).unwrap();
+    let leaf = doc(
+        "2.7.0",
+        json!({"Leaf": {"variables": {
+                "y": {"type": "unknown", "default": 1.0,
+                      "ub": {"op": "*", "args": [2, "y_max"]}},
+                "y_max": {"type": "parameter", "default": 2.0}
+            },
+            "equations": [decay("y")]}}),
+    );
+    std::fs::write(dir.join("leaf.esm"), &leaf).unwrap();
+    let root = doc(
+        "2.1.0",
+        json!({"M": {"variables": {"x": {"type": "unknown", "default": 1.0, "lb": 0}},
+            "equations": [decay("x")],
+            "subsystems": {"L": {"ref": "./leaf.esm"}}}}),
+    );
+    std::fs::write(dir.join("root.esm"), &root).unwrap();
+    let loaded = load_path(dir.join("root.esm"))
+        .expect("a 2.1.0 root mounts a 2.7.0 leaf with an expression bound");
+    let emitted = to_json(&loaded).unwrap();
+    let reloaded = load_string(&emitted).expect("the emitted resolved document reloads");
+    assert_eq!(reloaded.esm, "2.7.0");
+    assert_eq!(loaded.esm, "2.1.0", "emit does not change the loaded file");
+
+    let mut raw = serde_json::from_str(&root.replace("\"2.1.0\"", "\"2.6.0\"")).unwrap();
+    earthsci_ast::resolve_subsystem_refs_raw(&mut raw, &dir).unwrap();
+    assert_eq!(raw["esm"], "2.6.0");
+    let emitted =
+        earthsci_ast::extension::lower_expression_templates::emit_document(&raw, &dir).unwrap();
+    let reloaded = load_string(
+        &earthsci_ast::extension::lower_expression_templates::emit_esm_string(&emitted),
+    )
+    .expect("the reference-preserving emission reloads");
+    assert_eq!(reloaded.esm, "2.7.0");
+
+    std::fs::write(dir.join("leaf.esm"), leaf.replace("\"2.7.0\"", "\"2.6.0\"")).unwrap();
+    let root_new = root.replace("\"2.1.0\"", "\"2.7.0\"");
+    std::fs::write(dir.join("root.esm"), &root_new).unwrap();
+    let err = load_path(dir.join("root.esm"))
+        .expect_err("a 2.6.0 leaf with an expression bound is refused");
+    let msg = err.to_string();
+    assert!(msg.contains("variable_bounds_version_too_old"), "{msg}");
+    assert!(msg.contains("2.7.0"), "{msg}");
+}
+
+/// Validate `models` in a document at the current version, so every bound
+/// form loads (the expression form needs esm 2.7.0).
 fn validate_models(models: Value) -> Vec<StructuralError> {
-    let file = load_string(&doc("2.1.0", models)).expect("loads");
+    let file = load_string(&doc(earthsci_ast::SCHEMA_VERSION, models)).expect("loads");
     errors_of(&file)
 }
 
@@ -244,7 +345,7 @@ fn rules_apply_inside_a_subsystem_with_its_pointer() {
 }
 
 #[test]
-fn dotted_references_resolve_by_scope_precedence() {
+fn dotted_references_resolve_by_their_first_segment() {
     // `Sub.cap` is relative to M's own subsystem; `N.cap` is a top-level
     // path; a subsystem reaches its parent's sibling model by top-level path.
     let errs = validate_models(json!({
@@ -400,4 +501,127 @@ fn a_scaled_replacement_leaves_an_expression_bound() {
         }
         other => panic!("expected an expression bound, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// esm-spec §6.3.2 expression form (Q-151): a bound may be any expression,
+// its free references read in the declaring component's scope (Q-150).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_expression_bound_loads_validates_flattens_and_round_trips() {
+    let rel = "valid/variable_bound_expression.esm";
+    let text = read(rel);
+    let authored: Value = serde_json::from_str(&text).unwrap();
+    let file = load_string(&text).unwrap_or_else(|e| panic!("{rel} must load: {e}"));
+    let errs = errors_of(&file);
+    assert!(errs.is_empty(), "{errs:?}");
+    let emitted: Value = serde_json::from_str(&to_json(&file).unwrap()).unwrap();
+    assert_eq!(bounds_in(&emitted), bounds_in(&authored));
+
+    let flat = flatten(&file).expect("flattens");
+    let ub = flat.state_variables["MESA.E_NaCl"].ub.clone();
+    let Some(VariableBound::Expression(e)) = ub else {
+        panic!("the expression bound stays an expression: {ub:?}");
+    };
+    assert_eq!(
+        crate::common::canon(&e),
+        json!({"op": "*", "args": [0.9, "MESA.E_NaCl_max"]})
+    );
+    let theta = &flat.parameters["MESA.theta"];
+    assert_eq!(
+        theta.ub,
+        Some(VariableBound::Reference("MESA.theta_hi".into()))
+    );
+    let Some(VariableBound::Expression(lb)) = &theta.lb else {
+        panic!("{:?}", theta.lb);
+    };
+    assert_eq!(
+        crate::common::canon(lb),
+        json!({"op": "-", "args": ["MESA.theta_hi", {"op": "*", "args": [0.5, "MESA.theta_hi"]}]})
+    );
+}
+
+#[test]
+fn every_free_reference_of_an_expression_bound_is_checked() {
+    let errs = validate_models(json!({"M": {
+        "variables": {
+            "x": {"type": "unknown", "default": 1.0,
+                  "lb": {"op": "-", "args": ["cap", "nope"]},
+                  "ub": {"op": "*", "args": [2, "x"]}},
+            "y": {"type": "unknown", "default": 1.0,
+                  "ub": {"op": "+", "args": ["cap", "t"]}},
+            "cap": {"type": "parameter", "default": 1.0}
+        },
+        "equations": [decay("x"), decay("y")]
+    }}));
+    let got: Vec<(String, String, Value)> = errs
+        .iter()
+        .map(|e| (e.code.to_string(), e.path.clone(), e.details.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                "undefined_variable".into(),
+                "/models/M/variables/x/lb".into(),
+                json!({"variable": "nope", "bound": "lb"})
+            ),
+            (
+                "variable_bound_circular".into(),
+                "/models/M/variables/x/ub".into(),
+                json!({"variable": "x", "bound": "ub", "reference": "x"})
+            ),
+        ],
+        "the independent variable `t` resolves in a bound as in an equation"
+    );
+}
+
+#[test]
+fn an_expression_bound_into_a_shaped_variable_checks_its_shape() {
+    let file = load_string(
+        &json!({
+            "esm": "2.7.0",
+            "metadata": {"name": "B"},
+            "index_sets": {"salt": {"kind": "interval", "size": 2}},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "default": 1.0,
+                          "ub": {"op": "*", "args": [0.5, "cap"]}},
+                    "cap": {"type": "parameter", "shape": ["salt"], "default": [1.0, 2.0]}
+                },
+                "equations": [decay("x")]
+            }}
+        })
+        .to_string(),
+    )
+    .expect("loads");
+    let errs: Vec<_> = errors_of(&file)
+        .into_iter()
+        .filter(|e| e.path.contains("/ub"))
+        .collect();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].code.to_string(), "variable_bound_shape_mismatch");
+    assert_eq!(
+        errs[0].details,
+        json!({"variable": "x", "bound": "ub", "reference": "cap"})
+    );
+}
+
+/// A dotted reference whose first segment is a subsystem key of the declaring
+/// component is read below it only (esm-spec §4.6), even when the same path
+/// read from the top level would resolve.
+#[test]
+fn a_bound_headed_by_a_local_subsystem_never_falls_back_to_the_top_level() {
+    let errs = validate_models(json!({
+        "M": {
+            "variables": {"x": {"type": "unknown", "default": 1.0, "ub": "S.cap"}},
+            "equations": [decay("x")],
+            "subsystems": {"S": {"variables": {}, "equations": []}}
+        },
+        "S": {"variables": {"cap": {"type": "parameter", "default": 3.0}}, "equations": []}
+    }));
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].code.to_string(), "undefined_variable");
+    assert_eq!(errs[0].path, "/models/M/variables/x/ub");
 }

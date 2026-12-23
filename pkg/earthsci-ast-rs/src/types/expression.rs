@@ -308,6 +308,40 @@ pub fn region_is_empty(pairs: impl IntoIterator<Item = [i64; 2]>) -> bool {
     pairs.into_iter().any(|[start, stop]| stop < start)
 }
 
+/// Which axes of a `makearray` region an array-valued region value covers,
+/// from the value's rank and which of the region's axes are singletons
+/// (one element) — esm-spec §4.3.2: "an array-valued expression must match
+/// the region's shape (excluding singleton dimensions)". A value of the
+/// region's rank covers every axis in order; a literal output index of a
+/// `faq` counts toward its rank. A value of lower rank covers the region's
+/// non-singleton axes in order, and must have one dimension per such axis.
+/// The evaluators place a value by this rule (checking extents too), and the
+/// lift over horizontal axes (§4.7) reads it at the cell by the same rule.
+pub(crate) fn region_value_cover(
+    value_rank: usize,
+    singleton: &[bool],
+) -> Result<smallvec::SmallVec<[bool; 4]>, String> {
+    let rank = singleton.len();
+    if value_rank == rank {
+        return Ok(smallvec::SmallVec::from_elem(true, rank));
+    }
+    let free = singleton.iter().filter(|&&s| !s).count();
+    if value_rank > rank {
+        return Err(format!(
+            "an array region value of rank {value_rank} fills a region of rank {rank} \
+             (§4.3.2: it must match the region's shape, singleton axes excluded)"
+        ));
+    }
+    if value_rank != free {
+        return Err(format!(
+            "an array region value of rank {value_rank} fills a region of rank {rank} with \
+             {free} non-singleton axes (§4.3.2: a value of lower rank covers exactly the \
+             region's non-singleton axes)"
+        ));
+    }
+    Ok(singleton.iter().map(|&s| !s).collect())
+}
+
 /// [`region_is_empty`] of a region as written: a bound still symbolic is
 /// not known empty.
 #[must_use]

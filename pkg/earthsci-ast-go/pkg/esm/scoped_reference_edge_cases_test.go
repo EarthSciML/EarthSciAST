@@ -166,7 +166,9 @@ func TestValidationWithComplexScopedReferences(t *testing.T) {
 				Subsystems: map[string]any{
 					"DeepNest": map[string]any{
 						"variables": map[string]any{
-							"z": map[string]any{"type": "unknown"},
+							// A parameter: a subsystem unknown counts toward
+							// ModelB's equation balance (esm-spec §4.9.4).
+							"z": map[string]any{"type": "parameter"},
 						},
 					},
 				},

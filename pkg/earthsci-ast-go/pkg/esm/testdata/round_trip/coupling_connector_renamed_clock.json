@@ -9,7 +9,7 @@
     },
     "B": {
       "variables": {"v": {"type": "unknown", "units": "1", "default": 0}},
-      "equations": []
+      "equations": [{"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": 0}]
     }
   },
   "coupling": [{

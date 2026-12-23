@@ -106,7 +106,7 @@ end
             "faq", ESM.ASTExpr[]; output_idx = Any["i"], expr_body = body,
             ranges = Dict("i" => [1, 2], "k" => [1, 3]), reduce = "+"
         )
-        m = ESM.Model(vars, [ESM.Equation(_ao1(_Didx("y", _v("i")), "i", 1, 2), rhs)])
+        m = ESM.Model(vars, [ESM.Equation(_ao1(_Didx("y", _v("i")), "i", 1, 2), rhs), _held_1d("x", 3)])
         A = [1.0 2.0 3.0; 4.0 5.0 6.0]
         ics = Dict(
             "M.y[1]" => 0.0, "M.y[2]" => 0.0,
@@ -120,6 +120,7 @@ end
         # A constant-bound contraction is unrolled onto the affine path by default
         # (acc kernel); either array-kernel flavour satisfies the whole-array intent.
         @test d.n_acc_kernels >= 1
+        @test [r.tier for r in rep.compiler_report.rules if startswith(r.rule, "D(M.y)[")] == [:affine]
         @test d.n_scalar_entries == 0
         du = similar(u0); f!(du, u0, p, 0.0)
         @test isapprox(du[vmap["M.y[1]"]], 6.0; rtol = 1.0e-12)

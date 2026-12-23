@@ -1676,6 +1676,21 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
                 )
 
 
+def coupling_named_components(doc: Any) -> set[str]:
+    """The top-level components a ``coupling`` entry names, by the first
+    segment of each name in its ``systems``, ``from`` and ``to`` (esm-spec
+    §4.9.4, Q-153): their equations balance only after composition, and a
+    subsystem of one may read names the coupling supplies. ``doc`` is a raw
+    document or a parsed :class:`~earthsci_ast.esm_types.EsmFile`."""
+    named: set[str] = set()
+    for entry in _field(doc, "coupling") or []:
+        names = [*(_field(entry, "systems") or [])]
+        for key in ("from", "to", "from_var", "to_var"):
+            names.append(_field(entry, key))
+        named.update(n.split(".", 1)[0] for n in names if isinstance(n, str))
+    return named
+
+
 def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
     """Build symbol tables for all systems and global symbols in the file."""
     models = {}
@@ -1721,11 +1736,10 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
     # index-set / coordinate name — §5.3), and a coupling edge's
     # `config.callback_variables`, which a callback INJECTS into the target
     # system (§4.9.5 row (k); `tests/coupling/callback_examples.esm`).
-    global_symbols = set(_BUILTIN_SYMBOLS) | _implicit_document_symbols(data)
-    for m in models.values():
-        global_symbols.update(m.keys())
-    for rs in reaction_systems.values():
-        global_symbols.update(rs.keys())
+    #
+    # `document_symbols` is the part of it no component declares: what a bare
+    # name in a subsystem may name besides the subsystem's own variables (§4.6).
+    document_symbols = set(_BUILTIN_SYMBOLS) | _implicit_document_symbols(data)
     for c in data.get("coupling", []) or []:
         if not isinstance(c, dict):
             continue
@@ -1734,8 +1748,13 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
             if isinstance(name, str):
                 # A callback variable may be injected under a bare or a qualified
                 # name; register both spellings' tail so either resolves.
-                global_symbols.add(name)
-                global_symbols.add(name.split(".")[-1])
+                document_symbols.add(name)
+                document_symbols.add(name.split(".")[-1])
+    global_symbols = set(document_symbols)
+    for m in models.values():
+        global_symbols.update(m.keys())
+    for rs in reaction_systems.values():
+        global_symbols.update(rs.keys())
 
     # A data source is NOT a system from 1.0.0: it is not a coupling endpoint,
     # not a subsystem, and not a path root in a scoped reference. It contributes
@@ -1746,9 +1765,49 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
         "reaction_systems": reaction_systems,
         "data_sources": set(data.get("data_sources") or {}),
         "global_symbols": global_symbols,
+        "document_symbols": document_symbols,
         "all_systems": set(models.keys()) | set(reaction_systems.keys()),
         "ref_systems": ref_systems,
     }
+
+
+def local_scoped_ref_problem(
+    component: Any, owner: str, ref: str, list_members: dict[int, set[str]]
+) -> str | None:
+    """Why ``ref``, written in ``component`` (named ``owner``) with a first
+    segment that is one of ``component``'s own subsystem keys, does not
+    resolve; ``None`` when it does or cannot be decided yet.
+
+    esm-spec §4.6, "References inside a component": such a reference is
+    relative to the component. The walk descends ``subsystems`` one segment at
+    a time from ``component`` and the last segment must be a variable, species
+    or parameter of the subsystem it reaches. It never falls back to the top
+    level, so a top-level system spelled like the subsystem is not consulted. A
+    walk that reaches a mount the loader has not resolved (``{"ref": ...}``) is
+    undecided. ``component`` is raw or typed. ``list_members`` indexes typed
+    declaration lists for the duration of one validation or flatten pass.
+    """
+    *path, var = ref.split(".")
+    node, at = component, owner
+    for seg in path:
+        subs = _field_of(node, "subsystems")
+        sub = subs.get(seg) if isinstance(subs, dict) else None
+        if sub is None:
+            return f"'{seg}' is not a subsystem of '{at}'"
+        if isinstance(sub, dict) and "ref" in sub:
+            return None
+        node, at = sub, f"{at}.{seg}"
+    for field in ("variables", "species", "parameters"):
+        declarations = _field_of(node, field)
+        if isinstance(declarations, dict) and var in declarations:
+            return None
+        if isinstance(declarations, (list, tuple)):
+            key = id(declarations)
+            if key not in list_members:
+                list_members[key] = set(_declared_keys(declarations))
+            if var in list_members[key]:
+                return None
+    return f"'{'.'.join(path)}' is a subsystem of '{owner}', which declares no '{var}'"
 
 
 def _resolve_scoped_ref(ref: str, tables: dict[str, Any]) -> tuple:
@@ -1802,12 +1861,17 @@ def _resolve_scoped_ref(ref: str, tables: dict[str, Any]) -> tuple:
     return (system, var, "no_var")
 
 
-def _model_template_registry(data: dict[str, Any], model: dict[str, Any]) -> dict[str, Any]:
+def _model_template_registry(
+    data: dict[str, Any], model: dict[str, Any], ancestors: tuple[dict[str, Any], ...] = ()
+) -> dict[str, Any]:
     """The expression-template registry VISIBLE to a model's expressions on the
     resolved document (§9.7 machinery already folded imports in): the top-level
-    ``expression_templates`` block with the model's own block layered over it."""
+    ``expression_templates`` block, then each enclosing model's (``ancestors``,
+    outermost first, for an inline subsystem), with the model's own block
+    layered over them."""
     registry: dict[str, Any] = {}
-    for block in (data.get("operators"), model.get("operators")):
+    blocks = (data.get("operators"), *(a.get("operators") for a in ancestors))
+    for block in (*blocks, model.get("operators")):
         if isinstance(block, dict):
             registry.update({k: v for k, v in block.items() if isinstance(v, dict)})
     return registry
@@ -1984,15 +2048,42 @@ def _check_variable_references(
     references (esm-spec §5).
     """
     global_symbols = tables["global_symbols"]
+    coupled = coupling_named_components(data)
+    list_members: dict[int, set[str]] = {}
     parameter_suffixes: set[str] | None = None
-    for m, sites in _component_reference_sites(data):
+    has_mounts: bool | None = None
+    # The template pass resolves a call against the component's registry, which
+    # a subsystem inherits from its parent; it stays on the top level.
+    for owner, m, sites, ancestors in _component_reference_sites(
+        data, nested=template_sites is None
+    ):
         subsystems = m.get("subsystems") or {}
+        # A component's own declarations: what a bare name in it names (§4.6).
+        # A subsystem's are not in `global_symbols`, which holds the top level.
+        own_symbols = set(m.get("variables") or {})
+        # A bare name in a subsystem names one of its own variables or a
+        # document-level symbol, never its parent's (§4.6). A subsystem of a
+        # model a coupling entry names keeps the top-level reading, since the
+        # coupling may supply its names (as flatten's own check does).
+        if ancestors and owner.split(".", 1)[0] not in coupled:
+            shared_scope = tables["document_symbols"]
+        else:
+            shared_scope = global_symbols
         # Literal-only template params (§9.3 `enum` args): a call-site STRING
         # binding for one is an enum symbol, not a reference — strip
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
-        literal_map = _literal_param_map(_model_template_registry(data, m))
+        literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
         for location, expr, check_bare, phrase, extra in sites:
+            if phrase == "assertion reference expression":
+                # The assertion runner binds standalone aliases in the resolved
+                # tree. A pending mount can also supply aliases in expressions.
+                if isinstance(expr, str):
+                    continue
+                if has_mounts is None:
+                    has_mounts = _has_unmounted_refs(data)
+                if has_mounts:
+                    continue
             if template_sites is not None:
                 if not _contains_template_reference(expr):
                     continue
@@ -2004,7 +2095,7 @@ def _check_variable_references(
                 expr = _strip_literal_bindings(expr, literal_map)
             refs = (
                 [expr]
-                if template_sites is not None and isinstance(expr, str)
+                if isinstance(expr, str)
                 else _walk_expression_strings(expr, set() if template_sites is not None else None)
             )
             for ref in refs:
@@ -2037,16 +2128,36 @@ def _check_variable_references(
                         continue
                 if "." in ref:
                     # A ref whose HEAD is a SUBSYSTEM of the current model is
-                    # subsystem-LOCAL dot-notation, not a `System.var` reference.
-                    # A pure-I/O data-loader mounted as a subsystem (RFC
-                    # pure-io-data-loaders §4.3) is consumed by the owning model's
-                    # own equations this way — `raw.elevation` for
-                    # `models.<mname>.subsystems.raw` — and flatten lowers it to
-                    # the observed `<mname>.raw.elevation`. Its target lives in the
-                    # mounted file, so it is deferred to flatten. This holds at ANY
-                    # depth (`raw.grid.elevation`), so the HEAD — not a fixed part
-                    # count — is what decides it.
+                    # relative to the model (esm-spec §4.6, "References inside a
+                    # component"): it is walked below the model only, at any
+                    # depth, and never falls back to the top level. A pure-I/O
+                    # data-loader mounted as a subsystem (RFC pure-io-data-loaders
+                    # §4.3) is consumed this way — `raw.elevation` for
+                    # `models.<mname>.subsystems.raw` — and a walk that reaches a
+                    # mount the loader has not resolved yet is deferred.
                     if ref.split(".")[0] in subsystems:
+                        # Checked at every site the component carries: its
+                        # equations, its variables' `update` expressions, its
+                        # events and its guesses (esm-spec §4.6, Q-150). An
+                        # inline-test assertion is resolved by the build's own
+                        # owner-relative suffix rule, so it is left to it.
+                        problem = (
+                            local_scoped_ref_problem(m, owner, ref, list_members)
+                            if not (phrase or "").startswith("assertion")
+                            else None
+                        )
+                        if problem is not None:
+                            errors.append(
+                                (
+                                    "unresolved_scoped_ref",
+                                    _pointer(location),
+                                    f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                                    {
+                                        "variable": ref,
+                                        **{k: v for k, v in extra.items() if k == "equation_index"},
+                                    },
+                                )
+                            )
                         continue
                     # Arbitrary depth (§4.6): _resolve_scoped_ref decides the
                     # depth-2 case and defers deeper ones once their head names a
@@ -2061,7 +2172,7 @@ def _check_variable_references(
                             f"{location}: reference '{ref}' — variable '{var}' not found "
                             f"in system '{system}'"
                         )
-                elif check_bare and ref not in global_symbols:
+                elif check_bare and ref not in own_symbols and ref not in shared_scope:
                     # Report against the field that actually CARRIES the defect, in
                     # the corpus-pinned message/details shape. `details.variable` is
                     # the settled key across bindings (CONFORMANCE_SPEC row (j)).
@@ -2639,16 +2750,38 @@ def _test_reference_sites(component: dict[str, Any], location: str):
                     )
 
 
-def _component_reference_sites(data: dict[str, Any]):
-    """Yield ``(component, sites)`` for every component whose expressions the
-    reference-integrity check walks: each model's full site list, and each
-    reaction system's sites outside its reaction rates."""
+def _component_reference_sites(data: dict[str, Any], *, nested: bool = True):
+    """Yield ``(name, component, sites, ancestors)`` for every component whose
+    expressions the reference-integrity check walks: each model's full site
+    list (with its inline model subsystems' at every depth when ``nested``,
+    ``ancestors`` being the models that enclose one, outermost first), and
+    each reaction system's sites outside its reaction rates."""
     for mname, m in (data.get("models") or {}).items():
-        if isinstance(m, dict):
-            yield m, _model_expression_sites(m, mname)
+        if not isinstance(m, dict):
+            continue
+        if nested:
+            yield from _model_tree_reference_sites(m, mname, mname, ())
+        else:
+            yield mname, m, _model_expression_sites(m, mname), ()
     for rsname, rs in (data.get("reaction_systems") or {}).items():
         if isinstance(rs, dict):
-            yield rs, _reaction_system_expression_sites(rs, rsname)
+            yield rsname, rs, _reaction_system_expression_sites(rs, rsname), ()
+
+
+def _model_tree_reference_sites(
+    m: dict[str, Any], owner: str, location: str, ancestors: tuple[dict[str, Any], ...]
+):
+    """A model's sites and, at every depth, those of its inline model
+    subsystems (esm-spec §4.6: a reference in a subsystem is read in the
+    subsystem's own scope), each yielded with its dotted owner name. A mount
+    the loader has not resolved, and a reaction-system subsystem, are skipped."""
+    yield owner, m, _model_expression_sites(m, location), ancestors
+    for sname, sub in (m.get("subsystems") or {}).items():
+        if not isinstance(sub, dict) or "ref" in sub or "reactions" in sub or "species" in sub:
+            continue
+        yield from _model_tree_reference_sites(
+            sub, f"{owner}.{sname}", f"{location}/subsystems/{sname}", (*ancestors, m)
+        )
 
 
 def _pointer(location: str) -> str:
@@ -2873,16 +3006,22 @@ def _member_names(component: Any) -> list[str]:
     return [name for name, _ in _members(component)]
 
 
-def declared_scoped_members(document: Any, *, parameters_only: bool = False) -> dict[str, Any]:
+def declared_scoped_members(
+    document: Any, *, parameters_only: bool = False, mounts: set[str] | None = None
+) -> dict[str, Any]:
     """Every member of every top-level model and reaction system and of their
     subsystems at every depth, by full scoped name, mapped to its declaration:
     what a dotted reference can resolve to (esm-spec §4.6). A ``{"ref"}`` mount
-    edge not yet resolved contributes nothing. ``parameters_only`` restricts
-    the result to model and reaction system parameters."""
+    edge not yet resolved contributes nothing; when ``mounts`` is given, its
+    scoped path is added to it, so a caller can defer a name beneath it.
+    ``parameters_only`` restricts the result to model and reaction system
+    parameters."""
     out: dict[str, Any] = {}
 
     def walk(prefix: str, component: Any) -> None:
         if isinstance(component, Mapping) and "ref" in component:
+            if mounts is not None:
+                mounts.add(prefix)
             return
         for name, decl in _members(component, parameters_only=parameters_only):
             out.setdefault(f"{prefix}.{name}", decl)
@@ -3551,52 +3690,83 @@ def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -
             scan(rs["parameters"], f"/reaction_systems/{rname}/parameters", owner, "parameter")
 
 
-def _check_dotted_declaration_keys(data: dict[str, Any], errors: list) -> None:
-    """``dotted_declaration_key``: a key containing ``.`` in a map whose keys a
-    scoped reference walks (esm-spec §4.9.1.3).
+def _field_of(obj: Any, name: str) -> Any:
+    """``obj[name]`` on a raw document node, ``obj.name`` on a typed one, so a
+    check can read the loader's input and an in-memory :class:`EsmFile` alike."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _declared_keys(container: Any) -> list[str]:
+    """The keys of a declaration map: a raw or typed ``dict``'s keys, or the
+    ``name`` of each entry of a typed reaction system's species / parameter
+    list."""
+    if isinstance(container, dict):
+        return [str(k) for k in container]
+    if isinstance(container, (list, tuple)):
+        return [n for n in (getattr(x, "name", None) for x in container) if isinstance(n, str)]
+    return []
+
+
+#: Why a key a scoped reference walks cannot be used as a path segment, as
+#: ``(code, predicate, message suffix)`` (esm-spec §4.9.1.3, §4.9.1.6).
+_UNWALKABLE_KEY_RULES = (
+    (
+        ErrorCode.DOTTED_DECLARATION_KEY.value,
+        lambda key: "." in key,
+        "contains '.', which a scoped reference cannot reach",
+    ),
+    (
+        ErrorCode.EMPTY_DECLARATION_KEY.value,
+        lambda key: key == "",
+        "is empty, which is not a usable scoped path segment",
+    ),
+)
+
+
+def declaration_key_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
+    """Every key a scoped reference walks that cannot be one of its segments,
+    as ``(code, pointer, message, details)``: ``dotted_declaration_key`` for a
+    key containing ``.`` (esm-spec §4.9.1.3), ``empty_declaration_key`` for an
+    empty one (§4.9.1.6).
 
     A scoped reference is split on ``.`` and walked one segment at a time, so a
     key ``A.B`` can never be reached by it, and can collide with a path the walk
-    does reach (model ``A``'s subsystem ``B``). The walked maps are the
-    top-level ``models``, ``reaction_systems`` and ``coupling_roles``, and every
+    does reach (model ``A``'s subsystem ``B``); an empty key would need a path
+    that begins or ends with ``.``. The walked maps are the top-level
+    ``models``, ``reaction_systems`` and ``coupling_roles``, and every
     component's ``subsystems``, ``variables``, ``species`` and ``parameters`` at
     any depth. Index sets, operators, data sources, enums and metaparameters are
     not walked by scoped references, and an import prefix legitimately writes
     ``coarse.x`` into them, so they are not checked.
 
-    The schema refuses the same keys (``$defs/ComponentKey``); the loader runs
-    this check when the schema fails too (:func:`reject_dotted_declaration_keys`),
-    so the coded finding is reported either way.
+    ``doc`` is a raw document or a typed :class:`EsmFile`. The schema refuses
+    the same keys (``$defs/ComponentKey``); the loader runs this check when the
+    schema fails too (:func:`reject_unwalkable_names`), so the coded finding is
+    reported either way, and ``validate()`` and ``flatten`` run it on an
+    in-memory document.
     """
+    found: list[tuple[str, str, str, dict]] = []
 
     def esc(key: str) -> str:
         return key.replace("~", "~0").replace("/", "~1")
 
     def scan(container: Any, pointer: str, kind: str) -> None:
-        if not isinstance(container, dict):
-            return
         # Sorted, as in the reserved-name check, for one cross-binding order.
-        for name in sorted(container, key=str):
-            if "." in str(name):
-                errors.append(
-                    (
-                        f"{pointer}/{esc(str(name))}",
-                        f"{kind} key '{name}' contains '.', which a scoped reference cannot reach",
-                        {"name": str(name)},
-                    )
-                )
+        for name in sorted(_declared_keys(container)):
+            for code, applies, why in _UNWALKABLE_KEY_RULES:
+                if applies(name):
+                    label = f"{kind} key '{name}'" if name else f"{kind} key"
+                    found.append((code, f"{pointer}/{esc(name)}", f"{label} {why}", {"name": name}))
 
     def scan_component(component: Any, pointer: str) -> None:
-        if not isinstance(component, dict):
-            return
         for field, kind in (
             ("variables", "Variable"),
             ("species", "Species"),
             ("parameters", "Parameter"),
             ("subsystems", "Subsystem"),
         ):
-            scan(component.get(field), f"{pointer}/{field}", kind)
-        subsystems = component.get("subsystems")
+            scan(_field_of(component, field), f"{pointer}/{field}", kind)
+        subsystems = _field_of(component, "subsystems")
         if isinstance(subsystems, dict):
             for sname, sub in subsystems.items():
                 scan_component(sub, f"{pointer}/subsystems/{esc(str(sname))}")
@@ -3606,11 +3776,44 @@ def _check_dotted_declaration_keys(data: dict[str, Any], errors: list) -> None:
         ("reaction_systems", "Reaction system"),
         ("coupling_roles", "Coupling role"),
     ):
-        block = data.get(section)
+        block = _field_of(doc, section)
         scan(block, f"/{section}", kind)
         if section != "coupling_roles" and isinstance(block, dict):
             for name, component in block.items():
                 scan_component(component, f"/{section}/{esc(str(name))}")
+    return found
+
+
+def dotted_independent_variable_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
+    """``dotted_independent_variable`` (esm-spec §4.9.1.5), as
+    ``(code, pointer, message, details)``: a ``domain.independent_variable``
+    containing ``.``. Every flat name of a declared variable contains a ``.``
+    (§10.7), so a dotted time symbol could spell one. ``doc`` is a raw document
+    or a typed :class:`EsmFile`."""
+    name = _field_of(_field_of(doc, "domain"), "independent_variable")
+    if not isinstance(name, str) or "." not in name:
+        return []
+    return [
+        (
+            ErrorCode.DOTTED_INDEPENDENT_VARIABLE.value,
+            "/domain/independent_variable",
+            f"Independent variable '{name}' contains '.', which a flat variable name can spell",
+            {"name": name},
+        )
+    ]
+
+
+def unwalkable_name_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
+    """The names a scoped path cannot use, as ``(code, pointer, message,
+    details)``: :func:`declaration_key_findings` then
+    :func:`dotted_independent_variable_findings`. One list for the loader,
+    ``validate()`` and ``flatten``."""
+    return declaration_key_findings(doc) + dotted_independent_variable_findings(doc)
+
+
+def _check_unwalkable_names(data: dict[str, Any], errors: list) -> None:
+    """Append :func:`unwalkable_name_findings` for a raw document."""
+    errors.extend(unwalkable_name_findings(data))
 
 
 def duplicate_component_key_findings(
@@ -3646,19 +3849,17 @@ def _check_duplicate_component_keys(data: dict[str, Any], errors: list) -> None:
         errors.extend(duplicate_component_key_findings(models, systems))
 
 
-def reject_dotted_declaration_keys(data: Any) -> None:
-    """Raise ``dotted_declaration_key`` findings on a document the schema has
+def reject_unwalkable_names(data: Any) -> None:
+    """Raise :func:`unwalkable_name_findings` on a document the schema has
     already refused, so the coded finding survives the schema failure."""
     if not isinstance(data, dict):
         return
-    found: list = []
-    _check_dotted_declaration_keys(data, found)
-    code = ErrorCode.DOTTED_DECLARATION_KEY.value
+    found = unwalkable_name_findings(data)
     _raise_structural_findings(
-        [(code, message) for _path, message, _details in found],
+        [(code, message) for code, _path, message, _details in found],
         [
             {"code": code, "path": path, "message": message, "details": details}
-            for path, message, details in found
+            for code, path, message, details in found
         ],
     )
 
@@ -4346,10 +4547,12 @@ def _validate_structural(
         "reserved_variable_name",
         lambda sub: _check_reserved_declaration_names(data, sub),
     )
-    # §4.9.1.3: a dotted key in a map scoped references walk is unreachable.
+    # §4.9.1.3 / §4.9.1.5 / §4.9.1.6: a dotted or empty key in a map scoped
+    # references walk, and a dotted independent variable. Each finding names
+    # its own code.
     collect(
         "dotted_declaration_key",
-        lambda sub: _check_dotted_declaration_keys(data, sub),
+        lambda sub: _check_unwalkable_names(data, sub),
     )
     # §4.9.1.4: `models` and `reaction_systems` share one namespace.
     collect(

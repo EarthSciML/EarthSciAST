@@ -1,5 +1,5 @@
 # Variable bounds `lb` / `ub` (esm-spec §6.3.2): round-trip as authored, the
-# esm 2.1.0 version gate, the four validity rules, and the rewrite flattening
+# esm 2.1.0 and 2.7.0 version gates, the four validity rules, and the rewrite flattening
 # applies to a bound reference (esm-libraries-spec §4.7.5).
 
 using Test
@@ -37,6 +37,29 @@ _vb_unknown(; kw...) = Dict{String, Any}("type" => "unknown", "units" => "1", (S
 _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "default" => 1.0, (String(k) => v for (k, v) in kw)...)
 
 @testset "variable bounds (esm-spec §6.3.2)" begin
+    @testset "caller arrays supply equation reads but cannot declare bounds" begin
+        x = _vb_unknown(default = 0.0)
+        doc = _vb_doc(Dict("x" => x); odes = ["x"])
+        doc["models"]["M"]["equations"][1]["rhs"] = Dict("op" => "index", "args" => ["limit", 1])
+        const_arrays = Dict("limit" => [1.0, 2.0])
+        for bound in ("lb", "ub")
+            x[bound] = "limit"
+            err = try
+                esm_problem(_vb_load(doc), (0.0, 1.0); const_arrays)
+                nothing
+            catch e
+                e
+            end
+            @test err isa EarthSciAST.ParseError && err.code == "undefined_variable" &&
+                err.path == "/models/M/variables/x/$bound"
+            delete!(x, bound)
+        end
+        prob = esm_problem(_vb_load(doc), (0.0, 1.0); const_arrays)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == [1.0]
+    end
+
     @testset "round-trip keeps bounds as authored: $f" for f in (
             "variable_bounds.esm", "variable_bounds_shaped.esm", "variable_bounds_coupled.esm",
         )
@@ -124,6 +147,82 @@ _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "d
         @test EarthSciAST.reject_variable_bounds_pre_v21(
             _vb_doc(Dict("x" => _vb_unknown(default = 0.0, lb = 0)); odes = ["x"])
         ) === nothing
+    end
+
+    @testset "version gate: the expression form arrives at 2.7.0" begin
+        f = "variable_bound_expression_version_too_old.esm"
+        err = try
+            EarthSciAST.load_path(joinpath(_VB_INVALID, f))
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.ExpressionTemplateError
+        @test err.code == pins[f].resolver_error_code
+        @test err.path == "/models/M/variables/x/ub"
+        @test occursin("expression form requires esm >= 2.7.0; file declares 2.6.0", sprint(showerror, err))
+
+        escaped = _vb_doc(
+            Dict("NO/NO2" => _vb_unknown(ub = Dict("op" => "+", "args" => [1, 2])));
+            esm = "2.6.0"
+        )
+        escaped["models"]["M/~"] = pop!(escaped["models"], "M")
+        escaped_err = try
+            EarthSciAST.reject_variable_bounds_pre_v21(escaped)
+            nothing
+        catch e
+            e
+        end
+        @test escaped_err isa EarthSciAST.ExpressionTemplateError
+        @test escaped_err.path == "/models/M~1~0/variables/NO~1NO2/ub"
+
+        # At 2.6.0 the number and reference forms load; the expression form
+        # loads from 2.7.0.
+        times(a, b) = Dict("op" => "*", "args" => [a, b])
+        plain = _vb_doc(
+            Dict("x" => _vb_unknown(default = 0.0, lb = 0, ub = "cap"), "cap" => _vb_param());
+            odes = ["x"], esm = "2.6.0"
+        )
+        @test _vb_load(plain) isa EarthSciAST.EsmFile
+        expr = _vb_doc(
+            Dict("x" => _vb_unknown(default = 0.0, ub = times(2, "cap")), "cap" => _vb_param());
+            odes = ["x"], esm = "2.6.0"
+        )
+        @test_throws EarthSciAST.ExpressionTemplateError _vb_load(expr)
+        expr["esm"] = "2.7.0"
+        @test _vb_load(expr) isa EarthSciAST.EsmFile
+    end
+
+    @testset "save floor: an expression bound saves as 2.7.0" begin
+        times(a, b) = Dict("op" => "*", "args" => [a, b])
+        # The floor reads the emitted form; a number or a name needs only 2.1.0.
+        doc(ub) = _vb_doc(
+            Dict("x" => _vb_unknown(default = 0.0, ub = ub), "cap" => _vb_param());
+            odes = ["x"], esm = "2.0.0"
+        )
+        @test EarthSciAST._raise_esm_floors!(doc(times(2, "cap")))["esm"] == "2.7.0"
+        @test EarthSciAST._raise_esm_floors!(doc("cap"))["esm"] == "2.1.0"
+        # A 2.1.0 root mounting a 2.7.0 leaf whose bound is an expression: the
+        # root's own bytes are legal, the saved document is raised to 2.7.0 and
+        # reads back.
+        mktempdir() do dir
+            leaf = _vb_doc(
+                Dict("y" => _vb_unknown(default = 0.5, ub = times(2, "cap")), "cap" => _vb_param());
+                odes = ["y"], esm = "2.7.0"
+            )
+            write(joinpath(dir, "leaf.esm"), JSON3.write(leaf))
+            root = _vb_doc(
+                Dict("x" => _vb_unknown(default = 0.0, lb = 0)); odes = ["x"], esm = "2.1.0",
+                subsystems = Dict("Sub" => Dict("ref" => "leaf.esm"))
+            )
+            write(joinpath(dir, "root.esm"), JSON3.write(root))
+            loaded = EarthSciAST.load_path(joinpath(dir, "root.esm"))
+            @test loaded.models["M"].subsystems["Sub"].variables["y"].ub isa EarthSciAST.ASTExpr
+            emitted = EarthSciAST.to_json(loaded)
+            @test JSON3.read(emitted)["esm"] == "2.7.0"
+            reloaded = EarthSciAST.load_string(emitted)
+            @test reloaded.models["M"].subsystems["Sub"].variables["y"].ub isa EarthSciAST.ASTExpr
+        end
     end
 
     @testset "a 2.0.0 root mounting a 2.1.0 leaf with bounds: load, emit, reload" begin
@@ -256,6 +355,91 @@ _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "d
         @test vars["Chem__x"]["ub"] == "Met__cap_src"
         @test reloaded["Chem__x"].lb == "Chem__x_min"
         @test !haskey(vars["Chem__x_min"], "lb")
+    end
+
+    @testset "an expression bound: load, validate, emit, flatten (Q-151)" begin
+        path = joinpath(_VB_VALID, "variable_bound_expression.esm")
+        file = EarthSciAST.load_path(path)
+        vars = file.models["MESA"].variables
+        @test vars["E_NaCl"].ub isa EarthSciAST.ASTExpr
+        @test vars["E_NaCl"].lb === 0
+        @test vars["theta"].ub == "theta_hi"
+        @test EarthSciAST.validate(file).is_valid
+        # Round-trip: the expression is written back as authored.
+        raw = JSON3.read(read(path, String), Dict{String, Any})
+        emitted = EarthSciAST.serialize_esm_file(file)
+        for v in ("E_NaCl", "theta"), field in ("lb", "ub")
+            @test JSON3.write(emitted["models"]["MESA"]["variables"][v][field]) ==
+                JSON3.write(raw["models"]["MESA"]["variables"][v][field])
+        end
+        reloaded = EarthSciAST.load_string(JSON3.write(emitted))
+        @test canonical_expr_json(reloaded.models["MESA"].variables["theta"].lb) ==
+            canonical_expr_json(vars["theta"].lb)
+        # Flatten renames every reference inside the expression.
+        flat = EarthSciAST.flatten(file)
+        all = merge(flat.state_variables, flat.parameters, flat.observed_variables)
+        @test EarthSciAST.free_variables(all["MESA.E_NaCl"].ub) == Set(["MESA.E_NaCl_max"])
+        @test EarthSciAST.free_variables(all["MESA.theta"].lb) == Set(["MESA.theta_hi"])
+        @test all["MESA.theta"].ub == "MESA.theta_hi"
+    end
+
+    @testset "an expression bound is checked at every reference inside it" begin
+        times(a, b) = Dict("op" => "*", "args" => [a, b])
+        doc = _vb_doc(
+            Dict(
+                "x" => _vb_unknown(default = 0.0, ub = times(0.9, "nope"), lb = times(2, "x")),
+                "y" => _vb_unknown(default = 0.0, ub = Dict("op" => "+", "args" => ["t", "cap", "S.cap"])),
+                "cap" => _vb_param(),
+            ); odes = ["x", "y"], esm = "2.7.0",
+            subsystems = Dict(
+                "S" => Dict(
+                    "variables" => Dict("cap" => _vb_param(shape = ["k"])),
+                    "equations" => []
+                )
+            )
+        )
+        doc["index_sets"] = Dict("k" => Dict("kind" => "interval", "size" => 3))
+        @test _vb_errors(doc) == [
+            (
+                "variable_bound_circular", "/models/M/variables/x/lb",
+                Dict{String, Any}("variable" => "x", "bound" => "lb", "reference" => "x"),
+            ),
+            (
+                "undefined_variable", "/models/M/variables/x/ub",
+                Dict{String, Any}("variable" => "nope", "bound" => "ub"),
+            ),
+            (
+                "variable_bound_shape_mismatch", "/models/M/variables/y/ub",
+                Dict{String, Any}("variable" => "y", "bound" => "ub", "reference" => "S.cap"),
+            ),
+        ]
+    end
+
+    # Q-150: a bound and an update expression are read in the declaring
+    # component's scope by the first segment: a head that is a local subsystem
+    # never falls back to the top-level path it also spells.
+    @testset "a local subsystem head does not fall back to the top level" begin
+        doc = _vb_doc(
+            Dict(
+                "x" => _vb_unknown(default = 0.0, ub = "S.cap"),
+                "p" => _vb_param(
+                    shape = [], update = Dict("kind" => "schedule", "interval" => 1.0, "expression" => "S.cap")
+                ),
+            ); odes = ["x"],
+            subsystems = Dict("S" => Dict("variables" => Dict("other" => _vb_param()), "equations" => []))
+        )
+        # A top-level `S` that does declare `cap`.
+        doc["models"]["S"] = Dict("variables" => Dict("cap" => _vb_param()), "equations" => [])
+        errs = _vb_errors(doc)
+        @test (
+            "undefined_variable", "/models/M/variables/x/ub",
+            Dict{String, Any}("variable" => "S.cap", "bound" => "ub"),
+        ) in errs
+        @test any(
+            e -> e[1] == "unresolved_scoped_ref" && startswith(e[2], "/models/M/variables/p/update") &&
+                e[3]["variable"] == "S.cap",
+            errs
+        )
     end
 
     @testset "a scaled variable_map leaves the replacement expression" begin

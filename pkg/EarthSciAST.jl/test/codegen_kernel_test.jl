@@ -90,7 +90,7 @@ _cgk_bitsame(a, b) = size(a) == size(b) && all(a .=== b)
 
 # The full differential: several (u, t) probes bit-compared at Float64, plus
 # the ForwardDiff Jacobian over the state bit-compared (the Dual axis).
-function _cgk_differential(model, ics; const_arrays = Dict(), jacobian::Bool = true)
+function _cgk_differential(model, ics; const_arrays = Dict(), jacobian::Bool = true, min_kernels = 1)
     fc, u0, p, _, _, tally = _cgk_build(
         model, ics; codegen = true,
         const_arrays = const_arrays
@@ -99,7 +99,7 @@ function _cgk_differential(model, ics; const_arrays = Dict(), jacobian::Bool = t
         model, ics; codegen = false,
         const_arrays = const_arrays
     )
-    @test _cgk_fired(tally) >= 1            # the tier fired, not a silent decline
+    @test _cgk_fired(tally) >= min_kernels  # includes any held inputs
     @test _cgk_fired(rtally) == 0           # …and the kill switch really kills it
     @test u0 == v0
     for k in 1:5, t in (0.0, 0.7, 3.25)
@@ -230,13 +230,18 @@ function _cgk_param_model(N)
     )
 end
 
-function _cgk_reduce_model(statevars, ybody, ni, klo, khi; reduce = "+", filt = nothing)
+function _cgk_reduce_model(statevars, ybody, ni, klo, khi; source_size = ni, reduce = "+", filt = nothing)
     vars = Dict(v => ESM.ModelVariable(ESM.UnknownVariable) for v in statevars)
     rhs = ESM.OpExpr(
         "faq", ESM.ASTExpr[]; output_idx = Any["i"], expr_body = ybody,
         ranges = Dict("i" => [1, ni], "k" => [klo, khi]), reduce = reduce, filter = filt
     )
-    return ESM.Model(vars, [ESM.Equation(_ao1(_Didx(statevars[1], _v("i")), "i", 1, ni), rhs)])
+    return ESM.Model(
+        vars, [
+            ESM.Equation(_ao1(_Didx(statevars[1], _v("i")), "i", 1, ni), rhs),
+            _held_1d(statevars[2], source_size),
+        ]
+    )
 end
 
 @testset "codegen tier ≡ pre-codegen runners (differential, B1)" begin
@@ -303,12 +308,12 @@ end
     @testset "constant-bound contraction: matvec Σ A[i,k]·x[k]" begin
         A = [1.0 2.0 3.0; 4.0 5.0 6.0]
         body = _op("*", _idx("A", _v("i"), _v("k")), _idx("x", _v("k")))
-        m = _cgk_reduce_model(["y", "x"], body, 2, 1, 3)
+        m = _cgk_reduce_model(["y", "x"], body, 2, 1, 3; source_size = 3)
         ics = Dict(
             "y[1]" => 0.0, "y[2]" => 0.0,
             "x[1]" => 1.0, "x[2]" => 2.0, "x[3]" => 3.0
         )
-        _cgk_differential(m, ics; const_arrays = Dict("A" => A))
+        _cgk_differential(m, ics; const_arrays = Dict("A" => A), min_kernels = 2)
     end
 
     @testset "min/max/filtered reductions" begin
@@ -323,7 +328,7 @@ end
                 ics["w[$k]"] = 0.0
                 ics["u[$k]"] = 0.5k - 1.6
             end
-            _cgk_differential(m, ics)
+            _cgk_differential(m, ics; min_kernels = 2)
         end
     end
 

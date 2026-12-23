@@ -89,6 +89,7 @@ import { lowerReactionsToEquations } from './reactions.js'
 import {
   algebraicUnknowns,
   brownianParameters as classifyBrownian,
+  derivativeTarget,
   discreteParameters as classifyDiscrete,
   observedDefinitions,
   observedUnknowns,
@@ -97,9 +98,37 @@ import {
   type SystemKind,
 } from './classification.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
+import { expressionNames, printMath } from './document/index.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
-import { sharedComponentKeys, duplicateComponentKeyError } from './validate/model-checks.js'
+import {
+  coupledTopLevelSystems,
+  declarationKeyFindings,
+  referenceScopeIndex,
+  validateReferenceIntegrity,
+} from './validate/model-checks.js'
+import { validateVariableBounds } from './validate/bounds-checks.js'
+import type { StructuralError } from './validate/types.js'
+import { validateDataSourceExpressions } from './validate/coupling-checks.js'
+import {
+  countDerivatives,
+  declaresName,
+  extractVariableReferences,
+  writesArrayPart,
+} from './validate/expr-utils.js'
+import {
+  checkCover,
+  elementName,
+  intervalSize,
+  lhsWrite,
+  regionName,
+  type LhsWrite,
+  type WrittenRegion,
+} from './region-cover.js'
+import {
+  qualifiedTranslatePairs,
+  unresolvedTranslateEndpoints,
+} from './validate/coupling-checks.js'
 import {
   contributionsOf,
   equationFrom,
@@ -159,13 +188,45 @@ export class ConflictingDerivativeError extends FlattenError {
  * the one outcome a coupling mis-specification must not have: the document
  * declares a coupling and the flattened system carries no trace of it.
  *
- * `additive` has no counterpart error because zero is the additive identity, so
- * an additive term against an absent tendency simply becomes the tendency.
+ * `additive` is refused in the same situation, with
+ * {@link CoupleAdditiveNoTendencyError}.
  */
 export class CoupleMultiplicativeNoTendencyError extends FlattenError {
   constructor(message: string) {
     super(message, ERROR_CODES.COUPLE_MULTIPLICATIVE_NO_TENDENCY)
     this.name = 'CoupleMultiplicativeNoTendencyError'
+  }
+}
+
+/**
+ * A `couple` connector equation with `transform: "additive"` (or no transform)
+ * targets something with no tendency to add to.
+ *
+ * esm-spec §10.3 and esm-libraries-spec §4.7.2 define `additive` against the
+ * target's EXISTING ODE right-hand side, exactly as `multiplicative`: a
+ * parameter, an observed, an algebraic unknown or an undefined name has no
+ * `D(to)` to add to, and the term neither creates one nor is dropped.
+ */
+export class CoupleAdditiveNoTendencyError extends FlattenError {
+  constructor(message: string) {
+    super(message, ERROR_CODES.COUPLE_ADDITIVE_NO_TENDENCY)
+    this.name = 'CoupleAdditiveNoTendencyError'
+  }
+}
+
+/**
+ * A `couple` connector equation with `transform: "replacement"` targets
+ * something that is not algebraic.
+ *
+ * `replacement` replaces the algebraic value of `to` (esm-spec §10.3,
+ * esm-libraries-spec §4.7.2). A target with a `D(to)` equation, a parameter, or
+ * an undefined name has no algebraic value to replace, and one an implicit
+ * equation mentions may already be determined by it.
+ */
+export class CoupleReplacementNotAlgebraicError extends FlattenError {
+  constructor(message: string) {
+    super(message, ERROR_CODES.COUPLE_REPLACEMENT_NOT_ALGEBRAIC)
+    this.name = 'CoupleReplacementNotAlgebraicError'
   }
 }
 
@@ -932,7 +993,7 @@ function formatPythonFloat(value: number): string {
  * target name, or `target*factor` when the entry is the object form carrying a
  * conversion factor. The endpoint is reported AS AUTHORED — this is provenance
  * metadata about the document, not about the matcher, so the qualification
- * {@link qualifyTranslateEndpoint} applies before matching does not show here.
+ * {@link qualifiedTranslatePairs} applies before matching does not show here.
  */
 function describeTranslateTarget(target: unknown): string {
   if (typeof target === 'string') return target
@@ -1292,6 +1353,118 @@ function flattenedVariableOf(
   return out
 }
 
+/**
+ * Refuse a reference that resolves nowhere, at any depth of inline subsystems,
+ * in a component's equations, its variables' `update` rules (`when`,
+ * `expression`, `from.unit_conversion`) or its variables' bounds (`lb`/`ub`, a
+ * reference or an expression) (esm-spec §4.6 "References inside a component",
+ * §6.3.2): namespacing would otherwise turn it into a name nothing declares
+ * (`A.S.zzz`), and the flattened system would read it as an undefined symbol.
+ *
+ * The findings are exactly `validate`'s, so the two agree. A bare name in an
+ * equation or update rule may be what reference integrity allows — the
+ * component's variables, index sets, the implicit coordinates, binder symbols,
+ * callback-injected names, and in a coupled model the document-wide names and
+ * `_var`; a bound and a `unit_conversion` are read strictly in the declaring
+ * component. Bare and dotted names that resolve nowhere are refused with
+ * the code `validate` gives them.
+ */
+function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unknown[]): void {
+  // Coupled as `validate` reads it, over the `coupling_import`-expanded entries.
+  const coupled = coupledTopLevelSystems({ ...file, coupling: couplingEntries } as EsmFile)
+  const equationSite = /\/equations\/(\d+)\/(lhs|rhs)$/
+  const findings: StructuralError[] = []
+  const scopeIndex = referenceScopeIndex(file)
+  const visit = (model: Model, name: string, path: string, isCoupled: boolean): void => {
+    for (const e of validateReferenceIntegrity(model, path, file, name, isCoupled, {
+      scopeIndex,
+      equationsAndUpdatesOnly: true,
+    })) {
+      // The collector already reports local-head equation failures with the
+      // component and equation index used by the flatten diagnostic.
+      const reference = (e.details as { reference?: string }).reference
+      if (
+        e.code === ERROR_CODES.UNRESOLVED_SCOPED_REF &&
+        equationSite.test(e.path) &&
+        reference !== undefined &&
+        Object.hasOwn(model.subsystems ?? {}, reference.split('.')[0]!)
+      ) {
+        continue
+      }
+      findings.push(e)
+    }
+    for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
+      if (!('ref' in sub)) visit(sub, subName, `${path}/subsystems/${subName}`, isCoupled)
+    }
+  }
+  for (const [name, model] of Object.entries(file.models ?? {})) {
+    if (!('ref' in model)) visit(model, name, `/models/${name}`, coupled.has(name))
+  }
+  for (const e of [
+    ...validateDataSourceExpressions(file),
+    ...validateVariableBounds(file, { resolutionOnly: true }),
+  ]) {
+    if (UNRESOLVED.has(e.code)) findings.push(e)
+  }
+  const finding = findings[0]
+  if (finding === undefined) return
+  const details = finding.details as { variable?: string; reference?: string }
+  const variable = details.variable ?? details.reference
+  const equation = equationSite.exec(finding.path)
+  throw new FlattenError(
+    `${finding.path}: '${variable}' does not resolve in the component that carries it ` +
+      `(esm-spec §4.6, §6.3.2)`,
+    finding.code,
+    {
+      variable,
+      ...(equation === null ? {} : { equation_index: Number(equation[1]) }),
+      path: finding.path,
+    },
+  )
+}
+
+/** The `validate` codes of a reference that resolves nowhere. */
+const UNRESOLVED: ReadonlySet<string> = new Set([
+  ERROR_CODES.UNDEFINED_VARIABLE,
+  ERROR_CODES.UNRESOLVED_SCOPED_REF,
+])
+
+/**
+ * Refuse a dotted reference in `model`'s equations whose first segment is one of
+ * its own subsystem keys and whose rest that subsystem does not declare
+ * (esm-spec §4.6 "References inside a component", Q-132). Namespacing reads such
+ * a reference below the model, so it would otherwise flatten to a name nothing
+ * declares; it never falls back to the top level.
+ */
+function checkLocalHeadReferences(
+  model: Model,
+  fullPrefix: string,
+  subKeys: ReadonlySet<string>,
+): void {
+  if (subKeys.size === 0) return
+  for (const [index, eq] of (model.equations ?? []).entries()) {
+    for (const [side, expr] of [
+      ['lhs', eq.lhs],
+      ['rhs', eq.rhs],
+    ] as const) {
+      for (const ref of extractVariableReferences(expr)) {
+        const [head, ...path] = ref.split('.')
+        if (path.length === 0 || !subKeys.has(head!)) continue
+        const name = path.pop()!
+        if (declaresName(model.subsystems![head!]!, path, name)) continue
+        const dot = head!.length
+        throw new FlattenError(
+          `${fullPrefix} equation ${index} ${side}: scoped reference '${ref}' cannot be resolved: ` +
+            `'${ref.slice(0, dot)}' is a subsystem of '${fullPrefix}', which declares no ` +
+            `'${ref.slice(dot + 1)}' (esm-spec §4.6)`,
+          ERROR_CODES.UNRESOLVED_SCOPED_REF,
+          { reference: ref, component: fullPrefix, equation_index: index },
+        )
+      }
+    }
+  }
+}
+
 /** Collect a Model (recursively, including subsystems) into a {@link ComponentSystem}. */
 function collectModel(
   model: Model,
@@ -1350,6 +1523,7 @@ function collectModel(
 
   // An observed unknown's defining relation is an ORDINARY equation with a
   // bare-variable LHS, so it travels through `equations` like any other.
+  checkLocalHeadReferences(model, fullPrefix, subKeys)
   namespaceEquations(model.equations ?? [], component, fullPrefix, subKeys, locals)
   component.loaderFields.push(...dataSourceFields(model.variables ?? {}, fullPrefix, dataSources))
 
@@ -1426,34 +1600,6 @@ function collectReactionSystem(
 // ---------------------------------------------------------------------------
 
 /**
- * Put one `translate` endpoint into the NAMESPACED form the matcher uses.
- *
- * `translate` endpoints are authored in either form — bare (`"O3"`) or fully
- * scoped (`"ChemistrySystem.O3"`); esm-spec §10.2 and §10.10.2 admit both, and
- * both denote the same variable. Matching, however, runs against the NAMESPACED
- * dependent variable of a flattened equation, so an endpoint left bare can never
- * match. That is why a correctly spelled bare map was a silent no-op: the lookup
- * missed, and the bare-name fallback then searched A for B's short name (the
- * wrong spelling) and missed too.
- *
- * A bare endpoint is qualified with the system it belongs to under §10.2's
- * direction rule: a KEY belongs to `systems[0]`, a VALUE to `systems[1]`. An
- * endpoint that already carries a dot is left ALONE — it is either already
- * namespaced or names a subsystem path, and re-prefixing it would break it.
- *
- * `_var` is exempt in both forms. It is a GLOBAL sentinel (esm-spec §6.4), never
- * namespaced; a value of `"B._var"` is the redundant spelling §10.2 requires to
- * stay harmless, and it stays harmless here because placeholder expansion has
- * already turned that equation into a DIRECT match, which takes precedence over
- * this map.
- */
-function qualifyTranslateEndpoint(name: string, system: string): string {
-  if (name === '' || name === PLACEHOLDER_VAR || name.endsWith(`.${PLACEHOLDER_VAR}`)) return name
-  if (name.includes('.') || system === '') return name
-  return `${system}.${name}`
-}
-
-/**
  * Normalize an `operator_compose` `translate` map, INVERTED for matching.
  *
  * The authored direction is normative and is NOT symmetric (esm-spec §10.2,
@@ -1468,30 +1614,16 @@ function qualifyTranslateEndpoint(name: string, system: string): string {
  * spelled `translate` map then matches nothing at all, and the whole coupling
  * entry becomes a silent no-op.
  *
- * Both endpoints are put into namespaced form first; see
- * {@link qualifyTranslateEndpoint}.
+ * Both endpoints are put into namespaced form first (a bare endpoint can never
+ * match a namespaced dependent variable); see {@link qualifiedTranslatePairs}.
+ * A `B._var` value is harmless: placeholder expansion runs FIRST
+ * (esm-libraries-spec §4.7.1) and has already turned that equation into a
+ * DIRECT match, which takes precedence over this map.
  */
 function buildTranslateMap(entry: CouplingEntry): Record<string, [string, number]> {
   const out: Record<string, [string, number]> = {}
-  const translate = (entry as unknown as Record<string, unknown>).translate
-  if (translate === null || typeof translate !== 'object') return out
-  const systems = (entry as unknown as { systems?: string[] }).systems ?? []
-  const aSys = systems.length > 0 ? systems[0] : ''
-  const bSys = systems.length > 1 ? systems[1] : ''
-  for (const [aName, v] of Object.entries(translate as Record<string, unknown>)) {
-    const aQ = qualifyTranslateEndpoint(aName, aSys)
-    if (typeof v === 'string') {
-      out[qualifyTranslateEndpoint(v, bSys)] = [aQ, 1]
-    } else if (v !== null && typeof v === 'object') {
-      const rec = v as Record<string, unknown>
-      const bName = rec.to ?? rec.target ?? rec.var
-      if (typeof bName === 'string') {
-        out[qualifyTranslateEndpoint(bName, bSys)] = [
-          aQ,
-          typeof rec.factor === 'number' ? rec.factor : 1,
-        ]
-      }
-    }
+  for (const { key, value, factor } of qualifiedTranslatePairs(entry)) {
+    if (value !== undefined) out[value] = [key, factor]
   }
   return out
 }
@@ -2080,10 +2212,12 @@ function mapVariableBounds(
  * into one contribution whose origins are the union; `replacement` replaces the
  * list.
  *
- * An `additive` term whose target is an UNKNOWN with no defining equation yet
- * BECOMES its tendency, `D(to, t) ~ expression` (§4.7.2), appended to the
- * equation list of the top-level component `to`'s first path segment names. A
- * target that is a parameter, or names nothing, is skipped.
+ * `additive` and `multiplicative` act on the LAST `D(to)` equation and are
+ * refused when there is none; `replacement` acts on the LAST bare `to ~ g`
+ * equation (or adds `to ~ expression` to the component that declares an
+ * unknown with no defining equation) and is refused when `to` has a `D(to)`
+ * equation, is a parameter, names nothing, or is mentioned by an implicit
+ * equation (§10.3, §4.7.2).
  */
 function applyCouple(
   components: Record<string, ComponentSystem>,
@@ -2095,24 +2229,30 @@ function applyCouple(
   const connectorEquations = connector?.equations
   if (connectorEquations === undefined || connectorEquations.length === 0) return
 
-  const eqIndex: Record<string, [string, number]> = {}
+  // The last TENDENCY (`D(x)`) of each target and its last bare definition
+  // (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+  // (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
+  // later; `replacement` reads the second.
+  const tendencies = new Map<string, [string, number]>()
+  const definitions = new Map<string, [string, number]>()
+  const replacements = connectorEquations.some(
+    (eq) => (eq as { transform?: string }).transform === 'replacement',
+  )
+  const owners = new Map<string, ComponentSystem>()
+  const implicitReads = new Set<string>()
   for (const [sysName, comp] of Object.entries(components)) {
+    if (replacements) {
+      for (const name of [...Object.keys(comp.stateVars), ...Object.keys(comp.observed)]) {
+        if (!owners.has(name)) owners.set(name, comp)
+      }
+    }
     comp.equations.forEach((eq, i) => {
-      const dep = lhsDependentVar(eq.lhs)
-      if (dep !== undefined) eqIndex[dep] = [sysName, i]
-    })
-  }
-
-  // The last TENDENCY (`D(x)`) for each target, as opposed to merely SOME
-  // defining equation: `multiplicative` is defined against an ODE RHS (§10.3,
-  // §4.7.2), so an observed or algebraic equation for `x` does not qualify, and
-  // the check and the equation scaled are this one lookup.
-  const tendencies: Record<string, [string, number]> = {}
-  for (const [sysName, comp] of Object.entries(components)) {
-    comp.equations.forEach((eq, i) => {
-      if (isNode(eq.lhs) && eq.lhs.op === 'D') {
-        const dep = lhsDependentVar(eq.lhs)
-        if (dep !== undefined) tendencies[dep] = [sysName, i]
+      const target = derivativeTarget(eq.lhs)
+      if (target !== undefined) tendencies.set(target, [sysName, i])
+      else if (typeof eq.lhs === 'string') definitions.set(eq.lhs, [sysName, i])
+      else if (replacements && isImplicitLhs(eq.lhs)) {
+        for (const name of unboundNames(eq.lhs)) implicitReads.add(name)
+        for (const name of unboundNames(eq.rhs)) implicitReads.add(name)
       }
     })
   }
@@ -2129,64 +2269,96 @@ function applyCouple(
     }
     const target = ceq.to
     if (target === undefined) continue
-    const multiplicative = ceq.transform === 'multiplicative'
-    if (multiplicative && !Object.prototype.hasOwnProperty.call(tendencies, target)) {
-      throw new CoupleMultiplicativeNoTendencyError(
-        `couple connector 'multiplicative' transform targets '${target}', ` +
-          `which has no tendency (D(${target})) to multiply (esm-spec §10.3). ` +
-          `To scale a constant parameter by a factor, use a variable_map ` +
-          `entry with an Expression transform (esm-spec §10.4) instead.`,
-      )
-    }
+    const transform = ceq.transform || 'additive'
     const expression: Expression =
       ceq.expression !== undefined ? ceq.expression : (ceq.from as Expression)
     const authored: Contribution = { expr: expression, origins: [{ coupling: index }] }
-    if (!Object.prototype.hasOwnProperty.call(eqIndex, target)) {
-      // Only an UNKNOWN can take a tendency: a parameter target, a name no
-      // component owns, or a non-additive transform is skipped.
-      const ownerName = target.split('.')[0]
-      const owner = Object.prototype.hasOwnProperty.call(components, ownerName)
-        ? components[ownerName]
-        : undefined
-      const additive =
-        ceq.transform === undefined || ceq.transform === '' || ceq.transform === 'additive'
-      if (
-        owner === undefined ||
-        !Object.prototype.hasOwnProperty.call(owner.stateVars, target) ||
-        !additive
-      ) {
+
+    if (transform === 'replacement') {
+      // The component that declares `to` as an unknown (a state or an
+      // observed); a parameter or an undeclared name has none.
+      const owner = owners.get(target)
+      if (tendencies.has(target) || owner === undefined) {
+        throw new CoupleReplacementNotAlgebraicError(
+          `couple connector 'replacement' transform targets '${target}', which is ` +
+            `not an unknown without a tendency, so it has no algebraic value to ` +
+            `replace (esm-spec §10.3).`,
+        )
+      }
+      if (implicitReads.has(target)) {
+        throw new CoupleReplacementNotAlgebraicError(
+          `couple connector 'replacement' transform targets '${target}', which an ` +
+            `implicit equation (one whose left side is not a bare name, D, ic, index ` +
+            `or faq) mentions; which unknown that equation determines cannot be read ` +
+            `from its syntax, so '${target}' could be defined twice (esm-spec §10.3).`,
+        )
+      }
+      const definition = definitions.get(target)
+      if (definition === undefined) {
+        // The unknown is now defined by an equation, so it is an observed
+        // (§6.3.1); an arrayed one stays in the solved-for vector too, as an
+        // authored arrayed observed does.
+        if (Object.hasOwn(owner.stateVars, target)) {
+          const variable = { ...owner.stateVars[target], type: 'observed' as const }
+          owner.observed[target] = variable
+          owner.stateVars[target] = variable
+          if (variable.shape === undefined || variable.shape.length === 0) {
+            delete owner.stateVars[target]
+          }
+        }
+        owner.equations.push({
+          lhs: target,
+          rhs: expression,
+          sourceSystem: owner.name,
+          contributions: [authored],
+        })
+        definitions.set(target, [owner.name, owner.equations.length - 1])
         continue
       }
-      owner.equations.push({
-        lhs: { op: 'D', args: [target], wrt: independent },
-        rhs: expression,
-        sourceSystem: owner.name,
-        contributions: [authored],
-      })
-      // The new tendency is a target for the next connector equation too.
-      eqIndex[target] = [ownerName, owner.equations.length - 1]
-      tendencies[target] = [ownerName, owner.equations.length - 1]
+      const [sysName, i] = definition
+      const comp = components[sysName]
+      comp.equations[i] = equationFrom(comp.equations[i], [authored])
       continue
     }
-    const [sysName, i] = multiplicative ? tendencies[target] : eqIndex[target]
+
+    const tendency = tendencies.get(target)
+    if (tendency === undefined) {
+      const message =
+        `couple connector '${transform}' transform targets '${target}', which has ` +
+        `no tendency (D(${target})) to change (esm-spec §10.3). To set a parameter ` +
+        `from another system, use a variable_map entry (esm-spec §10.4) instead.`
+      throw transform === 'multiplicative'
+        ? new CoupleMultiplicativeNoTendencyError(message)
+        : new CoupleAdditiveNoTendencyError(message)
+    }
+    const [sysName, i] = tendency
     const comp = components[sysName]
     const existing = comp.equations[i]
-
-    let contributions: Contribution[]
-    if (multiplicative) {
-      contributions = [
-        {
-          expr: multiplyExprs(foldContributions(contributionsOf(existing)), expression),
-          origins: unionOrigins(contributionsOf(existing), { coupling: index }),
-        },
-      ]
-    } else if (ceq.transform === 'replacement') {
-      contributions = [authored]
-    } else {
-      contributions = [...contributionsOf(existing), authored]
-    }
+    const contributions: Contribution[] =
+      transform === 'multiplicative'
+        ? [
+            {
+              expr: multiplyExprs(foldContributions(contributionsOf(existing)), expression),
+              origins: unionOrigins(contributionsOf(existing), { coupling: index }),
+            },
+          ]
+        : [...contributionsOf(existing), authored]
     comp.equations[i] = equationFrom(existing, contributions)
   }
+}
+
+/**
+ * Left-side ops that make an equation EXPLICIT (esm-spec §10.3): a tendency,
+ * an initial condition, an indexed element and an aggregate cell each say which
+ * name the equation determines. A bare name does too.
+ */
+const EXPLICIT_LHS_OPS: ReadonlySet<string> = new Set(['D', 'ic', 'index', 'faq'])
+
+/** Whether the left side leaves the solved-for name implicit (esm-spec §10.3). */
+function isImplicitLhs(lhs: Expression): boolean {
+  if (typeof lhs === 'string') return false
+  const op = typeof lhs === 'object' && lhs !== null ? (lhs as { op?: unknown }).op : undefined
+  return typeof op !== 'string' || !EXPLICIT_LHS_OPS.has(op)
 }
 
 /**
@@ -2549,6 +2721,7 @@ function applyCouplings(
     components,
     varMaps.map(([, vm]) => vm),
   )
+  checkTranslateEndpoints(components, composes)
 
   // The document-wide merge map: every state spelling an `operator_compose`
   // renaming match has DELETED, mapped onto the survivor (issue #230). It
@@ -2635,6 +2808,43 @@ function checkVariableMapEndpoints(
         ERROR_CODES.UNRESOLVED_SCOPED_REF,
       )
     }
+  }
+}
+
+/**
+ * Resolution preflight for every `operator_compose` `translate` endpoint
+ * (esm-spec §10.2, "Every endpoint names a variable"): once qualified, each key
+ * and each value must name a variable, species or parameter the collected
+ * system carries; only a value of `_var` or `B._var` is exempt. Ignored, a
+ * misspelled endpoint makes an entry that matches nothing indistinguishable
+ * from one never written. Runs against the PRE-coupling tables, like
+ * {@link checkVariableMapEndpoints}, and after `coupling_import` expansion, so a
+ * library's substituted endpoints are checked here.
+ */
+function checkTranslateEndpoints(
+  components: Record<string, ComponentSystem>,
+  composes: CouplingEntry[],
+): void {
+  const declares = (name: string): boolean => {
+    const root = name.split('.', 1)[0]
+    if (!Object.hasOwn(components, root)) return false
+    const comp = components[root]
+    return (
+      Object.hasOwn(comp.stateVars, name) ||
+      Object.hasOwn(comp.parameters, name) ||
+      Object.hasOwn(comp.observed, name)
+    )
+  }
+  for (const entry of composes) {
+    const [endpoint] = unresolvedTranslateEndpoints(entry, declares)
+    if (endpoint === undefined) continue
+    const systems = (entry as unknown as { systems?: string[] }).systems ?? []
+    throw new FlattenError(
+      `operator_compose(${systems.join(', ')}): the translate endpoint '${endpoint}' ` +
+        'names no variable, species or parameter of the document (esm-spec §10.2).',
+      ERROR_CODES.UNRESOLVED_SCOPED_REF,
+      { reference: endpoint },
+    )
   }
 }
 
@@ -3744,14 +3954,23 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
  * consume it without re-reading the source document.
  *
  * @throws {FlattenError} when the file has no models and no reaction systems,
- *   when a model and a reaction system share a key (`duplicate_component_key`),
+ *   when a declaration name breaks esm-spec §4.9.1.3-§4.9.1.6 (a dotted or
+ *   empty key, a dotted independent variable, or a model and a reaction system
+ *   sharing a key), when the flattened system's equations do not balance its
+ *   unknowns (`equation_count_mismatch`, §4.9.4),
  *   when a variable carries a type esm 1.0.0 removed, or when a component has
  *   an unresolved `{ref}` mount. Resolve mounts with `resolveSubsystemRefs` first.
  * @throws {ConflictingDerivativeError} when two source systems define
  *   non-additive equations for the same dependent variable.
+ * @throws {CoupleAdditiveNoTendencyError} when a `couple` connector equation
+ *   with `transform: "additive"` (or none) targets something with no `D(to)`
+ *   tendency to add to (esm-spec §10.3).
  * @throws {CoupleMultiplicativeNoTendencyError} when a `couple` connector
  *   equation with `transform: "multiplicative"` targets something with no
  *   `D(to)` tendency to multiply (esm-spec §10.3).
+ * @throws {CoupleReplacementNotAlgebraicError} when a `couple` connector
+ *   equation with `transform: "replacement"` targets a parameter, an undeclared
+ *   name, or an unknown with a `D(to)` tendency (esm-spec §10.3).
  * @throws {DomainUnitMismatchError} when an `identity` `variable_map` bridges two
  *   variables whose declared, non-empty units differ.
  */
@@ -3761,12 +3980,16 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   if (!hasModels && !hasReactions) {
     throw new FlattenError('Cannot flatten an EsmFile with no models or reaction systems')
   }
-  // esm-spec §4.9.1.4: models and reaction systems share one namespace, so a
-  // key in both leaves a scoped reference `X.c` ambiguous.
-  const [sharedKey] = sharedComponentKeys(file)
-  if (sharedKey !== undefined) {
-    const finding = duplicateComponentKeyError(sharedKey)
-    throw new FlattenError(`${finding.path}: ${finding.message}`, finding.code, finding.details)
+  // esm-spec §4.9.1.3-§4.9.1.6: every name a scoped reference walks must be
+  // usable — no dotted or empty key, no dotted independent variable, no key
+  // shared by a model and a reaction system.
+  const [keyFinding] = declarationKeyFindings(file)
+  if (keyFinding !== undefined) {
+    throw new FlattenError(
+      `${keyFinding.path}: ${keyFinding.message}`,
+      keyFinding.code,
+      keyFinding.details,
+    )
   }
 
   forEachComponent(
@@ -3787,6 +4010,10 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // BEFORE any coupling processing. A file with no such entries yields its
   // `coupling` array verbatim and needs no options.
   const couplingEntries = expandCouplingImports(file, options) ?? []
+
+  // esm-spec §4.6, §6.3.2: every name a component's equations, update rules
+  // and bounds read resolves.
+  checkUndefinedReferences(file, couplingEntries)
 
   // esm-spec §8.5.1 "When rules 2 and 3 are checked": a record shape
   // validation could not see (an imported `param_to_var` edge) is judged
@@ -3836,6 +4063,7 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   //    they see the equations coupling and the lift actually produced.
   classifyFlattened(flat)
   collectFieldIcs(flat)
+  checkFlattenedBalance(flat)
   flat.templateRegistry = mergedTemplateRegistry(file)
 
   // 8. Bring a scaled ANGLE argument of `sin`/`cos`/`tan` to radians
@@ -3843,6 +4071,150 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   normalizeFlattenedAngleArguments(flat)
 
   return flat
+}
+
+/**
+ * The flatten-time equation balance (esm-spec §4.9.4 layer 2, Q-134): the
+ * composed system's equations against its unknowns, after every coupling entry
+ * has been applied. Runs after {@link collectFieldIcs}, so `flat.equations`
+ * holds no initialization equation.
+ *
+ * A reaction-system species that no equation targets (by a `D(X)` or a bare `X`
+ * left-hand side) is not counted: it is the inert or catalyst case of
+ * esm-libraries-spec §4.6.1, left unconstrained on purpose.
+ *
+ * An ARRAYED unknown — one with a `shape` (declared or given by the lift), or
+ * one some equation writes element by element — counts as one unknown, and all
+ * the equations that write it as one equation (Q-149). Its equations' regions
+ * must then cover its index space exactly once, which {@link checkArrayCovers}
+ * checks when every one of them is analysable.
+ */
+function checkFlattenedBalance(flat: FlattenedSystem): void {
+  const unknowns = new Map<string, FlattenedVariable>()
+  for (const group of [flat.stateVariables, flat.observedVariables]) {
+    for (const [name, v] of Object.entries(group)) unknowns.set(name, v)
+  }
+  const writers = new Map<string, number[]>()
+  const writes = flat.equations.map((eq) => lhsWrite(eq.lhs, flat.indexSets))
+  const arrayed = new Set<string>()
+  for (const [name, v] of unknowns) {
+    if (v.shape !== undefined && v.shape.length > 0) arrayed.add(name)
+  }
+  flat.equations.forEach((eq, i) => {
+    const targets = new Set(Object.keys(countDerivatives(eq.lhs)))
+    const target = writes[i]?.target
+    if (target !== undefined) {
+      targets.add(target)
+      if (writesArrayPart(eq.lhs)) arrayed.add(target)
+    }
+    for (const name of targets) {
+      const indices = writers.get(name)
+      if (indices === undefined) writers.set(name, [i])
+      else indices.push(i)
+    }
+  })
+  // Every equation writing one arrayed variable counts once between them.
+  const arrayedWritten = new Set<string>()
+  let equationCount = 0
+  writes.forEach((write) => {
+    if (write === undefined || !arrayed.has(write.target)) equationCount++
+    else if (!arrayedWritten.has(write.target)) {
+      arrayedWritten.add(write.target)
+      equationCount++
+    }
+  })
+  const counted = [...unknowns.values()]
+    .filter((v) => v.type !== 'species' || writers.has(v.name))
+    .map((v) => v.name)
+  if (counted.length !== equationCount) {
+    const untargeted = counted.filter((name) => !writers.has(name)).sort()
+    // A scalar unknown more than one equation targets — the doubly-defined
+    // unknown of CONFORMANCE_SPEC §5.52, `D(x) ~ f` beside `x ~ g` — is the
+    // cause the count is only the symptom of, so it is named with its
+    // equations (esm-spec §4.9.4 item 2).
+    const overtargeted: string[] = []
+    let doubly = ''
+    for (const name of [...counted].sort()) {
+      if (arrayed.has(name)) continue
+      const indices = writers.get(name)
+      if (indices === undefined || indices.length < 2) continue
+      const shown = indices.map((i) => {
+        const eq = flat.equations[i]!
+        return `\`${showMath(eq.lhs)} ~ ${showMath(eq.rhs)}\``
+      })
+      overtargeted.push(name)
+      doubly += `; ${name} is targeted by ${shown.join(' and by ')}`
+    }
+    throw new FlattenError(
+      `The flattened system has ${equationCount} equation(s) for ${counted.length} ` +
+        `unknown(s) (esm-spec §4.9.4)` +
+        (untargeted.length > 0 ? `; no equation targets ${untargeted.join(', ')}` : '') +
+        doubly,
+      ERROR_CODES.EQUATION_COUNT_MISMATCH,
+      {
+        unknowns: [...counted].sort(),
+        equations: equationCount,
+        ...(untargeted.length > 0 ? { missing_equations_for: untargeted } : {}),
+        ...(overtargeted.length > 0 ? { overtargeted } : {}),
+      },
+    )
+  }
+  checkArrayCovers(flat, unknowns, arrayed, writes)
+}
+
+/** An expression as Typst math, for a message (`printMath` under its own names). */
+function showMath(expr: Expression): string {
+  return printMath(expr, expressionNames(expr), 'typst')
+}
+
+/**
+ * Refuse an arrayed unknown whose equations' regions leave an element
+ * uncovered, write one twice, or write outside its declared index space
+ * (esm-spec §4.9.4 item 2, Q-149), with `equation_count_mismatch`. An unknown
+ * one of whose equations has an unanalysable left-hand side is not checked.
+ */
+function checkArrayCovers(
+  flat: FlattenedSystem,
+  unknowns: ReadonlyMap<string, FlattenedVariable>,
+  arrayed: ReadonlySet<string>,
+  writes: readonly (LhsWrite | undefined)[],
+): void {
+  const regionsOf = new Map<string, WrittenRegion[]>()
+  writes.forEach((write, equation) => {
+    if (write === undefined || !arrayed.has(write.target) || !unknowns.has(write.target)) return
+    const list = regionsOf.get(write.target) ?? []
+    list.push({ equation, region: write.region })
+    regionsOf.set(write.target, list)
+  })
+  for (const [name, regions] of regionsOf) {
+    const shape = unknowns.get(name)!.shape ?? []
+    const sizes = shape.map((set) => intervalSize(flat.indexSets[set]))
+    const declared =
+      shape.length > 0 && sizes.every((n) => n !== undefined) ? (sizes as number[]) : undefined
+    const finding = checkCover(regions, shape.length, declared)
+    if (finding === undefined) continue
+    const element = elementName(name, finding.element)
+    const region = (equation: number): string =>
+      `equation ${equation} (${regionName(name, regions.find((r) => r.equation === equation)!.region)})`
+    const space = finding.space.map(([lo, hi]) => `${lo}..${hi}`).join(', ')
+    const message =
+      finding.kind === 'gap'
+        ? `no equation writes ${element}`
+        : finding.kind === 'overlap'
+          ? `${element} is written twice, by ${finding.equations.map(region).join(' and ')}`
+          : `${region(finding.equations[0]!)} writes ${element}, outside the index space [${space}]`
+    throw new FlattenError(
+      `The equations writing the arrayed unknown ${name} do not cover its index space ` +
+        `[${space}] exactly once: ${message} (esm-spec §4.9.4)`,
+      ERROR_CODES.EQUATION_COUNT_MISMATCH,
+      {
+        unknown: name,
+        cover: finding.kind,
+        element: finding.element,
+        ...(finding.equations.length > 0 ? { equation_indices: finding.equations } : {}),
+      },
+    )
+  }
 }
 
 /**

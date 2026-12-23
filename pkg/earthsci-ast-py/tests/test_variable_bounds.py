@@ -1,6 +1,6 @@
-"""Variable bounds ``lb`` / ``ub`` (esm-spec §6.3.2, esm 2.1.0): round-trip,
-the four validity rules, the version gate, and flattening
-(esm-libraries-spec §4.7.5, "Bounds follow the renaming")."""
+"""Variable bounds ``lb`` / ``ub`` (esm-spec §6.3.2, esm 2.1.0; the expression
+form at 2.7.0): round-trip, the four validity rules, the version gate, and
+flattening (esm-libraries-spec §4.7.5, "Bounds follow the renaming")."""
 
 from __future__ import annotations
 
@@ -16,7 +16,12 @@ from earthsci_ast.validation import validate_path, validate_text
 
 _EXPECTED = json.loads((INVALID_DIR / "expected_errors.json").read_text())
 
-_VALID = ["variable_bounds.esm", "variable_bounds_shaped.esm", "variable_bounds_coupled.esm"]
+_VALID = [
+    "variable_bounds.esm",
+    "variable_bounds_shaped.esm",
+    "variable_bounds_coupled.esm",
+    "variable_bound_expression.esm",
+]
 
 
 def _authored_bounds(doc: dict) -> dict[str, dict]:
@@ -100,6 +105,18 @@ def test_version_too_old_fixture_is_refused_at_load():
     assert "/models/M/variables/x/lb" in str(excinfo.value)
 
 
+def test_expression_bound_version_too_old_fixture_is_refused_at_load():
+    """esm-spec §6.3.2 "Version gate": the expression form arrives at 2.7.0;
+    the fixture's numeric ``lb`` is legal at 2.6.0 and its expression ``ub``
+    is refused, at that field's pointer."""
+    fname = "variable_bound_expression_version_too_old.esm"
+    with pytest.raises(Exception) as excinfo:
+        load_path(INVALID_DIR / fname)
+    assert excinfo.value.code == _EXPECTED[fname]["resolver_error_code"]
+    assert "/models/M/variables/x/ub" in str(excinfo.value)
+    assert "esm 2.7.0" in str(excinfo.value)
+
+
 # --- edge cases on documents built here ----------------------------------------
 
 
@@ -115,7 +132,7 @@ def _decay(name: str) -> dict:
     return {"lhs": {"op": "D", "args": [name], "wrt": "t"}, "rhs": {"op": "-", "args": [name]}}
 
 
-def _doc(models: dict, esm: str = "2.1.0", **extra) -> dict:
+def _doc(models: dict, esm: str = "2.7.0", **extra) -> dict:
     return {"esm": esm, "metadata": {"name": "t", "authors": ["t"]}, "models": models, **extra}
 
 
@@ -189,6 +206,86 @@ def test_a_dotted_bound_into_an_undeclared_variable_is_undefined():
     assert _errors(doc) == [
         ("undefined_variable", "/models/M/variables/y/lb", {"variable": "S.missing", "bound": "lb"})
     ]
+
+
+def test_a_dotted_bound_led_by_a_subsystem_key_never_falls_back_to_the_top_level():
+    """esm-spec §4.6 "References inside a component" (Q-150): ``S.cap`` read
+    in ``M``, which has a subsystem ``S``, is relative to ``M``. A top-level
+    model ``S`` that declares ``cap`` is not consulted."""
+    doc = _two_level(_unknown(default=1.0))
+    doc["models"]["S"] = {"variables": {"cap": _param()}, "equations": []}
+    doc["models"]["M"]["variables"]["y"]["ub"] = "S.cap"
+    assert _errors(doc) == [
+        ("undefined_variable", "/models/M/variables/y/ub", {"variable": "S.cap", "bound": "ub"})
+    ]
+
+
+# --- expression bounds (Q-151) -------------------------------------------------
+
+
+def _times(*args) -> dict:
+    return {"op": "*", "args": list(args)}
+
+
+def test_an_expression_bound_checks_every_free_reference():
+    doc = _two_level(_unknown(default=1.0, ub=_times(0.9, "xcap", "nope")))
+    assert _errors(doc) == [
+        (
+            "undefined_variable",
+            "/models/M/subsystems/S/variables/x/ub",
+            {"variable": "nope", "bound": "ub"},
+        )
+    ]
+
+
+def test_an_expression_bound_reads_the_declaring_component_scope():
+    doc = _two_level(_unknown(default=1.0))
+    doc["models"]["M"]["variables"]["y"]["lb"] = _times("ycap", "S.xcap", "N.cap", "t")
+    assert _errors(doc) == []
+    doc["models"]["M"]["subsystems"]["S"]["variables"]["x"]["lb"] = _times(2, "ycap")
+    assert [e[:2] for e in _errors(doc)] == [
+        ("undefined_variable", "/models/M/subsystems/S/variables/x/lb")
+    ]
+
+
+def test_an_expression_bound_on_itself_is_circular():
+    doc = _two_level(_unknown(default=1.0, ub={"op": "+", "args": ["xcap", "x"]}))
+    assert _errors(doc) == [
+        (
+            "variable_bound_circular",
+            "/models/M/subsystems/S/variables/x/ub",
+            {"variable": "x", "bound": "ub", "reference": "x"},
+        )
+    ]
+
+
+def test_an_expression_bound_names_the_reference_whose_shape_mismatches():
+    doc = _doc(
+        {
+            "M": {
+                "variables": {
+                    "x": _unknown(default=1.0, lb=_times("k", "w")),
+                    "k": _param(),
+                    "w": _param(shape=["i"]),
+                },
+                "equations": [_decay("x")],
+            }
+        },
+        index_sets={"i": {"kind": "interval", "size": 2}},
+    )
+    assert [(code, details) for code, _p, details in _errors(doc)] == [
+        ("variable_bound_shape_mismatch", {"variable": "x", "bound": "lb", "reference": "w"})
+    ]
+
+
+def test_flatten_renames_every_reference_in_an_expression_bound():
+    flat = flatten(load_path(VALID_DIR / "variable_bound_expression.esm"))
+    bounds = _flat_bounds(flat)
+    assert bounds["MESA.E_NaCl"] == (0, {"op": "*", "args": [0.9, "MESA.E_NaCl_max"]})
+    assert bounds["MESA.theta"] == (
+        {"op": "-", "args": ["MESA.theta_hi", {"op": "*", "args": [0.5, "MESA.theta_hi"]}]},
+        "MESA.theta_hi",
+    )
 
 
 def test_a_bound_on_a_reaction_species_reference_resolves():
@@ -350,6 +447,37 @@ def test_the_gate_refuses_every_earlier_version(esm):
     assert excinfo.value.code == "variable_bounds_version_too_old"
 
 
+_EXPRESSION_BOUND = {"op": "*", "args": [2, "q"]}
+
+
+@pytest.mark.parametrize("esm", ["2.1.0", "2.6.0"])
+def test_the_gate_refuses_an_expression_bound_before_2_7_0(esm):
+    variables = {"p": _param(lb=0, ub=_EXPRESSION_BOUND), "q": _param()}
+    doc = _doc({"M": {"variables": variables, "equations": []}}, esm=esm)
+    with pytest.raises(Exception) as excinfo:
+        load_document(doc)
+    assert excinfo.value.code == "variable_bounds_version_too_old"
+    assert "/models/M/variables/p/ub" in str(excinfo.value)
+    assert "esm 2.7.0" in str(excinfo.value)
+
+
+def test_number_and_reference_bounds_still_load_at_2_6_0():
+    doc = _doc(
+        {"M": {"variables": {"p": _param(lb=0, ub="q"), "q": _param()}, "equations": []}},
+        esm="2.6.0",
+    )
+    p = load_document(doc).models["M"].variables["p"]
+    assert (p.lb, p.ub) == (0, "q")
+
+
+def test_an_expression_bound_loads_at_2_7_0():
+    doc = _doc(
+        {"M": {"variables": {"p": _param(ub=_EXPRESSION_BOUND), "q": _param()}, "equations": []}},
+        esm="2.7.0",
+    )
+    assert load_document(doc).models["M"].variables["p"].ub.op == "*"
+
+
 def test_an_older_mounted_leaf_is_held_to_its_own_version(tmp_path):
     """A 2.1.0 root does not make a 2.0.0 leaf's bounds legal (esm-spec §4.7)."""
     leaf = _doc({"L": {"variables": {"p": _param(lb=0)}, "equations": []}}, esm="2.0.0")
@@ -414,6 +542,43 @@ def test_a_mounted_leaf_with_bounds_raises_the_emitted_version(tmp_path):
     assert emitted["esm"] == "2.1.0"
     p = load_document(emitted).models["M"].subsystems["L"].variables["p"]
     assert (p.lb, p.ub) == (0, "q")
+
+
+@pytest.mark.parametrize(
+    ("ub", "esm", "want"),
+    [
+        (_EXPRESSION_BOUND, "1.0.0", "2.7.0"),
+        (_EXPRESSION_BOUND, "2.6.0", "2.7.0"),
+        (_EXPRESSION_BOUND, "2.8.0", "2.8.0"),
+        ("q", "2.0.0", "2.1.0"),
+        (0, "2.6.0", "2.6.0"),
+    ],
+)
+def test_the_save_floor_covers_expression_bounds(ub, esm, want):
+    """esm-spec §4.7 "Save-time version floors": an expression-form bound
+    floors the saved version at 2.7.0, a number or reference at 2.1.0."""
+    from earthsci_ast.serialize import _raise_esm_floors
+
+    doc = _doc({"M": {"variables": {"p": _param(ub=ub), "q": _param()}, "equations": []}}, esm=esm)
+    _raise_esm_floors(doc)
+    assert doc["esm"] == want
+
+
+def test_a_mounted_leaf_with_an_expression_bound_raises_the_emitted_version(tmp_path):
+    """A 2.6.0 root mounting a 2.7.0 leaf with an expression bound has the
+    bound inlined at load, so its emitted form declares 2.7.0 and reads back."""
+    leaf = _doc(
+        {"L": {"variables": {"p": _param(ub=_EXPRESSION_BOUND), "q": _param()}, "equations": []}},
+        esm="2.7.0",
+    )
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    root = _doc(
+        {"M": {"variables": {}, "equations": [], "subsystems": {"L": {"ref": "leaf.esm"}}}},
+        esm="2.6.0",
+    )
+    emitted = json.loads(to_json(load_document(root, base_path=str(tmp_path))))
+    assert emitted["esm"] == "2.7.0"
+    assert load_document(emitted).models["M"].subsystems["L"].variables["p"].ub.op == "*"
 
 
 def test_a_document_without_bounds_keeps_its_version_on_emit():

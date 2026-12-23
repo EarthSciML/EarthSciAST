@@ -13,20 +13,24 @@ from __future__ import annotations
 
 import warnings
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from typing import Any
 
 from . import compiler as _compiler
 from . import op_registry
 from ._show import canonical_key
 from .classification import (
+    _derivative_targets,
+    _op,
     cells_set,
     explicit_initial_condition,
     index_set_extent,
     indexed_observed_extent_mismatch,
     inlined_unknowns,
     is_initial_condition,
+    lhs_targets,
     observed_unknowns,
     ode_states,
 )
@@ -59,7 +63,13 @@ from .esm_types import (
     VariableMapCoupling,
     is_aggregate_op,
 )
-from .expr_walk import any_child, iter_children, iter_free_names, map_children, walk
+from .expr_walk import (
+    any_child,
+    iter_children,
+    iter_free_names,
+    map_children,
+    walk,
+)
 
 # ``_expand_range`` moved to the dependency-free leaf :mod:`.index_ranges` (so
 # :mod:`.numpy_interpreter` can import it at module load instead of via three
@@ -71,9 +81,13 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .reactions import derive_odes
 from .structural_checks import (
+    _pointer_token,
+    declared_scoped_members,
     duplicate_component_key_findings,
     judge_record_shapes,
+    local_scoped_ref_problem,
     record_shape_findings,
+    unwalkable_name_findings,
     written_records_per_sample,
 )
 from .substitute import has_var_placeholder, substitute
@@ -116,11 +130,34 @@ class CoupleMultiplicativeNoTendencyError(FlattenError):
     is the one outcome a coupling mis-specification must not have: the document
     declares a coupling and the flattened system carries no trace of it.
 
-    ``additive`` has no counterpart error because zero is the additive identity,
-    so an additive term against an absent tendency simply becomes the tendency.
+    ``additive`` is refused in the same situation, with
+    :class:`CoupleAdditiveNoTendencyError`.
     """
 
     code = "couple_multiplicative_no_tendency"
+
+
+class CoupleAdditiveNoTendencyError(FlattenError):
+    """An ``additive`` connector transform targets something with no tendency.
+
+    esm-spec §10.3 and esm-libraries-spec §4.7.2 define ``additive`` against the
+    target's EXISTING ODE right-hand side, exactly as ``multiplicative``: a
+    parameter, an observed, an algebraic unknown or an undefined name has no
+    ``D(to)`` to add to, and the term neither creates one nor is dropped.
+    """
+
+    code = "couple_additive_no_tendency"
+
+
+class CoupleReplacementNotAlgebraicError(FlattenError):
+    """A ``replacement`` connector transform targets something that is not algebraic.
+
+    ``replacement`` replaces the algebraic value of ``to`` (esm-spec §10.3,
+    esm-libraries-spec §4.7.2). A target with a ``D(to)`` equation, a parameter,
+    or an undefined name has no algebraic value to replace.
+    """
+
+    code = "couple_replacement_not_algebraic"
 
 
 class OperatorComposeNoMergeError(FlattenError):
@@ -176,6 +213,20 @@ class OperatorComposeAmbiguousBareNameError(FlattenError):
     """
 
     code = "operator_compose_ambiguous_bare_name"
+
+
+class OperatorComposeUnresolvedTranslateError(FlattenError):
+    """An ``operator_compose`` ``translate`` endpoint names no declared variable.
+
+    esm-spec §10.2 "Every endpoint names a variable". Ignored, a misspelled
+    endpoint would make an entry that matches nothing indistinguishable from one
+    that was never written. Checked over the expanded coupling list, so an
+    endpoint a ``coupling_import`` substituted is checked too. Not re-exported
+    from the package root, for the reason given on
+    :class:`VariableMapUnresolvedEndpointError`.
+    """
+
+    code = "unresolved_scoped_ref"
 
 
 class VariableMapUnresolvedEndpointError(FlattenError):
@@ -265,19 +316,298 @@ class RecordAxisError(FlattenError):
         self.pointer = pointer
 
 
-class DuplicateComponentKeyError(FlattenError):
+class DeclarationNameError(FlattenError):
+    """A name a scoped path cannot use (esm-spec §4.9.1.3 - §4.9.1.6).
+
+    ``code`` is ``dotted_declaration_key``, ``empty_declaration_key``,
+    ``dotted_independent_variable`` or (as the
+    :class:`DuplicateComponentKeyError` subclass) ``duplicate_component_key``.
+    ``load`` refuses such a document; this covers an :class:`EsmFile` assembled
+    in memory, under the same code and pointer.
+    """
+
+    def __init__(self, pointer: str, message: str, code: str) -> None:
+        super().__init__(f"[{code}] {pointer}: {message}")
+        self.code = code
+        self.pointer = pointer
+
+
+class DuplicateComponentKeyError(DeclarationNameError):
     """A key names both a model and a reaction system (esm-spec §4.9.1.4).
 
     The two top-level maps share one namespace, so a scoped reference ``X.c``
-    would be ambiguous. ``load`` refuses such a document; this covers an
-    :class:`EsmFile` assembled in memory, under the same code and pointer.
+    would be ambiguous.
     """
 
-    code = "duplicate_component_key"
+    def __init__(self, pointer: str, message: str) -> None:
+        super().__init__(pointer, message, "duplicate_component_key")
+
+
+class UnresolvedScopedRefError(FlattenError):
+    """A reference inside a component whose first segment is one of the
+    component's own subsystem keys names nothing below it (esm-spec §4.6,
+    "References inside a component"). Such a reference never falls back to the
+    top level, so flattening it would leave a dangling name. ``load`` refuses
+    such a document; this covers an :class:`EsmFile` assembled in memory, under
+    the same code and the equation side's pointer.
+    """
+
+    code = "unresolved_scoped_ref"
 
     def __init__(self, pointer: str, message: str) -> None:
         super().__init__(f"[{self.code}] {pointer}: {message}")
         self.pointer = pointer
+
+
+def _check_local_scoped_refs(esm_file: EsmFile) -> None:
+    """Refuse the first unresolved local reference in a component's equations."""
+    list_members: dict[int, set[str]] = {}
+
+    def dotted_refs(expr: Expr) -> set[str]:
+        refs: set[str] = set()
+        seen: set[int] = set()
+        pending = [expr]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, str) and "." in node:
+                refs.add(node)
+            elif isinstance(node, ExprNode) and id(node) not in seen:
+                seen.add(id(node))
+                pending.extend(iter_children(node))
+        return refs
+
+    def walk(component: Model | ReactionSystem, owner: str, pointer: str) -> None:
+        subsystems = component.subsystems
+        if not subsystems:
+            return
+        field_name = "equations" if isinstance(component, Model) else "constraint_equations"
+        for i, eq in enumerate(getattr(component, field_name)):
+            for side in ("lhs", "rhs"):
+                for ref in sorted(dotted_refs(getattr(eq, side))):
+                    if ref.split(".", 1)[0] not in subsystems:
+                        continue
+                    problem = local_scoped_ref_problem(component, owner, ref, list_members)
+                    if problem is not None:
+                        raise UnresolvedScopedRefError(
+                            f"{pointer}/{field_name}/{i}/{side}",
+                            f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                        )
+        for name, child in subsystems.items():
+            if isinstance(child, (Model, ReactionSystem)):
+                walk(child, f"{owner}.{name}", f"{pointer}/subsystems/{_pointer_token(name)}")
+
+    for section, table in (
+        ("models", esm_file.models),
+        ("reaction_systems", esm_file.reaction_systems),
+    ):
+        for owner, component in (table or {}).items():
+            walk(component, owner, f"/{section}/{_pointer_token(owner)}")
+
+
+class UndefinedVariableError(FlattenError):
+    """A bare name in a subsystem's equation that the subsystem does not
+    declare (esm-spec §4.6: a bare reference names a variable of the component
+    that holds the equation, at any depth). ``load`` refuses such a document;
+    this covers an :class:`EsmFile` assembled in memory, under the code and
+    pointer validation reports."""
+
+    code = "undefined_variable"
+
+    def __init__(self, pointer: str, message: str) -> None:
+        super().__init__(f"[{self.code}] {pointer}: {message}")
+        self.pointer = pointer
+
+
+def _check_subsystem_bare_names(esm_file: EsmFile) -> None:
+    """Raise :class:`UndefinedVariableError` for the first undeclared bare name
+    in an inline model subsystem's equation, at any depth.
+
+    The sides checked are validate's: both sides of an initialization
+    equation, and the right-hand side of an equation whose left-hand side is a
+    derivative or names a variable the subsystem declares (an operator-composed
+    equation reads names coupled in from elsewhere). A name is declared when it
+    is one of the subsystem's own variables, an index set, the independent
+    variable, a built-in symbol (``pi``, the spatial coordinates, …), a loop
+    symbol the expression binds, or ``_var``. Subsystems of a model a coupling
+    entry names are skipped, since coupling may supply their names. Top-level
+    models are left to validate, which resolves their bare names more loosely.
+    """
+    from .structural_checks import _BUILTIN_SYMBOLS, coupling_named_components
+
+    domain = esm_file.domain
+    independent = getattr(domain, "independent_variable", None) or "t"
+    document_names = {
+        *_BUILTIN_SYMBOLS,
+        *(esm_file.index_sets or {}),
+        independent,
+        "_var",
+    }
+    coupled = coupling_named_components(esm_file)
+
+    def check(model: Model, owner: str, pointer: str) -> None:
+        declared = set(model.variables or {})
+        for i, eq in enumerate(model.equations or []):
+            if is_initial_condition(eq):
+                sides = ("lhs", "rhs")
+            elif _op(eq.lhs) == "D" or lhs_targets(eq.lhs) & declared:
+                sides = ("rhs",)
+            else:
+                continue
+            for side in sides:
+                for name in iter_free_names(getattr(eq, side)):
+                    if "." in name or name in declared or name in document_names:
+                        continue
+                    raise UndefinedVariableError(
+                        f"{pointer}/equations/{i}/{side}",
+                        f"Variable '{name}' referenced in an equation of '{owner}' "
+                        "is not declared there (esm-spec §4.6)",
+                    )
+        visit(model, owner, pointer)
+
+    def visit(model: Model, owner: str, pointer: str) -> None:
+        for name, sub in (model.subsystems or {}).items():
+            if isinstance(sub, Model):
+                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{name}")
+
+    for owner, model in (esm_file.models or {}).items():
+        if owner not in coupled and isinstance(model, Model):
+            visit(model, owner, f"/models/{owner}")
+
+
+class EquationCountMismatchError(FlattenError):
+    """The flattened system's governing equations do not match its unknowns
+    (esm-spec §4.9.4, "Where the balance is checked", layer 2).
+
+    ``equations`` and ``unknowns`` are the two counts (an arrayed unknown and
+    the equations that write it counting one each), ``untargeted`` the
+    unknowns no flattened equation targets and ``overtargeted`` maps each
+    unknown more than one targets to those equations, rendered. When the counts
+    agree but an arrayed unknown's regions do not cover its index space exactly
+    once, ``cover`` says which unknown and which element. ``detail`` is the
+    message without the code prefix, which ``esm_problem`` re-raises as its own
+    ``equation_count_mismatch`` refusal.
+    """
+
+    code = "equation_count_mismatch"
+
+    def __init__(
+        self,
+        equations: int,
+        unknowns: int,
+        untargeted: list[str],
+        overtargeted: dict[str, list[str]],
+        cover: str | None = None,
+    ) -> None:
+        if cover is not None:
+            detail = f"{cover} (esm-spec §4.9.4)"
+        else:
+            detail = (
+                f"Number of equations ({equations}) does not match number of unknowns "
+                f"({unknowns}) in the flattened system (esm-spec §4.9.4)"
+            )
+            if untargeted:
+                detail += f"; no equation targets {', '.join(untargeted)}"
+            for name, shown in overtargeted.items():
+                detail += f"; {name} is targeted by {' and by '.join(f'`{e}`' for e in shown)}"
+        super().__init__(f"[{self.code}] {detail}")
+        self.detail = detail
+        self.equations = equations
+        self.unknowns = unknowns
+        self.untargeted = untargeted
+        self.overtargeted = overtargeted
+        self.cover = cover
+
+
+def _check_flat_balance(flat: FlattenedSystem) -> None:
+    """esm-spec §4.9.4 layer 2: count the composed system once.
+
+    The non-``ic`` equations of ``flat`` against its unknowns (the solved-for
+    states and the observed unknowns), where a reaction-system species that no
+    equation targets is not counted: it is the inert or catalyst case of
+    esm-libraries-spec §4.6.1, left unconstrained on purpose.
+
+    An ARRAYED unknown (one that declares a ``shape``, that the pointwise lift
+    shaped, or that an equation writes through ``index`` or ``faq`` on its
+    left-hand side) counts as one unknown, and every equation that writes it
+    as one equation between them (Q-149). The regions those equations write
+    must then cover its index space exactly once
+    (:func:`_check_region_covers`). Raises :class:`EquationCountMismatchError`.
+    """
+    from .region_cover import writes_elementwise
+
+    unknowns = {**flat.state_variables, **flat.observed_variables}
+    governing = [eq for eq in flat.equations if not is_initial_condition(eq)]
+    arrayed = {name for name, var in unknowns.items() if var.shape or name in flat.lifted_shapes}
+    targeting: dict[str, list[FlattenedEquation]] = {}
+    for eq in governing:
+        targets = lhs_targets(eq.lhs)
+        for name in targets:
+            targeting.setdefault(name, []).append(eq)
+        if writes_elementwise(eq.lhs):
+            arrayed.update(name for name in targets if name in unknowns)
+    counted = [name for name, var in unknowns.items() if var.type != "species" or name in targeting]
+    region_equations = {id(eq) for name in arrayed for eq in targeting.get(name, ())}
+    equations = (
+        len(governing) - len(region_equations) + sum(1 for name in arrayed if name in targeting)
+    )
+    if equations != len(counted):
+        from ._show import show_equation
+
+        raise EquationCountMismatchError(
+            equations,
+            len(counted),
+            sorted(n for n in counted if n not in targeting),
+            {
+                n: [show_equation(eq.lhs, eq.rhs) for eq in targeting[n]]
+                for n in sorted(counted)
+                if n not in arrayed and len(targeting.get(n, ())) > 1
+            },
+        )
+    _check_region_covers(flat, unknowns, sorted(arrayed), targeting, equations)
+
+
+def _check_region_covers(
+    flat: FlattenedSystem,
+    unknowns: dict[str, FlattenedVariable],
+    arrayed: list[str],
+    targeting: dict[str, list[FlattenedEquation]],
+    count: int,
+) -> None:
+    """esm-spec §4.9.4 item 2 (Q-149): the regions the equations writing each
+    arrayed unknown write must cover its index space exactly once. An unknown
+    any of whose equations has an unanalysable left-hand side is not checked."""
+    from .region_cover import cover_defect, declared_space, lhs_region, show_element, show_region
+
+    index_sets = flat.index_sets or {}
+    for name in arrayed:
+        eqs = targeting.get(name, [])
+        regions = [lhs_region(eq.lhs, index_sets) for eq in eqs]
+        if not eqs or any(region is None for region in regions):
+            continue
+        shape = unknowns[name].shape
+        lifted = flat.lifted_shapes.get(name)
+        space = (
+            tuple((1, extent) for extent in lifted) if lifted else declared_space(shape, index_sets)
+        )
+        defect = cover_defect(regions, space, len(shape) if shape else None)  # type: ignore[arg-type]
+        if defect is None:
+            continue
+        shown = [show_region(name, regions[i]) for i in defect.regions]
+        element = show_element(name, defect.element) if defect.element is not None else name
+        if defect.kind == "gap":
+            message = f"no equation writes {element}, so the equations writing {name} leave a gap"
+        elif defect.kind == "overlap":
+            message = f"{element} is written twice, by the regions {' and '.join(shown)}"
+        else:
+            message = f"{element} lies outside its index space, written by the region {shown[0]}"
+        raise EquationCountMismatchError(
+            count,
+            count,
+            [],
+            {},
+            cover=f"The regions written for the arrayed unknown {name} must cover it "
+            f"exactly once: {message}",
+        )
 
 
 class RecordsPerSampleInvalidError(RecordAxisError):
@@ -1251,6 +1581,7 @@ class _ComponentSystem:
     state_vars: OrderedDict[str, FlattenedVariable] = field(default_factory=OrderedDict)
     parameters: OrderedDict[str, FlattenedVariable] = field(default_factory=OrderedDict)
     observed: OrderedDict[str, FlattenedVariable] = field(default_factory=OrderedDict)
+    declaration_order: list[str] = field(default_factory=list)
     equations: list[FlattenedEquation] = field(default_factory=list)
     loader_fields: list[LoaderField] = field(default_factory=list)
     guesses: dict[str, Expr] = field(default_factory=dict)
@@ -1267,6 +1598,7 @@ class _ComponentSystem:
         self.state_vars.update(other.state_vars)
         self.parameters.update(other.parameters)
         self.observed.update(other.observed)
+        self.declaration_order.extend(other.declaration_order)
         self.equations.extend(other.equations)
         self.loader_fields.extend(other.loader_fields)
         self.guesses.update(other.guesses)
@@ -1571,6 +1903,7 @@ def _collect_model(
 
     for var_name, var in model.variables.items():
         namespaced = f"{full_prefix}.{var_name}"
+        component.declaration_order.append(namespaced)
         if var.type == "parameter":
             role = "parameter"
         elif var.type != "unknown":
@@ -1720,6 +2053,7 @@ def _collect_reaction_system(
 
     for species in rs.species:
         namespaced = f"{full_prefix}.{species.name}"
+        component.declaration_order.append(namespaced)
         if species.constant is True:
             # Reservoir species: held fixed, no ODE — lower to a parameter whose
             # value is the species' default (see docstring). It still resolves
@@ -1813,17 +2147,73 @@ def _qualify_translate_endpoint(name: str, system: str) -> str:
     An endpoint that already carries a dot is left ALONE -- it is either already
     namespaced or names a subsystem path, and re-prefixing it would break it.
 
-    ``_var`` is exempt in both forms. It is a GLOBAL sentinel (esm-spec §6.4),
-    never namespaced; a value of ``"B._var"`` is the redundant spelling §10.2
-    requires to stay harmless, and it stays harmless here because placeholder
-    expansion has already turned that equation into a DIRECT match, which takes
-    precedence over this map.
+    Only the BARE ``_var`` is exempt from namespacing: it is a GLOBAL sentinel
+    (esm-spec §6.4). The placeholder spellings of a translate VALUE are exactly
+    ``_var`` and ``"B._var"`` (B is ``systems[1]``). Any other ``X._var``
+    (``A._var``, ``Other._var``) is an ordinary dotted name, returned unchanged
+    like every dotted name; since ``_var`` is reserved it names nothing, so it
+    matches nothing. ``"B._var"`` is the redundant spelling §10.2 requires to
+    stay harmless, and it does: placeholder expansion runs BEFORE translate
+    matching (esm-libraries-spec §4.7.1), so that equation is already a DIRECT
+    match, which takes precedence over this map.
     """
-    if not name or name == PLACEHOLDER_VAR or name.endswith("." + PLACEHOLDER_VAR):
+    if not name or name == PLACEHOLDER_VAR:
         return name
     if "." in name or not system:
         return name
     return f"{system}.{name}"
+
+
+def _translate_pairs(
+    systems: list[str] | None, translate: dict[str, Any] | None
+) -> Iterator[tuple[str, str | None, float]]:
+    """Each ``translate`` entry as ``(A endpoint, B endpoint, factor)``, both
+    endpoints qualified by :func:`_qualify_translate_endpoint` (a key against
+    ``systems[0]``, a value against ``systems[1]``). The B endpoint is ``None``
+    when an object value names no variable."""
+    systems = list(systems or [])
+    a_sys = systems[0] if len(systems) > 0 else ""
+    b_sys = systems[1] if len(systems) > 1 else ""
+    for a_name, v in (translate or {}).items():
+        a_q = _qualify_translate_endpoint(a_name, a_sys)
+        if isinstance(v, dict):
+            b_name = v.get("to") or v.get("target") or v.get("var")
+            b_q = _qualify_translate_endpoint(b_name, b_sys) if isinstance(b_name, str) else None
+            yield a_q, b_q, float(v.get("factor", 1.0))
+        elif isinstance(v, str):
+            yield a_q, _qualify_translate_endpoint(v, b_sys), 1.0
+
+
+def unresolved_translate_endpoints(
+    systems: list[str] | None,
+    translate: dict[str, Any] | None,
+    declared: Container[str],
+    mounts: Iterable[str] = (),
+) -> list[str]:
+    """The qualified ``translate`` endpoints that name no declared variable.
+
+    esm-spec §10.2 "Every endpoint names a variable": once qualified, every key
+    and every value names a variable some component declares (``declared``, the
+    keys of :func:`declared_scoped_members`). The only exemption is a VALUE of
+    ``_var`` or ``"<systems[1]>._var"``, the placeholder. An endpoint beneath a
+    mount not yet resolved (``mounts``) is deferred, as every other scoped
+    reference is.
+    """
+    systems = list(systems or [])
+    b_sys = systems[1] if len(systems) > 1 else ""
+    placeholders = {PLACEHOLDER_VAR, f"{b_sys}.{PLACEHOLDER_VAR}"}
+    mount_prefixes = tuple(f"{m}." for m in mounts)
+    out: list[str] = []
+    reported: set[str] = set()
+    for a_q, b_q, _factor in _translate_pairs(systems, translate):
+        for name, is_value in ((a_q, False), (b_q, True)):
+            if name is None or (is_value and name in placeholders):
+                continue
+            if name in declared or name.startswith(mount_prefixes) or name in reported:
+                continue
+            reported.add(name)
+            out.append(name)
+    return out
 
 
 def _build_translate_map(
@@ -1844,22 +2234,11 @@ def _build_translate_map(
     Both endpoints are put into namespaced form first; see
     :func:`_qualify_translate_endpoint`.
     """
-    out: dict[str, tuple[str, float]] = {}
-    if not entry.translate:
-        return out
-    systems = list(entry.systems or [])
-    a_sys = systems[0] if len(systems) > 0 else ""
-    b_sys = systems[1] if len(systems) > 1 else ""
-    for a_name, v in entry.translate.items():
-        a_q = _qualify_translate_endpoint(a_name, a_sys)
-        if isinstance(v, dict):
-            b_name = v.get("to") or v.get("target") or v.get("var")
-            factor = float(v.get("factor", 1.0))
-            if b_name:
-                out[_qualify_translate_endpoint(b_name, b_sys)] = (a_q, factor)
-        elif isinstance(v, str):
-            out[_qualify_translate_endpoint(v, b_sys)] = (a_q, 1.0)
-    return out
+    return {
+        b_q: (a_q, factor)
+        for a_q, b_q, factor in _translate_pairs(entry.systems, entry.translate)
+        if b_q
+    }
 
 
 def _compose_renames(acc: dict[str, str], new: dict[str, str]) -> None:
@@ -2443,11 +2822,31 @@ def _multiply_exprs(left: Expr, right: Expr) -> Expr:
     return ExprNode(op="*", args=[left, right])
 
 
+#: The left-hand-side ops that make an equation explicit for the ``replacement``
+#: refusal (esm-spec §10.3): a tendency, an initial condition, an indexed
+#: element, and a ``faq`` definition. A bare name is the fifth explicit form.
+_EXPLICIT_LHS_OPS = frozenset({"D", "ic", "index", "faq"})
+
+
+def _is_implicit_equation(eq: FlattenedEquation) -> bool:
+    """Whether ``eq`` is implicit in the sense of esm-spec §10.3.
+
+    Its left-hand side is none of: a bare name, ``D(…)`` (any argument),
+    ``ic(…)``, an ``index(…)`` element or a ``faq`` definition. So ``0 ~ f(x)``
+    and ``a - b ~ c`` are implicit. Which unknown such an equation determines
+    cannot be read from its syntax.
+    """
+    if isinstance(eq.lhs, str):
+        return False
+    return not (isinstance(eq.lhs, ExprNode) and eq.lhs.op in _EXPLICIT_LHS_OPS)
+
+
 def _apply_couple(
     components: OrderedDict[str, _ComponentSystem],
     entry: CouplingCouple,
     index: int,
     independent_variable: str,
+    promoted_components: set[str],
 ) -> None:
     """Resolve a ``couple`` connector by injecting source/sink terms.
 
@@ -2463,33 +2862,39 @@ def _apply_couple(
     the existing list and the factor into one contribution whose origins are the
     union; ``replacement`` replaces the list.
 
-    An ``additive`` term whose target is an UNKNOWN with no defining equation
-    yet BECOMES its tendency, ``D(to, t) ~ expression`` (§4.7.2), appended to the
-    equation list of the component that owns ``to``. A target that is a
-    parameter, or names nothing, is skipped.
+    ``additive`` and ``multiplicative`` act on the LAST ``D(to)`` equation and
+    are refused when there is none; ``replacement`` acts on the LAST bare
+    ``to ~ g`` equation (or adds ``to ~ expression`` to the owner of an unknown
+    with no defining equation) and is refused when ``to`` has a ``D(to)``
+    equation, is a parameter, names nothing, or occurs anywhere in an implicit
+    equation of the pool as it stands when the connector applies (§10.3,
+    §4.7.2).
     """
     if not entry.connector or not entry.connector.equations:
         return
 
-    # Build a global index of equations for fast LHS lookup.
-    eq_index: dict[str, tuple[str, int]] = {}
-    for sys_name, comp in components.items():
-        for i, eq in enumerate(comp.equations):
-            dep = _lhs_dependent_var(eq.lhs)
-            if dep is not None:
-                eq_index[dep] = (sys_name, i)
-
-    # The last TENDENCY (`D(x)`) of each target, as opposed to merely its last
-    # defining equation: `multiplicative` is defined against the ODE RHS
-    # (§10.3, §4.7.2), so it scales `D(x) ~ f` even when a bare `x ~ g` comes
-    # later. The presence check and the target selection both read this map.
+    # The last TENDENCY (`D(x)`) of each target and its last bare definition
+    # (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+    # (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g`
+    # comes later; `replacement` reads the second.
     tendencies: dict[str, tuple[str, int]] = {}
+    definitions: dict[str, tuple[str, int]] = {}
+    replacements = any(ceq.transform == "replacement" for ceq in entry.connector.equations)
+    owners: dict[str, _ComponentSystem] = {}
+    implicit_reads: set[str] = set()
     for sys_name, comp in components.items():
+        if replacements:
+            for name in chain(comp.state_vars, comp.observed):
+                owners.setdefault(name, comp)
         for i, eq in enumerate(comp.equations):
-            if isinstance(eq.lhs, ExprNode) and eq.lhs.op == "D":
-                dep = _lhs_dependent_var(eq.lhs)
-                if dep is not None:
-                    tendencies[dep] = (sys_name, i)
+            targets = _derivative_targets(eq.lhs)
+            if targets:
+                for target in targets:
+                    tendencies[target] = (sys_name, i)
+            elif isinstance(eq.lhs, str):
+                definitions[eq.lhs] = (sys_name, i)
+            elif replacements and _is_implicit_equation(eq):
+                implicit_reads.update(iter_free_names(eq.lhs), iter_free_names(eq.rhs))
 
     for j, ceq in enumerate(entry.connector.equations):
         if ceq.expression is not None:
@@ -2502,53 +2907,70 @@ def _apply_couple(
         target = ceq.to_var
         if not target:
             continue
-        if ceq.transform == "multiplicative" and target not in tendencies:
-            raise CoupleMultiplicativeNoTendencyError(
-                f"couple connector 'multiplicative' transform targets {target!r}, "
-                f"which has no tendency (D({target})) to multiply (esm-spec §10.3). "
-                f"To scale a constant parameter by a factor, use a variable_map "
-                f"entry with an Expression transform (esm-spec §10.4) instead."
-            )
+        transform = ceq.transform or "additive"
         expression: Expr = ceq.expression if ceq.expression is not None else ceq.from_var
         authored = Contribution(expression, [TermOrigin(coupling=index)])
-        if target not in eq_index:
-            # Only an UNKNOWN can take a tendency: a parameter target, or a name
-            # no component owns, is skipped.
-            owner = components.get(target.split(".", 1)[0])
-            if (
-                owner is None
-                or target not in owner.state_vars
-                or ceq.transform not in ("additive", None, "")
-            ):
-                continue
-            owner.equations.append(
-                FlattenedEquation(
-                    lhs=ExprNode(op="D", args=[target], wrt=independent_variable),
-                    rhs=expression,
-                    source_system=owner.name,
-                    contributions=[authored],
+        if transform == "replacement":
+            # The component that declares `to` as an unknown (a state or an
+            # observed); a parameter or an undeclared name has none.
+            owner = owners.get(target)
+            if target in tendencies or owner is None:
+                raise CoupleReplacementNotAlgebraicError(
+                    f"couple connector 'replacement' transform targets {target!r}, "
+                    f"which is not an unknown without a tendency, so it has no algebraic "
+                    f"value to replace (esm-spec §10.3)."
                 )
-            )
-            # The new tendency is a target for the next connector equation too.
-            eq_index[target] = (target.split(".", 1)[0], len(owner.equations) - 1)
-            tendencies[target] = eq_index[target]
+            if target in implicit_reads:
+                raise CoupleReplacementNotAlgebraicError(
+                    f"couple connector 'replacement' transform targets {target!r}, "
+                    f"which occurs in an implicit equation that may be the one "
+                    f"determining it, so a replacement could define it twice "
+                    f"(esm-spec §10.3)."
+                )
+            if target not in definitions:
+                # The emitted bare LHS is inlined even if the variable is shaped.
+                var = owner.state_vars.pop(target, None)
+                if var is not None:
+                    owner.observed[target] = replace(var, type="observed")
+                    promoted_components.add(owner.name)
+                owner.equations.append(
+                    FlattenedEquation(
+                        lhs=target,
+                        rhs=expression,
+                        source_system=owner.name,
+                        contributions=[authored],
+                    )
+                )
+                definitions[target] = (owner.name, len(owner.equations) - 1)
+                continue
+            sys_name, i = definitions[target]
+            comp = components[sys_name]
+            comp.equations[i] = _equation_from(comp.equations[i], [authored])
             continue
-        sys_name, i = tendencies[target] if ceq.transform == "multiplicative" else eq_index[target]
+        if target not in tendencies:
+            error = (
+                CoupleMultiplicativeNoTendencyError
+                if transform == "multiplicative"
+                else CoupleAdditiveNoTendencyError
+            )
+            raise error(
+                f"couple connector {transform!r} transform targets {target!r}, "
+                f"which has no tendency (D({target})) to change (esm-spec §10.3). "
+                f"To set a parameter from another system, use a variable_map "
+                f"entry (esm-spec §10.4) instead."
+            )
+        sys_name, i = tendencies[target]
         comp = components[sys_name]
         existing = comp.equations[i]
-
-        if ceq.transform == "multiplicative":
+        if transform == "multiplicative":
             contributions = [
                 Contribution(
                     _multiply_exprs(existing.body, expression),
                     _union_origins(existing.contributions, TermOrigin(coupling=index)),
                 )
             ]
-        elif ceq.transform == "replacement":
-            contributions = [authored]
         else:
             contributions = existing.contributions + [authored]
-
         comp.equations[i] = _equation_from(existing, contributions)
 
 
@@ -3066,8 +3488,25 @@ def _apply_couplings(
     metadata.merged_variable_renames.update(merged_renames)
 
     independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
+    promoted_components: set[str] = set()
     for index, cp in couple_entries:
-        _apply_couple(components, _retarget_pending_entry(cp, merged_renames), index, independent)
+        _apply_couple(
+            components,
+            _retarget_pending_entry(cp, merged_renames),
+            index,
+            independent,
+            promoted_components,
+        )
+
+    # Restore declaration order once per component after all replacements.
+    for name in promoted_components:
+        comp = components[name]
+        ordered = OrderedDict(
+            (var, comp.observed[var]) for var in comp.declaration_order if var in comp.observed
+        )
+        for var, value in comp.observed.items():
+            ordered.setdefault(var, value)
+        comp.observed = ordered
 
     shapeless = _data_fed_without_shape(esm_file)
     replaced: dict[str, tuple[str, Expr]] = {}
@@ -3581,14 +4020,32 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
         declared, non-empty units differ (spec §4.7.6).
     ExpressionTemplateError
         For any esm-spec §10.11 coupling-import / coupling-library diagnostic.
+    EquationCountMismatchError
+        If the composed system's equations do not balance its unknowns
+        (esm-spec §4.9.4 layer 2, :func:`_check_flat_balance`).
     """
+    flat = _flatten_composed(esm_file, base_path, load_ref)
+    _check_flat_balance(flat)
+    return flat
+
+
+def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedSystem:
+    """:func:`flatten` without the closing balance count, for ``esm_problem``,
+    which runs its more specific refusals first and counts afterwards."""
+
     if not esm_file.models and not esm_file.reaction_systems:
         raise ValueError("Cannot flatten an EsmFile with no models or reaction systems")
 
+    unwalkable = unwalkable_name_findings(esm_file)
+    if unwalkable:
+        code, pointer, message, _details = unwalkable[0]
+        raise DeclarationNameError(pointer, message, code)
     shared = duplicate_component_key_findings(esm_file.models, esm_file.reaction_systems)
     if shared:
         pointer, message, _details = shared[0]
         raise DuplicateComponentKeyError(pointer, message)
+    _check_local_scoped_refs(esm_file)
+    _check_subsystem_bare_names(esm_file)
 
     # Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
     # BEFORE any coupling processing. A file with no coupling_import entries
@@ -3607,6 +4064,10 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
     # two variables with declared, non-empty, different units (spec §4.7.6). Runs
     # over the expanded coupling list so imported edges are checked too.
     _check_variable_map_units(esm_file, coupling_entries)
+
+    # Step 0c: every `translate` endpoint names a declared variable (esm-spec
+    # §10.2), imported edges included.
+    _check_translate_endpoints(esm_file, coupling_entries)
 
     # Step 1: collect every component system into a per-system bag of variables.
     components, source_systems = _collect_components(esm_file)
@@ -3662,6 +4123,28 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
     _normalize_angle_arguments(flat)
 
     return flat
+
+
+def _check_translate_endpoints(esm_file: EsmFile, coupling_entries: list[Any]) -> None:
+    """Refuse the first ``operator_compose`` ``translate`` endpoint that names
+    no declared variable (esm-spec §10.2), with
+    :class:`OperatorComposeUnresolvedTranslateError`."""
+    entries = [
+        (i, e)
+        for i, e in enumerate(coupling_entries)
+        if isinstance(e, OperatorComposeCoupling) and e.translate
+    ]
+    if not entries:
+        return
+    mounts: set[str] = set()
+    declared = declared_scoped_members(esm_file, mounts=mounts)
+    for i, entry in entries:
+        missing = unresolved_translate_endpoints(entry.systems, entry.translate, declared, mounts)
+        if missing:
+            raise OperatorComposeUnresolvedTranslateError(
+                f"coupling[{i}]: operator_compose translate endpoint {missing[0]!r} names "
+                f"no declared variable (esm-spec §10.2)."
+            )
 
 
 def _check_record_shapes(esm_file: EsmFile, coupling_entries: list[Any]) -> dict[str, int]:

@@ -41,7 +41,7 @@ function _build_lower_and_classify(
     # (see `_discover_geometry_vars`: build-once setup vars, live-field inline
     # vars, and the has_* gate)
     geo = _discover_geometry_vars(
-        model, equations, graph, param_arrays, vi_vars; index_sets = index_sets
+        model, equations, graph, param_arrays, vi_vars; index_sets
     )
     geom_inline_vars = geo.inline_vars
 
@@ -108,6 +108,7 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
+    # Regrid-derived observeds also evaluate over their own ranges (§4.3.3).
     gated_geom_vars = _move_geometry_inline_vars!(
         geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars
     )
@@ -133,8 +134,8 @@ function _build_lower_and_classify(
     # A SUBSET of `array_inline_vars` (so every ownership/partition exclusion
     # keyed on that set keeps holding): the promoted array observeds that get a
     # dense buffer instead of being spliced into each reader. Phase 3 narrows it
-    # again to the ones whose extents actually resolve. Interpreter fills
-    # cover recurrences and whole-array call arguments safe to evaluate eagerly.
+    # again to the ones whose extents actually resolve. The interpreter
+    # walks the same fills per cell and reads their buffers through the AST.
     #
     # BOTH EMITTERS (`:inplace` and `:oop`) carry the same materialized-observed
     # fill levels: inlining is superlinear (a reader spliced with a reduction
@@ -159,10 +160,11 @@ function _build_lower_and_classify(
     end
     setdiff!(geom_inline_vars, call_array_vars)
     union!(array_inline_vars, call_array_vars)
+    fill_only_vars = Set{String}()
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
         array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
-        include_initialization
+        include_initialization, fill_only = fill_only_vars
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by
@@ -174,11 +176,15 @@ function _build_lower_and_classify(
     for name in array_inline_vars
         _is_argarr_name(name) && push!(mat_array_vars, name)
     end
+    # Structural readers still substitute the definition. The producer
+    # itself evaluates over its whole range (esm-spec §4.3.3).
+    setdiff!(fill_only_vars, mat_array_vars)
+    union!(mat_array_vars, fill_only_vars)
 
     return _VariableClasses(
         equations, folded_array_obs, geo.setup_vars, geo.defs, geom_inline_vars,
         array_inline_vars, discrete_vars, const_obs_vars, const_obs_arrays,
-        mat_array_vars, gated_geom_vars
+        mat_array_vars, gated_geom_vars, fill_only_vars
     )
 end
 
@@ -192,6 +198,7 @@ end
 function _build_partition_and_materialize(
         model::Model, cls::_VariableClasses;
         index_sets::AbstractDict, const_arrays::AbstractDict,
+        const_array_boundaries::AbstractDict,
         param_arrays::AbstractDict, parameter_overrides::AbstractDict, vi_vars::Set{String}, vi_extents::AbstractDict,
         vi_maps,
         # Build-time parameter-read sink (see `_record_param_read`): the two consumers
@@ -241,7 +248,8 @@ function _build_partition_and_materialize(
                 cls.geom_setup_vars,
                 cls.geom_defs, model, const_arrays, index_sets, derived_extents;
                 vi_maps = vi_maps.maps, param_overrides = parameter_overrides,
-                const_obs_arrays = cls.const_obs_arrays
+                const_obs_arrays = cls.const_obs_arrays,
+                const_array_boundaries = const_array_boundaries
             )
         end
     end
@@ -832,7 +840,10 @@ function _build_compile_evaluator(
         discrete_refill
     )
     if products !== nothing
-        products.stats = _rhs_stats(rhs, sealed, state_eqs, levels, obs_plan, mat_vars, n_states, n_total)
+        products.stats = _rhs_stats(
+            rhs, sealed, state_eqs, levels, obs_plan, mat_vars, n_states, n_total;
+            fill_only = cls.fill_only_vars
+        )
         products.kernels = sealed.acc_kernels
     end
     # The public map is the ODE layout: the observed buffers are build-owned
@@ -1210,7 +1221,7 @@ _assemble_rhs(
 function _rhs_stats(
         rhs, sealed::_SealedFills, state_eqs::_CompiledEquations,
         levels::Vector{_LevelParts}, obs_plan, mat_vars::Set{String},
-        n_states::Int, n_total::Int
+        n_states::Int, n_total::Int; fill_only::Set{String} = Set{String}()
     )
     acc_kernels = sealed.acc_kernels
     cmd = sealed.class_merge_diag
@@ -1237,7 +1248,9 @@ function _rhs_stats(
         n_const_slots = length(rhs.const_slots),
         n_time_slots = length(rhs.time_slots),
         n_dynamic_slots = length(rhs.dyn_slots),
-        n_mat_array_obs = length(mat_vars),
+        # Buffers readers gather, with structural fill-only buffers counted separately.
+        n_mat_array_obs = length(setdiff(mat_vars, fill_only)),
+        n_fill_only_array_obs = length(intersect(mat_vars, fill_only)),
         n_mat_array_cells = n_total - n_states,
         n_mat_levels = length(sealed.levels) + length(sealed.const_levels) +
             length(sealed.forcing_levels) + length(sealed.time_levels) + length(sealed.lane_levels),
@@ -1524,8 +1537,7 @@ function _build_evaluator_impl_inner(
         _pass_fired!("interning", ictx.merged[])
     end
     # ---- Nested reductions lifted to internal observeds (hoist.jl) ----
-    # Only where array observeds are factored: the interpreter inlines them, so
-    # it builds the authored body.
+    # Keep nested reductions in their authored bodies under the interpreter.
     _array_obs_inline_forced() ||
         ((model, index_sets, _) = _hoist_nested_reductions(model, index_sets))
     # ---- Caller-key canonicalization (esm-spec §6.6) ----
@@ -1589,6 +1601,7 @@ function _build_evaluator_impl_inner(
     parts = _build_partition_and_materialize(
         model, cls;
         index_sets = index_sets, const_arrays = const_arrays,
+        const_array_boundaries = const_array_boundaries,
         param_arrays = param_arrays, parameter_overrides = parameter_overrides, vi_vars = _vi_vars,
         vi_extents = _vi_extents, vi_maps = _vi_maps,
         param_reads = param_reads,

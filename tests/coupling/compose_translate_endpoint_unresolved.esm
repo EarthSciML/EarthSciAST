@@ -1,0 +1,110 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ComposeTranslateEndpointUnresolved",
+    "description": "An operator_compose whose translate map sends SingleVariableSystem.x onto ConflictingNamesSystem.nonexistent_var, a name the document declares nowhere. Such an entry used to be ignored; flatten MUST refuse it with unresolved_scoped_ref naming ConflictingNamesSystem.nonexistent_var (esm-spec 10.2, formal question Q-154). Schema-valid, refused at FLATTEN, so it lives in tests/coupling/. It was EDGE CASE 7 of coupling_resolution_edge_cases.esm, moved here so each refusal fixture pins one refusal."
+  },
+  "models": {
+    "SingleVariableSystem": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "dimensionless",
+          "default": 1.0,
+          "description": "Single state variable"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -0.1,
+              "x"
+            ]
+          }
+        }
+      ]
+    },
+    "ConflictingNamesSystem": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "m",
+          "default": 0.0,
+          "description": "Position x (different from SingleVariableSystem.x)"
+        },
+        "temperature": {
+          "type": "unknown",
+          "units": "K",
+          "default": 300.0,
+          "description": "Temperature state"
+        },
+        "a": {
+          "units": "m/s^2",
+          "default": 1.0,
+          "description": "Acceleration (different units from ParameterOnlySystem.a)",
+          "type": "parameter"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "a",
+              "temperature"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "temperature"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -0.01,
+              "temperature"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "SingleVariableSystem",
+        "ConflictingNamesSystem"
+      ],
+      "require_match": false,
+      "translate": {
+        "x": {
+          "var": "nonexistent_var",
+          "factor": 1.0
+        }
+      },
+      "description": "Translation to a non-existent variable: refused with unresolved_scoped_ref."
+    }
+  ]
+}

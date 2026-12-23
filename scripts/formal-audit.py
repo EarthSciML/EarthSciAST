@@ -369,7 +369,12 @@ def check_registry(args):
 
 def run_lean_checks(checks, report):
     """Elaborate each theorem against its registered type and list its axioms."""
-    lines = ["import Esm", ""]
+    # A property about the adapter's own instance names an `Adapter.<Module>`
+    # theorem; import that module too (`lake build` builds both libraries).
+    adapters = sorted(
+        {".".join(thm.split(".")[:2]) for *_, thm in checks if thm.startswith("Adapter.")}
+    )
+    lines = ["import Esm", *(f"import {module}" for module in adapters), ""]
     for pid, status, stmt, thm in checks:
         target = f"¬ ({stmt})" if status == "refuted" else f"({stmt})"
         lines.append(f"-- {pid}")

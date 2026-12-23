@@ -33,7 +33,7 @@ fn an_algebraic_faq_contracts_ragged_neighbors() {
                 "op": "faq", "args": [], "output_idx": ["i"], "ranges": ranges, "expr": expr
             })
         };
-        let doc = json!({
+        let mut doc = json!({
             "esm": "2.0.0", "metadata": {"name": "ragged_algebraic"},
             "index_sets": {
                 "cells": {"kind": "interval", "size": 3},
@@ -57,6 +57,16 @@ fn an_algebraic_faq_contracts_ragged_neighbors() {
                 ]
             }}
         });
+        // The cells below `lo` are written by their own equation, so the
+        // equations cover `total` exactly once (esm-spec §4.9.4).
+        if lo > 1 {
+            doc["models"]["M"]["equations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "lhs": {"op": "index", "args": ["total", 1]}, "rhs": 0.0
+                }));
+        }
         for compiler in [Compiler::Interpreter, Compiler::Native] {
             let prob = esm_problem(
                 &doc,

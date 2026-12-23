@@ -224,11 +224,14 @@ def test_second_definition_binding_no_unknown_is_refused(compiler):
 
     `M.K ~ 2·M.p` binds no unknown `M.K ~ M.p` did not, so the count is what is
     wrong and the check belongs at the front door, ahead of every compiler —
-    which is also where `validate()` answers the same way.
+    which is also where `validate()` answers the same way. Since the Q-134
+    ruling (esm-spec §4.9.4) the front door is `flatten`'s count of the
+    composed system, which `esm_problem` runs before any compiler.
     """
     with pytest.raises(SimulationError) as excinfo:
         _build(REDUNDANT_SECOND_DEFINITION, compiler)
     message = str(excinfo.value)
+    assert excinfo.value.code == "equation_count_mismatch"
     assert "equation_count_mismatch" in message
     assert "M.K" in message
     assert "§4.9.4" in message
@@ -240,13 +243,15 @@ def test_state_with_both_a_derivative_and_an_algebraic_equation_is_refused():
     Tie-breaking in favour of the derivative runs the model without the
     constraint the file declares; `esm_problem` is the one front door, so the
     refusal does not depend on which compiler the caller names — which is now
-    something the test can state directly instead of forcing a route.
+    something the test can state directly instead of forcing a route. The
+    refusal is `flatten`'s count of the composed system (esm-spec §4.9.4,
+    Q-134), which names the unknown two equations target.
     """
     for compiler in (None, "sympy", "native", "interpreter"):
         with pytest.raises(SimulationError) as excinfo:
             _build(DOUBLY_DEFINED_STATE, compiler)
         message = str(excinfo.value)
-        assert "equation_count_mismatch" in message
+        assert excinfo.value.code == "equation_count_mismatch"
         assert "M.x" in message
         assert '(dif M"."x)/(dif t)' in message
 

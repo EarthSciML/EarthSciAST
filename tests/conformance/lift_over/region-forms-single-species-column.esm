@@ -1,0 +1,68 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_region_forms_single_species_column",
+    "description": "The boundary FAQ has output_idx [1, s] in an entirely singleton region. The nested interior FAQ starts at 1 in a region starting at level 2."
+  },
+  "index_sets": {
+    "lev": { "kind": "interval", "size": 3 },
+    "sp": { "kind": "interval", "size": 1 }
+  },
+  "models": {
+    "Col": {
+      "variables": {
+        "a": { "type": "parameter", "units": "1", "shape": ["lev", "sp"], "default": [[1], [2], [3]] },
+        "f": { "type": "unknown", "units": "1", "shape": ["lev", "sp"] },
+        "g": { "type": "unknown", "units": "1", "shape": ["lev", "sp"] },
+        "y": { "type": "unknown", "shape": ["lev", "sp"], "default": 0 }
+      },
+      "equations": [
+        {
+          "lhs": "f",
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [[[1, 1], [1, 1]], [[2, 3], [1, 1]]],
+            "values": [
+              {
+                "op": "faq", "args": [], "output_idx": [1, "s"],
+                "ranges": { "s": { "from": "sp" } },
+                "expr": { "op": "*", "args": [3, { "op": "index", "args": ["a", 1, "s"] }] }
+              },
+              {
+                "op": "faq", "args": [], "output_idx": ["k"], "ranges": { "k": [2, 3] },
+                "expr": { "op": "index", "args": ["a", { "op": "-", "args": ["k", 1] }, 1] }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "g",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [[[1, 1], [1, 1]], [[2, 3], [1, 1]]],
+                "values": [
+                  {
+                    "op": "faq", "args": [], "output_idx": [1, "s"],
+                    "ranges": { "s": { "from": "sp" } },
+                    "expr": { "op": "*", "args": [3, { "op": "index", "args": ["a", 1, "s"] }] }
+                  },
+                  {
+                    "op": "faq", "args": [], "output_idx": ["k"], "ranges": { "k": [1, 2] },
+                    "expr": { "op": "index", "args": ["a", { "op": "max", "args": [1, "k"] }, 1] }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        { "lhs": { "op": "D", "args": ["y"], "wrt": "t" }, "rhs": "g" }
+      ]
+    }
+  }
+}

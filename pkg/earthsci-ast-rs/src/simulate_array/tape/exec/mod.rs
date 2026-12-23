@@ -272,11 +272,11 @@ pub(crate) struct TapeExec {
     /// runs every call on the calling thread alone (no split, no fork-join
     /// on the process-wide pool), as a program's serial workspace does
     /// (API_SPEC §5.8, "No internal threads"); a threaded workspace sets its
-    /// budget; `usize::MAX` (the solve's executor) takes the whole thread
-    /// budget of `par::thread_budget`. The wasm build runs every call
+    /// process-capped budget; `None` (the solve's executor) takes the caller's
+    /// thread budget from `par::thread_budget`. The wasm build runs every call
     /// serially and never reads it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    max_threads: usize,
+    max_threads: Option<usize>,
     /// Step 4b: the SIMD clone this executor runs its fused loops through,
     /// selected ONCE at executor construction (never per element).
     simd: SimdLevel,
@@ -539,7 +539,7 @@ impl TapeExec {
             lscratch: lanes::LaneScratch::for_program(prog),
             exports_active: false,
             n_taped: prog.rules.len(),
-            max_threads: usize::MAX,
+            max_threads: None,
             simd: simd_level(),
             #[cfg(not(target_arch = "wasm32"))]
             call_work: prog.prepared().work,
@@ -821,9 +821,16 @@ impl TapeCtx {
 
     /// Let each call of this context split across at most `threads`
     /// threads, the calling thread included (1: serial), and never more than
-    /// the caller's thread budget (`par::thread_budget`).
+    /// the process default (`par::default_threads`).
     pub(crate) fn set_max_threads(&mut self, threads: usize) {
-        self.exec.max_threads = threads.max(1);
+        let threads = threads.max(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        let threads = if threads > 1 {
+            threads.min(par::default_threads())
+        } else {
+            threads
+        };
+        self.exec.max_threads = Some(threads);
     }
 
     /// Forget the primed CONST and SEGMENT sections, so the next call runs
@@ -1305,7 +1312,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     let segments = segments.as_mut().filter(|_| !exec.exports_active);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let threads = par::thread_budget().min(exec.max_threads);
+        let threads = exec.max_threads.unwrap_or_else(par::thread_budget);
         let ways = if threads <= 1 {
             1
         } else {

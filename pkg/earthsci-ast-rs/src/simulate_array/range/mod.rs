@@ -1537,8 +1537,9 @@ impl RhsProgram {
     /// internal threads", the exception). A call splits the large
     /// instructions of the program's tape, and runs independent ones side by
     /// side, on the process-wide pool of the tape executor; the budget is
-    /// also capped by `RAYON_NUM_THREADS` or else the machine's available
-    /// parallelism. Every split divides independent elements, each computed
+    /// capped by `RAYON_NUM_THREADS` or else the machine's available
+    /// parallelism, independently of the caller's Rayon pool. Every split
+    /// divides independent elements, each computed
     /// by the same kernels in the same order as on the serial path, so a
     /// call's result is the serial workspace's bitwise. One threaded call
     /// runs on the pool at a time: a call that finds it busy (another

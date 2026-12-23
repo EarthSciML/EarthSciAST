@@ -81,6 +81,7 @@ function errcode(f)
         return "NO_ERROR"
     catch e
         e isa EarthSciAST.ExpressionTemplateError && return e.code
+        e isa EarthSciAST.FlattenRefusal && return e.code
         return "NON_CODE_ERROR: $(typeof(e))"
     end
 end
@@ -157,6 +158,72 @@ _sc(e) = EarthSciAST.serialize_coupling_entry(e)
         rate_eq = only(imported.equations)
         @test _uses_var(rate_eq.rhs, "FuelModelLookup.sigma")
         @test _uses_var(rate_eq.rhs, "FuelModelLookup.w_0")
+    end
+
+    # esm-spec §10.10.2 (formal question Q-147): only the top-level segment of a
+    # SCOPED translate endpoint or event affect `lhs` is a role site. A bare one,
+    # even one spelled like a role, and `_var` are neither checked against the
+    # roles nor substituted, and are no use of a role.
+    @testset "bare translate endpoints and `_var` are not role sites" begin
+        bare_lib = Dict{String, Any}(
+            "esm" => "0.8.0",
+            "metadata" => Dict{String, Any}("name" => "BareSites"),
+            "coupling_roles" => Dict{String, Any}(
+                "Fuel" => Dict{String, Any}("description" => "source"),
+                "Spread" => Dict{String, Any}("description" => "spread model"),
+                "Sink" => Dict{String, Any}("description" => "used only bare"),
+            ),
+            "coupling" => Any[
+                Dict{String, Any}(
+                    "type" => "operator_compose", "systems" => Any["Fuel", "Spread"],
+                    "translate" => Dict{String, Any}(
+                        "Spread" => "rate", "sigma" => "_var",
+                        "Sink" => Dict{String, Any}("var" => "Spread.w0", "factor" => 2.0)
+                    )
+                ),
+                Dict{String, Any}(
+                    "type" => "event", "event_type" => "continuous", "name" => "e",
+                    "conditions" => Any[Dict{String, Any}("op" => "-", "args" => Any["Fuel.sigma", 1])],
+                    "affects" => Any[Dict{String, Any}("lhs" => "_var", "rhs" => 0.0)]
+                ),
+            ],
+        )
+        segs = union(EarthSciAST._collect_role_segments.(bare_lib["coupling"])...)
+        @test segs == Set(["Fuel", "Spread"])
+        # `Sink` occurs only as a bare key, so it is unused — not unknown, not used.
+        @test errcode(
+            () -> expand_coupling_imports(
+                assembly(imp(merge(BOTH, Dict("Sink" => "FuelModelLookup")))); load_ref = (r, b) -> bare_lib
+            )
+        ) == "coupling_role_unused"
+        delete!(bare_lib["coupling_roles"], "Sink")
+        compose, event = _sc.(expand_coupling_imports(assembly(imp(BOTH)); load_ref = (r, b) -> bare_lib))
+        @test compose["systems"] == ["FuelModelLookup", "RothermelFireSpread"]
+        @test Dict(compose["translate"]) == Dict(
+            "Spread" => "rate", "sigma" => "_var",
+            "Sink" => Dict("var" => "RothermelFireSpread.w0", "factor" => 2.0)
+        )
+        @test event["affects"][1]["lhs"] == "_var"
+
+        # The same holds inside an Expression: a bare operand spelled like a role
+        # (`Fuel` in a `couple` connector expression) is not a role site.
+        couple_lib = lib()
+        push!(
+            couple_lib["coupling"], Dict{String, Any}(
+                "type" => "couple", "systems" => Any["Fuel", "Spread"],
+                "connector" => Dict{String, Any}(
+                    "equations" => Any[
+                        Dict{String, Any}(
+                            "from" => "Fuel.sigma", "to" => "Spread.rate", "transform" => "additive",
+                            "expression" => Dict{String, Any}("op" => "*", "args" => Any["Fuel", "Fuel.sigma"])
+                        ),
+                    ]
+                )
+            )
+        )
+        @test union(EarthSciAST._collect_role_segments.(couple_lib["coupling"])...) == Set(["Fuel", "Spread"])
+        couple = _sc(last(expand_coupling_imports(assembly(imp(BOTH)); load_ref = (r, b) -> couple_lib)))
+        @test couple["connector"]["equations"][1]["expression"]["args"] == ["Fuel", "FuelModelLookup.sigma"]
     end
 
     @testset "diagnostics (esm-spec §10.11)" begin
@@ -373,6 +440,24 @@ end
     end
 end
 
+# The shared bare-translate pair (formal question Q-147): a library whose
+# translate map has bare endpoints and a bare `_var` value imports exactly like
+# its substituted form. Flatten metadata (`coupling_rules_applied`) is free text
+# and not compared.
+@testset "bare-translate import flattens like its inline form (§10.10.2)" begin
+    corpus = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries")
+    imported = flatten(load_path(joinpath(corpus, "assembly_bare_translate.esm")))
+    inline = flatten(load_path(joinpath(corpus, "assembly_bare_translate_inline.esm")))
+    se(f) = [EarthSciAST.serialize_equation(e) for e in f.equations]
+    @test se(imported) == se(inline)
+    for field in (:state_variables, :parameters, :observed_variables)
+        @test collect(keys(getfield(imported, field))) == collect(keys(getfield(inline, field)))
+    end
+    @test imported.field_ics == inline.field_ics
+    # The bare `O3 => ozone` entry did its work: Dep's ozone merged into Chem.O3.
+    @test !haskey(imported.state_variables, "Dep.ozone")
+end
+
 # A document with no location of its own — built in memory, or parsed from text
 # with no `base_path` — leaves `flatten`'s `base_path` in charge, and one given an
 # explicit base anchors on it. All five bindings agree on this, so a caller's
@@ -476,7 +561,10 @@ end
     corpus = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries")
     # `full_surface_lib.esm` exercises every §10.10.2 occurrence site, so it is
     # what proves the shared walk raises no FALSE positive off `variable_map`.
-    for name in ("rothermel_fuel.esm", "full_surface_lib.esm", "lib_role_in_faq_body.esm")
+    for name in (
+            "rothermel_fuel.esm", "full_surface_lib.esm", "lib_role_in_faq_body.esm",
+            "lib_bare_translate.esm",
+        )
         good = EarthSciAST.validate(load_string(read(joinpath(corpus, name), String)))
         @test isempty(good.structural_errors)
     end
@@ -673,4 +761,46 @@ end
             end
         end
     end
+end
+
+@testset "validate reports a dangling imported translate at the import" begin
+    path = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries", "import_misbind_translate.esm")
+    result = EarthSciAST.validate(load_path(path))
+    found = only(
+        e for e in result.structural_errors
+            if e.error_type == "unresolved_scoped_ref" && get(e.details, "location", nothing) == "translate"
+    )
+    @test !result.is_valid
+    @test found.path == "/coupling/0"
+    @test found.details["reference"] == "Dep.ozone"
+    @test found.details["role"] == "Sink"
+end
+
+@testset "translate preflight resolves declared reaction species" begin
+    doc = load_string(
+        """
+        {"esm": "2.6.0", "metadata": {"name": "TranslateSpecies"},
+         "models": {"A": {"variables": {"x": {"type": "unknown"}, "y": {"type": "unknown"}},
+                          "equations": []}},
+         "reaction_systems": {"Chem": {"species": {"O": {}, "O2": {}}, "parameters": {},
+           "reactions": [{"id": "R1", "rate": 1,
+                          "substrates": [{"species": "O", "stoichiometry": 2}],
+                          "products": [{"species": "O2", "stoichiometry": 1}]}]}},
+         "coupling": [{"type": "operator_compose", "systems": ["A", "Chem"],
+                       "translate": {"x": "O", "y": "Chem.O2"}}]}
+        """
+    )
+    @test EarthSciAST._refuse_unresolved_translate_endpoints(doc) === nothing
+    doc.coupling[1].translate["y"] = "missing"
+    @test_throws EarthSciAST.FlattenRefusal EarthSciAST._refuse_unresolved_translate_endpoints(doc)
+end
+
+@testset "import diagnostic uses the deepest bound component and sorted roles" begin
+    roles = EarthSciAST._binding_roles_by_component(
+        Dict("Root" => "Grid", "Sink" => "Grid.α", "Alias" => "Grid.α")
+    )
+    @test EarthSciAST._bound_component_for(roles, "Grid.α.missing") == ("Grid.α", "Alias, Sink")
+    @test EarthSciAST._bound_component_for(roles, "Grid.α") == ("Grid.α", "Alias, Sink")
+    @test EarthSciAST._bound_component_for(roles, "Grid.α2.missing") == ("Grid", "Root")
+    @test EarthSciAST._bound_component_for(roles, "Other.child.missing") == ("Other", "")
 end

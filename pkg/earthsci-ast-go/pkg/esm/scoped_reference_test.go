@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -153,7 +154,9 @@ func TestValidationWithScopedReferences(t *testing.T) {
 				Subsystems: map[string]any{
 					"SubsystemA": map[string]any{
 						"variables": map[string]any{
-							"temp": map[string]any{"type": "unknown"},
+							// A parameter: a subsystem unknown counts toward
+							// MainModel's equation balance (esm-spec §4.9.4).
+							"temp": map[string]any{"type": "parameter"},
 						},
 					},
 				},
@@ -216,4 +219,23 @@ func TestSubstitutionWithScopedReferences(t *testing.T) {
 
 	// The scoped reference should be resolved and substituted
 	assert.Equal(t, float64(25.0), resultNode.Args[1])
+}
+
+func TestResolveScopedReferenceDeepMiss(t *testing.T) {
+	const depth = 28
+	var child any = map[string]any{"variables": map[string]any{"x": map[string]any{"type": "parameter"}}}
+	for i := 1; i < depth; i++ {
+		child = map[string]any{"subsystems": map[string]any{"Sub": child}}
+	}
+	file := &ESMFile{Models: map[string]Model{
+		"Root": {Subsystems: map[string]any{"Sub": child}},
+	}}
+	path := strings.Repeat("Sub.", depth)
+	name, ok := resolveScopedReference("Root."+path+"x", file, "")
+	assert.True(t, ok)
+	assert.Equal(t, "x", name)
+
+	name, ok = resolveScopedReference("Root."+path+"missing", file, "")
+	assert.False(t, ok)
+	assert.Equal(t, path+"missing", name)
 }

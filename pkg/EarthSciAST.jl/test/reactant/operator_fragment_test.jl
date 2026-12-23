@@ -400,57 +400,62 @@ end
         seconds = [epoch, epoch + 11]
         row = _op("+", 1, _op("-", "k", epoch))
         integer = gather_sum(seconds, _ix("K", row))
-        mixed = gather_sum(seconds, _op("index", "B", row, _op("ifelse", _op(">", "u", 0), 1, 2)))
+        mixed = gather_sum(seconds, _op("index", "B", row, _op("ifelse", _op(">", "mixed", 0), 1, 2)))
         guarded = gather_sum(seconds, _op("ifelse", _op("<", "k", epoch), _ix("K", _op("+", 13, _op("-", "k", epoch - 1))), 0))
         compound_guard = _op("and", _op(">=", "k", epoch - 13), _op("<", "k", epoch))
         guarded_mixed = gather_sum(
             seconds, _op(
                 "ifelse", compound_guard,
-                _op("index", "B", _op("+", 13, _op("-", "k", epoch - 1)), _op("ifelse", _op(">", "u", 0), 1, 2)),
-                0
+                _op("index", "B", _op("+", 13, _op("-", "k", epoch - 1)), _op("ifelse", _op(">", "guarded_mixed", 0), 1, 2)),
+                1
             )
         )
+        # Compile all five independent tendencies together for each choice of
+        # parameter storage. The guarded tendencies use distinct fallbacks.
+        cases = (
+            ("fractional", fractional, sum(2:13)),
+            ("integer", integer, sum(1:12)),
+            ("mixed", mixed, sum(1:12)),
+            ("guarded", guarded, 0),
+            ("guarded_mixed", guarded_mixed, 12),
+        )
         data = collect(1.0:13.0)
+        variables = Dict(
+            "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
+            "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
+        )
+        equations = [
+            Dict("lhs" => merge(_op("D", name), Dict("wrt" => "t")), "rhs" => rhs)
+                for (name, rhs, _) in cases
+        ]
+        for (name, _, _) in cases
+            variables[name] = Dict("type" => "unknown", "default" => 1.0)
+        end
         doc = Dict(
             "esm" => "2.4.0", "metadata" => Dict("name" => "Counted gather"),
             "index_sets" => Dict("row" => Dict("kind" => "interval", "size" => 13), "col" => Dict("kind" => "interval", "size" => 2)),
-            "models" => Dict(
-                "M" => Dict(
-                    "variables" => Dict(
-                        "u" => Dict("type" => "unknown", "default" => 1.0),
-                        "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
-                        "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
-                    ),
-                    "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => fractional)]
-                )
-            )
+            "models" => Dict("M" => Dict("variables" => variables, "equations" => equations))
         )
-        cases = ((fractional, sum(2:13)), (integer, sum(1:12)), (mixed, sum(1:12)), (guarded, 0), (guarded_mixed, 0))
-        for (rhs, expected) in cases, live in (false, true)
-            doc["models"]["M"]["equations"][1]["rhs"] = rhs
+        for live in (false, true)
             prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
             prog = rhs_program(prob)
             frag = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
-            u, aux = ConcreteRArray(Float32[1]), ConcreteRArray(Float32[])
+            u0 = Float32.(prob.u0)
+            u, aux = ConcreteRArray(u0), ConcreteRArray(Float32[])
             p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
             forcing = Tuple(ConcreteRArray(buf) for buf in default_forcing_set(prog).bufs)
-            run = Reactant.@compile frag(u, aux, p, t, forcing)
-            @test Array(run(u, aux, p, t, forcing)) == Float32[expected]
-        end
-    end
+            run = Reactant.@compile donated_args = :none frag(u, aux, p, t, forcing)
+            got = Array(run(u, aux, p, t, forcing))
+            for (name, _, expected) in cases
+                @test got[prob.var_map["M.$name"]] == Float32(expected)
+            end
 
-    @testset "an RK4 leaf emits the operator once" begin
-        f, args = fragment_rk4_inputs()
-        h = repr(Reactant.@code_hlo optimize = false fragment_rk4(f, args...))
-        @test count(r"func\.func private @[^(]*_fragment_body", h) == 1
-        @test count(r"call @[^(]*_fragment_body", h) == 4
-        g = emit_fragment(f.ir; calls = :inline)
-        hg = repr(Reactant.@code_hlo optimize = false fragment_rk4(g, args...))
-        @test !occursin("_fragment_body", hg)
-        run_f = Reactant.@compile donated_args = :none fragment_rk4(f, args...)
-        run_g = Reactant.@compile donated_args = :none fragment_rk4(g, args...)
-        @test Array(run_f(f, args...)) ≈ Array(run_g(g, args...)) rtol = 1.0e-14
-        @test_throws EarthSciAST.DirectEmitError emit_fragment(f.ir; calls = :sometimes)
+            # A negative mixed state selects column 2 of B, which differs from K.
+            u0[prob.var_map["M.mixed"]] = -1.0f0
+            got = Array(run(ConcreteRArray(u0), aux, p, t, forcing))
+            @test got[prob.var_map["M.mixed"]] == Float32(sum(21:32))
+            @test got[prob.var_map["M.integer"]] == Float32(sum(1:12))
+        end
     end
 
     @testset "vector parameters and caller-owned loop" begin
@@ -621,6 +626,18 @@ end
         first = run_steps(p, start, forcing, cells)
         @test first ≈ expected rtol = 1.0e-12
         @test first == run_steps(p, start, forcing, cells)
+        @testset "an RK4 leaf emits the operator once" begin
+            trace_args = (ConcreteRArray(initial), aux, p, ConcreteRNumber(start), forcing, cells, dt, stop)
+            h = repr(Reactant.@code_hlo optimize = false fragment_rk4(f, trace_args...))
+            @test count(r"func\.func private @[^(]*_fragment_body", h) == 1
+            @test count(r"call @[^(]*_fragment_body", h) == 4
+            g = emit_fragment(f.ir; calls = :inline)
+            hg = repr(Reactant.@code_hlo optimize = false fragment_rk4(g, trace_args...))
+            @test !occursin("_fragment_body", hg)
+            run_g = Reactant.@compile donated_args = :none fragment_rk4(g, trace_args...)
+            @test first ≈ Array(run_g(g, trace_args...)) rtol = 1.0e-14
+            @test_throws EarthSciAST.DirectEmitError emit_fragment(f.ir; calls = :sometimes)
+        end
         if get(ENV, "ESM_TEST_REACTANT_REPRO", "0") == "1"
             @testset "fresh-process reproducibility" begin
                 cmd = `$(Base.julia_cmd()) --project=$(dirname(Base.active_project())) $(@__FILE__)`
@@ -879,20 +896,25 @@ end
     @testset "PPM interior tiles share a program" begin
         root = joinpath(@__DIR__, "../../../../tests/conformance/range_restricted_rhs/fixtures/esd/problems")
         fixture = joinpath(root, "advection_1d_ppm_periodic.esm")
-        prob = esm_problem(fixture, (0.0, 1.0); metaparameters = Dict("N" => 24))
+        n = 16
+        prob = esm_problem(fixture, (0.0, 1.0); metaparameters = Dict("N" => n))
         prog = rhs_program(prob)
-        dec = Decomposition(axes = ["x" => 24])
-        owned = [5:8, 13:16]
-        stored = [2:11, 10:19]
+        dec = Decomposition(axes = ["x" => n])
+        owned = [7:8, 12:13]
+        stored = [4:11, 9:16]
         target = only(tile_classes(prog, dec, [(owned = ["x" => b], storage = ["x" => s]) for (b, s) in zip(owned, stored)]))
         whole = emit_fragment(operator_ir(prog))
         tile = emit_fragment(operator_ir(prog; target))
-        state = [sin(i / 4) + i / 10 for i in 1:24]
+        state = [sin(i / 4) + i / 10 for i in 1:n]
+        # The first tile exercises the PPM limiter at a local maximum.
+        peak = last(owned[1])
+        @test state[peak - 1] < state[peak] > state[peak + 1]
         u, aux = ConcreteRArray(state), ConcreteRArray(Float64[])
         p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.5)
         reference = Reactant.@compile whole(u, aux, p, t, ())
         expected = Array(reference(u, aux, p, t, ()))
-        u1, origin1 = ConcreteRArray(state[stored[1]]), ConcreteRArray(Int32[5])
+        u1 = ConcreteRArray(state[stored[1]])
+        origin1 = ConcreteRArray(Int32[first(owned[1])])
         step = Reactant.@compile tile(u1, aux, p, t, (), origin1)
         for (cells, storage) in zip(owned, stored)
             v = ConcreteRArray(state[storage])

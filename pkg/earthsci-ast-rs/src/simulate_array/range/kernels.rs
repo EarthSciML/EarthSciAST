@@ -486,9 +486,7 @@ pub fn compile_kernels(
         (None, Some(file)) => {
             let mut flat =
                 crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?;
-            if prob.passes.on(crate::passes::Pass::PowerLowering) {
-                crate::power_lowering::lower_flattened(&mut flat);
-            }
+            crate::document_passes::apply(&mut flat, prob.passes);
             Arc::new(flat)
         }
         (None, None) => {
@@ -882,11 +880,7 @@ fn value_or_map_kernel(
             "op": "D", "args": [s.name], "wrt": "t"
         }))
         .expect("a derivative node deserializes");
-        let expr = if rhs.inner.passes.on(crate::passes::Pass::PowerLowering) {
-            crate::power_lowering::lower_expr(&s.expr, &mut 0)
-        } else {
-            s.expr.clone()
-        };
+        let expr = crate::document_passes::apply_expr(&s.expr, rhs.inner.passes);
         push_equation(&mut kflat, lhs, expr);
     }
     let writes: Vec<String> = synth.iter().map(|s| s.name.clone()).collect();

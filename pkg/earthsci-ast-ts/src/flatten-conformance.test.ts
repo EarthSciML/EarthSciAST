@@ -25,12 +25,14 @@
  * value with every number in its canonical kind (§5.5.3.1): see
  * {@link canonicalJson}.
  */
-import { describe, expect, it } from 'vitest'
+import { checkCover, type WrittenRegion } from './region-cover.js'
+import { beforeAll, describe, expect, it } from 'vitest'
 import {
   ConflictingDerivativeError,
   DimensionPromotionError,
   flatten,
   FlattenError,
+  type FlattenedSystem,
   type FlattenedVariable,
   type FlattenedVariableMap,
   VariableMapShapeConflictError,
@@ -208,9 +210,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // system's own `continuous_events` / `discrete_events`, which the schema
     // grants on the same footing as a model's and which Julia's and Rust's
     // flatten used to drop — and the three right-hand-side `D` resolution cases,
-    // plus the thirteen `term_provenance` cases (one per row of §4.7.5's
-    // per-term provenance table, and the multiplicative couple whose target
-    // also has a later bare algebraic equation), plus
+    // plus the twelve `term_provenance` cases covering §4.7.5, plus
     // `index_symbol_shadows_variable` and `loop_binder_shadowing_edges` — loop
     // symbols spelled like the model's own parameters, which must stay bare
     // (esm-spec §4.3), plus the five `pointwise_lift` cases — the index sets
@@ -240,9 +240,17 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // a mean `variable_map` into a component another read lifts, and a mean
     // `operator_compose` whose operator is elementwise, plus
     // `variable_map_named_targets`, which removes targets of named maps.
-    // plus `coupling_transform_time_dependent`, a transform reading `t` bare.
-    expect(corpus.cases.length).toBe(70)
-    // 10 = template_import_lib, couple_multiplicative_no_tendency, the
+    // plus `coupling_transform_time_dependent`, a transform reading `t` bare,
+    // plus `array_region_cover_exact`, an arrayed unknown whose stencil and two
+    // ends cover its extent exactly once (esm-spec §4.9.4, Q-149),
+    // plus `operator_compose_translate_target_without_equation`, a translation
+    // whose A-side endpoint has no equation and so leaves B's variable
+    // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1).
+    expect(corpus.cases.length).toBe(72)
+    // 23 = template_import_lib, couple_multiplicative_no_tendency,
+    // couple_additive_no_tendency (an observed target),
+    // couple_additive_unknown_no_tendency (an unknown with no equation),
+    // couple_replacement_not_algebraic (a target with a tendency), the
     // nonterminating rewrite, `coupling_resolution_edge_cases`, whose EDGE
     // CASE 10 maps onto a target the document declares nowhere,
     // `lift_synthetic_name_clash`, a declared index set that takes the
@@ -254,15 +262,23 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // whose candidates name different index sets, with `lift_two_grids_late`
     // and `lift_two_grids_late_disjoint`, the same seen only once the
     // component is lifted, and `variable_map_transform_missing_from`, a
-    // §10.4 transform that never reads its `from`.
-    expect(corpus.refusals.length).toBe(13)
+    // §10.4 transform that never reads its `from`. The remaining cases cover
+    // implicit replacement (Q-148), unresolved translate endpoints (Q-154),
+    // array cover gaps and overlaps (Q-149), and unresolved bound and equation
+    // references (esm-spec §4.6, §6.3.2).
+    expect(corpus.refusals.length).toBe(23)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
   describe.each(corpus.cases.map((c) => [c.id, c] as const))('%s', (_id, expected) => {
     // No options: the corpus generator calls `flatten(load_path(path))` with the
     // default base path, and no corpus fixture carries a `coupling_import`.
-    const flat = flatten(load(expected.fixture))
+    // Flattened in `beforeAll`, so a case this binding refuses fails its own
+    // tests instead of aborting the collection of the whole file.
+    let flat!: FlattenedSystem
+    beforeAll(() => {
+      flat = flatten(load(expected.fixture))
+    })
 
     // --- the ordered maps, WITH their per-variable metadata -----------------
     //
@@ -448,6 +464,42 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     },
   )
 
+  // The oracle's exception class for each refusal, as this binding reports it.
+  // A refusal whose class is missing here fails, so a new kind of refusal in
+  // the corpus cannot go unchecked.
+  const REFUSAL_CODES: Record<string, string | undefined> = {
+    // A `FlattenError` carrying the code.
+    CoupleAdditiveNoTendencyError: 'couple_additive_no_tendency',
+    CoupleReplacementNotAlgebraicError: 'couple_replacement_not_algebraic',
+    EquationCountMismatchError: 'equation_count_mismatch',
+    OperatorComposeUnresolvedTranslateError: 'unresolved_scoped_ref',
+    VariableMapTransformError: 'variable_map_transform_missing_from',
+    // Each pins its code, checked by 'refuses %s with the pinned code' above.
+    StructuralValidationError: undefined,
+    // Checked by class and message in their own tests below.
+    ValueError: undefined,
+    CoupleMultiplicativeNoTendencyError: undefined,
+    VariableMapUnresolvedEndpointError: undefined,
+    VariableMapShapeConflictError: undefined,
+    DimensionPromotionError: undefined,
+    ConflictingDerivativeError: undefined,
+    ExpressionTemplateError: undefined,
+  }
+
+  it('knows every refusal class the corpus uses', () => {
+    for (const r of corpus.refusals) expect(Object.keys(REFUSAL_CODES)).toContain(r.error)
+  })
+
+  it.each(
+    corpus.refusals
+      .filter((r) => r.code === undefined && REFUSAL_CODES[r.error] !== undefined)
+      .map((r) => [r.fixture, r] as const),
+  )('refuses %s with the code its class maps to', (_fixture, entry) => {
+    expect(() => flatten(load(entry.fixture))).toThrow(
+      expect.objectContaining({ code: REFUSAL_CODES[entry.error] }),
+    )
+  })
+
   it('refuses a transform that reads a bare unscoped name (esm-spec §10.4)', () => {
     let caught: unknown
     try {
@@ -477,12 +529,16 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(load('valid/coupling_connector_independent_variable.esm'))).not.toThrow()
   })
 
-  it('creates an additive connector tendency with the renamed clock', () => {
-    const result = flatten(load('valid/coupling_connector_renamed_clock.esm'))
+  it('adds an additive connector term that reads the renamed clock', () => {
+    // `B.v` has the tendency `D(v, clock) ~ 0`, so the connector term is appended
+    // to it (esm-spec §10.3).
+    const file = load('valid/coupling_connector_renamed_clock.esm')
+    const result = flatten(file as unknown as EsmFile)
     expect(result.equations).toHaveLength(2)
-    expect(result.equations[1]).toMatchObject({
-      lhs: { op: 'D', args: ['B.v'], wrt: 'clock' },
-      rhs: { op: '*', args: ['A.u', { op: 'sin', args: ['clock'] }] },
+    expect(result.equations[1]).toMatchObject({ lhs: { op: 'D', args: ['B.v'] } })
+    expect(result.equations[1].contributions?.[1]).toEqual({
+      expr: { op: '*', args: ['A.u', { op: 'sin', args: ['clock'] }] },
+      origins: [{ coupling: 0 }],
     })
   })
 
@@ -498,6 +554,367 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect((caught as FlattenError).code).toBe('duplicate_component_key')
     expect((caught as FlattenError).details).toEqual({ name: 'X' })
     expect((caught as FlattenError).message).toContain('/reaction_systems/X')
+  })
+
+  it.each([
+    ['empty_declaration_key', '/models/', ''],
+    ['dotted_independent_variable', '/domain/independent_variable', 'A.x'],
+  ])('refuses tests/invalid/%s.esm (esm-spec §4.9.1.5, §4.9.1.6)', (code, path, name) => {
+    const doc: EsmFile = JSON.parse(readFixture(`invalid/${code}.esm`))
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({ code, details: { name }, message: expect.stringContaining(path) }),
+    )
+  })
+
+  it('refuses a local-head reference its subsystem does not declare (esm-spec §4.6)', () => {
+    const doc: EsmFile = JSON.parse(readFixture('invalid/scoped_ref_local_head_no_fallback.esm'))
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: { reference: 'B.k', component: 'A', equation_index: 0 },
+      }),
+    )
+  })
+
+  it('refuses a bare name a subsystem does not declare (esm-spec §4.6)', () => {
+    const doc: EsmFile = JSON.parse(readFixture('invalid/undefined_variable_in_subsystem.esm'))
+    // Namespacing used to emit `A.S.zzz`, a name nothing declares.
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: {
+          variable: 'zzz',
+          equation_index: 0,
+          path: '/models/A/subsystems/S/equations/0/rhs',
+        },
+      }),
+    )
+  })
+
+  it('refuses a local-head reference one level down (esm-spec §4.6, Q-132)', () => {
+    const doc: EsmFile = JSON.parse(
+      readFixture('invalid/scoped_ref_local_head_no_fallback_nested.esm'),
+    )
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: { reference: 'B.k', component: 'A.S', equation_index: 0 },
+      }),
+    )
+  })
+
+  it('refuses an undeclared bare name in a top-level model too', () => {
+    expect(() => flatten(load('invalid/undefined_variable_in_rhs.esm'))).toThrow(
+      expect.objectContaining({ code: 'undefined_variable' }),
+    )
+  })
+
+  it('refuses a missing top-level scoped reference in an equation', () => {
+    const doc = load('invalid/undefined_variable_in_rhs.esm')
+    const model = Object.values(doc.models ?? {})[0]!
+    if ('ref' in model) throw new Error('expected an inline model')
+    model.equations[0]!.rhs = 'Missing.k'
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: expect.objectContaining({ variable: 'Missing.k', equation_index: 0 }),
+      }),
+    )
+  })
+
+  describe('equation balance of the flattened system (esm-spec §4.9.4, Q-134)', () => {
+    const state = { type: 'unknown', units: '1', default: 0 }
+    const D = (name: string, rhs: unknown = 0) => ({
+      lhs: { op: 'D', args: [name], wrt: 't' },
+      rhs,
+    })
+    const doc = (extra: Record<string, unknown>): EsmFile =>
+      ({ esm: '2.6.0', metadata: { name: 'balance' }, ...extra }) as unknown as EsmFile
+
+    it('refuses an unbalanced coupled model, which validate does not count', () => {
+      // validate() skips `B` because a coupling entry names it; the connector
+      // adds no equation for `B.y`, so only the flattened count sees it.
+      const file = doc({
+        models: {
+          A: { variables: { x: state }, equations: [D('x')] },
+          B: { variables: { y: state }, equations: [] },
+        },
+        coupling: [{ type: 'couple', systems: ['A', 'B'], connector: { equations: [] } }],
+      })
+      expect(() => flatten(file)).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: { unknowns: ['A.x', 'B.y'], equations: 1, missing_equations_for: ['B.y'] },
+        }),
+      )
+    })
+
+    it('reuses the declaration scope across coupled models', () => {
+      let enumerations = 0
+      const variables = new Proxy(
+        { shared: { type: 'parameter', default: 1 } },
+        {
+          ownKeys(target) {
+            enumerations++
+            return Reflect.ownKeys(target)
+          },
+        },
+      )
+      const models: Record<string, unknown> = { Source: { variables, equations: [] } }
+      const coupling = []
+      for (let i = 0; i < 64; i++) {
+        const name = `Cell${i}`
+        models[name] = { variables: { u: state }, equations: [D('u', 'shared')] }
+        coupling.push({ type: 'couple', systems: ['Source', name], connector: { equations: [] } })
+      }
+      expect(flatten(doc({ models, coupling })).equations).toHaveLength(64)
+      expect(enumerations).toBeLessThan(32)
+    })
+
+    it('names the unknowns no equation targets', () => {
+      const file = doc({
+        models: { A: { variables: { x: state, z: state }, equations: [D('x')] } },
+      })
+      expect(() => flatten(file)).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          message: expect.stringContaining('no equation targets A.z'),
+          details: { unknowns: ['A.x', 'A.z'], equations: 1, missing_equations_for: ['A.z'] },
+        }),
+      )
+    })
+
+    it('does not count a reaction-system species no equation targets (a catalyst)', () => {
+      const species = { units: 'mol/mol', default: 1 }
+      const file = doc({
+        reaction_systems: {
+          R: {
+            species: { A: species, B: species, Cat: species },
+            parameters: { k: { units: '1/s', default: 1 } },
+            // `Cat` appears in the rate only, so no equation is derived for it.
+            reactions: [
+              {
+                id: 'r1',
+                substrates: [{ species: 'A', stoichiometry: 1 }],
+                products: [{ species: 'B', stoichiometry: 1 }],
+                rate: { op: '*', args: ['k', 'Cat'] },
+              },
+            ],
+          },
+        },
+      })
+      const flat = flatten(file)
+      expect(Object.keys(flat.stateVariables)).toContain('R.Cat')
+      expect(flat.equations).toHaveLength(2)
+    })
+
+    // --- arrayed unknowns: one unknown, one equation, regions covering once (Q-149)
+
+    const shaped = (size: number) => ({
+      index_sets: { x: { kind: 'interval', size } },
+    })
+    const u = { type: 'unknown', units: '1', default: 0, shape: ['x'] }
+    const Di = (...subscripts: unknown[]) => ({
+      lhs: { op: 'D', args: [{ op: 'index', args: ['u', ...subscripts] }], wrt: 't' },
+      rhs: 0,
+    })
+    const faqLhs = (subscript: unknown, range: unknown) => ({
+      lhs: {
+        op: 'faq',
+        args: [],
+        output_idx: ['i'],
+        ranges: { i: range },
+        expr: { op: 'D', args: [{ op: 'index', args: ['u', subscript] }], wrt: 't' },
+      },
+      rhs: { op: 'faq', args: [], output_idx: ['i'], ranges: { i: range }, expr: 0 },
+    })
+    const plus = (s: string, c: number) => ({ op: '+', args: [s, c] })
+    const rod = (equations: unknown[], extra: Record<string, unknown> = shaped(10)) =>
+      doc({ ...extra, models: { A: { variables: { u }, equations } } })
+
+    it('counts element equations of an unshaped unknown as one, and checks their cover', () => {
+      const file = doc({
+        models: { A: { variables: { u: state }, equations: [Di(1), Di(2)] } },
+      })
+      expect(() => flatten(file)).not.toThrow()
+    })
+
+    it('flattens a stencil and its two ends covering the declared extent exactly', () => {
+      const flat = flatten(rod([faqLhs(plus('i', 1), [1, 8]), Di(1), Di(10)]))
+      expect(flat.equations).toHaveLength(3)
+    })
+
+    it('refuses a gap, naming the uncovered element', () => {
+      expect(() => flatten(rod([faqLhs(plus('i', 1), [1, 7]), Di(1), Di(10)]))).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          message: expect.stringContaining('no equation writes A.u[9]'),
+          details: { unknown: 'A.u', cover: 'gap', element: [9] },
+        }),
+      )
+    })
+
+    it('refuses an overlap, naming the element and both regions', () => {
+      expect(() => flatten(rod([faqLhs(plus('i', 1), [1, 8]), Di(1), Di(9), Di(10)]))).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          message: expect.stringContaining(
+            'A.u[9] is written twice, by equation 0 (A.u[2..9]) and equation 2 (A.u[9])',
+          ),
+          details: { unknown: 'A.u', cover: 'overlap', element: [9], equation_indices: [0, 2] },
+        }),
+      )
+    })
+
+    it('refuses a whole-variable equation beside an element equation (overlap)', () => {
+      const whole = { lhs: { op: 'D', args: ['u'], wrt: 't' }, rhs: 0 }
+      expect(() => flatten(rod([whole, Di(3)]))).toThrow(
+        expect.objectContaining({ details: expect.objectContaining({ element: [3] }) }),
+      )
+    })
+
+    it('refuses an element written outside the declared index space', () => {
+      expect(() => flatten(rod([faqLhs('i', { from: 'x' }), Di(11)]))).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: { unknown: 'A.u', cover: 'outside', element: [11], equation_indices: [1] },
+        }),
+      )
+    })
+
+    it('reads an undeclared extent as smallest..largest written', () => {
+      // `u` is shaped over `y`, which no index set declares: the space runs
+      // from the smallest index written to the largest, not from 1.
+      const undeclared = (equations: unknown[]) =>
+        doc({ models: { A: { variables: { u: { ...u, shape: ['y'] } }, equations } } })
+      // [2, 5] alone: exact, with nothing below 2 to cover.
+      expect(() => flatten(undeclared([faqLhs(plus('i', 1), [1, 4])]))).not.toThrow()
+      // A zero origin is not outside anything.
+      expect(() => flatten(undeclared([faqLhs(plus('i', -1), [1, 4]), Di(4)]))).not.toThrow()
+      // [2, 5] and u[7]: the space is [2, 7], so u[6] is uncovered.
+      expect(() => flatten(undeclared([faqLhs(plus('i', 1), [1, 4]), Di(7)]))).toThrow(
+        expect.objectContaining({ details: { unknown: 'A.u', cover: 'gap', element: [6] } }),
+      )
+    })
+
+    it('flattens tests/fixtures/native_probes/offset_origin_observed.esm', () => {
+      // `g` is written over [3, 6] only, on an undeclared axis.
+      expect(() => flatten(load('fixtures/native_probes/offset_origin_observed.esm'))).not.toThrow()
+    })
+
+    it('checks a two-axis cover without enumerating it', () => {
+      const D2 = (i: unknown, j: unknown, ri: unknown, rj: unknown) => ({
+        lhs: {
+          op: 'faq',
+          args: [],
+          output_idx: ['i', 'j'],
+          ranges: { i: ri, j: rj },
+          expr: { op: 'D', args: [{ op: 'index', args: ['u', i, j] }], wrt: 't' },
+        },
+        rhs: 0,
+      })
+      const grid = {
+        index_sets: {
+          x: { kind: 'interval', size: 100000 },
+          y: { kind: 'interval', size: 100000 },
+        },
+      }
+      const u2 = { ...u, shape: ['x', 'y'] }
+      const model = (equations: unknown[]) =>
+        doc({ ...grid, models: { A: { variables: { u: u2 }, equations } } })
+      // The interior, the first and last rows whole, and the first and last
+      // columns of the interior rows: exact.
+      const exact = [
+        D2(plus('i', 1), plus('j', 1), [1, 99998], [1, 99998]),
+        D2('i', 'j', [1, 1], { from: 'y' }),
+        D2('i', 'j', [100000, 100000], { from: 'y' }),
+        D2(plus('i', 1), 'j', [1, 99998], [1, 1]),
+        D2(plus('i', 1), 'j', [1, 99998], [100000, 100000]),
+      ]
+      expect(() => flatten(model(exact))).not.toThrow()
+      // Drop the last column of the interior rows: u[2, 100000] is uncovered.
+      expect(() => flatten(model(exact.slice(0, -1)))).toThrow(
+        expect.objectContaining({
+          details: { unknown: 'A.u', cover: 'gap', element: [2, 100000] },
+        }),
+      )
+    })
+
+    it('does not check the cover of an unknown with an unanalysable region', () => {
+      // A strided range is not one of the analysable forms, so the overlap at
+      // u[1] is not looked for; the unknown still counts once.
+      const strided = faqLhs('i', [1, 2, 9])
+      expect(() => flatten(rod([strided, Di(1)]))).not.toThrow()
+      // A subscript the forms do not cover (`2 * i`) likewise.
+      const scaled = faqLhs({ op: '*', args: [2, 'i'] }, [1, 5])
+      expect(() => flatten(rod([scaled, Di(2)]))).not.toThrow()
+    })
+
+    it('counts an arrayed unknown no equation writes as missing', () => {
+      const file = doc({
+        ...shaped(3),
+        models: { A: { variables: { u, v: state }, equations: [D('v')] } },
+      })
+      expect(() => flatten(file)).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: { unknowns: ['A.u', 'A.v'], equations: 1, missing_equations_for: ['A.u'] },
+        }),
+      )
+    })
+
+    it('covers many disjoint strips that share their first-axis extent', () => {
+      const size = 16_000
+      const strips = Array.from({ length: size }, (_, i): WrittenRegion => ({
+        equation: i,
+        region: {
+          kind: 'box',
+          box: [
+            [1, 2],
+            [i + 1, i + 1],
+          ],
+        },
+      }))
+      expect(checkCover(strips, 2, [2, size])).toBeUndefined()
+    })
+
+    it.each([
+      ['cover_gap', [9], 'gap'],
+      ['cover_overlap', [9], 'overlap'],
+    ])('refuses tests/conformance/array_region_cover/fixtures/%s.esm', (name, element, cover) => {
+      const run = () => flatten(load(`conformance/array_region_cover/fixtures/${name}.esm`))
+      expect(run).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: expect.objectContaining({ unknown: 'Rod.u', cover, element }),
+        }),
+      )
+    })
+
+    it.each([
+      'conformance/array_region_cover/fixtures/cover_exact.esm',
+      ...[
+        '03_1d_stencil_mass_conservation',
+        '04_weno_wide_stencil',
+        '09_makearray_block_assembly',
+        '18_interface_bc_2domain',
+        '19_einsum_1d_stencil',
+      ].map((name) => `fixtures/faq/${name}.esm`),
+    ])('flattens the exact cover of tests/%s', (fixture) => {
+      expect(() => flatten(load(fixture))).not.toThrow()
+    })
+
+    it.each([
+      'mathematical_correctness/conservation_laws.esm',
+      'simulation/performance_benchmarks.esm',
+      // Their unknowns were left dangling until the Q-153 ruling fixed them.
+      'coupling/couple_examples.esm',
+      'scoping/deep_nesting_scoped_references.esm',
+      'scoping/nested_subsystems.esm',
+      'scoping/scoped_reference_resolution.esm',
+    ])('still flattens tests/%s', (fixture) => {
+      expect(() => flatten(load(fixture))).not.toThrow()
+    })
   })
 
   it('refuses a declared index set that clashes with a synthetic lift axis', () => {

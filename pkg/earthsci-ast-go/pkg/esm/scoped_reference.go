@@ -8,6 +8,12 @@ import (
 // resolveScopedReference resolves a scoped reference like "Model.Subsystem.var"
 // by walking the subsystem hierarchy to the variable it names.
 //
+// The reading is decided by the FIRST segment alone (esm-spec §4.6, "References
+// inside a component"): when it is a key of currentSystem's own `subsystems`
+// map the walk starts at that subsystem and never falls back to the top level,
+// even if the same path read from the top level would resolve; any other dotted
+// reference walks from the top-level `models` / `reaction_systems`.
+//
 // The second result reports whether resolution succeeded. On success the first
 // result is the resolved LEAF variable name (the final path segment); a bare
 // (dot-less) input is returned unchanged with ok=true. On failure the first
@@ -22,31 +28,19 @@ func resolveScopedReference(scopedRef string, file *ESMFile, currentSystem strin
 	}
 
 	parts := strings.Split(scopedRef, ".")
-	if len(parts) < 2 {
-		return scopedRef, false
-	}
-
 	systemName := parts[0]
-	remainingPath := parts[1:]
 
-	// First, try relative resolution within the current system
-	if currentSystem != "" {
-		// Check if the reference is relative to the current system (e.g., "SubsystemA.temp" within "MainModel")
+	// Relative to the current system: its own subsystem key is the head.
+	if localSubsystemHead(file, currentSystem, systemName) {
 		if currentModel, exists := file.Models[currentSystem]; exists {
-			if resolved, found := resolveScopedInModel(parts, &currentModel); found {
-				return resolved, true
-			}
+			return resolveScopedInModel(parts, &currentModel)
 		}
-
-		if currentReactionSystem, exists := file.ReactionSystems[currentSystem]; exists {
-			if resolved, found := resolveScopedInReactionSystem(parts, &currentReactionSystem); found {
-				return resolved, true
-			}
-		}
+		currentReactionSystem := file.ReactionSystems[currentSystem]
+		return resolveScopedInReactionSystem(parts, &currentReactionSystem)
 	}
 
-	// If relative resolution failed, try absolute resolution
-	// Check if this is a model or reaction system
+	// Absolute: the head is a top-level model or reaction system.
+	remainingPath := parts[1:]
 	if model, exists := file.Models[systemName]; exists {
 		return resolveScopedInModel(remainingPath, &model)
 	}
@@ -64,6 +58,24 @@ func resolveScopedReference(scopedRef string, file *ESMFile, currentSystem strin
 	// correct answer rather than a gap.
 
 	return scopedRef, false
+}
+
+// localSubsystemHead reports whether head is a key of the `subsystems` map of
+// the top-level component currentSystem, the case in which a dotted reference
+// written in that component is read below it only (esm-spec §4.6).
+func localSubsystemHead(file *ESMFile, currentSystem, head string) bool {
+	if currentSystem == "" {
+		return false
+	}
+	if model, exists := file.Models[currentSystem]; exists {
+		_, local := model.Subsystems[head]
+		return local
+	}
+	if system, exists := file.ReactionSystems[currentSystem]; exists {
+		_, local := system.Subsystems[head]
+		return local
+	}
+	return false
 }
 
 // subsystemPathExists reports whether a dotted name addresses a subsystem that
@@ -100,15 +112,8 @@ func subsystemChainExists(path []string, subsystems map[string]any) bool {
 	if len(path) == 1 {
 		return true
 	}
-	// Descend: the nested value may be spelled as either component kind, so try
-	// a Model first and fall back to a ReactionSystem.
-	if sub, ok := decodeSubsystemAs[Model](raw); ok && len(sub.Subsystems) > 0 {
-		return subsystemChainExists(path[1:], sub.Subsystems)
-	}
-	if sub, ok := decodeSubsystemAs[ReactionSystem](raw); ok && len(sub.Subsystems) > 0 {
-		return subsystemChainExists(path[1:], sub.Subsystems)
-	}
-	return false
+	comp := subsystemObject(raw)
+	return subsystemChainExists(path[1:], subsystemObject(comp["subsystems"]))
 }
 
 // resolveScopedInModel resolves a scoped reference within a model
@@ -126,15 +131,51 @@ func resolveScopedInModel(path []string, model *Model) (string, bool) {
 	subsystemName := path[0]
 	remainingPath := path[1:]
 
-	if model.Subsystems != nil {
-		if subsystemData, exists := model.Subsystems[subsystemName]; exists {
-			if subsystem, ok := decodeSubsystemAs[Model](subsystemData); ok {
-				return resolveScopedInModel(remainingPath, &subsystem)
-			}
+	if subsystemData, exists := model.Subsystems[subsystemName]; exists {
+		if resolved, ok := resolveScopedInSubsystem(remainingPath, subsystemData); ok {
+			return resolved, true
 		}
 	}
 
 	return strings.Join(path, "."), false
+}
+
+// resolveScopedInSubsystem follows the shared subsystem maps before choosing
+// the declaration fields at the leaf. A failed lookup visits each edge once.
+func resolveScopedInSubsystem(path []string, raw any) (string, bool) {
+	comp := subsystemObject(raw)
+	for _, segment := range path[:len(path)-1] {
+		subs := subsystemObject(comp["subsystems"])
+		comp = subsystemObject(subs[segment])
+		if comp == nil {
+			return strings.Join(path, "."), false
+		}
+	}
+	name := path[len(path)-1]
+	if !isReactionSystemMap(comp) {
+		if _, exists := subsystemObject(comp["variables"])[name]; exists {
+			return name, true
+		}
+	}
+	for _, field := range []string{"species", "parameters"} {
+		if _, exists := subsystemObject(comp[field])[name]; exists {
+			return name, true
+		}
+	}
+	return strings.Join(path, "."), false
+}
+
+// Loaded subsystems are already JSON maps. Normalize typed values supplied
+// by callers constructing a document in Go when needed.
+func subsystemObject(raw any) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	if comp, ok := raw.(map[string]any); ok {
+		return comp
+	}
+	comp, _ := decodeSubsystemAs[map[string]any](raw)
+	return comp
 }
 
 // decodeSubsystemAs re-decodes a raw subsystem value (a generic JSON map, as it
@@ -176,11 +217,9 @@ func resolveScopedInReactionSystem(path []string, system *ReactionSystem) (strin
 	subsystemName := path[0]
 	remainingPath := path[1:]
 
-	if system.Subsystems != nil {
-		if subsystemData, exists := system.Subsystems[subsystemName]; exists {
-			if subsystem, ok := decodeSubsystemAs[ReactionSystem](subsystemData); ok {
-				return resolveScopedInReactionSystem(remainingPath, &subsystem)
-			}
+	if subsystemData, exists := system.Subsystems[subsystemName]; exists {
+		if resolved, ok := resolveScopedInSubsystem(remainingPath, subsystemData); ok {
+			return resolved, true
 		}
 	}
 

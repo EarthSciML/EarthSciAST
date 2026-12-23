@@ -1,6 +1,7 @@
 using EarthSciAST
 using EarthSciAST: ASTExpr as ESMExpr
 using Test
+using JSON3
 
 include("testutils.jl")  # _op builder + TESTUTILS_REPO_ROOT
 
@@ -50,6 +51,29 @@ function _has_op(expr::EarthSciAST.ASTExpr, op_name::String)
         return any(a -> _has_op(a, op_name), expr.args)
     end
     return false
+end
+
+@testset "A local declaration does not qualify an absolute dotted reference" begin
+    file = EarthSciAST.load_string(
+        """
+        {
+          "esm": "2.6.0",
+          "metadata": {"name": "Absolute reference"},
+          "models": {
+            "A": {
+              "variables": {"x": {"type": "unknown"}, "B": {"type": "parameter", "default": 1}},
+              "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "B.k"}]
+            },
+            "B": {
+              "variables": {"k": {"type": "parameter", "default": 2}},
+              "equations": []
+            }
+          }
+        }
+        """
+    )
+    flat = EarthSciAST.flatten(file)
+    @test EarthSciAST.free_variables(_find_eq(flat, "A.x").rhs) == Set(["B.k"])
 end
 
 @testset "Flatten System" begin
@@ -347,7 +371,8 @@ end
         source_vars = Dict{String, ModelVariable}(
             "value" => ModelVariable(UnknownVariable, default = 0.5),
         )
-        source_model = Model(source_vars, Equation[])
+        # Every unknown has its equation: flatten checks the balance.
+        source_model = Model(source_vars, [Equation(_deriv("value"), _N(0.0))])
 
         coupling = CouplingEntry[
             CouplingVariableMap("Source.value", "Target.external", "param_to_var"),
@@ -397,7 +422,7 @@ end
         )
         source = Model(
             Dict{String, ModelVariable}("value" => ModelVariable(UnknownVariable, default = 0.5)),
-            Equation[]
+            [Equation(_deriv("value"), _N(0.0))]
         )
         rs = ReactionSystem(
             [Species("A")], [Reaction("r", [E.StoichiometryEntry("A", 1)], nothing, _V("k"))];
@@ -592,8 +617,10 @@ end
     end
 
     @testset "8. couple with connector equations" begin
+        # `A.x` is defined by the connector equation alone: a `D(x)` of its
+        # own as well would define it twice, which flatten refuses.
         v1 = Dict{String, ModelVariable}("x" => ModelVariable(UnknownVariable))
-        m1 = Model(v1, Equation[Equation(_deriv("x"), _V("x"))])
+        m1 = Model(v1, Equation[])
         v2 = Dict{String, ModelVariable}("y" => ModelVariable(UnknownVariable))
         m2 = Model(v2, Equation[Equation(_deriv("y"), _V("y"))])
 
@@ -618,93 +645,89 @@ end
         @test found_connector
     end
 
-    @testset "8a. couple additive connector transform (esm-spec §10.3)" begin
-        # Chem: one species A in NO reaction, so esm-libraries-spec §4.6.1 emits
-        # no equation for it and A has NO tendency yet. Sink: a parameter k.
-        #
-        # That makes this the case §4.7.2 spells out for `additive`: "If `to` has
-        # no tendency yet, `expression` BECOMES it (`D(to) ~ expression`) — an
-        # additive term against an absent tendency is well defined, because zero
-        # is the additive identity." So D(Chem.A) ~ (-Sink.k) * Chem.A exactly,
-        # with no summation node.
-        rsys = EarthSciAST.ReactionSystem(
-            [EarthSciAST.Species("A", default = 2.0)], EarthSciAST.Reaction[]
+    # A one-reaction system, `A --k--> ∅`, so `D(Chem.A) ~ -k*A` is a tendency
+    # for a connector to act on; with `decays = false` A is in no reaction and
+    # esm-libraries-spec §4.6.1 emits no equation for it.
+    function _chem_A(; decays::Bool = true)
+        species = [EarthSciAST.Species("A", default = 1.0)]
+        decays || return EarthSciAST.ReactionSystem(species, EarthSciAST.Reaction[])
+        rxns = [
+            EarthSciAST.Reaction(
+                "r1", [EarthSciAST.StoichiometryEntry("A", 1)],
+                EarthSciAST.StoichiometryEntry[], _op("*", _V("k"), _V("A"))
+            ),
+        ]
+        return EarthSciAST.ReactionSystem(
+            species, rxns, parameters = [EarthSciAST.Parameter("k", 0.1)]
         )
-        sink = Model(
-            Dict{String, ModelVariable}("k" => ModelVariable(ParameterVariable, default = 0.1)),
-            Equation[]
-        )
-        # `expression` supplied as an already-parsed ASTExpr: (-Sink.k) * Chem.A.
-        expr = _op("*", _op("-", _V("Sink.k")), _V("Chem.A"))
-        conn = Dict{String, Any}(
-            "equations" => Any[
-                Dict{String, Any}(
-                    "from" => "Sink.k", "to" => "Chem.A",
-                    "transform" => "additive", "expression" => expr
-                ),
-            ]
-        )
-        coupling = CouplingEntry[CouplingCouple(["Chem", "Sink"], conn)]
-        file = EarthSciAST.EsmFile(
-            "0.8.0", EarthSciAST.Metadata("t8a"),
-            models = Dict("Sink" => sink),
-            reaction_systems = Dict("Chem" => rsys),
-            coupling = coupling
-        )
-        flat = flatten(file)
+    end
+    _sink(name, default) = Model(
+        Dict{String, ModelVariable}(name => ModelVariable(ParameterVariable, default = default)),
+        Equation[]
+    )
+    _connector_file(rsys, sink, item) = EarthSciAST.EsmFile(
+        "0.8.0", EarthSciAST.Metadata("t8"),
+        models = Dict("Sink" => sink),
+        reaction_systems = Dict("Chem" => rsys),
+        coupling = CouplingEntry[
+            CouplingCouple(["Chem", "Sink"], Dict{String, Any}("equations" => Any[item])),
+        ]
+    )
+    function _flatten_error(file)
+        try
+            flatten(file); nothing
+        catch e
+            e
+        end
+    end
 
-        # The edge is APPLIED, not dropped onto the opaque-coupling channel.
+    @testset "8a. additive connector without a tendency is refused (esm-spec §10.3)" begin
+        # Chem.A is in NO reaction, so it has no tendency. `additive` is defined
+        # against an EXISTING tendency (esm-libraries-spec §4.7.2): the term
+        # neither becomes one nor is dropped.
+        item = Dict{String, Any}(
+            "from" => "Sink.k", "to" => "Chem.A", "transform" => "additive",
+            "expression" => _op("*", _op("-", _V("Sink.k")), _V("Chem.A"))
+        )
+        err = _flatten_error(_connector_file(_chem_A(decays = false), _sink("k", 0.1), item))
+        @test err isa CoupleAdditiveNoTendencyError
+        @test err isa CoupleAdditiveNoTendencyError && err.target == "Chem.A" &&
+            error_code(err) == ERROR_CODES.COUPLE_ADDITIVE_NO_TENDENCY
+        # An empty `transform` is `additive`.
+        item["transform"] = ""
+        @test _flatten_error(_connector_file(_chem_A(decays = false), _sink("k", 0.1), item)) isa
+            CoupleAdditiveNoTendencyError
+        # A parameter target is refused the same way, not skipped.
+        param = Dict{String, Any}(
+            "from" => "Chem.A", "to" => "Sink.k", "transform" => "additive",
+            "expression" => _V("Chem.A")
+        )
+        err = _flatten_error(_connector_file(_chem_A(), _sink("k", 0.1), param))
+        @test err isa CoupleAdditiveNoTendencyError && err.target == "Sink.k"
+    end
+
+    @testset "8b. additive connector: raw-JSON expression is parsed and appended" begin
+        # `expression` arrives as raw JSON (the load path) rather than a
+        # pre-parsed ASTExpr — exercises the expression_from_json branch.
+        item = Dict{String, Any}(
+            "from" => "Sink.s", "to" => "Chem.A", "transform" => "additive",
+            "expression" => Dict{String, Any}(
+                "op" => "*", "args" => Any[
+                    Dict{String, Any}("op" => "-", "args" => Any["Sink.s"]),
+                    "Chem.A",
+                ]
+            )
+        )
+        flat = flatten(_connector_file(_chem_A(), _sink("s", 0.3), item))
         @test isempty(flat.metadata.opaque_coupling_refs)
         eq_A = _find_eq(flat, "Chem.A")
-        @test eq_A !== nothing
-        # The expression BECAME the tendency (§4.7.2), rather than being summed
-        # onto a vacuous zero: `-k*A` is the whole RHS.
-        @test !_has_op(eq_A.rhs, "+")         # no `0 + <term>` left to sum onto
-        @test _has_op(eq_A.rhs, "-")          # negation of Sink.k
-        @test _uses_var(eq_A.rhs, "Sink.k")
-        @test _uses_var(eq_A.rhs, "Chem.A")
-        @test _cj(eq_A.rhs) == _cj(_op("*", _op("-", _V("Sink.k")), _V("Chem.A")))
+        @test eq_A !== nothing && _has_op(eq_A.rhs, "+") &&
+            _uses_var(eq_A.rhs, "Sink.s") && _uses_var(eq_A.rhs, "Chem.k")
         # Exactly one D(Chem.A) equation (no over-determining duplicate).
         @test count(
             eq -> EarthSciAST.differential_lhs_variable(eq.lhs) == "Chem.A",
             flat.equations
         ) == 1
-    end
-
-    @testset "8b. additive connector: raw-JSON expression is parsed" begin
-        # Same edge, but `expression` arrives as raw JSON (the load path) rather
-        # than a pre-parsed ASTExpr — exercises the expression_from_json branch.
-        rsys = EarthSciAST.ReactionSystem(
-            [EarthSciAST.Species("A", default = 1.0)], EarthSciAST.Reaction[]
-        )
-        sink = Model(
-            Dict{String, ModelVariable}("k" => ModelVariable(ParameterVariable, default = 0.3)),
-            Equation[]
-        )
-        conn = Dict{String, Any}(
-            "equations" => Any[
-                Dict{String, Any}(
-                    "from" => "Sink.k", "to" => "Chem.A", "transform" => "additive",
-                    "expression" => Dict{String, Any}(
-                        "op" => "*", "args" => Any[
-                            Dict{String, Any}("op" => "-", "args" => Any["Sink.k"]),
-                            "Chem.A",
-                        ]
-                    )
-                ),
-            ]
-        )
-        file = EarthSciAST.EsmFile(
-            "0.8.0", EarthSciAST.Metadata("t8b2"),
-            models = Dict("Sink" => sink),
-            reaction_systems = Dict("Chem" => rsys),
-            coupling = CouplingEntry[CouplingCouple(["Chem", "Sink"], conn)]
-        )
-        flat = flatten(file)
-        @test isempty(flat.metadata.opaque_coupling_refs)
-        eq_A = _find_eq(flat, "Chem.A")
-        @test eq_A !== nothing && _uses_var(eq_A.rhs, "Sink.k") &&
-            _uses_var(eq_A.rhs, "Chem.A")
     end
 
     @testset "8c. multiplicative connector scales the tendency" begin
@@ -748,35 +771,23 @@ end
         @test _uses_var(eq_A.rhs, "Sink.s") && _uses_var(eq_A.rhs, "Chem.A")
     end
 
-    @testset "8d. replacement connector raises a clear error" begin
-        rsys = EarthSciAST.ReactionSystem(
-            [EarthSciAST.Species("A", default = 1.0)], EarthSciAST.Reaction[]
+    @testset "8d. replacement connector onto a state is refused" begin
+        # `replacement` replaces an ALGEBRAIC value (esm-spec §10.3); Chem.A has
+        # a tendency, so its value is the integrator's.
+        item = Dict{String, Any}(
+            "from" => "Sink.v", "to" => "Chem.A",
+            "transform" => "replacement", "expression" => _V("Sink.v")
         )
-        sink = Model(
-            Dict{String, ModelVariable}("v" => ModelVariable(ParameterVariable, default = 1.0)),
-            Equation[]
-        )
-        conn = Dict{String, Any}(
-            "equations" => Any[
-                Dict{String, Any}(
-                    "from" => "Sink.v", "to" => "Chem.A",
-                    "transform" => "replacement", "expression" => _V("Sink.v")
-                ),
-            ]
-        )
-        file = EarthSciAST.EsmFile(
-            "0.8.0", EarthSciAST.Metadata("t8d"),
-            models = Dict("Sink" => sink),
-            reaction_systems = Dict("Chem" => rsys),
-            coupling = CouplingEntry[CouplingCouple(["Chem", "Sink"], conn)]
-        )
-        err = try
-            flatten(file); nothing
-        catch e
-            e
-        end
-        @test err isa EarthSciAST.FlattenRefusal
-        @test error_code(err) == ERROR_CODES.UNSUPPORTED_CONSTRUCT
+        err = _flatten_error(_connector_file(_chem_A(), _sink("v", 1.0), item))
+        @test err isa CoupleReplacementNotAlgebraicError
+        @test err isa CoupleReplacementNotAlgebraicError && err.target == "Chem.A" &&
+            error_code(err) == ERROR_CODES.COUPLE_REPLACEMENT_NOT_ALGEBRAIC
+        # Without one it is algebraic: it takes `Chem.A ~ Sink.v` and becomes an
+        # observed.
+        flat = flatten(_connector_file(_chem_A(decays = false), _sink("v", 1.0), item))
+        eq_A = _find_eq(flat, "Chem.A")
+        @test eq_A !== nothing && eq_A.lhs isa EarthSciAST.VarExpr && _cj(eq_A.rhs) == _cj(_V("Sink.v"))
+        @test haskey(flat.observed_variables, "Chem.A") && !haskey(flat.state_variables, "Chem.A")
     end
 
     @testset "8e. unknown connector transform raises a clear error" begin
@@ -853,10 +864,10 @@ end
 
     @testset "9. Nested subsystems produce full dot paths" begin
         inner_v = Dict{String, ModelVariable}("v" => ModelVariable(UnknownVariable))
-        inner = Model(inner_v, Equation[])
+        inner = Model(inner_v, [Equation(_deriv("v"), _N(0.0))])
         outer_v = Dict{String, ModelVariable}("u" => ModelVariable(UnknownVariable))
         outer = Model(
-            outer_v, Equation[],
+            outer_v, [Equation(_deriv("u"), _N(0.0))],
             subsystems = Dict{String, Model}("Child" => inner)
         )
 
@@ -879,7 +890,7 @@ end
         sub_vars = Dict{String, ModelVariable}(
             "x" => ModelVariable(UnknownVariable; default = 1.0)
         )
-        sub = Model(sub_vars, Equation[])
+        sub = Model(sub_vars, [Equation(_deriv("x"), _N(0.0))])
 
         # esm 1.0.0 §6.3: `y` is an `unknown` DEFINED by `y ~ Sub.x`.
         parent_vars = Dict{String, ModelVariable}(
@@ -977,7 +988,7 @@ end
             ranges = Dict{String, Any}("j" => Any[1, 3]),
             expr_body = _op("*", _op("index", _V("u"), _V("j")), _V("j.x"))
         )
-        out = E.namespace_expr(sub, "M", Set(["u", "j"]))
+        out = E.namespace_expr(sub, "M", Set(["u", "j"]); subsystem_names = Set(["j"]))
         @test _cj(out.expr_body) == _cj(_op("*", _op("index", _V("M.u"), _V("j")), _V("M.j.x")))
 
         flat = flatten(
@@ -1085,9 +1096,9 @@ end
 
     @testset "FlattenedSystem metadata provenance" begin
         v1 = Dict{String, ModelVariable}("x" => ModelVariable(UnknownVariable))
-        m1 = Model(v1, Equation[])
+        m1 = Model(v1, [Equation(_deriv("x"), _N(0.0))])
         v2 = Dict{String, ModelVariable}("y" => ModelVariable(UnknownVariable))
-        m2 = Model(v2, Equation[])
+        m2 = Model(v2, [Equation(_deriv("y"), _N(0.0))])
         coupling = CouplingEntry[
             CouplingOperatorApply("my_op"),
             CouplingCallback("cb1"),
@@ -1204,7 +1215,8 @@ end
         # with deprecated `neg` / `pow` (esm-spec §4.2), the canonical unit
         # spelling (§4.8.2) and the Markdown / Typst source formats (§1.2).
         # 2.3.0 -> 2.4.0 with `grad` / `div` / `laplacian` ordinary op names (§4.2).
-        @test E.SCHEMA_VERSION == "2.6.0"
+        # 2.6.0 -> 2.7.0 with bounds in the expression form (§6.3.2).
+        @test E.SCHEMA_VERSION == "2.7.0"
     end
 
     # The one placement rule for an equation that joins a component after
@@ -1240,6 +1252,50 @@ end
         # No equation of the owner or of anything before it: the very front.
         names, _ = place(["c1"], ["C"], [("a", "A")], ["A", "B", "C"])
         @test names == ["a", "c1"]
+    end
+
+    # esm-spec §4.9.4 layer 2 (Q-134): the composed system's equations against
+    # its unknowns, after every coupling entry; a species no equation targets
+    # is not counted.
+    @testset "flatten checks the equation balance of the composed system" begin
+        refusal(file) = try
+            flatten(file); nothing
+        catch e
+            e
+        end
+        u() = EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; default = 0.0)
+        # A model that only balances with its coupling partner: validate skips
+        # it, flatten counts the composed system and refuses it.
+        lonely = EarthSciAST.Model(Dict("x" => u(), "y" => u()), [EarthSciAST.Equation(_deriv("x"), _N(1.0))])
+        k_model = EarthSciAST.Model(
+            Dict("k" => EarthSciAST.ModelVariable(EarthSciAST.ParameterVariable; default = 1.0), "z" => u()),
+            [EarthSciAST.Equation(_deriv("z"), _V("k"))]
+        )
+        file = EarthSciAST.EsmFile(
+            "2.6.0", EarthSciAST.Metadata("unbalanced");
+            models = Dict("L" => lonely, "K" => k_model),
+            coupling = EarthSciAST.CouplingEntry[EarthSciAST.CouplingVariableMap("L.x", "K.k", "param_to_var")]
+        )
+        @test !any(e -> e.error_type == "equation_count_mismatch", EarthSciAST.validate(file).structural_errors)
+        err = refusal(file)
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+        @test occursin("2 equations for 3 unknowns", err.message) && occursin("L.y", err.message)
+
+        # A catalyst (net stoichiometry zero) gets no equation and is not a
+        # balance defect (esm-libraries-spec §4.6.1).
+        species = [EarthSciAST.Species(n, default = 1.0) for n in ("A", "B", "C")]
+        rxn = EarthSciAST.Reaction(
+            "r1",
+            [EarthSciAST.StoichiometryEntry("A", 1), EarthSciAST.StoichiometryEntry("C", 1)],
+            [EarthSciAST.StoichiometryEntry("B", 1), EarthSciAST.StoichiometryEntry("C", 1)],
+            _op("*", _V("k"), _V("A"), _V("C"))
+        )
+        rsys = EarthSciAST.ReactionSystem(species, [rxn]; parameters = [EarthSciAST.Parameter("k", 0.1)])
+        flat = flatten(
+            EarthSciAST.EsmFile("2.6.0", EarthSciAST.Metadata("catalyst"); reaction_systems = Dict("Chem" => rsys))
+        )
+        @test _find_eq(flat, "Chem.C") === nothing
+        @test length(flat.equations) == 2
     end
 
     @testset "Flatten valid fixtures smoke test" begin
@@ -1432,4 +1488,282 @@ end
     flat = EarthSciAST.flatten(EarthSciAST.load_document(doc(true)))
     @test !haskey(flat.guesses, "Photo.O3")
     @test flat.guesses["Chem.ozone"] == 7.0
+end
+
+# An arrayed unknown's region cover (esm-spec §4.9.4 item 2, Q-149): its
+# equations count as one when their left-hand regions cover its index space
+# exactly once; a gap or an overlap is refused as `equation_count_mismatch`.
+const _COVER_DIR = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "array_region_cover", "fixtures")
+
+# A model `Rod` whose unknown `u` (shape `shape`, or none) is written by the
+# left-hand sides `lhss`, each with right-hand side 0; `sets` are the index sets.
+function _cover_doc(lhss; shape = ["x"], sets = Dict("x" => Dict("kind" => "interval", "size" => 10)))
+    u = Dict{String, Any}("type" => "unknown", "units" => "1", "default" => 0.0)
+    shape === nothing || (u["shape"] = shape)
+    return EarthSciAST.load_string(
+        JSON3.write(
+            Dict(
+                "esm" => "2.6.0", "metadata" => Dict("name" => "cover"), "index_sets" => sets,
+                "models" => Dict(
+                    "Rod" => Dict(
+                        "variables" => Dict("u" => u),
+                        "equations" => [Dict("lhs" => l, "rhs" => 0) for l in lhss]
+                    )
+                )
+            )
+        )
+    )
+end
+_cd(e) = Dict("op" => "D", "args" => [e], "wrt" => "t")
+_ci(k...) = Dict("op" => "index", "args" => Any["u", k...])
+_cplus(s, c) = Dict("op" => "+", "args" => [s, c])
+# `faq` over `output_idx` with `ranges`, writing `D(index(u, subs…))`.
+_cfaq(subs, ranges) = Dict(
+    "op" => "faq", "args" => [], "output_idx" => collect(keys(ranges)),
+    "expr" => _cd(_ci(subs...)), "ranges" => ranges
+)
+function _cover_refusal(file)
+    return try
+        flatten(file)
+        nothing
+    catch e
+        e
+    end
+end
+
+@testset "region cover of an arrayed unknown (esm-spec §4.9.4, Q-149)" begin
+    @testset "disjoint strips sharing their first-axis extent" begin
+        size = 16_000
+        strips = [[1:2, j:j] for j in 1:size]
+        index = EarthSciAST._cover_box_index(strips, collect(eachindex(strips)))
+        @test all(j -> EarthSciAST._cover_first_before(index, strips[j], j) == j, eachindex(strips))
+    end
+
+    @testset "the shared fixtures" begin
+        exact = EarthSciAST.load_path(joinpath(_COVER_DIR, "cover_exact.esm"))
+        @test flatten(exact) isa FlattenedSystem
+        @test !any(e -> e.error_type == "equation_count_mismatch", EarthSciAST.validate(exact).structural_errors)
+        for (f, what) in (("cover_gap.esm", "by none of them"), ("cover_overlap.esm", "twice"))
+            file = EarthSciAST.load_path(joinpath(_COVER_DIR, f))
+            # validate counts the region equations as one: only flatten refuses.
+            @test !any(e -> e.error_type == "equation_count_mismatch", EarthSciAST.validate(file).structural_errors)
+            err = _cover_refusal(file)
+            @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+            @test occursin("Rod.u[9]", err.message) && occursin(what, err.message)
+        end
+    end
+
+    @testset "a build refuses the same cover" begin
+        err = try
+            EarthSciAST._flatten_for_build(EarthSciAST.load_path(joinpath(_COVER_DIR, "cover_gap.esm")))
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+    end
+
+    @testset "balance refusal checks indexed extents without rewriting the RHS" begin
+        n = 512
+        vars = Dict{String, Any}(
+            "u" => Dict("type" => "unknown", "shape" => ["x"]),
+            "missing" => Dict("type" => "unknown"),
+        )
+        for i in 1:n
+            vars["p$i"] = Dict("type" => "parameter", "default" => 1.0)
+        end
+        rhs = foldl(_cplus, ("p$i" for i in 1:n))
+        file(extent) = EarthSciAST.load_document(
+            Dict(
+                "esm" => "2.6.0", "metadata" => Dict("name" => "indexed balance"),
+                "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => n)),
+                "models" => Dict(
+                    "Rod" => Dict(
+                        "variables" => vars, "equations" => [
+                            Dict("lhs" => _jfaq(_ci("i"), ["i"], [("i", 1, extent)]), "rhs" => rhs),
+                        ]
+                    )
+                ),
+            )
+        )
+        build_refusal(f) = try
+            EarthSciAST._flatten_for_build(f)
+            nothing
+        catch e
+            e
+        end
+        balanced_field = file(n)
+        err = build_refusal(balanced_field)
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+        err = build_refusal(file(n - 1))
+        @test err isa EarthSciAST.TreeWalkError && err.code == "array_shape_mismatch"
+        # Measure the extra work of the balance error path after flattening.
+        unchecked(f) = flatten(f; _check_balance = false)
+        unchecked(balanced_field)
+        @test (@allocated build_refusal(balanced_field)) < (@allocated unchecked(balanced_field)) + 2^20
+    end
+
+    @testset "a whole-variable equation beside an element equation overlaps" begin
+        err = _cover_refusal(_cover_doc([_cd("u"), _cd(_ci(3))]))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[3]", err.message)
+        @test flatten(_cover_doc([_cd("u")])) isa FlattenedSystem
+    end
+
+    @testset "an element outside the declared space" begin
+        err = _cover_refusal(_cover_doc([_cfaq(["i"], Dict("i" => [1, 10])), _cd(_ci(11))]))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[11], outside", err.message)
+    end
+
+    @testset "no declared shape: the space runs from the smallest to the largest index written" begin
+        err = _cover_refusal(_cover_doc([_cd(_ci(1)), _cd(_ci(3))]; shape = nothing))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[2]", err.message)
+        @test flatten(_cover_doc([_cd(_ci(1)), _cd(_ci(2))]; shape = nothing)) isa FlattenedSystem
+        # An origin other than 1 leaves nothing uncovered below it.
+        @test flatten(_cover_doc([_cd(_ci(3)), _cd(_ci(4))]; shape = nothing)) isa FlattenedSystem
+        @test flatten(
+            EarthSciAST.load_path(joinpath(TESTUTILS_REPO_ROOT, "tests", "fixtures", "native_probes", "offset_origin_observed.esm"))
+        ) isa FlattenedSystem
+    end
+
+    @testset "a `{from}` range and an offset subscript" begin
+        sets = Dict("x" => Dict("kind" => "interval", "size" => 10), "y" => Dict("kind" => "interval", "size" => 9))
+        ok = _cover_doc(
+            [_cfaq([_cplus("i", 1)], Dict("i" => Dict("from" => "y"))), _cd(_ci(1))]; sets
+        )
+        @test flatten(ok) isa FlattenedSystem
+    end
+
+    @testset "two axes: a gap found without enumerating elements" begin
+        sets = Dict("x" => Dict("kind" => "interval", "size" => 4), "y" => Dict("kind" => "interval", "size" => 5))
+        two(ri, rj) = _cfaq(["i", "j"], Dict("i" => ri, "j" => rj))
+        cover = [two([1, 4], [1, 2]), two([1, 2], [3, 5]), two([3, 4], [3, 4])]   # misses (3..4, 5)
+        err = _cover_refusal(_cover_doc(cover; shape = ["x", "y"], sets))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[3, 5]", err.message)
+        push!(cover, two([3, 4], [5, 5]))
+        @test flatten(_cover_doc(cover; shape = ["x", "y"], sets)) isa FlattenedSystem
+        overlap = [two([1, 4], [1, 3]), two([2, 3], [3, 5]), two([1, 1], [4, 5]), two([4, 4], [4, 5])]
+        err = _cover_refusal(_cover_doc(overlap; shape = ["x", "y"], sets))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[2, 3]", err.message)
+    end
+
+    @testset "an unanalysable region leaves the cover unchecked" begin
+        # A strided range: the cover is not checked, so the overlap of the two
+        # element equations with it is not refused, and `u` is still one unknown.
+        strided = _cover_doc([_cfaq(["i"], Dict("i" => [1, 2, 9])), _cd(_ci(1)), _cd(_ci(1))])
+        @test flatten(strided) isa FlattenedSystem
+    end
+end
+
+# esm-spec §4.6 one level down: a subsystem's bare reference names its own
+# variable, and a dotted one headed by its own subsystem key is read below it
+# only; validate reports either at the subsystem's equation side and flatten
+# refuses it with the same code.
+@testset "a subsystem reference it does not declare is refused" begin
+    for (f, code, var) in (
+            ("undefined_variable_in_subsystem.esm", "undefined_variable", "zzz"),
+            ("scoped_ref_local_head_no_fallback_nested.esm", "unresolved_scoped_ref", "B.k"),
+        )
+        file = EarthSciAST.load_path(joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", f))
+        at = "/models/A/subsystems/S/equations/0/rhs"
+        @test any(
+            e -> (e.error_type, e.path, e.details["variable"]) == (code, at, var),
+            EarthSciAST.validate(file).structural_errors
+        )
+        err = _cover_refusal(file)
+        @test err isa EarthSciAST.FlattenRefusal && err.code == code && occursin(at, err.message)
+    end
+end
+
+@testset "flatten refuses a missing top-level scoped equation reference" begin
+    file = EarthSciAST.load_string(
+        """
+        {"esm":"2.7.0","metadata":{"name":"Missing qualified member"},"models":{
+          "A":{"variables":{"x":{"type":"unknown","units":"1"}},
+               "equations":[{"lhs":{"op":"D","args":["x"],"wrt":"t"},"rhs":"Missing.k"}]}
+        }}
+        """
+    )
+    err = _cover_refusal(file)
+    @test err isa EarthSciAST.FlattenRefusal && err.code == "unresolved_scoped_ref"
+    @test occursin("/models/A/equations/0/rhs", err.message)
+
+    @testset "scoped preflight allocates linearly on long sums" begin
+        equations = file.models["A"].equations
+        eq = only(equations)
+        long_sum(n) = foldl(1:n; init = eq.rhs) do lhs, i
+            _op("+", lhs, _V("p$i"))
+        end
+        function preflight(rhs)
+            equations[1] = Equation(eq.lhs, rhs)
+            return EarthSciAST._local_scoped_ref_errors(file; absolute = true)
+        end
+        small, large = long_sum(512), long_sum(2048)
+        @test only(preflight(small)).details["variable"] == "Missing.k"
+        @test only(preflight(large)).details["variable"] == "Missing.k"
+        @test (@allocated preflight(large)) < 6 * (@allocated preflight(small))
+
+        shared = _op("+", _V("Axis.k"), _V("Free.k"))
+        integral = _op("integral", shared; int_var = "Axis.k")
+        @test EarthSciAST._dotted_free_reads(integral) == Set(["Free.k"])
+        @test EarthSciAST._dotted_free_reads(_op("+", shared, integral)) == Set(["Axis.k", "Free.k"])
+    end
+end
+
+# esm-spec §10.2 "Every endpoint names a variable": each `translate` key and
+# value, qualified (a dotless key with `systems[1]`, a dotless value with
+# `systems[2]`), names a declared variable. Only a VALUE of `_var` or `B._var`
+# is exempt. An endpoint naming nothing is refused by validate and by flatten.
+@testset "flatten: every translate endpoint names a variable" begin
+    function doc(translate)
+        return Dict{String, Any}(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "T"),
+            "models" => Dict(
+                "Chem" => Dict{String, Any}(
+                    "variables" => Dict("ozone" => Dict("type" => "unknown", "default" => 1.0)),
+                    "equations" => Any[Dict("lhs" => _jop("D", "ozone"; wrt = "t"), "rhs" => 0.0)]
+                ),
+                "Photo" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "O3" => Dict("type" => "unknown", "default" => 1.0),
+                        "j" => Dict("type" => "parameter", "default" => 2.0)
+                    ),
+                    "equations" => Any[Dict("lhs" => _jop("D", "O3"; wrt = "t"), "rhs" => _jop("*", "j", "O3"))]
+                )
+            ),
+            "coupling" => Any[
+                Dict(
+                    "type" => "operator_compose", "systems" => ["Chem", "Photo"],
+                    "translate" => translate, "require_match" => false
+                ),
+            ]
+        )
+    end
+    for translate in (
+            Dict("ozone" => "O3"), Dict("Chem.ozone" => Dict("var" => "Photo.O3", "factor" => 2.0)),
+            Dict("ozone" => "_var"), Dict("ozone" => "Photo._var"), Dict("ozone" => "j"),
+        )
+        file = EarthSciAST.load_document(doc(translate))
+        @test isempty(filter(e -> e.error_type == "unresolved_scoped_ref", validate(file).structural_errors))
+        @test EarthSciAST.flatten(file) isa FlattenedSystem
+    end
+    for (translate, endpoint) in (
+            (Dict("ozone" => "nonexistent_var"), "Photo.nonexistent_var"),
+            (Dict("ozon" => "O3"), "Chem.ozon"),
+            (Dict("ozone" => Dict("var" => "Photo.O4")), "Photo.O4"),
+            (Dict("ozone" => "Chem._var"), "Chem._var"),
+            (Dict("_var" => "O3"), "_var"),
+        )
+        file = EarthSciAST.load_document(doc(translate))
+        found = filter(e -> e.error_type == "unresolved_scoped_ref", validate(file).structural_errors)
+        @test length(found) == 1 && only(found).path == "/coupling/0" &&
+            only(found).details["reference"] == endpoint
+        err = try
+            EarthSciAST.flatten(file)
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && error_code(err) == "unresolved_scoped_ref" &&
+            occursin("'$endpoint'", sprint(showerror, err))
+    end
 end

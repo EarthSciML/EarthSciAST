@@ -890,6 +890,8 @@ drop it for a cell that did. The motivating shape is a staggered-grid average
 whose boundary cells are switched off by the guard,
 `ifelse(i <= 1, 0, ifelse(i > N, 0, 0.5 (c[i] + c[i-1])))`.
 
+The guard is the one in the read's own expression. An arrayed observed is evaluated over its whole range (esm-spec §4.3.3), so a read in its definition is performed for every element, and a guard in a consumer of that observed does not mask it: the run raises `E_TREEWALK_CONSTARRAY_OOB` for an out-of-range read in the observed's definition even when no consumer reads the element (`guard_in_consumer_data`, `guard_in_consumer_shifted`; `guard_in_definition_data` is the same document with the guard in the definition, which does not fault).
+
 Cross-binding conformance: the `guarded_*` fixtures of
 `tests/conformance/const_array_gather_bounds/` (an `ifelse` branch and a `faq`
 filter, on an inline and a named const, each not taken and taken) and
@@ -7421,11 +7423,10 @@ malformed origin or a repeated one.
 
 **Fixtures.** `tests/conformance/term_provenance/` holds one fixture per row of
 the §4.7.5 provenance table (README there): the `systems`-order pair,
-`_var` placeholder expansion, `couple` additive onto an existing and onto an
-absent tendency, `couple` multiplicative (collapse to the union of origins),
-`couple` multiplicative onto a target whose `D(to, t)` tendency is followed by a
-bare `to ~ …` equation (`couple_multiplicative_tendency_first`: the tendency is
-scaled, the bare equation is untouched),
+`_var` placeholder expansion, `couple` additive onto an existing tendency (an
+additive connector onto an absent tendency is a refusal case of the flatten
+corpus), `couple` replacement of an observed's definition and of an undefined
+unknown, `couple` multiplicative (collapse to the union of origins),
 `variable_map` substitution and Expression transform, the pointwise lift, a
 definition reference inside a contribution, a deposition-sink-shaped term that
 reads two components, the `translate` factor over a one- and a two-contribution
@@ -7711,12 +7712,20 @@ does not recognize. It runs in that binding's ordinary test suite.
 
 **Out of scope.** Observed outputs read from a workspace (#543), `Float32`
 state and precision semantics (#542), XLA programs (#544), internal parallelism
-of one evaluation, and windowed forcing. Rust's opt-in threaded workspace
-(API_SPEC.md §5.8, item 8) is a binding extension that no fixture pins. Its
-own tests check that a threaded workspace's results are bitwise the serial
-workspace's, alone, under concurrent threaded workspaces and on a tile; that
-a serial workspace starts no thread; and that a warm threaded call allocates
-nothing on the calling thread.
+of one evaluation, and windowed forcing. The opt-in threaded workspaces in
+Julia and Rust (API_SPEC.md §5.8, item 8) are covered by binding-specific
+tests.
+
+Julia's test runs in a multithreaded child process. It checks that sections
+chunk and that full-domain and tile results match the serial workspace
+bitwise, with tile halo rows left untouched. It checks full-domain results
+under concurrent threaded workspaces and that every pool worker is free
+afterwards.
+
+Rust's tests check bitwise agreement with the serial workspace for a
+single threaded workspace, concurrent threaded workspaces, and a tile.
+They also check that a serial workspace starts no thread and that a warm
+threaded call allocates nothing on the calling thread.
 
 ### 5.52 A Doubly-Defined Unknown Is Refused, Never Tie-Broken (normative)
 
@@ -8282,7 +8291,7 @@ Validation tests must use these standardized error codes:
 | Code | Category | Description |
 |---|---|---|
 | `schema_validation_failed` | Schema | JSON Schema validation error |
-| `equation_count_mismatch` | Structural | Unknowns vs equations mismatch (esm-spec §4.9.4). Since 1.0.0 there is no declared `state` type to count: ODE-state-ness is derived from the equations being counted (§6.3.1), so the balance is over ALL unknowns and ALL equations. |
+| `equation_count_mismatch` | Structural | Unknowns vs equations mismatch (esm-spec §4.9.4). Since 1.0.0 there is no declared `state` type to count: ODE-state-ness is derived from the equations being counted (§6.3.1), so the balance is over ALL unknowns and ALL equations. Two layers (Q-134): `validate()` counts each top-level model together with its inline subsystems at every depth, skipping a model a coupling entry names and an operator (`_var`) model, pointer `/models/<M>`; flatten counts the whole flattened system once, leaving out a reaction-system species no equation targets (esm-libraries-spec §4.6.1), and refuses with this code. |
 | `undefined_variable` | Structural | Equation references undeclared variable |
 | `undefined_species` | Structural | Reaction references undeclared species |
 | `undefined_parameter` | Structural | Rate expression references undeclared parameter |
@@ -8335,13 +8344,15 @@ ever emitted it, and the code had zero real coverage.
 | `reference_mentions_time` | Structural | An inline analytic assertion reference reads the document's independent variable free (`domain.independent_variable`, default `t`, esm-spec §6.6.5). Declared assertion target dimensions are in scope, including a dimension whose name matches the independent variable. Pointer: the assertion's `reference` field. Fixtures: `tests/invalid/reference_mentions_time.esm` and `tests/invalid/reference_mentions_renamed_time.esm`. |
 | `reserved_variable_name` | Structural | A declaration spelled with a globally-scoped name — the document's independent variable (`domain.independent_variable`, default `"t"`) or the §6.4 `_var` placeholder (esm-spec §4.9.1.1). Both are in scope in every model and resolve BY NAME, so the declaration is unreachable and every reader silently gets the implicit symbol instead. Covers all three declaration maps: `models[M].variables` (recursing into every INLINE subsystem, at any depth), `reaction_systems[S].species`, `reaction_systems[S].parameters`. Pointer: the offending key, e.g. `/models/M/variables/t`, `/models/M/subsystems/S/variables/t`. Hard error in EVERY binding — the pre-fix behaviour was a validated document whose equations silently read the simulation clock. The reserved set FOLLOWS the document, exactly as `reserved_index_symbol` does; a binding that hard-codes the literal `"t"` fails `tests/valid/independent_variable_renamed.esm`. |
 | `dotted_declaration_key` | Structural | A key containing `.` in a map whose keys scoped references walk (esm-spec §4.9.1.3): the top-level `models`, `reaction_systems` or `coupling_roles`, or a component's `subsystems`, `variables`, `species` or `parameters`, at any depth. The walk splits a reference on `.`, so such a key is unreachable and can collide with a path it does reach. The schema refuses it too (`$defs/ComponentKey`); `validate()` reports it as this structural finding as well, and a build refuses the document with it. Pointer: the key, e.g. `/models/A.B` or `/models/M/variables/x.y`. Fixtures: `tests/invalid/dotted_declaration_key_model.esm`, `tests/invalid/dotted_declaration_key_variable.esm`. |
+| `dotted_independent_variable` | Structural | `domain.independent_variable` contains `.` (esm-spec §4.9.1.5). Every flat name of a declared variable contains a `.`, so a dotted independent variable can spell one (`A.x` is both time and model `A`'s `x` after flattening). The schema refuses it too (a pattern on `independent_variable`); a loader, `validate()`, and a build or flatten refuse it with this code. Pointer: `/domain/independent_variable`. Fixture: `tests/invalid/dotted_independent_variable.esm`. |
+| `empty_declaration_key` | Structural | An empty key in a map whose keys scoped references walk, the maps of `dotted_declaration_key` (esm-spec §4.9.1.6): the empty string is not a usable path segment. The schema refuses it too (`$defs/ComponentKey`); a loader, `validate()` and a build refuse it with this code. Pointer: the key, e.g. `/models/` for a model keyed `""`. Fixture: `tests/invalid/empty_declaration_key.esm`. |
 | `duplicate_component_key` | Structural | A key that names both a top-level model and a top-level reaction system (esm-spec §4.9.1.4). The first segment of a scoped reference is looked up in either map, so they share one namespace and the reference would be ambiguous. `validate()` reports it as a structural finding, and a build refuses the document with it. Pointer: the reaction system, e.g. `/reaction_systems/X`. Fixture: `tests/invalid/duplicate_component_key.esm`. |
 | `array_default_without_shape` | Structural | Inline array data as the `default` of a variable that declares no `shape` — omitted, `null` or empty (esm-spec §6.3). Inline array data is a shaped variable's value, so with no shape there is nothing for it to fill and no scalar reading of it. Covers both declared types and the `variables` of every INLINE subsystem, at any depth. Pointer: the offending `default`, e.g. `/models/M/variables/k/default`, `/models/M/subsystems/S/variables/x/default`. Hard error in every binding, and a structural check rather than a schema constraint because whether an array is legal depends on the sibling `shape` field. Fixture: `tests/invalid/array_default_without_shape.esm`. |
 | `duplicate_node_id` | Structural | Two or more expression nodes in one document carry the same `id` (esm-spec §4.7). Reported at the pointer of EVERY node carrying the duplicated `id`, so no traversal order decides which one is the duplicate; the `id` is in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `variable_bound_shape_mismatch` | Structural | A variable's `lb` or `ub` references a variable whose declared shape is neither scalar nor the bounded variable's declared shape (esm-spec §6.3.2 rule 2). Shapes compare by ordered index-set name, so equal extents over different index sets still mismatch. Pointer: the offending bound, e.g. `/models/M/variables/x/ub`. Fixtures: `tests/invalid/variable_bound_shape_mismatch.esm`, `tests/invalid/variable_bound_shape_mismatch_axes.esm`. |
 | `variable_bound_circular` | Structural | A variable's `lb` or `ub` refers to the variable itself, or to an observed whose definition depends on it, transitively through observed definitions (esm-spec §6.3.2 rule 3). Pointer: the offending bound. Fixtures: `tests/invalid/variable_bound_circular_self.esm`, `tests/invalid/variable_bound_circular_observed.esm`. |
 | `variable_bounds_inverted` | Structural | Both bounds of a variable are numbers and `lb > ub` (esm-spec §6.3.2 rule 4); `lb == ub` is legal. Pointer: the variable, e.g. `/models/M/variables/x`. Fixture: `tests/invalid/variable_bounds_inverted.esm`. An unresolved bound reference is `undefined_variable` at the bound (`tests/invalid/variable_bound_unresolved.esm`). |
-| `variable_bounds_version_too_old` | Structural | A file declaring `esm` below 2.1.0 carries `lb` or `ub` on a variable (esm-spec §6.3.2). Rejected at load, before schema validation, at the first such field; each file is held to its own declared version. Fixture: `tests/invalid/variable_bounds_version_too_old.esm`. |
+| `variable_bounds_version_too_old` | Structural | A file declaring `esm` below 2.1.0 carries `lb` or `ub` on a variable, or one declaring `esm` below 2.7.0 writes a bound in the expression form (esm-spec §6.3.2). Rejected at load, before schema validation, at the first such field; each file is held to its own declared version, and saving raises the version to the floor. Fixtures: `tests/invalid/variable_bounds_version_too_old.esm`, `tests/invalid/variable_bound_expression_version_too_old.esm`. |
 | `special_function_version_too_old` | Structural | A file declaring `esm` below 2.6.0 has an expression node whose `op` is `gamma`, `loggamma`, `erf` or `erfc` (esm-spec §4.2 "Version gate"). Rejected at load, at the first such node in pre-order; each file is held to its own declared version, and saving raises the version to 2.6.0. Fixture: `tests/invalid/special_function_version_too_old.esm` (`resolver_only`). |
 | `enum_duplicate_value` | Load | Two symbols of ONE `enums` entry map to the same integer (esm-spec §9.3, §5.26.5). Raised on the block itself, whether or not an `enum` op names either symbol; `0` is a value like any other. Values MAY coincide across different enums. Hard error in every binding. Fixtures: `tests/invalid/enum_duplicate_value.esm`, `tests/invalid/enum_duplicate_zero_value.esm` (`resolver_only`). |
 | `join_key_kind` | Structural | A `join.on` key that names a range over a `kind: "ragged"` or `kind: "derived"` index set directly — the range's loop symbol, or the index set's name (§5.5.8 "Direct keys at ragged and derived ranges are refused"). A declared data column over such a range, such as a derived set's `member_factor`, is not refused. Reported by `validate()` at the containing equation field; an evaluating binding's build refuses the same document with the same code. Fixtures: `tests/invalid/faq/build_time/join_key_kind_*.esm`. |

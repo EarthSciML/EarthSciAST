@@ -78,18 +78,33 @@ export function freeVariables(expr: Expr): Set<string> {
  */
 export function unboundNames(expr: Expr, bound: ReadonlySet<string> = new Set()): Set<string> {
   const out = new Set<string>()
+  forEachUnboundName(
+    expr,
+    (name) => out.add(name),
+    (node) => boundLoopSymbols(node as unknown as Record<string, unknown>),
+    bound,
+  )
+  return out
+}
+
+/** Visit each occurrence of a name outside its binders, in expression order. */
+export function forEachUnboundName(
+  expr: Expr,
+  visit: (name: string) => void,
+  bindersAt: (node: ExpressionNode) => string[],
+  bound: ReadonlySet<string> = new Set(),
+): void {
   const walk = (e: Expr, scope: ReadonlySet<string>): void => {
     if (typeof e === 'string') {
-      if (!scope.has(e)) out.add(e)
+      if (!scope.has(e)) visit(e)
       return
     }
     if (!isExprNode(e)) return
-    const binders = boundLoopSymbols(e as unknown as Record<string, unknown>)
+    const binders = bindersAt(e)
     const inner = binders.length === 0 ? scope : new Set([...scope, ...binders])
     forEachChild(e, (child) => walk(child, inner))
   }
   walk(expr, bound)
-  return out
 }
 
 /**

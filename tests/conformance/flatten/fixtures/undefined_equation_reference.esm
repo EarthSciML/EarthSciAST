@@ -1,0 +1,48 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "UndefinedEquationReference",
+    "description": "A top-level model's equation reads `nothere`, which no component declares. A reference that resolves nowhere is `undefined_variable` (esm-spec §4.6); flatten refuses it rather than emit a dangling name.",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT"
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "lb": 0,
+          "ub": "xmax"
+        },
+        "xmax": {
+          "type": "parameter",
+          "units": "1",
+          "default": 5.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "nothere",
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

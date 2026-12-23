@@ -46,12 +46,19 @@ INVALID_DOCUMENTS = (
     "data_source_undefined_reference.esm",
     "dotted_declaration_key_model.esm",
     "dotted_declaration_key_variable.esm",
+    "dotted_independent_variable.esm",
     "duplicate_component_key.esm",
     "data_source_url_env_var.esm",
     "enum_duplicate_value.esm",
+    "empty_declaration_key.esm",
     "enum_duplicate_zero_value.esm",
+    "equation_count_mismatch.esm",
     "equation_defines_parameter.esm",
+    "event_var_undeclared.esm",
+    "event_var_undeclared_affects.esm",
     "ic_in_reaction_system.esm",
+    "invalid_discrete_param.esm",
+    "invalid_discrete_param_not_parameter.esm",
     "observed_cycle_op_named_variable.esm",
     "reserved_variable_name_observed.esm",
     "reserved_variable_name_parameter.esm",
@@ -72,6 +79,10 @@ INVALID_DOCUMENTS = (
     "undefined_variable_in_unit_conversion.esm",
     "undefined_variable_named_like_op.esm",
     "unknown_variable_ref.esm",
+    "scoped_ref_local_head_no_fallback.esm",
+    "scoped_ref_local_head_no_fallback_nested.esm",
+    "undefined_variable_in_subsystem.esm",
+    "undefined_variable_parent_name_in_subsystem.esm",
     "unresolved_scoped_ref.esm",
     "unresolved_scoped_ref_in_variable_map_transform.esm",
     "unresolved_scoped_ref_missing_system.esm",
@@ -103,6 +114,108 @@ def check_duplicate_component_load_refusal(adapter):
     }
 
 
+def check_load_refusals(adapter):
+    # esm-spec §4.9.1.5 and §4.9.1.6: refused when the document is read, before
+    # any flattening.
+    for fixture, code, detail in (
+        (
+            "dotted_independent_variable.esm",
+            "dotted_independent_variable",
+            "/domain/independent_variable",
+        ),
+    ):
+        result = run(adapter, "rewrite-templates", "--document", TESTS / "invalid" / fixture)
+        assert result.returncode == 1, (fixture, result.stdout, result.stderr)
+        assert json.loads(result.stderr) == {"code": code, "detail": detail}, result.stderr
+
+
+def check_owner_relative_references(adapter):
+    # esm-spec §4.6 (Q-132): `B.k` read in `A`, whose subsystem `B` lacks `k`,
+    # never falls back to the top-level `B.k`; a name whose first segment is
+    # not a local subsystem is read from the top level.
+    expect_failure(
+        adapter,
+        TESTS / "invalid/scoped_ref_local_head_no_fallback.esm",
+        "unresolved_scoped_ref",
+        "A: B.k",
+    )
+    document = json.loads((TESTS / "invalid/scoped_ref_local_head_no_fallback.esm").read_text())
+    del document["models"]["A"]["subsystems"]
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "top_level_reference.esm", document)
+        result = run(adapter, "flatten", path)
+    assert result.returncode == 0, result.stderr
+    assert b'"B.k"' in result.stdout, result.stdout[:400]
+
+
+def check_empty_key_refusals(adapter):
+    # esm-spec §4.9.1.6: an empty walked key is refused at every depth, and the
+    # code of an unresolved reference no longer depends on the owner's spelling.
+    document = json.loads((TESTS / "invalid/dotted_declaration_key_model.esm").read_text())
+    host = document["models"]["Host"]
+    host["subsystems"] = {"": {"variables": {}, "equations": []}}
+    del document["models"]["A.B"]
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "empty_subsystem_key.esm", document)
+        expect_failure(adapter, path, "empty_declaration_key", "Host/subsystems/")
+        host["subsystems"] = {}
+        host["variables"][""] = {"type": "parameter", "default": 1.0}
+        path = write_document(Path(directory) / "empty_variable_key.esm", document)
+        expect_failure(adapter, path, "empty_declaration_key", "Host/variables/")
+
+
+def check_whole_system_balance(adapter):
+    # esm-spec §4.9.4 (Q-134): the flattened system is counted once; a reaction
+    # species no equation targets (esm-libraries-spec §4.6.1) is not counted.
+    for fixture in (
+        "mathematical_correctness/conservation_laws.esm",
+        "simulation/performance_benchmarks.esm",
+    ):
+        result = run(adapter, "flatten", TESTS / fixture)
+        assert result.returncode == 0, (fixture, result.stderr)
+    document = json.loads((TESTS / "invalid/scoped_ref_local_head_no_fallback.esm").read_text())
+    del document["models"]["A"]["subsystems"]
+    document["models"]["B"]["variables"]["z"] = {"type": "unknown", "default": 0.0}
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "unbalanced_flat_system.esm", document)
+        expect_failure(adapter, path, "equation_count_mismatch", "(1)", "(2)", "B.z")
+
+
+def check_index_set_conflict_messages(adapter):
+    # esm-spec §9.6.6: the message names both contributors, both definitions
+    # and the index_set_rename remedy.
+    for fixture, axis, contributors, sizes in (
+        (
+            "subsystem_index_set_conflict.esm",
+            "cells",
+            ("subsystem_index_set_conflict.esm", "subsystem_mesh_lib.esm"),
+            (7, 5),
+        ),
+        (
+            "toplevel_ref_index_set_conflict.esm",
+            "cells",
+            ("toplevel_ref_index_set_conflict.esm", "subsystem_mesh_lib.esm"),
+            (7, 5),
+        ),
+        (
+            "mount_forwarded_axis_size_conflict.esm",
+            "lev",
+            ("mount_forwarded_axis_column.esm", "mount_forwarded_axis_nested_4.esm"),
+            (59, 4),
+        ),
+    ):
+        result = run(adapter, "flatten", TESTS / "invalid/template_imports" / fixture)
+        assert result.returncode == 1, (fixture, result.stdout[:200])
+        error = json.loads(result.stderr)
+        assert error["code"] == "subsystem_index_set_conflict", (fixture, error)
+        detail = error["detail"]
+        assert detail.startswith(f"{axis}: "), (fixture, detail)
+        assert "index_set_rename" in detail, (fixture, detail)
+        positions = [detail.index(name) for name in contributors]
+        definitions = [detail.index(f'"size":{size}') for size in sizes]
+        assert positions[0] < definitions[0] < positions[1] < definitions[1], (fixture, detail)
+
+
 def check_scoped_refusals(adapter):
     # §10.4: a transform that never reads its source.
     expect_failure(
@@ -122,6 +235,14 @@ def check_scoped_refusals(adapter):
         '"op":"*"',
     )
     flatten(adapter, directory / "control_scalar_derivative_only.esm")
+    # §4.6, §6.3.2: a reference in an equation or a bound that resolves nowhere.
+    fixtures = TESTS / "conformance/flatten/fixtures"
+    for name, detail in (
+        ("undefined_bound_reference.esm", "nothere"),
+        ("undefined_subsystem_bound_reference.esm", "vmax"),
+        ("undefined_equation_reference.esm", "nothere"),
+    ):
+        expect_failure(adapter, fixtures / name, "undefined_variable", detail)
     # §4.9.1.3: a `coupling_roles` key is walked too, so it never contains `.`.
     document = json.loads((TESTS / "invalid/dotted_declaration_key_model.esm").read_text())
     document["models"] = {"Host": document["models"]["Host"]}
@@ -129,6 +250,302 @@ def check_scoped_refusals(adapter):
     with tempfile.TemporaryDirectory() as directory:
         path = write_document(Path(directory) / "dotted_role.esm", document)
         expect_failure(adapter, path, "dotted_declaration_key", "/coupling_roles/a.b")
+
+
+def check_translate_endpoints(adapter):
+    """§10.2 (Q-154): once qualified, every translate endpoint names a declared
+    variable; only a value of `_var` or `B._var` is exempt."""
+    expect_failure(
+        adapter,
+        TESTS / "coupling" / "compose_translate_endpoint_unresolved.esm",
+        "unresolved_scoped_ref",
+        "ConflictingNamesSystem.nonexistent_var",
+    )
+    document = json.loads(
+        (TESTS / "coupling" / "compose_translate_target_without_equation.esm").read_bytes()
+    )
+    entry = document["coupling"][0]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "translate_endpoints.esm"
+        for translate, missing in (
+            ({"A.kk": "B.x"}, "A.kk"),
+            ({"k": "xx"}, "B.xx"),
+            ({"k": {"var": "B.xx", "factor": 2}}, "B.xx"),
+            ({"k": "A._var"}, "A._var"),
+        ):
+            entry["translate"] = translate
+            expect_failure(
+                adapter, write_document(path, document), "unresolved_scoped_ref", missing
+            )
+        # The placeholder values are exempt; the entry may still fail later for
+        # its own reasons (here, `operator_compose_ambiguous_bare_name`).
+        for value in ("_var", "B._var"):
+            entry["translate"] = {"k": value}
+            result = run(adapter, "flatten", write_document(path, document))
+            assert b"unresolved_scoped_ref" not in result.stderr, (value, result.stderr)
+
+
+def check_couple_refusals(adapter):
+    # §10.3 (Q-140): an additive or multiplicative connector needs a tendency
+    # to change; with none, either transform is refused, whether the target is
+    # an observed, an unknown with no equation or an undeclared name.
+    for fixture, code, name in (
+        (
+            "couple_multiplicative_no_tendency.esm",
+            "couple_multiplicative_no_tendency",
+            "Surface.resistance",
+        ),
+        ("couple_additive_no_tendency.esm", "couple_additive_no_tendency", "Atm.ratio"),
+        ("couple_additive_unknown_no_tendency.esm", "couple_additive_no_tendency", "Atm.O2"),
+        # §10.3 (Q-141): a replacement needs an algebraic value to replace.
+        ("couple_replacement_not_algebraic.esm", "couple_replacement_not_algebraic", "Atm.CO2"),
+        # §10.3 (Q-148): nor onto an unknown that occurs in an implicit equation.
+        ("couple_replacement_implicit.esm", "couple_replacement_not_algebraic", "Atm.c"),
+    ):
+        expect_failure(adapter, TESTS / "coupling" / fixture, code, name)
+    implicit = json.loads((TESTS / "coupling/couple_replacement_implicit.esm").read_bytes())
+    fixture = TESTS / "conformance/term_provenance/fixtures/couple_additive_tendency.esm"
+    document = json.loads(fixture.read_bytes())
+    connector = document["coupling"][1]["connector"]["equations"][0]
+    with tempfile.TemporaryDirectory() as directory:
+        # Q-148 also finds a target read only by a later operand of the residual.
+        implicit["models"]["Atm"]["equations"][0]["rhs"]["args"].reverse()
+        expect_failure(
+            adapter,
+            write_document(Path(directory) / "later_operand.esm", implicit),
+            "couple_replacement_not_algebraic",
+            "Atm.c",
+        )
+        path = Path(directory) / "connector_names.esm"
+        # esm-libraries-spec §4.7.2: a `to` naming nothing declared has no
+        # tendency, so it is refused by transform, not as an unresolved name.
+        for transform, code in (
+            ("additive", "couple_additive_no_tendency"),
+            ("multiplicative", "couple_multiplicative_no_tendency"),
+            ("replacement", "couple_replacement_not_algebraic"),
+        ):
+            undeclared = {**connector, "to": "Atm.Missing", "transform": transform}
+            document["coupling"][1]["connector"]["equations"][0] = undeclared
+            expect_failure(adapter, write_document(path, document), code, "Atm.Missing")
+        document["coupling"][1]["connector"]["equations"][0] = connector
+        # §10.3 (Q-127): a connector expression reads the systems by scoped
+        # name; a bare name is `undefined_variable`, an unresolved scoped one
+        # `unresolved_scoped_ref`, both at the expression.
+        connector["expression"] = {"op": "*", "args": ["F", "t"]}
+        expect_failure(
+            adapter, write_document(path, document), "undefined_variable", "expression: F"
+        )
+        connector["expression"] = {"op": "*", "args": ["Ocean.Missing", "t"]}
+        expect_failure(
+            adapter,
+            write_document(path, document),
+            "unresolved_scoped_ref",
+            "expression: Ocean.Missing",
+        )
+        connector["expression"] = {"op": "*", "args": ["Ocean.F", "t"]}
+        flatten(adapter, write_document(path, document))
+
+
+def check_dotted_key_before_coupling(adapter):
+    """§4.9.1.3: diagnose a dotted subsystem key before walking a coupling path."""
+    library = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Wiring"},
+        "coupling_roles": {"Src": {}, "Dst": {}},
+        "coupling": [{"type": "variable_map", "from": "Src.x", "to": "Dst.y"}],
+    }
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "DottedSubsystemKey"},
+        "models": {
+            "Outer": {
+                "variables": {"x": {"type": "parameter", "default": 1}},
+                "subsystems": {"In.ner": {"variables": {"y": {"type": "parameter", "default": 0}}}},
+            }
+        },
+        "coupling": [
+            {
+                "type": "coupling_import",
+                "ref": "./library.esm",
+                "bind": {"Src": "Outer", "Dst": "Outer.In.ner"},
+            }
+        ],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        write_document(Path(directory) / "library.esm", library)
+        path = write_document(Path(directory) / "assembly.esm", document)
+        expect_failure(adapter, path, "dotted_declaration_key", "In.ner")
+        del document["coupling"]
+        expect_failure(adapter, write_document(path, document), "dotted_declaration_key", "In.ner")
+        document["coupling"] = [
+            {
+                "type": "variable_map",
+                "from": "Outer.x",
+                "to": "Outer.In.ner.y",
+                "transform": {"op": "*", "args": [2, "Outer.x"]},
+            }
+        ]
+        expect_failure(
+            adapter,
+            write_document(path, document),
+            "dotted_declaration_key",
+            "Outer/subsystems/In.ner",
+        )
+        document["coupling"][0]["operator_imports"] = {"Outer.In.ner": [{"ref": "./operators.esm"}]}
+        expect_failure(
+            adapter,
+            write_document(path, document),
+            "dotted_declaration_key",
+            "Outer/subsystems/In.ner",
+        )
+
+
+def without_coupling_rules(flat):
+    """The flattened system: everything but the authored coupling spelling.
+
+    esm-spec §10.2: two `translate` maps are equivalent when they flatten to
+    the same equations and declarations; `metadata.coupling_rules` keeps each
+    rule as authored, so it is the one field allowed to differ.
+    """
+    flat = json.loads(json.dumps(flat))
+    flat["metadata"].pop("coupling_rules")
+    return flat
+
+
+def check_indexed_connectors(adapter):
+    cells = [f"cell_{i}" for i in range(128)]
+
+    def lhs(name):
+        return {"op": "D", "args": [name], "wrt": "t"}
+
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "IndexedConnectors"},
+        "models": {
+            "Grid": {
+                "variables": {name: {"type": "unknown", "default": 0} for name in cells},
+                "equations": [{"lhs": lhs(name), "rhs": 1} for name in cells],
+            },
+            "Forcing": {
+                "variables": {
+                    "f": {"type": "parameter", "default": 1},
+                    "out": {"type": "unknown"},
+                    "new": {"type": "unknown"},
+                },
+                "equations": [{"lhs": "out", "rhs": 1}],
+            },
+        },
+    }
+    updates = [
+        {"from": "Forcing.f", "to": f"Grid.{name}", "transform": "additive", "expression": 2}
+        for name in cells
+    ]
+    updates.append({**updates[-1], "transform": "multiplicative", "expression": 3})
+    updates.extend(
+        {"from": "Forcing.f", "to": target, "transform": "replacement", "expression": value}
+        for target, value in (("Forcing.new", 4), ("Forcing.out", 5), ("Forcing.new", 6))
+    )
+    document["coupling"] = [
+        {
+            "type": "couple",
+            "systems": ["Grid", "Forcing"],
+            "connector": {"equations": updates},
+        }
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        flat = flatten(adapter, write_document(Path(directory) / "connector.esm", document))
+    assert [eq["lhs"] for eq in flat["equations"]] == [
+        *(lhs(f"Grid.{name}") for name in cells),
+        "Forcing.out",
+        "Forcing.new",
+    ]
+    assert [eq["rhs"] for eq in flat["equations"]] == [
+        *({"op": "+", "args": [1, 2]} for _ in cells[:-1]),
+        {"op": "*", "args": [{"op": "+", "args": [1, 2]}, 3]},
+        5,
+        6,
+    ]
+
+
+def check_operator_compose(adapter):
+    def derivative(name):
+        return {"op": "D", "args": [name], "wrt": "t"}
+
+    def decay(rate, name):
+        return {"op": "*", "args": [{"op": "-", "args": [rate]}, name]}
+
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "PlaceholderCompose"},
+        "models": {
+            "Chem": {
+                "variables": {
+                    "O3": {"type": "unknown", "default": 1},
+                    "NO": {"type": "unknown", "default": 2},
+                    "k": {"type": "parameter", "default": 0.1},
+                },
+                "equations": [
+                    {"lhs": derivative("O3"), "rhs": decay("k", "O3")},
+                    {"lhs": derivative("NO"), "rhs": decay("k", "NO")},
+                ],
+            },
+            "Sink": {
+                "variables": {"kd": {"type": "parameter", "default": 0.5}},
+                "equations": [{"lhs": derivative("_var"), "rhs": decay("kd", "_var")}],
+            },
+        },
+        "coupling": [{"type": "operator_compose", "systems": ["Chem", "Sink"]}],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "placeholder.esm"
+        # §4.9.1, §6.4: `_var` is never undeclared; it is cloned once per
+        # ODE state of systems[0] and each clone merges into that state.
+        chem = document["models"]["Chem"]
+        cells = [f"cell_{i}" for i in range(128)]
+        chem["variables"].update({cell: {"type": "unknown", "default": 0} for cell in cells})
+        chem["equations"].extend(
+            {"lhs": derivative(cell), "rhs": decay("k", cell)} for cell in cells
+        )
+        flat = without_coupling_rules(flatten(adapter, write_document(path, document)))
+        state_names = ["Chem.O3", "Chem.NO", *(f"Chem.{cell}" for cell in cells)]
+        assert [eq["lhs"] for eq in flat["equations"]] == [derivative(name) for name in state_names]
+        assert [eq["rhs"] for eq in flat["equations"]] == [
+            {"op": "+", "args": [decay("Chem.k", name), decay("Sink.kd", name)]}
+            for name in state_names
+        ], flat["equations"]
+        # §10.2: a translate value of `B._var` is redundant.
+        document["coupling"][0]["translate"] = {"O3": "Sink._var"}
+        redundant = flatten(adapter, write_document(path, document))
+        assert without_coupling_rules(redundant) == flat, redundant
+        # §10.2: a bare translate endpoint means its scoped spelling.
+        sink = document["models"]["Sink"]
+        sink["variables"]["ozone"] = {"type": "unknown", "default": 3}
+        sink["equations"] = [{"lhs": derivative("ozone"), "rhs": decay("kd", "ozone")}]
+        merged = []
+        for key, value in (("O3", "ozone"), ("Chem.O3", "Sink.ozone"), ("O3", "Sink.ozone")):
+            document["coupling"][0]["translate"] = {key: value}
+            document["coupling"][0]["require_match"] = True
+            flat = flatten(adapter, write_document(path, document))
+            assert flat["metadata"]["merged_variable_renames"] == {"Sink.ozone": "Chem.O3"}
+            merged.append(without_coupling_rules(flat))
+        assert merged[0] == merged[1] == merged[2], merged
+        assert merged[0]["equations"][0]["rhs"] == {
+            "op": "+",
+            "args": [decay("Chem.k", "Chem.O3"), decay("Sink.kd", "Chem.O3")],
+        }, merged[0]
+        # A placeholder no operator_compose expands is refused, but never as
+        # an undeclared name.
+        document.pop("coupling")
+        sink["equations"] = [{"lhs": derivative("_var"), "rhs": decay("kd", "_var")}]
+        expect_failure(adapter, write_document(path, document), "unsupported_construct", "_var")
+        # §4.9.1, §6.4: an event may write `_var`, which is never undeclared.
+        sink["continuous_events"] = [
+            {
+                "conditions": [{"op": "-", "args": ["_var", 1]}],
+                "affects": [{"lhs": "_var", "rhs": 0}],
+            }
+        ]
+        expect_failure(adapter, write_document(path, document), "unsupported_construct", "events")
 
 
 def check_initialization_coordinates(adapter):
@@ -453,6 +870,77 @@ def check_expanded_transform_provenance(adapter):
     assert target["contributions"] == [{"expr": "Src.F", "origins": [{"coupling": 0}]}]
 
 
+def check_nested_transform_order(adapter):
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "NestedTransformOrder"},
+        "models": {
+            "Parent": {
+                "subsystems": {
+                    "Child": {
+                        "variables": {"q": {"type": "unknown"}, "gain": {"type": "parameter"}},
+                        "equations": [{"lhs": "q", "rhs": "gain"}],
+                    },
+                    "LaterSibling": {
+                        "variables": {"q": {"type": "unknown"}},
+                        "equations": [{"lhs": "q", "rhs": 0}],
+                    },
+                },
+            },
+            "Source": {"variables": {"x": {"type": "parameter", "default": 1}}},
+        },
+        "coupling": [
+            {
+                "type": "variable_map",
+                "from": "Source.x",
+                "to": "Parent.Child.gain",
+                "transform": {"op": "+", "args": ["Source.x", 1]},
+            }
+        ],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        flat = flatten(adapter, write_document(Path(directory) / "nested.esm", document))
+    assert [eq["lhs"] for eq in flat["equations"]] == [
+        "Parent.Child.q",
+        "Parent.Child.gain",
+        "Parent.LaterSibling.q",
+    ]
+
+
+def check_last_cell_transform_order(adapter):
+    cells = {
+        f"Cell{i:04}": {
+            "variables": {"q": {"type": "unknown"}},
+            "equations": [{"lhs": "q", "rhs": 0}],
+        }
+        for i in range(2048)
+    }
+    last = next(reversed(cells))
+    cells[last]["variables"]["gain"] = {"type": "parameter"}
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "LastCellTransform"},
+        "models": {
+            "Parent": {"subsystems": cells},
+            "Source": {"variables": {"x": {"type": "parameter", "default": 1}}},
+        },
+        "coupling": [
+            {
+                "type": "variable_map",
+                "from": "Source.x",
+                "to": f"Parent.{last}.gain",
+                "transform": {"op": "+", "args": ["Source.x", 1]},
+            }
+        ],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        flat = flatten(adapter, write_document(Path(directory) / "cells.esm", document))
+    assert [eq["lhs"] for eq in flat["equations"]] == [
+        *(f"Parent.{name}.q" for name in cells),
+        f"Parent.{last}.gain",
+    ]
+
+
 def check_coupled_mount(adapter):
     directory = "conformance/expression_templates/coupling_transform_rule_and_import"
     mounted = flatten(adapter, f"{directory}/mounted.esm")
@@ -478,7 +966,19 @@ def main():
     check_coupled_mount(args.adapter)
     check_invalid_documents(args.adapter)
     check_duplicate_component_load_refusal(args.adapter)
+    check_load_refusals(args.adapter)
+    check_owner_relative_references(args.adapter)
+    check_empty_key_refusals(args.adapter)
+    check_whole_system_balance(args.adapter)
+    check_index_set_conflict_messages(args.adapter)
     check_scoped_refusals(args.adapter)
+    check_couple_refusals(args.adapter)
+    check_translate_endpoints(args.adapter)
+    check_dotted_key_before_coupling(args.adapter)
+    check_indexed_connectors(args.adapter)
+    check_nested_transform_order(args.adapter)
+    check_last_cell_transform_order(args.adapter)
+    check_operator_compose(args.adapter)
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)
     for case in (
@@ -491,11 +991,19 @@ def main():
         "ic_tendency",
         "ornstein_uhlenbeck",
         "tendency_resolution",
+        "term_provenance_couple_additive_tendency",
+        "term_provenance_couple_replacement",
         "term_provenance_variable_map",
         "variable_bounds",
         "variable_bounds_coupled",
         "variable_map_named_targets",
         "variable_map_subsystem_endpoints",
+        "operator_declared_before_owner_compose",
+        "operator_declared_after_owner_compose",
+        "operator_compose_merges_several_species",
+        "term_provenance_translate_factor",
+        "term_provenance_couple_multiplicative",
+        "operator_compose_translate_target_without_equation",
     ):
         check_shared_case(args.adapter, case)
     print("Lean scalar flattening conformance passed")

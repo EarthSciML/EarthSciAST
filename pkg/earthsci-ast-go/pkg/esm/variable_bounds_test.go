@@ -11,7 +11,8 @@ import (
 )
 
 // Variable bounds `lb` / `ub` (esm-spec §6.3.2): round-trip, the four
-// structural rules, the esm 2.1.0 version gate and flattening.
+// structural rules, the esm 2.1.0 version gate (2.7.0 for the expression
+// form) and flattening.
 
 func boundsFixture(t *testing.T, dir, name string) string {
 	t.Helper()
@@ -455,6 +456,145 @@ func TestVariableBoundsEsmFloor(t *testing.T) {
 	}
 	newer := boundsDoc("2.2.0", fmt.Sprintf(stateX, `, "lb": 0`), decayX, subPlain, "")
 	if got := raiseVariableBoundsEsmFloor(newer); got != newer {
+		t.Error("the floor must never lower a newer declared version")
+	}
+}
+
+// exprUB is an expression-form `ub` (esm 2.7.0) reading Sub.cap.
+const exprUB = `, "ub": {"op": "*", "args": [2, "Sub.cap"]}`
+
+// The expression form of a bound arrives at esm 2.7.0 (esm-spec §6.3.2
+// "Version gate"): below it the field is refused at its pointer, while the
+// number and single-name forms still need only 2.1.0.
+func TestVariableBoundExpressionVersionGate(t *testing.T) {
+	pins := resolverOnlyPins(t, dsuRepoRoot(t))
+	if pins["variable_bound_expression_version_too_old.esm"] != CodeVariableBoundsVersionTooOld {
+		t.Fatalf("expected_errors.json must pin variable_bound_expression_version_too_old.esm resolver_only with %q",
+			CodeVariableBoundsVersionTooOld)
+	}
+	_, err := LoadPath(boundsFixture(t, "invalid", "variable_bound_expression_version_too_old.esm"))
+	var de DiagnosticError
+	if err == nil || !errors.As(err, &de) || de.DiagnosticCode() != CodeVariableBoundsVersionTooOld {
+		t.Fatalf("want %s at load, got %v", CodeVariableBoundsVersionTooOld, err)
+	}
+	if !strings.Contains(err.Error(), "/models/M/variables/x/ub") || !strings.Contains(err.Error(), "2.7.0") {
+		t.Errorf("the diagnostic must name /models/M/variables/x/ub and esm 2.7.0: %v", err)
+	}
+
+	sub := fmt.Sprintf(stateY, "") + ", " + subPlain
+	// An expression bound in a subsystem: the pointer runs through it.
+	_, err = LoadString(boundsDoc("2.6.0", fmt.Sprintf(stateX, ""), decayX,
+		fmt.Sprintf(stateY, `, "ub": {"op": "*", "args": [2, "cap"]}`)+", "+subPlain, decayY))
+	if err == nil || !strings.Contains(err.Error(), CodeVariableBoundsVersionTooOld) ||
+		!strings.Contains(err.Error(), "/models/M/subsystems/Sub/variables/y/ub") {
+		t.Fatalf("want the gate at the subsystem pointer, got %v", err)
+	}
+
+	// Number and single-name bounds load at 2.6.0.
+	if _, err := LoadString(boundsDoc("2.6.0", fmt.Sprintf(stateX, `, "lb": 0, "ub": "Sub.cap"`), decayX, sub, decayY)); err != nil {
+		t.Fatalf("a 2.6.0 document with number and name bounds must load: %v", err)
+	}
+	// The expression form loads at 2.7.0.
+	if _, err := LoadString(boundsDoc("2.7.0", fmt.Sprintf(stateX, exprUB), decayX, sub, decayY)); err != nil {
+		t.Fatalf("a 2.7.0 document with an expression bound must load: %v", err)
+	}
+	// Below 2.1.0 the general message wins: every bound is too new there.
+	_, err = LoadString(boundsDoc("2.0.0", fmt.Sprintf(stateX, exprUB), decayX, sub, decayY))
+	if err == nil || !strings.Contains(err.Error(), "require esm >= 2.1.0") {
+		t.Fatalf("a 2.0.0 expression bound must be refused as a pre-2.1.0 bound, got %v", err)
+	}
+}
+
+// Each file is held to its own declared version for the expression form too: a
+// 2.6.0 leaf carrying one is refused under a 2.7.0 root, and a 2.7.0 leaf
+// carrying one loads under a 2.6.0 root, the assembly raised to 2.7.0.
+func TestVariableBoundGateDoesNotAllocateKeysOnValidInput(t *testing.T) {
+	declarations := make(map[string]any, 4096)
+	plain := map[string]any{"type": "unknown", "lb": 0}
+	for i := range 4096 {
+		declarations[fmt.Sprintf("cell%d", i)] = plain
+	}
+	model := map[string]any{"variables": declarations}
+	allocs := testing.AllocsPerRun(5, func() {
+		if field := firstRawBoundField(model, "/models/M", isExpressionBound); field != "" {
+			t.Fatalf("unexpected expression bound at %s", field)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("bound scan allocated %.0f times without an expression bound", allocs)
+	}
+}
+
+func TestVariableBoundGateEscapesTheFirstOffendingPath(t *testing.T) {
+	_, err := LoadString(`{"esm":"2.6.0","metadata":{"name":"escaped bound"},
+		"models":{"Z":{"variables":{"a":{"ub":{"op":"+","args":[1,2]}}}},
+		"M/~":{"variables":{"Z":{"lb":{"op":"+","args":[1,2]}},
+		"NO/NO2":{"lb":0,"ub":{"op":"+","args":[1,2]}}}}}}`)
+	if err == nil || !strings.Contains(err.Error(), "/models/M~1~0/variables/NO~1NO2/ub") {
+		t.Fatalf("wrong version gate diagnostic: %v", err)
+	}
+}
+
+func TestVariableBoundExpressionVersionGatePerFile(t *testing.T) {
+	leaf := func(esm string) string {
+		return `{"esm": "` + esm + `", "metadata": {"name": "leaf"}, "models": {"Leaf": {
+  "variables": {"q": {"type": "parameter", "units": "1", "default": 1.0, "ub": {"op": "*", "args": [2, "q0"]}},
+                "q0": {"type": "parameter", "units": "1", "default": 1.0}},
+  "equations": []}}}`
+	}
+	root := func(esm string) string {
+		return `{"esm": "` + esm + `", "metadata": {"name": "root"}, "models": {"Host": {
+  "variables": {"x": {"type": "unknown", "units": "1", "default": 1.0}},
+  "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {"op": "-", "args": ["Leaf.q"]}}],
+  "subsystems": {"Leaf": {"ref": "./leaf.esm"}}}}}`
+	}
+
+	dir := t.TempDir()
+	writePerFileGateDoc(t, dir, "leaf.esm", leaf("2.6.0"))
+	r := writePerFileGateDoc(t, dir, "root.esm", root("2.7.0"))
+	if _, err := LoadPath(r); err == nil || !strings.Contains(err.Error(), CodeVariableBoundsVersionTooOld) {
+		t.Fatalf("a 2.6.0 leaf with an expression bound must be refused under a 2.7.0 root, got %v", err)
+	}
+
+	dir = t.TempDir()
+	writePerFileGateDoc(t, dir, "leaf.esm", leaf("2.7.0"))
+	r = writePerFileGateDoc(t, dir, "root.esm", root("2.6.0"))
+	file, err := LoadPath(r)
+	if err != nil {
+		t.Fatalf("a 2.7.0 leaf with an expression bound must load under a 2.6.0 root: %v", err)
+	}
+	if file.ESM != "2.7.0" {
+		t.Errorf("resolved esm = %q, want the raised 2.7.0 floor", file.ESM)
+	}
+	text, err := ToJSON(file)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	if _, err := LoadString(text); err != nil {
+		t.Fatalf("reloading the emitted assembly must succeed: %v", err)
+	}
+}
+
+// The emit floor raises a document carrying an expression bound to 2.7.0,
+// from any lower version, and leaves the number and name forms at 2.1.0.
+func TestVariableBoundExpressionEsmFloor(t *testing.T) {
+	for _, declared := range []string{"2.0.0", "2.6.0"} {
+		doc := boundsDoc(declared, fmt.Sprintf(stateX, exprUB), decayX, subPlain, "")
+		if got := raiseVariableBoundsEsmFloor(doc); !strings.Contains(got, `"esm": "2.7.0"`) {
+			t.Errorf("a %s document with an expression bound must be raised to 2.7.0:\n%s", declared, got)
+		}
+	}
+	inSub := boundsDoc("2.3.0", fmt.Sprintf(stateX, ""), decayX,
+		subPlain+`, "z": {"type": "parameter", "units": "1", "default": 1.0, "ub": {"op": "*", "args": [2, "cap"]}}`, "")
+	if got := raiseVariableBoundsEsmFloor(inSub); !strings.Contains(got, `"esm": "2.7.0"`) {
+		t.Errorf("an expression bound in a subsystem must raise the floor:\n%s", got)
+	}
+	named := boundsDoc("2.6.0", fmt.Sprintf(stateX, `, "lb": 0, "ub": "Sub.cap"`), decayX, subPlain, "")
+	if got := raiseVariableBoundsEsmFloor(named); got != named {
+		t.Error("number and name bounds at 2.6.0 must be left unchanged")
+	}
+	newer := boundsDoc("2.8.0", fmt.Sprintf(stateX, exprUB), decayX, subPlain, "")
+	if got := raiseEsmFloors(newer); got != newer {
 		t.Error("the floor must never lower a newer declared version")
 	}
 }

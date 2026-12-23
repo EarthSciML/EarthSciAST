@@ -899,30 +899,49 @@ _relative_scoped_units(component)::_ScopedUnits =
 Scoped name → declared unit string, for every scoped reference an expression in
 `component` can make (esm-spec §4.9.2): `<System>.<member>` (and deeper, through
 that system's subsystems) for every top-level model and reaction system of
-`file`, and `<sub>.<member>` (and deeper) relative to `component`'s own
-subsystems — the relative path wins on a collision. A member whose unit is
-undeterminable (no `units`, or a string that does not resolve) maps to
-`nothing`, and still shadows a same-named top-level path; `file === nothing`
-contributes only the relative paths.
+`file` whose first segment is not a subsystem of `component`, and
+`<sub>.<member>` (and deeper) relative to `component`'s own subsystems: the
+first segment decides which of the two a reference reads (esm-spec §4.6). A
+member whose unit is undeterminable (no `units`, or a string that does not
+resolve) maps to `nothing`; `file === nothing` contributes only the relative
+paths.
 """
-scoped_reference_units(file, component)::_ScopedUnits =
-    merge(_toplevel_scoped_units(file), _relative_scoped_units(component))
+function scoped_reference_units(file, component)::_ScopedUnits
+    heads = _subsystem_keys(component)
+    out = filter(kv -> !_reads_local_subsystem(heads, kv.first), _toplevel_scoped_units(file))
+    return merge!(out, _relative_scoped_units(component))
+end
+
+# The keys of `component`'s own `subsystems` map.
+_subsystem_keys(component)::Set{String} =
+    component isa Union{Model, ReactionSystem} ? Set{String}(keys(component.subsystems)) : Set{String}()
+
+# Whether the dotted `name`'s first segment is one of `heads`, so it reads
+# below the component and never a top-level path (esm-spec §4.6).
+function _reads_local_subsystem(heads::Set{String}, name::AbstractString)
+    dot = findfirst('.', name)
+    return dot !== nothing && SubString(name, 1, prevind(name, dot)) in heads
+end
 
 # A component's unit environment: its own declared names, then its relative
 # scoped paths, then the document's top-level ones. The first layer that holds
-# a name decides it, so a relative entry with no unit hides a top-level one.
-# Layered rather than merged so the shared top-level map is never copied per
-# component.
+# a name decides it, so a relative entry with no unit hides a top-level one,
+# and a dotted name whose first segment is one of the component's subsystems
+# (`heads`) never reaches the top-level layer (esm-spec §4.6). Layered rather
+# than merged so the shared top-level map is never copied per component.
 struct _UnitEnv <: AbstractDict{String, String}
     own::Dict{String, String}
     relative::_ScopedUnits
+    heads::Set{String}
     toplevel::_ScopedUnits
     # The document's independent variable (esm-spec §4.9.1): undeclared, it
     # has the time dimension in seconds, and a `D` with no `wrt` is taken
     # with respect to it.
     indep::String
 end
-_UnitEnv(own, relative, toplevel) = _UnitEnv(own, relative, toplevel, "t")
+_UnitEnv(own, component, toplevel, indep = "t") = _UnitEnv(
+    own, _relative_scoped_units(component), _subsystem_keys(component), toplevel, String(indep)
+)
 
 # The independent variable `var_units` types; `"t"` for a plain dictionary.
 _indep_of(env::_UnitEnv) = env.indep
@@ -932,6 +951,7 @@ function _lookup(env::_UnitEnv, name)::Union{String, Nothing}
     v = get(env.own, name, nothing)
     v === nothing || return v
     haskey(env.relative, name) && return env.relative[name]
+    _reads_local_subsystem(env.heads, name) && return nothing
     return get(env.toplevel, name, nothing)
 end
 
@@ -950,6 +970,7 @@ end
 function _materialize(env::_UnitEnv)::Dict{String, String}
     out = Dict{String, String}()
     for layer in (env.toplevel, env.relative, env.own), (k, v) in layer
+        layer === env.toplevel && _reads_local_subsystem(env.heads, k) && continue
         if v === nothing
             delete!(out, k)
         else
@@ -2561,7 +2582,7 @@ function _model_unit_env(model::Model, toplevel::_ScopedUnits; indep::AbstractSt
         var.units !== nothing && !isempty(var.units) &&
             parse_units(var.units) !== nothing && (own_units[name] = var.units)
     end
-    return _UnitEnv(own_units, _relative_scoped_units(model), toplevel, String(indep))
+    return _UnitEnv(own_units, model, toplevel, indep)
 end
 
 # A reaction system's unit environment, built as `_model_unit_env` builds a
@@ -2576,7 +2597,7 @@ function _reaction_system_unit_env(
         (u !== nothing && !isempty(u) && parse_units(u) !== nothing) &&
             (own_units[decl.name] = u)
     end
-    return _UnitEnv(own_units, _relative_scoped_units(rs), toplevel, String(indep))
+    return _UnitEnv(own_units, rs, toplevel, indep)
 end
 
 _component_unit_env(m::Model, toplevel; indep = "t") = _model_unit_env(m, toplevel; indep)

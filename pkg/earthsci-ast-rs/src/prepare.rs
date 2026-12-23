@@ -1888,7 +1888,7 @@ impl<'o> BuildState<'o> {
         file.reaction_systems = systems;
         file.coupling = coupling;
         alone.models = Some(IndexMap::from([(name.to_string(), model)]));
-        let flat = crate::power_lowering::flatten_for_build(&alone).map_err(|e| {
+        let flat = crate::document_passes::flatten_for_build(&alone, false).map_err(|e| {
             if e.code().is_some() {
                 SimulateError::Compile(CompileError::Flatten(e))
             } else {
@@ -1928,7 +1928,7 @@ impl<'o> BuildState<'o> {
         file: &crate::EsmFile,
         mut index_sets: HashMap<String, IndexSet>,
     ) -> Result<(crate::flatten::FlattenedSystem, HashMap<String, IndexSet>), SimulateError> {
-        let flat = crate::power_lowering::flatten_for_build(file).map_err(|e| {
+        let flat = crate::document_passes::flatten_for_build(file, true).map_err(|e| {
             if e.code().is_some() {
                 SimulateError::Compile(CompileError::Flatten(e))
             } else {

@@ -718,17 +718,13 @@ impl<'m> TapeBuilder<'m> {
     /// [`Self::sub_box_axes`] of `node` over `bx`, through the current
     /// rule's memo for `bx`.
     pub(super) fn sub_box_mask(&mut self, node: &Arc<ExpressionNode>, bx: &LBox) -> Option<u32> {
-        let ix = match self.sub_box_memo.iter().position(|(k, _)| k.is_of(bx)) {
-            Some(ix) => ix,
-            None => {
-                self.sub_box_memo
-                    .push((BoxKey::of(bx), FxHashMap::default()));
-                self.sub_box_memo.len() - 1
-            }
+        let mut memos = std::mem::take(&mut self.sub_box_memo);
+        let memo = match memos.get_mut(&BoxKeyRef::of_box(bx)) {
+            Some(memo) => memo,
+            None => memos.entry(BoxKey::of(bx)).or_default(),
         };
-        let mut memo = std::mem::take(&mut self.sub_box_memo[ix].1);
-        let m = self.sub_box_axes(&Expr::Operator(Arc::clone(node)), bx, &mut memo);
-        self.sub_box_memo[ix].1 = memo;
+        let m = self.sub_box_axes(&Expr::Operator(Arc::clone(node)), bx, memo);
+        self.sub_box_memo = memos;
         m
     }
 

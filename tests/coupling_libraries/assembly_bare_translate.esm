@@ -1,0 +1,100 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "AssemblyBareTranslate",
+    "description": "Imports lib_bare_translate.esm. Flattens like assembly_bare_translate_inline.esm, its substituted form."
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "O3": {
+          "type": "unknown",
+          "default": 1.0
+        },
+        "NO2": {
+          "type": "unknown",
+          "default": 2.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "O3"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -0.1,
+              "O3"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "NO2"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -0.2,
+              "NO2"
+            ]
+          }
+        }
+      ]
+    },
+    "Dep": {
+      "variables": {
+        "ozone": {
+          "type": "unknown",
+          "default": 0.0
+        },
+        "k": {
+          "type": "parameter",
+          "default": 0.01
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "ozone"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "ozone"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "coupling_import",
+      "ref": "./lib_bare_translate.esm",
+      "bind": {
+        "O3": "Chem",
+        "Sink": "Dep"
+      }
+    }
+  ]
+}

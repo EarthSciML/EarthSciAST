@@ -49,10 +49,17 @@ use crate::types::{Equation, Expr, ExpressionNode, Model, RangeSpec};
 
 /// Whether `e` holds an `ic` node anywhere.
 pub(crate) fn mentions_ic(e: &Expr) -> bool {
-    match e {
-        Expr::Operator(n) => n.op == "ic" || n.any_child(&mut |c| mentions_ic(c)),
-        _ => false,
+    fn walk(e: &Expr, seen: &mut HashSet<*const ExpressionNode>) -> bool {
+        match e {
+            Expr::Operator(n) => {
+                n.op == "ic"
+                    || (seen.insert(std::sync::Arc::as_ptr(n))
+                        && n.any_child(&mut |c| walk(c, seen)))
+            }
+            _ => false,
+        }
     }
+    walk(e, &mut HashSet::new())
 }
 
 /// Whether the equation is an initialization equation: it mentions `ic` on

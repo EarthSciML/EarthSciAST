@@ -433,6 +433,9 @@ end
                 ]
             )
         ),
+        # Hold y and z constant while giving each state a defining equation.
+        ESM.Equation(OpExpr("D", ESM.ASTExpr[VarExpr("y")], wrt = "t"), NumExpr(0.0)),
+        ESM.Equation(OpExpr("D", ESM.ASTExpr[VarExpr("z")], wrt = "t"), NumExpr(0.0)),
     ]
     model = ESM.Model(vars, eqs)
     sys = MTK.System(model; name = :NaryMinMax)

@@ -144,6 +144,13 @@ function _lhs_shape(lhs::ASTExpr)::_LhsShape
     return _LhsShape(:implicit, "", false, false, nothing)
 end
 
+# Whether the left-hand side `lhs` writes an element (`index`) or a region
+# (`faq`) of an arrayed unknown, under a time derivative or not.
+function _lhs_writes_part(lhs::ASTExpr)
+    e = lhs isa OpExpr && _is_time_derivative(lhs) && !isempty(lhs.args) ? lhs.args[1] : lhs
+    return e isa OpExpr && e.op in ("faq", "index")
+end
+
 """
     _lhs_role(lhs::ASTExpr) -> Tuple{Symbol,String}
 
