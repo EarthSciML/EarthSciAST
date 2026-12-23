@@ -829,6 +829,19 @@ fn names_parent(range: &RangeSpec, sym: &str) -> bool {
     }
 }
 
+/// Read `sym + offset` wherever `expr` reads the free symbol `sym`.
+pub(crate) fn shift_symbol(expr: &mut Expr, sym: &str, offset: i64) {
+    if offset == 0 {
+        return;
+    }
+    let value = Expr::operator(ExpressionNode {
+        op: "+".to_string(),
+        args: vec![Expr::Variable(sym.to_string()), Expr::Integer(offset)],
+        ..Default::default()
+    });
+    replace_symbol(expr, sym, &value);
+}
+
 /// Replace every free read of `sym` in `expr` by `value`, leaving a subtree
 /// without one shared. `false` when a nested range takes `sym` as its parent,
 /// a position that holds a name and not an expression.

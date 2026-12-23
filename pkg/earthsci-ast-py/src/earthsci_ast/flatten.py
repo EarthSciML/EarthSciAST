@@ -1850,6 +1850,20 @@ def _normalize_indexed_observed_lhs(
     changed = False
     for eq in model.equations:
         rewritten = _normalized_indexed_definition(eq, model, states, index_sets)
+        # A rewritten equation defines the whole of its unknown in order, and a
+        # stepped left-hand side writes some of its cells. Those cells are not
+        # analysed, so this is not a wrong equation count (esm-spec §4.9.4).
+        if rewritten is not None and any(
+            isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
+            for r in eq.lhs.ranges.values()
+        ):
+            from .expression import UnsupportedConstructError  # imports this module
+
+            raise UnsupportedConstructError(
+                "indexed definition",
+                f"of '{rewritten.lhs}' over a stepped range, which defines some of its cells,",
+                "Python array interpreter",
+            )
         out.append(eq if rewritten is None else rewritten)
         changed = changed or rewritten is not None
     return out if changed else model.equations
