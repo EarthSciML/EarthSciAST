@@ -1016,6 +1016,7 @@ impl<'a> EvalEnv<'a> {
             params: self.params,
             param_names: self.param_names,
             loop_binds: IdxMap::default(),
+            invariant_gathers: HashMap::new(),
             t: self.t,
             derived_extents: self.derived_extents,
             forcing: self.forcing,
@@ -1030,6 +1031,9 @@ impl<'a> EvalEnv<'a> {
 }
 
 struct EvalCtx<'a> {
+    /// Index nodes in the current derivative loop, keyed by their stable
+    /// address in the borrowed rule. Filled only when a branch reads them.
+    invariant_gathers: HashMap<usize, Option<Box<ArrayD<f64>>>>,
     state_arrays: &'a ArrMap,
     observed_arrays: &'a ArrMap,
     params: &'a [f64],

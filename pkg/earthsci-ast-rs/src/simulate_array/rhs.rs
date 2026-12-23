@@ -763,6 +763,9 @@ fn evaluate_rhs_per_cell(
                 ) else {
                     return;
                 };
+                if contract_names.is_empty() && !output_idx_names.is_empty() {
+                    super::eval::plan_invariant_gathers(body, output_idx_names, &mut ctx);
+                }
                 FaqCells::new(
                     output_idx_names,
                     output_ranges,

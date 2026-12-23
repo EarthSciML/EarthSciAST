@@ -4643,7 +4643,19 @@ fn lower_wholearray_producer_lift(
         return Ok(());
     }
     let ndim = shape.shape.len();
-    let loops: Vec<String> = (0..ndim).map(|d| format!("_lp{d}_{var}")).collect();
+    let mut used = HashSet::new();
+    if let Expr::Operator(node) = rhs {
+        names_bound_or_read(node, &mut used);
+    }
+    let loops: Vec<String> = (0..ndim)
+        .map(|d| {
+            let mut name = format!("_lp{d}_{var}");
+            while used.contains(&name) {
+                name.insert(0, '_');
+            }
+            name
+        })
+        .collect();
     let output_ranges: Vec<(i64, i64)> = shape
         .shape
         .iter()
@@ -8569,6 +8581,75 @@ mod same_row_key_column_tests {
         let (dy, _) = compiled.debug_eval_rhs(&[0.0; 4], 0.0, &HashMap::new());
         assert_eq!(dy, [1.0, 20.0, 42.0, 72.0]);
         assert_eq!(super::super::per_cell_cells() - before, 4);
+    }
+
+    #[test]
+    fn scaled_stepped_derivative_preserves_parameter_and_walks_linearly() {
+        for n in [4, 32] {
+            let model: Model = serde_json::from_value(json!({
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["cells"], "default": 0},
+                    "_lp0_u": {"type": "parameter", "default": 10}
+                },
+                "equations": [{
+                    "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                    "rhs": {"op": "*", "args": ["_lp0_u",
+                        {"op": "faq", "args": [], "output_idx": ["k"],
+                         "ranges": {"k": [1, 2, 2*n-1]}, "expr": "k"}]}
+                }]
+            }))
+            .unwrap();
+            let sets =
+                serde_json::from_value(json!({"cells": {"kind": "interval", "size": n}})).unwrap();
+            let compiled = ArrayCompiled::from_model_with_arrays(&model, &sets, None).unwrap();
+            let before = super::super::per_cell_cells();
+            let (dy, _) = compiled.debug_eval_rhs(&vec![0.0; n], 0.0, &HashMap::new());
+            assert_eq!(
+                dy,
+                (0..n)
+                    .map(|i| 10.0 * (2 * i + 1) as f64)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(super::super::per_cell_cells() - before, 2 * n as u64);
+        }
+    }
+
+    #[test]
+    fn guarded_stepped_join_only_walks_when_enabled() {
+        for n in [4, 32] {
+            let model: Model = serde_json::from_value(json!({
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["cells"], "default": 0},
+                    "enabled": {"type": "parameter", "default": 0}
+                },
+                "equations": [{
+                    "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                    "rhs": {"op": "ifelse", "args": ["enabled",
+                        {"op": "faq", "args": [], "output_idx": ["i"],
+                         "ranges": {"i": [1, 2, 2*n-1], "j": [1, 2, 2*n-1]},
+                         "join": [{"on": [["i", "j"]]}], "expr": "j"}, 0]}
+                }]
+            }))
+            .unwrap();
+            let sets =
+                serde_json::from_value(json!({"cells": {"kind": "interval", "size": n}})).unwrap();
+            let compiled = ArrayCompiled::from_model_with_arrays(&model, &sets, None).unwrap();
+            for enabled in [0, 1] {
+                let params = HashMap::from([("enabled".into(), enabled as f64)]);
+                let before = super::super::per_cell_cells();
+                let (dy, _) = compiled.debug_eval_rhs(&vec![0.0; n], 0.0, &params);
+                assert_eq!(
+                    dy,
+                    (0..n)
+                        .map(|i| (enabled * (2 * i + 1)) as f64)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    super::super::per_cell_cells() - before,
+                    ((1 + enabled) * n) as u64
+                );
+            }
+        }
     }
 
     /// Scaling a `faq` does not change its cells: a stepped join, a stepped

@@ -2312,6 +2312,31 @@ fn eval_index_args(args: &[Expr], ctx: &mut EvalCtx) -> (DimI, bool) {
     (raw, in_bounds)
 }
 
+/// Only descend through elementwise operators, which introduce no bindings.
+/// Keep the gather AST intact for the tape's scatter and scan lowering.
+pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
+    let Expr::Operator(node) = expr else { return };
+    if crate::op_registry::is_elementwise_node(node) {
+        for arg in &node.args {
+            plan_invariant_gathers(arg, axes, ctx);
+        }
+    } else if node.op == "index"
+        && let Some(base @ Expr::Operator(producer)) = node.args.first()
+        && crate::faq::is_faq_op(&producer.op)
+        && node.args.len() == axes.len() + 1
+        && node.args[1..]
+            .iter()
+            .zip(axes)
+            .all(|(a, axis)| matches!(a, Expr::Variable(v) if v == axis))
+    {
+        let reads = super::compile::initializer_reads(base, ctx.ops);
+        if axes.iter().all(|axis| !reads.contains(axis)) {
+            ctx.invariant_gathers
+                .insert(std::sync::Arc::as_ptr(node) as usize, None);
+        }
+    }
+}
+
 pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
     // First arg is the array-valued expression; remaining args are indices.
     if node.args.is_empty() {
@@ -2489,6 +2514,16 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         },
         _ => GatherKind::ZeroGhost,
     };
+    let key = std::ptr::from_ref(node) as usize;
+    if let Some(Some(_)) = ctx.invariant_gathers.get(&key) {
+        let (raw, in_bounds) = eval_index_args(&node.args[1..], ctx);
+        return index_into(
+            ctx.invariant_gathers[&key].as_ref().unwrap(),
+            &raw,
+            in_bounds,
+            const_kind,
+        );
+    }
     let array_val = eval(&node.args[0], ctx);
     let arr = match array_val {
         Value::Array(a) => a,
@@ -2507,7 +2542,11 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
     // semantics: a discretized PDE's stencil can reference u[i-1] when i=1
     // (ghost cell at i=0) and the boundary condition is u=0.
     let (raw, in_bounds) = eval_index_args(&node.args[1..], ctx);
-    index_into(&arr, &raw, in_bounds, const_kind)
+    let value = index_into(&arr, &raw, in_bounds, const_kind);
+    if let Some(slot) = ctx.invariant_gathers.get_mut(&key) {
+        *slot = Some(arr);
+    }
+    value
 }
 
 /// Which boundary convention a gather on `name` obeys: the const-array policy
