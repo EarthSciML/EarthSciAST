@@ -135,6 +135,36 @@ function _de_batch_supported(ctx::_DECtx, b::_E._OopBatchNode, guarded::Bool = f
     return all(child -> _de_batch_supported(ctx, child, guarded), b.children)
 end
 
+# Both batch walks visit all arms of an ifelse. Carry any host guard down to
+# state-gather subscripts, which are evaluated from the original lane nodes.
+function _de_batch_child_guard(ctx::_DECtx, b::_E._OopBatchNode, i::Int, active)
+    Base.@nospecialize active
+    if i > 1 && ctx.precision === Float64 && b.op === :ifelse && length(b.children) == 3
+        cond = b.children[1]
+        if _de_bstatic(ctx, cond)
+            return l -> (active === nothing || active(l)) &&
+                ((_de_bhostval(ctx, cond, l) != 0) == (i == 2))
+        end
+    end
+    return active
+end
+
+function _de_batch_state_slot(ctx::_DECtx, nd::_E._Node, lane::Int, active)::Int
+    Base.@nospecialize active
+    slot() = _E._state_gather_slot(
+        nd.payload::_E._StateGather, length(nd.children), d -> _de_index_int(ctx, nd.children[d])
+    )
+    active === nothing && return slot()
+    try
+        return slot()
+    catch err
+        # Keep valid slots in the read plan. Only an inactive out-of-bounds
+        # table read needs a placeholder, which the enclosing select discards.
+        _E._is_const_oob(err) && !active(lane) || rethrow()
+        return 0
+    end
+end
+
 # Counted folds that can be represented as a rectangular term-by-lane box.
 # Gather subscripts still resolve with the regular host gather machinery.
 # A computed constant gather needs the scalar walk's subscript lowering.
@@ -167,8 +197,9 @@ function _de_batch_term_entries(
 end
 
 function _de_batch_rectangular_body(
-        ctx::_DECtx, b::_E._OopBatchNode, loop::_E._OopBatchNode, L::Int, terms
+        ctx::_DECtx, b::_E._OopBatchNode, loop::_E._OopBatchNode, L::Int, terms, active
     )::_E._OopBatchNode
+    Base.@nospecialize active
     k = b.kind
     if k === _E._NK_LITERAL && isempty(b.lanes_f)
         return b
@@ -179,11 +210,7 @@ function _de_batch_rectangular_body(
         return _E._mkbatch(kind = _E._NK_LITERAL, lanes_f = values)
     elseif k === _E._NK_STATE_GATHER
         slots = _de_batch_term_entries(Int, ctx, loop, L, terms) do l
-            nd = b.nodes[l]
-            _E._state_gather_slot(
-                nd.payload::_E._StateGather, length(nd.children),
-                d -> _de_index_int(ctx, nd.children[d])
-            )
+            _de_batch_state_slot(ctx, b.nodes[l], l, active)
         end
         return _E._mkbatch(kind = _E._NK_STATE, slots = slots)
     elseif k === _E._NK_STATE || k === _E._NK_PARAM_GATHER
@@ -191,7 +218,8 @@ function _de_batch_rectangular_body(
         return _E._mkbatch(kind = k, payload = b.payload, slots = repeat(b.slots, length(terms)))
     elseif k === _E._NK_OP
         children = _E._OopBatchNode[
-            _de_batch_rectangular_body(ctx, child, loop, L, terms) for child in b.children
+            _de_batch_rectangular_body(ctx, child, loop, L, terms, _de_batch_child_guard(ctx, b, i, active))
+                for (i, child) in enumerate(b.children)
         ]
         return _E._mkbatch(kind = k, op = b.op, payload = b.payload, children = children)
     end
@@ -208,8 +236,9 @@ function _de_counted_box_fits(ctx::_DECtx, L::Int, n::Int)
 end
 
 function _de_batch_counted(
-        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
+        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}, active = nothing
     )::Union{Nothing, _DEVal}
+    Base.@nospecialize active
     terms = b.lo:b.step:b.hi
     n = length(terms)
     _de_counted_box_fits(ctx, L, n) || return nothing
@@ -217,7 +246,7 @@ function _de_batch_counted(
     _de_batch_rectangular(ctx, body) || return nothing
     previous = copy(ctx.counters)
     rectangular = try
-        _de_batch_rectangular_body(ctx, body, b, L, terms)
+        _de_batch_rectangular_body(ctx, body, b, L, terms, active)
     finally
         ctx.counters = previous
     end
@@ -246,8 +275,9 @@ end
 
 function _de_batch(
         ctx::_DECtx, b::_E._OopBatchNode, L::Int,
-        cache::Vector{_DEVal}
+        cache::Vector{_DEVal}, active = nothing
     )::_DEVal
+    Base.@nospecialize active
     folded = _de_btry_fold(ctx, b, L)
     folded === nothing || return folded
     k = b.kind
@@ -293,16 +323,12 @@ function _de_batch(
         nds = b.nodes
         srcs = Vector{_DESlot}(undef, length(nds))
         @inbounds for l in eachindex(nds)
-            nd = nds[l]
-            slot = _E._state_gather_slot(
-                nd.payload::_E._StateGather, length(nd.children),
-                d -> _de_index_int(ctx, nd.children[d])
-            )
+            slot = _de_batch_state_slot(ctx, nds[l], l, active)
             srcs[l] = slot == 0 ? nothing : _de_src(ctx, ctx.ue, slot)
         end
         return _de_emit_runs(ctx, srcs)
     elseif k === _E._NK_CONTRACTION_LOOP
-        rectangular = _de_batch_counted(ctx, b, L, cache)
+        rectangular = _de_batch_counted(ctx, b, L, cache, active)
         rectangular === nothing || return rectangular
         # The whole group's reduction in ONE loop of `length(lo:step:hi)`
         # whole-lane steps: write every lane's counter, evaluate the body once
@@ -315,23 +341,26 @@ function _de_batch(
             @inbounds for r in refs
                 _de_set_counter!(ctx, r, kk)
             end
-            push!(terms, _de_batch(ctx, body, L, cache))
+            push!(terms, _de_batch(ctx, body, L, cache, active))
         end
         return _de_fold_terms(ctx, b.op, b.literal, terms)
     elseif k === _E._NK_CONTRACTION
-        terms = _DEVal[_de_batch(ctx, c, L, cache) for c in b.children]
+        terms = _DEVal[_de_batch(ctx, c, L, cache, active) for c in b.children]
         return _de_fold_terms(ctx, b.op, b.literal, terms)
     elseif k === _E._NK_OP
         if (b.op === :^ || b.op === :pow) && length(b.children) == 2
             e = b.children[2]
             if e.kind === _E._NK_LITERAL && isempty(e.lanes_f)
-                base = _de_batch(ctx, b.children[1], L, cache)
+                base = _de_batch(ctx, b.children[1], L, cache, active)
                 return _de_bin(ctx, _hlo.power, base, _de_const(ctx, e.literal))
             end
         end
         exact = _de_exact_compare(ctx, b)
         exact === nothing || return exact
-        c = _DEVal[_de_batch(ctx, ch, L, cache) for ch in b.children]
+        c = _DEVal[
+            _de_batch(ctx, ch, L, cache, _de_batch_child_guard(ctx, b, i, active))
+                for (i, ch) in enumerate(b.children)
+        ]
         return _de_op(ctx, b.op, c)
     end
     return _de_refuse(

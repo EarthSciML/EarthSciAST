@@ -1254,6 +1254,43 @@ end
         @test slices[1] == slices[2]
     end
 
+    @testset "host guards skip inactive state-gather subscripts" begin
+        faq(idx, ranges, expr) = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => [idx],
+            "ranges" => ranges, "expr" => expr
+        )
+        n, lanes = 32, 8
+        enabled = Dict("op" => "const", "args" => Any[], "value" => [isodd(k) ? 1 : 0 for k in 1:16])
+        donor = Dict("op" => "const", "args" => Any[], "value" => collect(16:-1:1))
+        flag = _de_o("ifelse", _de_o("<=", "k", 16), _de_ix(enabled, "k"), 0)
+        subscript = _de_o("+", _de_o("*", _de_o("-", "i", 1), 16), _de_ix(donor, "k"))
+        term = _de_o("ifelse", _de_o(">", flag, 0), _de_ix("q", subscript), 0)
+        src = Dict("j" => [1, 16 * lanes])
+        out = Dict("i" => [1, lanes])
+        rhs = faq("i", merge(out, Dict("k" => [1, n])), term)
+        rhs["semiring"] = "sum_product"
+        doc = _de_doc(
+            "GuardedStateGather", Dict("q" => _de_state(shape = ["j"]), "y" => _de_state(shape = ["i"])),
+            [
+                Dict("lhs" => faq("j", src, _de_Dt(_de_ix("q", "j"))), "rhs" => faq("j", src, 0)),
+                Dict("lhs" => faq("i", out, _de_Dt(_de_ix("y", "i"))), "rhs" => rhs),
+            ]
+        )
+        ics = Dict("M.q[$j]" => Float64(j) for j in 1:(16 * lanes))
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test fo.rhs.rhs_batches.n_batched == lanes
+        for reduce_min in (n, n + 1)
+            options = EXT_DE.DirectEmitOptions(; reduce_min)
+            d, _ = _de_compare(
+                "guarded state gather, reduce_min = $reduce_min", fo, fi!, p, [(u0, 0.0)];
+                census = false, options
+            )
+            @test get(d.stats, :scalar_batch, 0) == 1
+            @test get(d.stats, :counted_reduce_box, 0) == (reduce_min == n ? 1 : 0)
+        end
+    end
+
     @testset "individual scalar contractions emit one term body each" begin
         operation_counts = Int[]
         compiler = ESM_DE._plan_with(ESM_DE._plan(:native); oop_merge = false)
