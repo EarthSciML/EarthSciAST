@@ -78,6 +78,7 @@ from .json_walk import (  # noqa: F401 — re-exported for the historical import
     _is_object,
     _rewrite_json,
     _walk_json,
+    pointer_token,
 )
 
 # ``emit_esm_string`` (the canonical Option-B byte writer) now lives next to
@@ -1533,7 +1534,7 @@ def reject_expression_templates_pre_v04(view: Any) -> None:
             continue
         for cname, comp in comps.items():
             if _is_object(comp) and "operators" in comp:
-                offences.append(f"/{compkind}/{cname}/operators")
+                offences.append(f"/{compkind}/{pointer_token(cname)}/operators")
     offences.extend(_find_apply_paths(view))
 
     if offences:

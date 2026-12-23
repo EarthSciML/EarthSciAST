@@ -2469,7 +2469,7 @@ func validateModelUnits(component, modelName string, model *Model, basePath stri
 			// names the variable, not its `units` scalar (§7.1.2;
 			// unparseable_unit.esm pins `/models/M/variables/c` for the promoted
 			// `unit_parse_error`, matching TypeScript).
-			Path:    fmt.Sprintf("%s/variables/%s", basePath, name),
+			Path:    fmt.Sprintf("%s/variables/%s", basePath, escapeJSONPointerSegment(name)),
 			Code:    UnitFindingUnparseable,
 			Message: fmt.Sprintf("could not parse unit: %v", bad[name]),
 		})
@@ -2543,7 +2543,7 @@ func validateObservedVariableUnitsScoped(component string, model *Model, env map
 		if !isObserved || def == nil {
 			continue
 		}
-		path := fmt.Sprintf("%s/variables/%s", basePath, name)
+		path := fmt.Sprintf("%s/variables/%s", basePath, escapeJSONPointerSegment(name))
 
 		ut := unitTyper{}
 		var fs []defUnitFinding
@@ -2797,7 +2797,7 @@ func checkPhysicalConstantUnits(modelName string, model *Model, result *Structur
 			target = vname
 		}
 		result.StructuralErrors = append(result.StructuralErrors, StructuralError{
-			Path:    fmt.Sprintf("/models/%s/variables/%s", modelName, target),
+			Path:    fmt.Sprintf("%s/variables/%s", basePath, escapeJSONPointerSegment(target)),
 			Code:    ErrorUnitInconsistency,
 			Message: "Physical constant used with incorrect dimensional analysis",
 			Details: map[string]any{
@@ -2925,7 +2925,7 @@ func checkConversionFactorConsistency(modelName string, model *Model, result *St
 			continue
 		}
 		result.StructuralErrors = append(result.StructuralErrors, StructuralError{
-			Path:    fmt.Sprintf("/models/%s/variables/%s", modelName, vname),
+			Path:    fmt.Sprintf("%s/variables/%s", basePath, escapeJSONPointerSegment(vname)),
 			Code:    ErrorUnitInconsistency,
 			Message: "Unit conversion factor is incorrect for specified unit transformation",
 			Details: map[string]any{
@@ -2976,7 +2976,7 @@ func checkDefaultUnits(modelName string, model *Model, result *StructuralValidat
 			continue
 		}
 		result.StructuralErrors = append(result.StructuralErrors, StructuralError{
-			Path: fmt.Sprintf("/models/%s/variables/%s", modelName, vname),
+			Path: fmt.Sprintf("%s/variables/%s", basePath, escapeJSONPointerSegment(vname)),
 			Code: ErrorUnitInconsistency,
 			Message: fmt.Sprintf(
 				"default_units '%s' requires an affine conversion to/from '%s'; a scalar default cannot carry an offset — use an expression instead",

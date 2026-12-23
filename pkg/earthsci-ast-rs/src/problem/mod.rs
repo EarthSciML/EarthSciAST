@@ -2962,7 +2962,10 @@ fn refuse_structurally_unreachable(file: &EsmFile) -> Result<(), SimulateError> 
                 if matches!(&eq.lhs, crate::types::Expr::Operator(n) if n.op == "ic") {
                     return Err(refuse(
                         crate::diagnostic::codes::IC_IN_REACTION_SYSTEM,
-                        &format!("/reaction_systems/{rs_name}/constraint_equations/{i}"),
+                        &format!(
+                            "/reaction_systems/{}/constraint_equations/{i}",
+                            crate::json_visit::pointer_token(rs_name)
+                        ),
                         "ic equation not allowed in a reaction system; a reaction system \
                          hosts no ic equations (a species' initial value is its \
                          `species.default`, or a scoped-reference ic equation in a model)",
@@ -3024,10 +3027,11 @@ fn declared_name_at(pointer: &str) -> Option<String> {
     let mut parts = Vec::new();
     let mut i = 0;
     while i + 1 < segs.len() {
+        let name = crate::json_visit::unescape_pointer_token(segs[i + 1]);
         match segs[i] {
-            "models" | "reaction_systems" | "subsystems" => parts.push(segs[i + 1]),
+            "models" | "reaction_systems" | "subsystems" => parts.push(name),
             "variables" | "species" | "parameters" => {
-                parts.push(segs[i + 1]);
+                parts.push(name);
                 return Some(parts.join("."));
             }
             _ => return None,

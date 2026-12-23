@@ -19,6 +19,7 @@
  * fully resolvable only under Node (or a host supplying its own readFile hook).
  */
 
+import { pointerToken } from './json-pointer.js'
 import type { EsmFile, Model, ReactionSystem, SubsystemRef } from './types.js'
 import {
   EsmMachineryError,
@@ -246,7 +247,7 @@ export function resolveSubsystemRefsSync(
   // here; everything else recurses into its `subsystems`.
   if (file.models) {
     for (const [name, model] of Object.entries(file.models)) {
-      const pointer = `/models/${name}`
+      const pointer = `/models/${pointerToken(name)}`
       if (isTopLevelMountEdge(model)) {
         inlineTopLevelRef(
           MODEL_MOUNT,
@@ -304,7 +305,7 @@ export function resolveSubsystemRefsSync(
           resolving,
           registry,
           read,
-          `/reaction_systems/${name}`,
+          `/reaction_systems/${pointerToken(name)}`,
           meta,
           rootEnv,
           [],
@@ -319,7 +320,7 @@ export function resolveSubsystemRefsSync(
         resolving,
         [name],
         read,
-        `/reaction_systems/${name}`,
+        `/reaction_systems/${pointerToken(name)}`,
         meta,
         rootEnv,
         precision,
@@ -1413,7 +1414,7 @@ function walkSubsystemRefs(
     // `resolveRefEdge` derives the cycle key, the remote/local classification
     // and the read from this one string, so they cannot disagree.
     const ref = typeof sub.ref === 'string' ? expandRefEnv(sub.ref) : sub.ref
-    const subPointer = `${pointer}/subsystems/${subName}`
+    const subPointer = `${pointer}/subsystems/${pointerToken(subName)}`
     if (ref) {
       resolveRefEdge(
         sub,

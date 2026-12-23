@@ -275,6 +275,6 @@ func (s *structuralScan) validateLHSRules(component, modelName string, sc lhsSco
 		if !ok {
 			continue
 		}
-		s.validateLHSRules(scopedName(component, name), name, lhsScopeOfRaw(sub), fmt.Sprintf("%s/subsystems/%s", basePath, name))
+		s.validateLHSRules(scopedName(component, name), name, lhsScopeOfRaw(sub), fmt.Sprintf("%s/subsystems/%s", basePath, escapeJSONPointerSegment(name)))
 	}
 }

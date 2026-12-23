@@ -85,7 +85,7 @@ from .index_alignment import (
     faq_bare_array_operands,
     faq_bare_exempt_names,
 )
-from .json_walk import iter_child_values, walk_dict_exprs
+from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
 # ``earthsci_ast.parse.SchemaValidationError``, can be imported without
@@ -348,17 +348,23 @@ _RELATIONAL_SEMIRINGS: frozenset[str] = frozenset({"bool_and_or"})
 
 
 def _components_and_subsystems(data: dict[str, Any], section: str):
-    """Yield each component with its location and its top-level registry owner."""
+    """Yield each component with its location (its JSON pointer below
+    ``section``, without the leading slash) and its top-level registry owner."""
 
     def walk(name: str, m: dict[str, Any], top: dict[str, Any]):
         yield name, m, top
         for sname, sub in (m.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                yield from walk(f"{name}/subsystems/{sname}", sub, top)
+                yield from walk(f"{name}/subsystems/{pointer_token(sname)}", sub, top)
 
     for mname, m in (data.get(section) or {}).items():
         if isinstance(m, dict):
-            yield from walk(mname, m, m)
+            yield from walk(pointer_token(mname), m, m)
+
+
+def _owner_name(location: str) -> str:
+    """The dotted component name at a :func:`_components_and_subsystems` location."""
+    return location.replace("/subsystems/", ".").replace("~1", "/").replace("~0", "~")
 
 
 def _models_and_subsystems(data: dict[str, Any]):
@@ -723,7 +729,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
             if has_ragged_sets
             else {}
         )
-        scope = mname.replace("/subsystems/", ".")
+        scope = _owner_name(mname)
         qualify = partial(resolve_in_component, scope, m)
         # The unknowns the solver integrates or solves for -- DERIVED from the
         # equations (esm-spec §6.3.1). An observed unknown is eliminable, so it
@@ -914,7 +920,7 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
             if not top.get("operators"):
                 continue
             var_shapes = shapes(_members(component))
-            qualify = partial(resolve_in_component, name.replace("/subsystems/", "."), component)
+            qualify = partial(resolve_in_component, _owner_name(name), component)
             if section == "models":
                 for location, expr, *_ in _model_expression_sites(component, name):
                     check(expr, top, location, var_shapes, qualify)
@@ -931,7 +937,7 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
                     )
                 for pname, param in (component.get("parameters") or {}).items():
                     for suffix, rule in _update_rules_with_paths(param.get("update")):
-                        location = f"reaction_systems/{name}/parameters/{pname}/update{suffix}"
+                        location = f"reaction_systems/{name}/parameters/{pointer_token(pname)}/update{suffix}"
                         if isinstance(rule, dict):
                             for field in ("when", "expression"):
                                 check(
@@ -1090,7 +1096,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                 errors.append(
                     (
                         err.code,
-                        _pointer(f"models/{mname}/equations[{i}]/rhs"),
+                        _pointer(f"models/{pointer_token(mname)}/equations[{i}]/rhs"),
                         err.message,
                         {"variable": var},
                     )
@@ -1116,7 +1122,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                     errors.append(
                         (
                             RECURRENCE_GROUP_AXIS_MISMATCH,
-                            _pointer(f"models/{mname}/equations[{i}]/rhs"),
+                            _pointer(f"models/{pointer_token(mname)}/equations[{i}]/rhs"),
                             f"'{qualify(var)}' and '{qualify(first_var)}' read each other as a "
                             f"recurrence group, but '{qualify(var)}' does not sweep the same frame: every member shares one "
                             f"cell frame — the same `output_idx`, the same ranges — and one "
@@ -1135,7 +1141,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                 errors.append(
                     (
                         recurrence.RECURRENCE_NOT_WELLFOUNDED,
-                        _pointer(f"models/{mname}/equations[{i}]/rhs"),
+                        _pointer(f"models/{pointer_token(mname)}/equations[{i}]/rhs"),
                         f"the members of a recurrence group read one another at the cell being "
                         f"written in a cycle ({' -> '.join(map(qualify, cycle))}), so no order within the cell "
                         f"satisfies them. Reads between members at the same position must be "
@@ -1486,7 +1492,7 @@ def _check_observed_cycles(data: dict[str, Any], errors: list) -> None:
             errors.append(
                 (
                     OBSERVED_CYCLE,
-                    _pointer(f"models/{mname}"),
+                    _pointer(f"models/{pointer_token(mname)}"),
                     f"models/{mname}: observed definition cycle: {joined} — each of these "
                     f"observeds is defined in terms of the next, so no evaluation order "
                     f"satisfies every definition",
@@ -1579,7 +1585,7 @@ def _check_broadcast_fn(data: dict[str, Any], errors: list, path: str = "") -> N
                             f"operand(s), got {n}"
                         )
         for key, value in data.items():
-            _check_broadcast_fn(value, errors, f"{path}/{key}")
+            _check_broadcast_fn(value, errors, f"{path}/{pointer_token(key)}")
     elif isinstance(data, list):
         for i, value in enumerate(data):
             _check_broadcast_fn(value, errors, f"{path}[{i}]")
@@ -1621,7 +1627,7 @@ def _index_frame_sites(m: dict[str, Any], mname: str, var_axes: dict):
         target_axes = var_axes.get(vname)
         if target_axes:
             yield (
-                f"models/{mname}/variables/{vname}/expression",
+                f"models/{mname}/variables/{pointer_token(vname)}/expression",
                 vdef["expression"],
                 vname,
                 target_axes,
@@ -1664,7 +1670,9 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
                     var_axes[vname] = axes
         if not var_axes:
             continue
-        for location, expr, target, target_axes in _index_frame_sites(m, mname, var_axes):
+        for location, expr, target, target_axes in _index_frame_sites(
+            m, pointer_token(mname), var_axes
+        ):
             for leaf, axes in index_alignment.iter_named_operands(expr, var_axes):
                 extra = index_alignment.unalignable_axes(axes, target_axes)
                 if not extra:
@@ -2235,11 +2243,6 @@ def _strip_element_suffix(name: str) -> tuple[str, bool]:
     return (m.group(1), True) if m else (name, False)
 
 
-def _pointer_token(key: str) -> str:
-    """Escape one JSON Pointer reference token (RFC 6901)."""
-    return key.replace("~", "~0").replace("/", "~1")
-
-
 def _test_target_declarations(component: dict[str, Any], section: str) -> dict[str, Any]:
     """The names an inline test's assertion may target by a bare name, mapped to
     the declared ``shape`` (``None`` when absent): a model's ``variables``, or a
@@ -2413,13 +2416,13 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
             for ti, test in enumerate(component.get("tests") or []):
                 if not isinstance(test, dict):
                     continue
-                base = f"/{section}/{cname}/tests/{ti}"
+                base = f"/{section}/{pointer_token(cname)}/tests/{ti}"
                 if complete:
                     for field in ("initial_conditions", "parameter_overrides"):
                         overrides = test.get(field) or {}
                         for key, value in overrides.items():
                             bare_key, _ = _strip_element_suffix(key)
-                            path = f"{base}/{field}/{_pointer_token(key)}"
+                            path = f"{base}/{field}/{pointer_token(key)}"
                             if not _override_key_matches(bare_key, names, namespaces):
                                 errors.append(
                                     (
@@ -2641,7 +2644,7 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
         if not isinstance(vdef, dict):
             continue
         for suffix, rule in _update_rules_with_paths(vdef.get("update")):
-            base = f"models/{mname}/variables/{vname}/update{suffix}"
+            base = f"models/{mname}/variables/{pointer_token(vname)}/update{suffix}"
             if not isinstance(rule, dict):
                 continue
             if rule.get("when") is not None:
@@ -2665,7 +2668,13 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                 )
 
     for vname, expr in (m.get("guesses") or {}).items():
-        yield (f"models/{mname}/guesses/{vname}", expr, True, "guesses expression", {})
+        yield (
+            f"models/{mname}/guesses/{pointer_token(vname)}",
+            expr,
+            True,
+            "guesses expression",
+            {},
+        )
 
     for i, eq in enumerate(m.get("initialization_equations", []) or []):
         if not isinstance(eq, dict):
@@ -2796,7 +2805,7 @@ def _component_reference_sites(data: dict[str, Any], *, nested: bool = True):
         if not isinstance(m, dict):
             continue
         if nested:
-            yield from _model_tree_reference_sites(m, mname, mname, ())
+            yield from _model_tree_reference_sites(m, mname, pointer_token(mname), ())
         else:
             yield mname, m, _model_expression_sites(m, mname), ()
     for rsname, rs in (data.get("reaction_systems") or {}).items():
@@ -2816,7 +2825,10 @@ def _model_tree_reference_sites(
         if not isinstance(sub, dict) or "ref" in sub or "reactions" in sub or "species" in sub:
             continue
         yield from _model_tree_reference_sites(
-            sub, f"{owner}.{sname}", f"{location}/subsystems/{sname}", (*ancestors, m)
+            sub,
+            f"{owner}.{sname}",
+            f"{location}/subsystems/{pointer_token(sname)}",
+            (*ancestors, m),
         )
 
 
@@ -2969,7 +2981,7 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
             errors.append(
                 (
                     COUPLING_ROLE_UNUSED,
-                    f"/coupling_roles/{_pointer_token(role)}",
+                    f"/coupling_roles/{pointer_token(role)}",
                     f"role '{role}' is declared but referenced by no edge (esm-spec §10.9)",
                     {"role": role},
                 )
@@ -3280,7 +3292,10 @@ def _check_data_source_references(data: dict[str, Any], errors: list[str]) -> No
                     continue
                 errors.append(
                     (
-                        f"/models/{mname}/variables/{vname}/update{suffix.replace('[', '/').replace(']', '')}",
+                        _pointer(
+                            f"models/{pointer_token(mname)}/variables/{pointer_token(vname)}"
+                            f"/update{suffix}"
+                        ),
                         f"Parameter update names data source '{source}', which the "
                         f"document does not declare",
                         {
@@ -3522,7 +3537,7 @@ def _check_record_axis_index_sets(data: dict[str, Any], errors: list) -> None:
             continue
         errors.append(
             (
-                f"/index_sets/{name}",
+                f"/index_sets/{pointer_token(name)}",
                 f"Index set '{name}' is a record axis (\"records\": true), so its size "
                 f"must be 2; it is {size}",
                 {"index_set": name, "size": size},
@@ -3571,7 +3586,7 @@ def _check_records_per_sample(data: dict[str, Any], errors: list) -> None:
                 if not isinstance(binding, dict):
                     continue
                 qualified = resolve_in_component(scope, comp, vname)
-                at = f"{pointer}/{decls}/{vname}/update{suffix.replace('[', '/').replace(']', '')}"
+                at = f"{pointer}/{decls}/{pointer_token(vname)}/update{suffix.replace('[', '/').replace(']', '')}"
                 if rule.get("kind") != "data":
                     if "records_per_sample" in binding:
                         errors.append(
@@ -3607,14 +3622,14 @@ def _check_records_per_sample(data: dict[str, Any], errors: list) -> None:
                     errors.append((code, at, message, details))
         for sname, sub in (comp.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{sname}", decls)
+                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{pointer_token(sname)}", decls)
 
     for mname, m in (data.get("models") or {}).items():
         if isinstance(m, dict):
-            walk(m, mname, f"/models/{mname}", "variables")
+            walk(m, mname, f"/models/{pointer_token(mname)}", "variables")
     for rname, rs in (data.get("reaction_systems") or {}).items():
         if isinstance(rs, dict):
-            walk(rs, rname, f"/reaction_systems/{rname}", "parameters")
+            walk(rs, rname, f"/reaction_systems/{pointer_token(rname)}", "parameters")
 
 
 def _check_system_kind(data: dict[str, Any], errors: list[str]) -> None:
@@ -3637,7 +3652,7 @@ def _check_system_kind(data: dict[str, Any], errors: list[str]) -> None:
             continue
         errors.append(
             (
-                f"/models/{mname}/system_kind",
+                f"/models/{pointer_token(mname)}/system_kind",
                 f"Model '{mname}' declares system_kind '{declared}' but its "
                 f"equations and parameters derive '{derived}'",
                 {"declared": declared, "derived": derived, "model": mname},
@@ -3703,7 +3718,7 @@ def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -
             )
             errors.append(
                 (
-                    f"{pointer}/{name}",
+                    f"{pointer}/{pointer_token(name)}",
                     f"{owner} declares a {kind} named '{name}', which is {role}",
                     {"name": str(name), "reserved_as": why},
                 )
@@ -3723,18 +3738,25 @@ def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -
         if isinstance(m.get("variables"), dict):
             scan(m["variables"], f"{pointer}/variables", owner, "variable")
         for sname, sub in (m.get("subsystems") or {}).items():
-            scan_model(sub, f"{pointer}/subsystems/{sname}", f"Model '{sname}'")
+            scan_model(sub, f"{pointer}/subsystems/{pointer_token(sname)}", f"Model '{sname}'")
 
     for mname, m in (data.get("models") or {}).items():
-        scan_model(m, f"/models/{mname}", f"Model '{mname}'")
+        scan_model(m, f"/models/{pointer_token(mname)}", f"Model '{mname}'")
     for rname, rs in (data.get("reaction_systems") or {}).items():
         if not isinstance(rs, dict):
             continue
         owner = f"Reaction system '{rname}'"
         if isinstance(rs.get("species"), dict):
-            scan(rs["species"], f"/reaction_systems/{rname}/species", owner, "species")
+            scan(
+                rs["species"], f"/reaction_systems/{pointer_token(rname)}/species", owner, "species"
+            )
         if isinstance(rs.get("parameters"), dict):
-            scan(rs["parameters"], f"/reaction_systems/{rname}/parameters", owner, "parameter")
+            scan(
+                rs["parameters"],
+                f"/reaction_systems/{pointer_token(rname)}/parameters",
+                owner,
+                "parameter",
+            )
 
 
 def _field_of(obj: Any, name: str) -> Any:
@@ -3794,16 +3816,15 @@ def declaration_key_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
     """
     found: list[tuple[str, str, str, dict]] = []
 
-    def esc(key: str) -> str:
-        return key.replace("~", "~0").replace("/", "~1")
-
     def scan(container: Any, pointer: str, kind: str) -> None:
         # Sorted, as in the reserved-name check, for one cross-binding order.
         for name in sorted(_declared_keys(container)):
             for code, applies, why in _UNWALKABLE_KEY_RULES:
                 if applies(name):
                     label = f"{kind} key '{name}'" if name else f"{kind} key"
-                    found.append((code, f"{pointer}/{esc(name)}", f"{label} {why}", {"name": name}))
+                    found.append(
+                        (code, f"{pointer}/{pointer_token(name)}", f"{label} {why}", {"name": name})
+                    )
 
     def scan_component(component: Any, pointer: str) -> None:
         for field, kind in (
@@ -3816,7 +3837,7 @@ def declaration_key_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
         subsystems = _field_of(component, "subsystems")
         if isinstance(subsystems, dict):
             for sname, sub in subsystems.items():
-                scan_component(sub, f"{pointer}/subsystems/{esc(str(sname))}")
+                scan_component(sub, f"{pointer}/subsystems/{pointer_token(sname)}")
 
     for section, kind in (
         ("models", "Model"),
@@ -3827,7 +3848,7 @@ def declaration_key_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
         scan(block, f"/{section}", kind)
         if section != "coupling_roles" and isinstance(block, dict):
             for name, component in block.items():
-                scan_component(component, f"/{section}/{esc(str(name))}")
+                scan_component(component, f"/{section}/{pointer_token(name)}")
     return found
 
 
@@ -3879,7 +3900,7 @@ def duplicate_component_key_findings(
     shared = sorted(str(k) for k in (reaction_system_keys or ()) if str(k) in models)
     return [
         (
-            f"/reaction_systems/{name.replace('~', '~0').replace('/', '~1')}",
+            f"/reaction_systems/{pointer_token(name)}",
             f"Reaction system key '{name}' is also a model key; top-level "
             "models and reaction systems share one namespace",
             {"name": name},
@@ -3936,7 +3957,7 @@ def _check_inline_array_defaults(
                 var = variables[name]
                 if not isinstance(var, dict) or not isinstance(var.get("default"), list):
                     continue
-                path = f"{pointer}/variables/{name}/default"
+                path = f"{pointer}/variables/{pointer_token(name)}/default"
                 named = resolve_in_component(owner, m, str(name))
                 if var.get("shape"):
                     finding = _inline_array_finding(
@@ -3964,12 +3985,16 @@ def _check_inline_array_defaults(
         subsystems = m.get("subsystems")
         if isinstance(subsystems, dict):
             for sname in sorted(subsystems, key=str):
-                scan_model(subsystems[sname], f"{pointer}/subsystems/{sname}", f"{owner}.{sname}")
+                scan_model(
+                    subsystems[sname],
+                    f"{pointer}/subsystems/{pointer_token(sname)}",
+                    f"{owner}.{sname}",
+                )
 
     models = data.get("models")
     if isinstance(models, dict):
         for mname in sorted(models, key=str):
-            scan_model(models[mname], f"/models/{mname}", mname)
+            scan_model(models[mname], f"/models/{pointer_token(mname)}", mname)
 
 
 def _check_duplicate_node_ids(data: dict[str, Any], errors: list) -> None:
@@ -4045,7 +4070,7 @@ def _check_event_affects_parameter(data: dict[str, Any], errors: list[str]) -> N
                             )
                         errors.append(
                             (
-                                f"/models/{mname}/{key}/{ei}/{side}/{ai}",
+                                f"/models/{pointer_token(mname)}/{key}/{ei}/{side}/{ai}",
                                 f"Event '{event.get('name', '')}' affects "
                                 f"'{resolve_in_component(mname, m, lhs)}', which is a parameter; an event may affect unknowns only",
                                 details,
@@ -4201,11 +4226,11 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                 )
         for sname, sub in (model.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                visit(sub, mpath + [sname], f"{ptr}/subsystems/{sname}")
+                visit(sub, mpath + [sname], f"{ptr}/subsystems/{pointer_token(sname)}")
 
     for mname, m in (data.get("models") or {}).items():
         if isinstance(m, dict):
-            visit(m, [mname], f"/models/{mname}")
+            visit(m, [mname], f"/models/{pointer_token(mname)}")
 
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$")
@@ -4361,7 +4386,7 @@ def _check_event_references(
                             )
                             errors.append(
                                 (
-                                    f"/models/{mname}/{kind}/{ei}/affects/{ai}/lhs",
+                                    f"/models/{pointer_token(mname)}/{kind}/{ei}/affects/{ai}/lhs",
                                     f'Variable "{resolve_in_component(mname, m, name)}" in '
                                     f"{evt_word} affects is not declared",
                                     {"variable": name},
@@ -4398,7 +4423,7 @@ def _check_registered_function_calls(data: dict[str, Any], errors: list[str]) ->
                             f"signature declares arg_count={declared}"
                         )
             for k, v in obj.items():
-                walk(v, f"{path}/{k}")
+                walk(v, f"{path}/{pointer_token(k)}")
         elif isinstance(obj, list):
             for i, v in enumerate(obj):
                 walk(v, f"{path}[{i}]")
@@ -4513,7 +4538,7 @@ def _validate_structural(
                 _check_expression_arity(obj, errors, path)
                 return
             for k, v in obj.items():
-                walk_for_arity(errors, v, f"{path}/{k}")
+                walk_for_arity(errors, v, f"{path}/{pointer_token(k)}")
         elif isinstance(obj, list):
             for i, v in enumerate(obj):
                 walk_for_arity(errors, v, f"{path}[{i}]")

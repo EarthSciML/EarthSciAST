@@ -64,7 +64,8 @@ from .error_handling import (
     OPERATOR_PARAM_UNREAD,
     ErrorCode,
 )
-from .esm_types import EsmFile, Model
+from .esm_types import EsmFile, Model, ReactionSystem
+from .json_walk import pointer_token
 from .parse import SchemaValidationError, SubsystemRefError, load_path, load_string
 from .precision import unspecified_keys
 from .units import (
@@ -173,7 +174,7 @@ def _json_pointer(parts) -> str:
     reference token escapes ``~`` -> ``~0`` and ``/`` -> ``~1`` per the RFC. This
     is the cross-language wire form the conformance comparator matches on
     (CONFORMANCE_SPEC §7.1.2)."""
-    tokens = [str(p).replace("~", "~0").replace("/", "~1") for p in parts]
+    tokens = [pointer_token(p) for p in parts]
     return "/" + "/".join(tokens) if tokens else ""
 
 
@@ -751,7 +752,7 @@ def _validate_equation_balance_enhanced(
             ValidationError(
                 # A JSON Pointer to the offending model (CONFORMANCE_SPEC
                 # §7.1.2; pinned as `/models/<name>`).
-                path=f"/models/{mname}",
+                path=f"/models/{pointer_token(mname)}",
                 message=(
                     f"Number of equations ({num_equations}) does not match "
                     f"number of unknowns ({num_unknowns})"
@@ -907,11 +908,11 @@ def _validate_ic_system_overdetermination(
             )
         for sname, sub in (getattr(model, "subsystems", None) or {}).items():
             if not isinstance(sub, dict):
-                visit(sub, f"{path}/subsystems/{sname}")
+                visit(sub, f"{path}/subsystems/{pointer_token(sname)}")
 
     for mname, model in (getattr(esm_file, "models", None) or {}).items():
         if not isinstance(model, dict):
-            visit(model, f"/models/{mname}")
+            visit(model, f"/models/{pointer_token(mname)}")
 
 
 def _validate_stoich(
@@ -1384,7 +1385,6 @@ def _validate_ambiguous_assertion_parameters(
     from .simulation_common import dotted_suffixes
     from .structural_checks import (
         _expression_bound_symbols,
-        _pointer_token,
         _walk_expression_strings,
         _wire_expression,
         declared_scoped_members,
@@ -1432,7 +1432,7 @@ def _validate_ambiguous_assertion_parameters(
                     for ref in sorted(candidates - scope.keys() - set(shape)):
                         structural_errors.append(
                             ValidationError(
-                                path=f"/{section}/{_pointer_token(component_name)}/tests/{i}/assertions/{j}/reference",
+                                path=f"/{section}/{pointer_token(component_name)}/tests/{i}/assertions/{j}/reference",
                                 message=f"Parameter suffix {ref!r} in assertion reference is ambiguous",
                                 code=ErrorCode.UNDEFINED_VARIABLE.value,
                                 details={"variable": ref},

@@ -79,9 +79,9 @@ from .expr_walk import (
 from .index_alignment import ELEMENTWISE_OPS
 from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
+from .json_walk import pointer_token
 from .reactions import derive_odes
 from .structural_checks import (
-    _pointer_token,
     declared_scoped_members,
     duplicate_component_key_findings,
     judge_record_shapes,
@@ -395,14 +395,14 @@ def _check_local_scoped_refs(esm_file: EsmFile) -> None:
                         )
         for name, child in subsystems.items():
             if isinstance(child, (Model, ReactionSystem)):
-                walk(child, f"{owner}.{name}", f"{pointer}/subsystems/{_pointer_token(name)}")
+                walk(child, f"{owner}.{name}", f"{pointer}/subsystems/{pointer_token(name)}")
 
     for section, table in (
         ("models", esm_file.models),
         ("reaction_systems", esm_file.reaction_systems),
     ):
         for owner, component in (table or {}).items():
-            walk(component, owner, f"/{section}/{_pointer_token(owner)}")
+            walk(component, owner, f"/{section}/{pointer_token(owner)}")
 
 
 class UndefinedVariableError(FlattenError):
@@ -469,11 +469,11 @@ def _check_subsystem_bare_names(esm_file: EsmFile) -> None:
     def visit(model: Model, owner: str, pointer: str) -> None:
         for name, sub in (model.subsystems or {}).items():
             if isinstance(sub, Model):
-                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{name}")
+                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{pointer_token(name)}")
 
     for owner, model in (esm_file.models or {}).items():
         if owner not in coupled and isinstance(model, Model):
-            visit(model, owner, f"/models/{owner}")
+            visit(model, owner, f"/models/{pointer_token(owner)}")
 
 
 class EquationCountMismatchError(FlattenError):
@@ -4225,7 +4225,7 @@ def _check_record_shapes(esm_file: EsmFile, coupling_entries: list[Any]) -> dict
             )
             if findings:
                 code, message, _details = findings[0]
-                at = f"{pointer}/{vname}/update{suffix}"
+                at = f"{pointer}/{pointer_token(vname)}/update{suffix}"
                 if code == "records_per_sample_invalid":
                     raise RecordsPerSampleInvalidError(at, message)
                 raise RecordAxisError(at, message, code)
@@ -4236,21 +4236,21 @@ def _check_record_shapes(esm_file: EsmFile, coupling_entries: list[Any]) -> dict
             check(vname, var, scope, f"{pointer}/variables")
         for sname, sub in model.subsystems.items():
             if isinstance(sub, Model):
-                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{sname}")
+                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{pointer_token(sname)}")
 
     def walk_rs(rs: ReactionSystem, scope: str, pointer: str) -> None:
         for param in rs.parameters:
             check(param.name, param, scope, f"{pointer}/parameters")
         for sname, sub in rs.subsystems.items():
             if isinstance(sub, ReactionSystem):
-                walk_rs(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{sname}")
+                walk_rs(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{pointer_token(sname)}")
 
     for mname, model in esm_file.models.items():
         if isinstance(model, Model):
-            walk(model, mname, f"/models/{mname}")
+            walk(model, mname, f"/models/{pointer_token(mname)}")
     for rname, rs in esm_file.reaction_systems.items():
         if isinstance(rs, ReactionSystem):
-            walk_rs(rs, rname, f"/reaction_systems/{rname}")
+            walk_rs(rs, rname, f"/reaction_systems/{pointer_token(rname)}")
     return counts
 
 

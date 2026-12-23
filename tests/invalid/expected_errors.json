@@ -5327,5 +5327,105 @@
     ],
     "is_valid": false,
     "notes": "A bare name in a subsystem's equation names a variable of that subsystem only (esm-spec \u00a74.6); the parent's `vmax` is not in scope."
+  },
+  "pointer_escaped_names.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A~1B/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'A/B.nowhere' referenced in equation is not declared",
+        "names": [
+          "A/B.nowhere"
+        ],
+        "details": {
+          "variable": "nowhere"
+        }
+      },
+      {
+        "path": "/models/A~1B/subsystems/S~0T/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'A/B.S~T.nowhere_below' referenced in equation is not declared",
+        "names": [
+          "A/B.S~T.nowhere_below"
+        ],
+        "details": {
+          "variable": "nowhere_below"
+        }
+      },
+      {
+        "path": "/models/A~1B/variables/x~1y/lb",
+        "code": "undefined_variable",
+        "message": "Variable \"A/B.nowhere_bound\" referenced as the lb of 'A/B.x/y' but not declared",
+        "names": [
+          "A/B.nowhere_bound"
+        ],
+        "details": {
+          "variable": "nowhere_bound"
+        }
+      },
+      {
+        "path": "/reaction_systems/C~0D/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "Variable \"C~D.k_nowhere\" in rate expression is not declared as species or parameter",
+        "names": [
+          "C~D.k_nowhere"
+        ],
+        "details": {
+          "variable": "k_nowhere"
+        }
+      },
+      {
+        "path": "/reaction_systems/C~0D/subsystems/U~1V/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "Variable \"C~D.U/V.k_nowhere_below\" in rate expression is not declared as species or parameter",
+        "names": [
+          "C~D.U/V.k_nowhere_below"
+        ],
+        "details": {
+          "variable": "k_nowhere_below"
+        }
+      },
+      {
+        "path": "/reaction_systems/C~0D/subsystems/U~1V/constraint_equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'C~D.U/V.c_nowhere' referenced in equation is not declared",
+        "names": [
+          "C~D.U/V.c_nowhere"
+        ],
+        "details": {
+          "variable": "c_nowhere"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "CONFORMANCE_SPEC \u00a77.1.3: `path` is the JSON Pointer of the node that carries the defect, so a '/' in a name is written '~1' and a '~' is written '~0' (RFC 6901). Messages and details write the name as authored."
+  },
+  "pointer_escaped_unit_names.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A~1B/variables/p~0q",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      },
+      {
+        "path": "/models/A~1B/subsystems/S~0T/variables/r~1s",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      },
+      {
+        "path": "/reaction_systems/C~0D/species/a~1b",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      },
+      {
+        "path": "/reaction_systems/C~0D/parameters/k~11",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.8.4 with CONFORMANCE_SPEC \u00a77.1.3: each unreadable unit string is reported at its declaration's JSON Pointer, whose tokens escape '/' and '~' (RFC 6901)."
   }
 }

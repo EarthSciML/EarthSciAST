@@ -276,7 +276,7 @@ export function validateReservedDeclarationNames(
         ? "the document's independent variable"
         : 'the operator-model placeholder'
     errors.push({
-      path: `${containerPath}/${name}`,
+      path: `${containerPath}/${pointerToken(name)}`,
       code: ERROR_CODES.RESERVED_VARIABLE_NAME,
       message: `${owner} declares a ${kind} named '${name}', which is ${role}`,
       details: { name, reserved_as: reason },
@@ -509,7 +509,7 @@ export function validateArrayDefaults(
   for (const name of Object.keys(variables).sort()) {
     const variable = variables[name]
     if (!variable || !Array.isArray(variable.default)) continue
-    const path = `${modelPath}/variables/${name}/default`
+    const path = `${modelPath}/variables/${pointerToken(name)}/default`
     if (Array.isArray(variable.shape) && variable.shape.length > 0) {
       const shape = variable.shape
       const known = shapeExtents(shape, extents)
@@ -788,7 +788,7 @@ export function validateReferenceIntegrity(
   for (const [name, variable] of Object.entries(model.variables ?? {})) {
     const array = Array.isArray(variable.update)
     updateRules(variable.update).forEach((rule, i) => {
-      const base = `${modelPath}/variables/${name}/update${array ? `/${i}` : ''}`
+      const base = `${modelPath}/variables/${pointerToken(name)}/update${array ? `/${i}` : ''}`
       const { when, expression } = rule as { when?: Expression; expression?: Expression }
       for (const [expr, field] of [
         [when, 'when'],
@@ -1065,7 +1065,7 @@ export function validatePhysicalConstantUnits(model: Model, modelPath: string): 
     }
     const targetName = usageName ?? name
     errors.push({
-      path: `${modelPath}/variables/${targetName}`,
+      path: `${modelPath}/variables/${pointerToken(targetName)}`,
       code: ERROR_CODES.UNIT_INCONSISTENCY,
       message: 'Physical constant used with incorrect dimensional analysis',
       details: {
@@ -1142,7 +1142,7 @@ export function validateConversionFactorConsistency(
     if (Math.abs(numeric - factor) <= tol) continue
 
     errors.push({
-      path: `${modelPath}/variables/${vname}`,
+      path: `${modelPath}/variables/${pointerToken(vname)}`,
       code: ERROR_CODES.UNIT_INCONSISTENCY,
       message: 'Unit conversion factor is incorrect for specified unit transformation',
       details: {
@@ -1171,7 +1171,7 @@ export function validateDefaultUnits(model: Model, modelPath: string): Structura
     if (!default_units || !units || default_units === units) continue
     if (isAffineTempUnit(default_units) || isAffineTempUnit(units)) {
       errors.push({
-        path: `${modelPath}/variables/${vname}`,
+        path: `${modelPath}/variables/${pointerToken(vname)}`,
         code: ERROR_CODES.UNIT_INCONSISTENCY,
         message: `default_units '${default_units}' requires an affine conversion to/from '${units}'; use an expression instead of a scalar default`,
         details: { variable: vname, units, default_units },

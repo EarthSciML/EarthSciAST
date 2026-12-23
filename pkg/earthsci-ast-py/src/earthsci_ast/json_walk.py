@@ -14,6 +14,7 @@ It carries:
   ``lower_expression_templates`` for its historical import path).
 * :func:`_is_object` / :func:`_is_array` — JSON-shape predicates.
 * :func:`_walk_json` — the shared depth-first pre-order JSON visitor.
+* :func:`pointer_token` — one escaped token of a JSON pointer.
 * :func:`expand_ref_env` / :func:`load_ref_raw` — the §4.7 ``${VAR}`` ref
   expansion + local/URL loader shared by the template-import and
   coupling-import resolvers (parameterised by the caller's diagnostic code).
@@ -37,6 +38,11 @@ from .stdlib import in_bundle_ref_path, is_std_ref, std_ref_path
 #: The op-name of an ``apply_expression_template`` node (esm-spec §9.6). Shared
 #: by the §9.6 lowering pass and the §9.7 import machinery.
 APPLY_OP = "apply_operator"
+
+
+def pointer_token(name: object) -> str:
+    """One JSON-Pointer reference token (RFC 6901 escaping)."""
+    return str(name).replace("~", "~0").replace("/", "~1")
 
 
 class ExpressionTemplateError(EarthSciAstError):
@@ -161,7 +167,7 @@ def _walk_json(
             for k, v in node.items():
                 if skip_keys is not None and k in skip_keys:
                     continue
-                rec(v, f"{path}/{k}")
+                rec(v, f"{path}/{pointer_token(k)}")
 
     rec(node, path)
 

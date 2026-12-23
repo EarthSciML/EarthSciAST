@@ -14,7 +14,7 @@
 use crate::EsmFile;
 use crate::binders::{Binders, collect_bare_symbols};
 use crate::causal_self_read::{SelfReadDefect, SelfReads, classify_self_reads, data_lag_guidance};
-use crate::inline_test_checks::pointer_token;
+use crate::json_visit::pointer_token;
 use crate::types::{HasSubsystems, TreeOrder, component_tree, subsystem_tree};
 use crate::units::{
     ComponentUnitEnv, Unit, UnitEnv, build_unit_env, equation_findings, expression_findings,
@@ -49,7 +49,7 @@ pub(crate) fn validate_model(
     let subsystems: Vec<_> = subsystem_tree(
         model,
         model_name,
-        &format!("/models/{model_name}"),
+        &format!("/models/{}", pointer_token(model_name)),
         TreeOrder::Declared,
     );
     let subsystem_refs = |errors: &mut Vec<StructuralError>| {
@@ -86,14 +86,19 @@ pub(crate) fn validate_model(
     check_reserved_declaration_names(
         esm_file,
         model.variables.keys(),
-        &format!("/models/{model_name}/variables"),
+        &format!("/models/{}/variables", pointer_token(model_name)),
         &format!("Model '{model_name}'"),
         "variable",
         errors,
     );
     // A subsystem is a model, so its `variables` map is a declaration map too —
     // and a MOUNTED subsystem is exactly the shape issue #200 was reported in.
-    check_reserved_subsystem_names(esm_file, model, &format!("/models/{model_name}"), errors);
+    check_reserved_subsystem_names(
+        esm_file,
+        model,
+        &format!("/models/{}", pointer_token(model_name)),
+        errors,
+    );
     // esm-spec §6.3: inline array data is a shaped variable's value, so on a
     // variable with no `shape` it has nothing to fill, and on a shaped one it
     // must fill the declared shape exactly.
@@ -254,7 +259,7 @@ impl<'a> ModelCtx<'a> {
             esm_file,
             model_name,
             model_name,
-            format!("/models/{model_name}"),
+            format!("/models/{}", pointer_token(model_name)),
             model,
             system_refs,
             document_units,
@@ -524,7 +529,11 @@ impl<'a> ModelCtx<'a> {
         );
         for failure in unit_parse_failures {
             errors.push(StructuralError {
-                path: format!("{}/variables/{}", self.model_path, failure.name),
+                path: format!(
+                    "{}/variables/{}",
+                    self.model_path,
+                    pointer_token(&failure.name)
+                ),
                 code: StructuralErrorCode::UnitParseError,
                 message: format!("Unit string '{}' is not a recognised unit", failure.units),
                 details: serde_json::json!({
@@ -789,7 +798,7 @@ impl<'a> ModelCtx<'a> {
             self.esm_file,
             &self.operators,
             self.model_name,
-            &format!("/models/{}", self.model_name),
+            &format!("/models/{}", pointer_token(self.model_name)),
             self.model,
             &is_state,
             self.faq_equations.borrow().as_deref(),
@@ -819,7 +828,7 @@ impl<'a> ModelCtx<'a> {
                 continue;
             }
             errors.push(StructuralError {
-                path: format!("{}/variables/{var_name}", self.model_path),
+                path: format!("{}/variables/{}", self.model_path, pointer_token(var_name)),
                 code: StructuralErrorCode::UnitInconsistency,
                 message: "Parameter default value units do not match declared units".to_string(),
                 details: serde_json::json!({
@@ -856,7 +865,7 @@ impl<'a> ModelCtx<'a> {
             let declared = variable.units.as_deref().and_then(|u| parse_unit(u).ok());
             record_unit_findings(
                 expression_findings(rhs, declared.as_ref(), unit_env),
-                &format!("{}/variables/{var_name}", self.model_path),
+                &format!("{}/variables/{}", self.model_path, pointer_token(var_name)),
                 &format!("Observed variable \"{var_name}\""),
                 errors,
                 warnings,
@@ -866,7 +875,7 @@ impl<'a> ModelCtx<'a> {
                     rhs,
                     declared,
                     self.model,
-                    &format!("{}/variables/{var_name}", self.model_path),
+                    &format!("{}/variables/{}", self.model_path, pointer_token(var_name)),
                     var_name,
                     errors,
                 );
@@ -890,7 +899,11 @@ impl<'a> ModelCtx<'a> {
         var_names.sort();
         for var_name in var_names {
             let variable = &self.model.variables[var_name];
-            let base = format!("{}/variables/{var_name}/update", self.model_path);
+            let base = format!(
+                "{}/variables/{}/update",
+                self.model_path,
+                pointer_token(var_name)
+            );
             variable.for_each_expression_at(&mut |expr, site| {
                 self.check_refs(expr, &format!("{base}{site}"), 0, errors)
             });
@@ -1114,7 +1127,7 @@ pub(crate) fn validate_data_source_references(
                     continue;
                 }
                 errors.push(StructuralError {
-                    path: format!("/models/{model_name}/variables/{var_name}/update"),
+                    path: format!("/models/{}/variables/{}/update", pointer_token(model_name), pointer_token(var_name)),
                     code: StructuralErrorCode::DataSourceUndefined,
                     message: format!(
                         "Parameter update names data source '{source}', which the document does not declare"
@@ -1230,7 +1243,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
         out
     }
     for (model_name, model) in esm_file.models.iter().flatten() {
-        let root = format!("/models/{model_name}");
+        let root = format!("/models/{}", pointer_token(model_name));
         for node in component_tree(model, model_name, &root, TreeOrder::Declared) {
             let vars = node.component.variables.iter();
             for (name, var) in sorted_updated(vars, |v| v.update.as_ref()) {
@@ -1239,7 +1252,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
                 };
                 f(UpdatedVariable {
                     scoped: &format!("{}.{name}", node.path),
-                    pointer: &format!("{}/variables/{name}", node.pointer),
+                    pointer: &format!("{}/variables/{}", node.pointer, pointer_token(name)),
                     name,
                     shape: var.shape.as_deref(),
                     update,
@@ -1248,7 +1261,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
         }
     }
     for (rs_name, rs) in esm_file.reaction_systems.iter().flatten() {
-        let root = format!("/reaction_systems/{rs_name}");
+        let root = format!("/reaction_systems/{}", pointer_token(rs_name));
         for node in component_tree(rs, rs_name, &root, TreeOrder::Declared) {
             let params = node.component.parameters.iter();
             for (name, param) in sorted_updated(params, |p| p.update.as_ref()) {
@@ -1257,7 +1270,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
                 };
                 f(UpdatedVariable {
                     scoped: &format!("{}.{name}", node.path),
-                    pointer: &format!("{}/parameters/{name}", node.pointer),
+                    pointer: &format!("{}/parameters/{}", node.pointer, pointer_token(name)),
                     name,
                     shape: param.shape.as_deref(),
                     update,
@@ -1686,7 +1699,7 @@ pub(crate) fn validate_record_axes(esm_file: &EsmFile, errors: &mut Vec<Structur
             && size != 2
         {
             errors.push(StructuralError {
-                path: format!("/index_sets/{name}"),
+                path: format!("/index_sets/{}", pointer_token(name)),
                 code: StructuralErrorCode::RecordAxisInvalid,
                 message: format!(
                     "Index set '{name}' is a record axis (\"records\": true), so its size \
@@ -1771,17 +1784,20 @@ pub fn deprecated_records_per_sample_sites(file: &EsmFile) -> Vec<String> {
             .as_ref()
             .is_some_and(|t| t.records_per_sample.is_some())
         {
-            out.push(format!("/data_sources/{name}/temporal/records_per_sample"));
+            out.push(format!(
+                "/data_sources/{}/temporal/records_per_sample",
+                pointer_token(name)
+            ));
         }
     }
     for (model_name, model) in file.models.iter().flatten() {
-        let root = format!("/models/{model_name}");
+        let root = format!("/models/{}", pointer_token(model_name));
         for node in component_tree(model, "", &root, TreeOrder::Declared) {
             for (name, var) in &node.component.variables {
                 if let Some(spec) = &var.update {
                     update_sites(
                         spec,
-                        &format!("{}/variables/{name}", node.pointer),
+                        &format!("{}/variables/{}", node.pointer, pointer_token(name)),
                         &mut out,
                     );
                 }
@@ -1789,13 +1805,13 @@ pub fn deprecated_records_per_sample_sites(file: &EsmFile) -> Vec<String> {
         }
     }
     for (rs_name, rs) in file.reaction_systems.iter().flatten() {
-        let root = format!("/reaction_systems/{rs_name}");
+        let root = format!("/reaction_systems/{}", pointer_token(rs_name));
         for node in component_tree(rs, "", &root, TreeOrder::Declared) {
             for (name, param) in &node.component.parameters {
                 if let Some(spec) = &param.update {
                     update_sites(
                         spec,
-                        &format!("{}/parameters/{name}", node.pointer),
+                        &format!("{}/parameters/{}", node.pointer, pointer_token(name)),
                         &mut out,
                     );
                 }
@@ -1984,7 +2000,7 @@ fn check_reserved_declaration_names<'a, I: IntoIterator<Item = &'a String>>(
     found.sort_by(|a, b| a.0.cmp(b.0));
     for (name, (reason, role)) in found {
         errors.push(StructuralError {
-            path: format!("{container_path}/{name}"),
+            path: format!("{container_path}/{}", pointer_token(name)),
             code: StructuralErrorCode::ReservedVariableName,
             message: format!("{owner} declares a {kind} named '{name}', which is {role}"),
             details: serde_json::json!({ "name": name, "reserved_as": reason }),
@@ -2007,7 +2023,7 @@ pub(crate) fn reserved_declaration_errors(esm_file: &EsmFile) -> Vec<StructuralE
             check_reserved_declaration_names(
                 esm_file,
                 model.variables.keys(),
-                &format!("/models/{model_name}/variables"),
+                &format!("/models/{}/variables", pointer_token(model_name)),
                 &format!("Model '{model_name}'"),
                 "variable",
                 &mut errors,
@@ -2015,7 +2031,7 @@ pub(crate) fn reserved_declaration_errors(esm_file: &EsmFile) -> Vec<StructuralE
             check_reserved_subsystem_names(
                 esm_file,
                 model,
-                &format!("/models/{model_name}"),
+                &format!("/models/{}", pointer_token(model_name)),
                 &mut errors,
             );
         }
@@ -2033,7 +2049,7 @@ pub(crate) fn reserved_declaration_errors(esm_file: &EsmFile) -> Vec<StructuralE
                 check_reserved_declaration_names(
                     esm_file,
                     keys,
-                    &format!("/reaction_systems/{rs_name}/{map}"),
+                    &format!("/reaction_systems/{}/{map}", pointer_token(rs_name)),
                     &owner,
                     kind,
                     &mut errors,
@@ -2103,7 +2119,7 @@ fn check_declaration_keys<'a>(
             )
         };
         StructuralError {
-            path: format!("{container_path}/{name}"),
+            path: format!("{container_path}/{}", pointer_token(name)),
             code,
             message,
             details: serde_json::json!({ "name": name }),
@@ -2187,7 +2203,11 @@ pub(crate) fn declaration_name_errors(esm_file: &EsmFile) -> Vec<StructuralError
         let mut names: Vec<&String> = map.keys().collect();
         names.sort();
         for name in names {
-            component(&map[name], &format!("/{top}/{name}"), errors);
+            component(
+                &map[name],
+                &format!("/{top}/{}", pointer_token(name)),
+                errors,
+            );
         }
     }
     let mut errors: Vec<_> = independent_variable_error(
@@ -2281,7 +2301,7 @@ pub(crate) fn declaration_name_errors_json(doc: &serde_json::Value) -> Vec<Struc
         if let Some(subs) = map(c, "subsystems") {
             let at = format!("{pointer}/subsystems");
             for (name, sub) in entries(subs, &at, "Subsystem", errors) {
-                component(sub, &format!("{at}/{name}"), errors);
+                component(sub, &format!("{at}/{}", pointer_token(name)), errors);
             }
         }
     }
@@ -2296,7 +2316,7 @@ pub(crate) fn declaration_name_errors_json(doc: &serde_json::Value) -> Vec<Struc
         for (name, c) in entries(m, &at, kind, &mut errors) {
             // A coupling role declares no maps of its own.
             if top != "coupling_roles" {
-                component(c, &format!("{at}/{name}"), &mut errors);
+                component(c, &format!("{at}/{}", pointer_token(name)), &mut errors);
             }
         }
     }
@@ -2377,7 +2397,7 @@ fn array_default_without_shape(
     var_type: &str,
 ) -> StructuralError {
     StructuralError {
-        path: format!("{pointer}/variables/{name}/default"),
+        path: format!("{pointer}/variables/{}/default", pointer_token(name)),
         code: StructuralErrorCode::ArrayDefaultWithoutShape,
         message: format!(
             "Variable '{}' has inline array data as its default but declares no shape; inline \
@@ -2408,7 +2428,7 @@ fn check_array_defaults(
     errors: &mut Vec<StructuralError>,
 ) {
     let extents = LoadTimeExtents::of(esm_file);
-    let root = format!("/models/{model_name}");
+    let root = format!("/models/{}", pointer_token(model_name));
     for node in component_tree(model, model_name, &root, TreeOrder::Sorted) {
         let mut arrays: Vec<(&String, &crate::ModelVariable)> = node
             .component
@@ -2560,7 +2580,7 @@ pub(crate) fn lhs_name_errors(
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
     scope.insert(independent_variable(esm_file));
-    let root = format!("/models/{model_name}");
+    let root = format!("/models/{}", pointer_token(model_name));
     for node in component_tree(model, model_name, &root, TreeOrder::Sorted) {
         lhs_name_errors_in(
             esm_file,
@@ -2947,7 +2967,7 @@ fn validate_aggregate_constraints(
             esm_file,
             operators,
             &format!("{component}.{name}"),
-            &format!("{model_path}/subsystems/{name}"),
+            &format!("{model_path}/subsystems/{}", pointer_token(name)),
             sub,
             &|n: &str| states.contains(n),
             None,
@@ -3717,7 +3737,7 @@ fn check_observed_dependency_cycle(
 
     if let Some(cycle) = crate::classification::first_observed_cycle(&deps) {
         errors.push(StructuralError {
-            path: format!("/models/{model_name}"),
+            path: format!("/models/{}", pointer_token(model_name)),
             code: StructuralErrorCode::ObservedCycle,
             message: format!(
                 "Observed dependency cycle: {}. Each of these observed variables is defined \
@@ -3763,7 +3783,7 @@ fn validate_array_broadcast_shapes(
     model: &crate::Model,
     errors: &mut Vec<StructuralError>,
 ) {
-    let model_path = format!("/models/{model_name}");
+    let model_path = format!("/models/{}", pointer_token(model_name));
     let declared_axes: HashMap<&str, &Vec<String>> = model
         .variables
         .iter()
@@ -4990,7 +5010,7 @@ fn check_physical_constant_units(
                     .map(|(k, _)| k.as_str())
             });
         let target = usage_site.unwrap_or(constant_name);
-        let target_path = format!("/models/{model_name}/variables/{target}");
+        let target_path = format!("{model_path}/variables/{}", pointer_token(target));
         // A wrong-dimensioned physical constant ALSO makes the observed
         // expression that uses it fail the generic expression-dimension check
         // (`record_unit_findings`), which already pushed a second
@@ -5052,7 +5072,11 @@ fn check_initialization_over_determination(
         return;
     };
     errors.push(StructuralError {
-        path: format!("/models/{model_name}/equations/{}", system[0]),
+        path: format!(
+            "/models/{}/equations/{}",
+            pointer_token(model_name),
+            system[0]
+        ),
         code: StructuralErrorCode::IcSystemUnbalanced,
         message: format!(
             "the initialization system is over-determined: {n_equations} scalar \
@@ -5436,7 +5460,7 @@ fn validate_reaction_rate_units(
     parse_failures.sort();
     for (kind, name, units) in parse_failures {
         errors.push(StructuralError {
-            path: format!("{rs_path}/{kind}/{name}"),
+            path: format!("{rs_path}/{kind}/{}", pointer_token(&name)),
             code: StructuralErrorCode::UnitParseError,
             message: format!("Unit string '{units}' is not a recognised unit"),
             details: serde_json::json!({
@@ -5914,7 +5938,7 @@ pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<Structura
     }
 
     for (name, model) in esm_file.models.iter().flatten() {
-        let pointer = format!("/models/{name}");
+        let pointer = format!("/models/{}", pointer_token(name));
         for node in component_tree(model, name, &pointer, TreeOrder::Declared) {
             let scope = LocalScope::of(&node.path, node.component);
             if scope.heads.is_empty() {
@@ -6813,7 +6837,7 @@ pub(crate) fn for_each_model_node(
     f: &mut dyn FnMut(&str, &str, &crate::Model),
 ) {
     for (name, model) in models {
-        let root = format!("/models/{name}");
+        let root = format!("/models/{}", pointer_token(name));
         for node in component_tree(model, name, &root, TreeOrder::Declared) {
             f(&node.path, &node.pointer, node.component);
         }

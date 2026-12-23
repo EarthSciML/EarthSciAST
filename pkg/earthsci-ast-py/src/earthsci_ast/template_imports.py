@@ -74,6 +74,7 @@ from .json_walk import (
     decode_document,
     expand_ref_env,
     load_ref_raw,
+    pointer_token,
 )
 
 __all__ = [
@@ -150,7 +151,7 @@ def reject_template_imports_pre_v08(view: Any) -> None:
             continue
         for cname, comp in comps.items():
             if _is_object(comp) and "operator_imports" in comp:
-                offences.append(f"/{compkind}/{cname}/operator_imports")
+                offences.append(f"/{compkind}/{pointer_token(cname)}/operator_imports")
     if offences:
         raise ExpressionTemplateError(
             OPERATOR_IMPORT_VERSION_TOO_OLD,

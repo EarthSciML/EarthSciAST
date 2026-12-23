@@ -76,6 +76,7 @@
  *   - metaparameter_name_conflict
  */
 
+import { pointerToken } from './json-pointer.js'
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
 import { deepClone, isObject } from './object-utils.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
@@ -378,7 +379,7 @@ function assertNoNestedApply(body: Json, templateName: string, path: string): vo
       )
     }
     for (const k of Object.keys(body)) {
-      assertNoNestedApply(body[k], templateName, `${path}/${k}`)
+      assertNoNestedApply(body[k], templateName, `${path}/${pointerToken(k)}`)
     }
   }
 }
@@ -1641,7 +1642,7 @@ function findStrayApplyOps(view: unknown): string[] {
         // deleted on the way out; now that §9.6.4 rule 5 keeps the registry, skipping
         // the block is what tells a declaration apart from an unexpanded call.
         if (k === 'operators') continue
-        visit(v[k], `${path}/${k}`)
+        visit(v[k], `${path}/${pointerToken(k)}`)
       }
     }
   }
@@ -2004,7 +2005,7 @@ function visitMakearrayRegions(tree: unknown, path: string, seen: Set<object>): 
     // Template bodies/matches are pre-substitution trees; bounds may legally
     // carry metaparameter names or fold later (esm-spec §9.7.6).
     if (k === 'operators') continue
-    visitMakearrayRegions(node[k], `${path}/${k}`, seen)
+    visitMakearrayRegions(node[k], `${path}/${pointerToken(k)}`, seen)
   }
 }
 

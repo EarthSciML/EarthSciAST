@@ -326,7 +326,7 @@ func validateCouplingRoleRefs(file *ESMFile) []StructuralError {
 	for _, role := range sortedKeys(file.CouplingRoles) {
 		if !used[role] {
 			errors = append(errors, StructuralError{
-				Path:    "/coupling_roles/" + jsonPointerToken(role),
+				Path:    "/coupling_roles/" + escapeJSONPointerSegment(role),
 				Code:    CodeCouplingRoleUnused,
 				Message: fmt.Sprintf("role '%s' is declared but referenced by no edge (esm-spec §10.9)", role),
 				Details: map[string]any{"role": role},
@@ -599,7 +599,7 @@ func collectStructuralErrors(file *ESMFile) []StructuralError {
 	}
 	for systemName, system := range file.ReactionSystems {
 		system := system
-		s.validateReactionSystem(systemName, &system)
+		s.validateReactionSystem(systemName, &system, "/reaction_systems/"+escapeJSONPointerSegment(systemName))
 	}
 	s.validateCouplingReferences()
 	s.validateImportedCouplingEdges()
@@ -640,7 +640,7 @@ func (s *structuralScan) validateDuplicateNodeIDs() {
 		if _, seen := sites[nodeID]; !seen {
 			ids = append(ids, nodeID)
 		}
-		sites[nodeID] = append(sites[nodeID], "/models/"+jsonPointerToken(modelName)+"/"+path)
+		sites[nodeID] = append(sites[nodeID], "/models/"+escapeJSONPointerSegment(modelName)+"/"+path)
 		return true
 	})
 	for _, id := range ids {
@@ -1024,7 +1024,7 @@ func coordinateNames(file *ESMFile) map[string]bool {
 
 // validateModel checks model-specific structural rules.
 func (s *structuralScan) validateModel(modelName string, model *Model) {
-	basePath := fmt.Sprintf("/models/%s", modelName)
+	basePath := fmt.Sprintf("/models/%s", escapeJSONPointerSegment(modelName))
 
 	isCoupled := s.coupled[modelName]
 	allVars := s.validateModelReferences(modelName, model, basePath)
@@ -1199,7 +1199,7 @@ func (s *structuralScan) validateVariableUpdateRefs(model *Model, scope referenc
 				siteScope = scope.with(bound)
 			}
 			s.validateExpressionVariables(site.Expr, siteScope,
-				fmt.Sprintf("%s/variables/%s%s", basePath, varName, site.Path), system)
+				fmt.Sprintf("%s/variables/%s%s", basePath, escapeJSONPointerSegment(varName), site.Path), system)
 		}
 	}
 }
@@ -1314,7 +1314,7 @@ func (s *structuralScan) validateSubsystemEquationRefs(prefix, basePath string, 
 				continue
 			}
 		}
-		subPrefix, subPath := prefix+"."+name, basePath+"/subsystems/"+name
+		subPrefix, subPath := prefix+"."+name, basePath+"/subsystems/"+escapeJSONPointerSegment(name)
 		scope := make(map[string]bool, len(sub.Variables))
 		for v := range sub.Variables {
 			scope[v] = true
@@ -2091,7 +2091,7 @@ func (s *structuralScan) validateUpdateSources(modelName string, model *Model, b
 			if _, ok := s.file.DataSources[rule.Source]; ok {
 				continue
 			}
-			path := fmt.Sprintf("%s/variables/%s/update", basePath, varName)
+			path := fmt.Sprintf("%s/variables/%s/update", basePath, escapeJSONPointerSegment(varName))
 			if len(rules) > 1 {
 				path = fmt.Sprintf("%s/%d", path, i)
 			}
@@ -2123,7 +2123,7 @@ func (s *structuralScan) validateRecordAxes() {
 			continue
 		}
 		s.addErr(StructuralError{
-			Path: "/index_sets/" + name,
+			Path: "/index_sets/" + escapeJSONPointerSegment(name),
 			Code: ErrorRecordAxisInvalid,
 			Message: fmt.Sprintf(
 				"Index set '%s' is a record axis (\"records\": true), so its size must be 2 (the record at or before the query time and its successor); it is %d",
@@ -2384,7 +2384,7 @@ func walkRawSubsystemSites(raw any, table, scope, basePath string, visit func(re
 	}
 	subs, _ := node["subsystems"].(map[string]any)
 	for _, name := range sortedKeys(subs) {
-		walkRawSubsystemSites(subs[name], table, scope+"."+name, basePath+"/subsystems/"+name, visit)
+		walkRawSubsystemSites(subs[name], table, scope+"."+name, basePath+"/subsystems/"+escapeJSONPointerSegment(name), visit)
 	}
 }
 
@@ -2394,28 +2394,28 @@ func walkRawSubsystemSites(raw any, table, scope, basePath string, visit func(re
 func walkRecordsPerSampleSites(file *ESMFile, visit func(recordsPerSampleSite)) {
 	for _, modelName := range sortedKeys(file.Models) {
 		model := file.Models[modelName]
-		basePath := "/models/" + modelName
+		basePath := "/models/" + escapeJSONPointerSegment(modelName)
 		for _, varName := range sortedKeys(model.Variables) {
 			v := model.Variables[varName]
-			visitUpdateRules(modelName+"."+varName, varName, basePath+"/variables/"+varName,
+			visitUpdateRules(modelName+"."+varName, varName, basePath+"/variables/"+escapeJSONPointerSegment(varName),
 				v.Update, v.Shape, v.Dims(), visit)
 		}
 		for _, name := range sortedKeys(model.Subsystems) {
 			walkRawSubsystemSites(model.Subsystems[name], "variables", modelName+"."+name,
-				basePath+"/subsystems/"+name, visit)
+				basePath+"/subsystems/"+escapeJSONPointerSegment(name), visit)
 		}
 	}
 	for _, rsName := range sortedKeys(file.ReactionSystems) {
 		rs := file.ReactionSystems[rsName]
-		basePath := "/reaction_systems/" + rsName
+		basePath := "/reaction_systems/" + escapeJSONPointerSegment(rsName)
 		for _, pName := range sortedKeys(rs.Parameters) {
 			p := rs.Parameters[pName]
-			visitUpdateRules(rsName+"."+pName, pName, basePath+"/parameters/"+pName,
+			visitUpdateRules(rsName+"."+pName, pName, basePath+"/parameters/"+escapeJSONPointerSegment(pName),
 				p.Update, p.Shape, p.Dims(), visit)
 		}
 		for _, name := range sortedKeys(rs.Subsystems) {
 			walkRawSubsystemSites(rs.Subsystems[name], "parameters", rsName+"."+name,
-				basePath+"/subsystems/"+name, visit)
+				basePath+"/subsystems/"+escapeJSONPointerSegment(name), visit)
 		}
 	}
 }
@@ -2712,7 +2712,7 @@ func rawSubsystemSites(raw any, table, basePath string, out []string) []string {
 	}
 	subs, _ := node["subsystems"].(map[string]any)
 	for name, sub := range subs {
-		out = rawSubsystemSites(sub, table, basePath+"/subsystems/"+name, out)
+		out = rawSubsystemSites(sub, table, basePath+"/subsystems/"+escapeJSONPointerSegment(name), out)
 	}
 	return out
 }
@@ -2750,25 +2750,25 @@ func DeprecatedRecordsPerSampleSites(file *ESMFile) []string {
 	var out []string
 	for name, source := range file.DataSources {
 		if source.Temporal != nil && source.Temporal.RecordsPerSample != nil {
-			out = append(out, "/data_sources/"+name+"/temporal/records_per_sample")
+			out = append(out, "/data_sources/"+escapeJSONPointerSegment(name)+"/temporal/records_per_sample")
 		}
 	}
 	for modelName, model := range file.Models {
-		basePath := "/models/" + modelName
+		basePath := "/models/" + escapeJSONPointerSegment(modelName)
 		for varName, v := range model.Variables {
-			out = typedUpdateSites(v.Update, basePath+"/variables/"+varName, out)
+			out = typedUpdateSites(v.Update, basePath+"/variables/"+escapeJSONPointerSegment(varName), out)
 		}
 		for name, sub := range model.Subsystems {
-			out = rawSubsystemSites(sub, "variables", basePath+"/subsystems/"+name, out)
+			out = rawSubsystemSites(sub, "variables", basePath+"/subsystems/"+escapeJSONPointerSegment(name), out)
 		}
 	}
 	for rsName, rs := range file.ReactionSystems {
-		basePath := "/reaction_systems/" + rsName
+		basePath := "/reaction_systems/" + escapeJSONPointerSegment(rsName)
 		for pName, p := range rs.Parameters {
-			out = typedUpdateSites(p.Update, basePath+"/parameters/"+pName, out)
+			out = typedUpdateSites(p.Update, basePath+"/parameters/"+escapeJSONPointerSegment(pName), out)
 		}
 		for name, sub := range rs.Subsystems {
-			out = rawSubsystemSites(sub, "parameters", basePath+"/subsystems/"+name, out)
+			out = rawSubsystemSites(sub, "parameters", basePath+"/subsystems/"+escapeJSONPointerSegment(name), out)
 		}
 	}
 	sort.Strings(out)
@@ -2898,7 +2898,7 @@ func declarationKeyErrors[V any](decls map[string]V, containerPath, kind string)
 			continue
 		}
 		errs = append(errs, StructuralError{
-			Path:    containerPath + "/" + jsonPointerToken(name),
+			Path:    containerPath + "/" + escapeJSONPointerSegment(name),
 			Code:    code,
 			Message: message,
 			Details: map[string]any{"name": name},
@@ -2932,7 +2932,7 @@ func subsystemKeyErrors(subs map[string]any, path string) []StructuralError {
 	errs := declarationKeyErrors(subs, path, "Subsystem")
 	for _, name := range sortedKeys(subs) {
 		if sub, ok := subs[name].(map[string]any); ok {
-			errs = append(errs, componentKeyErrors(sub, path+"/"+jsonPointerToken(name))...)
+			errs = append(errs, componentKeyErrors(sub, path+"/"+escapeJSONPointerSegment(name))...)
 		}
 	}
 	return errs
@@ -2976,7 +2976,7 @@ func rawNameErrors(view map[string]any) []StructuralError {
 		errs = append(errs, declarationKeyErrors(comps, "/"+section.key, section.kind)...)
 		for _, name := range sortedKeys(comps) {
 			if comp, ok := comps[name].(map[string]any); ok {
-				errs = append(errs, componentKeyErrors(comp, "/"+section.key+"/"+jsonPointerToken(name))...)
+				errs = append(errs, componentKeyErrors(comp, "/"+section.key+"/"+escapeJSONPointerSegment(name))...)
 			}
 		}
 	}
@@ -2998,14 +2998,14 @@ func fileNameErrors(file *ESMFile) []StructuralError {
 	errs = append(errs, declarationKeyErrors(file.Models, "/models", "Model")...)
 	for _, name := range sortedKeys(file.Models) {
 		model := file.Models[name]
-		path := "/models/" + jsonPointerToken(name)
+		path := "/models/" + escapeJSONPointerSegment(name)
 		errs = append(errs, declarationKeyErrors(model.Variables, path+"/variables", "Variable")...)
 		errs = append(errs, subsystemKeyErrors(model.Subsystems, path+"/subsystems")...)
 	}
 	errs = append(errs, declarationKeyErrors(file.ReactionSystems, "/reaction_systems", "Reaction system")...)
 	for _, name := range sortedKeys(file.ReactionSystems) {
 		system := file.ReactionSystems[name]
-		path := "/reaction_systems/" + jsonPointerToken(name)
+		path := "/reaction_systems/" + escapeJSONPointerSegment(name)
 		errs = append(errs, declarationKeyErrors(system.Species, path+"/species", "Species")...)
 		errs = append(errs, declarationKeyErrors(system.Parameters, path+"/parameters", "Parameter")...)
 		errs = append(errs, subsystemKeyErrors(system.Subsystems, path+"/subsystems")...)
@@ -3059,7 +3059,7 @@ func duplicateComponentKeyErrors[M, R any](models map[string]M, systems map[stri
 	var errs []StructuralError
 	for _, name := range shared {
 		errs = append(errs, StructuralError{
-			Path: "/reaction_systems/" + jsonPointerToken(name),
+			Path: "/reaction_systems/" + escapeJSONPointerSegment(name),
 			Code: ErrorDuplicateComponentKey,
 			Message: fmt.Sprintf("Reaction system key '%s' is also a model key; top-level models "+
 				"and reaction systems share one namespace", name),
@@ -3148,7 +3148,7 @@ func (s *structuralScan) checkArrayDefault(value any, shape []string, modelPath,
 		s.addArrayDefaultWithoutShape(modelPath, component, name, varType)
 	default:
 		s.checkInlineArrayShape(data, shape, name, fmt.Sprintf("Variable '%s'", scopedName(component, name)),
-			fmt.Sprintf("%s/variables/%s/default", modelPath, jsonPointerToken(name)), "§6.3")
+			fmt.Sprintf("%s/variables/%s/default", modelPath, escapeJSONPointerSegment(name)), "§6.3")
 	}
 }
 
@@ -3156,7 +3156,7 @@ func (s *structuralScan) checkArrayDefault(value any, shape []string, modelPath,
 // pointing at the offending `default` field.
 func (s *structuralScan) addArrayDefaultWithoutShape(modelPath, component, name, varType string) {
 	s.addErr(StructuralError{
-		Path: fmt.Sprintf("%s/variables/%s/default", modelPath, name),
+		Path: fmt.Sprintf("%s/variables/%s/default", modelPath, escapeJSONPointerSegment(name)),
 		Code: ErrorArrayDefaultWithoutShape,
 		Message: fmt.Sprintf("Variable '%s' has inline array data as its default but declares "+
 			"no shape; inline array data is a shaped variable's value (esm-spec §6.3)", scopedName(component, name)),
@@ -3720,11 +3720,11 @@ func (s *structuralScan) validateSubsystemRefs() {
 	}
 	for _, modelName := range sortedKeys(s.file.Models) {
 		s.flagRefSubsystems(s.file.Models[modelName].Subsystems,
-			fmt.Sprintf("/models/%s/subsystems", modelName), modelName)
+			fmt.Sprintf("/models/%s/subsystems", escapeJSONPointerSegment(modelName)), modelName)
 	}
 	for _, systemName := range sortedKeys(s.file.ReactionSystems) {
 		s.flagRefSubsystems(s.file.ReactionSystems[systemName].Subsystems,
-			fmt.Sprintf("/reaction_systems/%s/subsystems", systemName), systemName)
+			fmt.Sprintf("/reaction_systems/%s/subsystems", escapeJSONPointerSegment(systemName)), systemName)
 	}
 }
 
@@ -4073,7 +4073,7 @@ func (s *structuralScan) validateCouplingSystems(systems []string, allSystems ma
 // parameter (see validateModel).
 func (s *structuralScan) validateDataSourceReferences() {
 	for sourceName, src := range s.file.DataSources {
-		basePath := fmt.Sprintf("/data_sources/%s", sourceName)
+		basePath := fmt.Sprintf("/data_sources/%s", escapeJSONPointerSegment(sourceName))
 
 		if src.Kind == "" {
 			s.addErr(StructuralError{

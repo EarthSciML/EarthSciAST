@@ -257,7 +257,7 @@ func firstModelBoundField(models map[string]any, path string, accept func(any) b
 		if hit != "" && name >= first {
 			continue
 		}
-		if field := firstRawBoundField(raw, path+"/"+jsonPointerToken(name), accept); field != "" {
+		if field := firstRawBoundField(raw, path+"/"+escapeJSONPointerSegment(name), accept); field != "" {
 			first, hit = name, field
 		}
 	}
@@ -288,7 +288,7 @@ func firstRawBoundField(raw any, path string, accept func(any) bool) string {
 		}
 	}
 	if side != "" {
-		return path + "/variables/" + jsonPointerToken(first) + "/" + side
+		return path + "/variables/" + escapeJSONPointerSegment(first) + "/" + side
 	}
 	subs, _ := model["subsystems"].(map[string]any)
 	if len(subs) == 0 {
@@ -350,7 +350,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 	walk = func(prefix, basePath string, model *Model) {
 		for _, varName := range sortedKeys(model.Variables) {
 			v := model.Variables[varName]
-			varPath := fmt.Sprintf("%s/variables/%s", basePath, varName)
+			varPath := fmt.Sprintf("%s/variables/%s", basePath, escapeJSONPointerSegment(varName))
 			self := prefix + "." + varName
 			for i, b := range v.bounds() {
 				which := boundNames[i]
@@ -430,13 +430,13 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 				}
 			}
 			if sub, ok := decodeSubsystemAs[Model](raw); ok {
-				walk(prefix+"."+subName, basePath+"/subsystems/"+subName, &sub)
+				walk(prefix+"."+subName, basePath+"/subsystems/"+escapeJSONPointerSegment(subName), &sub)
 			}
 		}
 	}
 	for _, name := range sortedKeys(s.file.Models) {
 		model := s.file.Models[name]
-		walk(name, "/models/"+name, &model)
+		walk(name, "/models/"+escapeJSONPointerSegment(name), &model)
 	}
 }
 
