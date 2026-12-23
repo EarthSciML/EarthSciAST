@@ -142,8 +142,8 @@ enum Site {
     GatherBase,
     /// The operand of `floor` or `ceil`: an integer subscript reads
     /// `floor(a / b)` as one rounded division and a bare quotient there must
-    /// be exact, so a quotient stays a quotient (no negation moved out of it,
-    /// no fold to a fractional literal).
+    /// be exact, so a quotient stays a quotient or folds to a representable
+    /// integer literal.
     Rounded,
 }
 
@@ -270,7 +270,8 @@ impl<T: Tree> Simplifier<T> {
                         && matches!(T::op(r), None | Some("const")))
                         || (site == Site::Rounded
                             && T::op(&e) == Some("/")
-                            && T::op(r) != Some("/")) =>
+                            && T::op(r) != Some("/")
+                            && !Self::rounded_fold(&e, r)) =>
                 {
                     self.fired = fired;
                     break;
@@ -283,6 +284,18 @@ impl<T: Tree> Simplifier<T> {
             }
         }
         e
+    }
+
+    /// A binary64 fold must preserve the original literal operands' precision
+    /// here because a subscript can evaluate them as exact integers.
+    fn rounded_fold(e: &T::E, r: &T::E) -> bool {
+        const I64_RANGE: std::ops::Range<f64> = -9_223_372_036_854_776e18..9_223_372_036_854_776e18;
+        T::literal(r).is_some_and(|r| I64_RANGE.contains(&r.value()) && r.value().fract() == 0.0)
+            && T::args(e).iter().all(|arg| match T::literal(arg) {
+                Some(Lit::Int(i)) => (i as f64) as i128 == i as i128,
+                Some(Lit::Float(x)) => I64_RANGE.contains(&x),
+                None => false,
+            })
     }
 
     /// A node a rule builds, simplified.

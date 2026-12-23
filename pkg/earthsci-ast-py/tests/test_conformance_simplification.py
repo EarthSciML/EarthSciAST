@@ -425,3 +425,20 @@ def test_scalar_subscript_conditional_is_decided():
         results.append(evaluate(0.0, state))
     assert np.array_equal(results[0], results[1])
     assert np.array_equal(results[1], -0.5 * state)
+
+
+def test_lifted_contribution_uses_the_wrappers_loop_scope():
+    stencil = _op("makearray", regions=[[[1, 2]]], values=[_op("index", "x", "i")])
+    read = _op("index", "A", _op("ifelse", 1, "i", 1))
+    doc = _regression_document(_op("+", stencil, read))
+    doc["index_sets"] = {"cell": {"kind": "interval", "size": 2}}
+    doc["models"]["op"]["variables"]["A"] = {
+        "type": "parameter",
+        "shape": ["cell"],
+        "default": [2, 3],
+    }
+    problem = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter")
+    record = next(r for r in problem.compiler_report.passes if r.name == "simplification")
+    assert record.fired == 1
+    evaluate, state, _ = _rhs_of(problem)
+    assert np.array_equal(evaluate(0.0, state), state + [2, 3])

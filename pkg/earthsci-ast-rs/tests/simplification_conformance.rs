@@ -450,10 +450,25 @@ fn build_passes_inspect_shared_operands_once() {
         power = json!({"op": "^", "args": [power, 2]});
     }
     // Power lowering gives each product two references to the same child.
+    // Compare equal scalar branches in a shape-sensitive region value.
+    // The two bases are written differently and simplify to the same tree.
+    let mut left = json!({"op": "sin", "args": [1]});
+    let mut right = json!({"op": "sin", "args": [{"op": "+", "args": [1]}]});
+    for _ in 0..40 {
+        left = json!({"op": "^", "args": [left, 2]});
+        right = json!({"op": "^", "args": [right, 2]});
+    }
+    let read = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[1, 1]]], "values": [
+            {"op": "ifelse", "args": [{"op": "sin", "args": [1]}, left, right]}
+        ]},
+        1
+    ]});
     // Exercise rule 9's discarded branch and rule 11's discarded predicate.
     for expr in [
         json!({"op": "ifelse", "args": [1, 7, power]}),
         json!({"op": "ifelse", "args": [power, 7, 7]}),
+        json!({"op": "ifelse", "args": [1, 7, read]}),
     ] {
         let doc = json!({
             "esm": "2.6.0",

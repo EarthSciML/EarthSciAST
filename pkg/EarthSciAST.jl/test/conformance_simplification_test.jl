@@ -324,4 +324,28 @@ end
     end
 end
 
+@testset "a rounded constant quotient can index a table" begin
+    doc = JSON.parse(
+        """
+        {
+          "esm": "2.6.0", "metadata": {"name": "RoundedConstantGather"},
+          "models": {"M": {
+            "variables": {"x": {"type": "unknown", "units": "1", "default": 1}},
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {
+              "op": "index", "args": [
+                {"op": "const", "args": [], "value": [3, 7]},
+                {"op": "floor", "args": [{"op": "/", "args": [1, 0.5]}]}
+              ]
+            }}]
+          }}
+        }
+        """
+    )
+    prob = esm_problem(doc, (0.0, 1.0); compiler = :native)
+    @test _record(prob).fired == 1
+    du = similar(prob.u0)
+    prob.f!(du, prob.u0, prob.p, 0.0)
+    @test du == [7.0]
+end
+
 end # module

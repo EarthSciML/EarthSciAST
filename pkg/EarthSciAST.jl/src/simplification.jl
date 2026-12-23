@@ -200,8 +200,8 @@ end
 # computed-array category decides out-of-extent reads, so it never becomes a
 # bare name or a `const`), `:rounded` for the operand of `floor` or `ceil` (an
 # integer subscript reads `floor(a / b)` as one rounded division and a bare
-# quotient there must be exact, so a quotient stays a quotient: no negation
-# moved out of it, no fold to a fractional literal), and
+# quotient there must be exact, so a quotient stays a quotient or folds to a
+# representable integer literal), and
 # `:plain` otherwise.
 function _simp_walk(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
     _simp_isnode(s, e) || return e
@@ -278,7 +278,8 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
                     (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
             ) || (
                 site === :rounded && _simp_op(s, e) == "/" &&
-                    !(_simp_isnode(s, r) && _simp_op(s, r) == "/")
+                    !(_simp_isnode(s, r) && _simp_op(s, r) == "/") &&
+                    !_simp_rounded_fold(s, e, r)
             )
             s.fired = fired
             break
@@ -287,6 +288,17 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
         e = r
     end
     return e
+end
+
+# A binary64 fold must preserve the original literal operands' precision
+# here because a subscript can evaluate them as exact integers.
+function _simp_rounded_fold(s::_Simplifier, e, r)
+    value = _simp_lit(s, r)
+    value !== nothing && isinteger(value) && typemin(Int) <= value <= typemax(Int) || return false
+    return all(_simp_args(s, e)) do arg
+        x = _simp_lit(s, arg)
+        x !== nothing && typemin(Int) <= x <= typemax(Int) && Float64(x) == x
+    end
 end
 
 # A node a rule builds, simplified.

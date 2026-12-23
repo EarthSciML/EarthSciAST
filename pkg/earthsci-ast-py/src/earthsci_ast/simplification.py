@@ -272,15 +272,30 @@ class _Simplifier:
                 break
             # `floor(a / b)` and `ceil(a / b)` round the exact quotient as one
             # operation in an integer subscript, where a bare quotient must be
-            # exact. A quotient under the rounding stays a quotient: a negation
-            # moved out of it, or a fold to a fractional literal, would leave a
-            # bare quotient or a fraction there.
-            if rounded and t.op(e) == "/" and not (t.is_node(r) and t.op(r) == "/"):
+            # exact. Keep the quotient or a representable integer literal.
+            # Check the original operands for precision loss before accepting
+            # a binary64 fold in a position that can evaluate exact integers.
+            if (
+                rounded
+                and t.op(e) == "/"
+                and not (t.is_node(r) and t.op(r) == "/")
+                and not self.rounded_fold(e, r)
+            ):
                 self.fired = fired
                 break
             self.fired += 1
             e = r
         return e
+
+    def rounded_fold(self, e: Any, r: Any) -> bool:
+        return (
+            _is_literal(r)
+            and -(2**63) <= r < 2**63
+            and int(r) == r
+            and all(
+                _is_literal(x) and -(2**63) <= x < 2**63 and float(x) == x for x in self.t.args(e)
+            )
+        )
 
     def node(self, op: str, args: list, value_path: bool) -> Any:
         """A node a rule builds, simplified."""
@@ -672,9 +687,17 @@ def simplify_flattened(flat: Any) -> int:
 
     def equation(eq: Any) -> Any:
         contributions = _authoritative_contributions(eq)
-        return _equation_from(
-            eq, [Contribution(f(c.expr), c.origins) for c in contributions], lhs=f(eq.lhs)
-        )
+        lhs = f(eq.lhs)
+        outer = s.scope
+        if eq.lifted:
+            s.scope = outer | s.t.binds(eq.rhs)
+        try:
+            contributions = [
+                Contribution(s.walk(c.expr, not eq.lifted), c.origins) for c in contributions
+            ]
+        finally:
+            s.scope = outer
+        return _equation_from(eq, contributions, lhs=lhs)
 
     flat.equations = [equation(eq) for eq in flat.equations]
     flat.initialization_equations = [equation(eq) for eq in flat.initialization_equations]
