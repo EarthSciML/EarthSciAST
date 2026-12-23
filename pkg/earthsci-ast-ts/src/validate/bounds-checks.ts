@@ -22,11 +22,12 @@
  */
 
 import { ERROR_CODES } from '../errors.js'
+import { pointerToken } from '../json-pointer.js'
 import { numericValue } from '../numeric-literal.js'
 import type { EsmFile, Model, ReactionSystem, SubsystemRef } from '../types.js'
 import type { StructuralError } from './types.js'
 import { forEachUnboundName, isExprNode } from '../expression.js'
-import { indexSymbolsAt, isInlineModel, scopedNameFrom } from './expr-utils.js'
+import { indexSymbolsAt, isInlineModel, qualifiedReference, scopedNameFrom } from './expr-utils.js'
 import { implicitNames } from './model-checks.js'
 import { documentObservedReads, type ObservedReads } from './coupling-checks.js'
 
@@ -142,10 +143,6 @@ export function validateVariableBounds(
   let implicit: Set<string> | undefined
 
   const checkModel = (scope: string, path: string, model: Model): void => {
-    // A name relative to this model, for messages: `a` rather than `M.a`.
-    const local = (name: string): string =>
-      name.startsWith(`${scope}.`) ? name.slice(scope.length + 1) : name
-
     for (const [name, variable] of Object.entries(model.variables ?? {})) {
       if (variable.lb === undefined && variable.ub === undefined) continue
       const varPath = `${path}/variables/${name}`
@@ -159,7 +156,7 @@ export function validateVariableBounds(
           implicit ??= implicitNames(esmFile)
           const at = `${varPath}/${side}`
           // In an expression bound, `reference` is one name inside it.
-          const what = `The ${side} of '${name}' ${expression ? 'reads' : 'refers to'}`
+          const what = `The ${side} of '${self}' ${expression ? 'reads' : 'refers to'}`
 
           // A bare name is a variable of this model; `shapes` holds every
           // declared one, so a lookup miss is an unresolved reference.
@@ -170,7 +167,7 @@ export function validateVariableBounds(
             errors.push({
               path: at,
               code: ERROR_CODES.UNDEFINED_VARIABLE,
-              message: `Variable "${reference}" referenced as the ${side} of '${name}' but not declared`,
+              message: `Variable "${qualifiedReference(reference, scope, model)}" referenced as the ${side} of '${self}' but not declared`,
               details: { variable: reference, bound: side },
             })
             continue
@@ -184,7 +181,7 @@ export function validateVariableBounds(
               path: at,
               code: ERROR_CODES.VARIABLE_BOUND_SHAPE_MISMATCH,
               message:
-                `The ${side} of '${name}' ${expression ? 'reads' : 'references'} '${reference}', shaped ${showShape(targetShape)}; ` +
+                `The ${side} of '${self}' ${expression ? 'reads' : 'references'} '${target}', shaped ${showShape(targetShape)}; ` +
                 `a bound must be scalar or the bounded variable's shape ${showShape(ownShape)}`,
               details: { variable: name, bound: side, reference },
             })
@@ -198,9 +195,9 @@ export function validateVariableBounds(
               code: ERROR_CODES.VARIABLE_BOUND_CIRCULAR,
               message:
                 target === self
-                  ? `${what} '${name}' itself`
-                  : `${what} '${reference}', whose definition depends on ` +
-                    `'${name}' (${chain.map(local).join(' -> ')})`,
+                  ? `${what} '${self}' itself`
+                  : `${what} '${target}', whose definition depends on ` +
+                    `'${self}' (${chain.join(' -> ')})`,
               details: { variable: name, bound: side, reference },
             })
           }
@@ -214,7 +211,7 @@ export function validateVariableBounds(
         errors.push({
           path: varPath,
           code: ERROR_CODES.VARIABLE_BOUNDS_INVERTED,
-          message: `'${name}' has lb ${lb} greater than ub ${ub}`,
+          message: `'${self}' has lb ${lb} greater than ub ${ub}`,
           details: { variable: name, lb, ub },
         })
       }
@@ -222,12 +219,12 @@ export function validateVariableBounds(
 
     for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
       if (isInlineModel(sub))
-        checkModel(`${scope}.${subName}`, `${path}/subsystems/${subName}`, sub)
+        checkModel(`${scope}.${subName}`, `${path}/subsystems/${pointerToken(subName)}`, sub)
     }
   }
 
   for (const [name, model] of Object.entries(esmFile.models ?? {})) {
-    if (isInlineModel(model)) checkModel(name, `/models/${name}`, model)
+    if (isInlineModel(model)) checkModel(name, `/models/${pointerToken(name)}`, model)
   }
   return errors
 }

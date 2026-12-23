@@ -195,12 +195,13 @@ function _check_broadcast_axes!(
             for ax in vs
                 (ax in axset || ((e::VarExpr).name, ax) in reported) && continue
                 push!(reported, ((e::VarExpr).name, ax))
+                result = _qualified_name(anchor, target)
                 _report!(
                     errors, ERROR_CODES.ARRAY_SHAPE_MISMATCH,
                     anchor,
-                    "Operand '$((e::VarExpr).name)' of the array-level expression " *
-                        "for '$target' is declared over index set '$ax', which " *
-                        "'$target' is not shaped over (esm-spec §4.3.4)",
+                    "Operand '$(_qualified_name(anchor, (e::VarExpr).name))' of the array-level expression " *
+                        "for '$result' is declared over index set '$ax', which " *
+                        "'$result' is not shaped over (esm-spec §4.3.4)",
                     Dict{String, Any}(
                         "variable" => (e::VarExpr).name,
                         "target" => target,

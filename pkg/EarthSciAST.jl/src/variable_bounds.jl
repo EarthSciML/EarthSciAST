@@ -126,14 +126,14 @@ function _check_variable_bounds!(
         vpointer = _pointer(pointer, "variables", vname)
         for (field, bound) in (("lb", var.lb), ("ub", var.ub)), ref in _bound_references(bound, indep)
             _check_bound_reference!(
-                errors, index, g, resolve, var, vname, scoped_path, field, ref, _pointer(vpointer, field)
+                errors, index, g, resolve, model, vname, scoped_path, field, ref, _pointer(vpointer, field)
             )
         end
         if g !== nothing && var.lb isa Real && var.ub isa Real && var.lb > var.ub
             _report!(
                 errors, ERROR_CODES.VARIABLE_BOUNDS_INVERTED,
                 vpointer,
-                "'$vname' has lb $(var.lb) greater than ub $(var.ub)",
+                "'$scoped_path.$vname' has lb $(var.lb) greater than ub $(var.ub)",
                 Dict{String, Any}("variable" => vname, "lb" => var.lb, "ub" => var.ub)
             )
         end
@@ -142,16 +142,18 @@ function _check_variable_bounds!(
 end
 
 function _check_bound_reference!(
-        errors::Vector{StructuralError}, index::_ScopedIndex, g, resolve, var::ModelVariable,
+        errors::Vector{StructuralError}, index::_ScopedIndex, g, resolve, model::Model,
         vname::String, scoped_path::String, field::String, ref::String, pointer::String
     )
+    self = "$scoped_path.$vname"
     # Rule 1: the reference resolves as an expression's free variable would.
     target = resolve(scoped_path, ref)
     if target === nothing
         _report!(
             errors, ERROR_CODES.UNDEFINED_VARIABLE,
             pointer,
-            "Variable \"$ref\" referenced as the $field of '$vname' but not declared",
+            "Variable \"$(_scoped_name(scoped_path, ref, keys(model.subsystems)))\" " *
+                "referenced as the $field of '$self' but not declared",
             Dict{String, Any}("variable" => ref, "bound" => field)
         )
         return
@@ -161,6 +163,7 @@ function _check_bound_reference!(
 
     # Rule 2: declared shapes, compared by index-set name. A reaction-system
     # species declares no shape and reads as scalar.
+    var = model.variables[vname]
     own_shape = var.shape === nothing ? String[] : collect(String, var.shape)
     ref_shape = something(_declared_shape_of(index, target), String[])
     if !isempty(ref_shape) && ref_shape != own_shape
@@ -168,21 +171,19 @@ function _check_bound_reference!(
         _report!(
             errors, ERROR_CODES.VARIABLE_BOUND_SHAPE_MISMATCH,
             pointer,
-            "The $field of '$vname' references '$ref', shaped $(show_shape(ref_shape)); " *
+            "The $field of '$self' references '$target', shaped $(show_shape(ref_shape)); " *
                 "a bound must be scalar or the bounded variable's shape $(show_shape(own_shape))",
             details
         )
     end
 
     # Rule 3: the variable itself, or an observed whose definition reaches it.
-    self = "$scoped_path.$vname"
     chain = target == self ? String[self] : _observed_chain_to(g, target, self)
     chain === nothing && return
-    short(n) = startswith(n, scoped_path * ".") ? n[(length(scoped_path) + 2):end] : n
     message = length(chain) == 1 ?
-        "The $field of '$vname' refers to '$vname' itself" :
-        "The $field of '$vname' refers to '$ref', whose definition depends on " *
-        "'$vname' ($(join(short.(chain), " -> ")))"
+        "The $field of '$self' refers to '$self' itself" :
+        "The $field of '$self' refers to '$target', whose definition depends on " *
+        "'$self' ($(join(chain, " -> ")))"
     _report!(
         errors, ERROR_CODES.VARIABLE_BOUND_CIRCULAR,
         pointer,

@@ -81,7 +81,7 @@ func recurrenceFindings(t *testing.T, file *ESMFile) []StructuralError {
 	t.Helper()
 	model := file.Models["M"]
 	s := &structuralScan{file: file}
-	s.validateRecurrences(&model, "/models/M")
+	s.validateRecurrences("M", &model, "/models/M")
 	return s.errors
 }
 

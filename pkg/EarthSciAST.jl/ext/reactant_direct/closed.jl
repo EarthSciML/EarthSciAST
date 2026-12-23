@@ -185,62 +185,37 @@ function _de_live_gather(ctx::_DECtx, fr, nd::_E._Node)
     return _de_cgather(ctx, fr, nd; src = _de_buffer_read(ctx, cg.flat, nothing))
 end
 
-# One subscript of a computed read is a node or, for a lane-batched read, one
-# node per lane. Its exact host value, its range over the lanes, and its value.
-_de_sub_host(ctx::_DECtx, cg, d::Int, ch::_E._Node) =
-    _E._const_gather_sub(cg, d, _de_host_subscript(ctx, ch))
-function _de_sub_host(ctx::_DECtx, cg, d::Int, chs::Vector{_E._Node})
-    vals = Int[_de_sub_host(ctx, cg, d, ch) for ch in chs]
-    return allequal(vals) ? vals[1] : vals
-end
+# Match the interpreter's rounding before checking the bounds of an axis.
+_de_cg_inside(r, n) = r !== nothing &&
+    1 <= round(r[1], RoundNearestTiesAway) && round(r[2], RoundNearestTiesAway) <= n
 
-function _de_sub_range(ctx::_DECtx, fr, chs::Vector{_E._Node})
-    rs = [_de_subrange(ctx, fr, ch) for ch in chs]
-    any(isnothing, rs) && return nothing
-    return (minimum(first, rs), maximum(last, rs))
-end
-_de_sub_range(ctx::_DECtx, fr, ch::_E._Node) = _de_subrange(ctx, fr, ch)
+_de_cg_wraps(n, pol) = n >= 1 && (pol === :periodic || pol === :clamp)
 
-_de_sub_walk(ctx::_DECtx, fr, ch::_E._Node) = _de_walk(ctx, fr, ch)
-function _de_sub_walk(ctx::_DECtx, fr, chs::Vector{_E._Node})
-    b = _E._oop_batch_lower(chs)
-    b === nothing && return _de_concat(ctx, _DEVal[_de_walk(ctx, fr, ch) for ch in chs])
-    return _de_batch(ctx, b, length(chs), fr.cache)
-end
-
-# `nd` is a node, or the nodes of the lanes that read one array at subscripts of
-# one shape (`_de_batch_cgather`). A live read supplies its traced buffer as
-# `src`.
+# A live read supplies its traced buffer as `src`.
 function _de_cgather(
-        ctx::_DECtx, fr, nd::Union{_E._Node, Vector{_E._Node}};
+        ctx::_DECtx, fr, nd::_E._Node;
         src::Union{Nothing, _DEVal} = nothing
     )::_DEVal
-    node1 = nd isa _E._Node ? nd : nd[1]
-    cg = node1.payload::_E._ConstGatherArray
+    cg = nd.payload::_E._ConstGatherArray
     kind = src === nothing ? "const array" : "forcing array"
     nm = isempty(cg.name) ? "a $kind" : "the $kind `$(cg.name)`"
-    subs = Union{Int, Vector{Int}, _DEVal}[]
+    subs = Union{Int, _DEVal}[]
     wraps = Symbol[]
-    for d in eachindex(node1.children)
-        ch = nd isa _E._Node ? nd.children[d] : _E._Node[x.children[d] for x in nd]
+    for (d, ch) in enumerate(nd.children)
         n = cg.dims[d]
         pol = cg.boundary[d]
-        if _de_exact_subscript(ctx, ch isa _E._Node ? ch : ch[1])
-            push!(subs, _de_sub_host(ctx, cg, d, ch))
+        if _de_exact_subscript(ctx, ch)
+            push!(subs, _E._const_gather_sub(cg, d, _de_host_subscript(ctx, ch)))
             push!(wraps, :none)
             continue
         end
-        # The extremes as the interpreter rounds them (`_runtime_sub`: halves
-        # away from zero).
-        inside_axis(r) = r !== nothing &&
-            1 <= round(r[1], RoundNearestTiesAway) && round(r[2], RoundNearestTiesAway) <= n
-        r = _de_sub_range(ctx, fr, ch)
-        if pol === :live && fr isa _DEKernelFrame && !inside_axis(r)
+        r = _de_subrange(ctx, fr, ch)
+        if pol === :live && fr isa _DEKernelFrame && !_de_cg_inside(r, n)
             # Merging can hide correlations between frozen subscripts in one
             # lane. Check their original ranges before refusing the gather.
             for i in eachindex(fr.plan.out_slots)
                 r = _de_subrange(ctx, fr, ch, i)
-                inside_axis(r) || break
+                _de_cg_inside(r, n) || break
             end
         end
         r === nothing && _de_refuse(
@@ -251,18 +226,21 @@ function _de_cgather(
                 "one (`_runtime_sub`), which the array's boundary policy raises " *
                 "at run time; a compiled program has no channel to report it."
         )
-        inside = inside_axis(r)
-        wrapping = n >= 1 && (pol === :periodic || pol === :clamp)
-        (inside || wrapping) || _de_refuse(
+        inside = _de_cg_inside(r, n)
+        (inside || _de_cg_wraps(n, pol)) || _de_refuse(
             ctx,
             "a read of $nm at a computed subscript",
             "the subscript on dimension $d can take values in [$(r[1]), $(r[2])], " *
                 "outside 1..$n, where the `$(pol)` boundary policy raises at run time; " *
                 "a compiled program has no channel to report it."
         )
-        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_sub_walk(ctx, fr, ch)))
+        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_walk(ctx, fr, ch)))
         push!(wraps, inside ? :none : pol)
     end
+    return _de_cg_emit(ctx, cg, subs, wraps, src)
+end
+
+function _de_cg_emit(ctx::_DECtx, cg::_E._ConstGatherArray, subs, wraps, src = nothing)::_DEVal
     if isempty(subs)
         return src === nothing ? _de_const(ctx, cg.flat[1]) : _de_slice(ctx, src, 1, 1; why = :call_array)
     end
