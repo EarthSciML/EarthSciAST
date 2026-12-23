@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -501,4 +502,65 @@ func TestSiblingShapeRetryOrder(t *testing.T) {
 		},
 	})
 	require.Equal(t, []string{"lev"}, shapes["out"])
+}
+
+// outer(q) returns q + free(), and free() reads the component's own array q.
+// Binding outer's parameter to a scalar leaves that read an array, so a lifted
+// component may not read the result by its bare name.
+func TestLiftedReadOfAShadowedFreeArrayIsRefused(t *testing.T) {
+	models := func(bound string) map[string]any {
+		return map[string]any{
+			"Shared": map[string]any{
+				"variables": map[string]any{
+					"q": map[string]any{"shape": []any{"lev"}}, "c": map[string]any{"type": "parameter"}, "out": map[string]any{},
+				},
+				"operators": map[string]any{
+					"free":  map[string]any{"params": []any{}, "body": bound},
+					"outer": map[string]any{"params": []any{"q"}, "body": map[string]any{"op": "+", "args": []any{"q", spanCall("free", nil)}}},
+				},
+				"equations": []any{map[string]any{"lhs": "out", "rhs": spanCall("outer", map[string]any{"q": "c"})}},
+			},
+			"Reader": map[string]any{"equations": []any{map[string]any{"lhs": "r", "rhs": "Shared.out"}}},
+		}
+	}
+	lifted := map[string]bool{"Reader": true}
+	require.Error(t, refuseLiftedSiblingReads(models("q"), lifted))
+	require.NoError(t, refuseLiftedSiblingReads(models("c"), lifted))
+}
+
+// An expanded definition repeats its argument by sharing it, so an expression
+// nested n deep has n nodes and 2^n paths. Inference must follow the nodes.
+func TestLiftedShapeWorkFollowsSharedNodes(t *testing.T) {
+	infer := func(depth int) (bytes uint64) {
+		var rhs any = "x"
+		for i := 0; i < depth; i++ {
+			rhs = spanCall("double", map[string]any{"a": rhs})
+		}
+		component := map[string]any{
+			"variables": map[string]any{"x": map[string]any{}, "y": map[string]any{}},
+			"operators": map[string]any{"double": map[string]any{
+				"params": []any{"a"}, "body": map[string]any{"op": "+", "args": []any{"a", "a"}},
+			}},
+			"equations": []any{
+				map[string]any{"lhs": map[string]any{"op": "D", "args": []any{"x"}, "wrt": "t"}, "rhs": rhs},
+				map[string]any{"lhs": "y", "rhs": rhs},
+			},
+		}
+		expandDocument(map[string]any{"models": map[string]any{"lift": component}})
+		lift := mountLift{shapes: mountLiftVariables{}}
+		var equations []mountLiftEquation
+		collectMountLift(component, "", lift.shapes, &equations)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		lift.inferShapes(equations)
+		runtime.ReadMemStats(&after)
+		require.Nil(t, lift.shapes["y"])
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	shallow := infer(6)
+	for _, depth := range []int{12, 18} {
+		require.Less(t, infer(depth), 8*shallow, "depth %d", depth)
+	}
+	// 2^60 paths: this ends only if no shared node is walked twice.
+	infer(60)
 }

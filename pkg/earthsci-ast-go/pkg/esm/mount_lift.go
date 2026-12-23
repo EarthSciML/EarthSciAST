@@ -406,19 +406,33 @@ func (d spanDefinitions) collect(raw any, out *spanReads) {
 	}
 }
 
-func (l mountLift) span(raw any, scope string, axes, missing *[]string) bool {
+// spanWalk is what one visit of an equation finds: the axes its result spans
+// and the variables whose shapes are not known yet. An expanded expression
+// shares its repeated parts, so each node is walked once.
+type spanWalk struct {
+	axes, missing []string
+	nodes         map[uintptr]bool
+	awaited       map[string]bool
+}
+
+func (l mountLift) span(raw any, scope string, walk *spanWalk) bool {
 	switch node := raw.(type) {
 	case string:
 		if key, ok := l.shapes.resolve(scope, node); ok {
 			shape := l.shapes[key]
-			if shape == nil {
-				*missing = append(*missing, key)
+			if shape == nil && !walk.awaited[key] {
+				walk.awaited[key] = true
+				walk.missing = append(walk.missing, key)
 			}
 			for _, axis := range shape {
-				addName(axes, axis)
+				addName(&walk.axes, axis)
 			}
 		}
 	case map[string]any:
+		if walk.nodes[mapPtr(node)] {
+			return true
+		}
+		walk.nodes[mapPtr(node)] = true
 		op, _ := node["op"].(string)
 		if op == "faq" {
 			for _, output := range liftStrings(node["output_idx"]) {
@@ -426,13 +440,13 @@ func (l mountLift) span(raw any, scope string, axes, missing *[]string) bool {
 				if axis == "" {
 					return false
 				}
-				addName(axes, axis)
+				addName(&walk.axes, axis)
 			}
 		}
 		if isScalarOperator(op) {
 			args, _ := node["args"].([]any)
 			for _, arg := range args {
-				if !l.span(arg, scope, axes, missing) {
+				if !l.span(arg, scope, walk) {
 					return false
 				}
 			}
@@ -480,7 +494,6 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) int {
 	waiting := map[string][]int{}
 	pending := make([]int, len(equations))
 	var retries shapeRetries
-	var missing []string
 	visits := 0
 	for visits < len(equations) || len(retries) > 0 {
 		pass, i := 0, visits
@@ -495,19 +508,18 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) int {
 		if !ok || l.shapes[key] != nil {
 			continue
 		}
-		axes := []string{}
-		missing = missing[:0]
-		if !l.span(eq.raw["rhs"], eq.scope, &axes, &missing) {
+		walk := spanWalk{axes: []string{}, nodes: map[uintptr]bool{}, awaited: map[string]bool{}}
+		if !l.span(eq.raw["rhs"], eq.scope, &walk) {
 			continue
 		}
-		if len(missing) > 0 {
-			pending[i] = len(missing)
-			for _, input := range missing {
+		if len(walk.missing) > 0 {
+			pending[i] = len(walk.missing)
+			for _, input := range walk.missing {
 				waiting[input] = append(waiting[input], i)
 			}
 			continue
 		}
-		l.shapes[key] = axes
+		l.shapes[key] = walk.axes
 		for _, dependent := range waiting[key] {
 			pending[dependent]--
 			if pending[dependent] == 0 {
