@@ -1936,6 +1936,82 @@ pub(crate) fn document_coordinate_names(esm_file: &EsmFile) -> HashSet<String> {
     names
 }
 
+/// The species, sorted by qualified name, that an explicit `D(X)` equation of
+/// a model and a reaction both determine (esm-libraries-spec §4.7.5, "Conflict
+/// detection"). A species is exempt when one `operator_compose` entry names both
+/// the top-level component that holds the equation and the species' top-level
+/// reaction system: that entry sums the two right-hand sides.
+pub(crate) fn conflicting_derivative_species(esm_file: &EsmFile) -> Vec<String> {
+    use crate::types::{TreeOrder, component_tree};
+    let mut reacting: HashSet<String> = HashSet::new();
+    for (name, rs) in esm_file.reaction_systems.iter().flatten() {
+        for node in component_tree(rs, name, "", TreeOrder::Declared) {
+            for reaction in &node.component.reactions {
+                let sides = [&reaction.substrates, &reaction.products];
+                for entry in sides.into_iter().flatten().flatten() {
+                    reacting.insert(format!("{}.{}", node.path, entry.species));
+                }
+            }
+        }
+    }
+    let composed: Vec<&Vec<String>> = esm_file
+        .coupling
+        .iter()
+        .flatten()
+        .filter_map(|entry| match entry {
+            crate::CouplingEntry::OperatorCompose { systems, .. } => Some(systems),
+            _ => None,
+        })
+        .collect();
+    let mut conflicting = std::collections::BTreeSet::new();
+    for (holder, model) in esm_file.models.iter().flatten() {
+        for node in component_tree(model, holder, "", TreeOrder::Declared) {
+            for eq in &node.component.equations {
+                let Some(name) = crate::flatten::extract_ddt_dependent(&eq.lhs) else {
+                    continue;
+                };
+                let species = if name.contains('.') {
+                    name
+                } else {
+                    format!("{}.{name}", node.path)
+                };
+                let system = species.split('.').next().unwrap_or_default();
+                let summed = composed
+                    .iter()
+                    .any(|s| s.contains(holder) && s.iter().any(|n| n == system));
+                if reacting.contains(&species) && !summed {
+                    conflicting.insert(species);
+                }
+            }
+        }
+    }
+    conflicting.into_iter().collect()
+}
+
+/// `conflicting_derivative` (esm-libraries-spec §4.7.5), the check flatten
+/// makes. It spans two top-level blocks, so it is reported at the document
+/// root. A document with a `coupling_import` is left to flatten: the library
+/// may supply the exempting `operator_compose`.
+pub(crate) fn conflicting_derivative_errors(esm_file: &EsmFile) -> Vec<StructuralError> {
+    let imports =
+        |e: &crate::CouplingEntry| matches!(e, crate::CouplingEntry::CouplingImport { .. });
+    if esm_file.coupling.iter().flatten().any(imports) {
+        return Vec::new();
+    }
+    conflicting_derivative_species(esm_file)
+        .into_iter()
+        .map(|name| StructuralError {
+            path: String::new(),
+            code: StructuralErrorCode::ConflictingDerivative,
+            message: format!(
+                "Species '{name}' has both an explicit derivative equation and a reaction \
+                 contribution"
+            ),
+            details: serde_json::json!({}),
+        })
+        .collect()
+}
+
 /// The document's independent variable — `domain.independent_variable`, or `t`.
 pub(crate) fn independent_variable(esm_file: &EsmFile) -> String {
     esm_file

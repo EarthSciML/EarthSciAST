@@ -1458,6 +1458,19 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
     // Mirrors Julia's `_check_variable_map_units` (coupling_apply.jl), run before
     // collection so an incoherent identity map fails fast.
     check_variable_map_units(file)?;
+    // esm-libraries-spec §4.7.5: a species a model equation and a reaction both
+    // determine.
+    let species = crate::structural::conflicting_derivative_species(file);
+    if !species.is_empty() {
+        return Err(FlattenError::ConflictingDerivative {
+            message: format!(
+                "Conflicting derivative for species {species:?}: both an explicit D(X, t) \
+                 equation and a reaction contribution, with no operator_compose entry naming \
+                 the two components"
+            ),
+            species,
+        });
+    }
     // esm-spec §10.2: every `translate` endpoint names a variable. Runs over
     // the expanded coupling, so a library's endpoints are judged here, after
     // `coupling_import` substituted its roles.
@@ -4976,7 +4989,7 @@ fn reject_spatial_operators(expr: &Expr) -> Result<(), FlattenError> {
 /// so that esm-spec §4.2's default applies: an ABSENT `wrt` MEANS `t`. Testing
 /// `wrt != Some("t")` instead made a `D(X)` LHS invisible to the conflicting-
 /// derivative check and to the pointwise lift (EarthSciAST#407).
-fn extract_ddt_dependent(lhs: &Expr) -> Option<String> {
+pub(crate) fn extract_ddt_dependent(lhs: &Expr) -> Option<String> {
     let Expr::Operator(node) = lhs else {
         return None;
     };

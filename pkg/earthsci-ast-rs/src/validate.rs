@@ -240,6 +240,9 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
         structural_errors.extend(crate::structural::declaration_name_errors(esm_file));
         // esm-spec §4.9.1.4: a model and a reaction system sharing a key.
         structural_errors.extend(crate::structural::duplicate_component_key_errors(esm_file));
+        // esm-libraries-spec §4.7.5: a species a model equation and a reaction
+        // both determine.
+        structural_errors.extend(crate::structural::conflicting_derivative_errors(esm_file));
     }
     let mut unit_warnings = Vec::new();
 

@@ -41,6 +41,8 @@ def expect_failure(adapter, fixture, code, *names):
 # Invalid documents inside the flattener's scope, each refused with a
 # code `tests/invalid/expected_errors.json` pins for it.
 INVALID_DOCUMENTS = (
+    "conflicting_derivative.esm",
+    "conflicting_derivative_separate_composes.esm",
     "circular_coupling.esm",
     "circular_coupling_subsystem.esm",
     "data_source_undefined_reference.esm",

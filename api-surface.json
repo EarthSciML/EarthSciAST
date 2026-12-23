@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1097,
+    "symbols": 1098,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 388,
       "typescript": 244,
       "python": 282,
       "rust": 461,
-      "go": 487
+      "go": 488
     },
     "by_tier": {
-      "extension": 775,
+      "extension": 776,
       "stable": 322
     }
   },
@@ -3615,6 +3615,14 @@
         "python": "ERROR_CODES",
         "rust": "ERROR_CODES",
         "typescript": "ERROR_CODES"
+      }
+    },
+    {
+      "name": "error_conflicting_derivative",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorConflictingDerivative"
       }
     },
     {

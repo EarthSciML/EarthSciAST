@@ -4129,6 +4129,45 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
     return flat
 
 
+def conflicting_derivative_species(
+    esm_file: EsmFile, coupling_entries: Iterable[CouplingEntry]
+) -> list[str]:
+    """The species, sorted by qualified name, that an explicit ``D(X)`` equation
+    of a model and a reaction both determine (esm-libraries-spec §4.7.5,
+    "Conflict detection"). A species is exempt when one ``operator_compose``
+    entry names both the top-level component that holds the equation and the
+    species' top-level reaction system: that entry sums the two right-hand sides.
+    """
+    explicit: set[tuple[str, str]] = set()
+    reacting: set[str] = set()
+
+    def walk(component: Any, prefix: str, top: str) -> None:
+        if isinstance(component, Model):
+            for eq in component.equations:
+                name = _d_target(eq.lhs)
+                if name is not None:
+                    explicit.add((name if "." in name else f"{prefix}.{name}", top))
+        elif isinstance(component, ReactionSystem):
+            for reaction in component.reactions:
+                reacting.update(f"{prefix}.{s}" for s in (*reaction.reactants, *reaction.products))
+        else:
+            return  # an unresolved mount
+        for key, child in component.subsystems.items():
+            walk(child, f"{prefix}.{key}", top)
+
+    for name, component in (*esm_file.models.items(), *esm_file.reaction_systems.items()):
+        walk(component, name, name)
+    composed = [set(e.systems) for e in coupling_entries if isinstance(e, OperatorComposeCoupling)]
+    return sorted(
+        {
+            species
+            for species, top in explicit
+            if species in reacting
+            and not any({top, _top_component(species)} <= systems for systems in composed)
+        }
+    )
+
+
 def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedSystem:
     """:func:`flatten` without the closing balance count, for ``esm_problem``,
     which runs its more specific refusals first and counts afterwards."""
@@ -4164,6 +4203,12 @@ def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedS
     # two variables with declared, non-empty, different units (spec §4.7.6). Runs
     # over the expanded coupling list so imported edges are checked too.
     _check_variable_map_units(esm_file, coupling_entries)
+    conflicting = conflicting_derivative_species(esm_file, coupling_entries)
+    if conflicting:
+        raise ConflictingDerivativeError(
+            "species with both an explicit derivative equation and a reaction contribution: "
+            f"{', '.join(conflicting)} (esm-libraries-spec §4.7.5)"
+        )
 
     # Step 0c: every `translate` endpoint names a declared variable (esm-spec
     # §10.2), imported edges included.

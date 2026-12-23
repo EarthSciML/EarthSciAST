@@ -52,6 +52,80 @@ type ConflictingDerivativeError struct{ Message string }
 
 func (e *ConflictingDerivativeError) Error() string { return e.Message }
 
+// conflictingDerivativeSpecies returns the species, sorted by qualified name,
+// that an explicit `D(X)` equation of a model and a reaction both determine
+// (esm-libraries-spec §4.7.5, "Conflict detection"). A species is exempt when
+// one `operator_compose` entry of coupling names both the top-level component
+// that holds the equation and the species' top-level reaction system: that
+// entry sums the two right-hand sides.
+func conflictingDerivativeSpecies(file *ESMFile, coupling []CouplingEntry) []string {
+	type explicit struct{ species, holder string }
+	var derivatives []explicit
+	reacting := map[string]bool{}
+	var walkModel func(model *Model, path, holder string)
+	var walkReactions func(rs *ReactionSystem, path string)
+	walkSubsystems := func(subsystems map[string]any, path, holder string) {
+		for key, raw := range subsystems {
+			if isReactionSystemMap(subsystemObject(raw)) {
+				if rs, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
+					walkReactions(&rs, path+"."+key)
+				}
+			} else if model, ok := decodeSubsystemAs[Model](raw); ok {
+				walkModel(&model, path+"."+key, holder)
+			}
+		}
+	}
+	walkModel = func(model *Model, path, holder string) {
+		for _, eq := range model.Equations {
+			node, ok := asExprNode(eq.LHS)
+			if !ok || node.Op != "D" || len(node.Args) == 0 {
+				continue
+			}
+			name, ok := node.Args[0].(string)
+			if !ok {
+				continue
+			}
+			if !strings.Contains(name, ".") {
+				name = path + "." + name
+			}
+			derivatives = append(derivatives, explicit{name, holder})
+		}
+		walkSubsystems(model.Subsystems, path, holder)
+	}
+	walkReactions = func(rs *ReactionSystem, path string) {
+		for _, reaction := range rs.Reactions {
+			for _, side := range [][]SubstrateProduct{reaction.Substrates, reaction.Products} {
+				for _, entry := range side {
+					reacting[path+"."+entry.Species] = true
+				}
+			}
+		}
+		walkSubsystems(rs.Subsystems, path, path)
+	}
+	for name, model := range file.Models {
+		walkModel(&model, name, name)
+	}
+	for name, rs := range file.ReactionSystems {
+		walkReactions(&rs, name)
+	}
+
+	conflicting := map[string]bool{}
+	for _, d := range derivatives {
+		if !reacting[d.species] {
+			continue
+		}
+		system, _, _ := strings.Cut(d.species, ".")
+		composed := slices.ContainsFunc(coupling, func(entry CouplingEntry) bool {
+			compose, ok := entry.(OperatorComposeCoupling)
+			return ok && slices.Contains(compose.Systems[:], d.holder) && slices.Contains(compose.Systems[:], system)
+		})
+		if !composed {
+			conflicting[d.species] = true
+		}
+	}
+	return sortedKeys(conflicting)
+}
+
 // CoupleMultiplicativeNoTendencyError reports that a `couple` connector equation
 // applies the `multiplicative` transform to a target with no `D(to)` equation in
 // the flattened system (esm-spec §10.3, esm-libraries-spec §4.7.2).
@@ -3411,6 +3485,11 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	preflight.Coupling = coupling
 	if err := unresolvedReferenceError(&preflight); err != nil {
 		return nil, err
+	}
+	if conflicting := conflictingDerivativeSpecies(file, coupling); len(conflicting) > 0 {
+		return nil, &ConflictingDerivativeError{Message: fmt.Sprintf(
+			"flatten: species with both an explicit derivative equation and a reaction contribution: %s (esm-libraries-spec §4.7.5)",
+			strings.Join(conflicting, ", "))}
 	}
 	components, order, err := collectComponents(file)
 	if err != nil {

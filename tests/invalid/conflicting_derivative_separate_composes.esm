@@ -1,0 +1,109 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ConflictingDerivativeSeparateComposes",
+    "description": "`Loss` writes `D(Chem.O3)` and reaction R1 consumes O3. Two `operator_compose` entries name `Loss` and `Chem`, but no one entry names both, so nothing sums the two right-hand sides (esm-libraries-spec §4.7.5: \"An entry that names only one of them exempts nothing\")."
+  },
+  "models": {
+    "Loss": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.O3"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "Chem.O3"
+            ]
+          }
+        }
+      ]
+    },
+    "Heat": {
+      "variables": {
+        "T": {
+          "type": "unknown",
+          "units": "K",
+          "default": 290.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "T"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "O3": {
+          "units": "mol/mol",
+          "default": 4e-08
+        }
+      },
+      "parameters": {
+        "j": {
+          "units": "1/s",
+          "default": 0.01
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "O3",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": "j"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Loss",
+        "Heat"
+      ],
+      "require_match": false
+    },
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Heat"
+      ],
+      "require_match": false
+    }
+  ]
+}

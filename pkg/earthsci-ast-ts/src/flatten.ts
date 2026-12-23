@@ -109,6 +109,7 @@ import {
   referenceScopeIndex,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
+import { conflictingDerivativeSpecies } from './validate/coupling-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
 import type { StructuralError } from './validate/types.js'
 import { inlineModelAt, validateDataSourceExpressions } from './validate/coupling-checks.js'
@@ -4162,6 +4163,13 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // Preflight: reject an `identity` variable_map bridging different declared
   // units (§4.7.6). Runs over the expanded list so imported edges are checked.
   checkVariableMapUnits(file, couplingEntries)
+  const conflicting = conflictingDerivativeSpecies(file, couplingEntries)
+  if (conflicting.length > 0) {
+    throw new ConflictingDerivativeError(
+      'species with both an explicit derivative equation and a reaction contribution: ' +
+        `${conflicting.join(', ')} (esm-libraries-spec §4.7.5)`,
+    )
+  }
 
   // 1. Collect every component into a per-system bag of variables + equations.
   const { components, sourceSystems } = collectComponents(file)

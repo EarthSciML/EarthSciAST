@@ -179,7 +179,7 @@ diagnostic_code_registry! {
     /// §11.4.3, esm-libraries-spec §4.7.5): two explicit initial conditions
     /// that set the same cell, or a reaction-generated and an explicit
     /// `D(x)` with no `operator_compose` merge.
-    CONFLICTING_DERIVATIVE = "conflicting_derivative";
+    CONFLICTING_DERIVATIVE = "conflicting_derivative" => ConflictingDerivative;
     /// esm 2.5.0 (esm-spec §11.4.3 "Balance"): the initialization system is
     /// over- or under-determined, or no assignment of one equation to each
     /// unknown exists. At build; `validate` reports document-level

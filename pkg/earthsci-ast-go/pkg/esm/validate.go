@@ -604,6 +604,7 @@ func collectStructuralErrors(file *ESMFile) []StructuralError {
 	s.validateCouplingReferences()
 	s.validateImportedCouplingEdges()
 	s.validateSubsystemRefs()
+	s.validateConflictingDerivatives()
 	s.validateCircularReferences()
 	// esm-spec §6.3.2: bounds on every model and inline-subsystem variable.
 	s.validateVariableBounds(false)
@@ -618,6 +619,25 @@ func collectStructuralErrors(file *ESMFile) []StructuralError {
 	s.validateDuplicateNodeIDs()
 
 	return s.errors
+}
+
+// validateConflictingDerivatives reports `conflicting_derivative`
+// (esm-libraries-spec §4.7.5), the check Flatten makes. It spans two top-level
+// blocks, so it is reported at the document root. A document with a
+// `coupling_import` is left to Flatten: the library may supply the exempting
+// `operator_compose`.
+func (s *structuralScan) validateConflictingDerivatives() {
+	if hasCouplingImport(s.file.Coupling) {
+		return
+	}
+	for _, name := range conflictingDerivativeSpecies(s.file, s.file.Coupling) {
+		s.addErr(StructuralError{
+			Path:    "",
+			Code:    ErrorConflictingDerivative,
+			Message: fmt.Sprintf("Species '%s' has both an explicit derivative equation and a reaction contribution", name),
+			Details: map[string]any{},
+		})
+	}
 }
 
 // validateDuplicateNodeIDs reports `duplicate_node_id` at EVERY expression node

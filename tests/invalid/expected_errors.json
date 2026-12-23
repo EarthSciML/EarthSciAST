@@ -5327,5 +5327,40 @@
     ],
     "is_valid": false,
     "notes": "A bare name in a subsystem's equation names a variable of that subsystem only (esm-spec \u00a74.6); the parent's `vmax` is not in scope."
+  },
+  "conflicting_derivative.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/Loss",
+        "code": "equation_count_mismatch",
+        "message": "Number of equations (1) does not match number of unknowns (0)",
+        "details": {
+          "unknowns": [],
+          "equations": 1
+        }
+      },
+      {
+        "path": "",
+        "code": "conflicting_derivative",
+        "message": "Species 'Chem.O3' has both an explicit derivative equation and a reaction contribution",
+        "details": {}
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-libraries-spec \u00a74.7.5, 'Conflict detection': no species is both the left-hand side of an explicit `D(X, t)` equation of a model and a reactant or product of a reaction. It spans two top-level blocks, so it is reported at the document root. The equation-count finding is independent: `Loss` writes an equation and declares no unknown."
+  },
+  "conflicting_derivative_separate_composes.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "",
+        "code": "conflicting_derivative",
+        "message": "Species 'Chem.O3' has both an explicit derivative equation and a reaction contribution",
+        "details": {}
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-libraries-spec \u00a74.7.5: a species is exempt only when ONE `operator_compose` entry names both the component holding the equation and the species' reaction system. Here one entry names `Loss` and another names `Chem`, which exempts nothing."
   }
 }
