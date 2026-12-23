@@ -6626,6 +6626,11 @@ fn index_array_leaves_by_loops(
                         });
                         return wrap(Expr::Variable(name), loops.iter().collect());
                     }
+                    // Keep output axes available for equality scatter. A scalar
+                    // reduction per cell would scan the entire contracted box.
+                    if spec.filter.is_some() && !spec.contract_names.is_empty() {
+                        return wrap(expr.clone(), loops.iter().collect());
+                    }
                     if !node.args.iter().all(|a| matches!(a, Expr::Variable(_))) {
                         return wrap(expr.clone(), loops.iter().collect());
                     }
