@@ -7,7 +7,7 @@ region an equation writes"). `Esm/Flatten/Regions.lean` decides the cover. -/
 namespace Adapter.Flatten.Regions
 
 open Esm.Document (Json)
-open Esm.Flatten.Regions (Interval Subscript Target Region Box)
+open Esm.Flatten.Regions (Interval Axis Subscript Target Region Box stepped)
 open Esm.Rewrite.Imports (Entries entries get string?)
 
 private def integer? : Json → Option Int
@@ -20,21 +20,28 @@ def axis? (indexSets : Entries) (name : String) : Option Interval := do
   guard ((get declaration "kind" >>= string?) == some "interval")
   return (1, ← get declaration "size" >>= integer?)
 
-private def range? (indexSets : Entries) : Json → Option Interval
-  | .arr [start, stop] => return (← integer? start, ← integer? stop)
-  | .arr [start, .num (.int 1), stop] => return (← integer? start, ← integer? stop)
-  | .obj [("from", .str name)] => axis? indexSets name
+private def range? (indexSets : Entries) : Json → Option Axis
+  | .arr [start, stop] => do stepped (← integer? start) 1 (← integer? stop)
+  | .arr [start, step, stop] => do stepped (← integer? start) (← integer? step) (← integer? stop)
+  | .obj [("from", .str name)] => do
+    let (start, stop) ← axis? indexSets name
+    return { start, stop }
   | _ => none
 
-private def subscript? : Json → Option Subscript
+/-- A subscript of an element outside a `faq`. -/
+private def literal? : Json → Option Subscript
   | .num (.int value) => some (.literal value)
+  | _ => none
+
+/-- A subscript under a `faq`: an output symbol, shifted by an integer. -/
+private def subscript? : Json → Option Subscript
   | .str symbol => some (.shifted symbol 0)
   | node => do
-    let .arr [.str symbol, .num (.int offset)] ← get node "args" | none
-    match get node "op" >>= string? with
-    | some "+" => return .shifted symbol offset
-    | some "-" => return .shifted symbol (-offset)
-    | _ => none
+    match get node "op" >>= string?, ← get node "args" with
+    | some "+", .arr [.str symbol, .num (.int offset)]
+    | some "+", .arr [.num (.int offset), .str symbol] => return .shifted symbol offset
+    | some "-", .arr [.str symbol, .num (.int offset)] => return .shifted symbol (-offset)
+    | _, _ => none
 
 private def isWhole : Json → Bool
   | .str _ => true
@@ -45,7 +52,8 @@ private def underDerivative (node : Json) : Json :=
   | some "D", some (.arr [operand]) => operand
   | _, _ => node
 
-private def element? (output : List (String × Interval)) (node : Json) : Option Target := do
+private def element? (output : List (String × Axis)) (subscript? : Json → Option Subscript)
+    (node : Json) : Option Target := do
   let node := underDerivative node
   guard ((get node "op" >>= string?) == some "index")
   let .arr (operand :: subscripts) ← get node "args" | none
@@ -54,7 +62,7 @@ private def element? (output : List (String × Interval)) (node : Json) : Option
 
 private def target? (indexSets : Entries) (lhs : Json) : Option Target := do
   if isWhole (underDerivative lhs) then return .whole
-  if (get lhs "op" >>= string?) != some "faq" then return ← element? [] lhs
+  if (get lhs "op" >>= string?) != some "faq" then return ← element? [] literal? lhs
   -- A filter or a join leaves elements out, and a contracted symbol reduces.
   guard (["filter", "join", "key"].all fun field => (get lhs field).isNone)
   let .arr output ← get lhs "output_idx" | none
@@ -63,7 +71,7 @@ private def target? (indexSets : Entries) (lhs : Json) : Option Target := do
   let output ← output.mapM fun symbol => do
     let symbol ← string? symbol
     return (symbol, ← range? indexSets (← ranges.lookup symbol))
-  element? output (← get lhs "expr")
+  element? output subscript? (← get lhs "expr")
 
 /-- The region a left-hand side writes. -/
 def region (indexSets : Entries) (lhs : Json) : Region :=

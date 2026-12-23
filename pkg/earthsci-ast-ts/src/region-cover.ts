@@ -8,9 +8,9 @@
  * cover; the flatten-time balance ({@link checkFlattenedBalance} in
  * `flatten.ts`) turns a finding into `equation_count_mismatch`.
  *
- * A region is a BOX: one closed integer interval per axis. Every check here
- * works on boxes, never on elements, so its cost does not grow with the extent
- * of the array.
+ * A region is a BOX: one integer range per axis, with a step. Every check here
+ * works on the ranges' ends and steps, never on elements, so its cost does not
+ * grow with the extent of the array.
  */
 
 import { isExprNode } from './expression.js'
@@ -18,8 +18,12 @@ import { isFloatLit, numericValue } from './numeric-literal.js'
 import type { Expression, ExpressionNode } from './types.js'
 import { lhsAssignmentTarget } from './validate/expr-utils.js'
 
-/** A closed integer interval `[lo, hi]`, `lo <= hi`. */
-export type Interval = readonly [number, number]
+/**
+ * The indices `lo, lo + step, …, hi` along one axis, as `[lo, hi, step]`: `hi` is
+ * one of them, `step` is positive, and it is 1 when there is a single index.
+ * Empty when `hi < lo`.
+ */
+export type Interval = readonly [number, number, number]
 
 /** One interval per axis. */
 export type Box = readonly Interval[]
@@ -66,7 +70,7 @@ function stripD(e: Expression): Expression {
  * - a `faq` whose `expr` is `index(u, …)` (or its `D`), each subscript an output
  *   index `s`, `s + c` (or `c + s`) or `s - c` (`c` an integer literal), every
  *   output index used exactly once, each ranging over `[start, stop]`,
- *   `[start, 1, stop]` or `{"from": <interval index set>}` without `of`: a box
+ *   `[start, step, stop]` or `{"from": <interval index set>}` without `of`: a box
  *   (empty when a range's start is past its stop).
  *
  * Any other `index` or `faq` form (a `filter`, `join`, `key` or `reduce` on the
@@ -113,7 +117,7 @@ function indexWrite(
 
 function pointInterval(sub: Expression): Interval | undefined {
   const k = integerLiteral(sub)
-  return k === undefined ? undefined : [k, k]
+  return k === undefined ? undefined : [k, k, 1]
 }
 
 /** A subscript `s`, `s + c`, `c + s` or `s - c`, as `[s, c]` (`[s, -c]` for `s - c`). */
@@ -132,6 +136,15 @@ function shiftedIndex(sub: Expression): [string, number] | undefined {
   return undefined
 }
 
+/** The indices of `[start, step, stop]`, or `undefined` for a zero step. */
+function steppedInterval(start: number, step: number, stop: number): Interval | undefined {
+  if (step === 0) return undefined
+  const count = Math.floor((stop - start) / step) + 1
+  if (count <= 1) return [start, count === 1 ? start : start - 1, 1]
+  const last = start + (count - 1) * step
+  return [Math.min(start, last), Math.max(start, last), Math.abs(step)]
+}
+
 /** The interval an output index ranges over, when it is one of the analysable forms. */
 function rangeInterval(
   range: unknown,
@@ -140,15 +153,15 @@ function rangeInterval(
   if (Array.isArray(range)) {
     const ends = range.map(integerLiteral)
     if (ends.some((v) => v === undefined)) return undefined
-    if (ends.length === 2) return [ends[0]!, ends[1]!]
-    if (ends.length === 3 && ends[1] === 1) return [ends[0]!, ends[2]!]
+    if (ends.length === 2) return steppedInterval(ends[0]!, 1, ends[1]!)
+    if (ends.length === 3) return steppedInterval(ends[0]!, ends[1]!, ends[2]!)
     return undefined
   }
   if (typeof range !== 'object' || range === null) return undefined
   const { from, ...rest } = range as { from?: unknown }
   if (typeof from !== 'string' || Object.keys(rest).length > 0) return undefined
   const size = intervalSize(indexSets[from])
-  return size === undefined ? undefined : [1, size]
+  return size === undefined ? undefined : [1, size, 1]
 }
 
 /** The size of an `interval` index set, when it is a known integer. */
@@ -182,7 +195,7 @@ function faqRegion(
     used.add(s)
     const interval = rangeInterval(ranges[s], indexSets)
     if (interval === undefined) return UNANALYSABLE
-    box.push([interval[0] + c, interval[1] + c])
+    box.push([interval[0] + c, interval[1] + c, interval[2]])
   }
   // Every output index must be a subscript, or the `faq` writes one element
   // once per value of the missing index.
@@ -247,13 +260,14 @@ export function checkCover(
 
   const space: Interval[] =
     declaredExtents !== undefined
-      ? declaredExtents.map((n) => [1, n] as Interval)
+      ? declaredExtents.map((n) => [1, n, 1] as Interval)
       : Array.from({ length: rank }, (_, d): Interval =>
           boxes.length === 0
-            ? [1, 1]
+            ? [1, 1, 1]
             : [
                 boxes.reduce((m, b) => Math.min(m, b.box[d]![0]), Infinity),
                 boxes.reduce((m, b) => Math.max(m, b.box[d]![1]), -Infinity),
+                1,
               ],
         )
   for (const { equation, box } of boxes) {
@@ -281,16 +295,86 @@ export function checkCover(
 
   // Disjoint boxes inside the space cover it exactly when their volumes sum to
   // its volume.
-  const volume = (box: readonly Interval[]): number =>
-    box.reduce((v, [lo, hi]) => v * (hi - lo + 1), 1)
   const covered = boxes.reduce((v, b) => v + volume(b.box), 0)
   if (covered >= volume(space)) return undefined
-  const element = uncoveredElement(
+  const element = firstUncovered(
     boxes.map((b) => b.box),
     space,
-    0,
   )
-  return element === undefined ? undefined : { kind: 'gap', element, equations: [], space }
+  return { kind: 'gap', element, equations: [], space }
+}
+
+/** How many indices the axis holds, up to `upto` when given. */
+function count([lo, hi, step]: Interval, upto = hi): number {
+  const last = Math.min(hi, upto)
+  return last < lo ? 0 : Math.floor((last - lo) / step) + 1
+}
+
+/** The elements a box holds. */
+function volume(box: readonly Interval[]): number {
+  return box.reduce((v, axis) => v * count(axis), 1)
+}
+
+/**
+ * The boxes' extents meet; when neither has a step, so do the boxes.
+ */
+function extentsMeet(a: Box, b: Box): boolean {
+  return a.every(([lo, hi], d) => lo <= b[d]![1] && b[d]![0] <= hi)
+}
+
+/** Every axis of the box has step 1. */
+function isDense(box: Box): boolean {
+  return box.every(([, , step]) => step === 1)
+}
+
+/** `a mod m`, in `0 … m - 1`. */
+function modulo(a: bigint, m: bigint): bigint {
+  return ((a % m) + m) % m
+}
+
+/** `[gcd(a, m), x]` with `a * x ≡ gcd(a, m) (mod m)`, for positive `a`, `m`. */
+function gcdAndInverse(a: bigint, m: bigint): [bigint, bigint] {
+  let [r0, r1, x0, x1] = [a, m, 1n, 0n]
+  while (r1 !== 0n) {
+    const q = r0 / r1
+    ;[r0, r1, x0, x1] = [r1, r0 - q * r1, x1, x0 - q * x1]
+  }
+  return [r0, x0]
+}
+
+/**
+ * The smallest index two axes share. `a`'s indices are `lo + step * k`; those
+ * `b`'s step also reaches recur every least common multiple of the two steps.
+ */
+function commonIndex(a: Interval, b: Interval): number | undefined {
+  const first = Math.max(a[0], b[0])
+  const last = Math.min(a[1], b[1])
+  if (first > last) return undefined
+  if (a[2] === 1 && b[2] === 1) return first
+  // A product of two steps can pass 2^53.
+  const [lo, step, otherLo, otherStep] = [a[0], a[2], b[0], b[2]].map(BigInt) as [
+    bigint,
+    bigint,
+    bigint,
+    bigint,
+  ]
+  const [divisor, inverse] = gcdAndInverse(step, otherStep)
+  if ((otherLo - lo) % divisor !== 0n) return undefined
+  const lcm = (step / divisor) * otherStep
+  const shared = lo + step * (((otherLo - lo) / divisor) * inverse)
+  const index = BigInt(first) + modulo(shared - BigInt(first), lcm)
+  return index <= BigInt(last) ? Number(index) : undefined
+}
+
+/** The element two boxes share with the smallest index on every axis. */
+function commonElement(a: Box, b: Box): number[] | undefined {
+  const element: number[] = []
+  for (const [d, axis] of a.entries()) {
+    const index = commonIndex(axis, b[d]!)
+    if (index === undefined) return undefined
+    element.push(index)
+  }
+  return element
 }
 
 /** Certify an exact strip partition by chaining projected intervals. */
@@ -302,6 +386,7 @@ function stripsCover(boxes: readonly { box: Box }[], space: Box): boolean {
   if (axis < 0) return false
   const ends = new Map<number, number>()
   for (const { box } of boxes) {
+    if (box.some(([, , step]) => step !== 1)) return false
     if (space.some(([lo, hi], d) => d !== axis && (box[d]![0] !== lo || box[d]![1] !== hi))) {
       return false
     }
@@ -324,19 +409,22 @@ interface BoxIndex {
   readonly bounds: Box
   readonly inner: Box
   readonly earliest: number
+  /** No box in the node has a step. */
+  readonly dense: boolean
   readonly children?: readonly [BoxIndex, BoxIndex]
 }
 
 /**
  * A balanced k-d tree over lower and upper endpoints. Overlap is an orthogonal
  * query in 2d endpoint dimensions. Only nodes cut by its boundary need descent,
- * so queries visit O(n^(1 - 1/(2d))) nodes for fixed box rank d.
+ * so queries visit O(n^(1 - 1/(2d))) nodes for fixed box rank d. Two stepped
+ * boxes can interleave, so a node holding one is searched to its leaves.
  */
 function boxIndex(boxes: readonly { box: Box }[], order: number[], depth = 0): BoxIndex {
   if (order.length === 1) {
     const rank = order[0]!
     const bounds = boxes[rank]!.box
-    return { bounds, inner: bounds, earliest: rank }
+    return { bounds, inner: bounds, earliest: rank, dense: isDense(bounds) }
   }
   const rank = boxes[order[0]!]!.box.length
   const axis = depth % rank
@@ -349,28 +437,24 @@ function boxIndex(boxes: readonly { box: Box }[], order: number[], depth = 0): B
     bounds: left.bounds.map(([lo, hi], d) => [
       Math.min(lo, right.bounds[d]![0]),
       Math.max(hi, right.bounds[d]![1]),
+      1,
     ]),
     inner: left.inner.map(([lo, hi], d) => [
       Math.max(lo, right.inner[d]![0]),
       Math.min(hi, right.inner[d]![1]),
+      1,
     ]),
     earliest: Math.min(left.earliest, right.earliest),
+    dense: left.dense && right.dense,
     children: [left, right],
   }
 }
 
 function firstBefore(index: BoxIndex, box: Box, before: number): number {
-  if (
-    index.earliest >= before ||
-    !index.bounds.every(([lo, hi], d) => lo <= box[d]![1] && box[d]![0] <= hi)
-  ) {
-    return before
-  }
-  if (
-    index.children === undefined ||
-    index.inner.every(([lo, hi], d) => lo <= box[d]![1] && box[d]![0] <= hi)
-  ) {
-    return index.earliest
+  if (index.earliest >= before || !extentsMeet(index.bounds, box)) return before
+  if (index.dense && isDense(box) && extentsMeet(index.inner, box)) return index.earliest
+  if (index.children === undefined) {
+    return commonElement(index.bounds, box) === undefined ? before : index.earliest
   }
   const [left, right] = index.children
   return firstBefore(right, box, firstBefore(left, box, before))
@@ -393,7 +477,7 @@ function firstOverlap(
     const j = firstBefore(index, b.box, i)
     if (j < i) {
       const a = sorted[j]!
-      const element = a.box.map(([lo], d) => Math.max(lo, b.box[d]![0]))
+      const element = commonElement(a.box, b.box)!
       const equations = [a.equation, b.equation].sort((x, y) => x - y)
       return { kind: 'overlap', element, equations }
     }
@@ -402,48 +486,29 @@ function firstOverlap(
 }
 
 /**
- * One element of `space` (from `axis` on) that no box covers, or `undefined`
- * when the boxes cover it. The boxes are disjoint and lie inside `space`, so a
- * slab along `axis` is covered exactly when the boxes crossing it fill the
- * slab's volume on the remaining axes; the first slab that falls short holds
- * the gap, and the search recurses into it alone.
+ * The first element of `space` that none of the disjoint `boxes` inside it
+ * writes, when there is one. The shortfall of the slabs up to an index only
+ * grows with the index, so bisection finds the first slab with a gap on each
+ * axis in turn, however long the axis is.
  */
-function uncoveredElement(
-  boxes: readonly Box[],
-  space: readonly Interval[],
-  axis: number,
-): number[] | undefined {
-  if (axis === space.length) return boxes.length === 0 ? [] : undefined
-  const rest = (box: readonly Interval[]): number =>
-    box.slice(axis + 1).reduce((v, [lo, hi]) => v * (hi - lo + 1), 1)
-  const slabVolume = rest(space)
-  const [lo, hi] = space[axis]!
-  const points = new Set<number>([lo])
-  for (const b of boxes) {
-    points.add(b[axis]![0])
-    if (b[axis]![1] + 1 <= hi) points.add(b[axis]![1] + 1)
+function firstUncovered(boxes: readonly Box[], space: readonly Interval[]): number[] {
+  const element: number[] = []
+  let crossing = boxes
+  for (const [d, [first, last]] of space.entries()) {
+    const target = volume(space.slice(d + 1))
+    const projected = crossing.map((box) => [box[d]!, volume(box.slice(d + 1))] as const)
+    let lo = first
+    let hi = last
+    while (lo < hi) {
+      const mid = lo + Math.floor((hi - lo) / 2)
+      const written = projected.reduce((sum, [axis, v]) => sum + count(axis, mid) * v, 0)
+      if (written < (mid - first + 1) * target) hi = mid
+      else lo = mid + 1
+    }
+    element.push(lo)
+    crossing = crossing.filter((box) => commonIndex(box[d]!, [lo, lo, 1]) !== undefined)
   }
-  const byStart = [...boxes].sort((a, b) => a[axis]![0] - b[axis]![0])
-  const byEnd = [...boxes].sort((a, b) => a[axis]![1] - b[axis]![1])
-  const active = new Set<Box>()
-  let filled = 0
-  let i = 0
-  let j = 0
-  for (const p of [...points].sort((a, b) => a - b)) {
-    for (; i < byStart.length && byStart[i]![axis]![0] <= p; i++) {
-      active.add(byStart[i]!)
-      filled += rest(byStart[i]!)
-    }
-    for (; j < byEnd.length && byEnd[j]![axis]![1] < p; j++) {
-      active.delete(byEnd[j]!)
-      filled -= rest(byEnd[j]!)
-    }
-    if (filled < slabVolume) {
-      const tail = uncoveredElement([...active], space, axis + 1)
-      if (tail !== undefined) return [p, ...tail]
-    }
-  }
-  return undefined
+  return element
 }
 
 /** `u[2]`, `u[2, 3]`. */
@@ -451,8 +516,11 @@ export function elementName(variable: string, element: readonly number[]): strin
   return `${variable}[${element.join(', ')}]`
 }
 
-/** `u (whole)`, `u[9]`, `u[2..9]`, `u[1..3, 4]`: the region an equation writes, for messages. */
+/** `u (whole)`, `u[9]`, `u[2..9]`, `u[1..3, 4]`, `u[1..9 step 2]`: the region an equation writes, for messages. */
 export function regionName(variable: string, region: Region): string {
   if (region.kind !== 'box') return `${variable} (whole)`
-  return `${variable}[${region.box.map(([lo, hi]) => (lo === hi ? `${lo}` : `${lo}..${hi}`)).join(', ')}]`
+  const axes = region.box.map(([lo, hi, step]) =>
+    lo === hi ? `${lo}` : `${lo}..${hi}${step === 1 ? '' : ` step ${step}`}`,
+  )
+  return `${variable}[${axes.join(', ')}]`
 }

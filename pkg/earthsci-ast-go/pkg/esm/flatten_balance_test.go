@@ -101,7 +101,7 @@ func TestLargeRegionCoverQueries(t *testing.T) {
 	for i := range boxes {
 		boxes[i] = regionBox{lo: []int64{int64(i + 1)}, hi: []int64{int64(i + 1)}}
 	}
-	gap := uncoveredElement(regionBox{lo: []int64{1}, hi: []int64{size}}, boxes[:size-1], nil)
+	gap := firstUncovered(regionBox{lo: []int64{1}, hi: []int64{size}}, boxes[:size-1])
 	if len(gap) != 1 || gap[0] != size {
 		t.Fatalf("gap = %v, want [%d]", gap, size)
 	}
@@ -184,11 +184,68 @@ func TestRegionCoverTwoDimensionalGap(t *testing.T) {
 }
 
 func TestRegionCoverUnanalysableIsNotChecked(t *testing.T) {
-	// A strided range is not an analysable region: the gap it may leave is
-	// not checked, and the unknown still counts once.
-	file := regionDoc(t, true, faqLHS(`"i"`, "[1, 2, 9]"), dIndex("10"))
+	// The subscript 2*i is not an analysable form: the gap it leaves is not
+	// checked, and the unknown still counts once.
+	file := regionDoc(t, true, faqLHS(`{"op": "*", "args": [2, "i"]}`, "[1, 4]"), dIndex("10"))
 	if _, err := Flatten(file); err != nil {
 		t.Fatalf("flatten refused on the cover of an unanalysable region: %v", err)
+	}
+}
+
+func TestRegionCoverStepped(t *testing.T) {
+	odd := faqLHS(`"i"`, "[1, 2, 9]")
+	onePlus := `{"op": "+", "args": [1, "i"]}`
+	for name, even := range map[string]string{
+		"stepped": faqLHS(`"i"`, "[2, 2, 10]"),
+		"shifted": faqLHS(onePlus, "[1, 2, 10]"),
+		"falling": faqLHS(`"i"`, "[10, -2, 1]"),
+	} {
+		if _, err := Flatten(regionDoc(t, true, odd, even)); err != nil {
+			t.Errorf("%s: flatten refused an exact cover: %v", name, err)
+		}
+	}
+	_, err := Flatten(regionDoc(t, true, odd, dIndex("10")))
+	wantCoverRefusal(t, err, "Rod.u[2]", "written by no equation")
+	_, err = Flatten(regionDoc(t, true, odd, faqLHS(`"i"`, "[2, 3, 8]")))
+	wantCoverRefusal(t, err, "Rod.u[5]", "written twice", "Rod.u[1:2:9]")
+	_, err = Flatten(regionDoc(t, false, odd))
+	wantCoverRefusal(t, err, "Rod.u[2]", "written by no equation")
+}
+
+// A stepped cover is decided from starts, steps and counts, whatever its length.
+func TestRegionCoverSteppedArithmetic(t *testing.T) {
+	axis := func(start, step, stop int64) regionBox {
+		r, ok := steppedRange(start, step, stop)
+		if !ok {
+			t.Fatalf("no range [%d, %d, %d]", start, step, stop)
+		}
+		return regionBox{lo: []int64{r.lo}, hi: []int64{r.hi}, step: []int64{r.step}}
+	}
+	for start := int64(1); start <= 6; start++ {
+		for step := int64(1); step <= 4; step++ {
+			for other := int64(1); other <= 6; other++ {
+				for otherStep := int64(1); otherStep <= 4; otherStep++ {
+					a, b := axis(start, step, 12), axis(other, otherStep, 11)
+					want, meets := int64(0), false
+					for i := int64(1); i <= 12 && !meets; i++ {
+						want, meets = i, a.holds(0, i) && b.holds(0, i)
+					}
+					got, ok := commonIndex(a, b, 0)
+					if ok != meets || (ok && got != want) {
+						t.Errorf("%v and %v share %d (%v), want %d (%v)", a, b, got, ok, want, meets)
+					}
+				}
+			}
+		}
+	}
+	const size = 3_000_000_000_000
+	space := axis(1, 1, size)
+	thirds := []regionBox{axis(1, 3, size), axis(2, 3, size), axis(3, 3, size-1)}
+	if gap := firstUncovered(space, thirds); gap[0] != size {
+		t.Errorf("gap = %v, want [%d]", gap, int64(size))
+	}
+	if index, ok := commonIndex(axis(1, 1<<40, 1<<62), axis(2+(1<<41), (1<<40)+1, 1<<62), 0); ok {
+		t.Errorf("shared index %d past int64 arithmetic", index)
 	}
 }
 

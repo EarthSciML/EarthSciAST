@@ -591,7 +591,9 @@ def _check_region_covers(
         shape = unknowns[name].shape
         lifted = flat.lifted_shapes.get(name)
         space = (
-            tuple((1, extent) for extent in lifted) if lifted else declared_space(shape, index_sets)
+            tuple((1, extent, 1) for extent in lifted)
+            if lifted
+            else declared_space(shape, index_sets)
         )
         defect = cover_defect(regions, space, len(shape) if shape else None)  # type: ignore[arg-type]
         if defect is None:

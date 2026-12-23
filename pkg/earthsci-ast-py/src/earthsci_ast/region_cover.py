@@ -6,15 +6,17 @@ space exactly once. This module reads the region one left-hand side writes
 (:func:`lhs_region`), the index space a declared shape gives
 (:func:`declared_space`), and checks a set of regions against a space
 (:func:`cover_defect`) without enumerating elements: a bounding-box tree prunes overlap queries,
-and slab volumes locate a gap.
+arithmetic on starts and steps decides whether two stepped axes share an index,
+and counts of written elements locate a gap.
 
-A region is :data:`WHOLE` (the whole variable), a box (one inclusive
-``(start, stop)`` pair per axis), or ``None`` when the left-hand side is of a
-form the spec does not analyse, in which case the cover is not checked.
+A region is :data:`WHOLE` (the whole variable), a box (one :data:`Axis` per
+axis), or ``None`` when the left-hand side is of a form the spec does not
+analyse, in which case the cover is not checked.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
@@ -22,7 +24,11 @@ from typing import Any
 from .classification import _args, _field, _is_time_derivative, _op, _slot
 from .expr_walk import walk
 
-Box = tuple[tuple[int, int], ...]
+#: The indices ``lo, lo + step, …, hi`` along one axis: ``hi`` is one of them,
+#: ``step`` is positive, and it is 1 when there is a single index. Empty when
+#: ``hi < lo``.
+Axis = tuple[int, int, int]
+Box = tuple[Axis, ...]
 
 #: The region of a whole-variable left-hand side (``u``, ``D(u)``).
 WHOLE = "whole"
@@ -51,7 +57,7 @@ def lhs_region(lhs: Any, index_sets: dict[str, Any]) -> Box | str | None:
     ``u`` and ``D(u)`` write the whole variable; ``index(u, k…)`` (or its
     ``D``) with integer-literal subscripts writes one element; a ``faq`` over
     such a target whose subscripts are distinct output indices ``s``, ``s + c``
-    or ``s - c``, each ranging over ``[start, stop]``, ``[start, 1, stop]`` or
+    or ``s - c``, each ranging over ``[start, stop]``, ``[start, step, stop]`` or
     ``{"from": <interval>}``, writes a box. Every other form is unanalysable.
     """
     target = _strip_time_derivative(lhs)
@@ -63,7 +69,7 @@ def lhs_region(lhs: Any, index_sets: dict[str, Any]) -> Box | str | None:
             return None
         if not all(_int_literal(k) for k in args[1:]):
             return None
-        return tuple((k, k) for k in args[1:])
+        return tuple((k, k, 1) for k in args[1:])
     if _op(target) == "faq":
         return _faq_box(target, index_sets)
     return None
@@ -85,7 +91,7 @@ def _faq_box(node: Any, index_sets: dict[str, Any]) -> Box | None:
         return None
     ranges = _slot(node, "ranges", "ranges") or {}
     used: list[str] = []
-    box: list[tuple[int, int]] = []
+    box: list[Axis] = []
     for sub in args[1:]:
         shifted = _shifted_index(sub)
         if shifted is None or shifted[0] not in output_idx:
@@ -95,7 +101,8 @@ def _faq_box(node: Any, index_sets: dict[str, Any]) -> Box | None:
         if extent is None:
             return None
         used.append(name)
-        box.append((extent[0] + offset, extent[1] + offset))
+        lo, hi, step = extent
+        box.append((lo + offset, hi + offset, step))
     if sorted(used) != sorted(output_idx):
         return None
     return tuple(box)
@@ -127,18 +134,27 @@ def _interval_size(entry: Any) -> int | None:
     return size if _int_literal(size) else None
 
 
-def _range_extent(spec: Any, index_sets: dict[str, Any]) -> tuple[int, int] | None:
+def _stepped(start: int, step: int, stop: int) -> Axis | None:
+    """The indices of ``[start, step, stop]``, or ``None`` for a zero step."""
+    if step == 0:
+        return None
+    count = max((stop - start) // step + 1, 0)
+    last = start + (count - 1) * step
+    if count <= 1:
+        return start, last if count else start - 1, 1
+    return min(start, last), max(start, last), abs(step)
+
+
+def _range_extent(spec: Any, index_sets: dict[str, Any]) -> Axis | None:
     if isinstance(spec, (list, tuple)):
         if not all(_int_literal(v) for v in spec):
             return None
         if len(spec) == 2:
-            return spec[0], spec[1]
-        if len(spec) == 3 and spec[1] == 1:
-            return spec[0], spec[2]
-        return None
+            return _stepped(spec[0], 1, spec[1])
+        return _stepped(*spec) if len(spec) == 3 else None
     if isinstance(spec, dict) and set(spec) == {"from"} and isinstance(spec["from"], str):
         size = _interval_size(index_sets.get(spec["from"]))
-        return None if size is None else (1, size)
+        return None if size is None else (1, size, 1)
     return None
 
 
@@ -150,7 +166,7 @@ def declared_space(shape: list[str] | None, index_sets: dict[str, Any]) -> Box |
     sizes = [_interval_size(index_sets.get(axis)) for axis in shape]
     if any(size is None for size in sizes):
         return None
-    return tuple((1, size) for size in sizes)  # type: ignore[misc]
+    return tuple((1, size, 1) for size in sizes)  # type: ignore[misc]
 
 
 @dataclass(frozen=True)
@@ -186,7 +202,7 @@ def cover_defect(
     if len(ranks) > 1:
         return None
     nonempty = [
-        (i, r) for i, r in enumerate(regions) if r == WHOLE or all(lo <= hi for lo, hi in r)
+        (i, r) for i, r in enumerate(regions) if r == WHOLE or all(lo <= hi for lo, hi, _ in r)
     ]
     if space is None:
         if not ranks:
@@ -196,7 +212,11 @@ def cover_defect(
         rank = ranks.pop()
         written = [r for _, r in nonempty if r != WHOLE]
         space = tuple(
-            (min([r[axis][0] for r in written] or [1]), max([r[axis][1] for r in written] or [1]))
+            (
+                min([r[axis][0] for r in written] or [1]),
+                max([r[axis][1] for r in written] or [1]),
+                1,
+            )
             for axis in range(rank)
         )
     for i, r in nonempty:
@@ -210,7 +230,7 @@ def cover_defect(
     if overlap is not None:
         return overlap
     if sum(_volume(b) for _, b in resolved) < _volume(space):
-        return CoverDefect("gap", _uncovered_element([b for _, b in resolved], space))
+        return CoverDefect("gap", _first_uncovered([b for _, b in resolved], space))
     return None
 
 
@@ -225,11 +245,11 @@ def _strips_cover(boxes: list[tuple[int, Box]], space: Box) -> bool:
     for _, box in boxes:
         if any(d != axis and box[d] != extent for d, extent in enumerate(space)):
             return False
-        lo, hi = box[axis]
-        if lo in ends:
+        lo, hi, step = box[axis]
+        if step != 1 or lo in ends:
             return False
         ends[lo] = hi
-    start, stop = space[axis]
+    start, stop, _ = space[axis]
     for i in range(len(boxes)):
         end = ends.get(start)
         if end is None:
@@ -241,23 +261,54 @@ def _strips_cover(boxes: list[tuple[int, Box]], space: Box) -> bool:
 
 
 def _outside_element(box: Box, space: Box) -> tuple[int, ...] | None:
-    if all(lo >= slo and hi <= shi for (lo, hi), (slo, shi) in zip(box, space, strict=True)):
+    if all(lo >= slo and hi <= shi for (lo, hi, _), (slo, shi, _) in zip(box, space, strict=True)):
         return None
     return tuple(
         lo if lo < slo else (hi if hi > shi else lo)
-        for (lo, hi), (slo, shi) in zip(box, space, strict=True)
+        for (lo, hi, _), (slo, shi, _) in zip(box, space, strict=True)
     )
 
 
+def _count(axis: Axis, upto: int | None = None) -> int:
+    """How many indices the axis holds, up to ``upto`` when given."""
+    lo, hi, step = axis
+    if upto is not None:
+        hi = min(hi, upto)
+    return (hi - lo) // step + 1 if hi >= lo else 0
+
+
 def _volume(box: Box) -> int:
-    volume = 1
-    for lo, hi in box:
-        volume *= hi - lo + 1
-    return volume
+    return math.prod(map(_count, box))
 
 
 def _intersects(a: Box, b: Box) -> bool:
-    return all(lo <= ohi and olo <= hi for (lo, hi), (olo, ohi) in zip(a, b, strict=True))
+    """The boxes' extents meet; when neither has a step, so do the boxes."""
+    return all(lo <= ohi and olo <= hi for (lo, hi, _), (olo, ohi, _) in zip(a, b, strict=True))
+
+
+def _common_index(a: Axis, b: Axis) -> int | None:
+    """The smallest index two axes share. ``a``'s indices are ``lo + step * k``;
+    the ones ``b``'s step also reaches recur every ``lcm`` of the two steps."""
+    (lo, hi, step), (olo, ohi, ostep) = a, b
+    divisor = math.gcd(step, ostep)
+    if (olo - lo) % divisor:
+        return None
+    period = ostep // divisor
+    k = (olo - lo) // divisor * pow(step // divisor, -1, period) % period
+    index = lo + k * step
+    lcm = step * period
+    start = max(lo, olo)
+    index += -((index - start) // lcm) * lcm
+    return index if index <= min(hi, ohi) else None
+
+
+def _common_element(a: Box, b: Box) -> tuple[int, ...] | None:
+    element = tuple(_common_index(x, y) for x, y in zip(a, b, strict=True))
+    return None if None in element else element  # type: ignore[return-value]
+
+
+def _is_dense(box: Box) -> bool:
+    return all(step == 1 for _, _, step in box)
 
 
 @dataclass
@@ -266,39 +317,50 @@ class _BoxIndex:
 
     An overlap is an orthogonal query in 2d endpoint dimensions. Nodes
     wholly inside it contribute their minimum sweep rank without descent,
-    bounding visits by O(n^(1 - 1/(2d))) for fixed box rank d.
+    bounding visits by O(n^(1 - 1/(2d))) for fixed box rank d. That shortcut
+    needs every box in the node to be ``dense`` (no step): two stepped boxes can
+    interleave, so those are compared one by one.
     """
 
     bounds: Box
     inner: Box
     earliest: int
+    dense: bool
     children: tuple[_BoxIndex, ...] = ()
 
     @classmethod
     def build(cls, boxes: list[tuple[int, Box]], depth: int = 0) -> _BoxIndex:
         if len(boxes) == 1:
             rank, box = boxes[0]
-            return cls(box, box, rank)
+            return cls(box, box, rank, _is_dense(box))
         rank = len(boxes[0][1])
         axis, end = depth % rank, (depth // rank) % 2
         boxes.sort(key=lambda rb: rb[1][axis][end])
         mid = len(boxes) // 2
         left, right = cls.build(boxes[:mid], depth + 1), cls.build(boxes[mid:], depth + 1)
         bounds = tuple(
-            (min(lo, olo), max(hi, ohi))
-            for (lo, hi), (olo, ohi) in zip(left.bounds, right.bounds, strict=True)
+            (min(lo, olo), max(hi, ohi), 1)
+            for (lo, hi, _), (olo, ohi, _) in zip(left.bounds, right.bounds, strict=True)
         )
         inner = tuple(
-            (max(lo, olo), min(hi, ohi))
-            for (lo, hi), (olo, ohi) in zip(left.inner, right.inner, strict=True)
+            (max(lo, olo), min(hi, ohi), 1)
+            for (lo, hi, _), (olo, ohi, _) in zip(left.inner, right.inner, strict=True)
         )
-        return cls(bounds, inner, min(left.earliest, right.earliest), (left, right))
+        return cls(
+            bounds,
+            inner,
+            min(left.earliest, right.earliest),
+            left.dense and right.dense,
+            (left, right),
+        )
 
     def first_before(self, box: Box, before: int) -> int:
         if self.earliest >= before or not _intersects(self.bounds, box):
             return before
-        if _intersects(self.inner, box):
+        if self.dense and _is_dense(box) and _intersects(self.inner, box):
             return self.earliest
+        if not self.children:
+            return before if _common_element(self.bounds, box) is None else self.earliest
         for child in self.children:
             before = child.first_before(box, before)
         return before
@@ -314,36 +376,30 @@ def _first_overlap(boxes: list[tuple[int, Box]]) -> CoverDefect | None:
         other_rank = index.first_before(box, rank)
         if other_rank < rank:
             j, other = ordered[other_rank]
-            element = tuple(max(lo, olo) for (lo, _), (olo, _) in zip(box, other, strict=True))
-            return CoverDefect("overlap", element, tuple(sorted((j, i))))
+            return CoverDefect("overlap", _common_element(box, other), tuple(sorted((j, i))))
     return None
 
 
-def _uncovered_element(boxes: list[Box], space: Box) -> tuple[int, ...] | None:
-    """Find the first deficient slab by tracking projected volumes at its
-    boundaries, then search only that slab on the remaining axes."""
-    if not space:
-        return None
-    (lo, hi), rest = space[0], space[1:]
-    events = {lo: 0}
-    for box in boxes:
-        start, end = box[0]
-        volume = _volume(box[1:])
-        events[start] = events.get(start, 0) + volume
-        if end < hi:
-            events[end + 1] = events.get(end + 1, 0) - volume
-    target = _volume(rest)
-    covered = 0
-    for at, delta in sorted(events.items()):
-        covered += delta
-        if covered < target:
-            if not rest:
-                return (at,)
-            slab = [box[1:] for box in boxes if box[0][0] <= at <= box[0][1]]
-            inner = _uncovered_element(slab, rest)
-            if inner is not None:
-                return (at, *inner)
-    return None
+def _first_uncovered(boxes: list[Box], space: Box) -> tuple[int, ...]:
+    """The first element of ``space`` that none of the disjoint ``boxes`` inside
+    it writes, when there is one. The shortfall of the slabs up to an index only
+    grows with the index, so bisection finds the first slab with a gap on each
+    axis in turn, however long the axis is."""
+    element = []
+    for d, (lo, hi, _) in enumerate(space):
+        target = _volume(space[d + 1 :])
+        projected = [(box[d], _volume(box[d + 1 :])) for box in boxes]
+        first = lo
+        while lo < hi:
+            mid = (lo + hi) // 2
+            written = sum(_count(axis, mid) * volume for axis, volume in projected)
+            if written < (mid - first + 1) * target:
+                hi = mid
+            else:
+                lo = mid + 1
+        element.append(lo)
+        boxes = [box for box in boxes if _common_index(box[d], (lo, lo, 1)) is not None]
+    return tuple(element)
 
 
 def show_element(name: str, element: tuple[int, ...]) -> str:
@@ -351,8 +407,12 @@ def show_element(name: str, element: tuple[int, ...]) -> str:
 
 
 def show_region(name: str, region: Box | str) -> str:
-    """``u`` for the whole variable, ``u[2..9, 1]`` for a box."""
+    """``u`` for the whole variable, ``u[2..9, 1]`` for a box, ``u[1..9 step 2]``
+    for a stepped one."""
     if region == WHOLE:
         return f"{name} (whole)"
-    axes = (str(lo) if lo == hi else f"{lo}..{hi}" for lo, hi in region)
+    axes = (
+        str(lo) if lo == hi else f"{lo}..{hi}" + (f" step {step}" if step != 1 else "")
+        for lo, hi, step in region
+    )
     return f"{name}[{', '.join(axes)}]"

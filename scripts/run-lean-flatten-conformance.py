@@ -1084,17 +1084,18 @@ def check_region_cover(adapter):
     flatten(adapter, fixtures / "cover_exact.esm")
     for name in ("cover_gap.esm", "cover_overlap.esm"):
         expect_failure(adapter, fixtures / name, "equation_count_mismatch", "Rod.u[9]")
-    # The gap again, beside a strided range: that form is not analysed, so the
-    # cover is not checked and nothing is refused.
+    flatten(adapter, fixtures / "cover_stepped_exact.esm")
+    for name, element in (("cover_stepped_gap.esm", "2"), ("cover_stepped_overlap.esm", "1")):
+        expect_failure(adapter, fixtures / name, "equation_count_mismatch", f"Rod.u[{element}]")
+    # The gap again, its interior subscript `i + 1` respelled `1 * i + 1`: that
+    # form is not analysed, so the cover is not checked and nothing is refused.
     document = json.loads((fixtures / "cover_gap.esm").read_bytes())
     equations = document["models"]["Rod"]["equations"]
     interior = next(eq for eq in equations if eq["lhs"]["op"] == "faq")
-    for side in ("lhs", "rhs"):
-        (loop,) = interior[side]["ranges"]
-        start, stop = interior[side]["ranges"][loop]
-        interior[side]["ranges"][loop] = [start, 2, stop]
+    subscript = interior["lhs"]["expr"]["args"][0]["args"][1]
+    subscript["args"][0] = {"op": "*", "args": [1, subscript["args"][0]]}
     with tempfile.TemporaryDirectory() as directory:
-        flatten(adapter, write_document(Path(directory) / "strided.esm", document))
+        flatten(adapter, write_document(Path(directory) / "scaled.esm", document))
 
 
 def check_reaction_forms(adapter):

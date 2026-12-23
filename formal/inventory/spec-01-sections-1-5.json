@@ -1342,7 +1342,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Q-149 ruling 2026-12-21: an arrayed unknown counts as one unknown, and its equations as one, when their left-hand regions cover its index space exactly once. The Lean flatten adapter refuses every arrayed declaration as unsupported_construct before the count, so it does not model the cover."
+      "note": "Q-149 ruling 2026-12-21: an arrayed unknown counts as one unknown, and its equations as one, when their left-hand regions cover its index space exactly once. A stepped range [start, step, stop] writes only the indices it reaches (amended 2026-12-23)."
     },
     {
       "id": "spec.4.9.4.flatten-refuses-gap-or-overlap",
@@ -1360,7 +1360,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Q-149 ruling 2026-12-21: a left-hand side outside the analysable forms (strided or ragged ranges, other subscripts) leaves the unknown's cover unchecked."
+      "note": "Q-149 ruling 2026-12-21: a left-hand side outside the analysable forms (ragged ranges, other subscripts; stepped ranges are analysed since 2026-12-23) leaves the unknown's cover unchecked."
     },
     {
       "id": "spec.4.6.local-head-no-top-level-fallback",

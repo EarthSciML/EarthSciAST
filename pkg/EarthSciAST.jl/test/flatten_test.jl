@@ -1534,7 +1534,7 @@ end
 @testset "region cover of an arrayed unknown (esm-spec §4.9.4, Q-149)" begin
     @testset "disjoint strips sharing their first-axis extent" begin
         size = 16_000
-        strips = [[1:2, j:j] for j in 1:size]
+        strips = [EarthSciAST._cover_axis.([1, j], [2, j]) for j in 1:size]
         index = EarthSciAST._cover_box_index(strips, collect(eachindex(strips)))
         @test all(j -> EarthSciAST._cover_first_before(index, strips[j], j) == j, eachindex(strips))
     end
@@ -1647,10 +1647,36 @@ end
     end
 
     @testset "an unanalysable region leaves the cover unchecked" begin
-        # A strided range: the cover is not checked, so the overlap of the two
-        # element equations with it is not refused, and `u` is still one unknown.
-        strided = _cover_doc([_cfaq(["i"], Dict("i" => [1, 2, 9])), _cd(_ci(1)), _cd(_ci(1))])
-        @test flatten(strided) isa FlattenedSystem
+        # The subscript `2 * i`: the cover is not checked, so the two element
+        # equations' overlap is not refused, and `u` is still one unknown.
+        twice = Dict("op" => "*", "args" => [2, "i"])
+        scaled = _cover_doc([_cfaq([twice], Dict("i" => [1, 5])), _cd(_ci(1)), _cd(_ci(1))])
+        @test flatten(scaled) isa FlattenedSystem
+    end
+
+    @testset "stepped ranges" begin
+        stepped(r...) = _cfaq(["i"], Dict("i" => collect(r)))
+        odd = stepped(1, 2, 9)
+        for even in (stepped(2, 2, 10), stepped(10, -2, 1), _cfaq([_cplus("i", 1)], Dict("i" => [1, 2, 9])))
+            @test flatten(_cover_doc([odd, even])) isa FlattenedSystem
+        end
+        refused(lhss; kw...) = begin
+            err = _cover_refusal(_cover_doc(lhss; kw...))
+            @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+            err.message
+        end
+        message = refused([odd, stepped(2, 3, 8)])
+        @test occursin("Rod.u[5] twice", message) && occursin("Rod.u[1:2:9]", message)
+        @test occursin("by none of them", refused([odd, _cd(_ci(10))]))
+        @test occursin("by none of them", refused([odd]; shape = nothing))
+
+        # Decided from the ranges, whatever their length.
+        n = 3 * 10^12
+        sets = Dict("x" => Dict("kind" => "interval", "size" => n))
+        thirds = [stepped(k, 3, n) for k in 1:3]
+        @test flatten(_cover_doc(thirds; sets)) isa FlattenedSystem
+        @test occursin("Rod.u[$n]", refused([thirds[1:2]; stepped(3, 3, n - 3)]; sets))
+        @test occursin("Rod.u[$(n - 1)] twice", refused([thirds; _cd(_ci(n - 1))]; sets))
     end
 end
 
