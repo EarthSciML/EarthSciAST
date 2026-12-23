@@ -132,7 +132,8 @@ func raiseFaqEsmFloor(jsonStr string) string {
 
 // raiseEsmFloors applies every emit-time version floor: `faq` (1.1.0), then
 // declared `units` on an expression node (1.2.0), then variable bounds
-// (2.1.0), then the special functions (2.6.0). Each only ever raises, so the
+// (2.1.0, or 2.7.0 for one in the expression form), then the special functions
+// (2.6.0). Each only ever raises, so the
 // highest that applies wins.
 func raiseEsmFloors(jsonStr string) string {
 	return raiseSpecialFunctionEsmFloor(

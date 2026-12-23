@@ -15,9 +15,9 @@ validate_structural(file::EsmFile)::Vector{StructuralError} =
     _validate_structural(file, _ValidationContext(file))
 
 # What the checks of one validation pass share, built once: the independent
-# variable; the systems a coupling entry names (`coupled`) or composes
-# (`composed`); the document-wide declared names, coordinate names and
-# callback-injected names reference integrity scopes with; every declaration by
+# variable; the systems a coupling entry names (`coupled`); the document-wide
+# declared names, coordinate names and callback-injected names reference
+# integrity scopes with; every declaration by
 # scoped name (`index`) and the document-wide scoped-reference units read off
 # it (esm-spec §4.8.4); each top-level model's view (`_units_view`: its
 # references kept, each carrying the names its body reads) and each top-level
@@ -27,7 +27,6 @@ struct _ValidationContext
     file::EsmFile
     indep::String
     coupled::Set{String}
-    composed::Set{String}
     declared::Set{String}
     coordinates::Set{String}
     injected::Set{String}
@@ -66,8 +65,7 @@ function _ValidationContext(file::EsmFile)
     end
     index = _scoped_index(file)
     return _ValidationContext(
-        file, _indep_var(file), _coupled_system_names(file),
-        _operator_composed_systems(file), _document_declared_names(file),
+        file, _indep_var(file), _coupled_system_names(file), _document_declared_names(file),
         _coordinate_names(file), _callback_injected_names(file),
         index, _scoped_units(index), models, rss, tables, Ref{Any}(nothing), Ref{Any}(nothing)
     )
@@ -86,9 +84,10 @@ _sorted_models(file::EsmFile) =
 
 # ── The structural checks, each `check!(errors, ctx)` ───────────────────────
 
-# Equation-unknown balance. A COUPLED model is skipped: its states may be
-# supplied from outside, by a `variable_map` or by the system it is composed
-# onto.
+# Equation-unknown balance, per top-level model over its subtree (esm-spec
+# §4.9.4 layer 1). A model a coupling entry names and an operator model are
+# skipped: their equations only balance after composition, which flatten
+# checks.
 function _check_balance!(errors, ctx)
     sizes = _index_set_sizes(ctx.file.index_sets)
     for (name, model) in _sorted_models(ctx.file)
@@ -97,18 +96,14 @@ function _check_balance!(errors, ctx)
         _foreach_component(model, _pointer("", "models", name); sorted = true) do m, p, _
             append!(errors, _validate_ic_overdetermination(m, p, sizes))
         end
-        name ∈ ctx.coupled && continue
-        append!(
-            errors, validate_model_balance(
-                model, _pointer("", "models", name), name; check_excess = name ∉ ctx.composed
-            )
-        )
+        (name ∈ ctx.coupled || _is_operator_model(model)) && continue
+        append!(errors, validate_model_balance(model, _pointer("", "models", name), name))
     end
     return errors
 end
 
 _check_references!(errors, ctx) =
-    append!(errors, validate_reference_integrity(ctx.file; views = ctx.models, tables = ctx.tables, names = ctx))
+    append!(errors, validate_reference_integrity(ctx.file; views = ctx.models, tables = ctx.tables, names = ctx, index = ctx.index))
 
 # An inline test's assertion targets, override keys and assertion ranks
 # (esm-spec §6.6.2, §6.6.3, §6.6.5).
@@ -151,16 +146,16 @@ _check_records!(errors, ctx) =
 
 # Declarations: a present `system_kind` agrees with the derivation (esm-spec
 # §6.3.1); no declaration spells the independent variable or `_var`
-# (§4.9.1.1); no component or declaration key contains `.` (§4.9.1.3), and no
-# key names both a model and a reaction system (§4.9.1.4); inline
+# (§4.9.1.1); no component or declaration key contains `.` (§4.9.1.3) or is
+# empty (§4.9.1.6), no key names both a model and a reaction system
+# (§4.9.1.4), and the independent variable has no `.` (§4.9.1.5); inline
 # array data sits only on a shaped variable, and matches its shape (§6.3).
 function _check_declarations!(errors, ctx)
     for (name, model) in _sorted_models(ctx.file)
         _check_system_kind!(errors, model, _pointer("", "models", name))
     end
     _check_reserved_file_names!(errors, ctx.file)
-    append!(errors, _dotted_declaration_key_errors(_serialized(ctx)))
-    append!(errors, _duplicate_component_key_errors(ctx.file.models, ctx.file.reaction_systems))
+    append!(errors, _component_key_errors(_serialized(ctx)))
     for (name, model) in _sorted_models(ctx.file)
         _check_array_defaults!(errors, ctx.file, model, _pointer("", "models", name), "Model '$name'")
     end
@@ -210,7 +205,7 @@ end
 # Dependency cycles among top-level systems (§3.2) and variable bounds
 # (esm-spec §6.3.2).
 _check_coupling_cycles!(errors, ctx) =
-    append!(errors, validate_coupling_cycles(ctx.file; toplevel = ctx.toplevel))
+    append!(errors, validate_coupling_cycles(ctx.file; toplevel = ctx.toplevel, index = ctx.index))
 _check_bounds!(errors, ctx) =
     append!(errors, validate_variable_bounds(ctx.file; toplevel = ctx.toplevel, index = ctx.index))
 

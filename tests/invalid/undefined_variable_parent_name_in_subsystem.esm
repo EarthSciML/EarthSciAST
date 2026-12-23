@@ -1,0 +1,53 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "UndefinedVariableParentNameInSubsystem",
+    "description": "Subsystem M.Sub's equation reads the bare name `vmax`, which only its parent M declares. A bare name is read in the component that holds the equation (esm-spec §4.6), so it is `undefined_variable`; write `M.vmax` to read the parent's.",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT"
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "vmax": {
+          "type": "parameter",
+          "units": "1",
+          "default": 9.0
+        }
+      },
+      "equations": [],
+      "subsystems": {
+        "Sub": {
+          "variables": {
+            "v": {
+              "type": "unknown",
+              "units": "1",
+              "default": 1.0
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "v"
+                ],
+                "wrt": "t"
+              },
+              "rhs": {
+                "op": "*",
+                "args": [
+                  -1,
+                  "vmax",
+                  "v"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

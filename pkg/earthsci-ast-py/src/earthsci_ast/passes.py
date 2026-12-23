@@ -25,8 +25,9 @@ class PassInfo:
 
     ``level`` is ``"document"`` or ``"backend"``; ``backends`` the backends a
     backend pass exists for (empty for a document pass, which every compiler
-    consumes); ``may_change`` is ``"nothing"`` or ``"last_bits"`` (a document
-    pass only).
+    consumes); ``may_change`` is ``"nothing"``, ``"last_bits"`` (a document
+    pass only) or ``"nan_payload"`` (a NaN may change sign and payload, and
+    every other value keeps its bits).
     """
 
     name: str
@@ -41,7 +42,8 @@ class PassInfo:
 class PassRecord:
     """What one pass did in one build: whether it ran and how often it fired
     (for ``projection_pushdown``, 1 when the desugar matched; for
-    ``power_lowering``, the powers rewritten). ``backend`` is
+    ``power_lowering``, the powers rewritten; for ``simplification``, the rule
+    applications). ``backend`` is
     the backend a backend pass ran for, ``None`` for a document pass."""
 
     name: str
@@ -70,6 +72,16 @@ _PASSES: tuple[PassInfo, ...] = (
         "a power whose exponent is a literal multiple of one half between -4 and 4 "
         "becomes multiplications, a division and a square root (esm-libraries-spec "
         '§2.5.14, "Power lowering")',
+    ),
+    PassInfo(
+        "simplification",
+        "document",
+        (),
+        True,
+        "nan_payload",
+        "exact algebraic rewrites: double negation, signs, identities with one and zero, "
+        "exact literal folds, and an `ifelse` whose condition is known or repeated "
+        '(esm-libraries-spec §2.5.14, "Simplification")',
     ),
 )
 

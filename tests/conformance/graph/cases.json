@@ -4200,7 +4200,7 @@
           },
           {
             "name": "AtmosphericChemistry.temperature",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "K",
             "system": "AtmosphericChemistry"
           },
@@ -4236,7 +4236,7 @@
           },
           {
             "name": "AtmosphericChemistry.GasPhase.O3",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "ppbv",
             "system": "AtmosphericChemistry.GasPhase"
           },
@@ -4320,7 +4320,7 @@
           },
           {
             "name": "EmissionSources.total_emissions",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "kg/s",
             "system": "EmissionSources"
           },
@@ -4350,7 +4350,7 @@
           },
           {
             "name": "EmissionSources.Industrial.production_rate",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "units/s",
             "system": "EmissionSources.Industrial"
           },
@@ -4380,7 +4380,7 @@
           },
           {
             "name": "Meteorology.wind_speed",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "m/s",
             "system": "Meteorology"
           },
@@ -5108,7 +5108,7 @@
           },
           {
             "name": "AtmosphericChemistry.temperature",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "K",
             "system": "AtmosphericChemistry"
           },
@@ -5144,7 +5144,7 @@
           },
           {
             "name": "AtmosphericChemistry.GasPhase.O3",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "ppbv",
             "system": "AtmosphericChemistry.GasPhase"
           },
@@ -5228,7 +5228,7 @@
           },
           {
             "name": "EmissionSources.total_emissions",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "kg/s",
             "system": "EmissionSources"
           },
@@ -5258,7 +5258,7 @@
           },
           {
             "name": "EmissionSources.Industrial.production_rate",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "units/s",
             "system": "EmissionSources.Industrial"
           },
@@ -5288,7 +5288,7 @@
           },
           {
             "name": "Meteorology.wind_speed",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "m/s",
             "system": "Meteorology"
           },
@@ -5807,14 +5807,14 @@
             "id": "AtmosphericDynamics",
             "type": "model",
             "var_count": 5,
-            "eq_count": 5,
+            "eq_count": 7,
             "species_count": 0
           },
           {
             "id": "WildfirePropagation",
             "type": "model",
             "var_count": 4,
-            "eq_count": 4,
+            "eq_count": 5,
             "species_count": 0
           },
           {
@@ -5828,7 +5828,7 @@
             "id": "OceanDynamics",
             "type": "model",
             "var_count": 21,
-            "eq_count": 18,
+            "eq_count": 19,
             "species_count": 0
           },
           {
@@ -6029,13 +6029,13 @@
           },
           {
             "name": "AtmosphericDynamics.wind_u",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "m/s",
             "system": "AtmosphericDynamics"
           },
           {
             "name": "AtmosphericDynamics.wind_v",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "m/s",
             "system": "AtmosphericDynamics"
           },
@@ -6053,7 +6053,7 @@
           },
           {
             "name": "WildfirePropagation.phi",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "1",
             "system": "WildfirePropagation"
           },
@@ -6119,7 +6119,7 @@
           },
           {
             "name": "OceanDynamics.u_ocean",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "m/s",
             "system": "OceanDynamics"
           },
@@ -6285,37 +6285,37 @@
             "source": "AtmosphericDynamics.q_heat",
             "target": "AtmosphericDynamics.T",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 5
           },
           {
             "source": "WildfirePropagation.phi",
             "target": "WildfirePropagation.fuel",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "WildfirePropagation.fuel",
             "target": "WildfirePropagation.fuel",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "WildfirePropagation.R_spread",
             "target": "WildfirePropagation.heat_release",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "WildfirePropagation.fuel",
             "target": "WildfirePropagation.heat_release",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "WildfirePropagation.phi",
             "target": "WildfirePropagation.heat_release",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "FireSpreadCalculator.wind_u",
@@ -6351,145 +6351,145 @@
             "source": "OceanDynamics.rg_src_lon",
             "target": "OceanDynamics.rg_src_bin_c1",
             "relationship": "additive",
-            "equation_index": 0
+            "equation_index": 1
           },
           {
             "source": "OceanDynamics.rg_dx",
             "target": "OceanDynamics.rg_src_bin_c1",
             "relationship": "additive",
-            "equation_index": 0
+            "equation_index": 1
           },
           {
             "source": "OceanDynamics.rg_src_lat",
             "target": "OceanDynamics.rg_src_bin_c2",
             "relationship": "additive",
-            "equation_index": 1
+            "equation_index": 2
           },
           {
             "source": "OceanDynamics.rg_dy",
             "target": "OceanDynamics.rg_src_bin_c2",
             "relationship": "additive",
-            "equation_index": 1
+            "equation_index": 2
           },
           {
             "source": "OceanDynamics.rg_tgt_lon",
             "target": "OceanDynamics.rg_tgt_bin_c1",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "OceanDynamics.rg_dx",
             "target": "OceanDynamics.rg_tgt_bin_c1",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "OceanDynamics.rg_tgt_lat",
             "target": "OceanDynamics.rg_tgt_bin_c2",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "OceanDynamics.rg_dy",
             "target": "OceanDynamics.rg_tgt_bin_c2",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "OceanDynamics.surface_heat_flux",
             "target": "OceanDynamics.SST",
             "relationship": "additive",
-            "equation_index": 7
+            "equation_index": 8
           },
           {
             "source": "OceanDynamics.rg_src_poly",
             "target": "OceanDynamics.rg_src_lon",
             "relationship": "additive",
-            "equation_index": 10
+            "equation_index": 11
           },
           {
             "source": "OceanDynamics.rg_src_poly",
             "target": "OceanDynamics.rg_src_lat",
             "relationship": "additive",
-            "equation_index": 11
+            "equation_index": 12
           },
           {
             "source": "OceanDynamics.rg_tgt_poly",
             "target": "OceanDynamics.rg_tgt_lon",
             "relationship": "additive",
-            "equation_index": 12
+            "equation_index": 13
           },
           {
             "source": "OceanDynamics.rg_tgt_poly",
             "target": "OceanDynamics.rg_tgt_lat",
             "relationship": "additive",
-            "equation_index": 13
+            "equation_index": 14
           },
           {
             "source": "OceanDynamics.rg_src_poly",
             "target": "OceanDynamics.rg_A",
             "relationship": "additive",
-            "equation_index": 14
+            "equation_index": 15
           },
           {
             "source": "OceanDynamics.rg_tgt_poly",
             "target": "OceanDynamics.rg_A",
             "relationship": "additive",
-            "equation_index": 14
+            "equation_index": 15
           },
           {
             "source": "OceanDynamics.rg_A",
             "target": "OceanDynamics.rg_At",
             "relationship": "additive",
-            "equation_index": 15
+            "equation_index": 16
           },
           {
             "source": "OceanDynamics.rg_atol",
             "target": "OceanDynamics.rg_At",
             "relationship": "additive",
-            "equation_index": 15
+            "equation_index": 16
           },
           {
             "source": "OceanDynamics.rg_A",
             "target": "OceanDynamics.rg_W",
             "relationship": "additive",
-            "equation_index": 16
+            "equation_index": 17
           },
           {
             "source": "OceanDynamics.rg_At",
             "target": "OceanDynamics.rg_W",
             "relationship": "additive",
-            "equation_index": 16
+            "equation_index": 17
           },
           {
             "source": "OceanDynamics.rg_atol",
             "target": "OceanDynamics.rg_W",
             "relationship": "additive",
-            "equation_index": 16
+            "equation_index": 17
           },
           {
             "source": "OceanDynamics.rg_W",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "OceanDynamics.flux_atmos",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "OceanDynamics.rg_A",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "OceanDynamics.rg_atol",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "AirSeaFluxCalculator.rho_air",
@@ -7389,13 +7389,13 @@
           },
           {
             "name": "AtmosphericDynamics.wind_u",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "m/s",
             "system": "AtmosphericDynamics"
           },
           {
             "name": "AtmosphericDynamics.wind_v",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "m/s",
             "system": "AtmosphericDynamics"
           },
@@ -7413,7 +7413,7 @@
           },
           {
             "name": "WildfirePropagation.phi",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "1",
             "system": "WildfirePropagation"
           },
@@ -7479,7 +7479,7 @@
           },
           {
             "name": "OceanDynamics.u_ocean",
-            "kind": "algebraic",
+            "kind": "state",
             "units": "m/s",
             "system": "OceanDynamics"
           },
@@ -7645,37 +7645,37 @@
             "source": "AtmosphericDynamics.q_heat",
             "target": "AtmosphericDynamics.T",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 5
           },
           {
             "source": "WildfirePropagation.phi",
             "target": "WildfirePropagation.fuel",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "WildfirePropagation.fuel",
             "target": "WildfirePropagation.fuel",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "WildfirePropagation.R_spread",
             "target": "WildfirePropagation.heat_release",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "WildfirePropagation.fuel",
             "target": "WildfirePropagation.heat_release",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "WildfirePropagation.phi",
             "target": "WildfirePropagation.heat_release",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "FireSpreadCalculator.wind_u",
@@ -7711,145 +7711,145 @@
             "source": "OceanDynamics.rg_src_lon",
             "target": "OceanDynamics.rg_src_bin_c1",
             "relationship": "additive",
-            "equation_index": 0
+            "equation_index": 1
           },
           {
             "source": "OceanDynamics.rg_dx",
             "target": "OceanDynamics.rg_src_bin_c1",
             "relationship": "additive",
-            "equation_index": 0
+            "equation_index": 1
           },
           {
             "source": "OceanDynamics.rg_src_lat",
             "target": "OceanDynamics.rg_src_bin_c2",
             "relationship": "additive",
-            "equation_index": 1
+            "equation_index": 2
           },
           {
             "source": "OceanDynamics.rg_dy",
             "target": "OceanDynamics.rg_src_bin_c2",
             "relationship": "additive",
-            "equation_index": 1
+            "equation_index": 2
           },
           {
             "source": "OceanDynamics.rg_tgt_lon",
             "target": "OceanDynamics.rg_tgt_bin_c1",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "OceanDynamics.rg_dx",
             "target": "OceanDynamics.rg_tgt_bin_c1",
             "relationship": "additive",
-            "equation_index": 2
+            "equation_index": 3
           },
           {
             "source": "OceanDynamics.rg_tgt_lat",
             "target": "OceanDynamics.rg_tgt_bin_c2",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "OceanDynamics.rg_dy",
             "target": "OceanDynamics.rg_tgt_bin_c2",
             "relationship": "additive",
-            "equation_index": 3
+            "equation_index": 4
           },
           {
             "source": "OceanDynamics.surface_heat_flux",
             "target": "OceanDynamics.SST",
             "relationship": "additive",
-            "equation_index": 7
+            "equation_index": 8
           },
           {
             "source": "OceanDynamics.rg_src_poly",
             "target": "OceanDynamics.rg_src_lon",
             "relationship": "additive",
-            "equation_index": 10
+            "equation_index": 11
           },
           {
             "source": "OceanDynamics.rg_src_poly",
             "target": "OceanDynamics.rg_src_lat",
             "relationship": "additive",
-            "equation_index": 11
+            "equation_index": 12
           },
           {
             "source": "OceanDynamics.rg_tgt_poly",
             "target": "OceanDynamics.rg_tgt_lon",
             "relationship": "additive",
-            "equation_index": 12
+            "equation_index": 13
           },
           {
             "source": "OceanDynamics.rg_tgt_poly",
             "target": "OceanDynamics.rg_tgt_lat",
             "relationship": "additive",
-            "equation_index": 13
+            "equation_index": 14
           },
           {
             "source": "OceanDynamics.rg_src_poly",
             "target": "OceanDynamics.rg_A",
             "relationship": "additive",
-            "equation_index": 14
+            "equation_index": 15
           },
           {
             "source": "OceanDynamics.rg_tgt_poly",
             "target": "OceanDynamics.rg_A",
             "relationship": "additive",
-            "equation_index": 14
+            "equation_index": 15
           },
           {
             "source": "OceanDynamics.rg_A",
             "target": "OceanDynamics.rg_At",
             "relationship": "additive",
-            "equation_index": 15
+            "equation_index": 16
           },
           {
             "source": "OceanDynamics.rg_atol",
             "target": "OceanDynamics.rg_At",
             "relationship": "additive",
-            "equation_index": 15
+            "equation_index": 16
           },
           {
             "source": "OceanDynamics.rg_A",
             "target": "OceanDynamics.rg_W",
             "relationship": "additive",
-            "equation_index": 16
+            "equation_index": 17
           },
           {
             "source": "OceanDynamics.rg_At",
             "target": "OceanDynamics.rg_W",
             "relationship": "additive",
-            "equation_index": 16
+            "equation_index": 17
           },
           {
             "source": "OceanDynamics.rg_atol",
             "target": "OceanDynamics.rg_W",
             "relationship": "additive",
-            "equation_index": 16
+            "equation_index": 17
           },
           {
             "source": "OceanDynamics.rg_W",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "OceanDynamics.flux_atmos",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "OceanDynamics.rg_A",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "OceanDynamics.rg_atol",
             "target": "OceanDynamics.surface_heat_flux",
             "relationship": "additive",
-            "equation_index": 17
+            "equation_index": 18
           },
           {
             "source": "AirSeaFluxCalculator.rho_air",
@@ -13660,7 +13660,7 @@
             "description": "Hydroxyl radical concentration"
           },
           "temperature": {
-            "type": "unknown",
+            "type": "parameter",
             "units": "K",
             "default": 298,
             "description": "Atmospheric temperature"
@@ -13679,7 +13679,7 @@
                 "description": "Nitrogen dioxide concentration"
               },
               "O3": {
-                "type": "unknown",
+                "type": "parameter",
                 "units": "ppbv",
                 "default": 50,
                 "description": "Ozone concentration"
@@ -13946,7 +13946,7 @@
           },
           {
             "name": "temperature",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "K",
             "system": "default"
           },
@@ -13982,7 +13982,7 @@
           },
           {
             "name": "GasPhase.O3",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "ppbv",
             "system": "GasPhase"
           },

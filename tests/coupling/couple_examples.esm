@@ -24,7 +24,7 @@
           "description": "Flow velocity"
         },
         "pressure": {
-          "type": "unknown",
+          "type": "parameter",
           "units": "Pa",
           "default": 101325.0,
           "description": "Fluid pressure"
@@ -107,18 +107,6 @@
           "description": "Thermal diffusivity",
           "type": "parameter"
         },
-        "convective_heat_flux": {
-          "type": "parameter",
-          "units": "K/s",
-          "default": 0.0,
-          "description": "Convective heating rate supplied by the FluidFlow<->HeatTransfer connector (additive). A coupling `to` target MUST be a DECLARED variable -- flattening (esm-spec 10.4/10.7) REPLACES it with a derived observed carrying the connector expression -- and this name was previously read by the temperature equation while being declared NOWHERE."
-        },
-        "viscous_heating": {
-          "type": "parameter",
-          "units": "K/s",
-          "default": 0.0,
-          "description": "Viscous-dissipation heating rate supplied by the connector (additive). Previously the connector wrote to this name and NOTHING read it -- a dead coupling edge; the temperature equation now consumes it."
-        },
         "heat_capacity": {
           "units": "J/(kg·K)",
           "default": 4180.0,
@@ -136,22 +124,15 @@
             "wrt": "t"
           },
           "rhs": {
-            "op": "+",
+            "op": "*",
             "args": [
+              "thermal_diffusivity",
               {
-                "op": "*",
+                "op": "laplacian",
                 "args": [
-                  "thermal_diffusivity",
-                  {
-                    "op": "laplacian",
-                    "args": [
-                      "temperature"
-                    ]
-                  }
+                  "temperature"
                 ]
-              },
-              "convective_heat_flux",
-              "viscous_heating"
+              }
             ]
           }
         }
@@ -169,7 +150,7 @@
         "equations": [
           {
             "from": "FluidFlow.velocity",
-            "to": "HeatTransfer.convective_heat_flux",
+            "to": "HeatTransfer.temperature",
             "transform": "additive",
             "expression": {
               "op": "*",
@@ -187,7 +168,7 @@
           },
           {
             "from": "FluidFlow.velocity",
-            "to": "HeatTransfer.viscous_heating",
+            "to": "HeatTransfer.temperature",
             "transform": "additive",
             "expression": {
               "op": "/",

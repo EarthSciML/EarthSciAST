@@ -14,14 +14,17 @@ fixtures are named for the version they carry, and keeping the two in step is
 what makes them test the gate rather than the loader's own version constant.
 """
 
+from __future__ import annotations
+
 import json
+import re
 import warnings
 from contextlib import contextmanager
 
-import re
-
 import pytest
-from conftest import FIXTURES_ROOT, load_fixture as _load_fixture
+from conftest import FIXTURES_ROOT
+from conftest import load_fixture as _load_fixture
+
 from earthsci_ast import LIBRARY_VERSION, SCHEMA_VERSION, load_document
 from earthsci_ast.parse import (
     _CURRENT_VERSION,
@@ -71,9 +74,10 @@ class TestVersionCompatibility:
         version_2_2_0_pointwise_lift.esm until esm 2.3.0, and
         version_2_3_0_deprecated_neg.esm until esm 2.4.0, and
         version_2_4_0_baseline.esm until esm 2.5.0, and
-        version_2_5_0_baseline.esm until esm 2.6.0.
+        version_2_5_0_baseline.esm until esm 2.6.0, and
+        version_2_6_0_newer_minor.esm until esm 2.7.0.
         """
-        fixture = load_fixture("version_2_6_0_newer_minor.esm")
+        fixture = load_fixture("version_2_7_0_newer_minor.esm")
         assert fixture["esm"] == _EXPECTED_VERSION
         with no_version_warning():
             result = load_document(fixture)
@@ -221,19 +225,19 @@ class TestVersionCompatibility:
     def test_major_version_2_5_1(self):
         """2.5.1 is a patch of an earlier minor of the current major: it loads
         with no version warning."""
-        assert _CURRENT_VERSION[:2] == (2, 6)
+        assert _CURRENT_VERSION[:2] == (2, 7)
         with no_version_warning():
             load_document(load_fixture("version_2_5_1_major_rejection.esm"))
 
-    def test_newer_minor_2_7_0(self):
-        """2.7.0 is a newer minor of the current major: it loads with a warning.
+    def test_newer_minor_2_8_0(self):
+        """2.8.0 is a newer minor of the current major: it loads with a warning.
         A future major is rejected (``test_large_version_numbers_rejection``)."""
         assert _CURRENT_VERSION[0] == 2
         with pytest.warns(
             UserWarning,
-            match="2.7.0 is newer than the current library version 2.6.0",
+            match="2.8.0 is newer than the current library version 2.7.0",
         ):
-            load_document(load_fixture("version_2_7_0_newer_minor.esm"))
+            load_document(load_fixture("version_2_8_0_newer_minor.esm"))
 
     def test_invalid_version_string(self):
         """Should reject invalid version string format."""

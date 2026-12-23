@@ -25,8 +25,8 @@ error_message(e::FlattenError) = sprint(_flatten_message, e)
 
 A document `flatten` refuses for a reason no named flatten error covers:
 `nothing_to_flatten` (no `models` and no `reaction_systems`; a template
-library), `unsupported_construct` (a `couple` connector transform this binding
-does not implement), `variable_map_transform_missing_from` (a `variable_map`
+library), `unsupported_construct` (a `couple` connector transform that is not
+one of the three §10.3 names), `variable_map_transform_missing_from` (a `variable_map`
 expression transform that does not read its `from` variable), or
 `undefined_variable` (such a transform, or a `couple` connector expression,
 reads a bare name that is neither a loop symbol it binds nor the independent
@@ -48,8 +48,8 @@ _flatten_message(io::IO, e::FlattenRefusal) = print(io, e.message)
 Raised when a `couple` connector equation applies the `multiplicative`
 transform to a variable with no tendency `D(to)` to multiply: a parameter, an
 observed, an algebraic unknown or an undeclared name (esm-spec §10.3,
-esm-libraries-spec §4.7.2). `additive` has no counterpart: zero is the additive
-identity, so an additive term against an absent tendency becomes the tendency.
+esm-libraries-spec §4.7.2). `additive` is refused in the same situation, with
+[`CoupleAdditiveNoTendencyError`](@ref).
 
 Fields: `code` (`couple_multiplicative_no_tendency`) and `target`, the
 connector's `to`.
@@ -64,6 +64,56 @@ CoupleMultiplicativeNoTendencyError(target::AbstractString) = CoupleMultiplicati
 _flatten_message(io::IO, e::CoupleMultiplicativeNoTendencyError) = print(
     io, "couple connector 'multiplicative' transform targets '", e.target,
     "', which has no tendency (`D(", e.target, ")`) to multiply (esm-spec §10.3)."
+)
+
+"""
+    CoupleAdditiveNoTendencyError
+
+Raised when a `couple` connector equation applies the `additive` transform (the
+default when `transform` is empty) to a variable with no tendency `D(to)` to add
+to: a parameter, an observed, an algebraic unknown, an unknown with no equation
+or an undeclared name (esm-spec §10.3, esm-libraries-spec §4.7.2). The term
+neither creates a tendency nor is dropped.
+
+Fields: `code` (`couple_additive_no_tendency`) and `target`, the connector's
+`to`.
+"""
+struct CoupleAdditiveNoTendencyError <: FlattenError
+    code::String
+    target::String
+end
+CoupleAdditiveNoTendencyError(target::AbstractString) = CoupleAdditiveNoTendencyError(
+    ERROR_CODES.COUPLE_ADDITIVE_NO_TENDENCY, String(target)
+)
+_flatten_message(io::IO, e::CoupleAdditiveNoTendencyError) = print(
+    io, "couple connector 'additive' transform targets '", e.target,
+    "', which has no tendency (`D(", e.target, ")`) to add to (esm-spec §10.3)."
+)
+
+"""
+    CoupleReplacementNotAlgebraicError
+
+Raised when a `couple` connector equation applies the `replacement` transform to
+a variable with no algebraic value to replace: one with a tendency `D(to)`
+(its value is the integrator's), a parameter, a name no component declares
+as an unknown, or an unknown that occurs in an implicit equation (one whose
+left-hand side is not a bare name, `D`, `ic`, `index` or `faq`), which may
+already determine it (esm-spec §10.3, esm-libraries-spec §4.7.2).
+
+Fields: `code` (`couple_replacement_not_algebraic`) and `target`, the
+connector's `to`.
+"""
+struct CoupleReplacementNotAlgebraicError <: FlattenError
+    code::String
+    target::String
+end
+CoupleReplacementNotAlgebraicError(target::AbstractString) = CoupleReplacementNotAlgebraicError(
+    ERROR_CODES.COUPLE_REPLACEMENT_NOT_ALGEBRAIC, String(target)
+)
+_flatten_message(io::IO, e::CoupleReplacementNotAlgebraicError) = print(
+    io, "couple connector 'replacement' transform targets '", e.target,
+    "', which is not an unknown without a tendency, so it has no algebraic value ",
+    "to replace (esm-spec §10.3)."
 )
 
 # The registered code a message spells as its prefix (`"array_shape_mismatch: …"`),

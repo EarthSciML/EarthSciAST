@@ -117,6 +117,9 @@ type ExpressionTemplateError struct {
 	// errors leave it empty; a caller that needs a pointer sets it via
 	// withETPath as the error unwinds past the frame that knows the location.
 	Path string
+	// Details carries structured context for a finding, when the raising frame
+	// has any (e.g. the unknowns an equation_count_mismatch names).
+	Details map[string]any
 }
 
 func (e *ExpressionTemplateError) Error() string {

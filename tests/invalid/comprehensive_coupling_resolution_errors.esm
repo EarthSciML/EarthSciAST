@@ -156,14 +156,14 @@
       ],
       "translate": {
         "x": {
-          "target": "nonexistent_variable",
+          "var": "nonexistent_variable",
           "factor": 1.0
         }
       },
       "description": "ERROR CASE 2: Invalid translation target variable",
       "_expected_error": {
         "code": "unresolved_scoped_ref",
-        "message": "Translation target 'nonexistent_variable' not found in ValidDataLoader",
+        "message": "Translation target 'ValidDataLoader.nonexistent_variable' not found",
         "algorithm_step": "Translation map validation"
       }
     },
@@ -175,7 +175,7 @@
       ],
       "translate": {
         "x": {
-          "target": "x",
+          "var": "x",
           "factor": "invalid_factor"
         }
       },

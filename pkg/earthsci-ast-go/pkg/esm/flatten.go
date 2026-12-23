@@ -61,8 +61,8 @@ func (e *ConflictingDerivativeError) Error() string { return e.Message }
 // unknown, or a name nothing defines, there is no tendency to multiply and the
 // operation has no meaning — so the entry is rejected rather than dropped.
 //
-// `additive` has no counterpart error: zero is the additive identity, so an
-// additive term against an absent tendency simply becomes the tendency.
+// `additive` is refused in the same situation, with
+// CoupleAdditiveNoTendencyError.
 type CoupleMultiplicativeNoTendencyError struct {
 	// Target is the connector equation's `to` scoped reference.
 	Target  string
@@ -76,6 +76,53 @@ func (e *CoupleMultiplicativeNoTendencyError) Error() string {
 // DiagnosticCode returns the stable diagnostic code (DiagnosticError).
 func (e *CoupleMultiplicativeNoTendencyError) DiagnosticCode() string {
 	return CodeCoupleMultiplicativeNoTendency
+}
+
+// CoupleAdditiveNoTendencyError reports that a `couple` connector equation
+// applies the `additive` transform (the default) to a target with no `D(to)`
+// equation in the flattened system (esm-spec §10.3, esm-libraries-spec §4.7.2).
+//
+// Both sections define `additive`, exactly as `multiplicative`, against the
+// target's EXISTING ODE right-hand side: a parameter, an observed, an algebraic
+// unknown or an undeclared name has no `D(to)` to add to, and the term neither
+// creates one nor is dropped.
+type CoupleAdditiveNoTendencyError struct {
+	// Target is the connector equation's `to` scoped reference.
+	Target  string
+	Message string
+}
+
+func (e *CoupleAdditiveNoTendencyError) Error() string {
+	return fmt.Sprintf("[%s] %s", CodeCoupleAdditiveNoTendency, e.Message)
+}
+
+// DiagnosticCode returns the stable diagnostic code (DiagnosticError).
+func (e *CoupleAdditiveNoTendencyError) DiagnosticCode() string {
+	return CodeCoupleAdditiveNoTendency
+}
+
+// CoupleReplacementNotAlgebraicError reports that a `couple` connector equation
+// applies the `replacement` transform to a target that is not algebraic
+// (esm-spec §10.3, esm-libraries-spec §4.7.2).
+//
+// `replacement` replaces the algebraic value of `to`, so `to` must be an
+// unknown (a state or an observed) of some component with no `D(to)` equation.
+// A target with a tendency, a parameter, or an undeclared name has no algebraic
+// value to replace; a target that occurs in an implicit equation (`0 ~ f(to)`)
+// may already be determined by it, so it is refused too.
+type CoupleReplacementNotAlgebraicError struct {
+	// Target is the connector equation's `to` scoped reference.
+	Target  string
+	Message string
+}
+
+func (e *CoupleReplacementNotAlgebraicError) Error() string {
+	return fmt.Sprintf("[%s] %s", CodeCoupleReplacementNotAlgebraic, e.Message)
+}
+
+// DiagnosticCode returns the stable diagnostic code (DiagnosticError).
+func (e *CoupleReplacementNotAlgebraicError) DiagnosticCode() string {
+	return CodeCoupleReplacementNotAlgebraic
 }
 
 // OperatorComposeNoMergeError reports that an `operator_compose` entry merged
@@ -210,7 +257,9 @@ func (e *variableMapUnresolvedEndpointError) Error() string {
 // symbol the expression binds nor the independent variable, where every other
 // name MUST be fully scoped (ErrorUndefinedVariable). Pointer is the
 // expression's: `/coupling/<i>/transform` or
-// `/coupling/<i>/connector/equations/<j>/expression`. Unexported for the same
+// `/coupling/<i>/connector/equations/<j>/expression`. An `operator_compose`
+// `translate` endpoint that names no variable (§10.2) is reported the same way,
+// as ErrorUnresolvedScopedRef at `/coupling/<i>/translate`. Unexported for the same
 // reason as variableMapUnresolvedEndpointError; callers read the code through
 // DiagnosticError.
 type variableMapTransformError struct {
@@ -223,6 +272,11 @@ func (e *variableMapTransformError) Error() string {
 
 // DiagnosticCode returns the stable diagnostic code (DiagnosticError).
 func (e *variableMapTransformError) DiagnosticCode() string { return e.Code }
+
+// operatorComposeUnresolvedTranslateError is an `operator_compose` `translate`
+// endpoint that names no declared variable (esm-spec §10.2), code
+// `unresolved_scoped_ref`.
+type operatorComposeUnresolvedTranslateError struct{ variableMapTransformError }
 
 // checkExpressionTransform applies the esm-spec §10.4 reference rules to a
 // `variable_map` expression transform, on the authored node.
@@ -870,20 +924,26 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
 		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
 	})
-	if len(out.Join) > 0 && len(locals) > 0 {
-		// THIS node's own loop symbols, not childBound (which also holds
-		// enclosing nodes'). A join column resolves against this node's
-		// `ranges`, so its own binders are the exact shadowing set.
+	if len(out.Join) > 0 && (len(locals) > 0 || len(subsystemKeys) > 0) {
+		// Join keys use this node's own loop symbols and range sources.
+		// childBound also includes enclosing nodes' loop symbols.
 		binders := make(map[string]bool, len(out.OutputIdx)+len(out.Ranges))
 		for _, s := range out.OutputIdx {
 			if name, ok := s.(string); ok {
 				binders[name] = true
 			}
 		}
-		for name := range out.Ranges {
+		var rangeSets map[string]bool
+		for name, spec := range out.Ranges {
 			binders[name] = true
+			if set := rangeFromName(spec); set != "" {
+				if rangeSets == nil {
+					rangeSets = make(map[string]bool, len(out.Ranges))
+				}
+				rangeSets[set] = true
+			}
 		}
-		out.Join = namespaceJoinNames(out.Join, binders, prefix, locals)
+		out.Join = namespaceJoinNames(out.Join, binders, rangeSets, prefix, subsystemKeys, locals)
 	}
 	return out
 }
@@ -932,30 +992,25 @@ func namespaceVariableUpdate(update any, prefix string, leaveAlone, subsystemKey
 // clause carries: an `on` key column, and an `overlap` clause's `src_env` /
 // `tgt_env` envelope factors (CONFORMANCE_SPEC §5.5.6).
 //
-// Those are references, not opaque metadata — the engines that materialise a
-// join resolve each name against the VARIABLE REGISTRY, which after flattening
-// is the namespaced one. They are only encoded as strings rather than as child
-// expressions. The gate is `locals`, the component's own declared names: a key
-// column naming a document-scoped index set is not a declared variable of this
-// component and is left alone. Mirrors Julia `_namespace_join`, Rust
-// `namespace_join_names`, and Python `_namespace_join`.
+// The variable references are encoded as strings rather than as child
+// expressions. Bare variable names qualify only if declared in `locals`.
+// Dotted variable names qualify only if their head is in `subsystemKeys`.
 //
 // `binders` — the loop symbols the node binds (`output_idx` entries, `ranges`
-// keys) — WINS over `locals`. An index symbol is local to the enclosing
-// `faq` and shadows any coincident variable name (esm-spec §4.3.1), and an
-// `on` key column is resolved against this node's own ranges, so prefixing a
-// shadowed symbol makes it resolve to nothing.
-func namespaceJoinNames(join []any, binders map[string]bool, prefix string, locals map[string]bool) []any {
-	ns := func(v any) any {
+// keys) — shadow variable names (esm-spec §4.3.1). An `on` key can also
+// name an index set drawn by one of this node's ranges. Those `rangeSets`
+// take precedence over data columns (CONFORMANCE_SPEC §5.5.8).
+func namespaceJoinNames(join []any, binders, rangeSets map[string]bool, prefix string, subsystemKeys, locals map[string]bool) []any {
+	ns := func(v any, indexSets map[string]bool) any {
 		s, ok := v.(string)
 		if !ok {
 			return v
 		}
-		if binders[s] {
+		if binders[s] || indexSets[s] {
 			return s
 		}
 		if head, _, found := strings.Cut(s, "."); found {
-			if locals[head] {
+			if subsystemKeys[head] {
 				return prefix + "." + s
 			}
 			return s
@@ -965,14 +1020,14 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, loca
 		}
 		return s
 	}
-	nsList := func(v any) any {
+	nsList := func(v any, indexSets map[string]bool) any {
 		items, ok := v.([]any)
 		if !ok {
 			return v
 		}
 		out := make([]any, len(items))
 		for i, it := range items {
-			out[i] = ns(it)
+			out[i] = ns(it, indexSets)
 		}
 		return out
 	}
@@ -991,7 +1046,7 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, loca
 		if pairs, ok := clause["on"].([]any); ok {
 			renamed := make([]any, len(pairs))
 			for j, pair := range pairs {
-				renamed[j] = nsList(pair)
+				renamed[j] = nsList(pair, rangeSets)
 			}
 			next["on"] = renamed
 		}
@@ -1002,7 +1057,7 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, loca
 			}
 			for _, side := range []string{"src_env", "tgt_env"} {
 				if _, present := overlap[side]; present {
-					nextOverlap[side] = nsList(overlap[side])
+					nextOverlap[side] = nsList(overlap[side], nil)
 				}
 			}
 			next["overlap"] = nextOverlap
@@ -1341,9 +1396,6 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 	for k := range model.Variables {
 		locals[k] = true
 	}
-	for k := range subKeys {
-		locals[k] = true
-	}
 	// Computed BEFORE the variable loop, which needs them: a parameter's
 	// `update` expressions are references in this component's scope and
 	// namespace exactly like an equation side.
@@ -1416,20 +1468,99 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			return nil
 		}, sources)...)
 
-	for _, subName := range orderedKeys(model.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
-		sub, ok := decodeSubsystemAs[Model](model.Subsystems[subName])
-		if !ok {
-			continue
-		}
-		subComponent, err := collectModel(file, &sub, fullPrefix+"."+subName,
-			docPath+"/subsystems/"+subName, sources)
-		if err != nil {
+	checkedSubKeys := map[string]bool{}
+	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
+		return nil, err
+	}
+	if len(checkedSubKeys) > 0 {
+		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys); err != nil {
 			return nil, err
 		}
-		component.merge(subComponent)
 	}
 
 	return component, nil
+}
+
+// collectSubsystems collects either kind of child under either kind of parent.
+// A model parent supplies checkedSubKeys to record children for equation reference checks.
+func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, checkedSubKeys map[string]bool) error {
+	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
+		raw := subsystems[subName]
+		isReaction := false
+		switch raw.(type) {
+		case ReactionSystem, *ReactionSystem:
+			isReaction = true
+		}
+		if !isReaction || checkedSubKeys != nil {
+			object := subsystemObject(raw)
+			if checkedSubKeys != nil && object != nil && object["ref"] == nil {
+				checkedSubKeys[subName] = true
+			}
+			// For partial Go subsystem maps, default to the parent's kind.
+			_, hasVariables := object["variables"]
+			isReaction = isReactionSystemMap(object) || (checkedSubKeys == nil && !hasVariables)
+		}
+		prefix, path := c.name+"."+subName, docPath+"/subsystems/"+subName
+		var subComponent *componentSystem
+		var err error
+		if isReaction {
+			sub, ok := decodeSubsystemAs[ReactionSystem](raw)
+			if !ok {
+				continue
+			}
+			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources)
+		} else {
+			sub, ok := decodeSubsystemAs[Model](raw)
+			if !ok {
+				continue
+			}
+			subComponent, err = collectModel(file, &sub, prefix, path, sources)
+		}
+		if err != nil {
+			return err
+		}
+		c.merge(subComponent)
+	}
+	return nil
+}
+
+// checkLocalSubsystemRefs refuses a reference in one of model's equations
+// whose first segment is a key of its own `subsystems` map but whose path the
+// subsystem does not declare (esm-spec §4.6, "References inside a component"):
+// such a name is read below the model only, so namespacing qualifies it to
+// `<model>.<ref>`, and with nothing declared there it would dangle in the
+// flattened system. component holds the model's flattened declarations, its
+// subsystems' merged in. A reference into an unresolved mount is deferred.
+//
+// It covers what unresolvedReferenceError leaves to composition: the
+// subsystems of a model a coupling entry names. A bare name that resolves
+// nowhere was refused there already.
+func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, checkedSubKeys map[string]bool) error {
+	for i, eq := range model.Equations {
+		for _, side := range []struct {
+			name string
+			expr Expression
+		}{{"lhs", eq.LHS}, {"rhs", eq.RHS}} {
+			names := map[string]bool{}
+			collectUnboundNames(side.expr, nil, names)
+			for _, name := range sortedKeys(names) {
+				head, _, dotted := strings.Cut(name, ".")
+				if !dotted || !checkedSubKeys[head] {
+					continue
+				}
+				flat := fullPrefix + "." + name
+				if component.stateVars.has(flat) || component.parameters.has(flat) || component.observed.has(flat) {
+					continue
+				}
+				return withETPath(newETErr(ErrorUnresolvedScopedRef, fmt.Sprintf(
+					"flatten: scoped reference '%s' in '%s' cannot be resolved: '%s' is a subsystem of '%s', "+
+						"so the reference is read below it only and names the undeclared '%s' (esm-spec §4.6)",
+					name, fullPrefix, head, fullPrefix, flat)),
+					fmt.Sprintf("%s/equations/%d/%s", docPath, i, side.name))
+			}
+		}
+	}
+	return nil
 }
 
 // collectReactionSystem collects a ReactionSystem (lowered through mass-action
@@ -1444,6 +1575,10 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	leaveAlone := placeholderLeaveAlone()
+	subKeys := map[string]bool{}
+	for name := range rs.Subsystems {
+		subKeys[name] = true
+	}
 
 	speciesOrder := orderedKeys(rs.Species, file.declarationOrder(docPath+"/species"))
 	for _, name := range speciesOrder {
@@ -1491,7 +1626,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 			Shape: append([]string(nil), p.Dims()...),
 			// The `when` / `expression` slots are references in this system's
 			// scope; see collectModel.
-			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, nil, locals),
+			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, subKeys, locals),
 			Distribution: p.Distribution,
 		})
 	}
@@ -1506,20 +1641,11 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	if err != nil {
 		return nil, err
 	}
-	component.namespaceEquations(derived, fullPrefix, leaveAlone, nil, locals)
-	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, nil, locals)
+	component.namespaceEquations(derived, fullPrefix, leaveAlone, subKeys, locals)
+	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, subKeys, locals)
 
-	for _, subName := range orderedKeys(rs.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
-		sub, ok := decodeSubsystemAs[ReactionSystem](rs.Subsystems[subName])
-		if !ok {
-			continue
-		}
-		subComponent, err := collectReactionSystem(file, &sub, fullPrefix+"."+subName,
-			docPath+"/subsystems/"+subName, sources)
-		if err != nil {
-			return nil, err
-		}
-		component.merge(subComponent)
+	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, nil); err != nil {
+		return nil, err
 	}
 
 	return component, nil
@@ -1693,27 +1819,68 @@ func buildTranslateMap(entry OperatorComposeCoupling) map[string]translateEntry 
 	out := map[string]translateEntry{}
 	aSys, bSys := entry.Systems[0], entry.Systems[1]
 	for aName, v := range entry.Translate {
-		aQ := qualifyTranslateEndpoint(aName, aSys)
-		switch t := v.(type) {
-		case string:
-			if t != "" {
-				out[qualifyTranslateEndpoint(t, bSys)] = translateEntry{target: aQ, factor: 1.0}
-			}
-		case map[string]any:
-			bName := ""
-			for _, key := range []string{"to", "target", "var"} {
-				if s, ok := t[key].(string); ok && s != "" {
-					bName = s
+		bName, factor, present := translateValue(v)
+		if present {
+			out[qualifyTranslateEndpoint(bName, bSys)] = translateEntry{
+				target: qualifyTranslateEndpoint(aName, aSys), factor: factor}
+		}
+	}
+	return out
+}
+
+// translateValue reads one `translate` VALUE: the system-B name it names (a
+// string, or the `var` of an object), its conversion factor (1 by default),
+// and whether the entry supplies a string name, which may be empty.
+func translateValue(v any) (string, float64, bool) {
+	switch t := v.(type) {
+	case string:
+		return t, 1.0, true
+	case map[string]any:
+		bName := ""
+		present := false
+		for _, key := range []string{"to", "target", "var"} {
+			if s, ok := t[key].(string); ok {
+				present = true
+				bName = s
+				if s != "" {
 					break
 				}
 			}
-			factor := 1.0
-			if f, ok := exprNumber(t["factor"]); ok {
-				factor = f
-			}
-			if bName != "" {
-				out[qualifyTranslateEndpoint(bName, bSys)] = translateEntry{target: aQ, factor: factor}
-			}
+		}
+		factor := 1.0
+		if f, ok := exprNumber(t["factor"]); ok {
+			factor = f
+		}
+		return bName, factor, present
+	}
+	return "", 1.0, false
+}
+
+// unresolvedTranslateEndpoints returns, in authored key order, every qualified
+// `translate` endpoint of an `operator_compose` entry that names no variable
+// (esm-spec §10.2 "Every endpoint names a variable"). Each key and value is
+// qualified as qualifyTranslateEndpoint does; a VALUE that is the `_var`
+// placeholder (`_var` or `B._var`) is exempt. resolves reports whether a
+// qualified, dotted endpoint names a declared variable; a dotless one (only
+// a bare `_var` key can stay dotless) names nothing.
+func unresolvedTranslateEndpoints(entry OperatorComposeCoupling, keyOrder []string, resolves func(string) bool) []string {
+	aSys, bSys := entry.Systems[0], entry.Systems[1]
+	names := func(n string) bool { return strings.Contains(n, ".") && resolves(n) }
+	var out []string
+	for _, aName := range orderedKeys(entry.Translate, keyOrder) {
+		if a := qualifyTranslateEndpoint(aName, aSys); !names(a) {
+			out = append(out, a)
+		}
+		bName, _, present := translateValue(entry.Translate[aName])
+		if !present {
+			continue
+		}
+		b := qualifyTranslateEndpoint(bName, bSys)
+		if b == operatorPlaceholderVar || b == bSys+"."+operatorPlaceholderVar {
+			continue
+		}
+		if !names(b) {
+			out = append(out, b)
 		}
 	}
 	return out
@@ -1734,13 +1901,17 @@ func buildTranslateMap(entry OperatorComposeCoupling) map[string]translateEntry 
 // endpoint that already carries a dot is left ALONE: it is either already
 // namespaced or names a subsystem path, and re-prefixing it would break it.
 //
-// `_var` is exempt in either position. It is a GLOBAL sentinel (esm-spec §6.4),
-// never namespaced; a value of "B._var" is the redundant spelling §10.2
-// requires to stay harmless, and it stays harmless here because placeholder
-// expansion has already turned that equation into a DIRECT match, which takes
-// precedence over this map.
+// The bare `_var` is exempt in either position. It is a GLOBAL sentinel
+// (esm-spec §6.4), never namespaced. The placeholder spellings of a translate
+// VALUE are exactly `_var` and `B._var`, where B is systems[1] (§10.2 calls
+// both redundant). `B._var` already carries a dot, so it is returned unchanged
+// like any scoped name, and it stays harmless because placeholder expansion
+// runs first (esm-libraries-spec §4.7.1): the expanded equation is a DIRECT
+// match, which takes precedence over this map. Any other `X._var` is an
+// ordinary scoped name; since `_var` is reserved it names nothing, so it
+// matches nothing.
 func qualifyTranslateEndpoint(name, system string) string {
-	if name == "" || name == operatorPlaceholderVar || strings.HasSuffix(name, "."+operatorPlaceholderVar) {
+	if name == "" || name == operatorPlaceholderVar {
 		return name
 	}
 	if system == "" || strings.Contains(name, ".") {
@@ -2416,8 +2587,8 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 }
 
 // applyCouple resolves a `couple` connector by injecting source/sink terms: each
-// connector equation appends its expression to (or multiplies it with, or
-// replaces) the target variable's equation.
+// connector equation appends its expression to (or multiplies it with) the
+// target's tendency, or replaces the target's algebraic definition.
 //
 // index is the entry's position in the expanded coupling sequence: the
 // expression a connector writes is authored by the entry, so its contribution
@@ -2425,14 +2596,14 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 // contribution; `multiplicative` collapses the existing list and the factor into
 // one contribution whose origins are the union; `replacement` replaces the list.
 //
-// An `additive` term whose target is an UNKNOWN with no defining equation yet
-// BECOMES its tendency, `D(to, t) ~ expression` (§4.7.2), appended to the
-// equation list of the top-level component the target's first path segment
-// names. A target that is a parameter, or names nothing, is skipped.
-//
-// It fails with *CoupleMultiplicativeNoTendencyError when a `multiplicative`
-// equation targets something with no `D(to)` tendency to multiply (esm-spec
-// §10.3, esm-libraries-spec §4.7.2).
+// `additive` (the default) and `multiplicative` act on the LAST `D(to)`
+// equation, even when a bare `to ~ g` comes later, and fail with
+// *CoupleAdditiveNoTendencyError / *CoupleMultiplicativeNoTendencyError when
+// there is none. `replacement` acts on the LAST bare `to ~ g` equation, or adds
+// `to ~ expression` to the component that declares an unknown with no defining
+// equation, and fails with *CoupleReplacementNotAlgebraicError when `to` has a
+// `D(to)` equation, is a parameter, names nothing, or occurs in an implicit
+// equation (esm-spec §10.3, esm-libraries-spec §4.7.2).
 func applyCouple(components map[string]*componentSystem, order []string, entry CouplingCouple, index int, independent string) error {
 	if len(entry.Connector.Equations) == 0 {
 		return nil
@@ -2454,22 +2625,43 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 		system string
 		index  int
 	}
-	eqIndex := map[string]eqRef{}
-	// The last TENDENCY (`D(x)`) for each target, as opposed to merely SOME
-	// defining equation: `multiplicative` is defined against an ODE right-hand
-	// side, not against an algebraic or observed definition (§10.3, §4.7.2), so
-	// it both checks for and scales this equation.
+	// The last TENDENCY (`D(x)`) of each target and its last bare definition
+	// (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+	// (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
+	// later; `replacement` reads the second.
 	tendencies := map[string]eqRef{}
+	definitions := map[string]eqRef{}
+	replacements := false
+	for _, ceq := range entry.Connector.Equations {
+		if ceq.Transform == "replacement" {
+			replacements = true
+			break
+		}
+	}
+	owners := map[string]string{}
+	implicitReads := map[string]bool{}
 	for _, sysName := range order {
 		comp := components[sysName]
-		for i, eq := range comp.equations {
-			dep := lhsDependentVar(eq.LHS)
-			if dep == "" {
-				continue
+		if replacements {
+			for _, names := range [][]string{comp.stateVars.keys, comp.observed.keys} {
+				for _, name := range names {
+					if _, exists := owners[name]; !exists {
+						owners[name] = sysName
+					}
+				}
 			}
-			eqIndex[dep] = eqRef{system: sysName, index: i}
-			if node, ok := asExprNode(eq.LHS); ok && node.Op == OpDerivative {
-				tendencies[dep] = eqRef{system: sysName, index: i}
+		}
+		for i, eq := range comp.equations {
+			if name, ok := eq.LHS.(string); ok {
+				definitions[name] = eqRef{system: sysName, index: i}
+			} else {
+				for name := range derivativeTargets(eq.LHS) {
+					tendencies[name] = eqRef{system: sysName, index: i}
+				}
+				if replacements && isImplicitLHS(eq.LHS) {
+					indexExprReferences(eq.LHS, implicitReads)
+					indexExprReferences(eq.RHS, implicitReads)
+				}
 			}
 		}
 	}
@@ -2478,64 +2670,121 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 		if ceq.To == "" {
 			continue
 		}
-		tendency, hasTendency := tendencies[ceq.To]
-		if ceq.Transform == "multiplicative" && !hasTendency {
-			return &CoupleMultiplicativeNoTendencyError{
-				Target: ceq.To,
-				Message: fmt.Sprintf(
-					"couple connector 'multiplicative' transform targets %q, which has no "+
-						"tendency (D(%s)) to multiply (esm-spec §10.3). To scale a constant "+
-						"parameter by a factor, use a variable_map entry with an Expression "+
-						"transform (esm-spec §10.4) instead.", ceq.To, ceq.To),
-			}
+		transform := ceq.Transform
+		if transform == "" {
+			transform = "additive"
 		}
 		expression := ceq.Expression
 		if expression == nil {
 			expression = ceq.From
 		}
 		authored := Contribution{Expr: expression, Origins: []TermOrigin{couplingOrigin(index)}}
-		ref, ok := eqIndex[ceq.To]
-		if !ok {
-			// Only an UNKNOWN can take a tendency: a parameter target, a name no
-			// component owns, or a non-additive transform is skipped.
-			ownerName, _, _ := strings.Cut(ceq.To, ".")
-			owner := components[ownerName]
-			additive := ceq.Transform == "" || ceq.Transform == "additive"
-			if owner == nil || !owner.stateVars.has(ceq.To) || !additive {
+		tendency, hasTendency := tendencies[ceq.To]
+
+		if transform == "replacement" {
+			// The component that declares `to` as an unknown (a state or an
+			// observed); a parameter or an undeclared name has none.
+			ownerKey, declared := owners[ceq.To]
+			owner := components[ownerKey]
+			if hasTendency || !declared {
+				return &CoupleReplacementNotAlgebraicError{
+					Target: ceq.To,
+					Message: fmt.Sprintf(
+						"couple connector 'replacement' transform targets %q, which is not an "+
+							"unknown without a tendency, so it has no algebraic value to replace "+
+							"(esm-spec §10.3).", ceq.To),
+				}
+			}
+			// An implicit equation (`0 ~ f(to)`) may be what determines `to`, and
+			// which unknown it determines cannot be read from its syntax, so
+			// adding `to ~ expression` could define `to` twice (§10.3, Q-148).
+			if implicitReads[ceq.To] {
+				return &CoupleReplacementNotAlgebraicError{
+					Target: ceq.To,
+					Message: fmt.Sprintf(
+						"couple connector 'replacement' transform targets %q, which occurs in an "+
+							"implicit equation, so its algebraic value cannot be replaced "+
+							"(esm-spec §10.3).", ceq.To),
+				}
+			}
+			if def, ok := definitions[ceq.To]; ok {
+				comp := components[def.system]
+				existing := comp.equations[def.index]
+				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, existing.LHS)
 				continue
 			}
-			wrt := independent
+			// The unknown is now defined by an equation, so it is an observed
+			// (§6.3.1); an arrayed one stays in the solved-for vector too, as an
+			// authored arrayed observed does.
+			if v, ok := owner.stateVars.m[ceq.To]; ok {
+				v.Role = "observed"
+				owner.stateVars.set(v)
+				owner.observed.set(v)
+				if len(v.Shape) == 0 {
+					owner.stateVars.remove(ceq.To)
+				}
+			}
 			owner.equations = append(owner.equations, FlattenedEquation{
-				LHS:           ExprNode{Op: OpDerivative, Args: []any{ceq.To}, Wrt: &wrt},
+				LHS:           ceq.To,
 				RHS:           expression,
 				SourceSystem:  owner.name,
 				Contributions: []Contribution{authored},
 			})
-			// The new tendency is a target for the next connector equation too.
-			eqIndex[ceq.To] = eqRef{system: ownerName, index: len(owner.equations) - 1}
-			tendencies[ceq.To] = eqRef{system: ownerName, index: len(owner.equations) - 1}
+			// The new definition is a target for the next connector equation too.
+			definitions[ceq.To] = eqRef{system: ownerKey, index: len(owner.equations) - 1}
 			continue
 		}
-		if ceq.Transform == "multiplicative" {
-			ref = tendency
+
+		if !hasTendency {
+			message := fmt.Sprintf(
+				"couple connector %q transform targets %q, which has no tendency (D(%s)) "+
+					"to change (esm-spec §10.3). To set a parameter from another system, "+
+					"use a variable_map entry (esm-spec §10.4) instead.", transform, ceq.To, ceq.To)
+			if transform == "multiplicative" {
+				return &CoupleMultiplicativeNoTendencyError{Target: ceq.To, Message: message}
+			}
+			return &CoupleAdditiveNoTendencyError{Target: ceq.To, Message: message}
 		}
-		comp := components[ref.system]
-		existing := comp.equations[ref.index]
+		comp := components[tendency.system]
+		existing := comp.equations[tendency.index]
 		var contributions []Contribution
-		switch ceq.Transform {
-		case "multiplicative":
+		if transform == "multiplicative" {
 			contributions = []Contribution{{
 				Expr:    multiplyExprs(foldContributions(existing.contributionList()), expression),
 				Origins: unionOrigins(existing.contributionList(), couplingOrigin(index)),
 			}}
-		case "replacement":
-			contributions = []Contribution{authored}
-		default: // "additive" and any unrecognized transform
+		} else { // "additive" and any unrecognized transform
 			contributions = append(append([]Contribution(nil), existing.contributionList()...), authored)
 		}
-		comp.equations[ref.index] = equationFrom(existing, contributions, existing.LHS)
+		comp.equations[tendency.index] = equationFrom(existing, contributions, existing.LHS)
 	}
 	return nil
+}
+
+// indexExprReferences records the same variable-reference positions as exprReferencesVar.
+func indexExprReferences(expr Expression, names map[string]bool) {
+	if name, ok := expr.(string); ok {
+		names[name] = true
+	} else if node, ok := asExprNode(expr); ok {
+		for _, child := range exprRefChildren(node) {
+			indexExprReferences(child.Child, names)
+		}
+	}
+}
+
+// isImplicitLHS reports whether an equation left side makes the equation
+// implicit: anything but a bare name or a `D`, `ic`, `index` or `faq` node.
+func isImplicitLHS(lhs Expression) bool {
+	if _, ok := lhs.(string); ok {
+		return false
+	}
+	if node, ok := asExprNode(lhs); ok {
+		switch node.Op {
+		case "D", "ic", "index", "faq":
+			return false
+		}
+	}
+	return true
 }
 
 // checkVariableMapEndpoints is the resolution preflight for every
@@ -2557,17 +2806,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 // PARAMETER rather than an unknown. tests/valid/scoped_refs_coupling.esm maps
 // `param_to_var` onto a declared unknown, and tightening that is a separate
 // question from whether the endpoint resolves at all.
-func checkVariableMapEndpoints(components map[string]*componentSystem,
-	order []string, coupling []CouplingEntry) error {
-	declared := map[string]bool{}
-	for _, sysName := range order {
-		comp := components[sysName]
-		for _, t := range []*varTable{comp.stateVars, comp.parameters, comp.observed} {
-			for _, v := range t.slice() {
-				declared[v.Name] = true
-			}
-		}
-	}
+func checkVariableMapEndpoints(declared map[string]bool, coupling []CouplingEntry) error {
 	for _, entry := range coupling {
 		vm, ok := entry.(VariableMapCoupling)
 		if !ok {
@@ -2582,6 +2821,49 @@ func checkVariableMapEndpoints(components map[string]*componentSystem,
 			return &variableMapUnresolvedEndpointError{
 				From: vm.From, To: vm.To, Side: side.name, Endpoint: side.endpoint,
 			}
+		}
+	}
+	return nil
+}
+
+// declaredVariableNames is the namespaced name of every state, parameter and
+// observed the collected components carry, at any subsystem depth.
+func declaredVariableNames(components map[string]*componentSystem, order []string) map[string]bool {
+	declared := map[string]bool{}
+	for _, sysName := range order {
+		comp := components[sysName]
+		for _, t := range []*varTable{comp.stateVars, comp.parameters, comp.observed} {
+			for _, v := range t.slice() {
+				declared[v.Name] = true
+			}
+		}
+	}
+	return declared
+}
+
+// checkTranslateEndpoints is the resolution preflight for every
+// `operator_compose` `translate` endpoint (esm-spec §10.2 "Every endpoint names
+// a variable"): one that names no declared variable is `unresolved_scoped_ref`.
+// It used to be dropped silently, so a misspelled endpoint merged nothing. It
+// runs on the post-`coupling_import` list, so a library's substituted endpoints
+// are checked here.
+func checkTranslateEndpoints(file *ESMFile, declared map[string]bool, coupling []CouplingEntry) error {
+	for i, entry := range coupling {
+		oc, ok := entry.(OperatorComposeCoupling)
+		if !ok {
+			continue
+		}
+		pointer := fmt.Sprintf("/coupling/%d/translate", i)
+		missing := unresolvedTranslateEndpoints(oc, file.declarationOrder(pointer),
+			func(name string) bool { return declared[name] })
+		if len(missing) > 0 {
+			return &operatorComposeUnresolvedTranslateError{variableMapTransformError{
+				Code:    ErrorUnresolvedScopedRef,
+				Pointer: pointer,
+				Message: fmt.Sprintf(
+					"operator_compose translate endpoint '%s' names no variable (esm-spec §10.2)",
+					missing[0]),
+			}}
 		}
 	}
 	return nil
@@ -3020,6 +3302,11 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 		return nil, err
 	}
 
+	preflight := *file
+	preflight.Coupling = coupling
+	if err := unresolvedReferenceError(&preflight); err != nil {
+		return nil, err
+	}
 	components, order, err := collectComponents(file)
 	if err != nil {
 		return nil, err
@@ -3062,6 +3349,9 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	if err := collectFieldICs(flat); err != nil {
 		return nil, err
 	}
+	if err := checkFlattenedBalance(flat); err != nil {
+		return nil, err
+	}
 	// A carried body reads no component name once closed (esm-spec §10.7), so
 	// a name a coupling rule rewrote is never left in it.
 	flat.TemplateRegistry = mergedTemplateRegistry(file)
@@ -3069,6 +3359,31 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	// issue #409). See normalizeAngleArguments.
 	normalizeFlattenedAngleArguments(flat)
 	return flat, nil
+}
+
+// unresolvedReferenceError refuses the first reference that resolves nowhere
+// in a model's equations, variable `update` expressions or bounds, at any
+// depth (esm-spec §4.6, §6.3.2): namespacing would otherwise emit it as a
+// dangling name. It is validate's own reference walk (validateModelReferences,
+// validateVariableBounds), so validate and flatten refuse the same names with
+// the same codes, `undefined_variable` for a bare name or a bound and
+// `unresolved_scoped_ref` for a dotted name in an expression; a model a
+// coupling entry names keeps validate's leniency for bare names.
+func unresolvedReferenceError(file *ESMFile) error {
+	s := newStructuralScan(file)
+	for _, name := range sortedKeys(file.Models) {
+		model := file.Models[name]
+		s.validateModelReferences(name, &model, "/models/"+name)
+	}
+	s.validateVariableBounds(true)
+	for _, e := range s.errors {
+		if e.Code == ErrorUndefinedVariable || e.Code == ErrorUnresolvedScopedRef {
+			return withETPath(newETErr(e.Code, fmt.Sprintf(
+				"flatten: %s; a reference names a variable of the component that carries it, or reaches another by a scoped name (esm-spec §4.6)",
+				e.Message)), e.Path)
+		}
+	}
+	return nil
 }
 
 // normalizeFlattenedAngleArguments folds the declared angle scale into every
@@ -3211,6 +3526,11 @@ func normalizeAngleArguments(expr Expression, env map[string]Unit) (Expression, 
 // collectComponents collects every component system into a per-system bag,
 // walking models then reaction systems in DOCUMENT order.
 func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, error) {
+	// esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6: a dotted or empty key, or a
+	// dotted independent variable, makes two flat names one.
+	if err := nameRuleError(fileNameErrors(file)); err != nil {
+		return nil, nil, err
+	}
 	// esm-spec §4.9.1.4: a shared key would make two components one name.
 	if err := duplicateComponentKeyError(file.Models, file.ReactionSystems); err != nil {
 		return nil, nil, err
@@ -3255,7 +3575,11 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	// Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
 	// `translate` merge (§10.2) legitimately consumes one of two spellings of a
 	// quantity, so checking after it ran would flag a well-formed endpoint.
-	if err := checkVariableMapEndpoints(components, order, coupling); err != nil {
+	declared := declaredVariableNames(components, order)
+	if err := checkVariableMapEndpoints(declared, coupling); err != nil {
+		return err
+	}
+	if err := checkTranslateEndpoints(file, declared, coupling); err != nil {
 		return err
 	}
 

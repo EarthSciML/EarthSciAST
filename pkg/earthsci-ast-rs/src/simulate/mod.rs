@@ -329,9 +329,37 @@ mod tests {
         assert!(msg.contains("'x'"), "{msg}");
         assert!(msg.contains("(dif x)/(dif t) = k"), "{msg}");
         assert!(msg.contains("x = k dot 2"), "{msg}");
-        // The array runtime refuses on its flattened entry too, not just through
-        // `esm_problem`.
-        let flat = crate::flatten(&file).expect("flatten fixture");
+        // The flatten that feeds the array runtime refuses too, not just
+        // `esm_problem`, and reports the doubly-defined unknown rather than
+        // the count it unbalances (esm-spec §4.9.4).
+        let flattened = crate::flatten(&file)
+            .err()
+            .map(|e| e.to_string())
+            .expect("the flatten must refuse, not build");
+        assert!(
+            flattened.contains(crate::diagnostic::codes::EQUATION_COUNT_MISMATCH),
+            "{flattened}"
+        );
+        assert!(flattened.contains("'M.x'"), "{flattened}");
+        // Both equations, in the flattened names the canonical text quotes.
+        assert!(
+            flattened.contains(r#"(dif M"."x)/(dif t) = M"."k"#),
+            "{flattened}"
+        );
+        assert!(flattened.contains(r#"M"."x = M"."k dot 2"#), "{flattened}");
+
+        // The array compiler's flattened entry refuses the same two
+        // definitions: add the competing equation after flattening.
+        let mut balanced = file.clone();
+        balanced.models.as_mut().unwrap()["M"].equations.truncate(1);
+        let mut flat = crate::flatten(&balanced).expect("flatten balanced fixture");
+        flat.equations.push(
+            serde_json::from_value(serde_json::json!({
+                "lhs": "M.x",
+                "rhs": {"op": "*", "args": ["M.k", 2.0]}
+            }))
+            .expect("namespaced competing equation"),
+        );
         let route = crate::simulate_array::ArrayCompiled::from_flattened(&flat)
             .err()
             .map(|e| e.to_string())

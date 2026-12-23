@@ -158,6 +158,58 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         @test Set(ESM._observed_dependencies(_op("+", folded_i, folded_j), obs)) == Set(["i", "j"])
     end
 
+    @testset "dotted reference scan reuses the scope of a repeated axis binder" begin
+        integral(expr) = _op("integral", expr; int_var = "mesh.x", lower = _n(0), upper = _n(1))
+        expr = _op("+", _v("mesh.x"), _v("source.k"))
+        for _ in 1:16
+            expr = _op("+", expr, integral(expr))
+        end
+        @test ESM._dotted_free_reads(expr) == Set(["mesh.x", "source.k"])
+        bound = integral(expr)
+        @test ESM._dotted_free_reads(bound) == Set(["source.k"])
+        @test (@allocated ESM._dotted_free_reads(bound)) < 2^20
+
+        # With the axis free at the root, each level enters the same bound scope.
+        alloc(e) = @allocated ESM._dotted_free_reads(e)
+        small = expr
+        for _ in 1:48
+            expr = _op("+", expr, integral(expr))
+        end
+        alloc(small)
+        @test alloc(expr) < 8 * alloc(small)
+    end
+
+    @testset "dotted reference scan shares storage across distinct axis binders" begin
+        function nested_integrals(depth)
+            expr = _op("+", _v("mesh.x1"), _v("source.k"))
+            for i in depth:-1:1
+                expr = _op("integral", expr; int_var = "mesh.x$i", lower = _n(0), upper = _n(1))
+            end
+            return expr
+        end
+        alloc(e) = @allocated ESM._dotted_free_reads(e)
+        small, large = nested_integrals(256), nested_integrals(1024)
+        @test ESM._dotted_free_reads(small) == ESM._dotted_free_reads(large) == Set(["source.k"])
+        alloc(small)
+        @test alloc(large) < 8 * alloc(small)
+    end
+
+    @testset "sibling scope transitions do not compare enclosing binders" begin
+        integral(expr, name) = _op("integral", expr; int_var = name, lower = _n(0), upper = _n(1))
+        depth = 64
+        expr = _op("+", (integral(_op("+", _v("mesh.inner"), _v("source.k$i")), "mesh.inner") for i in 1:depth)...)
+        for i in depth:-1:1
+            expr = integral(expr, "mesh.x$i")
+        end
+        comparisons = Ref(0)
+        function count_match(scope, active)
+            comparisons[] += 1
+            return ESM._dotted_scope_matches(scope, active)
+        end
+        @test ESM._dotted_free_reads(expr, count_match) == Set("source.k$i" for i in 1:depth)
+        @test comparisons[] == 0
+    end
+
     @testset "wide expressions do not retain subtree name sets" begin
         body = _op("+", (_v("x$i") for i in 1:4096)...)
         for _ in 1:40

@@ -42,9 +42,9 @@ struct PreparedRun
     solver::Union{Nothing, Solver}
     coupling_reads::Set{String}
     file::Union{Nothing, EsmFile}
-    # How many powers the power-lowering document pass rewrote in `flat`
-    # (power_lowering.jl); `nothing` when the pass has not run on it.
-    lowered_powers::Union{Nothing, Int}
+    # How often each document pass that ran on `flat` fired, by pass name
+    # (document_passes.jl); `nothing` when none has run on it.
+    document_passes::Union{Nothing, Dict{String, Int}}
 end
 
 PreparedRun(flat, coordinates, solver, coupling_reads, file) =
@@ -53,7 +53,7 @@ PreparedRun(flat::FlattenedSystem) = PreparedRun(flat, nothing, nothing, Set{Str
 
 # `prep` with its flattened system replaced.
 _with_flat(prep::PreparedRun, flat::FlattenedSystem) =
-    PreparedRun(flat, prep.coordinates, prep.solver, prep.coupling_reads, prep.file, prep.lowered_powers)
+    PreparedRun(flat, prep.coordinates, prep.solver, prep.coupling_reads, prep.file, prep.document_passes)
 
 # The states an `operator_compose` renaming match DELETED, mapped onto the
 # survivors they were folded into (esm-libraries-spec §4.7.1 step 4).
@@ -131,7 +131,11 @@ function _prepare_run(
         coupling_reads = Set{String}(
             c.from for c in input.coupling if c isa CouplingVariableMap
         )
-        flat = _select_flat_hook(select_flat, flatten(input; base_path))
+        # A document `strip` made was counted before stripping (esm-spec
+        # §4.9.4): it holds the unknowns of the algebraic equations it lost.
+        flat = _select_flat_hook(
+            select_flat, _flatten_for_build(input; base_path, count = isempty(strip_taken), supplied_names)
+        )
         prep = PreparedRun(flat, input.coordinates, input.solver, coupling_reads, input)
     elseif input isa PreparedRun
         select_flat === nothing || throw(
@@ -155,9 +159,9 @@ function _prepare_run(
     end
     _refuse_reserved_liftings(prep.flat)
     refuse_flat(prep.flat)
-    # The power-lowering document pass (esm-libraries-spec §2.5.14), on the
-    # flattened system every build route compiles.
-    return _lower_powers_prepared(prep)
+    # The document passes (esm-libraries-spec §2.5.14), on the flattened
+    # system every build route compiles.
+    return _document_passes_prepared(prep)
 end
 
 # The caller's selection `f` (`esm_problem(…; select_flat)`) of the flattened
@@ -193,11 +197,11 @@ function _select_problem_component(file::EsmFile, name::String)
     haskey(components, name) || throw(TreeWalkError("E_TREEWALK_NO_MODEL", name))
 
     root(n) = String(first(split(n, '.'; limit = 2)))
-    members = _scoped_index(file).members
+    index = _scoped_index(file)
     function expression_roots!(dst, expression, scope, table = nothing)
         expr = table === nothing ? expression : _tpl_augment(table, expression)
         for ref in _referenced_var_names(expr)
-            target = _resolve_scoped(members, scope, ref)
+            target = _resolve_scoped(index.members, index.components, scope, ref)
             target === nothing || push!(dst, root(target))
         end
         return dst

@@ -1,0 +1,34 @@
+{
+ "properties": [
+  {
+   "id": "P-ic-reads-state-chains",
+   "clauses": [
+    "spec.11.4.2.ic-reads-state-refused"
+   ],
+   "statement": "For every observed-definition map, state test, fuel and list of names an initialization right-hand side reads: every chain the ic_reads_state check reports starts at a read name, steps only from a non-state observed to a name its definition reads, and ends at a state; and whenever some read name reaches a state by such a chain of at most fuel names, the check refuses.",
+   "lean_statement": "∀ (observed : String → Option (List String)) (isState : String → Bool) (fuel : Nat) (reads : List String), (∀ path, Esm.Initialization.readsState observed isState fuel reads = some path → ∃ name ∈ reads, Esm.Initialization.Reaches observed isState name path) ∧ ((∃ name ∈ reads, ∃ path, Esm.Initialization.Reaches observed isState name path ∧ path.length ≤ fuel) → (Esm.Initialization.readsState observed isState fuel reads).isSome)",
+   "status": "proven",
+   "theorem": "Esm.Initialization.readsState_spec"
+  },
+  {
+   "id": "P-triangular-initialization-solved",
+   "clauses": [
+    "spec.11.4.3.solve-triangular"
+   ],
+   "statement": "For every value type, triangular initialization system (each target defined once, each right-hand side reading no target defined at or after it) and start values, forward substitution yields values at which every target equals its right-hand side evaluated over those same values, and every name no equation defines keeps its start value.",
+   "lean_statement": "∀ {α : Type} (equations : List (Esm.Initialization.Equation α)), Esm.Initialization.Triangular equations → ∀ (start : String → α), (∀ eq ∈ equations, Esm.Initialization.solve start equations eq.1 = eq.2 (Esm.Initialization.solve start equations)) ∧ ∀ name, name ∉ Esm.Initialization.targets equations → Esm.Initialization.solve start equations name = start name",
+   "status": "proven",
+   "theorem": "Esm.Initialization.solve_satisfies"
+  },
+  {
+   "id": "P-ic-reads-state-complete",
+   "clauses": [
+    "spec.11.4.2.ic-reads-state-refused"
+   ],
+   "statement": "For every observed-definition map and state test, if a list holds every name that has a definition and the depth exceeds its length, then whenever a name an initialization right-hand side reads reaches a state by any chain of observeds, of any length, the ic_reads_state check refuses. A shortest chain repeats no name, so it holds at most one name per observed plus the state. No binding or adapter runs this check, and nothing chooses the search depth: the statement says what depth would suffice.",
+   "lean_statement": "∀ (observed : String → Option (List String)) (isState : String → Bool) (observeds : List String), (∀ name, (observed name).isSome → name ∈ observeds) → ∀ (fuel : Nat), observeds.length < fuel → ∀ (reads : List String), (∃ name ∈ reads, ∃ path, Esm.Initialization.Reaches observed isState name path) → (Esm.Initialization.readsState observed isState fuel reads).isSome",
+   "status": "proven",
+   "theorem": "Esm.Initialization.readsState_complete"
+  }
+ ]
+}

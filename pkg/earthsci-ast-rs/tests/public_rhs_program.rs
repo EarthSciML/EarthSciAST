@@ -643,10 +643,18 @@ fn a_warm_threaded_call_allocates_nothing() {
     let mut want = vec![0.0; prog.n_states()];
     let mut serial = prog.new_workspace();
     let mut ws = prog.new_workspace_threaded(std::num::NonZeroUsize::new(4).unwrap());
+    let rayon = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
     for fs in &sets {
         prog.eval_into(&u, &[], &p, 0.0, fs, &mut du, &mut ws)
             .expect("eval");
     }
+    rayon.install(|| {
+        prog.eval_into(&u, &[], &p, 0.0, &sets[2], &mut du, &mut ws)
+            .expect("eval in a narrower Rayon pool");
+    });
     let before = allocs();
     for k in 0..30u32 {
         prog.eval_into(
@@ -1160,8 +1168,13 @@ fn an_interpreter_program_may_read_all_of_its_state() {
     assert_eq!(prog.state_reads(), None);
 }
 
-/// `x` reads the first element of a field held at its initial value.
+/// `x` reads the first element of a field held at its initial value: the
+/// field's only equation is a zero rule, the rows a planner's derived
+/// document writes for a state it does not compute, so no row of it is
+/// written (`a_native_program_leaves_zero_rows_to_the_caller`).
 fn reads_held_field(field: &str, members: &[&str]) -> serde_json::Value {
+    let zeros = json!({"op": "makearray", "args": [],
+        "regions": [[[1, members.len()]]], "values": [0.0]});
     json!({
         "esm": "2.0.0",
         "metadata": {"name": "reads_held_field"},
@@ -1174,6 +1187,9 @@ fn reads_held_field(field: &str, members: &[&str]) -> serde_json::Value {
             "equations": [{
                 "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
                 "rhs": idx1(field, json!(1))
+            }, {
+                "lhs": {"op": "D", "args": [field], "wrt": "t"},
+                "rhs": zeros
             }]
         }}
     })

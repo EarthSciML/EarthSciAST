@@ -2016,6 +2016,12 @@ pub(crate) fn take_fault() -> Option<Fault> {
     CONST_OOB.with(|c| c.borrow_mut().take().map(|l| l.fault))
 }
 
+/// The rule whose ordered fault is currently eligible for replacement.
+#[cfg(feature = "xla")]
+pub(crate) fn latched_fault_rule() -> Option<u32> {
+    CONST_OOB.with(|c| c.borrow().as_ref()?.order.as_ref().map(|(rule, _)| *rule))
+}
+
 /// The fault latch of one evaluation: made on entry, it holds whatever the
 /// caller had latched and leaves the latch empty for the evaluation;
 /// [`Self::take`] and [`Self::finish`] read the evaluation's own fault, and

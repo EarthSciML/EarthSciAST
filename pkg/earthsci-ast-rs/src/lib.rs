@@ -146,6 +146,7 @@ pub(crate) mod reactions;
 pub(crate) mod ref_loading;
 pub(crate) mod ref_reader;
 pub(crate) mod reference_resolution;
+pub(crate) mod region_cover;
 pub(crate) mod relational;
 pub(crate) mod serialize;
 pub(crate) mod solver;
@@ -224,10 +225,12 @@ pub(crate) mod pushdown_rewrite;
 // public here is the provider contract and the build-observability seam.
 // Native-only (drives `simulate_array`).
 /// Named, switchable optimization passes (esm-libraries-spec §2.5.14).
+pub(crate) mod document_passes;
 pub(crate) mod passes;
 pub(crate) mod power_lowering;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod prepare;
+pub(crate) mod simplification;
 
 // The EsmProblem / `solve` surface (`esm-libraries-spec.md` §2.5): one noun and
 // one verb. Construction does NOT require the solver — only `solve` / `init` /
@@ -392,7 +395,10 @@ pub use passes::{
 // The power-lowering document pass over a document's JSON (esm-libraries-spec
 // §2.5.14, "Power lowering"), as the conformance corpus pins it.
 pub use power_lowering::{lower_powers, lowers_exponent};
+// The simplification document pass over a document's JSON (esm-libraries-spec
+// §2.5.14, "Simplification"), as the conformance corpus pins it.
 pub use provider::{AxisSel, BuildProviderFactory, DataProvider, ProviderError};
+pub use simplification::simplify_expressions;
 // A document's `data_sources` bound to readers (esm-spec §8.9), for every host.
 pub use data_binding::{BoundDocument, bind_data_sources};
 
@@ -489,7 +495,7 @@ pub const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// version in `esm-schema.json`'s `$id` / esm-spec.md; the
 /// `schema_version_matches_bundled_schema` test enforces it, and
 /// `parse::library_version()` (major-compat gating) derives from it.
-pub const SCHEMA_VERSION: &str = "2.6.0";
+pub const SCHEMA_VERSION: &str = "2.7.0";
 
 #[cfg(test)]
 mod version_tests {

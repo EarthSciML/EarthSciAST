@@ -6861,6 +6861,466 @@
    ]
   },
   {
+   "id": "lanes_makearray_one_cell_axis",
+   "kind": "lanes",
+   "document": "fixtures/lanes_makearray_one_cell_set.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "levels",
+     "cells": [
+      [
+       4
+      ],
+      [
+       1
+      ],
+      [
+       5
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "levels_padded",
+     "cells": [
+      [
+       3
+      ],
+      [
+       5
+      ],
+      [
+       3
+      ],
+      [
+       3
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "levels",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "makearray_region_value_without_one_cell_axes"
+   ]
+  },
+  {
+   "id": "lanes_makearray_one_cell_lane_set",
+   "kind": "lanes",
+   "document": "fixtures/lanes_makearray_one_cell_set.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev",
+    "one"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "levels",
+     "cells": [
+      [
+       4,
+       1
+      ],
+      [
+       1,
+       1
+      ],
+      [
+       5,
+       1
+      ],
+      [
+       2,
+       1
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "levels_padded",
+     "cells": [
+      [
+       3,
+       1
+      ],
+      [
+       5,
+       1
+      ],
+      [
+       3,
+       1
+      ],
+      [
+       3,
+       1
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "levels",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "makearray_region_value_without_one_cell_axes"
+   ]
+  },
+  {
+   "id": "lanes_makearray_one_cell_elementwise_axis",
+   "kind": "lanes",
+   "document": "fixtures/lanes_makearray_one_cell_elementwise.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "levels",
+     "cells": [
+      [
+       4
+      ],
+      [
+       1
+      ],
+      [
+       5
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 4
+    }
+   ],
+   "negative_control": {
+    "batch": "levels",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "makearray_region_value_without_one_cell_axes"
+   ]
+  },
+  {
+   "id": "lanes_makearray_one_cell_elementwise_lane_set",
+   "kind": "lanes",
+   "document": "fixtures/lanes_makearray_one_cell_elementwise.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev",
+    "one"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "levels",
+     "cells": [
+      [
+       4,
+       1
+      ],
+      [
+       1,
+       1
+      ],
+      [
+       5,
+       1
+      ],
+      [
+       2,
+       1
+      ]
+     ],
+     "n": 4
+    }
+   ],
+   "negative_control": {
+    "batch": "levels",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "makearray_region_value_without_one_cell_axes"
+   ]
+  },
+  {
+   "id": "lanes_makearray_one_level_region",
+   "kind": "lanes",
+   "document": "fixtures/lanes_makearray_one_level_region.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "bin"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "bins",
+     "cells": [
+      [
+       3
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "bins_padded",
+     "cells": [
+      [
+       2
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "bins",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "makearray_region_value_without_one_cell_axes"
+   ]
+  },
+  {
+   "id": "lanes_index_elementwise_cells",
+   "kind": "lanes",
+   "document": "fixtures/lanes_index_elementwise.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "cells",
+   "lane_sets": [
+    "lon",
+    "lev"
+   ],
+   "capacity": 8,
+   "batches": [
+    {
+     "id": "permutation",
+     "cells": [
+      [
+       3,
+       2
+      ],
+      [
+       1,
+       1
+      ],
+      [
+       4,
+       3
+      ],
+      [
+       2,
+       2
+      ],
+      [
+       1,
+       3
+      ],
+      [
+       4,
+       1
+      ],
+      [
+       2,
+       1
+      ],
+      [
+       3,
+       3
+      ]
+     ],
+     "n": 8
+    },
+    {
+     "id": "padded",
+     "cells": [
+      [
+       2,
+       3
+      ],
+      [
+       4,
+       2
+      ],
+      [
+       1,
+       2
+      ],
+      [
+       3,
+       1
+      ],
+      [
+       2,
+       3
+      ],
+      [
+       2,
+       3
+      ],
+      [
+       2,
+       3
+      ],
+      [
+       2,
+       3
+      ]
+     ],
+     "n": 4
+    }
+   ],
+   "negative_control": {
+    "batch": "permutation",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "index_of_elementwise_operation"
+   ]
+  },
+  {
+   "id": "lanes_index_elementwise_columns",
+   "kind": "lanes",
+   "document": "fixtures/lanes_index_elementwise.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lon"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "permutation",
+     "cells": [
+      [
+       3
+      ],
+      [
+       1
+      ],
+      [
+       4
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "padded",
+     "cells": [
+      [
+       2
+      ],
+      [
+       4
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "permutation",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "index_of_elementwise_operation"
+   ]
+  },
+  {
    "id": "lanes_refuse_stencil",
    "kind": "lanes_error",
    "document": "fixtures/stencil_1d_centered.esm",
@@ -6878,6 +7338,28 @@
    },
    "covers": [
     "lanes"
+   ]
+  },
+  {
+   "id": "lanes_refuse_fixed_cell",
+   "kind": "lanes_error",
+   "document": "fixtures/lanes_refuse_fixed_cell.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev",
+    "two"
+   ],
+   "capacity": 4,
+   "expect_error": {
+    "code": "compiler_refused_rule"
+   },
+   "covers": [
+    "lanes",
+    "makearray_region_value_without_one_cell_axes"
    ]
   }
  ]

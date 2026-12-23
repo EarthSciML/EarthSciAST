@@ -1,0 +1,64 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UndefinedVariableInSubsystem",
+    "description": "Invalid: subsystem `A.S` reads the bare name `zzz`, which it does not declare. A bare reference names a variable of the component that holds the equation (esm-spec §4.6), at any depth; nothing else is consulted. Expected error: undefined_variable @ /models/A/subsystems/S/equations/0/rhs.",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "A": {
+      "variables": {},
+      "equations": [],
+      "subsystems": {
+        "S": {
+          "variables": {
+            "y": {
+              "type": "unknown",
+              "units": "1",
+              "default": 0.0,
+              "description": "State."
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "y"
+                ],
+                "wrt": "t"
+              },
+              "rhs": "zzz"
+            }
+          ],
+          "subsystems": {
+            "B": {
+              "variables": {
+                "m": {
+                  "type": "parameter",
+                  "units": "1",
+                  "default": 2.0,
+                  "description": "Parameter of the subsystem."
+                }
+              },
+              "equations": []
+            }
+          }
+        }
+      }
+    },
+    "B": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "description": "Parameter of the top-level model B."
+        }
+      },
+      "equations": []
+    }
+  }
+}

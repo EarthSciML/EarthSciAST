@@ -72,12 +72,24 @@ private def readSystem (component : Json) : Except String ReactionSystem := do
 private def selectSystem (document : Json) (name : Option String) :
     Except String (String × Json) := do
   let properties ← fields document "document"
-  let some systems := properties.lookup "reaction_systems"
-    | throw "document has no reaction systems"
-  let systems ← fields systems "reaction_systems"
+  let systems ← match properties.lookup "reaction_systems" with
+    | some systems => fields systems "reaction_systems"
+    | none => pure []
   match name, systems with
   | some name, _ =>
-    let some component := systems.lookup name | throw s!"unknown reaction system '{name}'"
+    -- A dotted name is a component path (§4.6): its first segment is a
+    -- top-level model or reaction system, each later one a `subsystems` key,
+    -- so a reaction system mounted below a model can be certified too.
+    let tops := match properties.lookup "models" with
+      | some (.obj models) => models ++ systems
+      | _ => systems
+    let first :: rest := name.splitOn "." | throw s!"unknown reaction system '{name}'"
+    let some top := tops.lookup first | throw s!"unknown reaction system '{name}'"
+    let component ← rest.foldlM (init := top) fun component key => do
+      let some (.obj children) := (← fields component s!"component '{name}'").lookup "subsystems"
+        | throw s!"unknown reaction system '{name}'"
+      let some child := children.lookup key | throw s!"unknown reaction system '{name}'"
+      pure child
     pure (name, component)
   | none, [entry] => pure entry
   | none, [] => throw "document has no reaction systems"
@@ -163,6 +175,7 @@ private def certify (file : System.FilePath) (component : Option String) : IO Un
   IO.println (Lean.Json.mkObj [
     ("component", .str name),
     ("species", .arr (system.species.map Lean.Json.str)),
+    ("reaction_count", Lean.toJson system.reactions.size),
     ("basis", .arr (candidate.basis.map fun row => .arr (row.map fun weight => .str (toString weight))))
   ]).compress
 

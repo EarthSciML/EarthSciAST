@@ -1,0 +1,212 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "guard_in_definition_data",
+    "description": "The companion of guard_in_consumer_data: the same document with the guard written in the observed's own definition, a1[i] = ifelse(i < 4, tbl[idx[i]], 0). The out-of-range read at node 4 is in the branch that cell does not take, so it is never performed (esm-spec \u00a74.3.3) and the run succeeds. The consumer keeps its own guard. Assertion: y at node 2 is 30 (a1[2] = tbl[3]).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "rows": {
+      "kind": "interval",
+      "size": 4
+    },
+    "nodes": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "tbl": {
+          "type": "parameter",
+          "shape": [
+            "rows"
+          ],
+          "default": [
+            10.0,
+            20.0,
+            30.0,
+            40.0
+          ]
+        },
+        "a1": {
+          "type": "unknown",
+          "shape": [
+            "nodes"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "nodes"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "shape": [
+            "nodes"
+          ],
+          "default": 0.0
+        },
+        "idx": {
+          "type": "parameter",
+          "shape": [
+            "nodes"
+          ],
+          "default": [
+            2.0,
+            3.0,
+            4.0,
+            5.0
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "a1",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<",
+                  "args": [
+                    "i",
+                    4
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "tbl",
+                    {
+                      "op": "index",
+                      "args": [
+                        "idx",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<",
+                  "args": [
+                    "i",
+                    4
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a1",
+                    "i"
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "s",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "y",
+                "i"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "gather",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "y",
+              "time": 0.0,
+              "expected": 30.0,
+              "coords": {
+                "nodes": 2
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

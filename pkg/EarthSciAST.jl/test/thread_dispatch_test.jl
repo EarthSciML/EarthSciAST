@@ -17,6 +17,15 @@ function (::_TDThrow)(args, c::Int, nchunks::Int)
 end
 
 @testset "thread dispatch" begin
+    @testset "worker IDs across sparse masks" begin
+        masks = map(_TD._PW.UnsignedIteratorEarlyStop, (UInt64(0), UInt64(0x42), UInt64(1)))
+        ids = UInt32[]
+        count = _TD._foreach_pool_worker(masks, 3) do tid, _
+            push!(ids, tid)
+        end
+        @test count == 3
+        @test ids == [66, 71, 129]
+    end
     @testset "every chunk runs once, with its number" begin
         for n in (1, 2, 5, 17)
             seen = zeros(Int, n)

@@ -149,7 +149,7 @@ fn read_at(at: Value) -> Value {
 ///
 /// With `between`, a rule whose own read faults the same way (`D(w) =
 /// C[floor(w) + 4]`) sits between the first field's rule and the others'.
-fn faulting_batch(n_fields: usize, between: bool, nested: bool) -> Value {
+pub(super) fn faulting_batch(n_fields: usize, between: bool, nested: bool) -> Value {
     use super::test_support::{d_eq, doc, idx, lit, plus};
     let mut vars = serde_json::Map::new();
     vars.insert("C".into(), json!({"type": "unknown", "shape": ["c"]}));

@@ -218,11 +218,26 @@ CASES: list[tuple[str, str, str]] = [
         "operator_compose_translate",
         "coupling/operator_compose_resolution_fixtures.esm",
     ),
+    # A translation whose A-side endpoint (`A.k`, a parameter) names no equation of
+    # A leaves `B.x` unmatched: the bare-name fallback, which would find `A.x`, is
+    # not tried (esm-libraries-spec 4.7.1 step 3; formal question Q-143).
+    (
+        "operator_compose",
+        "operator_compose_translate_target_without_equation",
+        "coupling/compose_translate_target_without_equation.esm",
+    ),
     # --- arrayed model exercising index_sets ---------------------------------
     (
         "arrayed",
         "edge_enumeration_area_eff",
         "valid/faq/edge_enumeration_area_eff.esm",
+    ),
+    # An arrayed unknown written by an interior stencil and one equation per end,
+    # whose regions cover its declared extent exactly once (esm-spec §4.9.4, Q-149).
+    (
+        "arrayed",
+        "array_region_cover_exact",
+        "conformance/array_region_cover/fixtures/cover_exact.esm",
     ),
     # A loop symbol spelled like a variable of the model that holds it
     # (esm-spec §4.3 "Shadowing", esm-libraries-spec §4.7.5 step 2): the bound
@@ -468,9 +483,9 @@ CASES: list[tuple[str, str, str]] = [
             "systems_order_ab",
             "systems_order_ba",
             "placeholder_expansion",
-            "couple_additive",
+            "couple_additive_tendency",
+            "couple_replacement",
             "couple_multiplicative",
-            "couple_multiplicative_tendency_first",
             "variable_map",
             "pointwise_lift",
             "template_reference",
@@ -626,6 +641,63 @@ REFUSALS: list[dict[str, str]] = [
         ),
     },
     {
+        "fixture": "coupling/couple_additive_unknown_no_tendency.esm",
+        "error": "CoupleAdditiveNoTendencyError",
+        "code": "couple_additive_no_tendency",
+        "reason": (
+            "a `couple` additive connector onto `Atm.O2`, an unknown with no `D(Atm.O2)` "
+            "equation. esm-spec \u00a710.3 and libraries \u00a74.7.2 define `additive`, like "
+            "`multiplicative`, against the target's EXISTING tendency, and an additive term "
+            "does not create one. This fixture used to be the term_provenance case "
+            "`couple_additive` and pinned the opposite (the term became the tendency, and a "
+            "parameter target was skipped silently); the ruling on formal question Q-140 "
+            "made it a refusal. The additive provenance it also pinned "
+            "is now `couple_additive_tendency.esm`."
+        ),
+    },
+    {
+        "fixture": "coupling/couple_additive_no_tendency.esm",
+        "error": "CoupleAdditiveNoTendencyError",
+        "code": "couple_additive_no_tendency",
+        "reason": (
+            "a `couple` additive connector onto `Atm.ratio`, an OBSERVED: its definition is "
+            "not a tendency, and adding the term to it would change what the observed "
+            "means (esm-spec \u00a710.3, libraries \u00a74.7.2)."
+        ),
+    },
+    {
+        "fixture": "coupling/couple_replacement_not_algebraic.esm",
+        "error": "CoupleReplacementNotAlgebraicError",
+        "code": "couple_replacement_not_algebraic",
+        "reason": (
+            "a `couple` replacement connector onto `Atm.CO2`, a state. `replacement` "
+            "replaces an algebraic value (esm-spec \u00a710.3, libraries \u00a74.7.2; "
+            "formal question Q-141), and a state's value is the integrator's."
+        ),
+    },
+    {
+        "fixture": "coupling/couple_replacement_implicit.esm",
+        "error": "CoupleReplacementNotAlgebraicError",
+        "code": "couple_replacement_not_algebraic",
+        "reason": (
+            "a `couple` replacement connector onto `Atm.c`, an unknown that occurs in the "
+            "implicit equation `0 ~ c - k`. Which unknown an implicit equation determines cannot "
+            "be read from its syntax, so adding `Atm.c ~ expression` could define `Atm.c` twice "
+            "(esm-spec \u00a710.3, libraries \u00a74.7.2; formal question Q-148)."
+        ),
+    },
+    {
+        "fixture": "coupling/compose_translate_endpoint_unresolved.esm",
+        "error": "OperatorComposeUnresolvedTranslateError",
+        "code": "unresolved_scoped_ref",
+        "reason": (
+            "an `operator_compose` translate entry onto `ConflictingNamesSystem.nonexistent_var`, "
+            "which the document declares nowhere. It used to be ignored, so the composition "
+            "silently lacked the mapping its author wrote (esm-spec \u00a710.2, libraries "
+            "\u00a74.7.1 step 2; formal question Q-154). Schema-valid, refused at FLATTEN."
+        ),
+    },
+    {
         "fixture": "coupling/coupling_resolution_edge_cases.esm",
         "error": "VariableMapUnresolvedEndpointError",
         "reason": (
@@ -690,6 +762,56 @@ REFUSALS: list[dict[str, str]] = [
             "§9.6.3), so it never reaches step 4. Recorded so a binding that "
             "reaches flatten with this document knows its rewrite fixpoint is "
             "wrong, not its flatten."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_gap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 8] and "
+            "by its two ends, so no equation writes `u[9]`. esm-spec §4.9.4 (Q-149): the "
+            "regions an arrayed unknown's equations write must cover its index space "
+            "exactly once, so flatten refuses the gap with `equation_count_mismatch`."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_overlap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 9] and "
+            "by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec "
+            "§4.9.4 (Q-149): the regions must not overlap, so flatten refuses with "
+            "`equation_count_mismatch`."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_bound_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "`M.x`'s expression `ub` reads `nothere`, which nothing declares. A reference in "
+            "a bound, an `update` field or an equation that resolves nowhere is "
+            "`undefined_variable` (esm-spec §4.6, §6.3.2); a binding refuses it at load or "
+            "at flatten, never emitting the dangling name."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_subsystem_bound_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "`M.Sub.v`'s bound reads the bare `vmax`, which only the parent `M` declares. A "
+            "bound is read in the declaring component (esm-spec §4.6), so it resolves "
+            "nowhere: `undefined_variable`, not a dangling `M.Sub.vmax`."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_equation_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "A top-level equation reads `nothere`, which nothing declares: "
+            "`undefined_variable` (esm-spec §4.6), at load or at flatten."
         ),
     },
 ]
@@ -997,10 +1119,13 @@ def main() -> int:
                 raise SystemExit(
                     f"{entry['fixture']}: expected {entry['error']}, got {actual}"
                 ) from exc
-            if "code" in entry and getattr(exc, "code", None) != entry["code"]:
+            # A load-time structural refusal carries its codes on its findings.
+            codes = {getattr(exc, "code", None)} | {
+                finding[0] for finding in getattr(exc, "findings", None) or []
+            }
+            if "code" in entry and entry["code"] not in codes:
                 raise SystemExit(
-                    f"{entry['fixture']}: expected code {entry['code']}, got "
-                    f"{getattr(exc, 'code', None)}"
+                    f"{entry['fixture']}: expected code {entry['code']}, got {codes}"
                 ) from exc
         else:
             raise SystemExit(f"{entry['fixture']}: expected the oracle to refuse it")

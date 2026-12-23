@@ -7,10 +7,12 @@ using OrdinaryDiffEqTsit5: Tsit5
 using PrecompileTools: @compile_workload
 using SciMLBase: solve
 
-@compile_workload for json in EarthSciAST._WORKLOAD_DOCS, compiler in (:interpreter, :native)
-    file = load_string(json)
-    solve(esm_problem(file, (0.0, 1.0); compiler), Tsit5())
-    run_inline_tests(file; model_name = "M", alg = Tsit5(), compiler)
+if EarthSciAST._PRECOMPILE_WORKLOAD
+    @compile_workload for json in EarthSciAST._WORKLOAD_DOCS, compiler in (:interpreter, :native)
+        file = load_string(json)
+        solve(esm_problem(file, (0.0, 1.0); compiler), Tsit5())
+        run_inline_tests(file; model_name = "M", alg = Tsit5(), compiler)
+    end
 end
 
 end

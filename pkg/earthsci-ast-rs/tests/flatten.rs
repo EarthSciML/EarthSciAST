@@ -16,6 +16,8 @@ use earthsci_ast::{FlattenError, flatten, flatten_model};
 use indexmap::IndexMap;
 use serde_json::json;
 
+use crate::common;
+
 fn empty_metadata() -> Metadata {
     Metadata {
         name: None,
@@ -722,7 +724,8 @@ fn flatten_variable_map_param_to_var_substitutes_and_removes_parameter() {
             update: None,
         },
     );
-    // Source model "S" has observed T_out.
+    // Source model "S" has the state T_out, held constant (the flattened
+    // system must balance, esm-spec §4.9.4).
     let mut vars_s = IndexMap::new();
     vars_s.insert(
         "T_out".to_string(),
@@ -773,7 +776,11 @@ fn flatten_variable_map_param_to_var_substitutes_and_removes_parameter() {
             name: None,
             reference: None,
             variables: vars_s,
-            equations: vec![],
+            equations: vec![Equation {
+                comment: None,
+                lhs: ddt("T_out"),
+                rhs: Expr::Number(0.0),
+            }],
             discrete_events: None,
             continuous_events: None,
             description: None,
@@ -845,6 +852,14 @@ fn flatten_couple_includes_connector_equations() {
             update: None,
         },
     );
+    // `bridge` is the unknown the connector equation defines (the flattened
+    // system must balance, esm-spec §4.9.4).
+    let bridge = ModelVariable {
+        var_type: VariableType::Unknown,
+        default: None,
+        ..vars_a["x"].clone()
+    };
+    vars_a.insert("bridge".to_string(), bridge);
     let mut models = IndexMap::new();
     models.insert(
         "A".to_string(),
@@ -869,10 +884,10 @@ fn flatten_couple_includes_connector_equations() {
             system_kind: None,
         },
     );
-    // Connector with one equation: lhs Variable "bridge", rhs Variable "A.x"
+    // Connector with one equation: lhs Variable "A.bridge", rhs Variable "A.x"
     let connector = serde_json::json!({
         "equations": [
-            { "lhs": "bridge", "rhs": "A.x" }
+            { "lhs": "A.bridge", "rhs": "A.x" }
         ]
     });
     let coupling = vec![CouplingEntry::Couple {
@@ -895,7 +910,7 @@ fn flatten_couple_includes_connector_equations() {
     let found = flat
         .equations
         .iter()
-        .any(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == "bridge"));
+        .any(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == "A.bridge"));
     assert!(
         found,
         "connector equation not found in flattened equations: {:?}",
@@ -1477,6 +1492,78 @@ fn operator_compose_translate_to_the_placeholder_is_harmless() {
     assert_eq!(flat_with.equations.len(), flat_without.equations.len());
 }
 
+/// esm-spec §10.2 "Every endpoint names a variable": a qualified `translate`
+/// key or value that names no variable is refused with
+/// `unresolved_scoped_ref` by both `validate` and `flatten`, rather than
+/// matching nothing. Only a value spelled `_var` or `B._var` is exempt.
+#[test]
+fn operator_compose_translate_endpoint_naming_no_variable_is_refused() {
+    let doc = |translate: &str| {
+        format!(
+            r#"{{"esm": "2.0.0", "metadata": {{"name": "T"}},
+              "models": {{
+                "Chem": {{
+                  "variables": {{"O3": {{"type": "unknown", "default": 1.0}},
+                                 "k": {{"type": "parameter", "default": 0.5}}}},
+                  "equations": [{{"lhs": {{"op": "D", "args": ["O3"], "wrt": "t"}}, "rhs": "k"}}]
+                }},
+                "Adv": {{
+                  "variables": {{"c": {{"type": "unknown", "default": 1.0}},
+                                 "u": {{"type": "parameter", "default": 3.0}}}},
+                  "equations": [{{"lhs": {{"op": "D", "args": ["c"], "wrt": "t"}},
+                                  "rhs": {{"op": "*", "args": ["u", "c"]}}}}]
+                }}
+              }},
+              "coupling": [{{"type": "operator_compose", "systems": ["Chem", "Adv"],
+                            "translate": {translate}, "require_match": false}}]}}"#
+        )
+    };
+    for (translate, reference) in [
+        (r#"{"O3": "nope"}"#, "Adv.nope"),
+        (r#"{"ozone": "c"}"#, "Chem.ozone"),
+        (
+            r#"{"Chem.O3": {"var": "Adv.nope", "factor": 2.0}}"#,
+            "Adv.nope",
+        ),
+        (r#"{"Chem.O3": "Chem._var"}"#, "Chem._var"),
+        (r#"{"_var": "c"}"#, "_var"),
+        (r#"{"Ghost.O3": "c"}"#, "Ghost.O3"),
+    ] {
+        let file = earthsci_ast::load_string(&doc(translate)).expect("loads");
+        let found: Vec<_> = earthsci_ast::validate(&file)
+            .structural_errors
+            .into_iter()
+            .filter(|e| e.code.to_string() == "unresolved_scoped_ref")
+            .collect();
+        assert_eq!(found.len(), 1, "{translate}: {found:?}");
+        assert_eq!(found[0].path, "/coupling/0");
+        assert_eq!(found[0].details["reference"], reference, "{translate}");
+        match flatten(&file) {
+            Err(err @ FlattenError::UnresolvedTranslateEndpoint { .. }) => {
+                assert_eq!(err.code(), Some("unresolved_scoped_ref"));
+                assert!(err.to_string().contains(reference), "{err}");
+            }
+            other => panic!("{translate}: expected UnresolvedTranslateEndpoint, got {other:?}"),
+        }
+    }
+    // The placeholder spellings of a VALUE, and resolvable endpoints, pass.
+    for translate in [
+        r#"{"O3": "_var"}"#,
+        r#"{"Chem.O3": "Adv._var"}"#,
+        r#"{"O3": {"var": "c", "factor": 2.0}}"#,
+    ] {
+        let file = earthsci_ast::load_string(&doc(translate)).expect("loads");
+        assert!(
+            earthsci_ast::validate(&file)
+                .structural_errors
+                .iter()
+                .all(|e| e.code.to_string() != "unresolved_scoped_ref"),
+            "{translate}"
+        );
+        flatten(&file).unwrap_or_else(|e| panic!("{translate}: {e}"));
+    }
+}
+
 /// esm-spec §10.3 / §4.7.2: `multiplicative` is defined against an EXISTING
 /// tendency, so a `to` with no `D(to)` equation is an error — never a silently
 /// dropped connector equation.
@@ -1570,28 +1657,42 @@ fn couple_connector_expression_may_read_the_independent_variable() {
     flatten(&file).expect("a connector expression may read `t` bare");
 }
 
+/// esm-spec §10.3: an `additive` connector term reading the renamed clock is
+/// appended to the target's existing tendency, authored by the entry.
 #[test]
-fn couple_connector_creates_tendency_with_renamed_clock() {
+fn couple_connector_adds_to_tendency_with_renamed_clock() {
     let source = include_str!("../../../tests/valid/coupling_connector_renamed_clock.esm");
     let file = earthsci_ast::load_string(source).expect("document loads");
-    let flat = flatten(&file).expect("connector supplies the target's tendency");
+    let flat = flatten(&file).expect("the connector term joins B.v's tendency");
     assert_eq!(flat.equations.len(), 2);
-    let eq = &flat.equations[1];
+    // Flatten writes every tendency against its canonical time symbol, so
+    // only the target is pinned here, as in the Python test.
     assert_eq!(
-        serde_json::to_value(&eq.lhs).unwrap(),
-        serde_json::json!({"op":"D", "args":["B.v"], "wrt":"clock"})
+        serde_json::to_value(&flat.equations[1].lhs).unwrap()["args"],
+        json!(["B.v"])
+    );
+    let term = flat.equation_contributions[1]
+        .last()
+        .expect("the tendency has contributions");
+    assert_eq!(
+        serde_json::to_value(&term.expr).unwrap(),
+        json!({"op": "*", "args": ["A.u", {"op": "sin", "args": ["clock"]}]})
     );
     assert_eq!(
-        serde_json::to_value(&eq.rhs).unwrap(),
-        serde_json::json!({"op":"*", "args":["A.u", {"op":"sin", "args":["clock"]}]})
+        term.origins,
+        vec![earthsci_ast::TermOrigin::Coupling { coupling: 0 }]
     );
 }
 
-/// esm-libraries-spec §4.7.2: a multiplicative factor scales the target's ODE
-/// right-hand side — the last `D(to, t)` equation — even when a bare `to ~ …`
-/// equation comes after it in document order.
+/// esm-libraries-spec §4.7.2 meets esm-spec §4.9.4: a multiplicative factor
+/// scales the target's ODE right-hand side — the last `D(to, t)` equation —
+/// but a target that also carries a bare `to ~ …` equation is defined twice,
+/// so the composed system no longer balances and the flatten refuses it
+/// (the Q-134 ruling, which retired the shared
+/// `couple_multiplicative_tendency_first` corpus case), naming the
+/// doubly-defined unknown rather than the count it unbalances.
 #[test]
-fn couple_multiplicative_scales_the_tendency_not_a_later_bare_equation() {
+fn couple_multiplicative_onto_a_doubly_defined_target_is_refused() {
     let doc = r#"{
       "esm": "2.0.0",
       "metadata": {"name": "T"},
@@ -1620,59 +1721,230 @@ fn couple_multiplicative_scales_the_tendency_not_a_later_bare_equation() {
       ]
     }"#;
     let file = earthsci_ast::load_string(doc).expect("document loads");
-    let flat = flatten(&file).expect("flattens");
-    let rhs_of = |want_tendency: bool| {
-        flat.equations
-            .iter()
-            .find(|eq| matches!(&eq.lhs, Expr::Operator(_)) == want_tendency)
-            .map(|eq| crate::common::canon(&eq.rhs))
-            .expect("both equations survive")
-    };
-    assert_eq!(
-        rhs_of(true),
-        json!({"op": "*", "args": ["Chem.f", "Surface.m"]}),
-        "only the tendency is scaled"
-    );
-    assert_eq!(
-        rhs_of(false),
-        json!("Chem.g"),
-        "the bare equation is untouched"
+    let err = flatten(&file).expect_err("two equations for one unknown");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("unknown 'Chem.x' is defined twice"),
+        "{err}"
     );
 }
 
-/// The deliberate asymmetry (§4.7.2): `additive` against an absent tendency is
-/// well defined — zero is the additive identity — so the same shape with
-/// `transform: "additive"` must NOT raise.
-#[test]
-fn couple_additive_without_a_tendency_is_not_an_error() {
-    let doc = r#"{
+/// Two `Chem`/`Surface` models and one couple connector equation onto `to`
+/// with `transform`. `Chem` has an ODE state `O3`, an observed `ratio`, and a
+/// parameter `k`. Only connectors targeting `mix` need an undefined unknown.
+fn couple_onto(to: &str, transform: &str) -> String {
+    let mix_declaration = if to == "Chem.mix" {
+        r#""mix": {"type": "unknown"},"#
+    } else {
+        ""
+    };
+    format!(
+        r#"{{
       "esm": "2.0.0",
-      "metadata": {"name": "T"},
-      "models": {
-        "Chem": {
-          "variables": {
-            "O3": {"type": "unknown", "default": 1.0},
-            "k":  {"type": "parameter", "default": 0.5}
-          },
+      "metadata": {{"name": "T"}},
+      "models": {{
+        "Chem": {{
+          "variables": {{
+            "O3": {{"type": "unknown", "default": 1.0}},
+            "ratio": {{"type": "unknown"}},
+            {mix_declaration}
+            "k":  {{"type": "parameter", "default": 0.5}}
+          }},
           "equations": [
-            {"lhs": {"op": "D", "args": ["O3"], "wrt": "t"}, "rhs": "k"}
+            {{"lhs": {{"op": "D", "args": ["O3"], "wrt": "t"}}, "rhs": "k"}},
+            {{"lhs": "ratio", "rhs": {{"op": "*", "args": ["k", "O3"]}}}}
           ]
-        },
-        "Surface": {
-          "variables": {"resistance": {"type": "parameter", "default": 100.0}},
+        }},
+        "Surface": {{
+          "variables": {{"resistance": {{"type": "parameter", "default": 100.0}}}},
           "equations": []
-        }
-      },
+        }}
+      }},
       "coupling": [
-        {"type": "couple", "systems": ["Chem", "Surface"],
-         "connector": {"equations": [
-           {"from": "Chem.O3", "to": "Surface.resistance",
-            "transform": "additive", "expression": "Chem.O3"}
-         ]}}
+        {{"type": "couple", "systems": ["Chem", "Surface"],
+         "connector": {{"equations": [
+           {{"from": "Surface.resistance", "to": "{to}",
+            "transform": "{transform}", "expression": "Surface.resistance"}}
+         ]}}}}
       ]
-    }"#;
-    let file = earthsci_ast::load_string(doc).expect("document loads");
-    flatten(&file).expect("an additive connector against an absent tendency is legal");
+    }}"#
+    )
+}
+
+fn flatten_doc(doc: &str) -> Result<earthsci_ast::FlattenedSystem, FlattenError> {
+    flatten(&earthsci_ast::load_string(doc).expect("document loads"))
+}
+
+/// esm-spec §10.3 / §4.7.2: `additive` is defined against an EXISTING
+/// tendency, exactly as `multiplicative` is. A parameter, an observed, an
+/// unknown with no equation and an undeclared name are all refused.
+#[test]
+fn couple_additive_without_a_tendency_is_an_error() {
+    for to in [
+        "Surface.resistance",
+        "Chem.ratio",
+        "Chem.mix",
+        "Chem.nothing",
+    ] {
+        match flatten_doc(&couple_onto(to, "additive")) {
+            Err(err @ FlattenError::CoupleAdditiveNoTendency { .. }) => {
+                assert_eq!(err.code(), Some("couple_additive_no_tendency"));
+                let FlattenError::CoupleAdditiveNoTendency { target } = err else {
+                    unreachable!()
+                };
+                assert_eq!(target, to);
+            }
+            other => panic!("{to}: expected CoupleAdditiveNoTendency, got {other:?}"),
+        }
+    }
+}
+
+/// esm-spec §10.3: an additive term onto a target WITH a tendency is appended
+/// to that tendency's contribution list.
+#[test]
+fn couple_additive_appends_to_the_tendency() {
+    let flat = flatten_doc(&couple_onto("Chem.O3", "additive")).expect("flattens");
+    assert_eq!(
+        rendered_rhs(&flat, "Chem.O3"),
+        json!({"op": "+", "args": ["Chem.k", "Surface.resistance"]})
+    );
+}
+
+#[test]
+fn couple_targets_a_wrapped_tendency() {
+    let source = include_str!("../../../tests/coupling/couple_wrapped_tendency.esm");
+    let flat = flatten_doc(source).expect("additive connector applies");
+    assert_eq!(flat.equations.len(), 1);
+    assert_eq!(
+        crate::common::canon(&flat.equations[0].rhs),
+        json!({"op": "+", "args": [1, "B.source"]})
+    );
+    assert!(matches!(
+        flatten_doc(&source.replace("\"additive\"", "\"replacement\"")),
+        Err(FlattenError::CoupleReplacementNotAlgebraic { target }) if target == "A.u"
+    ));
+}
+
+/// esm-spec §10.3: `replacement` replaces an ALGEBRAIC value, so a target with
+/// a tendency, a parameter and an undeclared name are refused.
+#[test]
+fn couple_replacement_of_a_non_algebraic_target_is_an_error() {
+    for to in ["Chem.O3", "Chem.k", "Surface.resistance", "Chem.nothing"] {
+        match flatten_doc(&couple_onto(to, "replacement")) {
+            Err(err @ FlattenError::CoupleReplacementNotAlgebraic { .. }) => {
+                assert_eq!(err.code(), Some("couple_replacement_not_algebraic"));
+                let FlattenError::CoupleReplacementNotAlgebraic { target } = err else {
+                    unreachable!()
+                };
+                assert_eq!(target, to);
+            }
+            other => panic!("{to}: expected CoupleReplacementNotAlgebraic, got {other:?}"),
+        }
+    }
+}
+
+/// esm-spec §10.3 (Q-148): an unknown an implicit equation mentions, here
+/// `Atm.c` in `0 ~ c - k`, is refused too: the syntax cannot say which
+/// unknown that equation determines, so `Atm.c ~ term` could define it twice.
+#[test]
+fn couple_replacement_of_an_implicitly_determined_target_is_an_error() {
+    let source = include_str!("../../../tests/coupling/couple_replacement_implicit.esm");
+    match flatten_doc(source) {
+        Err(err @ FlattenError::CoupleReplacementNotAlgebraic { .. }) => {
+            assert_eq!(err.code(), Some("couple_replacement_not_algebraic"));
+            let FlattenError::CoupleReplacementNotAlgebraic { target } = err else {
+                unreachable!()
+            };
+            assert_eq!(target, "Atm.c");
+        }
+        other => panic!("expected CoupleReplacementNotAlgebraic, got {other:?}"),
+    }
+}
+
+/// The bare `to ~ …` equation defining `target`, if any.
+fn definition<'a>(
+    flat: &'a earthsci_ast::FlattenedSystem,
+    target: &str,
+) -> Option<&'a earthsci_ast::Equation> {
+    flat.equations
+        .iter()
+        .find(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == target))
+}
+
+/// esm-spec §10.3: `replacement` onto an observed swaps its definition for the
+/// connector term, with the coupling as its one origin.
+#[test]
+fn couple_replacement_replaces_an_observed_definition() {
+    let flat = flatten_doc(&couple_onto("Chem.ratio", "replacement")).expect("flattens");
+    let eqs: Vec<_> = flat
+        .equations
+        .iter()
+        .filter(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == "Chem.ratio"))
+        .collect();
+    assert_eq!(eqs.len(), 1, "the definition is replaced, not duplicated");
+    assert_eq!(
+        crate::common::canon(&eqs[0].rhs),
+        json!("Surface.resistance")
+    );
+    assert!(flat.observed_variables.contains_key("Chem.ratio"));
+}
+
+/// esm-spec §10.3: `replacement` onto an unknown no equation defines adds
+/// `to ~ term` to the declaring component, and the unknown becomes an
+/// observed (a scalar one leaves the solved-for vector).
+#[test]
+fn couple_replacement_defines_an_undefined_unknown() {
+    let flat = flatten_doc(&couple_onto("Chem.mix", "replacement")).expect("flattens");
+    let eq = definition(&flat, "Chem.mix").expect("`Chem.mix ~ term` was added");
+    assert_eq!(crate::common::canon(&eq.rhs), json!("Surface.resistance"));
+    assert!(flat.observed_variables.contains_key("Chem.mix"));
+    assert!(!flat.state_variables.contains_key("Chem.mix"));
+}
+
+#[test]
+fn couple_replacement_matches_an_authored_shaped_bare_definition() {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&couple_onto("Chem.mix", "replacement")).unwrap();
+    doc["index_sets"] = json!({"cells": {"kind": "interval", "size": 3}});
+    doc["models"]["Chem"]["variables"]["mix"]["shape"] = json!(["cells"]);
+    let equations = doc["coupling"][0]["connector"]["equations"]
+        .as_array_mut()
+        .unwrap();
+    // The second replacement should update the definition created by the first.
+    let mut last = equations[0].clone();
+    last["expression"] = json!(2);
+    equations.push(last);
+    let coupled = flatten_doc(&doc.to_string()).unwrap();
+
+    doc.as_object_mut().unwrap().remove("coupling");
+    doc["models"]["Chem"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "mix", "rhs": 2}));
+    let authored = flatten_doc(&doc.to_string()).unwrap();
+    assert!(authored.observed_variables.contains_key("Chem.mix"));
+    assert!(!authored.state_variables.contains_key("Chem.mix"));
+    assert_eq!(
+        coupled.state_variables.keys().collect::<Vec<_>>(),
+        authored.state_variables.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        coupled.observed_variables.keys().collect::<Vec<_>>(),
+        authored.observed_variables.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        coupled
+            .equations
+            .iter()
+            .filter(|eq| eq.lhs == Expr::Variable("Chem.mix".into()))
+            .count(),
+        1
+    );
+    assert_eq!(
+        crate::common::canon(&definition(&coupled, "Chem.mix").unwrap().rhs),
+        json!(2)
+    );
 }
 
 /// esm-spec §6.2: a nested subsystem is lowered with the compound prefix
@@ -1804,4 +2076,267 @@ fn operator_compose_merge_rekeys_the_guesses() {
     assert!(!flat.guesses.contains_key("Photo.O3"));
     let g = serde_json::to_value(&flat.guesses["Chem.ozone"]).unwrap();
     assert_eq!(g.as_f64(), Some(7.0), "the guess: {g}");
+}
+
+/// esm-spec §4.9.1: the document's independent variable is global, so
+/// namespacing leaves the renamed one bare and prefixes a variable that
+/// happens to be spelled `t`.
+#[test]
+fn flatten_leaves_a_renamed_independent_variable_global() {
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "renamed_time"},
+        "domain": {"independent_variable": "s"},
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "units": "1", "default": 0.0},
+                "t": {"type": "parameter", "units": "1", "default": 2.0}
+            },
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "s"},
+                           "rhs": {"op": "+", "args": ["s", "t"]}}]
+        }}
+    });
+    let file = earthsci_ast::load_string(&doc.to_string()).expect("document loads");
+    let flat = flatten(&file).expect("flattens");
+    let mut names = rhs_vars(&flat.equations[0]);
+    names.sort();
+    assert_eq!(names, vec!["M.t".to_string(), "s".to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// esm-spec §4.9.4 item 2 (Q-149): an arrayed unknown counts as one unknown
+// with one equation when its equations' regions cover its index space
+// exactly once.
+// ---------------------------------------------------------------------------
+
+fn region_cover_fixture(name: &str) -> earthsci_ast::EsmFile {
+    let path = common::repo_tests_dir()
+        .join("conformance/array_region_cover/fixtures")
+        .join(format!("{name}.esm"));
+    earthsci_ast::load_path(&path).unwrap_or_else(|e| panic!("{name} loads: {e}"))
+}
+
+#[test]
+fn an_exact_region_cover_flattens() {
+    let file = region_cover_fixture("cover_exact");
+    let flat = flatten(&file).expect("the interior and the two ends cover u exactly once");
+    assert_eq!(flat.equations.len(), 3);
+    assert!(earthsci_ast::validate(&file).structural_errors.is_empty());
+}
+
+#[test]
+fn a_region_gap_is_refused_naming_the_uncovered_element() {
+    let file = region_cover_fixture("cover_gap");
+    // At validate the three equations count as one.
+    assert!(earthsci_ast::validate(&file).structural_errors.is_empty());
+    let err = flatten(&file).expect_err("nothing writes u[9]");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Rod.u") && msg.contains("no equation writes Rod.u[9]"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn an_implicit_constraint_reading_an_index_does_not_hide_a_region_gap() {
+    let mut file = region_cover_fixture("cover_gap");
+    let rod = &mut file.models.as_mut().unwrap()["Rod"];
+    rod.variables.insert(
+        "z".into(),
+        serde_json::from_value(json!({"type":"unknown","units":"1","default":0})).unwrap(),
+    );
+    rod.equations.push(
+        serde_json::from_value(json!({
+            "lhs": {"op":"+","args":["z", {"op":"index","args":["u",1]}]},
+            "rhs": 0
+        }))
+        .unwrap(),
+    );
+    let err = flatten(&file).expect_err("nothing writes u[9]");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    assert!(
+        err.to_string().contains("no equation writes Rod.u[9]"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_region_overlap_is_refused_naming_the_element_written_twice() {
+    let file = region_cover_fixture("cover_overlap");
+    assert!(earthsci_ast::validate(&file).structural_errors.is_empty());
+    let err = flatten(&file).expect_err("u[9] is written twice");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Rod.u[9] is written twice, by the regions [2..9] and [9..9]"),
+        "{msg}"
+    );
+}
+
+/// A strided range is a form §4.9.4 does not analyse: the unknown still
+/// counts as one, and its cover is not checked even though it leaves a gap.
+#[test]
+fn an_unanalysable_region_is_not_checked() {
+    let mut doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            common::repo_tests_dir().join("conformance/array_region_cover/fixtures/cover_gap.esm"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let lhs = &mut doc["models"]["Rod"]["equations"][0]["lhs"];
+    lhs["ranges"]["i"] = json!([1, 2, 7]);
+    doc["models"]["Rod"]["equations"][0]["rhs"]["ranges"]["i"] = json!([1, 2, 7]);
+    let file = earthsci_ast::load_string(&doc.to_string()).expect("loads");
+    flatten(&file).expect("an unanalysable region is not checked");
+}
+
+/// A whole-variable equation covers every element, so an element equation
+/// beside it writes that element twice.
+#[test]
+fn a_whole_variable_equation_beside_an_element_equation_overlaps() {
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "T"},
+        "index_sets": {"x": {"kind": "interval", "size": 4}},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "shape": ["x"], "default": 0.0}},
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0},
+                {"lhs": {"op": "D", "args": [{"op": "index", "args": ["u", 2]}], "wrt": "t"},
+                 "rhs": 1}
+            ]
+        }}
+    });
+    let file = earthsci_ast::load_string(&doc.to_string()).expect("loads");
+    let err = flatten(&file).expect_err("u[2] is written twice");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    assert!(err.to_string().contains("M.u[2] is written twice"), "{err}");
+}
+
+/// The region-written stencils of the faq fixtures balance at validate (their
+/// region equations count as one) and flatten.
+#[test]
+fn the_faq_fixtures_balance_at_validate_and_flatten() {
+    let dir = common::repo_tests_dir().join("fixtures/faq");
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "esm"))
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty());
+    let mut failures = Vec::new();
+    for path in paths {
+        let file = earthsci_ast::load_path(&path).expect("loads");
+        let counted: Vec<_> = earthsci_ast::validate(&file)
+            .structural_errors
+            .into_iter()
+            .filter(|e| e.code.to_string() == "equation_count_mismatch")
+            .collect();
+        if !counted.is_empty() {
+            failures.push(format!("{}: validate {counted:?}", path.display()));
+        }
+        if let Err(e) = flatten(&file) {
+            failures.push(format!("{}: flatten {e}", path.display()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The four coupling and scoping examples fixed for the flat count (Q-153)
+/// flatten, and so does an array written from an origin other than 1.
+#[test]
+fn the_fixed_coupling_and_scoping_examples_flatten() {
+    for rel in [
+        "coupling/couple_examples.esm",
+        "scoping/deep_nesting_scoped_references.esm",
+        "scoping/nested_subsystems.esm",
+        "scoping/scoped_reference_resolution.esm",
+        // An undeclared extent written over [3, 6]: the index space starts
+        // at the smallest index written, not at 1 (esm-spec §4.9.4).
+        "fixtures/native_probes/offset_origin_observed.esm",
+    ] {
+        let file = earthsci_ast::load_path(common::repo_tests_dir().join(rel))
+            .unwrap_or_else(|e| panic!("{rel} loads: {e}"));
+        flatten(&file).unwrap_or_else(|e| panic!("{rel} flattens: {e}"));
+    }
+}
+
+/// esm-spec §4.6 one level down: a subsystem's bare reference names its own
+/// variable, and a dotted one headed by its own subsystem key is read below
+/// it only. Namespacing would prefix either into an undeclared name, so the
+/// flatten refuses both, at the subsystem's pointer.
+#[test]
+fn a_subsystem_reference_it_does_not_declare_is_refused() {
+    for (fixture, code) in [
+        ("undefined_variable_in_subsystem.esm", "undefined_variable"),
+        (
+            "scoped_ref_local_head_no_fallback_nested.esm",
+            "unresolved_scoped_ref",
+        ),
+    ] {
+        let file = earthsci_ast::load_path(common::repo_tests_dir().join("invalid").join(fixture))
+            .unwrap_or_else(|e| panic!("{fixture} loads: {e}"));
+        let err = flatten(&file).expect_err(fixture);
+        assert_eq!(err.code(), Some(code), "{fixture}: {err}");
+        assert!(
+            err.to_string()
+                .contains("/models/A/subsystems/S/equations/0/rhs"),
+            "{fixture}: {err}"
+        );
+    }
+}
+
+#[test]
+fn couple_replacement_refuses_a_target_read_only_by_an_implicit_join() {
+    let join = json!({
+        "op": "faq", "args": [], "output_idx": [], "semiring": "sum_product",
+        "ranges": {"i": {"from": "rows"}, "j": {"from": "rows"}},
+        "reduce": "+", "join": [{"on": [["A.key", "A.other"]]}], "expr": 1
+    });
+    for site in ["model", "connector"] {
+        let mut doc = json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "Replacement of a join key"},
+            "index_sets": {"rows": {"kind": "interval", "size": 2}},
+            "models": {
+                "A": {"variables": {
+                    "key": {"type": "unknown", "shape": ["rows"]},
+                    "other": {"type": "parameter", "shape": ["rows"]},
+                    "x": {"type": "unknown"}
+                }, "equations": []},
+                "B": {"variables": {"source": {"type": "parameter", "shape": ["rows"]}},
+                      "equations": []}
+            },
+            "coupling": [{"type": "couple", "systems": ["A", "B"], "connector": {
+                "equations": [
+                    {"from": "B.source", "to": "A.x", "transform": "replacement", "expression": 1},
+                    {"from": "B.source", "to": "A.key", "transform": "replacement"}
+                ]
+            }}]
+        });
+        let implicit = json!({"lhs": 0, "rhs": join});
+        if site == "model" {
+            doc["models"]["A"]["equations"] = json!([implicit.clone()]);
+        }
+        let mut file = earthsci_ast::load_string(&doc.to_string()).expect("document loads");
+        if site == "connector" {
+            // The in-memory Rust connector API also accepts explicit equations.
+            let CouplingEntry::Couple { connector, .. } = &mut file.coupling.as_mut().unwrap()[0]
+            else {
+                panic!("expected a couple entry");
+            };
+            connector["equations"]
+                .as_array_mut()
+                .unwrap()
+                .insert(1, implicit);
+        }
+        let result = flatten(&file);
+        assert!(
+            matches!(result, Err(FlattenError::CoupleReplacementNotAlgebraic { ref target }) if target == "A.key"),
+            "{site}: {result:?}"
+        );
+    }
 }

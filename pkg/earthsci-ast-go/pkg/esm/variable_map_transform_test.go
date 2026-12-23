@@ -343,7 +343,7 @@ func TestFlatten_ExpressionTransformDoesNotError(t *testing.T) {
 		Models: map[string]Model{
 			"Src": {
 				Variables: map[string]ModelVariable{"F": {Type: "unknown"}},
-				Equations: []Equation{},
+				Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"F"}, Wrt: strPtr("t")}, RHS: 0.0}},
 			},
 			"Sink": {
 				Variables: map[string]ModelVariable{"offset": {Type: "parameter"}},
@@ -388,7 +388,10 @@ func TestFlatten_ExpressionTransformScoping(t *testing.T) {
 	flattenWith := func(transform ExprNode) error {
 		file := &ESMFile{
 			Models: map[string]Model{
-				"Src":  {Variables: map[string]ModelVariable{"F": {Type: "unknown"}}},
+				"Src": {
+					Variables: map[string]ModelVariable{"F": {Type: "unknown"}},
+					Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"F"}, Wrt: strPtr("t")}, RHS: 0.0}},
+				},
 				"Sink": {Variables: map[string]ModelVariable{"offset": {Type: "parameter"}, "F_in": {Type: "parameter"}}},
 			},
 			Coupling: []CouplingEntry{VariableMapCoupling{
@@ -468,7 +471,12 @@ func TestFlatten_CoupleConnectorExpressionScoping(t *testing.T) {
 	}
 }
 
-func TestFlatten_CoupleConnectorCreatesTendencyWithRenamedClock(t *testing.T) {
+// TestFlatten_CoupleConnectorWithRenamedClock pins that a connector expression
+// reads a renamed independent variable bare and is appended, as contribution
+// {coupling: 0}, to the tendency `D(B.v, clock) ~ 0` the fixture authors. An
+// additive term never creates a tendency (esm-spec §10.3). D is emitted with
+// wrt "t" whatever the input names the clock (esm-spec §4.2).
+func TestFlatten_CoupleConnectorWithRenamedClock(t *testing.T) {
 	file, err := LoadPath("../../../../tests/valid/coupling_connector_renamed_clock.esm")
 	if err != nil {
 		t.Fatal(err)
@@ -481,10 +489,18 @@ func TestFlatten_CoupleConnectorCreatesTendencyWithRenamedClock(t *testing.T) {
 		t.Fatalf("expected two tendencies, got %v", flat.Equations)
 	}
 	eq := flat.Equations[1]
-	if got := vmCanonJSON(t, eq.LHS); got != `{"args":["B.v"],"op":"D","wrt":"clock"}` {
-		t.Errorf("connector tendency LHS = %s", got)
+	if got := vmCanonJSON(t, eq.LHS); got != `{"args":["B.v"],"op":"D","wrt":"t"}` {
+		t.Errorf("tendency LHS = %s", got)
 	}
-	if got := vmCanonJSON(t, eq.RHS); got != `{"args":["A.u",{"args":["clock"],"op":"sin"}],"op":"*"}` {
-		t.Errorf("connector tendency RHS = %s", got)
+	cs := eq.contributionList()
+	if len(cs) != 2 {
+		t.Fatalf("contributions = %+v, want the authored 0 and the connector term", cs)
+	}
+	last := cs[1]
+	if got := vmCanonJSON(t, last.Expr); got != `{"args":["A.u",{"args":["clock"],"op":"sin"}],"op":"*"}` {
+		t.Errorf("connector contribution = %s", got)
+	}
+	if len(last.Origins) != 1 || last.Origins[0].Coupling == nil || *last.Origins[0].Coupling != 0 {
+		t.Errorf("connector contribution origins = %+v, want [{coupling: 0}]", last.Origins)
 	}
 }

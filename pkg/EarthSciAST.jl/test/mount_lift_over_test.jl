@@ -182,4 +182,202 @@ include("testutils.jl")
             @test du[problem.var_map["Host.C.b[1,2]"]] == 7.0
         end
     end
+
+    # esm-spec §4.3.2: a `makearray` region value of lower rank than its region
+    # covers the region's non-singleton axes; one with a literal output index
+    # counts it. Both, and both in one variable, lifted over 1 and 3 columns
+    # each fed its own `a`: each column is the column alone on its input.
+    @testset "region values of both §4.3.2 forms, $columns column(s)" for columns in (1, 3)
+        dir = dirname(host_path)
+        lifted = load_path(joinpath(dir, "region-forms-host-$columns.esm"))
+        equations = serialize_esm_file(lifted)["models"]["Col"]["equations"]
+        mixing = only(eq["rhs"] for eq in equations if eq["lhs"] == "m")
+        first_species, second_species = mixing["values"]
+        @test first_species["output_idx"][3] == second_species["output_idx"][3]
+        inputs = JSON3.read(read(joinpath(dir, "region-forms-host-$columns.esm"), String), Dict{String, Any})["models"]["Host"]["variables"]["A"]["default"]
+        for compiler in (:native, :interpreter)
+            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+            @test length(results) == 4 * 6 * columns
+            @test all(r -> r.passed, results)
+            prob = esm_problem(lifted, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            for x in 1:columns
+                column = JSON3.read(read(joinpath(dir, "region-forms-column.esm"), String), Dict{String, Any})
+                column["models"]["Col"]["variables"]["a"]["default"] = inputs[x]
+                path = joinpath(mktempdir(), "column.esm")
+                write(path, JSON3.write(column))
+                alone_prob = esm_problem(load_path(path), (0.0, 1.0); compiler)
+                alone = similar(alone_prob.u0)
+                alone_prob.f!(alone, alone_prob.u0, alone_prob.p, 0.0)
+                for v in ("ym", "yf", "yc", "yg"), k in 1:3, s in 1:2
+                    @test du[prob.var_map["Col.$v[$x,$k,$s]"]] === alone[alone_prob.var_map["Col.$v[$k,$s]"]]
+                end
+            end
+        end
+    end
+
+    @testset "literal output in a single-species boundary region" begin
+        lifted = load_path(joinpath(dirname(host_path), "region-forms-single-species-host.esm"))
+        for compiler in (:native, :interpreter)
+            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+            @test length(results) == 12
+            @test all(r -> r.passed, results)
+        end
+    end
+
+    @testset "region values that do not fit are refused ($name)" for (name, reason) in (
+            ("higher-rank", "rank-3 array but the region has 2 non-singleton"),
+            ("count-mismatch", "rank-1 array but the region has 2 non-singleton"),
+        )
+        failure = validate_path(joinpath(dirname(host_path), "region-forms-refused-$name-host.esm"))
+        @test any(
+            e -> e.error_type == "lift_over_unsupported" && occursin(reason, e.message),
+            failure.structural_errors
+        )
+    end
+
+    # esm-spec §4.7 item 2: `index(E, s…)` at a lifted cell is `E` with that
+    # cell's inputs, indexed on `E`'s own axes. Lifted over 1 and 3 columns
+    # each fed its own `a` and `b`: each column is the column alone.
+    @testset "an index into an expression, $columns column(s)" for columns in (1, 3)
+        dir = dirname(host_path)
+        lifted = load_path(joinpath(dir, "index-forms-host-$columns.esm"))
+        host_vars = JSON3.read(read(joinpath(dir, "index-forms-host-$columns.esm"), String), Dict{String, Any})["models"]["Host"]["variables"]
+        for compiler in (:native, :interpreter)
+            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+            @test length(results) == 4 * 6 * columns
+            @test all(r -> r.passed, results)
+            prob = esm_problem(lifted, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            for x in 1:columns
+                column = JSON3.read(read(joinpath(dir, "index-forms-column.esm"), String), Dict{String, Any})
+                column["models"]["Col"]["variables"]["a"]["default"] = host_vars["A"]["default"][x]
+                column["models"]["Col"]["variables"]["b"]["default"] = host_vars["B"]["default"][x]
+                path = joinpath(mktempdir(), "column.esm")
+                write(path, JSON3.write(column))
+                alone_prob = esm_problem(load_path(path), (0.0, 1.0); compiler)
+                alone = similar(alone_prob.u0)
+                alone_prob.f!(alone, alone_prob.u0, alone_prob.p, 0.0)
+                for v in ("yp", "ye", "yw", "yq"), k in 1:3, s in 1:2
+                    @test du[prob.var_map["Col.$v[$x,$k,$s]"]] === alone[alone_prob.var_map["Col.$v[$k,$s]"]]
+                end
+            end
+        end
+    end
+
+    @testset "a shifted gather reads the computed array's zero ghost" begin
+        dir = dirname(host_path)
+        rhs_of(file) = serialize_esm_file(file)["models"]["Col"]["equations"][1]["rhs"]["expr"]
+        shifted = load_path(joinpath(dir, "index-shift-host.esm"))
+        @test rhs_of(shifted)["op"] == "ifelse"
+        for compiler in (:native, :interpreter)
+            prob = esm_problem(shifted, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 3.0, 5.0]
+        end
+
+        tmp = mktempdir()
+        column = JSON3.read(read(joinpath(dir, "index-shift-column.esm"), String), Dict{String, Any})
+        rhs = column["models"]["Col"]["equations"][1]["rhs"]
+        cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
+        @testset "a full scalar lookup preserves the zero ghost" begin
+            lookup_column = deepcopy(column)
+            model = lookup_column["models"]["Col"]
+            model["variables"]["b"] = Dict("type" => "parameter", "shape" => ["lev"], "default" => [10, 20, 30])
+            operands = model["equations"][1]["rhs"]["expr"]["args"][1]["args"]
+            operands[2] = Dict("op" => "index", "args" => ["b", "k"])
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(lookup_column))
+            lifted = load_path(joinpath(tmp, "host.esm"))
+            @test rhs_of(lifted)["op"] == "ifelse"
+            for compiler in (:native, :interpreter)
+                prob = esm_problem(lifted, (0.0, 1.0); compiler)
+                du = similar(prob.u0)
+                prob.f!(du, prob.u0, prob.p, 0.0)
+                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 22.0, 34.0]
+            end
+            operands[2] = Dict("op" => "index", "args" => ["b", 0])
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(lookup_column))
+            @test rhs_of(load_path(joinpath(tmp, "host.esm")))["op"] == "index"
+        end
+        @testset "an in-bounds ODE state lookup preserves the $offset zero ghost" for (offset, clamp_op, limit, expected) in
+            (("-", "max", 1, [0.0, 12.0, 24.0]), ("+", "min", 3, [24.0, 38.0, 0.0]))
+            state_column = deepcopy(column)
+            model = state_column["models"]["Col"]
+            model["variables"]["y"]["default"] = [10, 20, 30]
+            gather = model["equations"][1]["rhs"]["expr"]["args"]
+            gather[2] = jop(offset, "k", 1)
+            gather[1]["args"][2] = jidx("y", jop(clamp_op, limit, gather[2]))
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(state_column))
+            lifted = load_path(joinpath(tmp, "host.esm"))
+            @test rhs_of(lifted)["op"] == "ifelse"
+            for compiler in (:native, :interpreter)
+                prob = esm_problem(lifted, (0.0, 1.0); compiler)
+                du = similar(prob.u0)
+                prob.f!(du, prob.u0, prob.p, 0.0)
+                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == expected
+            end
+        end
+        rhs["expr"]["args"][2] = "k"
+        write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
+        direct = rhs_of(load_path(joinpath(tmp, "host.esm")))
+        @test direct["op"] == "+"
+        @test direct["args"][1]["op"] == "index" && direct["args"][1]["args"][1] == "a"
+
+        @testset "bounds proof uses the inline loop's values" begin
+            # Use an observed so the inline output range does not also index the derivative LHS.
+            model = column["models"]["Col"]
+            model["variables"]["p"] = Dict("type" => "unknown", "shape" => ["lev"])
+            model["equations"][1]["rhs"] = "p"
+            pushfirst!(model["equations"], Dict("lhs" => "p", "rhs" => rhs))
+            for (range, op) in (([0, 2], "ifelse"), ([1, 2, 5], "ifelse"), ([1, 1, 3], "+"))
+                rhs["ranges"]["k"] = range
+                write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
+                @test rhs_of(load_path(joinpath(tmp, "host.esm")))["op"] == op
+            end
+        end
+    end
+
+    @testset "a computed gather aligns reordered operand axes by name" begin
+        dir = dirname(host_path)
+        tmp = mktempdir()
+        column = JSON3.read(read(joinpath(dir, "index-shift-column.esm"), String), Dict{String, Any})
+        column["index_sets"] = Dict(axis => Dict("kind" => "interval", "size" => 2) for axis in ("row", "col"))
+        model = column["models"]["Col"]
+        model["variables"]["a"]["shape"] = ["row", "col"]
+        model["variables"]["a"]["default"] = [[1, 2], [3, 4]]
+        model["variables"]["b"] = Dict("type" => "parameter", "shape" => ["col", "row"], "default" => [[10, 20], [30, 40]])
+        model["variables"]["y"]["shape"] = ["row", "col"]
+        rhs = model["equations"][1]["rhs"]
+        rhs["output_idx"] = ["i", "j"]
+        rhs["ranges"] = Dict("i" => Dict("from" => "row"), "j" => Dict("from" => "col"))
+        cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
+        # The lookup is scalar even when its loop is over a different named axis.
+        model["variables"]["c"] = Dict("type" => "parameter", "shape" => ["col"], "default" => [100, 200])
+        lookup = Dict("op" => "index", "args" => ["c", "i"])
+        clamped_lookup = jidx("c", jop("max", 1, jop("-", "i", 1)))
+        cases = (
+            (["a", "b"], [11.0 32.0; 23.0 44.0]),
+            (Any["a", "b", lookup], [111.0 132.0; 223.0 244.0]),
+            (Any["a", "b", clamped_lookup], [111.0 132.0; 123.0 144.0]),
+        )
+        for (operands, expected) in cases
+            rhs["expr"] = Dict("op" => "index", "args" => Any[Dict("op" => "+", "args" => operands), "i", "j"])
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
+            lifted = load_path(joinpath(tmp, "host.esm"))
+            for compiler in (:native, :interpreter)
+                prob = esm_problem(lifted, (0.0, 1.0); compiler)
+                du = similar(prob.u0)
+                prob.f!(du, prob.u0, prob.p, 0.0)
+                @test [du[prob.var_map["Col.y[1,$i,$j]"]] for i in 1:2, j in 1:2] == expected
+            end
+        end
+    end
+
+    @testset "a nested makearray of another rank is still refused" begin
+        failure = validate_path(joinpath(dirname(host_path), "index-forms-refused-nested-rank-host.esm"))
+        @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
+    end
 end

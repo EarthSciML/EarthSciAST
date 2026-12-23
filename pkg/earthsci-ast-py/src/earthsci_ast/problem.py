@@ -75,10 +75,12 @@ from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
 from .expr_walk import iter_children
 from .expression import DataSourceUnboundError, UnsupportedConstructError, free_variables
 from .flatten import (
+    EquationCountMismatchError,
     FlattenedSystem,
     UnsupportedDimensionalityError,
+    _check_flat_balance,
+    _flatten_composed,
     _has_array_op,
-    flatten,
     infer_variable_shapes,
 )
 from .json_walk import decode_document
@@ -98,6 +100,7 @@ from .pushdown_rewrite import (
     desugar_pushdown,
 )
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
+from .simplification import simplify_flattened
 from .simulation_array import (
     BuildInspection,
     _build_numpy_rhs,
@@ -645,6 +648,7 @@ def esm_problem(
     switches = pass_switches(passes)
     pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, switches)
     power_lowering = switches.get("power_lowering", True)
+    simplification = switches.get("simplification", True)
     classes = _strip.strip_classes(strip)
     if classes:
         return _strip_and_build(
@@ -696,6 +700,7 @@ def esm_problem(
             inspect=inspect,
             pushdown_rewrite=pushdown_rewrite,
             power_lowering=power_lowering,
+            simplification=simplification,
         )
 
 
@@ -790,6 +795,7 @@ def _esm_problem_under(
     inspect: BuildInspection | None = None,
     pushdown_rewrite: bool = False,
     power_lowering: bool = True,
+    simplification: bool = True,
 ) -> EsmProblem:
     """The body of :func:`esm_problem`, with the compiler already resolved and
     its policy already installed. Split out so that every ``return`` and every
@@ -892,7 +898,9 @@ def _esm_problem_under(
         _refuse_unregistered_callback_reads(file)
         _refuse_reference_integrity_errors(file, base_path)
 
-    flat = input if isinstance(input, FlattenedSystem) else flatten(file)
+    # The composed system's count (esm-spec §4.9.4 layer 2) runs below, after
+    # the refusals that name a defect more precisely than a count can.
+    flat = input if isinstance(input, FlattenedSystem) else _flatten_composed(file, ".", None)
     # esm-spec §4.7.6.12: an ODE backend MUST reject a system with a surviving
     # spatial dimension. A spatial independent variable means an unlowered
     # spatial operator reached the build, so this surfaces the uniform
@@ -933,16 +941,31 @@ def _esm_problem_under(
     flat = lift_elementwise_applications(flat)
     compile_cache_owner = input if isinstance(input, FlattenedSystem) else None
 
+    # Check the composed equations before the document passes rewrite their
+    # left-hand sides. A rewrite can turn an unanalysable index into a literal
+    # or a simple shift, changing which array regions the check can see.
+    # Keep the finding deferred so the more specific refusals still come first.
+    # A stripped document has already been checked before equations were removed.
+    balance_error = None
+    if file is not None and not _strip.STRIP_TAKEN.get():
+        try:
+            _check_flat_balance(flat)
+        except EquationCountMismatchError as e:
+            balance_error = e
+
     # Lift first so both the expansion provenance and the sharing of any
     # repeated base survive into the evaluator.
-    if power_lowering:
+    if power_lowering or simplification:
         if compile_cache_owner is not None:
             # The caller can edit its flat system between builds. Copy the
             # current fields without carrying over cached compilation products.
             flat = copy.deepcopy(replace(flat, _infer_shapes_cache=None))
-        fired = lower_flattened(flat)
         counts = {r.name: r.fired for r in policy.report.passes if r.ran}
-        counts["power_lowering"] = fired
+        # The document passes in registry order (esm-libraries-spec §2.5.14).
+        if power_lowering:
+            counts["power_lowering"] = lower_flattened(flat)
+        if simplification:
+            counts["simplification"] = simplify_flattened(flat)
         policy.report.passes = document_pass_records(counts)
 
     # esm-spec §9.6.6 `unsupported_construct`: neither evaluator runs a discrete
@@ -1054,6 +1077,10 @@ def _esm_problem_under(
     # Problem. A name bound by data is a value, not a definition to follow.
     _data_keys = [*merged, *discrete_providers, *gated]
     refuse_ic_reads_state(flat, bound=lambda name: _binds(name, _data_keys))
+
+    # esm-spec §4.9.4 layer 2.
+    if balance_error is not None:
+        raise _unbalanced(balance_error.detail) from balance_error
 
     # ---- data-fed parameters: refuse one with nothing bound (§9.6.6) -------
     # Before the engine is chosen and before anything is compiled, so the answer

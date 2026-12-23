@@ -129,18 +129,31 @@ function _discover_geometry_vars(
         # Derived = reads a geometry setup var, transitively. The
         # regrid's own outputs still qualify (they read `A_ij`), so the motivating
         # met→fire coupling edge is unchanged.
-        geom_derived = _readers_of(g, setup_vars)
-        obs_here = Set{String}(observed_unknowns(model))
+        #
         # Constant reduction tables alone (`_is_setup_const_reduction`) are
-        # not geometry: they inline no live reader.
+        # not geometry: they inline no live reader. A document's `join`
+        # reduction (`has_geometry_seed`, `_is_setup_join_reduction`) need not
+        # be a setup var at all — a state-dependent one is not — so the seeds
+        # are the setup vars of the geometry itself (`_setup_geometry`), not
+        # the tables. Otherwise a table turned every live observed reading it
+        # into a live-field geometry observed: a derivative document's
+        # chain-rule terms under a guard were then spliced into one another,
+        # dozens deep, until the build was killed.
+        geometry = _setup_geometry(setup_vars, g, model, index_sets)
+        geom_derived = _readers_of(g, geometry)
+        table_readers = has_geometry_seed ? _readers_of(g, setdiff(setup_vars, geometry)) : Set{String}()
+        obs_here = Set{String}(observed_unknowns(model))
         for (name, v) in model.variables
             (
                 has_geometry_seed && name in obs_here && _is_array_shape(v.shape) &&
                     !(name in setup_vars) &&
-                    name in live_tainted && name in geom_derived && haskey(defs, name) &&
+                    name in live_tainted && (name in geom_derived || name in table_readers) && haskey(defs, name) &&
                     defs[name] isa OpExpr
             ) || continue
-            push!(inline_vars, name)
+            # A table reader is an ordinary array observed, buffered over
+            # its whole range; one with a gated aggregate takes the gated
+            # route of the geometry observeds.
+            (name in geom_derived || _has_gated_aggregate(defs[name])) && push!(inline_vars, name)
         end
     end
     return (;
@@ -148,12 +161,62 @@ function _discover_geometry_vars(
     )
 end
 
+# The setup vars of `setup` that are geometry: the setup `join` reductions
+# (`_is_setup_join_reduction`: a gated aggregate, or an ungated one with
+# reductions nested two deep), the setup vars computed from them, and the
+# ones they read that are not constant reduction tables (the bin buffers a
+# `join` gates on). A constant reduction table (`_is_setup_const_reduction`)
+# and what is computed from tables alone are not geometry.
+function _setup_geometry(setup::Set{String}, g::_DefGraph, model::Model, index_sets)
+    geometry = Set{String}(n for n in setup if _is_setup_join_reduction(g.defs[n]))
+    isempty(geometry) && return geometry
+    scalar_params = Set{String}(
+        n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)
+    )
+    tables = Set{String}()
+    pending = Dict{String, Int}()
+    for n in setup
+        n in geometry && continue
+        if _is_setup_const_reduction(g.defs[n], index_sets, scalar_params)
+            push!(tables, n)
+        else
+            pending[n] = count(r -> r in setup, g.reads[n])
+        end
+    end
+    # A derived table has at least one setup dependency, and every setup
+    # dependency is a table. Literal inputs and coefficients are outside `setup`.
+    frontier = collect(tables)
+    while !isempty(frontier)
+        n = pop!(frontier)
+        for r in get(g.readers, n, ())
+            haskey(pending, r) || continue
+            pending[r] -= 1
+            pending[r] == 0 || continue
+            push!(tables, r)
+            push!(frontier, r)
+        end
+    end
+    frontier = collect(geometry)
+    while !isempty(frontier)
+        n = pop!(frontier)
+        for r in g.reads[n]
+            (r in setup && !(r in geometry) && !(r in tables)) || continue
+            push!(geometry, r)
+            push!(frontier, r)
+        end
+        for r in get(g.readers, n, ())
+            (r in setup && !(r in geometry)) || continue
+            push!(geometry, r)
+            push!(frontier, r)
+        end
+    end
+    return geometry
+end
+
 # ---- Stage: live-field geometry observeds → the materialized path ----
-# A live-field geometry observed (`inline_vars` above) is, in the compiled
-# builds, handed to the promoted-array-observed set, so it gets a buffer filled
-# once per right-hand-side call (`_collect_materialized_array_obs`) whose fill
-# compiles its definition on its own (live source gathers included), and its
-# readers gather that buffer.
+# A live-field geometry observed (`inline_vars` above) can join the promoted
+# array observeds. Its fill evaluates the definition over its full range and
+# its readers gather that buffer.
 #
 # Spliced into its readers instead, its whole body is paid once per reader
 # cell, and a chain of them nests multiplicatively. "Live-field geometry" is a
@@ -162,8 +225,7 @@ end
 # the regrid: a derivative document's cotangent of a column sum, read inside a
 # scalar reduction over the grid, unrolled that column sum into the
 # reduction's loop body at every point, a generated function too large for
-# Julia to infer in reasonable time. Observeds reached through lazy branches
-# stay inline so a fill cannot evaluate cells that their readers skip.
+# Julia to infer in reasonable time.
 #
 # A GATED one (its definition holds a `join` or `filter` aggregate, as the
 # `conservative_overlap_apply_gated` regrid over a live source field does)
@@ -180,7 +242,7 @@ end
 # symbolically, where an inline joined aggregate cannot resolve its gates.
 #
 # Returns the gated names moved.
-_has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
+_has_gated_aggregate(e::ASTExpr) = _any_subexpr_once(e) do x
     x isa OpExpr && (x.join !== nothing || x.join_gates !== nothing || x.filter !== nothing)
 end
 
@@ -190,8 +252,8 @@ function _move_geometry_inline_vars!(
     )
     gated = Set{String}()
     isempty(geom_inline_vars) && return gated
-    if _array_obs_inline_forced()
-        isempty(recur_vars) && return gated
+    interpreter = _array_obs_inline_forced()
+    if interpreter
         for r in recur_vars
             def = graph.defs[r]
             def isa OpExpr && _is_faq_op(def.op) || continue
@@ -220,43 +282,14 @@ function _move_geometry_inline_vars!(
         end
         setdiff!(geom_inline_vars, gated)
         union!(array_inline_vars, gated)
-        return gated
-    end
-    guarded = Set{String}()
-    names = Set(keys(graph.defs))
-    seen = _ObsSeen()
-    mark(e) = _obs_mark_refs!(e, names, guarded, seen)
-    visited = IdDict{OpExpr, Nothing}()
-    for eq in Iterators.flatten((equations, model.initialization_equations))
-        _foreach_subexpr_once(eq.rhs, visited) do e
-            e isa OpExpr || return
-            for (i, arg) in enumerate(e.args)
-                _op_arg_conditional(e.op, i) && mark(arg)
-            end
-            if e.expr_body !== nothing &&
-                    (e.filter !== nothing || e.join !== nothing || e.join_gates !== nothing)
-                mark(e.expr_body)
-            end
-            e.values === nothing || foreach(mark, e.values)
-        end
-    end
-    # A dependency of a guarded observed can also be reached under the guard.
-    frontier = collect(guarded)
-    while !isempty(frontier)
-        for name in graph.reads[pop!(frontier)]
-            (name in names && !(name in guarded)) || continue
-            push!(guarded, name)
-            push!(frontier, name)
-        end
     end
     for eq in equations
         eq.lhs isa VarExpr || continue
         name = (eq.lhs::VarExpr).name
         name in geom_inline_vars || continue
         if _has_gated_aggregate(eq.rhs)
+            interpreter && continue
             push!(gated, name)
-        elseif name in guarded
-            continue
         end
         delete!(geom_inline_vars, name)
         push!(array_inline_vars, name)
@@ -358,10 +391,10 @@ end
 #     (its fill kernel runs outside the RHS, where the buffer is not filled);
 #   * an observed whose declared shape does not resolve to concrete extents, or
 #     whose defining aggregate's own output ranges are not the dense `1…n` the
-#     buffer layout addresses;
-#   * observeds in `compiler=:interpreter` outside a sweep's unconditional
-#     dependencies. Both build forms materialize on the same terms — see the
-#     `mat_array_vars` note in `_build_lower_and_classify`.
+#     buffer layout addresses.
+#
+# Both build forms fill the same observed arrays. Structural readers keep
+# substitution even when the observed has a fill of its own.
 #
 # GHOST CELLS. A materialized observed is a first-class array field of its
 # declared shape, so a gather OUTSIDE that shape reads the ghost literal 0.0 —
@@ -393,24 +426,6 @@ function _foreach_recur_unconditional(f, body::ASTExpr)
     end
     visit(body)
     return nothing
-end
-
-# The producer buffers the interpreter can fill for the given roots. A
-# dependency read solely under a guard stays an expression in its reader.
-function _recur_unconditional_reach(defs, roots)
-    live = Set{String}()
-    frontier = String[n for n in roots]
-    while !isempty(frontier)
-        n = pop!(frontier)
-        n in live && continue
-        push!(live, n)
-        if haskey(defs, n)
-            _foreach_recur_unconditional(defs[n]) do e
-                e isa VarExpr && push!(frontier, e.name)
-            end
-        end
-    end
-    return live
 end
 
 # Non-observed equations seed RHS reachability. Builds that own an initial
@@ -459,10 +474,10 @@ function _whole_array_call_observeds(root_equations, graph::_DefGraph, roots, ca
     return required
 end
 
-# A whole-array argument can be filled eagerly by the interpreter when its
-# producer is a numeric FAQ over fixed integer ranges with only state gathers.
-# State gathers have zero ghosts. Parameter and observed reads can fail in
-# cells the template never reads, so leave those producers at their read sites.
+# A whole-array call can force eager promotion in the interpreter when its
+# argument is a numeric FAQ over fixed ranges with only state gathers.
+# State gathers have zero ghosts. Ordinary observed producers are also
+# eligible for their own whole-range fills through RHS reachability.
 function _eager_interpreter_call_array(producer, state_ranks, tt::_TplTable)
     producer isa OpExpr && _is_faq_op(producer.op) || return false
     producer.ranges !== nothing && producer.expr_body !== nothing || return false
@@ -508,10 +523,10 @@ function _collect_materialized_array_obs(
         model::Model, equations::Vector{Equation},
         array_inline_vars::Set{String}, discrete_vars::Set{String};
         why::Union{Nothing, Dict{String, String}} = nothing,
-        roots = (), include_initialization::Bool = true
+        roots = (), include_initialization::Bool = true,
+        fill_only::Set{String} = Set{String}()
     )
-    inline = _array_obs_inline_forced()
-    (isempty(array_inline_vars) || (inline && isempty(roots))) && return Set{String}()
+    isempty(array_inline_vars) && return Set{String}()
     defs = Dict{String, ASTExpr}()
     for eq in equations
         eq.lhs isa VarExpr && (defs[(eq.lhs::VarExpr).name] = eq.rhs)
@@ -537,19 +552,17 @@ function _collect_materialized_array_obs(
     # An observed NOTHING reads costs nothing while it is inlined — its body is
     # spliced into no reader — but a buffer would be refilled on every RHS call
     # forever. So an unread diagnostic array observed keeps the inline path.
-    live = inline ? _recur_unconditional_reach(defs, roots) : Set{String}()
-    if !inline
-        frontier = String[n for n in roots]
-        seed(e) = append!(frontier, collect(_referenced_var_names(e)))
-        for eq in _array_obs_root_equations(model, equations, include_initialization)
-            seed(eq.lhs); seed(eq.rhs)
-        end
-        while !isempty(frontier)
-            n = pop!(frontier)
-            n in live && continue
-            push!(live, n)
-            haskey(defs, n) && seed(defs[n])
-        end
+    live = Set{String}()
+    frontier = String[n for n in roots]
+    seed(e) = append!(frontier, _referenced_var_names(e))
+    for eq in _array_obs_root_equations(model, equations, include_initialization)
+        seed(eq.lhs); seed(eq.rhs)
+    end
+    while !isempty(frontier)
+        n = pop!(frontier)
+        n in live && continue
+        push!(live, n)
+        haskey(defs, n) && seed(defs[n])
     end
     out = Set{String}()
     observed_here = Set{String}(observed_unknowns(model))
@@ -603,6 +616,7 @@ function _collect_materialized_array_obs(
         # esm 1.0.0: an observed's definition is an equation, so the loop above
         # has already seen every one of them.
         setdiff!(out, hits)
+        union!(fill_only, hits)
         if why !== nothing
             for name in hits
                 why[name] = "it is read where the build needs a concrete value " *
@@ -1006,7 +1020,7 @@ end
 function _split_observed_and_derivatives(
         equations::Vector{Equation}, observed_names::Vector{String},
         cls::_VariableClasses, mat_array_vars::AbstractSet{String},
-        array_shaped_vars::AbstractSet{String}
+        array_shaped_vars::AbstractSet{String}; fill_only = cls.fill_only_vars
     )
     geom_setup_vars = cls.geom_setup_vars
     geom_inline_vars = cls.geom_inline_vars
@@ -1020,7 +1034,8 @@ function _split_observed_and_derivatives(
     for eq in equations
         if eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in mat_array_vars
             mat_defs[(eq.lhs::VarExpr).name] = eq.rhs
-            continue
+            # Structural readers still need this definition for substitution.
+            (eq.lhs::VarExpr).name in fill_only || continue
         end
         if eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in geom_setup_vars
             # A build-once setup array (per-pair area / A_ij / …) — materialized

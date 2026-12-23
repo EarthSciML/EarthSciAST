@@ -1,0 +1,59 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "UndefinedSubsystemBoundReference",
+    "description": "Subsystem M.Sub's bound reads the bare name `vmax`, which only its parent M declares. A bound is read in the declaring component (esm-spec §4.6, §6.3.2), so it is `undefined_variable`; flatten refuses it rather than emit the dangling `M.Sub.vmax`.",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT"
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "vmax": {
+          "type": "parameter",
+          "units": "1",
+          "default": 9.0
+        }
+      },
+      "equations": [],
+      "subsystems": {
+        "Sub": {
+          "variables": {
+            "v": {
+              "type": "unknown",
+              "units": "1",
+              "default": 1.0,
+              "ub": {
+                "op": "*",
+                "args": [
+                  2,
+                  "vmax"
+                ]
+              }
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "v"
+                ],
+                "wrt": "t"
+              },
+              "rhs": {
+                "op": "*",
+                "args": [
+                  -1,
+                  "v"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

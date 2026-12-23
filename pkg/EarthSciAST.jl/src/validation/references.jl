@@ -1,16 +1,17 @@
 # Reference integrity: model, expression, coupling and system references.
 
 """
-    validate_reference_integrity(file::EsmFile; views = nothing, tables = nothing, names = nothing) -> Vector{StructuralError}
+    validate_reference_integrity(file::EsmFile; views = nothing, tables = nothing, names = nothing, index = nothing) -> Vector{StructuralError}
 
 Validate that all variable references can be resolved through the hierarchy.
 `views` are the top-level models' validation views (`_units_view`: each
 template reference kept, carrying the names its body reads), `tables` their
-template tables and `names` the document-wide name sets (`_document_names`),
-all from a validation pass's context when the caller has one.
+template tables, `names` the document-wide name sets (`_document_names`) and
+`index` the declaration index, all from the validation pass's context when
+the caller has one.
 """
 function validate_reference_integrity(
-        file::EsmFile; views = nothing, tables = nothing, names = nothing
+        file::EsmFile; views = nothing, tables = nothing, names = nothing, index = nothing
     )::Vector{StructuralError}
     errors = StructuralError[]
     names === nothing && (names = _document_names(file))
@@ -34,43 +35,27 @@ function validate_reference_integrity(
         end
     end
 
+    # A dotted reference whose head is a local subsystem (esm-spec §4.6).
+    append!(errors, _local_scoped_ref_errors(file))
+
     # A reaction system's constraint equations, parameter update rules, events
-    # and inline tests are the same sites as a model's, and report `undefined_variable` as the model's do
-    # (only a reaction `rate` keeps `undefined_parameter`). Each is checked against
-    # the system's species and parameters plus the document's implicit names,
-    # widened to the document scope when the system is coupled, exactly as
-    # `validate_model_references` scopes a model.
+    # and inline tests (`_reaction_system_references`).
     if file.reaction_systems !== nothing
         for (rs_name, rs) in file.reaction_systems
-            isempty(rs.tests) && isempty(rs.constraint_equations) &&
-                isempty(rs.discrete_events) && isempty(rs.continuous_events) &&
-                all(p -> p.update === nothing, rs.parameters) && continue
-            is_coupled = rs_name ∈ names.coupled
-            scope = is_coupled ? copy(names.declared) :
-                Set{String}(vcat([sp.name for sp in rs.species], [p.name for p in rs.parameters]))
-            is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
-            union!(scope, keys(file.index_sets))
-            push!(scope, _indep_var(file))
-            union!(scope, names.coordinates)
-            union!(scope, names.injected)
-            reference_scope = nothing
-            foreach_expression(rs, _pointer("", "reaction_systems", rs_name); subsystems = false) do e, at, kind
-                kind in _REFERENCE_CHECKED_SITES || return nothing
-                if kind === :test_reference
-                    reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
-                    append!(errors, validate_expression_references(file, e, at; scope = reference_scope))
-                else
-                    append!(errors, validate_expression_references(file, e, at; scope))
-                end
-                return nothing
-            end
+            append!(errors, _reaction_system_references(file, rs_name, rs, names))
         end
     end
 
     # Validate coupling references
     if file.coupling_roles === nothing
         for (i, coupling_entry) in enumerate(file.coupling)
-            append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i)))
+            if index === nothing && (
+                    coupling_entry isa CouplingCouple ||
+                        (coupling_entry isa CouplingOperatorCompose && coupling_entry.translate !== nothing)
+                )
+                index = _scoped_index(file)
+            end
+            append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i); index))
         end
     else
         append!(errors, _check_coupling_library_roles(file))
@@ -78,8 +63,41 @@ function validate_reference_integrity(
 
     # esm-spec §10.10.3: a mis-bound `coupling_import` is a bad edge, and the
     # scoped-reference check MUST see the expanded edges.
-    append!(errors, _validate_imported_coupling_edges(file))
+    append!(errors, _validate_imported_coupling_edges(file; index))
 
+    return errors
+end
+
+# A reaction system's constraint equations, parameter update rules, events and
+# inline tests are the same sites as a model's, and report `undefined_variable`
+# as the model's do (only a reaction `rate` keeps `undefined_parameter`). Each
+# is checked against the system's species and parameters plus the document's
+# implicit names, widened to the document scope when the system is coupled,
+# exactly as `validate_model_references` scopes a model.
+function _reaction_system_references(file::EsmFile, rs_name::AbstractString, rs::ReactionSystem, names)
+    errors = StructuralError[]
+    isempty(rs.tests) && isempty(rs.constraint_equations) &&
+        isempty(rs.discrete_events) && isempty(rs.continuous_events) &&
+        all(p -> p.update === nothing, rs.parameters) && return errors
+    is_coupled = rs_name ∈ names.coupled
+    scope = is_coupled ? copy(names.declared) :
+        Set{String}(vcat([sp.name for sp in rs.species], [p.name for p in rs.parameters]))
+    is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
+    union!(scope, keys(file.index_sets))
+    push!(scope, _indep_var(file))
+    union!(scope, names.coordinates)
+    union!(scope, names.injected)
+    reference_scope = nothing
+    foreach_expression(rs, _pointer("", "reaction_systems", rs_name); subsystems = false) do e, at, kind
+        kind in _REFERENCE_CHECKED_SITES || return nothing
+        if kind === :test_reference
+            reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
+            append!(errors, validate_expression_references(file, e, at; scope = reference_scope))
+        else
+            append!(errors, validate_expression_references(file, e, at; scope))
+        end
+        return nothing
+    end
     return errors
 end
 
@@ -108,19 +126,32 @@ _document_names(file::EsmFile) = (
     coordinates = _coordinate_names(file), injected = _callback_injected_names(file),
 )
 
+function _binding_roles_by_component(bind::AbstractDict)
+    roles_by_component = Dict{String, Union{Vector{String}, String}}()
+    for (role, component) in bind
+        push!(get!(Vector{String}, roles_by_component, component), role)
+    end
+    return roles_by_component
+end
+
 # The component a `bind` points a role at for `ref`, and the role(s) that point
 # there. A bind value may be a dotted subsystem path (`Parent.Child`, §10.10.1),
 # so the LONGEST bound component that prefixes the reference wins; a reference
 # no bind covers falls back to its own head segment.
-function _bound_component_for(bind::AbstractDict, ref::AbstractString)
-    best = ""
-    for v in values(bind)
-        (ref == v || startswith(ref, v * ".")) || continue
-        length(v) > length(best) && (best = v)
+function _bound_component_for(roles_by_component::AbstractDict, ref::AbstractString)
+    component = ref
+    while !isempty(component)
+        haskey(roles_by_component, component) && break
+        dot = findlast(==('.'), component)
+        dot === nothing && break
+        component = SubString(component, firstindex(component), prevind(component, dot))
     end
-    isempty(best) && (best = String(first(split(ref, '.'))))
-    roles = sort!([String(k) for (k, v) in pairs(bind) if v == best])
-    return best, join(roles, ", ")
+    roles = get(roles_by_component, component, "")
+    if roles isa Vector{String}
+        roles = join(sort!(roles), ", ")
+        roles_by_component[component] = roles
+    end
+    return component, roles
 end
 
 """
@@ -136,7 +167,7 @@ library, the role and the bound component. An import that cannot be expanded at
 all (a missing library, an unbound role, ...) is left to flatten, which owns those
 §10.11 diagnostics.
 """
-function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralError}
+function _validate_imported_coupling_edges(file::EsmFile; index = nothing)::Vector{StructuralError}
     errors = StructuralError[]
     # Expanding reads the library from disk; without the base the loader recorded
     # for the document, the ref would resolve against the working directory, so a
@@ -157,7 +188,27 @@ function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralErro
             e isa InterruptException && rethrow()
             continue
         end
+        roles_by_component = nothing
         for edge in edges
+            if edge isa CouplingOperatorCompose
+                edge.translate === nothing && continue
+                index === nothing && (index = _scoped_index(file))
+                for (ref, cause) in _unresolved_translate_endpoints(file, edge; members = index.members)
+                    roles_by_component === nothing && (roles_by_component = _binding_roles_by_component(entry.bind))
+                    component, roles = _bound_component_for(roles_by_component, ref)
+                    _report!(
+                        errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, _pointer("", "coupling", i),
+                        "coupling_import '$(entry.ref)' binds role '$roles' to '$component', " *
+                            "which does not provide translate endpoint '$ref': $cause",
+                        Dict{String, Any}(
+                            "reference" => ref, "coupling_type" => "operator_compose",
+                            "location" => "translate", "coupling_import" => entry.ref,
+                            "role" => roles, "bound_component" => component,
+                        )
+                    )
+                end
+                continue
+            end
             edge isa CouplingVariableMap || continue
             for (side, ref) in (("from", edge.from), ("to", edge.to))
                 occursin('.', ref) || continue
@@ -168,7 +219,8 @@ function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralErro
                     isa(e, QualifiedReferenceError) ? e.message : rethrow()
                 end
                 cause === nothing && continue
-                component, roles = _bound_component_for(entry.bind, ref)
+                roles_by_component === nothing && (roles_by_component = _binding_roles_by_component(entry.bind))
+                component, roles = _bound_component_for(roles_by_component, ref)
                 _report!(
                     errors, ERROR_CODES.UNRESOLVED_SCOPED_REF,
                     _pointer("", "coupling", i),
@@ -415,7 +467,7 @@ function _check_component_references!(
     # The model's own variables are in scope either way: a subsystem's are not
     # among the document-wide (top-level) names.
     scope = Set{String}(keys(model.variables))
-    is_coupled && union!(scope, names.declared, (_OPERATOR_PLACEHOLDER_VAR,))
+    is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
     union!(scope, keys(file.index_sets))
     for eq in model.equations
         target = _equation_lhs_target(eq)
@@ -449,14 +501,17 @@ function _check_component_references!(
     # and each binding the body uses in an expression position. One bound to a
     # scalar field (`K_manifold => "planar"` filling a `manifold`) or to a
     # range's `from` is a literal, not a read (`_tpl_reads_binding`).
+    shared = is_coupled ? _RefScope(names.declared, nothing, String[]) : nothing
+    local_scope = _RefScope(scope, shared, String[])
     reference_scope = nothing
     foreach_expression(model, path; subsystems = false) do e, at, kind
         kind in _REFERENCE_CHECKED_SITES || return nothing
         if kind === :test_reference
-            reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
+            reference_scope === nothing &&
+                (reference_scope = _RefScope(_declared_parameter_suffixes(file), local_scope, String[]))
             append!(errors, validate_expression_references(file, e, at; scope = reference_scope, templates))
         else
-            append!(errors, validate_expression_references(file, e, at; scope, templates))
+            append!(errors, validate_expression_references(file, e, at; scope = local_scope, templates))
         end
         return nothing
     end
@@ -553,6 +608,23 @@ function _bound_index_symbols(op::OpExpr)::Vector{String}
     return syms
 end
 
+# The in-scope names at one node of the reference walk: the caller's set plus
+# the symbols each enclosing node binds, as a chain (no copy of the set per
+# binding node).
+struct _RefScope
+    base::Set{String}
+    parent::Union{Nothing, _RefScope}
+    bound::Vector{String}
+end
+function _in_ref_scope(name::String, sc::_RefScope)
+    s = sc
+    while s !== nothing
+        (name in s.base || name in s.bound) && return true
+        s = s.parent
+    end
+    return false
+end
+
 """
     validate_expression_references(file::EsmFile, expr::ASTExpr, path::String;
                                    scope::Union{Set{String},Nothing}=nothing) -> Vector{StructuralError}
@@ -580,7 +652,7 @@ matching Rust `for_each_child` / Go `validateExprNodeChildren`:
 """
 function validate_expression_references(
         file::EsmFile, expr::ASTExpr, path::String;
-        scope::Union{Set{String}, Nothing} = nothing, templates = nothing
+        scope::Union{Set{String}, _RefScope, Nothing} = nothing, templates = nothing
     )::Vector{StructuralError}
     errors = StructuralError[]
     # `path` is the expression-bearing FIELD's pointer (`equations[i]/rhs`, an
@@ -593,27 +665,9 @@ function validate_expression_references(
     # visits every node so nothing goes unchecked).
     _check_expression_references!(
         errors, file, expr, path, path,
-        scope === nothing ? nothing : _RefScope(scope, nothing, String[]), templates
+        scope isa Set{String} ? _RefScope(scope, nothing, String[]) : scope, templates
     )
     return errors
-end
-
-# The in-scope names at one node of the reference walk: the caller's set plus
-# the symbols each enclosing node binds, as a chain (no copy of the set per
-# binding node).
-struct _RefScope
-    base::Set{String}
-    parent::Union{Nothing, _RefScope}
-    bound::Vector{String}
-end
-function _in_ref_scope(name::String, sc::_RefScope)
-    name in sc.base && return true
-    s = sc
-    while s !== nothing
-        name in s.bound && return true
-        s = s.parent
-    end
-    return false
 end
 
 function _check_expression_references!(
@@ -728,16 +782,242 @@ function _check_bare_variable!(
     return errors
 end
 
+"""
+    _local_scoped_ref_errors(file::EsmFile) -> Vector{StructuralError}
+
+`unresolved_scoped_ref` for every dotted reference in an expression a model or
+subsystem carries whose first segment is a key of that component's own
+`subsystems` map, and whose rest that subsystem does not declare (esm-spec
+§4.6, "References inside a component"). Such a reference is relative to the
+component and never falls back to the top-level path it also spells. The
+expressions are the component's equations (reported at the equation side,
+`/models/A/equations/0/rhs`, with `equation_index`) and every other site
+`_LOCAL_SCOPE_SITES` lists (reported at the site's pointer): its variables'
+`update` expressions, its initialization equations, guesses and events (Q-150).
+A bound is not among them: [`validate_variable_bounds`](@ref) reads it by the
+same rule and reports it as `undefined_variable` (§6.3.2 rule 1). Each name is
+reported once per site in sorted order. A path through a mount still held as an
+unresolved [`SubsystemRef`](@ref) cannot be judged and is skipped. Any other
+dotted reference walks from the top level. Flatten passes `absolute = true`
+to check those references in equations and updates as well.
+"""
+function _local_scoped_ref_errors(file::EsmFile; absolute = false)::Vector{StructuralError}
+    errors = StructuralError[]
+    resolve = if absolute
+        index = _scoped_index(file)
+        (scope, ref) -> haskey(file.index_sets, ref) || _resolve_declaration(index, scope, ref) !== nothing
+    end
+    for (name, model) in _sorted_models(file)
+        _foreach_component(model, _pointer("", "models", name); scope = name, sorted = true) do c, p, _, scope
+            !absolute && isempty(c.subsystems) && return
+            for (i, eq) in enumerate(c.equations), (side, e) in (("lhs", eq.lhs), ("rhs", eq.rhs))
+                _report_local_scoped_refs!(
+                    errors, c, scope, e, _pointer(p, "equations", i, side),
+                    Dict{String, Any}("equation_index" => i - 1), resolve
+                )
+            end
+            foreach_expression(c, p; subsystems = false) do e, at, kind
+                kind in _LOCAL_SCOPE_SITES || return nothing
+                qualified = kind in (:update_when, :update_expression, :update_unit_conversion) ? resolve : nothing
+                _report_local_scoped_refs!(errors, c, scope, e, at, Dict{String, Any}(), qualified)
+                return nothing
+            end
+        end
+    end
+    return errors
+end
+
+# The sites besides a component's equations whose dotted references
+# `_local_scoped_ref_errors` checks (esm-spec §4.6, Q-150).
+const _LOCAL_SCOPE_SITES = (
+    :initialization_lhs, :initialization_rhs, :guess,
+    :update_when, :update_expression, :update_unit_conversion,
+    :event_condition, :event_trigger, :affect, :affect_neg,
+)
+
+# Report every dotted reference in `e` whose head is a subsystem of `c` that
+# does not declare the rest, at `pointer`, `details` extended by the reference.
+function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer, details, resolve)
+    for ref in sort!(collect(_dotted_free_reads(e)))
+        segs = split(ref, '.')
+        if !haskey(c.subsystems, segs[1])
+            resolve === nothing && continue
+            resolve(scope, ref) && continue
+            _report!(
+                errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, pointer,
+                "Scoped reference '$ref' cannot be resolved",
+                merge(Dict{String, Any}("variable" => ref), details)
+            )
+            continue
+        end
+        _local_member_declared(c, segs) === false || continue
+        head, rest = segs[1], join(segs[2:end], '.')
+        _report!(
+            errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, pointer,
+            "Scoped reference '$ref' cannot be resolved: '$head' is a subsystem " *
+                "of '$scope', which declares no '$rest'",
+            merge(Dict{String, Any}("variable" => ref), details)
+        )
+    end
+    return errors
+end
+
+# Each scope stores only the names added at that level. The walk maintains
+# one active set for membership tests and uses (size, fingerprint) to find
+# candidate scopes with the same names, regardless of binder order.
+struct _DottedRefScope
+    parent::Union{Nothing, _DottedRefScope}
+    bound::Vector{String}
+    fingerprint::UInt
+    id::Int
+    seen::Base.IdSet{OpExpr}
+end
+
+function _dotted_scope_matches(scope::_DottedRefScope, active::Set{String})
+    # The caller already matched cardinalities, so a subset check suffices
+    # to resolve fingerprint collisions.
+    while scope !== nothing
+        all(in(active), scope.bound) || return false
+        scope = scope.parent
+    end
+    return true
+end
+
+function _dotted_free_reads(expr::ASTExpr, scope_matches = _dotted_scope_matches)::Set{String}
+    reads = Set{String}()
+    active = Set{String}()
+    scope = _DottedRefScope(nothing, String[], UInt(0), 0, Base.IdSet{OpExpr}())
+    pending = Union{ASTExpr, _DottedRefScope}[expr]
+    scopes_by_key = Dict{Tuple{Int, UInt}, Vector{_DottedRefScope}}()
+    transitions = Dict{Tuple{Int, Vector{String}}, _DottedRefScope}()
+    while !isempty(pending)
+        node = pop!(pending)
+        if node isa _DottedRefScope
+            # The children have finished. Restore the enclosing scope.
+            setdiff!(active, node.bound)
+            scope = node.parent::_DottedRefScope
+        elseif node isa VarExpr
+            occursin('.', node.name) && !(node.name in active) && push!(reads, node.name)
+        elseif node isa OpExpr
+            node in scope.seen && continue
+            push!(scope.seen, node)
+            # As in free_variables, a node's own binders apply to its
+            # children, while its wrt is read in the enclosing scope.
+            wrt = node.wrt
+            if wrt !== nothing && occursin('.', wrt) && !(wrt in active)
+                push!(reads, wrt)
+            end
+            bound = filter!(_bound_symbols(node)) do name
+                occursin('.', name) && !(name in active) || return false
+                push!(active, name)
+                return true
+            end
+            if !isempty(bound)
+                # A canonical parent and the newly bound names determine the
+                # child scope exactly, so a known transition needs no rescan.
+                key = (scope.id, sort!(bound))
+                child = get(transitions, key, nothing)
+                if child === nothing
+                    fingerprint = mapreduce(hash, xor, bound; init = scope.fingerprint)
+                    candidates = get!(Vector{_DottedRefScope}, scopes_by_key, (length(active), fingerprint))
+                    matching = findfirst(candidate -> scope_matches(candidate, active), candidates)
+                    if matching === nothing
+                        child = _DottedRefScope(scope, bound, fingerprint, length(transitions) + 1, Base.IdSet{OpExpr}())
+                        push!(candidates, child)
+                    else
+                        child = candidates[matching]
+                    end
+                    transitions[key] = child
+                end
+                # Pop back to the actual parent, even when the canonical
+                # child's first visit used a different binder order.
+                scope = _DottedRefScope(scope, bound, child.fingerprint, child.id, child.seen)
+                push!(pending, scope)
+            end
+            foreach_child(node) do child
+                push!(pending, child)
+            end
+        end
+    end
+    return reads
+end
+
+"""
+    _undefined_reference_errors(file::EsmFile) -> Vector{StructuralError}
+
+`undefined_variable` for every reference, at any depth, in an equation (a
+component's `equations`, a reaction system's `constraint_equations`), an
+`update` rule's `when` / `expression` / `from.unit_conversion`, or a bound
+(`lb` / `ub`, either form) that resolves nowhere (esm-spec §4.6, §6.3.2). A bare
+name is read in the component that carries it, a dotted name by its first
+segment. Namespacing would emit such a name dangling, so flatten refuses it.
+These are exactly the findings `validate` reports at those sites, by the same
+walks and scopes: [`validate_model_references`](@ref) (a coupled component's
+scope widened to the document's names, as there),
+`_reaction_system_references`, `_check_update_unit_conversions!` and
+[`validate_variable_bounds`](@ref).
+"""
+function _undefined_reference_errors(file::EsmFile)::Vector{StructuralError}
+    found = StructuralError[]
+    names = _document_names(file)
+    conversion_scope = union(names.declared, keys(file.index_sets))
+    for (name, model) in _sorted_models(file)
+        p = _pointer("", "models", name)
+        append!(
+            found, validate_model_references(
+                file, model, p; model_name = name, is_coupled = name in names.coupled, names
+            )
+        )
+        _check_update_unit_conversions!(found, file, model, p, conversion_scope)
+    end
+    if file.reaction_systems !== nothing
+        for rs_name in sort!(collect(keys(file.reaction_systems)))
+            append!(found, _reaction_system_references(file, rs_name, file.reaction_systems[rs_name], names))
+        end
+    end
+    append!(found, validate_variable_bounds(file; resolution_only = true))
+    return filter(
+        e -> e.error_type == ERROR_CODES.UNDEFINED_VARIABLE && occursin(_UNDEFINED_REFUSED_SITE, e.path),
+        found
+    )
+end
+
+# The pointers of the sites `_undefined_reference_errors` refuses at: an
+# equation side, an update rule's field, a bound.
+const _UNDEFINED_REFUSED_SITE =
+    r"/(equations|constraint_equations)/\d+/(lhs|rhs)$|/update(/\d+)?/(when|expression|from/unit_conversion)$|/(lb|ub)$"
+
+# A caller's array or provider key may bind a bare name for a build.
+function _caller_supplies_reference(e::StructuralError, supplied_names)
+    e.error_type == ERROR_CODES.UNDEFINED_VARIABLE || return false
+    # Bounds require a declaration so that their shape can be checked.
+    haskey(e.details, "bound") && return false
+    name = get(e.details, "variable", nothing)
+    return name isa String && !occursin('.', name) && name in supplied_names
+end
+
+# Whether the subsystem path `segs[1:end-1]` below `c` declares the member
+# `segs[end]`; `nothing` when the walk meets an unresolved mount.
+function _local_member_declared(c::Model, segs)
+    for seg in segs[1:(end - 1)]
+        next = get(c.subsystems, seg, nothing)
+        next === nothing && return false
+        next isa Model || return nothing
+        c = next
+    end
+    return haskey(c.variables, segs[end])
+end
+
 # Try to resolve `ref` as a qualified reference; on failure push a
 # StructuralError at `path` whose message is "<desc> '<ref>': <cause>".
 # Non-QualifiedReferenceError exceptions are rethrown.
 function _check_resolvable!(
         errors::Vector{StructuralError}, file::EsmFile,
         ref::String, path::String, desc::String,
-        error_type::String
+        error_type::String; members = nothing
     )
     try
-        resolve_qualified_reference(file, ref)
+        _resolve_qualified_reference(file, ref, members)
     catch e
         if isa(e, QualifiedReferenceError)
             _report!(
@@ -789,12 +1069,13 @@ function _check_cross_system_expression!(
     return errors
 end
 
-# Every `couple` connector equation's `expression`. The connector is raw JSON
+# Every `couple` connector equation's `expression`, defaulting to `from`.
+# The connector is raw JSON
 # (`Dict{String,Any}` straight off the parser), so this reads it defensively
 # rather than through the typed AST.
 function _check_connector_expressions(
         file::EsmFile, entry::CouplingCouple,
-        path::String
+        path::String, members
     )::Vector{StructuralError}
     errors = StructuralError[]
     eqs = get(entry.connector, "equations", nothing)
@@ -803,7 +1084,15 @@ function _check_connector_expressions(
     for (i, eq) in enumerate(eqs)
         eq isa AbstractDict || continue
         raw = get(eq, "expression", nothing)
-        raw === nothing && continue
+        if raw === nothing
+            from = get(eq, "from", nothing)
+            from isa AbstractString || continue
+            _check_resolvable!(
+                errors, file, String(from), _pointer(path, "connector", "equations", i, "from"),
+                "Cannot resolve connector source", ERROR_CODES.UNRESOLVED_SCOPED_REF; members
+            )
+            continue
+        end
         expr = try
             raw isa ASTExpr ? raw : expression_from_json(raw)
         catch e
@@ -872,7 +1161,9 @@ end
 Validate coupling references based on the specific coupling type.
 Checks that systems, operators, and variable references can be resolved.
 """
-function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEntry, path::String)::Vector{StructuralError}
+function validate_coupling_references(
+        file::EsmFile, coupling_entry::CouplingEntry, path::String; index = nothing
+    )::Vector{StructuralError}
     errors = StructuralError[]
 
     # In a coupling-library file (esm-spec §10.9) an edge's system-naming
@@ -898,6 +1189,18 @@ function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEnt
                 )
             end
         end
+        # esm-spec §10.2: every qualified `translate` endpoint names a variable.
+        members = index === nothing ? nothing : index.members
+        for (ref, cause) in _unresolved_translate_endpoints(file, coupling_entry; members)
+            _report!(
+                errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, path,
+                "operator_compose translate endpoint '$ref' names no variable: $cause",
+                Dict{String, Any}(
+                    "reference" => ref, "coupling_type" => "operator_compose",
+                    "location" => "translate",
+                )
+            )
+        end
 
     elseif isa(coupling_entry, CouplingCouple)
         # Validate that all referenced systems exist
@@ -918,7 +1221,8 @@ function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEnt
         # only ever "rejected" by a bogus SchemaError from the JSON3-typed
         # connector (see `validate`). Fixing that error unmasked this hole, which
         # is exactly why an invalid fixture must be rejected for the RIGHT reason.
-        append!(errors, _check_connector_expressions(file, coupling_entry, path))
+        members = index === nothing ? nothing : index.members
+        append!(errors, _check_connector_expressions(file, coupling_entry, path, members))
 
     elseif isa(coupling_entry, CouplingVariableMap)
         # Validate 'from' reference

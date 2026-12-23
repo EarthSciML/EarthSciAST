@@ -335,21 +335,7 @@
         "AdvectionSystem"
       ],
       "require_match": false,
-      "translate": {
-        "O3": {
-          "var": "O3",
-          "factor": 1.0
-        },
-        "NO": {
-          "var": "NO",
-          "factor": 0.5
-        },
-        "NO2": {
-          "var": "NO2",
-          "factor": 2.0
-        }
-      },
-      "description": "TEST CASE 3: operator_compose with conversion factors in translation - NO gets factor 0.5, NO2 gets factor 2.0"
+      "description": "TEST CASE 3: operator_compose of chemistry with advection. It used to carry a translate map onto AdvectionSystem.O3, NO and NO2, which AdvectionSystem does not declare; those entries matched nothing, and an endpoint that names no variable is now refused (esm-spec 10.2), so the map is gone. Conversion factors are pinned by term_provenance_translate_factor."
     },
     {
       "type": "operator_compose",
@@ -358,13 +344,7 @@
         "DepositionSystem"
       ],
       "require_match": false,
-      "translate": {
-        "ozone_conc": {
-          "var": "O3",
-          "factor": 1.0
-        }
-      },
-      "description": "TEST CASE 4: operator_compose between diffusion and algebraic constraint - mixing different equation types"
+      "description": "TEST CASE 4: operator_compose between diffusion and algebraic constraint - mixing different equation types. Its translate map onto DepositionSystem.O3, which DepositionSystem does not declare, is gone (esm-spec 10.2)."
     }
   ]
 }

@@ -219,7 +219,7 @@ end
 # written — are elided.
 #
 # The `Any`-typed source payload each `:geo_gather` node carries is narrowed in
-# the evaluator arms (`_geo_gather_value`, `_geo_ring_value` —
+# the evaluator arms (`_geo_gather_value` —
 # tree_walk/geometry_compile.jl): the SAME method with the SAME arguments,
 # reached through a concrete `isa` instead of a generic call.
 # `geom_sweep_specialize_test.jl` checks the sweeps against hand-computed arrays

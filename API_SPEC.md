@@ -988,6 +988,7 @@ docstring repeats:
 | `lhs_subscript_count` | the left-hand side's subscripts do not match the output indices |
 | `no_output_index` | the equation has no output index |
 | `no_contracted_index` | the equation has no contracted index |
+| `contracted_index` | the equation contracts an index |
 | `range_not_unit_run` | an output range is empty or not a unit-step run |
 | `below_floor` | the contraction is shorter than the tier's length floor |
 | `tier_off` | the tier is off under this compiler |
@@ -1176,6 +1177,15 @@ corpus `tests/conformance/power_lowering/` pins it), and
 `lowers_exponent(c) -> bool` says whether the pass rewrites a power whose
 exponent is the literal `c`.
 
+The document pass `simplification` (esm-libraries-spec §2.5.14,
+"Simplification") likewise has `simplify_expressions(doc) -> (rewritten,
+fired)` in the same three bindings. It applies the pass to resolved document
+JSON and returns the result and rule count. Documents with unresolved component
+mounts, match rules, nonempty operator imports, or pending calls by name to
+declared operators return unchanged with a count of zero to preserve load-time
+matching and substitution. The conformance corpus lives in
+`tests/conformance/simplification/`.
+
 #### `observed_field` on a document with no state variables
 
 A document that declares no differential equations — `system_kind: nonlinear`,
@@ -1351,7 +1361,7 @@ here except where that section says otherwise.
 | `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
 | program under another compiler | — | `rhs_program_compiled(&prob, Compiler) -> Result<RhsProgram, SimulateError>` (Rust only; see "Compilers") | — |
 | workspace | `rhs_workspace(x)` | `new_workspace(&self) -> RhsWorkspace` on `RhsProgram`, `TileProgram`, `LaneProgram` | — |
-| threaded workspace | — | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
+| threaded workspace | `rhs_workspace(x, threads::Integer)` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
 | states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | — |
 | parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | — |
 | forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | — |
@@ -1444,7 +1454,8 @@ precision on the calling thread for the duration of the evaluation.
   impl's `SAFETY` comment says so.
 - **Julia.** A program, a forcing set and a layout are never mutated after they
   are built. `rhs!` is reentrant across distinct workspaces: any number of tasks
-  may evaluate one program at once, each with its own workspace.
+  may evaluate one program at once, each with its own workspace, threaded
+  (item 8 of the semantics below) or not.
 - **Both.** A workspace serves one call at a time. Sharing one between
   concurrent calls is a caller error (Rust prevents it with `&mut`).
 
@@ -1500,12 +1511,34 @@ precision on the calling thread for the duration of the evaluation.
    is `RhsError::ForcingSignature`, and a workspace from another program
    `RhsError::ForeignProgram`. Julia throws `DimensionMismatch` for a length
    and `ArgumentError` for a set or workspace that does not belong.
-8. **No internal threads.** An evaluation never spawns, joins, or runs on a
-   global pool. Julia's Polyester chunking is off inside `rhs!` (the Problem's
-   own `f!`, used by `solve`, may keep it).
+8. **No internal threads.** By default, an evaluation never spawns threads,
+   joins threads, or runs on a global pool. In Julia this applies to `rhs!`
+   (the Problem's own `f!`, used by `solve`, may use Polyester chunking).
+   Julia and Rust offer the opt-in workspaces below.
 
-   **The exception in Rust: the threaded workspace.** A caller MAY opt a
-   whole-domain or tile workspace in to internal threading with
+   **Julia's threaded workspace.** A caller MAY opt a whole-domain or tile
+   workspace in to internal threading with
+   `rhs_workspace(x, threads)`. Its calls may run a section's cells as static
+   chunks on Polyester's worker pool, on at most `threads` threads counting the
+   calling one, and never on more than `Threads.nthreads()`. The budget does
+   not change the result:
+   - `threads = 1` is the serial workspace of `rhs_workspace(x)`, and
+     `threads < 1` is an `ArgumentError`.
+   - Only a section whose cells write disjoint `du` slots and whose work clears
+     the build's work floor (`ESS_THREADS_MIN_WORK`) is chunked. The partition
+     is static and every fold is within a cell, so a chunked call is bitwise
+     the serial call. Items 1, 2 and 6 hold unchanged.
+   - Any number of threaded workspaces MAY evaluate at once. The binding
+     serializes worker reservations and releases across EarthSciAST evaluations,
+     including the Problem's `f!`. Concurrent use of the same pool outside
+     EarthSciAST (for example, with Polyester `@batch`) is subject to a
+     PolyesterWeave race that can leave workers unavailable.
+     A call that finds no free worker runs its chunks on the calling thread.
+   - Lane programs, and so cell programs, have no threaded workspace. Their
+     callers parallelize across shards.
+
+   **Rust's threaded workspace.** A caller MAY opt a whole-domain or tile
+   workspace in to internal threading with
    `new_workspace_threaded(threads)`. Its calls may run on the tape
    executor's process-wide worker pool, on at most `threads` threads counting
    the calling one, and never on more than `RAYON_NUM_THREADS` (or, unset, the
@@ -1685,10 +1718,17 @@ program) behave as above; `halo`, `tile`, `lanes` and `cell_program` of it are
 executable is shared, and a workspace holds only host buffers (a forcing set's
 packed values stay on the device until its epoch changes). A fail-closed fault
 the compiled program cannot raise (a computed-subscript gather that can go out
-of range, or a fault scan) is checked on the host after the call from values
-the program returns, and is returned as `RhsError::Fault` with the code and
-message the `native` program returns, naming the same element. Such a check
-inside a branch is refused at build with `compiler_refused_rule`. A failure of
+of range, a run-time-subscript read, a fault scan, or a fault its rule raises
+outright) is checked on the host after the call from values the program
+returns, and is returned as `RhsError::Fault` with the code and message the
+`native` program returns, naming the same element. The program evaluates both
+arms of a branch and selects; a check inside a branch also returns whether the
+tape takes the arm it is in (the conjunction of the enclosing branches'
+conditions), and the host reports its fault only where it does. A faulting
+gather keeps physical reads in bounds and returns NaN to subsequent tape
+instructions, as the native runner does. The build refuses a recurrence sweep
+inside a branch with `compiler_refused_rule`. It refuses an unconditional
+fault with that fault's diagnostic. A failure of
 the XLA runtime is `RhsError::Runtime`. Julia has no `xla` program, and none
 is planned: Julia's XLA route is the Problem's own compiler.
 
@@ -1995,7 +2035,8 @@ keep their global 1-based values.
   State-free observeds keep their whole-domain build-time values and are
   gathered per lane, or computed per lane, bitwise equal; one that reads
   another cell of a lane set (a flux divergence of parameters on a column's
-  interfaces) is computed over the whole domain and gathered. A read that
+  interfaces) is computed over the whole domain and gathered. Along a lane set
+  of one cell, a read at the literal `1` is a read of the lane's own cell. A read that
   leaves the cell (pointwise) or the column (column) is refused with
   `compiler_refused_rule`, naming the rule and saying "lane", except in a
   state-free observed, as above, or in an observed of `t` (not of a state),
@@ -2008,7 +2049,9 @@ keep their global 1-based values.
   the lane's cell, and a range that is not an output index stays a contraction.
   Each output axis must run over exactly what reads it: the whole lane set
   (`from` that set with no `of`, or `[1, n]`), the range of a non-lane loop
-  variable that starts at 1, or a `makearray` region's own bounds. An integer
+  variable that starts at 1, or a `makearray` region's own bounds. A region
+  value may leave out its region's axes of one cell (esm-spec §4.3.2); it is
+  read only at that cell. An integer
   literal subscript (outside a `makearray` region value) reads that element of
   an output axis that runs from 1 over it, the body with the index bound to the
   literal (an elementwise observed a build inlines, read at one element,
@@ -2666,7 +2709,9 @@ reading that as a gap.
 | `conflicting_derivative_error` | error | `ConflictingDerivativeError` | `ConflictingDerivativeError` | `ConflictingDerivativeError` | – | `ConflictingDerivativeError` |
 | `contains` | function | – | `contains` | `contains` | `contains` | `Contains` |
 | `continuous_event` | type | `ContinuousEvent` | – | `ContinuousEvent` | `ContinuousEvent` | `ContinuousEvent` |
+| `couple_additive_no_tendency_error` | error | `CoupleAdditiveNoTendencyError` | `CoupleAdditiveNoTendencyError` | `CoupleAdditiveNoTendencyError` | – | `CoupleAdditiveNoTendencyError` |
 | `couple_multiplicative_no_tendency_error` | error | `CoupleMultiplicativeNoTendencyError` | `CoupleMultiplicativeNoTendencyError` | `CoupleMultiplicativeNoTendencyError` | – | `CoupleMultiplicativeNoTendencyError` |
+| `couple_replacement_not_algebraic_error` | error | `CoupleReplacementNotAlgebraicError` | `CoupleReplacementNotAlgebraicError` | `CoupleReplacementNotAlgebraicError` | – | `CoupleReplacementNotAlgebraicError` |
 | `coupling_entry` | type | `CouplingEntry` | – | `CouplingEntry` | `CouplingEntry` | `CouplingEntry` |
 | `data_source` | type | `DataSource` | – | `DataSource` | `DataSource` | `DataSource` |
 | `data_source_binding` | type | `DataSourceBinding` | – | `DataSourceBinding` | `DataSourceBinding` | `DataSourceBinding` |
@@ -2754,6 +2799,7 @@ reading that as a gap.
 | `reference` | type | `Reference` | – | `Reference` | – | `Reference` |
 | `rhs_program` | function | `rhs_program` | – | `rhs_program` | `rhs_program` | – |
 | `schema_validation_error` | error | `SchemaValidationError` | `SchemaValidationError` | `SchemaValidationError` | – | – |
+| `simplify_expressions` | function | `simplify_expressions` | – | `simplify_expressions` | `simplify_expressions` | – |
 | `stripped` | function | `stripped` | – | `stripped` | `stripped` | – |
 | `stripped_constructs` | type | `StrippedConstructs` | – | `StrippedConstructs` | `StrippedConstructs` | – |
 | `substitute_in_equations` | function | `substitute_in_equations` | `substituteInEquations` | – | – | `SubstituteInEquations` |

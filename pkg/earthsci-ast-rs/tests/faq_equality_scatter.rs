@@ -77,7 +77,9 @@ fn faq(
 }
 
 /// A model with a 1-D state `u` on `x` (size `n`) and, when `m > 0`, a 2-D
-/// state `w` on `x2 × x2` (size `m`), whose equations are `eqs`.
+/// state `w` on `x2 × x2` (size `m`), whose equations are `eqs`. Every unknown
+/// needs an equation (esm-spec §4.9.4), so a test about `w` holds `u` with
+/// `D(u) = 0`.
 fn doc(n: i64, m: i64, eqs: Vec<Value>, extra_vars: Value) -> Value {
     let mut vars = json!({
         "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0}
@@ -294,7 +296,7 @@ fn two_dimensional_output_both_pinned_and_one_free() {
     );
     agree(
         "2-D both pinned",
-        &doc(8, m, vec![dw(m, both)], Value::Null),
+        &doc(8, m, vec![du(8, json!(0.0)), dw(m, both)], Value::Null),
     );
     // `a` free: w'[a, b] = Σ_{i : b = i + 1} w[a, i] u[a + i].
     let free = faq(
@@ -310,7 +312,10 @@ fn two_dimensional_output_both_pinned_and_one_free() {
             ],
         ),
     );
-    agree("2-D one free", &doc(8, m, vec![dw(m, free)], Value::Null));
+    agree(
+        "2-D one free",
+        &doc(8, m, vec![du(8, json!(0.0)), dw(m, free)], Value::Null),
+    );
 }
 
 #[test]
@@ -838,7 +843,7 @@ fn a_free_index_read_by_a_conjunct_or_a_ragged_bound() {
         );
         agree(
             &format!("free conjunct {extra}"),
-            &doc(8, m, vec![dw(m, rhs)], Value::Null),
+            &doc(8, m, vec![du(8, json!(0.0)), dw(m, rhs)], Value::Null),
         );
     }
 

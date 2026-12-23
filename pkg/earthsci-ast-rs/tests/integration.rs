@@ -373,6 +373,8 @@ mod shaped_observed_scalar_broadcast_conformance;
 mod shaped_parameter_broadcast_conformance;
 #[path = "shaped_parameter_const_arrays_conformance.rs"]
 mod shaped_parameter_const_arrays_conformance;
+#[path = "simplification_conformance.rs"]
+mod simplification_conformance;
 #[path = "simulate.rs"]
 mod simulate;
 #[path = "simulate_progress.rs"]

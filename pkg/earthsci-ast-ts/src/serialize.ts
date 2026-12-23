@@ -39,7 +39,7 @@ import {
   CanonicalNonfiniteError,
   stripNumericLiterals,
 } from './numeric-literal.js'
-import { needsVariableBoundsVersionFloor } from './variable-bounds.js'
+import { variableBoundsVersionFloor } from './variable-bounds.js'
 import { needsConstUnitsVersionFloor } from './solver.js'
 import { needsSpecialFunctionVersionFloor } from './parse.js'
 
@@ -212,8 +212,9 @@ function needsFaqVersionFloor(doc: unknown): boolean {
 /**
  * The `esm` an emitted document must declare to cover every version-gated
  * construct it contains, or `null` when its declared version already does:
- * 2.6.0 for a special function (esm-spec §4.2), 2.1.0 for a variable bound
- * (§6.3.2), 1.2.0 for declared `units` on
+ * 2.7.0 for a variable bound in the expression form (esm-spec §6.3.2), 2.6.0
+ * for a special function (§4.2), 2.1.0 for any other variable bound (§6.3.2),
+ * 1.2.0 for declared `units` on
  * an expression node (§4.8.5), 1.1.0 for a `faq` node. The highest applies.
  *
  * A FLOOR, like the §9.6.4 rule-8 template stamp: it only ever raises. A
@@ -225,8 +226,10 @@ function needsFaqVersionFloor(doc: unknown): boolean {
  * closes it here. See docs/content/rfcs/faq-node-rename.md §5.5.
  */
 function emitVersionFloor(view: unknown): string | null {
+  const bounds = variableBoundsVersionFloor(view)
+  if (bounds === '2.7.0') return bounds
   if (needsSpecialFunctionVersionFloor(view)) return '2.6.0'
-  if (needsVariableBoundsVersionFloor(view)) return '2.1.0'
+  if (bounds !== null) return bounds
   if (needsConstUnitsVersionFloor(view)) return '1.2.0'
   if (needsFaqVersionFloor(view)) return '1.1.0'
   return null

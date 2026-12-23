@@ -145,6 +145,8 @@ pub(crate) use ir::*;
 pub use lower::MAX_PROMOTED_ELEMS;
 pub(crate) use lower::StandaloneError;
 use lower::build_tape_program;
+#[cfg(test)]
+pub(in crate::simulate_array) use lower::take_sub_box_key_comparisons;
 pub(crate) use lower::{TileAxisDom, TileLowering, TileObserved, TilePiece};
 pub(in crate::simulate_array) use lower::{
     collect_variable_names, eval_standalone_rule, rhs_rule_writes_plus_zero,

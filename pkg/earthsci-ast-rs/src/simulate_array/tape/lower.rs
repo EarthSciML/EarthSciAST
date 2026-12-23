@@ -49,7 +49,8 @@ use crate::precision::Precision;
 use crate::simulate_array::eval::const_oob_message;
 use crate::types::ExpressionNode;
 use crate::value_invention::BoundaryKind;
-use rustc_hash::FxHashMap;
+use indexmap::{Equivalent, IndexMap};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -916,30 +917,105 @@ fn condition_refinement<'e>(
     Some((name, t, f))
 }
 
+/// A zero-else conditional can read a const array in its taken arm without
+/// faulting outside the region, when the guard confines that arm to it.
+fn guarded_region_value(value: &Expr, bx: &LBox, lo: &DimI, shape: &DimU) -> bool {
+    let Expr::Operator(node) = value else {
+        return false;
+    };
+    let [cond, _, zero] = node.args.as_slice() else {
+        return false;
+    };
+    if node.op != "ifelse" || !is_plus_zero_literal(zero) {
+        return false;
+    }
+    let clauses = match cond {
+        Expr::Operator(n) if n.op == "and" => n.args.as_slice(),
+        _ => std::slice::from_ref(cond),
+    };
+    let mut limits = SmallVec::<[(&str, (f64, f64)); 4]>::new();
+    for clause in clauses {
+        // The guard itself must be total. Only inspect comparisons of a
+        // box symbol with an integer literal.
+        let Expr::Operator(n) = clause else {
+            return false;
+        };
+        if !matches!(n.args.as_slice(), [Expr::Variable(_), Expr::Integer(_)]) {
+            return false;
+        }
+        let Some((name, bounds, _)) = condition_refinement(clause, bx, &limits) else {
+            return false;
+        };
+        limits.push((name, bounds));
+    }
+    bx.syms.iter().enumerate().all(|(a, name)| {
+        (lo[a] == bx.lo[a] && shape[a] == bx.shape[a])
+            || limits
+                .iter()
+                .rev()
+                .find(|(n, _)| *n == name)
+                .is_some_and(|(_, (start, stop))| {
+                    *start >= lo[a] as f64 && *stop <= (lo[a] + shape[a] as i64 - 1) as f64
+                })
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static SUB_BOX_KEY_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::simulate_array) fn take_sub_box_key_comparisons() -> usize {
+    SUB_BOX_KEY_COMPARISONS.with(|count| count.replace(0))
+}
+
 /// Owned hoist key: everything a box-pure value can read from its box — the
 /// structural analogue of the runtime `box_sig` + binder-set check.
 #[derive(Hash, PartialEq, Eq, Clone)]
-struct BoxKey {
-    syms: Vec<String>,
-    lo: Vec<i64>,
-    shape: Vec<usize>,
-    cnames: Vec<String>,
-    cvals: Vec<i64>,
+struct BoxKey<Names = Vec<String>, Origins = Vec<i64>, Shape = Vec<usize>> {
+    syms: Names,
+    lo: Origins,
+    shape: Shape,
+    cnames: Names,
+    cvals: Origins,
     /// Two tuple-list boxes of one length are different boxes.
     tuple: u32,
 }
 
-impl BoxKey {
-    /// Whether this is `bx`'s key, without building one.
-    fn is_of(&self, bx: &LBox) -> bool {
-        self.tuple == bx.tuple
-            && self.syms[..] == *bx.syms
-            && self.lo[..] == bx.lo[..]
-            && self.shape[..] == bx.shape[..]
-            && self.cnames[..] == *bx.cnames
-            && self.cvals[..] == bx.cvals[..]
-    }
+/// Lookup view whose slices hash the same way as the owned key's vectors.
+type BoxKeyRef<'a> = BoxKey<&'a [String], &'a [i64], &'a [usize]>;
 
+impl Equivalent<BoxKey> for BoxKeyRef<'_> {
+    fn equivalent(&self, key: &BoxKey) -> bool {
+        #[cfg(test)]
+        SUB_BOX_KEY_COMPARISONS.with(|count| count.set(count.get() + 1));
+        let stored = BoxKeyRef {
+            syms: &key.syms,
+            lo: &key.lo,
+            shape: &key.shape,
+            cnames: &key.cnames,
+            cvals: &key.cvals,
+            tuple: key.tuple,
+        };
+        *self == stored
+    }
+}
+
+impl<'a> BoxKeyRef<'a> {
+    fn of_box(bx: &'a LBox<'_>) -> Self {
+        Self {
+            syms: bx.syms,
+            lo: &bx.lo,
+            shape: &bx.shape,
+            cnames: bx.cnames,
+            cvals: &bx.cvals,
+            tuple: bx.tuple,
+        }
+    }
+}
+
+impl BoxKey {
     fn of(bx: &LBox) -> BoxKey {
         BoxKey {
             syms: bx.syms.to_vec(),
@@ -1161,8 +1237,9 @@ pub(crate) struct TapeBuilder<'m> {
     obs_defined: FxHashMap<String, ObsVal>,
     /// [`TapeBuilder::sub_box_axes`]'s memo for the current rule, one per
     /// box: a node's axis mask over a box is scanned once, however many of
-    /// the terms above it ask.
-    sub_box_memo: Vec<(BoxKey, FxHashMap<usize, Option<u32>>)>,
+    /// the terms above it ask. Hash by box so independent regions do not
+    /// search each other's entries.
+    sub_box_memo: IndexMap<BoxKey, FxHashMap<usize, Option<u32>>, FxBuildHasher>,
 
     // Range restriction (API_SPEC §5.8) ----------------------------------------
     /// Set for a tile build: the domain of every state axis and the need box
@@ -1537,7 +1614,7 @@ impl<'m> TapeBuilder<'m> {
             closed_faqs: Default::default(),
             hoist_journal: Vec::new(),
             obs_defined: FxHashMap::default(),
-            sub_box_memo: Vec::new(),
+            sub_box_memo: IndexMap::default(),
             tile: None,
             faq_subscripts_are_global: false,
             tile_slots: FxHashMap::default(),
@@ -1603,7 +1680,7 @@ impl<'m> TapeBuilder<'m> {
         self.track_known(&instr);
         self.track_range(&instr);
         if self.rule.sweep.is_some() {
-            if self.reads_body(&instr) || (self.in_branch() && !Self::hoistable(&instr)) {
+            if self.reads_body(&instr) || (self.in_branch() && !self.hoistable(&instr)) {
                 self.mark_body_defs(&instr);
                 self.push_body(instr, prec);
             } else {
@@ -1615,7 +1692,7 @@ impl<'m> TapeBuilder<'m> {
             // A pure instruction that cannot fault and whose operands are
             // available in an earlier section runs there, unconditionally:
             // computing it where the branch is not taken only costs work.
-            if section < self.home && Self::hoistable(&instr) {
+            if section < self.home && self.hoistable(&instr) {
                 self.push_stream(instr, prec, section);
                 return;
             }
@@ -1811,8 +1888,15 @@ impl<'m> TapeBuilder<'m> {
     /// An instruction that computes a pure map of its operands and can
     /// neither fault nor touch anything outside its own slot, so it may run
     /// where its operands are available rather than where it was lowered.
-    fn hoistable(instr: &Instr) -> bool {
-        instr.effect() == Effect::Pure
+    fn hoistable(&self, instr: &Instr) -> bool {
+        match instr {
+            // A call's effect depends on the callee, including nested calls.
+            Instr::Call { call, .. } => !self
+                .funcs
+                .borrow()
+                .call_can_fault(self.tables.calls[*call as usize].func),
+            _ => instr.effect() == Effect::Pure,
+        }
     }
 
     // -- LV helpers -----------------------------------------------------------
@@ -3622,9 +3706,10 @@ impl<'m> TapeBuilder<'m> {
     /// region, pulled back through the subscripts, is a sub-box of `bx`: the
     /// cells that read it. Its value is lowered over the WHOLE box, where the
     /// oracle evaluates it, so every fault it raises keeps its cell and its
-    /// place among the other regions' at that cell; only a value that reads
-    /// no const array, and notes no fault over the sub-box, is lowered over
-    /// the sub-box alone. A non-empty region no cell reads is still lowered
+    /// place among the other regions' at that cell. Sub-box lowering is
+    /// safe when it notes no fault and the value either reads no const
+    /// array or has a guard confining its evaluation to the sub-box.
+    /// A non-empty region no cell reads is still lowered
     /// for its faults, and dropped when it has none; an empty region is
     /// never lowered (§4.3.2: its value is never evaluated). Later
     /// regions overwrite earlier ones; cells no region covers keep the zero
@@ -3702,10 +3787,9 @@ impl<'m> TapeBuilder<'m> {
         s_shape: &DimU,
     ) -> LResult<LV> {
         let full = *s_lo == bx.lo && *s_shape == bx.shape;
-        // Without a const-array read nothing in it faults at one cell and
-        // not at another, so a sub-box lowering that notes no fault stands
-        // for every cell.
-        if !full && self.const_free(value) {
+        // Const-array reads can fault at individual cells. A region guard
+        // can make those reads unreachable outside the sub-box.
+        if !full && (self.const_free(value) || guarded_region_value(value, bx, s_lo, s_shape)) {
             let sbx = LBox {
                 syms: bx.syms,
                 lo: s_lo.clone(),

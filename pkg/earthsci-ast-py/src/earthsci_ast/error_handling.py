@@ -122,6 +122,12 @@ class ErrorCode(Enum):
     # subsystems / variables / species / parameters). The walk splits on `.`, so
     # such a key is unreachable and can collide with a path it does reach.
     DOTTED_DECLARATION_KEY = "dotted_declaration_key"
+    # esm-spec §4.9.1.6: an empty key in one of the same maps. The empty string
+    # is not a usable path segment.
+    EMPTY_DECLARATION_KEY = "empty_declaration_key"
+    # esm-spec §4.9.1.5: a `domain.independent_variable` containing `.`. Every
+    # flat name of a declared variable contains a `.`, so it could spell one.
+    DOTTED_INDEPENDENT_VARIABLE = "dotted_independent_variable"
     # esm-spec §4.9.1.4: a key present in both the top-level `models` and
     # `reaction_systems` maps. The first segment of a scoped reference is looked
     # up in either, so the two maps share one namespace.
@@ -686,6 +692,8 @@ UNLOWERED_OPERATOR = "unlowered_operator"
 #: `couple` / `operator_compose` flatten-time refusals (esm-spec §10.3,
 #: esm-libraries-spec §4.7.1-§4.7.2), raised from :mod:`earthsci_ast.flatten`.
 COUPLE_MULTIPLICATIVE_NO_TENDENCY = "couple_multiplicative_no_tendency"
+COUPLE_ADDITIVE_NO_TENDENCY = "couple_additive_no_tendency"
+COUPLE_REPLACEMENT_NOT_ALGEBRAIC = "couple_replacement_not_algebraic"
 OPERATOR_COMPOSE_NO_MERGE = "operator_compose_no_merge"
 OPERATOR_COMPOSE_REQUIRE_MATCH_UNMATCHED = "operator_compose_require_match_unmatched"
 OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME = "operator_compose_ambiguous_bare_name"

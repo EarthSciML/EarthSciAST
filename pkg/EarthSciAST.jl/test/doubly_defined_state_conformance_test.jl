@@ -52,13 +52,17 @@ const _DD_MANIFEST = JSON3.read(read(joinpath(_DD_DIR, "manifest.json"), String)
                     catch e
                         e
                     end
-                    @test err isa EarthSciAST.TreeWalkError
+                    # Flatten counts the composed system first (esm-spec §4.9.4
+                    # layer 2) and refuses with the same code; the build's own
+                    # refusal stands behind it for a system whose counts agree.
+                    @test err isa Union{EarthSciAST.TreeWalkError, EarthSciAST.FlattenRefusal}
                     @test err !== nothing && err.code == "equation_count_mismatch"
                     # The unknown and BOTH equations are named, so the author can
                     # see which of the two definitions to remove.
-                    @test err !== nothing && occursin(unknown, err.detail)
-                    @test err !== nothing && occursin("(dif ", err.detail)
-                    @test err !== nothing && occursin("§4.9.4", err.detail)
+                    msg = err === nothing ? "" : sprint(showerror, err)
+                    @test occursin(unknown, msg)
+                    @test occursin("(dif ", msg)
+                    @test occursin("§4.9.4", msg)
                 end
 
                 # …and `validate` says the same, which is what makes the refusal

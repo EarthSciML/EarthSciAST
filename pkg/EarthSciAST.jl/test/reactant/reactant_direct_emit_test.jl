@@ -7,7 +7,7 @@
 #     julia --project=pkg/EarthSciAST.jl/test/reactant pkg/EarthSciAST.jl/test/reactant/reactant_direct_emit_test.jl
 #
 # Set `ESM_DIRECT_EMIT_DUMP_DIR=<dir>` to also write the raw (`optimize=false`)
-# StableHLO modules of both backends to `<dir>/<fixture>.{direct,traced}.mlir`.
+# StableHLO modules collected by the comparison helper to `<dir>/<fixture>.direct.mlir`.
 #
 # WHAT IS ASSERTED.
 #
@@ -26,10 +26,8 @@
 #   from. Three refusals are pinned: an operator with no StableHLO form, the
 #   three-argument call on a live-forcing model, and a host (untraced) call.
 #
-#   THE OP CENSUS of the emitted module is printed for the report and, for the
-#   two structural fixtures, asserted where the assertion is about the IR ("one
-#   constant per distinct literal", "no `dynamic_update_slice`") rather than
-#   about XLA.
+#   THE OP CENSUS pins the emitted IR where the assertion is structural
+#   ("one constant per distinct literal", "no `dynamic_update_slice`").
 
 using Test
 using EarthSciAST
@@ -290,9 +288,10 @@ end
 # buffers form, with the SAME host buffers the interpreter reads.
 function _de_compare(
         name, fo, fi!, p, samples; buffers = nothing, rtol = 1.0e-12,
-        census = true, options = EXT_DE.DirectEmitOptions()
+        census = !isempty(_de_dumpdir()), options = EXT_DE.DirectEmitOptions(),
+        var_map = nothing
     )
-    d = EXT_DE.direct_rhs(fo; options = options)
+    d = EXT_DE.direct_rhs(fo; options, var_map)
     callee = buffers === nothing ? d : EXT_DE.direct_rhs_with_buffers(d)
     pr = _de_dev(p)
     u1, t1 = samples[1]
@@ -334,16 +333,15 @@ function _de_compare(
     for (s, a, r, m) in rows
         println("    ", rpad(s, 44), rpad(string(a), 14), rpad(string(r), 14), m)
     end
-    census || return (d, Dict{String, Int}())
-    # The raw module census. INFORMATIONAL — printed so a change in emitted shape
-    # is visible in the log, never a gate.
+    census || return (d, Dict{String, Int}(), compiled)
+    # Retrace the raw module for structural assertions or an explicit IR dump.
     mod_direct = buffers === nothing ?
         repr(RX_DE.@code_hlo optimize = false callee(ur, pr, tr)) :
         repr(RX_DE.@code_hlo optimize = false callee(ur, pr, tr, buffers))
     _de_dump(name, "direct", mod_direct)
     cd_ = _de_census(mod_direct)
     _de_print_census("direct (raw)", cd_)
-    return (d, cd_)
+    return (d, cd_, compiled)
 end
 
 # ---- staggered prefix-scan fixtures -----------------------------------------
@@ -595,13 +593,12 @@ end
             (sin.(1.0:n) .* 3.0, 1.0),
             (fill(-2.5, n), 0.5),
         ]
-        d, cd_ = _de_compare("elementwise_gather", fo, fi!, p, samples)
+        _, cd_, compiled = _de_compare("elementwise_gather", fo, fi!, p, samples; census = true, var_map = vmap)
 
         # The RHS of this fixture is state-independent and u0 = 0 over a unit
         # span, so du at t = 0 IS the golden solution at t = 1.
-        dd = EXT_DE.direct_rhs(fo; var_map = vmap)
         ur = RX_DE.ConcreteRArray(copy(u0)); tr = RX_DE.ConcreteRNumber(0.0)
-        du_d = Array((RX_DE.@compile sync = true dd(ur, nothing, tr))(ur, nothing, tr))
+        du_d = Array(compiled(ur, _de_dev(p), tr))
         golden = JSON3.read(read(golden_path, String))
         for a in golden.assertions
             a.reduce === nothing || continue
@@ -630,7 +627,7 @@ end
         fi!, _, _, _, _ = EarthSciAST.Internal.build(_de_rd(N))
         u1 = collect(range(0.2, 1.7; length = N))
         samples = [(u1, 0.0), (u1 .^ 2 .- 0.5, 2.0), (reverse(u1) .* 1.3, 10.0)]
-        d, cd_ = _de_compare("reaction_diffusion", fo, fi!, p, samples)
+        _, cd_ = _de_compare("reaction_diffusion", fo, fi!, p, samples; census = true)
         @test get(cd_, "dynamic_update_slice", 0) == 0
         @test get(cd_, "gather", 0) == 0
     end
@@ -651,15 +648,13 @@ end
 
         u = _de_seed(N)
         samples = [(u, 0.0), (u .* 2.0 .+ 0.3, 1.5)]
-        d, cd_ = _de_compare("forcing_buffers", fo, fi!, p, samples; buffers = dev)
+        d, _, xla = _de_compare("forcing_buffers", fo, fi!, p, samples; buffers = dev)
         @test get(d.stats, :forcing_input, 0) >= 1    # read as an input, not baked
 
         # THE POINT: a host refresh mirrored into the SAME device arrays is seen
         # by the compiled program, with no recompile.
-        db = EXT_DE.direct_rhs_with_buffers(fo)
         pr = _de_dev(p)
         ur = RX_DE.ConcreteRArray(copy(u)); tr = RX_DE.ConcreteRNumber(0.0)
-        xla = RX_DE.@compile sync = true db(ur, pr, tr, dev)
         before = _de_ip(fi!, u, p, 0.0)
         @test isapprox(Array(xla(ur, pr, tr, dev)), before; rtol = 1.0e-12)
         wind .= 100.0                                  # the in-place host refresh
@@ -754,21 +749,6 @@ end
         @test de isa ESM_DE.DirectEmitError
         @test de.code == ESM_DE.E_DIRECT_EMIT_UNSUPPORTED
         @test occursin("computed subscript", de.construct)
-    end
-
-    @testset "template calls (full-rank transport fixture)" begin
-        fix = fullrank_per_cell_fixture()
-        @test isfile(fix)
-        flat = ESM_DE.flatten(ESM_DE.load_path(fix))
-        fo, u0, p, _, _ = EarthSciAST.Internal.build(flat; form = :oop)
-        fi!, _, _, _, _ = EarthSciAST.Internal.build(flat)
-        n = length(u0)
-        u1 = Float64[sin(0.1 * i) + 1.5 for i in 1:n]
-        u2 = Float64[0.5 + 0.01 * i + cos(0.3 * i)^2 for i in 1:n]
-        d, _ = _de_compare(
-            "template_calls", fo, fi!, p,
-            [(u1, 0.0), (u2, 0.75)]; census = false
-        )
     end
 
     @testset "the read cost model: slices per run, or one cross-producer gather" begin
@@ -925,7 +905,21 @@ end
         ur = RX_DE.ConcreteRArray(copy(u1)); tr = RX_DE.ConcreteRNumber(0.4)
         tallies = Dict{String, Dict{Symbol, Int}}()
         outs = Dict{String, Vector{Float64}}()
-        for mode in ("runs", "gather", "always")
+        # Reuse the default gather executable for the full-rank template-call
+        # probes. The other read modes still compile and run independently.
+        d = EXT_DE.direct_rhs(fo; options = EXT_DE.DirectEmitOptions())
+        xla = RX_DE.@compile sync = true d(ur, pr, tr)
+        outs["gather"] = Array(xla(ur, pr, tr))
+        @test isapprox(outs["gather"], ref; rtol = 1.0e-12, atol = 0.0)
+        tallies["gather"] = copy(d.stats)
+        @testset "template calls (full-rank transport fixture)" begin
+            u2 = Float64[0.5 + 0.01 * i + cos(0.3 * i)^2 for i in 1:n]
+            for (u, t) in ((u1, 0.0), (u2, 0.75))
+                got = Array(xla(RX_DE.ConcreteRArray(copy(u)), pr, RX_DE.ConcreteRNumber(t)))
+                @test isapprox(got, _de_ip(fi!, u, p, t); rtol = 1.0e-12, atol = 0.0)
+            end
+        end
+        for mode in ("runs", "always")
             let o = EXT_DE.DirectEmitOptions(; read = Symbol(mode))
                 d = EXT_DE.direct_rhs(fo; options = o)
                 xla = RX_DE.@compile sync = true d(ur, pr, tr)
@@ -1278,7 +1272,7 @@ end
         fo, u0, p, _, _ = EarthSciAST.Internal.build(_de_log10doc(); form = :oop)
         fi!, _, _, _, _ = EarthSciAST.Internal.build(_de_log10doc())
         samples = [(copy(u0), t) for t in (0.0, 1.0)]
-        d, cd_ = _de_compare("log10", fo, fi!, p, samples)
+        _, cd_ = _de_compare("log10", fo, fi!, p, samples; census = true)
         # `log10` is a `log` and a `divide`, never a `log10` op (there is none).
         @test get(cd_, "log", 0) >= 1
     end
@@ -1287,7 +1281,7 @@ end
         fo, u0, p, _, _ = EarthSciAST.Internal.build(_de_specialdoc(); form = :oop)
         fi!, _, _, _, _ = EarthSciAST.Internal.build(_de_specialdoc())
         samples = [([0.75], 0.0), ([-1.5], 0.0), ([3.0], 1.0)]
-        d, cd_ = _de_compare("special", fo, fi!, p, samples; rtol = 1.0e-13)
+        _, cd_ = _de_compare("special", fo, fi!, p, samples; rtol = 1.0e-13, census = true)
         @test get(cd_, "erf", 0) >= 1
         @test get(cd_, "erfc", 0) >= 1
         @test get(cd_, "lgamma", 0) >= 1
@@ -1347,7 +1341,7 @@ end
             fo, u0, p, _, _ = EarthSciAST.Internal.build(nested(depth); form = :oop)
             fi!, _, _, _, _ = EarthSciAST.Internal.build(nested(depth))
             u1 = collect(range(-0.4, 0.9; length = length(u0)))
-            _, cd_ = _de_compare("nested_calls_$depth", fo, fi!, p, [(u1, 0.0)])
+            _, cd_ = _de_compare("nested_calls_$depth", fo, fi!, p, [(u1, 0.0)]; census = true)
             nops[depth] = sum(values(cd_))
         end
         # Unfolded, every level multiplies the program; once per node, four

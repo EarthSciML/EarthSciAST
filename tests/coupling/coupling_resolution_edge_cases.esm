@@ -291,21 +291,6 @@
     {
       "type": "operator_compose",
       "systems": [
-        "SingleVariableSystem",
-        "ConflictingNamesSystem"
-      ],
-      "require_match": false,
-      "translate": {
-        "x": {
-          "var": "nonexistent_var",
-          "factor": 1.0
-        }
-      },
-      "description": "EDGE CASE 7: Translation to non-existent variable"
-    },
-    {
-      "type": "operator_compose",
-      "systems": [
         "PlaceholderTestSystem",
         "SingleVariableSystem"
       ],

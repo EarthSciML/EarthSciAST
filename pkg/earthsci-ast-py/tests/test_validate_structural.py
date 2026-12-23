@@ -1396,7 +1396,7 @@ class TestDottedDeclarationKeys:
         assert self._dotted(result) == [(pointer, {"name": key})]
 
     def test_every_walked_map_at_any_depth(self):
-        from earthsci_ast.structural_checks import _check_dotted_declaration_keys
+        from earthsci_ast.structural_checks import declaration_key_findings
 
         doc = {
             "models": {
@@ -1413,9 +1413,9 @@ class TestDottedDeclarationKeys:
             "index_sets": {"coarse.x": {}},
             "operators": {"coarse.op": {}},
         }
-        found: list = []
-        _check_dotted_declaration_keys(doc, found)
-        assert sorted((path, details["name"]) for path, _msg, details in found) == [
+        found = declaration_key_findings(doc)
+        assert {code for code, *_rest in found} == {"dotted_declaration_key"}
+        assert sorted((path, details["name"]) for _code, path, _msg, details in found) == [
             ("/coupling_roles/Role.A", "Role.A"),
             ("/models/M/subsystems/S/subsystems/T.U", "T.U"),
             ("/models/M/subsystems/S/variables/a.b", "a.b"),
@@ -1468,6 +1468,667 @@ class TestDuplicateComponentKeys:
             "/reaction_systems/A",
             "/reaction_systems/B",
         ]
+
+
+def _scalar_model(**extra):
+    """A one-unknown model ``D(x) ~ -k*x``; ``extra`` overrides its fields."""
+    model = {
+        "variables": {
+            "x": {"type": "unknown", "units": "1", "default": 1.0},
+            "k": {"type": "parameter", "units": "1/s", "default": 1.0},
+        },
+        "equations": [
+            {
+                "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                "rhs": {"op": "*", "args": [{"op": "-", "args": ["k"]}, "x"]},
+            }
+        ],
+    }
+    model.update(extra)
+    return model
+
+
+def _document(**sections):
+    doc = {"esm": "2.6.0", "metadata": {"name": "T", "authors": ["EarthSciML"]}}
+    doc.update(sections)
+    return doc
+
+
+class TestUnwalkableNames:
+    """esm-spec §4.9.1.5 and §4.9.1.6 -- a dotted independent variable is
+    ``dotted_independent_variable`` at ``/domain/independent_variable``, and an
+    empty key in a map scoped references walk is ``empty_declaration_key`` at
+    the key's pointer. The schema refuses both too; the coded finding is what
+    load and validate report, and flatten refuses an in-memory document."""
+
+    @pytest.mark.parametrize("name", ["dotted_independent_variable", "empty_declaration_key"])
+    def test_fixture_reports_exactly_its_pin(self, name):
+        fixture = f"{name}.esm"
+        pins = json.loads((FIXTURES_ROOT / "invalid" / "expected_errors.json").read_text())
+        result = validate_path(FIXTURES_ROOT / "invalid" / fixture)
+        assert result.schema_errors == []
+        assert [(e.code, e.path, e.message, e.details) for e in result.structural_errors] == [
+            (p["code"], p["path"], p["message"], p["details"])
+            for p in pins[fixture]["structural_errors"]
+        ]
+
+    @pytest.mark.parametrize("name", ["dotted_independent_variable", "empty_declaration_key"])
+    def test_load_refuses_it(self, name):
+        with pytest.raises(SchemaValidationError) as exc:
+            load_path(FIXTURES_ROOT / "invalid" / f"{name}.esm")
+        assert name in {code for code, _msg in exc.value.findings}
+
+    def test_empty_key_in_every_walked_map(self):
+        from earthsci_ast.structural_checks import declaration_key_findings
+
+        doc = {
+            "models": {"M": {"variables": {"": {}}, "subsystems": {"S": {"subsystems": {"": {}}}}}},
+            "reaction_systems": {"R": {"species": {"": {}}, "parameters": {"": {}}}},
+            "coupling_roles": {"": {}},
+        }
+        found = declaration_key_findings(doc)
+        assert {code for code, *_rest in found} == {"empty_declaration_key"}
+        assert sorted(path for _code, path, _msg, _details in found) == [
+            "/coupling_roles/",
+            "/models/M/subsystems/S/subsystems/",
+            "/models/M/variables/",
+            "/reaction_systems/R/parameters/",
+            "/reaction_systems/R/species/",
+        ]
+
+    def test_a_key_is_judged_by_both_rules(self):
+        from earthsci_ast.structural_checks import declaration_key_findings
+
+        found = declaration_key_findings({"models": {"": {}, "a.b": {}, "ok": {}}})
+        assert [(code, path) for code, path, _m, _d in found] == [
+            ("empty_declaration_key", "/models/"),
+            ("dotted_declaration_key", "/models/a.b"),
+        ]
+
+    def test_undotted_independent_variable_passes(self):
+        from earthsci_ast.structural_checks import dotted_independent_variable_findings
+
+        assert (
+            dotted_independent_variable_findings({"domain": {"independent_variable": "tau"}}) == []
+        )
+        assert dotted_independent_variable_findings({}) == []
+
+    def test_validate_and_flatten_refuse_an_in_memory_document(self):
+        from earthsci_ast.esm_types import Domain
+        from earthsci_ast.flatten import DeclarationNameError, flatten
+
+        esm_file = load_string(json.dumps(_document(models={"A": _scalar_model()})))
+        esm_file.domain = Domain(independent_variable="A.x")
+        assert [(e.code, e.path) for e in validate(esm_file).structural_errors] == [
+            ("dotted_independent_variable", "/domain/independent_variable")
+        ]
+        with pytest.raises(DeclarationNameError) as exc:
+            flatten(esm_file)
+        assert (exc.value.code, exc.value.pointer) == (
+            "dotted_independent_variable",
+            "/domain/independent_variable",
+        )
+
+        esm_file = load_string(json.dumps(_document(models={"A": _scalar_model()})))
+        esm_file.models[""] = esm_file.models.pop("A")
+        assert [(e.code, e.path) for e in validate(esm_file).structural_errors] == [
+            ("empty_declaration_key", "/models/")
+        ]
+        with pytest.raises(DeclarationNameError) as exc:
+            flatten(esm_file)
+        assert (exc.value.code, exc.value.pointer) == ("empty_declaration_key", "/models/")
+
+
+class TestReferencesInsideAComponent:
+    """esm-spec §4.6, "References inside a component" (Q-132): a dotted
+    reference whose first segment is one of the component's own subsystem keys
+    is walked below the component only, at any depth, and never falls back to
+    a top-level system of the same name."""
+
+    FIXTURE = "scoped_ref_local_head_no_fallback.esm"
+
+    def test_fixture_reports_exactly_its_pin(self):
+        pins = json.loads((FIXTURES_ROOT / "invalid" / "expected_errors.json").read_text())
+        result = validate_path(FIXTURES_ROOT / "invalid" / self.FIXTURE)
+        assert result.schema_errors == []
+        assert [(e.code, e.path, e.message, e.details) for e in result.structural_errors] == [
+            (p["code"], p["path"], p["message"], p["details"])
+            for p in pins[self.FIXTURE]["structural_errors"]
+        ]
+
+    @staticmethod
+    def _nested(ref):
+        inner = {
+            "variables": {"m": {"type": "parameter", "units": "1", "default": 1.0}},
+            "equations": [],
+        }
+        model = _scalar_model(
+            subsystems={"B": {"variables": {}, "equations": [], "subsystems": {"C": inner}}},
+        )
+        model["equations"][0]["rhs"] = {"op": "*", "args": [ref, "x"]}
+        return _document(models={"A": model})
+
+    def test_a_deep_local_reference_resolves(self):
+        assert validate_text(json.dumps(self._nested("B.C.m"))).is_valid
+
+    @pytest.mark.parametrize(
+        ("ref", "problem"),
+        [
+            ("B.C.k", "'B.C' is a subsystem of 'A', which declares no 'k'"),
+            ("B.D.m", "'D' is not a subsystem of 'A.B'"),
+        ],
+    )
+    def test_a_deep_local_reference_that_misses(self, ref, problem):
+        result = validate_text(json.dumps(self._nested(ref)))
+        assert [(e.code, e.path, e.message, e.details) for e in result.structural_errors] == [
+            (
+                "unresolved_scoped_ref",
+                "/models/A/equations/0/rhs",
+                f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                {"variable": ref, "equation_index": 0},
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "fixture",
+        [
+            "scoped_ref_local_head_no_fallback_nested.esm",
+            "undefined_variable_in_subsystem.esm",
+            "undefined_variable_parent_name_in_subsystem.esm",
+        ],
+    )
+    def test_a_subsystem_equation_is_read_in_its_own_scope(self, fixture):
+        """A subsystem's equations are walked like a top-level component's, at
+        any depth: a local head that misses and an undeclared bare name are
+        reported at the subsystem's pointer, and the load refuses the file. A
+        bare name only the parent declares is undeclared too (§4.6)."""
+        pins = json.loads((FIXTURES_ROOT / "invalid" / "expected_errors.json").read_text())
+        result = validate_path(FIXTURES_ROOT / "invalid" / fixture)
+        assert result.schema_errors == []
+        expected = pins[fixture]["structural_errors"]
+        assert [(e.code, e.path) for e in result.structural_errors] == [
+            (p["code"], p["path"]) for p in expected
+        ]
+        for got, pin in zip(result.structural_errors, expected, strict=True):
+            assert pin["details"].items() <= got.details.items()
+        with pytest.raises(Exception, match="cannot be resolved|not declared"):
+            load_path(FIXTURES_ROOT / "invalid" / fixture)
+
+    def test_a_coupled_models_subsystem_keeps_the_top_level_reading(self):
+        """A subsystem of a model a coupling entry names may read a bare name
+        declared elsewhere in the document, since the coupling may supply it."""
+        doc = json.loads(
+            (
+                FIXTURES_ROOT / "invalid" / "undefined_variable_parent_name_in_subsystem.esm"
+            ).read_text()
+        )
+        doc["models"]["Other"] = _scalar_model()
+        doc["coupling"] = [{"type": "operator_compose", "systems": ["M", "Other"]}]
+        result = validate_text(json.dumps(doc))
+        assert (result.schema_errors, result.structural_errors) == ([], [])
+
+    def test_reference_lookup_does_not_copy_the_shared_scope(self):
+        from earthsci_ast.structural_checks import _build_symbol_tables, _check_variable_references
+
+        class LookupOnly(set):
+            def __ror__(self, other):
+                pytest.fail("a component copied the shared declaration set")
+
+        source = _scalar_model()
+        source["variables"]["forcing"] = {"type": "parameter"}
+        consumer = _scalar_model()
+        consumer["equations"][0]["rhs"] = "forcing"
+        doc = _document(models={"Source": source, "Consumer": consumer})
+        tables = _build_symbol_tables(doc)
+        tables["global_symbols"] = LookupOnly(tables["global_symbols"])
+        errors = []
+        _check_variable_references(doc, tables, errors)
+        assert errors == []
+
+    def test_flatten_refuses_a_nested_local_head_in_memory(self):
+        from earthsci_ast.flatten import UnresolvedScopedRefError, flatten
+
+        doc = _document(
+            models={
+                "A": {
+                    "variables": {},
+                    "equations": [],
+                    "subsystems": {"S": self._nested("B.C.m")["models"]["A"]},
+                }
+            }
+        )
+        esm_file = load_string(json.dumps(doc))
+        del esm_file.models["A"].subsystems["S"].subsystems["B"].subsystems["C"].variables["m"]
+        with pytest.raises(UnresolvedScopedRefError) as exc:
+            flatten(esm_file)
+        assert exc.value.pointer == "/models/A/subsystems/S/equations/0/rhs"
+
+    @pytest.mark.parametrize(("ref", "valid"), [("B.C.m", True), ("B.C.k", False)])
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_an_update_expression_reads_the_declaring_component_scope(self, ref, valid, wrapped):
+        """Q-150: a variable's ``update`` expression is read in the scope of
+        the component that declares it, like its equations, so a local head
+        that misses is ``unresolved_scoped_ref`` at the update's pointer."""
+        doc = self._nested("B.C.m")
+        doc["models"]["A"]["variables"]["k"]["update"] = {
+            "kind": "condition",
+            "when": {"op": ">", "args": ["x", 2]},
+            "expression": {"op": "*", "args": [ref, "k"]} if wrapped else ref,
+        }
+        result = validate_text(json.dumps(doc))
+        found = [(e.code, e.path) for e in result.structural_errors]
+        if valid:
+            assert found == []
+        else:
+            assert found == [("unresolved_scoped_ref", "/models/A/variables/k/update/expression")]
+
+    def test_flatten_refuses_an_in_memory_document(self):
+        from earthsci_ast.flatten import UnresolvedScopedRefError, flatten
+
+        esm_file = load_string(json.dumps(self._nested("B.C.m")))
+        del esm_file.models["A"].subsystems["B"].subsystems["C"].variables["m"]
+        with pytest.raises(UnresolvedScopedRefError) as exc:
+            flatten(esm_file)
+        assert exc.value.code == "unresolved_scoped_ref"
+        assert exc.value.pointer == "/models/A/equations/0/rhs"
+
+    @staticmethod
+    def _subsystem_reading(rhs, **sections):
+        """``A`` with an inline subsystem ``S`` (state ``y``) whose equation is
+        ``D(y) ~ rhs``, loaded with a valid right-hand side and given ``rhs``
+        in memory, since load refuses an undeclared name."""
+        sub = {
+            "variables": {"y": {"type": "unknown", "units": "1", "default": 0.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0.0}],
+        }
+        doc = _document(
+            models={"A": {"variables": {}, "equations": [], "subsystems": {"S": sub}}},
+            **sections,
+        )
+        esm_file = load_string(json.dumps(doc))
+        esm_file.models["A"].subsystems["S"].equations[0].rhs = rhs
+        return esm_file
+
+    def test_flatten_refuses_an_undeclared_bare_name_in_a_subsystem(self):
+        from earthsci_ast.flatten import UndefinedVariableError, flatten
+
+        with pytest.raises(UndefinedVariableError, match="'zzz'") as exc:
+            flatten(self._subsystem_reading("zzz"))
+        assert exc.value.code == "undefined_variable"
+        assert exc.value.pointer == "/models/A/subsystems/S/equations/0/rhs"
+
+    def test_flatten_accepts_the_names_a_subsystem_may_read_bare(self):
+        """Its own variable, an index set, the independent variable, a
+        built-in symbol and a loop symbol the expression binds."""
+        from earthsci_ast.esm_types import ExprNode
+        from earthsci_ast.flatten import flatten
+
+        loop = ExprNode(
+            op="faq", args=[], output_idx=[], expr="i", ranges={"i": [1, 2]}, reduce="+"
+        )
+        rhs = ExprNode(op="+", args=["y", "t", "pi", loop])
+        flatten(self._subsystem_reading(rhs, index_sets={"cells": {"kind": "interval", "size": 2}}))
+
+    def test_flatten_skips_a_subsystem_of_a_coupled_model(self):
+        """A coupling entry naming the model may supply the subsystem's names."""
+        from earthsci_ast.flatten import _check_subsystem_bare_names
+
+        esm_file = self._subsystem_reading("zzz")
+        esm_file.coupling = load_string(
+            json.dumps(
+                _document(
+                    models={"A": _scalar_model(), "B": _scalar_model()},
+                    coupling=[{"type": "operator_compose", "systems": ["A", "B"]}],
+                )
+            )
+        ).coupling
+        _check_subsystem_bare_names(esm_file)
+
+    def test_flatten_refuses_a_nested_local_reference_without_fallback(self):
+        from earthsci_ast.esm_types import ExprNode
+        from earthsci_ast.flatten import UnresolvedScopedRefError, flatten
+
+        doc = json.loads((FIXTURES_ROOT / "invalid" / self.FIXTURE).read_text())
+        inner = doc["models"]["A"]
+        doc["models"]["A"] = {"variables": {}, "equations": [], "subsystems": {"Inner": inner}}
+        # Load refuses the dangling reference, so load a valid right-hand side
+        # and put the reference back in memory.
+        written = inner["equations"][0]["rhs"]
+        inner["equations"][0]["rhs"] = 0.0
+        esm_file = load_string(json.dumps(doc))
+        esm_file.models["A"].subsystems["Inner"].equations[0].rhs = written
+
+        class CountedArgs(list):
+            visits = 0
+
+            def __iter__(self):
+                self.visits += 1
+                return super().__iter__()
+
+        eq = esm_file.models["A"].subsystems["Inner"].equations[0]
+        args = CountedArgs([eq.rhs, 1.0])
+        rhs = ExprNode(op="+", args=args)
+        for _ in range(8):
+            rhs = ExprNode(op="+", args=[rhs, rhs])
+        eq.rhs = rhs
+
+        with pytest.raises(UnresolvedScopedRefError, match="subsystem of 'A.Inner'") as exc:
+            flatten(esm_file)
+        assert exc.value.pointer == "/models/A/subsystems/Inner/equations/0/rhs"
+        assert args.visits == 1
+
+    def test_local_lookup_reuses_list_index_and_does_not_scan_declaration_maps(self):
+        from earthsci_ast.esm_types import Parameter, ReactionSystem
+        from earthsci_ast.structural_checks import local_scoped_ref_problem
+
+        class DeclarationMap(dict):
+            def __iter__(self):
+                raise AssertionError("declaration lookup scanned the map")
+
+        class Parameters(list):
+            reads = 0
+
+            def __iter__(self):
+                self.reads += 1
+                return super().__iter__()
+
+        parameters = Parameters([Parameter(name="k", value=1), Parameter(name="m", value=2)])
+        host = {
+            "subsystems": {
+                "Model": {"variables": DeclarationMap(k={})},
+                "Chem": ReactionSystem(name="Chem", parameters=parameters),
+            }
+        }
+        list_members = {}
+        for ref in ("Model.k", "Chem.k", "Chem.m"):
+            assert local_scoped_ref_problem(host, "Host", ref, list_members) is None
+        assert parameters.reads == 1
+
+
+class TestEquationBalanceWhereChecked:
+    """esm-spec §4.9.4, "Where the balance is checked" (Q-134): validate
+    counts each top-level model with its inline subsystems, skipping a model a
+    coupling entry names and an operator model; flatten counts the composed
+    system once."""
+
+    @staticmethod
+    def _balance(result):
+        return [
+            (e.path, e.details)
+            for e in result.structural_errors
+            if e.code == "equation_count_mismatch"
+        ]
+
+    def test_a_parent_equation_balances_a_subsystem_unknown(self):
+        sub = {
+            "variables": {"y": {"type": "unknown", "units": "1", "default": 0.0}},
+            "equations": [],
+        }
+        model = _scalar_model(subsystems={"Sub": sub})
+        model["equations"].append({"lhs": {"op": "D", "args": ["Sub.y"], "wrt": "t"}, "rhs": "x"})
+        assert validate_text(json.dumps(_document(models={"M": model}))).is_valid
+
+    def test_a_subsystem_imbalance_is_reported_at_the_top_level_model(self):
+        sub = {
+            "variables": {"y": {"type": "unknown", "units": "1", "default": 0.0}},
+            "equations": [],
+        }
+        doc = _document(models={"M": _scalar_model(subsystems={"Sub": sub})})
+        assert self._balance(validate_text(json.dumps(doc))) == [
+            (
+                "/models/M",
+                {"unknowns": ["Sub.y", "x"], "equations": 1, "missing_equations_for": ["Sub.y"]},
+            )
+        ]
+
+    def test_a_reaction_system_subsystem_contributes_nothing(self):
+        from earthsci_ast.esm_types import ReactionSystem, Species
+
+        esm_file = load_string(json.dumps(_document(models={"M": _scalar_model()})))
+        esm_file.models["M"].subsystems["Chem"] = ReactionSystem(
+            name="Chem", species=[Species(name="O3")]
+        )
+        assert self._balance(validate(esm_file)) == []
+
+    def test_a_coupled_model_is_skipped_but_an_uncoupled_one_is_not(self):
+        lonely = {
+            "variables": {"y": {"type": "unknown", "units": "1", "default": 0.0}},
+            "equations": [],
+        }
+        doc = _document(
+            models={"A": _scalar_model(), "B": _scalar_model(equations=[]), "C": lonely},
+            coupling=[
+                {"type": "variable_map", "from": "A.x", "to": "B.k", "transform": "param_to_var"}
+            ],
+        )
+        assert [path for path, _d in self._balance(validate_text(json.dumps(doc)))] == ["/models/C"]
+
+    def test_flatten_refuses_an_imbalance_composition_leaves(self):
+        from earthsci_ast.flatten import EquationCountMismatchError, flatten
+
+        doc = _document(
+            models={"A": _scalar_model(), "B": _scalar_model(equations=[])},
+            coupling=[
+                {"type": "variable_map", "from": "A.x", "to": "B.k", "transform": "param_to_var"}
+            ],
+        )
+        esm_file = load_string(json.dumps(doc))
+        assert self._balance(validate(esm_file)) == []
+        with pytest.raises(EquationCountMismatchError) as exc:
+            flatten(esm_file)
+        assert exc.value.code == "equation_count_mismatch"
+        assert (exc.value.equations, exc.value.unknowns, exc.value.untargeted) == (1, 2, ["B.x"])
+        assert "B.x" in str(exc.value)
+
+    def test_an_arrayed_unknown_no_equation_writes_is_missing(self):
+        from earthsci_ast.flatten import EquationCountMismatchError, flatten
+
+        doc = _document(
+            index_sets={"i": {"kind": "interval", "size": 2}},
+            models={
+                "A": _scalar_model(),
+                "B": {
+                    "variables": {
+                        "u": {"type": "unknown", "units": "1", "shape": ["i"], "default": 0.0}
+                    },
+                    "equations": [],
+                },
+            },
+        )
+        esm_file = load_string(json.dumps(doc))
+        with pytest.raises(EquationCountMismatchError) as exc:
+            flatten(esm_file)
+        assert exc.value.untargeted == ["B.u"]
+
+    def test_flatten_does_not_count_an_untargeted_species(self):
+        """A catalyst (``A + C -> B + C``) has no equation derived for it
+        (esm-libraries-spec §4.6.1); it is not counted, so the system
+        balances."""
+        from earthsci_ast.flatten import flatten
+
+        species = {n: {"units": "1", "default": 1.0} for n in ("A", "B", "C")}
+        chem = {
+            "species": species,
+            "parameters": {"k": {"units": "1/s", "default": 1.0}},
+            "reactions": [
+                {
+                    "id": "R1",
+                    "substrates": [
+                        {"species": "A", "stoichiometry": 1},
+                        {"species": "C", "stoichiometry": 1},
+                    ],
+                    "products": [
+                        {"species": "B", "stoichiometry": 1},
+                        {"species": "C", "stoichiometry": 1},
+                    ],
+                    "rate": "k",
+                }
+            ],
+        }
+        flat = flatten(load_string(json.dumps(_document(reaction_systems={"Chem": chem}))))
+        assert "Chem.C" in flat.state_variables
+
+
+def _rod(*lhs_regions, size=10, declared=True):
+    """``Rod.u`` over ``x`` (``size``) written by one equation per entry of
+    ``lhs_regions``: an int writes that element, a ``(start, stop)`` pair a
+    ``faq`` region over ``[start, stop]``, ``(start, stop, c)`` the same
+    region shifted by ``c``, and ``None`` the whole variable."""
+
+    def lhs(region):
+        if region is None:
+            return {"op": "D", "args": ["u"], "wrt": "t"}
+        if isinstance(region, int):
+            return {"op": "D", "args": [{"op": "index", "args": ["u", region]}], "wrt": "t"}
+        start, stop, *shift = region
+        sub = {"op": "+", "args": ["i", shift[0]]} if shift else "i"
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "expr": {"op": "D", "args": [{"op": "index", "args": ["u", sub]}], "wrt": "t"},
+            "ranges": {"i": [start, stop]},
+        }
+
+    u = {"type": "unknown", "units": "1", "default": 0.0}
+    if declared:
+        u["shape"] = ["x"]
+    return _document(
+        index_sets={"x": {"kind": "interval", "size": size}},
+        models={
+            "Rod": {
+                "variables": {"u": u},
+                "equations": [{"lhs": lhs(r), "rhs": 0.0} for r in lhs_regions],
+            }
+        },
+    )
+
+
+class TestArrayRegionCover:
+    """esm-spec §4.9.4 item 2 (Q-149): an arrayed unknown counts as one unknown
+    and its equations as one equation; flatten checks that their left-hand
+    regions cover its index space exactly once, and validate counts them as
+    one."""
+
+    def test_large_region_covers_with_shared_first_axis_or_a_late_gap(self):
+        from earthsci_ast.region_cover import cover_defect
+
+        size = 12_000
+        strips = [((1, 2), (j, j)) for j in range(1, size + 1)]
+        assert cover_defect(strips, ((1, 2), (1, size))) is None
+        cells = [((i, i),) for i in range(1, size)]
+        gap = cover_defect(cells, ((1, size),))
+        assert gap is not None
+        assert (gap.kind, gap.element) == ("gap", (size,))
+
+    @staticmethod
+    def _flatten(doc):
+        from earthsci_ast.flatten import flatten
+
+        return flatten(load_string(json.dumps(doc)))
+
+    @staticmethod
+    def _refusal(doc):
+        from earthsci_ast.flatten import EquationCountMismatchError
+
+        with pytest.raises(EquationCountMismatchError) as exc:
+            TestArrayRegionCover._flatten(doc)
+        assert exc.value.code == "equation_count_mismatch"
+        return str(exc.value)
+
+    @pytest.mark.parametrize(
+        "regions",
+        [
+            (1, (2, 9), 10),
+            ((1, 8, 1), 1, 10),  # the stencil spelled u[i + 1], i in [1, 8]
+            (None,),
+            ((1, 10),),
+        ],
+    )
+    def test_an_exact_cover_flattens_and_validates(self, regions):
+        doc = _rod(*regions)
+        self._flatten(doc)
+        assert validate_text(json.dumps(doc)).is_valid
+
+    def test_a_gap_names_the_uncovered_element(self):
+        message = self._refusal(_rod(1, (2, 8), 10))
+        assert "Rod.u[9]" in message and "gap" in message
+
+    def test_an_overlap_names_the_element_written_twice(self):
+        message = self._refusal(_rod(1, (2, 9), 9, 10))
+        assert "Rod.u[9] is written twice" in message
+        assert "Rod.u[2..9]" in message
+
+    def test_a_whole_equation_and_an_element_overlap(self):
+        assert "Rod.u[3] is written twice" in self._refusal(_rod(None, 3))
+
+    def test_an_element_outside_the_declared_space(self):
+        assert "Rod.u[11]" in self._refusal(_rod((1, 10), 11))
+
+    def test_without_a_declared_shape_the_space_is_the_written_extent(self):
+        """No declared shape: the space runs from the smallest index written
+        to the largest, so an array written over [2, 5] is covered, and one
+        written at 2..3 and 5 has a gap at u[4]."""
+        self._flatten(_rod((2, 5), declared=False))
+        assert "Rod.u[4]" in self._refusal(_rod((2, 3), 5, declared=False))
+
+    def test_the_offset_origin_probe_flattens(self):
+        from earthsci_ast.flatten import flatten
+
+        fixture = FIXTURES_ROOT / "fixtures" / "native_probes" / "offset_origin_observed.esm"
+        flatten(load_path(fixture), base_path=str(fixture.parent))
+
+    def test_a_strided_region_is_not_checked(self):
+        """A strided range is unanalysable: the cover is not checked, and the
+        equations still count as one."""
+        doc = _rod(1, 10)
+        doc["models"]["Rod"]["equations"].append(
+            {
+                "lhs": {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": ["i"],
+                    "expr": {"op": "D", "args": [{"op": "index", "args": ["u", "i"]}], "wrt": "t"},
+                    "ranges": {"i": [2, 2, 8]},
+                },
+                "rhs": 0.0,
+            }
+        )
+        self._flatten(doc)
+        assert validate_text(json.dumps(doc)).is_valid
+
+    def test_a_two_dimensional_gap(self):
+        from earthsci_ast.region_cover import cover_defect
+
+        space = ((1, 3), (1, 3))
+        boxes = [((1, 3), (1, 1)), ((1, 1), (2, 3)), ((3, 3), (2, 3))]
+        defect = cover_defect(boxes, space)
+        assert (defect.kind, defect.element) == ("gap", (2, 2))
+        assert cover_defect([*boxes, ((2, 2), (2, 3))], space) is None
+
+    def test_validate_counts_the_region_equations_as_one(self):
+        """Validate counts the stencil and its two ends as one equation; a
+        gap is flatten's to find, not validate's."""
+        for doc in (_rod(1, (2, 9), 10), _rod(1, (2, 8), 10)):
+            result = validate_text(json.dumps(doc))
+            assert [e.code for e in result.structural_errors] == []
+        missing = validate_text(json.dumps(_rod()))
+        assert [(e.code, e.details) for e in missing.structural_errors] == [
+            (
+                "equation_count_mismatch",
+                {"unknowns": ["u"], "equations": 0, "missing_equations_for": ["u"]},
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "fixture", sorted((FIXTURES_ROOT / "fixtures" / "faq").glob("*.esm")), ids=lambda p: p.name
+    )
+    def test_the_faq_fixtures_balance(self, fixture):
+        from earthsci_ast.flatten import flatten
+
+        result = validate_path(fixture)
+        assert "equation_count_mismatch" not in [e.code for e in result.structural_errors]
+        flatten(load_path(fixture), base_path=str(fixture.parent))
 
 
 class TestReferenceIntegrityEveryExpressionBearingField:

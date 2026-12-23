@@ -1,0 +1,439 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_index_forms_column",
+    "description": "A column over `lev` (3) and `sp` (2) that indexes expressions reading the component: a `makearray` of scalar values (`p`, the form of MOSAIC's ion molalities), elementwise operations and `ifelse` over whole arrays (`e`, `w`), and a `makearray` whose region values are arrays of lower rank (`q`). Each state `yX` has `D(yX) = X`. Mounted by index-forms-host-*.esm with `lift_over: [x]`."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "sp": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Col": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0
+            ],
+            [
+              3.0,
+              5.0
+            ],
+            [
+              4.0,
+              7.0
+            ]
+          ]
+        },
+        "b": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "sp",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0,
+              3.0
+            ],
+            [
+              4.0,
+              5.0,
+              6.0
+            ]
+          ]
+        },
+        "p": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "e": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "yp": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "ye": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "yw": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "yq": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "p",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "makearray",
+                  "args": [],
+                  "regions": [
+                    [
+                      [
+                        1,
+                        1
+                      ]
+                    ],
+                    [
+                      [
+                        2,
+                        2
+                      ]
+                    ]
+                  ],
+                  "values": [
+                    {
+                      "op": "*",
+                      "args": [
+                        2,
+                        {
+                          "op": "index",
+                          "args": [
+                            "a",
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "+",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "a",
+                            "k",
+                            2
+                          ]
+                        },
+                        1
+                      ]
+                    }
+                  ]
+                },
+                "s"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "e",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        "a",
+                        "a"
+                      ]
+                    },
+                    1
+                  ]
+                },
+                "k",
+                "s"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "ifelse",
+                  "args": [
+                    {
+                      "op": ">",
+                      "args": [
+                        "a",
+                        3
+                      ]
+                    },
+                    "a",
+                    {
+                      "op": "-",
+                      "args": [
+                        0,
+                        "a"
+                      ]
+                    }
+                  ]
+                },
+                "k",
+                "s"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "q",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "makearray",
+                  "args": [],
+                  "regions": [
+                    [
+                      [
+                        1,
+                        3
+                      ],
+                      [
+                        1,
+                        1
+                      ]
+                    ],
+                    [
+                      [
+                        1,
+                        3
+                      ],
+                      [
+                        2,
+                        2
+                      ]
+                    ]
+                  ],
+                  "values": [
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "j"
+                      ],
+                      "ranges": {
+                        "j": {
+                          "from": "lev"
+                        }
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          3,
+                          {
+                            "op": "index",
+                            "args": [
+                              "a",
+                              "j",
+                              1
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "j"
+                      ],
+                      "ranges": {
+                        "j": {
+                          "from": "lev"
+                        }
+                      },
+                      "expr": {
+                        "op": "-",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "b",
+                              2,
+                              "j"
+                            ]
+                          },
+                          1
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "k",
+                "s"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "yp"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "p"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "ye"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "e"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "yw"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "w"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "yq"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "q"
+        }
+      ]
+    }
+  }
+}

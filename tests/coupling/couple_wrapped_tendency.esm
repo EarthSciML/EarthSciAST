@@ -1,0 +1,36 @@
+{
+  "esm": "2.0.0",
+  "metadata": {"name": "Connector to a wrapped tendency"},
+  "index_sets": {"cells": {"kind": "interval", "size": 3}},
+  "models": {
+    "A": {
+      "variables": {"u": {"type": "unknown", "shape": ["cells"]}},
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "semiring": "sum_product",
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "cells"}},
+            "expr": {"op": "D", "args": [{"op": "index", "args": ["u", "i"]}]}
+          },
+          "rhs": 1
+        }
+      ]
+    },
+    "B": {
+      "variables": {"source": {"type": "parameter", "default": 2}},
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": ["A", "B"],
+      "connector": {
+        "equations": [{"from": "B.source", "to": "A.u", "transform": "additive"}]
+      }
+    }
+  ]
+}

@@ -50,18 +50,27 @@ private structure Target where
   inheritedAxes : Entries
   transforms : List CouplingRewrite.Transform
 
+private structure AxisOwner where
+  file : String
+  -- The first edge out of this file can rename its own axes.
+  edge : Option String := none
+
 private structure FileScope where
   document : Json
   ownAxes : List String
+  axisOwners : List (String × AxisOwner)
   transforms : List (Nat × Json)
 
 private structure ComponentScope where
   path : Option ScopePath
+  -- Use the authored path within the physical file for mount diagnostics.
+  localPath : ScopePath
   ownInjection : List Json := []
   inheritedRules : Entries := []
 
 private def childScope (scope : ComponentScope) (name : String) : ComponentScope :=
-  { path := scope.path.map (· ++ [name]), inheritedRules := scope.inheritedRules }
+  { path := scope.path.map (· ++ [name]), localPath := scope.localPath ++ [name],
+    inheritedRules := scope.inheritedRules }
 
 private def liftResult {α : Type} (result : Except Failure α) : Loader α :=
   match result with
@@ -99,11 +108,38 @@ private def required (value : Option Json) (detail : String) : Except String Jso
 
 /-- §4.9.1.4: models and reaction systems share one top-level namespace. -/
 def checkComponentKeys (document : Json) : Except Failure Unit := do
+  -- §4.9.1.5 (Q-133): the independent variable is an identifier with no `.`.
+  if let some time := get document "domain" >>= (get · "independent_variable") >>= string? then
+    if time.contains '.' then throw ⟨"dotted_independent_variable", "/domain/independent_variable"⟩
   let models := entries document "models"
   if let some (name, _) := (entries document "reaction_systems").find?
       (fun (name, _) => models.any (·.1 == name)) then
     let token := (name.replace "~" "~0").replace "/" "~1"
     throw ⟨"duplicate_component_key", s!"/reaction_systems/{token}"⟩
+
+/-- §4.9.1.3 (Q-124) and §4.9.1.6: a key that scoped references walk never
+contains `.` and is never empty. -/
+def checkWalkedKeys (path field : String) (decls : Entries) : Except Failure Unit := do
+  if decls.any (fun (key, _) => key.isEmpty) then
+    throw ⟨"empty_declaration_key", s!"{path}/{field}/"⟩
+  if let some (key, _) := decls.find? (fun (key, _) => key.contains '.') then
+    throw ⟨"dotted_declaration_key", s!"{path}/{field}/{key}"⟩
+
+private partial def checkDottedKeysIn (path : String) (node : Json) : Except Failure Unit := do
+  for field in ["variables", "species", "parameters"] do
+    checkWalkedKeys path field (entries node field)
+  let subsystems := entries node "subsystems"
+  checkWalkedKeys path "subsystems" subsystems
+  for (name, child) in subsystems do
+    checkDottedKeysIn s!"{path}.{name}" child
+
+/-- Check the authored keys before coupling injection paths are split on dots.
+Flattening checks map shapes on the resolved document. -/
+def checkDottedDeclarationKeys (document : Json) : Except Failure Unit := do
+  for field in ["models", "reaction_systems", "coupling_roles"] do
+    checkWalkedKeys "" field (entries document field)
+  for (name, node) in CouplingRewrite.components document do
+    checkDottedKeysIn name node
 
 private def readDocument (source : Source) : IO (Except Failure Json) := do
   try
@@ -115,6 +151,7 @@ private def readDocument (source : Source) : IO (Except Failure Json) := do
     return do
       let raw ← parsed.mapError (fun error => readError s!"{source.path}: {error}")
       checkComponentKeys raw
+      checkDottedDeclarationKeys raw
       pure (Doc.spellRules false raw (omitFaqDefaults := false))
   catch error => return .error (readError s!"{source.path}: {error}")
 
@@ -177,7 +214,8 @@ private def scopeFor (additions : Additions) (mount : Option Target) (kind : Kin
       else (none, [], [])
   -- The edge has already picked up its target's coupling injections. Do not
   -- pick them up a second time when entering the physical file at its alias.
-  { path, ownInjection := if mount.isSome then injected else atPath additions path, inheritedRules }
+  { path, localPath := [name],
+    ownInjection := if mount.isSome then injected else atPath additions path, inheritedRules }
 
 private def childWithAdditions (additions : Additions) (scope : ComponentScope) (name : String) :
     ComponentScope :=
@@ -270,13 +308,33 @@ private def comparableAxis (axis : Json) : Json :=
   | some (.bool false) => remove axis "records"
   | _ => axis
 
-private def mergeAxes (earlier later : Entries) : Except Failure Entries :=
+/-- An index-set registry and, for each axis, who contributed it: the
+declaring document, or the mount edge that brought it in. -/
+private structure Axes where
+  entries : Entries
+  owners : List (String × AxisOwner)
+
+private def AxisOwner.describe (owner : AxisOwner) : String :=
+  match owner.edge with
+  | none => owner.file
+  | some edge => s!"{owner.file} (mounted at {edge})"
+
+/-- Merge the axes a mount brings in. A non-deep-equal collision names
+both contributors, both definitions and the `index_set_rename` remedy
+(§9.6.6). -/
+private def mergeAxes (earlier : Axes) (later : Entries)
+    (ownerOf : String → AxisOwner) : Except Failure Axes :=
   later.foldlM (init := earlier) fun merged (name, axis) => do
-    match merged.lookup name with
-    | none => return merged ++ [(name, axis)]
+    match merged.entries.lookup name with
+    | none => return ⟨merged.entries ++ [(name, axis)], merged.owners ++ [(name, ownerOf name)]⟩
     | some previous =>
       unless sameValue (comparableAxis previous) (comparableAxis axis) do
-        throw ⟨"subsystem_index_set_conflict", name⟩
+        let owner := ownerOf name
+        let first := (merged.owners.lookup name).getD ⟨"the importing document", none⟩
+        let edges := (first.edge.toList ++ owner.edge.toList).eraseDups
+        throw ⟨"subsystem_index_set_conflict",
+          s!"{name}: {first.describe} contributes {Doc.render previous}, {owner.describe} contributes " ++
+            s!"{Doc.render axis}. Set index_set_rename at {" or ".intercalate edges}"⟩
       return merged
 
 private def locationHasScheme (location : String) : Bool :=
@@ -331,7 +389,7 @@ private def DataSources.entries (sources : DataSources) : Entries :=
   sources.authored ++ sources.mounted.map (fun (name, entry, _) => (name, entry))
 
 private structure Registries where
-  axes : Entries
+  axes : Axes
   sources : DataSources
 
 private def declaredPrecision (document : Json) : Option Json :=
@@ -422,7 +480,10 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
     let anchored ← (anchorSource (source.path.parent.getD ".") entry).mapError fun error =>
       {error with detail := s!"{name}: {error.detail}"}
     return (name, anchored)
-  let mut registries : Registries := ⟨entries closed "index_sets", ⟨ownSources, []⟩⟩
+  let declaredAxes := entries closed "index_sets"
+  let mut registries : Registries :=
+    ⟨⟨declaredAxes, declaredAxes.map fun (name, _) => (name, ⟨source.path.toString, none⟩)⟩,
+      ⟨ownSources, []⟩⟩
   let mut resolved := closed
   let mut updates := []
   for kind in [Kind.model, .reaction] do
@@ -436,7 +497,7 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
       registries := nextRegistries
       updates := updates ++ mounted
     resolved := updateEntries resolved key components
-  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes values (strict := target.isNone))
+  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes.entries values (strict := target.isNone))
   let hasAxes := (get resolved "index_sets").isSome || !folded.isEmpty
   resolved := updateEntries resolved "data_sources" registries.sources.entries
   let withAxes := updateEntries resolved "index_sets" (appendVisible folded inheritedAxes)
@@ -451,7 +512,7 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
   let result := if hasAxes then set lowered "index_sets" (.obj folded) else remove lowered "index_sets"
   let forwarded := projected.filterMap fun (index, body) =>
     if localCount ≤ index then some (index - localCount, body) else none
-  return ⟨result, ownAxes, forwarded⟩
+  return ⟨result, ownAxes, registries.axes.owners, forwarded⟩
 
 private partial def loadNode (context : Context) (env : Environment) (scope : ComponentScope)
     (name : String) (node : Json) (expected : Option Kind) (registries : Registries)
@@ -476,7 +537,7 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let inheritedRules := if incomingNames.isEmpty then scope.inheritedRules
       else scope.inheritedRules.map fun (name, rule) => (name, renameDefinitionAxes incomingNames name rule)
     let inheritedAxes := if inheritedRules.isEmpty then []
-      else renameAxes incomingNames (appendVisible registries.axes env.inheritedAxes)
+      else renameAxes incomingNames (appendVisible registries.axes.entries env.inheritedAxes)
     -- Rebase the registry owner, preserving the caller's scoped variable references.
     let transforms ← liftResult <| transforms.mapM fun t => do
       let target := targetName :: t.target
@@ -494,8 +555,12 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     liftResult (checkRenames renames mounted.ownAxes incoming)
     let incoming := renameAxes renames incoming
     let incoming ← liftMeta (Metaparameters.foldIndexSets incoming env.values)
-    let axes ← liftResult (mergeAxes registries.axes incoming)
     let edge := s!"{env.source.path}:{".".intercalate (scope.path.getD [name])}"
+    let axisEdge := s!"{env.source.path}:{".".intercalate scope.localPath}"
+    let axes ← liftResult <| mergeAxes registries.axes incoming fun key =>
+      let original := renameKey incomingNames key
+      let owner := (mounted.axisOwners.lookup original).getD ⟨source.path.toString, none⟩
+      {owner with edge := owner.edge.orElse fun _ => some axisEdge}
     let sources ← liftResult (registries.sources.merge edge (entries mounted.document "data_sources"))
     let component := if renames.isEmpty then component else renameComponent renames component
     let component ← match declaredPrecision authored with
@@ -532,7 +597,8 @@ each external file and the coupling roots it receives in its lexical
 vocabulary before splicing a selected component. -/
 def resolve (source : FilePath) (document : Json) (lowerMounted : Option LowerMounted := none)
     (additions : Additions := []) : IO (Except Failure Json) := do
-  if let .error error := checkComponentKeys document then return .error error
+  if let .error error := checkComponentKeys document *> checkDottedDeclarationKeys document then
+    return .error error
   let path ← try IO.FS.realPath source
     catch error => return .error (readError s!"{source}: {error}")
   let action : Loader Json := do

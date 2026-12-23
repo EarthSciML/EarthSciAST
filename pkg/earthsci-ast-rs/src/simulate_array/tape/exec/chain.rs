@@ -651,7 +651,7 @@ impl Op {
 
 /// Tuples a chain runs through its tuple instructions, reduction and cell
 /// group at a time (more when one cell folds more).
-const CHAIN_BLOCK: usize = 512;
+pub(super) const CHAIN_BLOCK: usize = 512;
 
 /// The chain's cell group `g` over cells `[c0, c1)`.
 ///

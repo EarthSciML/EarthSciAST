@@ -252,6 +252,10 @@ pub(super) fn call_key_live(key: &CallKey, n_slots: SlotId) -> bool {
 }
 
 impl FuncTable {
+    pub(super) fn call_can_fault(&self, func: u32) -> bool {
+        self.faults[func as usize]
+    }
+
     /// Per function compiled so far: whether running it can latch a fault.
     pub(super) fn can_fault(&self) -> Vec<bool> {
         self.faults.clone()
@@ -510,7 +514,7 @@ impl<'m> TapeBuilder<'m> {
             }
         };
         if let Some(txn) = guarded_txn
-            && funcs.borrow().faults[func as usize]
+            && funcs.borrow().call_can_fault(func)
         {
             // The function's fault scan sees its whole box without the
             // caller's condition. Lower its bound body in the caller so

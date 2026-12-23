@@ -95,6 +95,10 @@ end
             const_arrays = const_arrays,
             compiler = affine ? :native : :interpreter
         )
+        if affine
+            _, target = ESM._lhs_role(first(model.equations).lhs)
+            @test [r.tier for r in rep.compiler_report.rules if startswith(r.rule, "D(M.$target)[")] == [:affine]
+        end
         du = zero(u0); f!(du, u0, p, 0.0)
         return (du, vm, rep.stats)
     end
@@ -185,7 +189,7 @@ end
             ranges = Dict("j" => [1, 3], "i" => [1, 6]), reduce = "+"
         )
         vars = Dict(v => ESM.ModelVariable(ESM.UnknownVariable) for v in ("y", "x"))
-        m = ESM.Model(vars, [ESM.Equation(_ao1(_Didx("y", _v("j")), "j", 1, 3), rhs)])
+        m = ESM.Model(vars, [ESM.Equation(_ao1(_Didx("y", _v("j")), "j", 1, 3), rhs), _held_1d("x", 6)])
         ics = merge(
             Dict("y[$j]" => 0.0 for j in 1:3),
             Dict("x[$i]" => xs[i] for i in 1:6)

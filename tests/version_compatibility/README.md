@@ -53,8 +53,9 @@ clean and its assertion would pass for the wrong reason.
 | `version_2_4_0_baseline.esm` | 2.4.0 | Load | Earlier minor since the esm 2.5.0 bump; 2.4.0 changes no on-disk shape (`grad`, `div` and `laplacian` became ordinary op names) |
 | `version_2_5_0_baseline.esm` | 2.5.0 | Load | Earlier minor since the esm 2.6.0 bump; the 2.4.0 baseline restamped |
 | `version_2_5_1_major_rejection.esm` | 2.5.1 | Load | Newer patch of an earlier minor — fully compatible (the file name is historical) |
-| `version_2_6_0_newer_minor.esm` | 2.6.0 | Load | Exact version match (the file name is historical) |
-| `version_2_7_0_newer_minor.esm` | 2.7.0 | Load with warning | Newer minor of the supported major |
+| `version_2_6_0_newer_minor.esm` | 2.6.0 | Load | Earlier minor since the esm 2.7.0 bump (the file name is historical) |
+| `version_2_7_0_newer_minor.esm` | 2.7.0 | Load | Exact version match (the file name is historical) |
+| `version_2_8_0_newer_minor.esm` | 2.8.0 | Load with warning | Newer minor of the supported major |
 | `version_1_10_0_double_digit.esm` | 1.10.0 | Load with warning | Double-digit minor; newer than 1.3.0 |
 | `version_1_2_0_with_unknown_fields.esm` | 1.2.0 | **Schema error** | Newer minor carrying two unmodelled top-level blocks — see the OPEN note |
 
