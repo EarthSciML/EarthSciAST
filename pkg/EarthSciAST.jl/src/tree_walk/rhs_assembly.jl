@@ -184,8 +184,9 @@ end
 # `t` nor the state; they run next, and only when `p`, the forcing epoch or the
 # cells the lanes hold moved (the lane epoch, range/lanes.jl), so a relaxation
 # that evaluates the same cells again and again fills them once. `levels` run
-# on every call.
-struct _RhsObserved{L, CL, FL, TL, LL}
+# on every call. `loads` copies the live inputs some kernels read as slots
+# (`_LiveLoads`, live_loads.jl, or `nothing`), before any level that may read them.
+struct _RhsObserved{L, CL, FL, TL, LL, LD}
     ext::_ObsExtVec
     n_states::Int
     levels::L
@@ -193,6 +194,7 @@ struct _RhsObserved{L, CL, FL, TL, LL}
     forcing_levels::FL
     time_levels::TL
     lane_levels::LL
+    loads::LD
 end
 
 # `nothing` when nothing is materialized.
@@ -200,14 +202,19 @@ function _rhs_observed(
         n_total::Int, n_states::Int, levels::AbstractVector, const_levels::AbstractVector = Any[],
         forcing_levels::AbstractVector = Any[], time_levels::AbstractVector = Any[],
         epoch::_ForcingEpoch = _new_forcing_epoch(), lane_levels::AbstractVector = Any[],
-        lepoch::Union{Nothing, _ForcingEpoch} = nothing
+        lepoch::Union{Nothing, _ForcingEpoch} = nothing,
+        loads::Union{Nothing, _LiveLoads} = nothing
     )
-    isempty(levels) && isempty(const_levels) && isempty(forcing_levels) &&
+    loads === nothing && isempty(levels) && isempty(const_levels) && isempty(forcing_levels) &&
         isempty(time_levels) && isempty(lane_levels) && return nothing
     return _RhsObserved(
-        _ObsExtVec(n_total - n_states, epoch, isempty(lane_levels) ? nothing : lepoch),
+        _ObsExtVec(
+            n_total - n_states + (loads === nothing ? 0 : loads.n), epoch,
+            isempty(lane_levels) ? nothing : lepoch
+        ),
         n_states, _tuple_tree(levels), _tuple_tree(const_levels),
-        _tuple_tree(forcing_levels), _tuple_tree(time_levels), _tuple_tree(lane_levels)
+        _tuple_tree(forcing_levels), _tuple_tree(time_levels), _tuple_tree(lane_levels),
+        loads
     )
 end
 
@@ -236,6 +243,11 @@ function (f::_Rhs)(du, u, p, t)
         if !isempty(obs.const_levels) && _obsext_const_stale(ext, T, p)
             _fill_obs_levels!(obs.const_levels, duv, uv, p, t, T)
             _obsext_mark_const!(ext, T, p)
+        end
+        if obs.loads !== nothing && (!ext.epoch.announced || _obsext_forcing_stale(ext, T, p))
+            _run_live_loads!(obs.loads, o)
+            # Stale forcing levels run next and mark it themselves.
+            isempty(obs.forcing_levels) && _obsext_mark_forcing!(ext, T, p)
         end
         # Under unannounced writers a new `t` refills the lane tier too, as
         # it does the forcing tier.
