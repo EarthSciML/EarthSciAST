@@ -924,7 +924,7 @@ impl ArrayCompiled {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        compiled.built_variables.bound_inputs = flat.metadata.bound_inputs.clone();
+        compiled.built_variables.set_coupled(flat);
         compiled.runtime_mode = RuntimeMode::of(compiler);
         Ok(compiled)
     }
@@ -1167,7 +1167,7 @@ impl ArrayCompiled {
             declared_names,
             built_variables: BuiltVariables {
                 shapes: std::sync::Arc::new(shapes),
-                bound_inputs: Default::default(),
+                ..Default::default()
             },
             forcing: Rc::new(RefCell::new(HashMap::new())),
             data_fed,

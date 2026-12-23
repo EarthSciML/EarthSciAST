@@ -1,7 +1,7 @@
 {
   "category": "pde_inline_observed_state_dependent",
   "version": "1.0",
-  "description": "Cross-binding conformance for \u00a76.6.5 inline-test assertions on a STATE-DEPENDENT array OBSERVED. The asserted `g[i] = 2*u[i] + rate[i]` is an array-shaped observed of an integrated state: its field moves with the trajectory, so no build-time product can carry it (only STATE-FREE observeds hoist into a build inspection's setup arrays) and no scalar output row can either. A binding must therefore evaluate the observed's own defining expression at the SAMPLED STATE \u2014 the same 'a reference denotes its expansion' semantics (\u00a75.23) that already made scalar observeds assertable \u2014 and then apply the ordinary `reduce` collapses and `coords` point-samples. Before the fix all three bindings refused such an assertion outright with 'array state <v> has no cells in var_map'. The fixture's `rate` is the STATE-FREE array observed of the same document, asserted alongside as the regression guard that the build-materialized path still answers. Julia is the reference binding: its `run_inline_tests` minted golden/observed_state_dependent.json. The fixture's right-hand side is a per-cell CONSTANT, so u(t) = i^2 + i*t is integrated exactly by every solver family named below and the goldens are integrator-independent to machine precision.",
+  "description": "Cross-binding conformance for \u00a76.6.5 inline-test assertions on a STATE-DEPENDENT array OBSERVED. The asserted `g[i] = 2*u[i] + rate[i]` is an array-shaped observed of an integrated state: its field moves with the trajectory, so no build-time product can carry it (only STATE-FREE observeds hoist into a build inspection's setup arrays) and no scalar output row can either. A binding must therefore evaluate the observed's own defining expression at the SAMPLED STATE \u2014 the same 'a reference denotes its expansion' semantics (\u00a75.23) that already made scalar observeds assertable \u2014 and then apply the ordinary `reduce` collapses and `coords` point-samples. Before the fix all three bindings refused such an assertion outright with 'array state <v> has no cells in var_map'. The fixture's `rate` is the STATE-FREE array observed of the same document, asserted alongside as the regression guard that the build-materialized path still answers. Julia is the reference binding: its `run_inline_tests` minted golden/observed_state_dependent.json. The fixture's right-hand side is a per-cell CONSTANT, so u(t) = i^2 + i*t is integrated exactly by every solver family named below and the goldens are integrator-independent to machine precision. The second fixture asserts array observeds a `couple` `replacement` defines: one with no equation in its own component, one whose indexed definition the coupling replaces. The coupled system, not the component's own equations, says that they are observeds.",
   "reference_binding": "julia",
   "bindings_required": [
     "julia",
@@ -101,6 +101,70 @@
         }
       ],
       "golden": "golden/observed_state_dependent.json"
+    },
+    {
+      "id": "observed_by_coupling_replacement",
+      "path": "fixtures/observed_by_coupling_replacement.esm",
+      "model": "A",
+      "test_id": "observed_by_coupling_replacement",
+      "tags": [
+        "pde-inline-test",
+        "esm-spec-6.6.5",
+        "array-observed",
+        "state-dependent",
+        "couple-replacement"
+      ],
+      "shape": {
+        "x": 3
+      },
+      "assertions": [
+        {
+          "test_id": "observed_by_coupling_replacement",
+          "assertion_idx": 1,
+          "variable": "y",
+          "coords": {
+            "x": 3
+          },
+          "expected": 6.0
+        },
+        {
+          "test_id": "observed_by_coupling_replacement",
+          "assertion_idx": 2,
+          "variable": "y",
+          "reduce": "max",
+          "expected": 6.0
+        },
+        {
+          "test_id": "observed_by_coupling_replacement",
+          "assertion_idx": 3,
+          "variable": "y",
+          "reduce": "min",
+          "expected": 2.0
+        },
+        {
+          "test_id": "observed_by_coupling_replacement",
+          "assertion_idx": 4,
+          "variable": "w",
+          "coords": {
+            "x": 2
+          },
+          "expected": 12.0
+        },
+        {
+          "test_id": "observed_by_coupling_replacement",
+          "assertion_idx": 5,
+          "variable": "w",
+          "reduce": "mean",
+          "expected": 12.0
+        },
+        {
+          "test_id": "observed_by_coupling_replacement",
+          "assertion_idx": 6,
+          "variable": "z",
+          "expected": 15.5
+        }
+      ],
+      "golden": "golden/observed_by_coupling_replacement.json"
     }
   ]
 }

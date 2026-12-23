@@ -873,7 +873,7 @@ fn observed_field(
     let file = view.file;
     // OBSERVED is derived from the equations (esm-spec §6.3.1), not declared;
     // a data-fed parameter's field is its ingested values.
-    if !through_binding && !is_build_field(file, model_name, variable) {
+    if !through_binding && !view.is_build_field(model_name, variable) {
         return None;
     }
     // The declared shape, or, for a variable declared without one that the
@@ -1030,19 +1030,20 @@ fn scoped_state_cells(
 /// differently: the build pipeline by the selected model's own variable name,
 /// the state-free static evaluation by the flattened one.
 fn scalar_observed(
-    file: &EsmFile,
+    view: &BuildView<'_>,
     model_name: &str,
     variable: &str,
     insp: &BuildInspection,
     through_binding: bool,
 ) -> Option<f64> {
+    let file = view.file;
     if declared_shape(file, model_name, variable)
         .flatten()
         .is_some_and(|s| !s.is_empty())
     {
         return None;
     }
-    if !through_binding && !is_build_field(file, model_name, variable) {
+    if !through_binding && !view.is_build_field(model_name, variable) {
         return None;
     }
     let arr = build_field(insp, file, model_name, variable)?;
@@ -1052,21 +1053,6 @@ fn scalar_observed(
         return None;
     }
     arr.iter().next().copied()
-}
-
-/// [`is_build_field_variable`] for the component at `owner`, a reaction system
-/// included: a reaction system has no observeds, so only a data-fed parameter
-/// of one is a field the build carries.
-fn is_build_field(file: &EsmFile, owner: &str, variable: &str) -> bool {
-    match component_at(file, owner) {
-        Some(ComponentAt::Model(m)) => is_build_field_variable(m, variable),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some(ComponentAt::ReactionSystem(r)) => r
-            .parameters
-            .get(variable)
-            .is_some_and(|p| p.update.as_ref().is_some_and(crate::data_fed::is_data_fed)),
-        _ => false,
-    }
 }
 
 /// What the BUILD knows of the variables an assertion names, read from the
@@ -1115,6 +1101,34 @@ impl<'a> BuildView<'a> {
             .iter()
             .find_map(|m| map(&format!("{m}.{variable}")))
             .or_else(|| (!owner.contains('.')).then(|| map(variable)).flatten())
+    }
+
+    /// Whether the assertion readers may answer `variable` of the component at
+    /// `owner` from the build: [`is_build_field_variable`] of a model, a data-fed
+    /// parameter of a reaction system, which has no observeds of its own, or an
+    /// observed only a coupling made one.
+    fn is_build_field(&self, owner: &str, variable: &str) -> bool {
+        let authored = match component_at(self.file, owner) {
+            Some(ComponentAt::Model(m)) => is_build_field_variable(m, variable),
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(ComponentAt::ReactionSystem(r)) => r
+                .parameters
+                .get(variable)
+                .is_some_and(|p| p.update.as_ref().is_some_and(crate::data_fed::is_data_fed)),
+            _ => false,
+        };
+        authored || self.is_built_observed(owner, variable)
+    }
+
+    /// Whether the coupled system holds `variable` of the component at `owner`
+    /// as an observed: a `couple` `replacement` defines an unknown its own
+    /// component leaves open (esm-libraries-spec §4.7.5 step 3).
+    fn is_built_observed(&self, owner: &str, variable: &str) -> bool {
+        self.prob.is_some_and(|prob| {
+            let observeds = &prob.built_variables().observeds;
+            let spelled = |k: &str| observeds.contains(k).then_some(&());
+            self.lookup(spelled, owner, variable).is_some()
+        })
     }
 
     /// The non-empty axes the build gave `variable` of the component at
@@ -1209,17 +1223,17 @@ impl<'a> BuildView<'a> {
 /// `through_binding` admits any variable whose field the build materialized:
 /// it is read in place of an input a coupling bound to it.
 fn element_of_build_field(
-    file: &EsmFile,
+    view: &BuildView<'_>,
     model_name: &str,
     stem: &str,
     cell: &[i64],
     insp: &BuildInspection,
     through_binding: bool,
 ) -> Option<f64> {
-    if !through_binding && !is_build_field(file, model_name, stem) {
+    if !through_binding && !view.is_build_field(model_name, stem) {
         return None;
     }
-    let arr = build_field(insp, file, model_name, stem)?;
+    let arr = build_field(insp, view.file, model_name, stem)?;
     if arr.ndim() != cell.len() {
         return None;
     }
@@ -1602,7 +1616,6 @@ impl Readout<'_> {
     /// The scalar `target` (`name` as written, for messages).
     pub(crate) fn scalar(&self, target: &ReadTarget, name: &str) -> Result<ScalarSource, String> {
         let sol = self.sol;
-        let file = self.view.file;
         let (model_name, variable) = (target.owner.as_str(), target.variable.as_str());
         let slot = if target.scoped {
             scoped_scalar_slot(
@@ -1629,7 +1642,7 @@ impl Readout<'_> {
         // observed graph: `solve` legitimately refuses it and the trajectory
         // carries no rows).
         if let Some(value) = scalar_observed(
-            file,
+            self.view,
             model_name,
             variable,
             self.insp,
@@ -1642,7 +1655,7 @@ impl Readout<'_> {
         // above, from the rows `observed_requests` asked for.)
         if let Some(value) = parse_cell_name(variable).and_then(|(stem, cell)| {
             element_of_build_field(
-                file,
+                self.view,
                 model_name,
                 stem,
                 &cell,
@@ -1987,7 +2000,9 @@ pub(crate) fn observed_requests(
                 let class = classes.entry(owner.clone()).or_insert_with(|| {
                     model_at(file, &owner).map(crate::classification::Classification::of)
                 });
-                if !class.as_ref().is_some_and(|c| c.is_observed(&local)) {
+                if !class.as_ref().is_some_and(|c| c.is_observed(&local))
+                    && !view.is_built_observed(&owner, &local)
+                {
                     continue;
                 }
             }
@@ -2076,7 +2091,7 @@ fn build_only_solution(times: Vec<f64>) -> Solution {
     }
 }
 
-/// The observeds of `model` whose value is a function of `t` — DIRECTLY,
+/// The observeds `equations` define whose value is a function of `t` — DIRECTLY,
 /// because the defining body mentions the independent variable free, or
 /// TRANSITIVELY, because it reads one that does.
 ///
@@ -2089,17 +2104,17 @@ fn build_only_solution(times: Vec<f64>) -> Solution {
 ///
 /// Only `y ~ f(…)` definitions are walked ([`crate::classification::LhsForm`]
 /// calls that shape `Bare`): an ODE state is not read from a build field at
-/// all, and an implicit constraint defines no single name. The model's
-/// operator references are read through `operators`, its top-level
-/// component's registry: a definition body that reads `t` free makes the
-/// reference time-dependent.
+/// all, and an implicit constraint defines no single name. Operator references
+/// are read through `operators`, the registry of the system that holds the
+/// equations: a definition body that reads `t` free makes the reference
+/// time-dependent.
 fn time_dependent_observeds(
-    model: &Model,
+    equations: &[crate::types::Equation],
     operators: &crate::operator_refs::OperatorRegistry,
 ) -> std::collections::BTreeSet<String> {
     use crate::dependency::{DependencySummaries, Leaf, Reads};
     let mut defs: HashMap<String, Reads> = HashMap::new();
-    for eq in &model.equations {
+    for eq in equations {
         if let crate::classification::LhsForm::Bare(name) = crate::classification::lhs_form(&eq.lhs)
         {
             let reads = Reads::of_in(&eq.rhs, operators);
@@ -2109,8 +2124,7 @@ fn time_dependent_observeds(
         }
     }
     let deps = DependencySummaries::new(defs, |_| Leaf::Const);
-    model
-        .equations
+    equations
         .iter()
         .filter_map(|eq| match crate::classification::lhs_form(&eq.lhs) {
             crate::classification::LhsForm::Bare(name) => Some(name),
@@ -2138,12 +2152,18 @@ fn time_dependent_observeds(
 /// would report the value at `tspan.0` for a question asked at another time,
 /// which is exactly the outcome issue #406 is about, so it is refused by name
 /// instead.
+///
+/// The equations read are the coupled system's, so a field that moves because
+/// of another component or a coupling is found; the component's own when the
+/// Problem keeps no flattened system.
 fn unevaluable_time_dependent_assertion(
-    file: &EsmFile,
+    view: &BuildView<'_>,
     model_name: &str,
     t: &crate::types::ModelTest,
 ) -> Option<String> {
+    let file = view.file;
     let t0 = t.time_span.start;
+    let coupled: OnceCell<Option<std::collections::BTreeSet<String>>> = OnceCell::new();
     let mut per_owner: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
     for a in &t.assertions {
         if (a.time - t0).abs() <= 1e-9 * f64::max(1.0, t0.abs()) {
@@ -2151,13 +2171,29 @@ fn unevaluable_time_dependent_assertion(
         }
         for target in assertion_targets(a) {
             let (owner, variable) = resolve_asserted_name(file, model_name, &target);
-            let dependent = per_owner.entry(owner.clone()).or_insert_with(|| {
-                let operators = component_registry(file, &owner);
-                model_at(file, &owner)
-                    .map(|m| time_dependent_observeds(m, &operators))
-                    .unwrap_or_default()
+            let field = asserted_field_name(variable);
+            let coupled = coupled.get_or_init(|| {
+                let flat = view.prob?.flattened()?;
+                let operators = crate::operator_refs::OperatorRegistry::from_json(
+                    flat.template_registry.iter(),
+                );
+                Some(time_dependent_observeds(&flat.equations, &operators))
             });
-            if dependent.contains(asserted_field_name(variable)) {
+            let moves = match coupled {
+                Some(names) => view
+                    .lookup(|k| names.contains(k).then_some(&()), &owner, field)
+                    .is_some(),
+                None => per_owner
+                    .entry(owner.clone())
+                    .or_insert_with(|| {
+                        let operators = component_registry(file, &owner);
+                        model_at(file, &owner)
+                            .map(|m| time_dependent_observeds(&m.equations, &operators))
+                            .unwrap_or_default()
+                    })
+                    .contains(field),
+            };
+            if moves {
                 return Some(format!(
                     "'{}' is a function of `t`, and this document has nothing to integrate: \
                      its fields were materialized once, at t = {t0}, so this test's assertion \
@@ -3367,7 +3403,7 @@ fn run_component_tests(
                         // from `tspan.0` is refused by name, not answered with
                         // the value at `tspan.0`.
                         Err(crate::simulate::SimulateError::NotDynamic { .. }) => {
-                            match unevaluable_time_dependent_assertion(run_file, model_name, t) {
+                            match unevaluable_time_dependent_assertion(&view, model_name, t) {
                                 Some(message) => Err(message),
                                 None => Ok(build_only_solution(static_times.clone())),
                             }
@@ -3434,8 +3470,7 @@ fn run_component_tests(
                             if fields.is_empty() {
                                 Err(format!("simulate failed: {e}"))
                             } else {
-                                match unevaluable_time_dependent_assertion(run_file, model_name, t)
-                                {
+                                match unevaluable_time_dependent_assertion(&view, model_name, t) {
                                     Some(message) => Err(message),
                                     None => Ok(build_only_solution(static_times)),
                                 }

@@ -4602,7 +4602,9 @@ inspection's setup arrays and the trajectory replay above) fall back to a unique
 `.<name>` suffix match over the FLATTENED build, which spans every sibling
 component. So a binding MUST first require that the asserted component itself
 declares the name as an observed of its own — Rust's `observed_field` checks
-`model.variables` plus `Classification::is_observed`, Julia's `_observed_field`
+`model.variables` plus `Classification::is_observed`, or the coupled system's
+observeds under the component's own name (a `couple` `replacement` defines an
+unknown its component leaves open), Julia's `_observed_field`
 checks `observed_unknowns(model)`, and Python's assertion path now gates both of
 its sources the same way. Without that gate a model asserting a name it does not
 declare reads whichever sibling happens to declare it: a document where only
@@ -4620,7 +4622,8 @@ the new path still has to keep the build-materialized path right. The
 right-hand side is a per-cell CONSTANT, so `u(t) = i² + i·t` is integrated
 exactly by every pinned solver family and the goldens are integrator-independent
 to machine precision — a divergence in this category is a semantics divergence,
-never an integrator one.
+never an integrator one. A second fixture asserts array observeds that a `couple`
+`replacement` defines, one state-dependent and one state-free.
 
 Per-binding runners drive it and gate every assertion against BOTH the golden
 actual and the fixture's own declared `expected`: **Julia** —

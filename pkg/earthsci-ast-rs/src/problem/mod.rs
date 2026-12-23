@@ -1156,6 +1156,13 @@ impl EsmProblem {
         *self.inspection.borrow_mut() = BuildInspection::default();
     }
 
+    /// The coupled system the right-hand side was compiled from; `None` for a
+    /// Problem with no compiled model.
+    #[cfg(feature = "solve")]
+    pub(crate) fn flattened(&self) -> Option<&FlattenedSystem> {
+        self.program_source.as_ref().map(|source| &*source.flat)
+    }
+
     /// What this Problem's build knows of its variables by name
     /// ([`crate::simulate_array::BuiltVariables`]): the compiled model's, else,
     /// for a Problem with no compiled model, the build pipeline's. Keyed by the
