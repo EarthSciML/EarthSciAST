@@ -548,6 +548,41 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         _cp_check_levels(doc)
     end
 
+    # An unshaped observed whose output indices range over an index set and
+    # over an inline interval (a planner's derivative of a level's value in
+    # each of `[1, 4]`) has the axes of both, so it is computed per lane as
+    # one whose ranges are of one kind.
+    @testset "an unshaped observed over an index set and an inline interval" begin
+        levels, columns = Dict("from" => "lev"), Any[1, 4]
+        inplace = Dict("op" => "*", "args" => Any["e", _cp_ix("x", "k")])
+        referenced = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "scaled",
+            "bindings" => Dict("a" => _cp_ix("x", "k"), "c" => "e")
+        )
+        for (k, e, shape) in (
+                    (levels, columns, nothing), (Any[1, _CP_NLEV], columns, nothing),
+                    (levels, Dict("from" => "col"), nothing), (levels, Dict("from" => "col"), ["lev", "col"]),
+                ), body in (inplace, referenced)
+            jac = Dict{String, Any}("type" => "unknown")
+            shape === nothing || (jac["shape"] = shape)
+            doc = _cp_model(
+                ["lev" => _CP_NLEV, "col" => 4],
+                Dict("x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0), "jac" => jac),
+                Any[
+                    Dict("lhs" => "jac", "rhs" => _cp_faq(["k", "e"], Dict("k" => k, "e" => e), body)),
+                    _cp_deq(
+                        "x", ["k"], from("k" => "lev"),
+                        merge(_cp_faq([], Dict("e" => columns), _cp_ix("jac", "k", "e")), Dict("reduce" => "+"))
+                    ),
+                ]
+            )
+            doc["models"]["M"]["operators"] = Dict(
+                "scaled" => Dict("params" => Any["a", "c"], "body" => Dict("op" => "*", "args" => Any["a", "c"]))
+            )
+            _cp_check_levels(doc)
+        end
+    end
+
     # A template reads an array passed whole at the lane's row, inside a
     # reduction whose `args` name its operand (as EqWeFiC's
     # `bracket_index_in_row` reads a cell's section volumes): the operand

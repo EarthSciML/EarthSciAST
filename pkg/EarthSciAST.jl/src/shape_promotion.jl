@@ -236,8 +236,9 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     # A variable defined by a `faq` whose output indices range over inline
     # intervals takes its shape from those ranges (esm-spec §6.3): each axis is
     # named by the index set of that extent the output symbol names, or else by
-    # an anonymous interval index set registered here. A declared shape must
-    # agree with the ranges' extents.
+    # an anonymous interval index set registered here. An output index that
+    # ranges over an index set (`{"from": s}`) beside inline ones gives the
+    # axis that set. A declared shape must agree with the ranges' extents.
     index_sets = flat.index_sets
     added = false
     for (name, rhs) in defs
@@ -247,11 +248,13 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
             _throw_declared_scalar_conflict(name, [n for (_, n) in axes], "a faq over inline ranges")
         cur = get(shapes, name, String[])
         if !isempty(cur)
-            _check_declared_producer_extents(name, cur, axes, index_sets)
+            all(((_, n),) -> n isa Int, axes) &&
+                _check_declared_producer_extents(name, cur, Tuple{String, Int}[axes...], index_sets)
             continue
         end
         names = String[]
         for (sym, n) in axes
+            n isa String && (push!(names, n); continue)
             is = get(index_sets, sym, nothing)
             if is isa IndexSet && is.kind == "interval" && is.size == n
                 push!(names, sym)
@@ -445,22 +448,28 @@ end
 _produces_shape(rhs::ASTExpr, shape::Vector{String}) =
     rhs isa OpExpr && _producer_index_sets(rhs) == shape
 
-# `[(output symbol, extent)…]` of a `faq` producer every one of whose output
-# indices ranges over an inline dense interval starting at 1, or `nothing`.
+# `[(output symbol, axis)…]` of a `faq` producer with an output index over an
+# inline dense interval starting at 1, or `nothing`. The axis is that
+# interval's extent, or the name of the index set the output index ranges over.
+# A producer over index sets alone has the shape `_producer_index_sets` gives.
 function _inline_producer_axes(rhs::ASTExpr)
     (rhs isa OpExpr && (rhs::OpExpr).op in _ARRAY_PRODUCER_OPS) || return nothing
     o = rhs::OpExpr
     (o.output_idx === nothing || isempty(o.output_idx) || o.ranges === nothing) &&
         return nothing
-    axes = Tuple{String, Int}[]
+    axes = Tuple{String, Union{Int, String}}[]
     for x in o.output_idx
         x isa AbstractString || return nothing
         r = get(o.ranges, String(x), nothing)
+        if r isa IndexSetRef && isempty(r.of)
+            push!(axes, (String(x), r.from))
+            continue
+        end
         (r isa AbstractVector && length(r) == 2 && all(v -> v isa Integer, r)) || return nothing
         (r[1] == 1 && r[2] >= 1) || return nothing
         push!(axes, (String(x), Int(r[2])))
     end
-    return axes
+    return any(((_, n),) -> n isa Int, axes) ? axes : nothing
 end
 
 # A declared shape against the inline extents of the `faq` defining it.
