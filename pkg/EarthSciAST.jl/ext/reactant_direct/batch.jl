@@ -214,6 +214,60 @@ function _de_scalar_counted(
     loop === nothing && return nothing
     return _de_batch_counted(ctx, loop, 1, cache)
 end
+
+# Keep the scalar walk for selectors with host control flow or specialized
+# folds. The batch walk visits both branches and emits folds generically.
+function _de_batch_selector(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::Bool
+    k = nd.kind
+    k === _E._NK_CONST_GATHER && return _de_static(ctx, nd)
+    k === _E._NK_STATE_GATHER && return true
+    k === _E._NK_OP || return isempty(nd.children)
+    op = nd.op
+    op === :ifelse && (length(nd.children) != 3 || _de_static(ctx, nd.children[1])) && return false
+    op in (:and, :or) && _de_static(ctx, nd) && return false
+    op === :+ && _de_count(ctx, fr, nd) !== nothing && return false
+    return all(ch -> _de_batch_selector(ctx, fr, ch), nd.children)
+end
+
+function _de_batch_cgather(
+        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
+    )::Union{Nothing, _DEVal}
+    # Float32 has a separate host-integer path for precision-sensitive axes.
+    (L > 1 && ctx.precision === Float64) || return nothing
+    first_node = first(b.nodes)
+    cg = first_node.payload::_E._ConstGatherArray
+    all(nd -> nd.payload === cg, b.nodes) || return nothing
+    fr = _DEScalarFrame(cache, nothing)
+    axes = _E._OopBatchNode[]
+    wraps = Symbol[]
+    for d in eachindex(first_node.children)
+        nodes = _E._Node[nd.children[d] for nd in b.nodes]
+        sig = _E._oop_batch_sig(first(nodes))
+        sig === nothing && return nothing
+        n, pol = cg.dims[d], cg.boundary[d]
+        wrap = :none
+        for nd in nodes
+            _E._oop_batch_sig(nd) == sig && _de_batch_selector(ctx, fr, nd) || return nothing
+            # Prove each original selector before combining lanes. A failed
+            # proof is diagnosed by the scalar walk in its original order.
+            r = _de_subrange(ctx, fr, nd)
+            r === nothing && return nothing
+            if !_de_cg_inside(r, n)
+                _de_cg_wraps(n, pol) || return nothing
+                wrap = pol
+            end
+        end
+        axis = _E._oop_batch_lower(nodes)
+        axis === nothing && return nothing
+        push!(axes, axis)
+        push!(wraps, wrap)
+    end
+    subs = _DEVal[
+        _de_un(ctx, _hlo.round_nearest_afz, _de_batch(ctx, axis, L, cache)) for axis in axes
+    ]
+    return _de_cg_emit(ctx, cg, subs, wraps)
+end
+
 #
 # Returns a length-`L` lane vector, or a length-1 value where the subtree is
 # lane-invariant — `_de_bin` / `_de_fold_terms` broadcast the two together, so
@@ -262,8 +316,8 @@ function _de_batch(
         all(r -> _de_counter(ctx, r) == v1, refs) && return _de_const(ctx, Float64(v1))
         return _de_arrconst(ctx, Float64[Float64(_de_counter(ctx, r)) for r in refs])
     elseif k === _E._NK_CONST_GATHER
-        # Computed subscripts can differ in every lane. Use the scalar gather
-        # lowering, including its per-axis bounds proof, for each original node.
+        gathered = _de_batch_cgather(ctx, b, L, cache)
+        gathered === nothing || return gathered
         return _de_concat(ctx, _DEVal[_de_scalar(ctx, nd, cache) for nd in b.nodes])
     elseif k === _E._NK_STATE_GATHER
         # Per-lane slot resolution on host, then ONE read of the slot map.

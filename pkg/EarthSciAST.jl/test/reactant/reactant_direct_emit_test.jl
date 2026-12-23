@@ -1240,6 +1240,46 @@ end
         @test operation_counts[1] == operation_counts[2]
     end
 
+    @testset "scalar batches emit one computed constant gather" begin
+        function lookup_doc(n, row)
+            sub = _de_o("ifelse", _de_o(">", _de_ix("x", "i"), 0.5), 1, row)
+            table = merge(_de_param([[2.0, 11.0], [7.0, 13.0]]), Dict("shape" => ["row", "col"]))
+            eq = Dict("lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))), "rhs" => _de_ao(_de_ix("table", sub, 1)))
+            return _de_doc(
+                "BatchedLookup", Dict("x" => _de_state(shape = ["n"]), "table" => table), [eq];
+                index_sets = merge(_de_nset(n), Dict(
+                    axis => Dict("kind" => "interval", "size" => 2) for axis in ("row", "col")
+                ))
+            )
+        end
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        operation_counts = Tuple{Int, Int}[]
+        for n in (8, 16)
+            doc = lookup_doc(n, 2)
+            ics = Dict("M.x[$i]" => Float64(isodd(i)) for i in 1:n)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test fo.rhs.rhs_batches.n_batched == n
+            d, cd_, _ = _de_compare("batched lookup, n = $n", fo, fi!, p, [(u0, 0.0)]; census = true)
+            @test get(d.stats, :const_gather_computed, 0) == 1
+            push!(operation_counts, (get(cd_, "gather", 0), get(cd_, "slice", 0)))
+        end
+        @test operation_counts == [(1, 0), (1, 0)]
+
+        # Row 3 is invalid even though its linear offset is inside the table.
+        fo, u0, p, _, _ = _de_halo_build(lookup_doc(8, 3), Dict{String, Any}(); compiler)
+        d = EXT_DE.direct_rhs(fo)
+        ur, pr, tr = RX_DE.ConcreteRArray(u0), _de_dev(p), RX_DE.ConcreteRNumber(0.0)
+        err = try
+            RX_DE.@compile d(ur, pr, tr)
+            nothing
+        catch e
+            _de_unwrap(e)
+        end
+        @test err isa ESM_DE.DirectEmitError
+        @test occursin("subscript on dimension 1", err.detail)
+    end
+
     @testset "scalar contraction with a computed constant gather" begin
         n = 8
         subscript = _de_o("ifelse", _de_o(">", "x", "k"), 1, 2)
