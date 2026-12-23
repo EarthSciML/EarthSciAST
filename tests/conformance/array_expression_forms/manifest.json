@@ -2,7 +2,7 @@
  "category": "array_expression_forms",
  "runner": "inline_tests",
  "version": "1.0",
- "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. The `left_hand_loop_symbols*` fixtures read the loop of a left-hand `faq` as a number on the right-hand side (§4.3), and `derivative_elementwise_application` applies a scalar definition to an array under a time derivative (§9.6.11). The `compose_per_cell*` fixtures merge derivatives written per element by `operator_compose` (esm-libraries-spec §4.7.1). Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
+ "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. The `left_hand_loop_symbols*` fixtures read the loop of a left-hand `faq` as a number on the right-hand side (§4.3), and `derivative_elementwise_application` applies a scalar definition to an array under a time derivative (§9.6.11). The `compose_per_cell*` fixtures merge derivatives written per element by `operator_compose` (esm-libraries-spec §4.7.1), and the `compose_definition*` fixtures definitions. Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
  "reference_binding": "julia",
  "reference_compiler": "interpreter",
  "bindings_required": [
@@ -777,6 +777,186 @@
     "esm-libraries-spec-4.7.1"
    ],
    "note": "A per-element derivative of `_var`, merged with every state.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_definitions",
+   "path": "fixtures/compose_definitions.esm",
+   "model": "A",
+   "golden": "golden/compose_definitions.json",
+   "tags": [
+    "operator-compose",
+    "definition",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "Definitions written per element are added like derivatives, a bare index and a `faq` alike.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_definitions_bare_name",
+   "path": "fixtures/compose_definitions_bare_name.esm",
+   "model": "A",
+   "golden": "golden/compose_definitions_bare_name.json",
+   "tags": [
+    "operator-compose",
+    "definition",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "A definition written per element is matched by its bare name; neither variable is a state.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_definitions_whole",
+   "path": "fixtures/compose_definitions_whole.esm",
+   "model": "A",
+   "golden": "golden/compose_definitions_whole.json",
+   "tags": [
+    "operator-compose",
+    "definition",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "`w ~ …` and a per-element definition over all of w merge into `w ~ …`.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_definition_with_derivative",
+   "path": "fixtures/compose_definition_with_derivative.esm",
+   "model": "A",
+   "golden": "golden/compose_definition_with_derivative.json",
+   "tags": [
+    "operator-compose",
+    "definition",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "A definition added to a derivative over the same elements merges into the derivative equation.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_definition_placeholder",
+   "path": "fixtures/compose_definition_placeholder.esm",
+   "model": "A",
+   "golden": "golden/compose_definition_placeholder.json",
+   "tags": [
+    "operator-compose",
+    "definition",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "`_var` in a per-element definition is every state of A.",
    "required": {
     "julia": [
      "interpreter",

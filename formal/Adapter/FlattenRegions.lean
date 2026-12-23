@@ -114,6 +114,32 @@ private def cells? (lhs : Json) : Option Cells := do
   guard (isWhole operand && !subscripts.isEmpty)
   return ⟨loops, subscripts⟩
 
+/-- A subscript reads a name with no dot. In a flattened equation a declared name
+has one, so this one is a loop symbol. -/
+private partial def readsLoopSymbol : Json → Bool
+  | .str name => !name.contains '.'
+  | node => match get node "args" with
+    | some (.arr operands) => operands.any readsLoopSymbol
+    | _ => false
+
+/-- `lhs` with its loops written on it; none when it has none to write. The
+subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound by its
+right-hand side (esm-spec §6.3.1), so its left-hand side alone is
+`faq{k…}(index(u, k…))`. Any other form is already complete, unless a subscript
+reads a loop symbol that nothing binds this way. -/
+def withOwnLoops (lhs rhs : Json) : Option Json := do
+  if (get lhs "op" >>= string?) != some "index" then return lhs
+  let some (.arr (operand :: subscripts)) := get lhs "args" | return lhs
+  unless subscripts.any readsLoopSymbol do return lhs
+  guard ((get rhs "op" >>= string?) == some "faq" && isWhole operand)
+  let .arr output ← get rhs "output_idx" | none
+  let symbols ← output.mapM string?
+  guard (subscripts.map string? == symbols.map some)
+  let declared := entries rhs "ranges"
+  let ranges ← symbols.mapM fun symbol => return (symbol, ← declared.lookup symbol)
+  return .obj [("op", .str "faq"), ("args", .arr []), ("output_idx", .arr output),
+    ("ranges", .obj ranges), ("expr", lhs)]
+
 /-- The indices a range visits. A `{"from": <set>}` range is read only when the
 set is the axis's own, or the axis has none. -/
 private def loop? (indexSets : Entries) (axis : Option String) : Json → Option Esm.Coupling.Cells.Loop

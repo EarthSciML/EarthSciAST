@@ -142,6 +142,7 @@ import {
   lhsWrite,
   regionName,
   sameCells,
+  withOwnLoops,
   writesWholeVariable,
   type LhsWrite,
   type WrittenRegion,
@@ -815,35 +816,16 @@ function namespaceExpr(
 }
 
 /**
- * The dependent variable an equation LHS names, or `undefined` when the LHS
- * cannot be identified (an algebraic constraint with a compound LHS).
- *
- * `D(v, t)` and `D(v[i], t)` both credit `v`; a `faq` wrapping a `D`
- * looks inside; a bare name is itself.
+ * The variable an equation's left-hand side defines or differentiates: `x` for
+ * `x` and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of either, and either
+ * written per element, `faq{k}(…)`. `undefined` for any other form (e.g. an
+ * algebraic constraint).
  */
-function lhsDependentVar(lhs: Expression): string | undefined {
+function lhsDependentVar(lhs: Expression | undefined): string | undefined {
   if (typeof lhs === 'string') return lhs
-  if (!isNode(lhs)) return undefined
-
-  if (lhs.op === 'D' && lhs.args !== undefined && lhs.args.length > 0) {
-    const inner = lhs.args[0]
-    if (typeof inner === 'string') return inner
-    if (isNode(inner)) {
-      if (inner.op === 'D' && inner.args !== undefined && inner.args.length > 0) {
-        return lhsDependentVar(inner)
-      }
-      if (inner.op === 'index' && inner.args !== undefined && inner.args.length > 0) {
-        const head = inner.args[0]
-        if (typeof head === 'string') return head
-      }
-    }
-    return undefined
-  }
-
-  if (lhs.op === 'faq' && (lhs as { expr?: Expression }).expr !== undefined) {
-    return lhsDependentVar((lhs as { expr: Expression }).expr)
-  }
-  return undefined
+  if (lhs === undefined || !isNode(lhs)) return undefined
+  if (lhs.op === 'faq') return lhsDependentVar((lhs as { expr?: Expression }).expr)
+  return lhs.op === 'D' || lhs.op === 'index' ? lhsDependentVar(lhs.args?.[0]) : undefined
 }
 
 /**
@@ -1890,9 +1872,9 @@ function retargetPendingEntry(
 
 /**
  * The left-hand side of two merged equations for `target` (esm-libraries-spec
- * §4.7.1 step 4): the derivative one, A's when both are. When one of them is for
- * a whole variable that declares a `shape`, so is the merged one, `D(target)`:
- * the other covers the same elements.
+ * §4.7.1 step 4): the derivative one if there is one, A's when both or neither
+ * are. When one of them is for a whole variable that declares a `shape`, so is
+ * the merged one, `D(target)` or `target`: the other covers the same elements.
  */
 function mergedLhs(
   aLhs: Expression,
@@ -1901,10 +1883,33 @@ function mergedLhs(
   shape: readonly string[] | undefined,
 ): Expression {
   const lhs = derivativeNode(aLhs) === undefined && derivativeNode(bLhs) !== undefined ? bLhs : aLhs
-  const derivative = derivativeNode(lhs)
   const whole = writesWholeVariable(aLhs) || writesWholeVariable(bLhs)
-  if (derivative === undefined || !whole || !shape?.length) return lhs
-  return { ...derivative, args: [target] }
+  if (!whole || !shape?.length) return lhs
+  const derivative = derivativeNode(lhs)
+  return derivative === undefined ? target : { ...derivative, args: [target] }
+}
+
+/**
+ * The one of A's equations at `positions`, all for the variable of `bLhs`, that
+ * B's equation is added to (esm-libraries-spec §4.7.1 step 3): the last that
+ * writes the same elements in the same loops. Its position and the two left-hand
+ * sides, each with its own loops.
+ */
+function sidesWritingTheSameCells(
+  aEquations: readonly FlattenedEquation[],
+  positions: readonly number[],
+  bLhs: Expression,
+  bRhs: Expression,
+  shape: readonly string[] | undefined,
+  indexSets: Readonly<Record<string, unknown>>,
+): { i: number; aSide: Expression; bSide: Expression } | undefined {
+  const bSide = withOwnLoops(bLhs, bRhs)
+  if (bSide === undefined) return undefined
+  for (const i of [...positions].reverse()) {
+    const aSide = withOwnLoops(aEquations[i].lhs, aEquations[i].rhs)
+    if (aSide !== undefined && sameCells(aSide, bSide, shape, indexSets)) return { i, aSide, bSide }
+  }
+  return undefined
 }
 
 /** The `shape` the component that declares `name` gives it. */
@@ -2000,10 +2005,15 @@ function applyOperatorCompose(
       // Step 3: the equation of A that writes the same elements in the same loops.
       const shape = declaredShape(components, targetDep)
       const bLhs = substitute(bEq.lhs, { [bDep]: targetDep }) as Expression
-      const i = aIndex[targetDep]
-        .filter((k) => sameCells(a.equations[k].lhs, bLhs, shape, indexSets))
-        .at(-1)
-      if (i === undefined) {
+      const sides = sidesWritingTheSameCells(
+        a.equations,
+        aIndex[targetDep],
+        bLhs,
+        bEq.rhs,
+        shape,
+        indexSets,
+      )
+      if (sides === undefined) {
         throw new ConflictingDerivativeError(
           `operator_compose(${a.name} + ${b.name}): the equations of ${a.name} and ${b.name} for ` +
             `'${targetDep}' are over different index ranges, so their right-hand sides cannot be ` +
@@ -2011,6 +2021,7 @@ function applyOperatorCompose(
             'the same axis order.',
         )
       }
+      const { i, aSide, bSide } = sides
       const aEq = a.equations[i]
       // §4.7.1 step 4: on a TRANSLATION match, B's dependent variable is
       // rewritten to A's target throughout `rhs_B` before summing — a
@@ -2042,7 +2053,7 @@ function applyOperatorCompose(
       a.equations[i] = equationFrom(
         aEq,
         [...contributionsOf(aEq), ...bContribs],
-        mergedLhs(aEq.lhs, bLhs, targetDep, shape),
+        mergedLhs(aSide, bSide, targetDep, shape),
       )
       mergedPositions.add(i)
       if (targetDep !== bDep) {
@@ -2129,7 +2140,9 @@ function applyOperatorCompose(
  */
 function isStateVar(components: Record<string, ComponentSystem>, dep: string): boolean {
   const comp = components[dep.split('.')[0]]
-  return comp !== undefined && Object.prototype.hasOwnProperty.call(comp.stateVars, dep)
+  return (
+    comp !== undefined && Object.hasOwn(comp.stateVars, dep) && !Object.hasOwn(comp.observed, dep)
+  )
 }
 
 /**

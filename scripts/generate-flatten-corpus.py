@@ -243,6 +243,12 @@ CASES: list[tuple[str, str, str]] = [
             "compose_per_cell_whole",
             "compose_per_cell_regions",
             "compose_per_cell_placeholder",
+            # The same for definitions, alone or against a derivative.
+            "compose_definitions",
+            "compose_definitions_bare_name",
+            "compose_definitions_whole",
+            "compose_definition_with_derivative",
+            "compose_definition_placeholder",
         )
     ],
     # --- arrayed model exercising index_sets ---------------------------------
@@ -783,19 +789,22 @@ REFUSALS: list[dict[str, str]] = [
     },
     *[
         {
-            "fixture": f"coupling/compose_per_cell_{case}.esm",
+            "fixture": f"coupling/compose_{case}.esm",
             "error": "ConflictingDerivativeError",
             "code": "conflicting_derivative",
             "reason": (
-                f"the two derivative equations of `A.w` write different elements: {detail}. Their "
-                "right-hand sides cannot be added element by element, and keeping both would "
-                "define one derivative twice (esm-libraries-spec \u00a74.7.1 step 3)."
+                f"the two equations of `A.w` do not write the same elements in the same loops: "
+                f"{detail}. Their right-hand sides cannot be added element by element, and keeping "
+                "both would give one variable two equations (esm-libraries-spec \u00a74.7.1 step 3)."
             ),
         }
         for case, detail in (
-            ("partial_range", "every element, and [2, 3]"),
-            ("whole_against_part", "`D(w)`, and [2, 3]"),
-            ("axis_order", "one in the order x, y, and one in the order y, x"),
+            ("per_cell_partial_range", "every element, and [2, 3]"),
+            ("per_cell_whole_against_part", "`D(w)`, and [2, 3]"),
+            ("per_cell_axis_order", "one in the order x, y, and one in the order y, x"),
+            ("definitions_partial_range", "every element, and [2, 3]"),
+            ("definitions_element", "`w`, and element 1"),
+            ("definitions_shifted", "`index(w, k + 1)`, whose loop nothing gives"),
         )
     ],
     {

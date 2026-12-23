@@ -12,6 +12,7 @@
 
 use crate::Expr;
 use crate::types::{ExpressionNode, RangeSpec};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// The variable a left-hand side writes, and whether it writes it element by
@@ -251,6 +252,55 @@ fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -
         (used.len() == outputs.len()).then_some(boxed)
     }
     analyse(node, interval_size).map_or(Region::Unanalysable, Region::Box)
+}
+
+/// `lhs` with its loops written on it, or `None` when it has none to write. The
+/// subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound by
+/// its right-hand side (esm-spec §6.3.1), so its left-hand side alone is
+/// `faq{k…}(index(u, k…))`. Any other form is already complete, unless a
+/// subscript reads a loop symbol, a name with no dot, that nothing binds this way.
+pub(crate) fn with_own_loops<'e>(lhs: &'e Expr, rhs: &Expr) -> Option<Cow<'e, Expr>> {
+    let Expr::Operator(index) = lhs else {
+        return Some(Cow::Borrowed(lhs));
+    };
+    let subscripts = index.args.get(1..).unwrap_or_default();
+    if index.op != "index" || !subscripts.iter().any(reads_loop_symbol) {
+        return Some(Cow::Borrowed(lhs));
+    }
+    let Expr::Operator(faq) = rhs else {
+        return None;
+    };
+    let outputs = faq.output_idx.as_ref()?;
+    if !crate::faq::is_faq_op(&faq.op)
+        || !matches!(index.args[0], Expr::Variable(_))
+        || outputs.len() != subscripts.len()
+    {
+        return None;
+    }
+    let declared = faq.ranges.as_ref()?;
+    let ranges = (outputs.iter().zip(subscripts))
+        .map(|(s, subscript)| {
+            let named = matches!(subscript, Expr::Variable(name) if name == s);
+            named.then(|| Some((s.clone(), declared.get(s)?.clone())))?
+        })
+        .collect::<Option<_>>()?;
+    Some(Cow::Owned(Expr::operator(ExpressionNode {
+        op: "faq".to_string(),
+        output_idx: Some(outputs.clone()),
+        ranges: Some(ranges),
+        expr: Some(Box::new(lhs.clone())),
+        ..Default::default()
+    })))
+}
+
+/// Whether `subscript` reads a name with no dot. In a flattened equation a
+/// declared name has one.
+fn reads_loop_symbol(subscript: &Expr) -> bool {
+    match subscript {
+        Expr::Variable(name) => !name.contains('.'),
+        Expr::Operator(node) => node.args.iter().any(reads_loop_symbol),
+        _ => false,
+    }
 }
 
 /// Whether the left-hand sides `a` and `b` write the same elements of one

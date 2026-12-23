@@ -1403,10 +1403,16 @@ order; the application sequence and the reporting sequence are separate.
 
 1. **Extract dependent variables.** For each equation in both systems, extract the dependent variable from the LHS:
    - If the LHS is `D(var, t)`, the dependent variable is `var`.
-   - If the LHS is a derivative written per element, `faq{k}(D(var[k], t))` over any number of
-     axes, the dependent variable is `var` too. It is matched like `D(var, t)`: directly, by
-     `translate`, by the bare-name fallback and by `_var` expansion.
-   - Otherwise, the dependent variable is the LHS expression itself.
+   - If the LHS is `var`, a definition of it (esm-spec §6.3.1), the dependent variable is `var`.
+   - If the LHS is either of these for elements of the variable, the dependent variable is `var`
+     too: one element, `D(var[2], t)` or `var[2]`, or a `faq` over them, `faq{k}(D(var[k], t))` or
+     `faq{k}(var[k])`, over any number of axes. So is the bare-index definition
+     `index(var, k…) ~ faq{k…}(…)`, whose subscripts the right-hand side's `output_idx` binds
+     (esm-spec §6.3.1): it is read as `faq{k…}(var[k…]) ~ faq{k…}(…)`, with the ranges of that
+     right-hand side. Each is matched like `D(var, t)`: directly, by `translate`, by the bare-name
+     fallback and by `_var` expansion.
+   - Any other LHS, an algebraic constraint, names no dependent variable. Its equation is not
+     matched, and step 5 preserves it.
 
 2. **Apply translations.** If a `translate` map is provided, build a mapping from system A
    variable names to system B variable names (with optional conversion factors). Translations use
@@ -1482,6 +1488,9 @@ order; the application sequence and the reporting sequence are separate.
      which of them the flattened system keeps, and the answer turns on which of them carries an
      initial condition:
 
+     A STATE here is an unknown no equation defines: `w ~ …` and the per-element definitions of
+     step 1 make `w` an observed (esm-spec §6.3.1), arrayed or not.
+
      - **Both are STATE variables.** Each carries its own initial condition, the merge keeps one,
        and nothing in the document says which one the merged tendency should integrate from. A
        library MUST raise `operator_compose_ambiguous_bare_name` and MUST NOT choose. Choosing
@@ -1500,14 +1509,15 @@ order; the application sequence and the reporting sequence are separate.
      `rhs_A + factor * rhs_B` argument-order-independent; those follow step 4 and step 5 as written,
      and the sum is arithmetically the same either way.
 
-   **The matched equations must write the same elements.** A variable's derivative may be
-   written per element, and by several equations that each write a region of it. B's equation is
-   added to the equation of A whose left-hand side writes the same elements in the same loops.
+   **The matched equations must write the same elements.** A variable's derivative or definition
+   may be written per element, and by several equations that each write a region of it. B's
+   equation is added to the equation of A whose left-hand side writes the same elements in the
+   same loops, a definition of A included when B's is a derivative and the other way round.
    If A has equations for the variable and none of them does, the entry MUST be refused with
-   `conflicting_derivative` (`ConflictingDerivativeError`): the two right-hand sides cannot be
-   added element by element, and keeping both equations would define one derivative twice. Two
-   per-element left-hand sides write the same elements in the same loops when their output
-   indices, paired in order,
+   `conflicting_derivative` (`ConflictingDerivativeError`, for definitions too): the two
+   right-hand sides cannot be added element by element, and keeping both equations would give
+   one variable two. Two per-element left-hand sides write the same elements in the same loops
+   when their output indices, paired in order,
    - are read by the variable at the same axes, at the same offset (`w[k+1]` and `w[m+1]`), and
    - range over the same indices in the same order. Two `{"from": s}` ranges do so when they name
      the same index set; two intervals when they visit the same integers in the same order
@@ -1515,15 +1525,20 @@ order; the application sequence and the reporting sequence are separate.
      `1` to the size of `s` and the variable's declared `shape`, if it has one, names `s` at that
      axis.
 
-   The names of the loop symbols do not matter. `D(x, t)` writes every element of `x` in axis
-   order, so it writes the same elements as a per-element left-hand side that covers the whole
-   variable in axis order. For a variable that declares no `shape`, a `{"from": s}` range and an
+   The names of the loop symbols do not matter. `w[2]` and `D(w[2], t)` write the same single
+   element. A left-hand side whose loops this cannot read, such as `index(w, k + 1) ~ faq{k}(…)`,
+   matches nothing, so its entry is refused. `x` and `D(x, t)` write every element of `x` in
+   axis order, so each writes the same elements as a per-element left-hand side that covers the
+   whole variable in axis order. For a variable that declares no `shape`, a `{"from": s}` range and an
    interval that starts at 1 count as covering their axis. Pinned by the flatten cases `compose_per_cell`,
    `compose_per_cell_ranges`, `compose_per_cell_translate`, `compose_per_cell_whole`,
-   `compose_per_cell_regions` and `compose_per_cell_placeholder`, and refused by
-   `tests/coupling/compose_per_cell_partial_range.esm`,
-   `tests/coupling/compose_per_cell_axis_order.esm` and
-   `tests/coupling/compose_per_cell_whole_against_part.esm`.
+   `compose_per_cell_regions` and `compose_per_cell_placeholder`, and for definitions by
+   `compose_definitions`, `compose_definitions_bare_name`, `compose_definitions_whole`,
+   `tests/coupling/compose_definitions_regions.esm`, `compose_definition_with_derivative` and
+   `compose_definition_placeholder`. Refused, in `tests/coupling/`: `compose_per_cell_partial_range`,
+   `compose_per_cell_axis_order`, `compose_per_cell_whole_against_part`,
+   `compose_definitions_partial_range`, `compose_definitions_element` and
+   `compose_definitions_shifted`.
 
 4. **Combine matched equations.** For each matched pair:
    - The final equation for variable `x` has the original LHS: `D(x, t)`. Two per-element
@@ -1532,6 +1547,12 @@ order; the application sequence and the reporting sequence are separate.
      `faq{k}(D(A.w[k])) ~ faq{k}(2*k) + faq{m}(3*m)`: element `k` has the derivative `5*k`. When
      only one of the two is per element, the merged LHS is `D(x, t)` if `x` declares a `shape`,
      and A's LHS otherwise.
+   - Two definitions merge the same way, with `x` in the place of `D(x, t)`. A bare-index
+     definition is written with its loops, `faq{k…}(x[k…])`, because the merged right-hand side
+     is a sum and binds none. When one equation is a derivative and the other a definition, the
+     merged LHS is the derivative's: `D(w, t) ~ a` and `w ~ b` give `D(w, t) ~ a + b`. Its form is
+     decided as above: `D(x, t)` if either side is for the whole variable and `x` declares a
+     `shape`.
    - The RHS is the sum of both systems' RHS expressions: `rhs_A + factor * rhs_B`, where `factor` is the conversion factor from the translate map (default 1).
    - On a **translation match**, B's dependent variable is rewritten to A's target throughout
      `rhs_B` before summing. §10.2 says a `translate` pair names two spellings of *the same physical

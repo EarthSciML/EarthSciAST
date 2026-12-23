@@ -1139,29 +1139,29 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: carrying out the ruling of 2026-12-23 that `operator_compose` merges derivatives written per element
 - Problem: The ruling refuses "differing index ranges". Some pairs write the same elements, or a set of elements the sum is defined on, and still differ in their loops. (1) The same elements in another loop order: `faq{i,j}(D(w[i,j]))` against `faq{q,p}(D(w[p,q]))`, `[1, 3]` against `[3, -1, 1]`, or `w[k]` over `[1, 3]` against `w[m+1]` over `[0, 2]`. (2) Ranges over two different index sets of one size, `{"from": "x"}` against `{"from": "z"}`. (3) `D(w)` against equations that together cover w in regions, or one that covers part of it.
-- What the bindings and Lean do: all refuse each of them with `conflicting_derivative`, from this change on.
+- What the bindings and Lean do: all refuse each of them with `conflicting_derivative`.
 - Readings: (a) refuse them, and the author writes both sides alike; (b) rewrite B's right-hand side into A's loops for (1), and split the whole-variable equation at the regions for (3). (2) stays refused, because a `faq` aligns axes by the names of their index sets (esm-spec §4.3.4).
 - Recommendation: (a). Every case has a one-line rewrite by the author, and the message says what it is. (1) can be added later without changing an accepted document.
-- Ruling:
+- Ruling: (2026-12-23) (a): they are refused. It follows from the ruling that differing index ranges are refused.
 
 ## Q-173 esm-libraries-spec.md §4.7.1: does `operator_compose` merge definitions written per element?
 - Phase: 5
 - Found by: carrying out the ruling of 2026-12-23 that `operator_compose` merges derivatives written per element
 - Problem: Step 1 now reads `faq{k}(D(w[k]))` as an equation for `w`. `faq{k}(w[k]) ~ …`, a definition with no derivative, is still "the LHS expression itself", so A's `faq{k}(w[k]) ~ 2*k` and B's `faq{m}(w[m]) ~ 3*m`, joined by `translate`, are not matched. Written `w ~ …` on both sides, they are summed.
-- What the bindings do: Rust merges the two. Python, Go, TypeScript and Julia keep both. Lean refuses the document as `unsupported_construct`.
+- What the bindings did before the ruling: Rust merged the two. Python, Go, TypeScript and Julia kept both. Lean refused the document as `unsupported_construct`.
 - Readings: (a) a definition written per element matches by its variable, as a derivative does; (b) only derivatives do.
 - Recommendation: (a). It is the same reason as for derivatives: the spelling of the loop should not decide whether a coupling has an effect.
-- Ruling:
+- Ruling: (2026-12-23) (a): they are added, by the same rule as derivatives, or refused with `conflicting_derivative`; two equations are never kept.
 
 ## Q-174 esm-spec.md §9.6.4 rule 1, §10.10.3: what does a mount keep for a coupling library's edges?
 - Clauses: `spec.10.4.mounted-receiver-definitions`
 - Phase: 5
 - Found by: carrying out the ruling of 2026-12-23 that a coupling transform finds a mounted component's definitions
 - Problem: A `coupling_import` edge resolves its transform at flatten, after the mount has dropped what nothing reaches. Which definitions the edge needs is only in the library file.
-- What the bindings do: from this change on, all five keep every definition without a `match` of a component that a `coupling_import` binds, so an unused one stays in that component's registry (the flatten case `transform_in_a_library_uses_a_mount` shows it). A component no import binds keeps only what is reached.
+- What the bindings do: all five keep every definition without a `match` of a component that a `coupling_import` binds, so an unused one stays in that component's registry (the flatten case `transform_in_a_library_uses_a_mount` shows it). A component no import binds keeps only what is reached.
 - Readings: (a) keep them all, as now; (b) read the library at load and keep only what its transforms reach.
 - Recommendation: (a). An unused entry changes no value, and (b) reads a file at load that §10.10.3 reads at flatten.
-- Ruling:
+- Ruling: (2026-12-23) (a): they are kept.
 
 ## Q-175 esm-spec.md §9.6.4 rule 7: is an import of an inline subsystem visible to a transform into it?
 - Phase: 5

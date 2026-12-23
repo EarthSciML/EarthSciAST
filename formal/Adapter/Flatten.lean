@@ -1088,16 +1088,15 @@ private partial def derivativeNode (lhs : Json) : Option Json :=
   | _ => none
 
 /-- The left-hand side of two merged equations for `target` (esm-libraries-spec
-§4.7.1 step 4): the derivative one, `A`'s when both are. When one of them is for
-a whole variable that declares a shape, so is the merged one, `D(target)`: the
-other covers the same elements. -/
+§4.7.1 step 4): the derivative one if there is one, `A`'s when both or neither
+are. When one of them is for a whole variable that declares a shape, so is the
+merged one, `D(target)` or `target`: the other covers the same elements. -/
 private def mergedLhs (target : String) (shape : List String) (a b : Json) : Json :=
   let lhs := if (derivativeNode a).isNone && (derivativeNode b).isSome then b else a
-  match derivativeNode lhs with
-  | some derivative =>
-    if !shape.isEmpty && (Regions.writesWhole a || Regions.writesWhole b)
-    then set derivative "args" (.arr [.str target]) else lhs
-  | none => lhs
+  if shape.isEmpty || !(Regions.writesWhole a || Regions.writesWhole b) then lhs
+  else match derivativeNode lhs with
+    | some derivative => set derivative "args" (.arr [.str target])
+    | none => .str target
 
 /-- `A`'s equations for one variable, which may be written region by region: each
 with its position among `A`'s equations and whether it took a merge. The merge
@@ -1116,11 +1115,10 @@ private def groupByTarget (equations : List Equation) : List Group :=
         | none => (groups.push [(i, equation, false)], places.insert name groups.size)
   groups.toList
 
-/-- Replace the last member that `accepts`; none when no member does. -/
-private def Group.replaceLast (group : Group) (accepts : Equation → Bool)
-    (f : Equation → Equation) : Option Group := do
-  let i ← (group.reverse.find? fun (_, equation, _) => accepts equation).map Prod.fst
-  return group.map fun member => if member.1 == i then (i, f member.2.1, true) else member
+/-- Replace the last member that `f` accepts; none when it accepts no member. -/
+private def Group.replaceLast (group : Group) (f : Equation → Option Equation) : Option Group := do
+  let (i, updated) ← group.reverse.findSome? fun (i, equation, _) => (f equation).map (i, ·)
+  return group.map fun member => if member.1 == i then (i, updated, true) else member
 
 open Esm.Coupling.Compose in
 private def applyCompose (indexSets : Entries) (roots : List String) (index : Nat) (flat : Flat) (entry : Json) :
@@ -1179,14 +1177,14 @@ private def applyCompose (indexSets : Entries) (roots : List String) (index : Na
         else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
       | none => onto.contributions
     let shape := shapes[target.dep]?.getD []
-    let merge (old : Equation) :=
-      { old with lhs := mergedLhs target.dep shape old.lhs onto.lhs }.withTerms (old.contributions ++ terms)
-    match old.replaceLast (Regions.sameCells indexSets shape renameLoops ·.lhs onto.lhs) merge with
+    let merge (old : Equation) : Option Equation := do
+      let ours ← Regions.withOwnLoops old.lhs old.rhs
+      let theirs ← Regions.withOwnLoops onto.lhs onto.rhs
+      guard (Regions.sameCells indexSets shape renameLoops ours theirs)
+      return { old with lhs := mergedLhs target.dep shape ours theirs }.withTerms (old.contributions ++ terms)
+    match old.replaceLast merge with
     | some merged => return merged
     | none =>
-      let algebraic (lhs : Json) := writesElements lhs && (derivativeNode lhs).isNone
-      if algebraic onto.lhs || old.any fun (_, equation, _) => algebraic equation.lhs then
-        throw (unsupported s!"coupling[{index}] merges an algebraic equation for elements of {target.dep}")
       throw ⟨"conflicting_derivative",
         s!"operator_compose({a} + {b}): {target.dep} is written over different index ranges"⟩
   let result ← composeTables (fun group => group.head?.bind (definitionTarget ·.2.1)) absorb a b
@@ -1210,7 +1208,9 @@ private def applyCompose (indexSets : Entries) (roots : List String) (index : Na
       ("detail", .str s!"{where_}: {names}")]]
   -- The bare-name fallback keeps the spelling of the side that is a state;
   -- two states are ambiguous (§4.7.1 step 3).
-  let observed := Std.HashSet.ofList (equations.filterMap fun equation => string? equation.lhs)
+  let observed := Std.HashSet.ofList (equations.filterMap fun equation => match writtenVariable equation.lhs with
+    | some (name, false) => some name
+    | _ => none)
   let unknowns := Std.HashSet.ofList (Variable.keys (flat.decls.filter (fun var => !var.isParameter)))
   let isState := fun name => unknowns.contains name && !observed.contains name
   let mut inverted : List (String × String) := []

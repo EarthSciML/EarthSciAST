@@ -40,7 +40,8 @@ Four forms name elements of an array without computing anything new:
   evaluated once per element (§9.6.11): `derivative_elementwise_application`;
 * an `operator_compose` adds the right-hand sides of two derivatives written per
   element (esm-libraries-spec §4.7.1): `compose_per_cell` and the five fixtures
-  named after it, one per way the two left-hand sides can be spelled.
+  named after it, one per way the two left-hand sides can be spelled, and of two
+  definitions, or a definition and a derivative: the `compose_definition*` fixtures.
 
 Rust and Python ran the six corpus documents here. Julia refused every one of
 them under both of its compilers: the shape ops reached its evaluator with a

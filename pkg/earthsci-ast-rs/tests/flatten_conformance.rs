@@ -681,3 +681,24 @@ fn rust_fetches_reaction_system_data_bindings() {
         flat.discrete_parameters.keys().collect::<Vec<_>>()
     );
 }
+
+/// Each region takes the equation that writes the same elements
+/// (esm-libraries-spec §4.7.1 step 3).
+#[test]
+fn definitions_in_regions_compose_region_by_region() {
+    let file = load_path(tests_dir().join("coupling/compose_definitions_regions.esm"));
+    let flat = flatten(&file.expect("loads")).expect("flattens");
+    let written = equations(&flat);
+    assert_eq!(written.len(), 2);
+    let element = serde_json::json!({
+        "lhs": {"op": "index", "args": ["A.w", 3]},
+        "rhs": {"op": "+", "args": [6, 30]},
+    });
+    for side in ["lhs", "rhs"] {
+        assert!(
+            json_eq(&written[1][side], &canon(&element[side])),
+            "{:?}",
+            written[1]
+        );
+    }
+}

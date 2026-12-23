@@ -12,9 +12,9 @@ using OrderedCollections: OrderedDict
 """
     lhs_dependent_variable(expr) -> Union{String, Nothing}
 
-Extract the dependent variable name from an equation LHS: `"x"` for `D(x, t)`,
-for the derivative of an element `D(x[k], t)`, for the per-cell form
-`faq{k}(D(x[k], t))`, and for a bare `VarExpr("x")`. Otherwise `nothing`.
+The variable an equation LHS defines or differentiates: `"x"` for `x` and
+`D(x, t)`, for an element `x[k]` or `D(x[k], t)` of either, and for either
+written per element, `faq{k}(…)`. Otherwise `nothing`.
 
 NOTE: this deliberately CONFLATES the differential (`D(x, t) = …`) and bare
 algebraic (`x = …`) equation forms — the operator_compose merge keys equations
@@ -24,13 +24,10 @@ match (e.g. state-ODE detection).
 """
 function lhs_dependent_variable(expr::ASTExpr)::Union{String, Nothing}
     expr isa VarExpr && return expr.name
-    d = _derivative_node(expr)
-    (d === nothing || isempty(d.args)) && return nothing
-    target = d.args[1]
-    if target isa OpExpr && target.op == "index" && !isempty(target.args)
-        target = target.args[1]
-    end
-    return target isa VarExpr ? target.name : nothing
+    expr isa OpExpr || return nothing
+    expr.op == "faq" && return expr.expr_body === nothing ? nothing : lhs_dependent_variable(expr.expr_body)
+    (expr.op in ("D", "index") && !isempty(expr.args)) || return nothing
+    return lhs_dependent_variable(expr.args[1])
 end
 
 # The `D` of a derivative equation's left-hand side `D(x)`, or of its per-cell
@@ -301,7 +298,9 @@ function _apply_operator_compose!(
     matches, authored, unmatched =
         _match_compose(expanded, a_name, b_names, inv_translate, shape_of, index_sets)
     _report_operator_compose_merge(entry, a_name, entry.systems[2], authored, unmatched)
-    renames_made, inverted = _compose_renames(matches, states, entry, a_name)
+    # An observed that materializes is in both tables, and has no initial condition.
+    is_state(name) = haskey(states, name) && !haskey(observeds, name)
+    renames_made, inverted = _compose_renames(matches, is_state, entry, a_name)
     merged = _merge_matches(expanded, matches, inverted, a_name, components, shape_of)
     if !isempty(renames_made)
         for (i, fe) in enumerate(merged)
@@ -321,11 +320,14 @@ function _apply_operator_compose!(
 end
 
 # One B equation matched to the A equation it merges into: their positions in
-# the expanded pool, B's dependent variable and the A one it matched, the
-# `translate` factor, and whether the bare-name fallback found it.
+# the expanded pool and their left-hand sides with their own loops, both in A's
+# spelling, B's dependent variable and the A one it matched, the `translate`
+# factor, and whether the bare-name fallback found it.
 struct _ComposeMatch
     b::Int
     a::Int
+    b_lhs::ASTExpr
+    a_lhs::ASTExpr
     b_dep::String
     target::String
     factor::Float64
@@ -401,11 +403,13 @@ function _match_compose(
             end
         end
         if haskey(a_index, target)
-            b_lhs = _rename_variables(fe.eq.lhs, Dict(b_dep => target))
-            shape = shape_of(target)
-            k = findfirst(j -> _same_cells(pool[j].eq.lhs, b_lhs, shape, index_sets), a_index[target])
+            b_lhs = _with_own_loops(_rename_variables(fe.eq.lhs, Dict(b_dep => target)), fe.eq.rhs)
+            a_lhss = [_with_own_loops(pool[j].eq.lhs, pool[j].eq.rhs) for j in a_index[target]]
+            k = b_lhs === nothing ? nothing : findfirst(a_lhss) do a_lhs
+                    a_lhs !== nothing && _same_cells(a_lhs, b_lhs, shape_of(target), index_sets)
+            end
             k === nothing && throw(_different_ranges(a_name, fe.owner, target))
-            push!(matches, _ComposeMatch(i, a_index[target][k], b_dep, target, factor, bare))
+            push!(matches, _ComposeMatch(i, a_index[target][k], b_lhs, a_lhss[k], b_dep, target, factor, bare))
         else
             push!(unmatched, b_dep)
         end
@@ -425,17 +429,15 @@ _different_ranges(a_name, b_name, target) = ConflictingDerivativeError(
     _merged_lhs(a_lhs, b_lhs, target, shaped) -> ASTExpr
 
 The left-hand side of two merged equations for `target` (esm-libraries-spec §4.7.1
-step 4): the derivative one, A's when both are. When one of them is for a whole
-variable that declares a shape, so is the merged one, `D(target)`: the other
-covers the same elements.
+step 4): the derivative one if there is one, A's when both or neither are. When
+one of them is for a whole variable that declares a shape, so is the merged one,
+`D(target)` or `target`: the other covers the same elements.
 """
 function _merged_lhs(a_lhs::ASTExpr, b_lhs::ASTExpr, target::String, shaped::Bool)::ASTExpr
     lhs = _derivative_node(a_lhs) === nothing && _derivative_node(b_lhs) !== nothing ? b_lhs : a_lhs
+    shaped && (_writes_whole_variable(a_lhs) || _writes_whole_variable(b_lhs)) || return lhs
     d = _derivative_node(lhs)
-    if d !== nothing && shaped && (_writes_whole_variable(a_lhs) || _writes_whole_variable(b_lhs))
-        return reconstruct(d; args = ASTExpr[VarExpr(target)])
-    end
-    return lhs
+    return d === nothing ? VarExpr(target) : reconstruct(d; args = ASTExpr[VarExpr(target)])
 end
 
 # esm-libraries-spec §4.7.1 step 4: the spelling each renaming match deletes,
@@ -444,7 +446,7 @@ end
 # (`_bare_name_owner`); those are returned again as `inverted`, A's spelling
 # => B's. Returns the whole map (renames to A first, in match order, then the
 # inverted ones) and `inverted`.
-function _compose_renames(matches::Vector{_ComposeMatch}, states, entry, a_name::String)
+function _compose_renames(matches::Vector{_ComposeMatch}, is_state, entry, a_name::String)
     to_a = OrderedDict{String, String}()
     bare = OrderedDict{String, String}()
     for m in matches
@@ -454,7 +456,7 @@ function _compose_renames(matches::Vector{_ComposeMatch}, states, entry, a_name:
     end
     inverted = OrderedDict{String, String}()
     for (b_dep, target) in bare
-        _bare_name_owner(states, entry, a_name, entry.systems[2], b_dep, target) == b_dep || continue
+        _bare_name_owner(is_state, entry, a_name, entry.systems[2], b_dep, target) == b_dep || continue
         inverted[target] = b_dep
         delete!(to_a, b_dep)
     end
@@ -489,8 +491,7 @@ function _merge_matches(
         append!(get!(extra, m.a, Contribution[]), cs)
         shape = shape_of(m.target)
         lhs[m.a] = _merged_lhs(
-            get(lhs, m.a, pool[m.a].eq.lhs), _rename_variables(b.eq.lhs, Dict(m.b_dep => m.target)),
-            m.target, shape !== nothing && !isempty(shape)
+            get(lhs, m.a, m.a_lhs), m.b_lhs, m.target, shape !== nothing && !isempty(shape)
         )
         consumed[m.b] = true
     end
@@ -608,7 +609,7 @@ function _retarget_pending_entry(entry::CouplingVariableMap, renames::AbstractDi
 end
 
 """
-    _bare_name_owner(states, entry, a_name, b_name, b_dep, target) -> String
+    _bare_name_owner(is_state, entry, a_name, b_name, b_dep, target) -> String
 
 Which spelling owns the quantity a bare-name match unified (esm-libraries-spec
 §4.7.1 step 3)?
@@ -636,15 +637,14 @@ deletes one of the two names, so the question is which of them survives:
     (`systems[1]`'s spelling) stands.
 """
 function _bare_name_owner(
-        states::OrderedDict{String, ModelVariable},
+        is_state,
         entry::CouplingOperatorCompose,
         a_name::AbstractString,
         b_name::AbstractString,
         b_dep::AbstractString,
         target::AbstractString
     )::String
-    b_state = haskey(states, b_dep)
-    a_state = haskey(states, target)
+    b_state, a_state = is_state(b_dep), is_state(target)
     if b_state && a_state
         throw(
             OperatorComposeAmbiguousBareNameError(

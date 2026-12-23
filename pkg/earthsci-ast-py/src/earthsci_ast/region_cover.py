@@ -22,6 +22,7 @@ from itertools import pairwise
 from typing import Any
 
 from .classification import _args, _field, _is_time_derivative, _op, _slot
+from .esm_types import ExprNode
 from .expr_walk import walk
 from .substitute import substitute
 
@@ -157,6 +158,34 @@ def _range_extent(spec: Any, index_sets: dict[str, Any]) -> Axis | None:
         size = _interval_size(index_sets.get(spec["from"]))
         return None if size is None else (1, size, 1)
     return None
+
+
+def with_own_loops(lhs: Any, rhs: Any) -> Any:
+    """``lhs`` with its loops written on it, or ``None`` when it has none to
+    write. The subscripts of a bare-index definition ``index(u, k…) ~ faq{k…}(…)``
+    are bound by its right-hand side (esm-spec §6.3.1), so its left-hand side alone
+    is ``faq{k…}(index(u, k…))``. Any other form is already complete, unless a
+    subscript reads a loop symbol, a name with no dot, that nothing binds this way."""
+    args = _args(lhs)
+    if _op(lhs) != "index" or not any(
+        isinstance(node, str) and "." not in node for sub in args[1:] for node in walk(sub)
+    ):
+        return lhs
+    ranges = _slot(rhs, "ranges", "ranges") or {}
+    if (
+        _op(rhs) != "faq"
+        or not isinstance(args[0], str)
+        or args[1:] != list(_slot(rhs, "output_idx", "output_idx") or [])
+        or not all(isinstance(s, str) and s in ranges for s in args[1:])
+    ):
+        return None
+    return ExprNode(
+        op="faq",
+        args=[],
+        output_idx=list(args[1:]),
+        ranges={s: ranges[s] for s in args[1:]},
+        expr=lhs,
+    )
 
 
 def same_cells(a: Any, b: Any, shape: list[str] | None, index_sets: dict[str, Any]) -> bool:

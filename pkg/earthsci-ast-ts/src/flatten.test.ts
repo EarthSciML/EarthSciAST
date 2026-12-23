@@ -998,3 +998,11 @@ it('names a doubly-defined unknown and both its equations', () => {
   expect(err.message).toContain('`(dif M"."x)/(dif t) ~ M"."k`')
   expect(err.message).toContain('and by `M"."x ~ M"."k dot 3`')
 })
+
+it('composes definitions written in regions region by region (§4.7.1 step 3)', () => {
+  const flat = flatten(loadPath(fixturesDir('coupling', 'compose_definitions_regions.esm')))
+  expect(flat.equations).toHaveLength(2)
+  const element = flat.equations[1]!
+  expect(sameExpr(element.lhs, { op: 'index', args: ['A.w', 3] })).toBe(true)
+  expect(sameExpr(element.rhs, { op: '+', args: [6, 30] })).toBe(true)
+})

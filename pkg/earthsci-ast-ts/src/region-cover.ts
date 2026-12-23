@@ -214,6 +214,40 @@ function faqRegion(
 type IndexSets = Readonly<Record<string, unknown>>
 
 /**
+ * `lhs` with its loops written on it, or `undefined` when it has none to write.
+ * The subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound
+ * by its right-hand side (esm-spec §6.3.1), so its left-hand side alone is
+ * `faq{k…}(index(u, k…))`. Any other form is already complete, unless a subscript
+ * reads a loop symbol, a name with no dot, that nothing binds this way.
+ */
+export function withOwnLoops(lhs: Expression, rhs: Expression): Expression | undefined {
+  if (!isExprNode(lhs) || lhs.op !== 'index') return lhs
+  const [operand, ...subscripts] = lhs.args ?? []
+  if (!subscripts.some(readsLoopSymbol)) return lhs
+  if (!isExprNode(rhs) || rhs.op !== 'faq' || typeof operand !== 'string') return undefined
+  const { output_idx, ranges } = rhs
+  if (output_idx?.length !== subscripts.length || ranges === undefined) return undefined
+  const own: [string, unknown][] = []
+  for (const [axis, s] of subscripts.entries()) {
+    if (typeof s !== 'string' || output_idx[axis] !== s || !(s in ranges)) return undefined
+    own.push([s, (ranges as Record<string, unknown>)[s]])
+  }
+  return {
+    op: 'faq',
+    args: [],
+    output_idx: [...output_idx],
+    ranges: Object.fromEntries(own),
+    expr: lhs,
+  } as Expression
+}
+
+/** Whether `subscript` reads a name with no dot. In a flattened equation a declared name has one. */
+function readsLoopSymbol(subscript: Expression): boolean {
+  if (typeof subscript === 'string') return !subscript.includes('.')
+  return isExprNode(subscript) && (subscript.args ?? []).some(readsLoopSymbol)
+}
+
+/**
  * Whether the left-hand sides `a` and `b` write the same elements of one
  * variable in the same loops, so their right-hand sides add element by element
  * (esm-libraries-spec §4.7.1 step 3).

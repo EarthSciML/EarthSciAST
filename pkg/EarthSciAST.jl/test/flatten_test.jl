@@ -1793,3 +1793,12 @@ end
             occursin("'$endpoint'", sprint(showerror, err))
     end
 end
+
+@testset "definitions in regions compose region by region (§4.7.1 step 3)" begin
+    path = joinpath(@__DIR__, "..", "..", "..", "tests", "coupling", "compose_definitions_regions.esm")
+    flat = EarthSciAST.flatten(EarthSciAST.load_path(path))
+    @test length(flat.equations) == 2
+    element = flat.equations[2]
+    @test EarthSciAST.serialize_expression(element.lhs) == Dict("op" => "index", "args" => Any["A.w", 3])
+    @test EarthSciAST.serialize_expression(element.rhs) == Dict("op" => "+", "args" => Any[6, 30])
+end

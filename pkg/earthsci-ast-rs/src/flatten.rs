@@ -5282,23 +5282,21 @@ fn apply_coupling_entry(
     Ok(())
 }
 
-/// The dependent variable an equation defines, for `operator_compose` matching
-/// (esm-libraries-spec §4.7.1 step 1).
-///
-/// `D(x, t)` yields `x`; a bare-variable LHS yields itself; the `index` /
-/// `faq` shells peel to the variable they write. An LHS that is a
-/// composite expression (an algebraic constraint, an `ic` seed) defines no
-/// single variable and yields `None`, so it never participates in a match and
-/// is preserved unchanged by step 5.
-///
-/// Delegates to the crate's canonical [`crate::classification::lhs_form`]
-/// rather than re-deriving the shapes, matching the oracle's
-/// `_lhs_dependent_var`.
-fn compose_dependent(lhs: &Expr) -> Option<String> {
-    match crate::classification::lhs_form(lhs) {
-        crate::classification::LhsForm::Derivative(name)
-        | crate::classification::LhsForm::Bare(name) => Some(name),
-        crate::classification::LhsForm::Expression => None,
+/// The variable an equation's left-hand side defines or differentiates, for
+/// `operator_compose` matching (esm-libraries-spec §4.7.1 step 1): `x` for `x`
+/// and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of either, and either written
+/// per element, `faq{k}(…)`. An algebraic constraint or an `ic` seed defines no
+/// single variable, never takes part in a match, and is preserved by step 5.
+fn compose_dependent(lhs: &Expr) -> Option<&str> {
+    match lhs {
+        Expr::Variable(name) => Some(name),
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+            compose_dependent(node.expr.as_deref()?)
+        }
+        Expr::Operator(node) if matches!(node.op.as_str(), "D" | "index") => {
+            compose_dependent(node.args.first()?)
+        }
+        _ => None,
     }
 }
 
@@ -5316,43 +5314,48 @@ fn derivative_node(lhs: &Expr) -> Option<&ExpressionNode> {
 
 /// The one of A's equations at `positions`, all for the variable of `b_lhs`,
 /// that B's equation is added to (esm-libraries-spec §4.7.1 step 3): the last
-/// that writes the same elements in the same loops. Two definitions, neither of
-/// them a derivative, are matched by the variable alone.
-fn position_writing_the_same_cells(
+/// that writes the same elements in the same loops. Its position and the two
+/// left-hand sides, each with its own loops.
+fn sides_writing_the_same_cells(
     a_equations: &[FlatEq],
     positions: &[usize],
-    b_lhs: &Expr,
+    (b_lhs, b_rhs): (&Expr, &Expr),
     shape: Option<&[String]>,
     index_sets: &IndexMap<String, crate::types::IndexSet>,
-) -> Option<usize> {
+) -> Option<(usize, Expr, Expr)> {
+    use crate::region_cover::{same_cells, with_own_loops};
     let size = |set: &str| interval_size(index_sets, set);
-    positions.iter().rev().copied().find(|&i| {
-        let a_lhs = &a_equations[i].eq.lhs;
-        (derivative_node(a_lhs).is_none() && derivative_node(b_lhs).is_none())
-            || crate::region_cover::same_cells(a_lhs, b_lhs, shape, &size)
+    let b_side = with_own_loops(b_lhs, b_rhs)?;
+    positions.iter().rev().find_map(|&i| {
+        let a = &a_equations[i].eq;
+        let a_side = with_own_loops(&a.lhs, &a.rhs)?;
+        same_cells(&a_side, &b_side, shape, &size)
+            .then(|| (i, a_side.into_owned(), b_side.clone().into_owned()))
     })
 }
 
 /// The left-hand side of two merged equations for `target` (esm-libraries-spec
-/// §4.7.1 step 4): the derivative one, A's when both are. When one of them is
-/// for a whole variable that declares a shape, so is the merged one,
-/// `D(target)`: the other covers the same elements.
-fn merged_lhs(a_lhs: &Expr, b_lhs: &Expr, target: &str, shaped: bool) -> Expr {
+/// §4.7.1 step 4): the derivative one if there is one, A's when both or neither
+/// are. When one of them is for a whole variable that declares a shape, so is the
+/// merged one, `D(target)` or `target`: the other covers the same elements.
+fn merged_lhs(a_lhs: Expr, b_lhs: Expr, target: &str, shaped: bool) -> Expr {
     use crate::region_cover::writes_whole_variable;
-    let lhs = match (derivative_node(a_lhs), derivative_node(b_lhs)) {
-        (None, Some(_)) => b_lhs,
-        _ => a_lhs,
+    let whole = shaped && (writes_whole_variable(&a_lhs) || writes_whole_variable(&b_lhs));
+    let lhs = if derivative_node(&a_lhs).is_none() && derivative_node(&b_lhs).is_some() {
+        b_lhs
+    } else {
+        a_lhs
     };
-    match derivative_node(lhs) {
-        Some(derivative)
-            if shaped && (writes_whole_variable(a_lhs) || writes_whole_variable(b_lhs)) =>
-        {
-            Expr::operator(ExpressionNode {
-                args: vec![Expr::Variable(target.to_string())],
-                ..derivative.clone()
-            })
-        }
-        _ => lhs.clone(),
+    if !whole {
+        return lhs;
+    }
+    let target = Expr::Variable(target.to_string());
+    match derivative_node(&lhs) {
+        Some(derivative) => Expr::operator(ExpressionNode {
+            args: vec![target],
+            ..derivative.clone()
+        }),
+        None => target,
     }
 }
 
@@ -5579,7 +5582,7 @@ fn apply_operator_compose(
     let mut a_index: IndexMap<String, Vec<usize>> = IndexMap::new();
     for (i, FlatEq { eq, .. }) in per_system[a_idx].equations.iter().enumerate() {
         if let Some(dep) = compose_dependent(&eq.lhs) {
-            a_index.entry(dep).or_default().push(i);
+            a_index.entry(dep.to_string()).or_default().push(i);
         }
     }
 
@@ -5604,7 +5607,7 @@ fn apply_operator_compose(
     let mut authored = 0_usize;
     let mut unmatched: Vec<String> = Vec::new();
     for b_fe in b_equations {
-        let Some(b_dep) = compose_dependent(&b_fe.eq.lhs) else {
+        let Some(b_dep) = compose_dependent(&b_fe.eq.lhs).map(str::to_string) else {
             surviving.push(b_fe);
             continue;
         };
@@ -5642,10 +5645,10 @@ fn apply_operator_compose(
             std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
         let b_lhs = crate::substitute::substitute(&b_fe.eq.lhs, &subs);
         let shape = declared_shape(per_system, &target);
-        let Some(i) = position_writing_the_same_cells(
+        let Some((i, a_side, b_side)) = sides_writing_the_same_cells(
             &per_system[a_idx].equations,
             positions,
-            &b_lhs,
+            (&b_lhs, &b_fe.eq.rhs),
             shape.as_deref(),
             index_sets,
         ) else {
@@ -5699,8 +5702,8 @@ fn apply_operator_compose(
         // Step 4: "the final equation for variable x has the original LHS:
         // D(x, t)", spelled in A's name (which the ownership rule below may
         // still retarget).
-        let a_lhs = &mut per_system[a_idx].equations[i].eq.lhs;
-        *a_lhs = merged_lhs(a_lhs, &b_lhs, &target, shape.is_some());
+        per_system[a_idx].equations[i].eq.lhs =
+            merged_lhs(a_side, b_side, &target, shape.is_some());
         merged_positions.insert(i);
         if target != b_dep {
             if is_bare_match {
@@ -5834,7 +5837,7 @@ fn is_state_var(per_system: &[SystemBlock], dep: &str) -> bool {
     per_system
         .iter()
         .find(|b| b.name == root)
-        .is_some_and(|b| b.state_vars.contains_key(dep))
+        .is_some_and(|b| b.state_vars.contains_key(dep) && !b.observed_vars.contains_key(dep))
 }
 
 /// Which spelling owns the quantity a bare-name match unified?
@@ -6024,8 +6027,8 @@ fn reattribute_merged_equations(
         let owner = if merged_positions.contains(&i) {
             compose_dependent(&eq.eq.lhs).map(|dep| {
                 dep.split_once('.')
-                    .map(|(root, _)| root.to_string())
-                    .unwrap_or(dep)
+                    .map_or(dep, |(root, _)| root)
+                    .to_string()
             })
         } else {
             None

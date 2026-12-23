@@ -1222,37 +1222,20 @@ func namespaceJoinNames(join []any, binders, rangeSets map[string]bool, prefix s
 	return out
 }
 
-// lhsDependentVar returns the dependent variable an equation LHS names:
-// `D(v, t)` and `D(index(v, …), t)` yield v, a bare name yields itself, and an
-// `faq` yields its body's. An expression LHS (an algebraic constraint)
-// names no single variable and yields "".
+// lhsDependentVar is the variable an equation's left-hand side defines or
+// differentiates: x for `x` and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of
+// either, and either written per element, `faq{k}(…)`. It is "" for any other
+// form, such as an algebraic constraint.
 func lhsDependentVar(lhs Expression) string {
 	if s, ok := lhs.(string); ok {
 		return s
 	}
 	node, ok := asExprNode(lhs)
-	if !ok {
-		return ""
-	}
-	if node.Op == OpDerivative && len(node.Args) > 0 {
-		inner := node.Args[0]
-		if s, ok := inner.(string); ok {
-			return s
-		}
-		if in, ok := asExprNode(inner); ok {
-			if in.Op == OpDerivative && len(in.Args) > 0 {
-				return lhsDependentVar(in)
-			}
-			if in.Op == "index" && len(in.Args) > 0 {
-				if s, ok := in.Args[0].(string); ok {
-					return s
-				}
-			}
-		}
-		return ""
-	}
-	if node.Op == "faq" && node.Expr != nil {
+	switch {
+	case ok && node.Op == "faq":
 		return lhsDependentVar(node.Expr)
+	case ok && (node.Op == OpDerivative || node.Op == "index") && len(node.Args) > 0:
+		return lhsDependentVar(node.Args[0])
 	}
 	return ""
 }
@@ -2259,37 +2242,46 @@ func renameBindings(renames map[string]string) map[string]Expression {
 	return bindings
 }
 
-// positionWritingTheSameCells is the one of A's equations at positions, all for
+// sidesWritingTheSameCells picks the one of A's equations at positions, all for
 // the variable of bLHS, that B's equation is added to (esm-libraries-spec §4.7.1
-// step 3): the last that writes the same elements in the same loops.
-func positionWritingTheSameCells(aEquations []FlattenedEquation, positions []int, bLHS Expression,
-	shape []string, sizes map[string]int64) (int, bool) {
+// step 3): the last that writes the same elements in the same loops. It returns
+// its position and the two left-hand sides, each with its own loops.
+func sidesWritingTheSameCells(aEquations []FlattenedEquation, positions []int, bLHS, bRHS Expression,
+	shape []string, sizes map[string]int64) (i int, aSide, bSide Expression, ok bool) {
+	bSide, ok = withOwnLoops(bLHS, bRHS)
+	if !ok {
+		return 0, nil, nil, false
+	}
 	for _, i := range slices.Backward(positions) {
-		if sameCells(aEquations[i].LHS, bLHS, shape, sizes) {
-			return i, true
+		aSide, ok := withOwnLoops(aEquations[i].LHS, aEquations[i].RHS)
+		if ok && sameCells(aSide, bSide, shape, sizes) {
+			return i, aSide, bSide, true
 		}
 	}
-	return 0, false
+	return 0, nil, nil, false
 }
 
 // mergedLHS is the left-hand side of two merged equations for target
-// (esm-libraries-spec §4.7.1 step 4): the derivative one, A's when both are. When
-// one of them is for a whole variable that declares a shape, so is the merged
-// one, `D(target)`: the other covers the same elements.
+// (esm-libraries-spec §4.7.1 step 4): the derivative one if there is one, A's when
+// both or neither are. When one of them is for a whole variable that declares a
+// shape, so is the merged one, `D(target)` or `target`: the other covers the same
+// elements.
 func mergedLHS(aLHS, bLHS Expression, target string, shape []string) Expression {
 	lhs := aLHS
 	derivative, ok := derivativeNode(aLHS)
 	if !ok {
-		if derivative, ok = derivativeNode(bLHS); !ok {
-			return aLHS
+		if derivative, ok = derivativeNode(bLHS); ok {
+			lhs = bLHS
 		}
-		lhs = bLHS
 	}
-	if len(shape) > 0 && (writesWholeVariable(aLHS) || writesWholeVariable(bLHS)) {
-		derivative.Args = []any{target}
-		return derivative
+	if len(shape) == 0 || (!writesWholeVariable(aLHS) && !writesWholeVariable(bLHS)) {
+		return lhs
 	}
-	return lhs
+	if !ok {
+		return target
+	}
+	derivative.Args = []any{target}
+	return derivative
 }
 
 // declaredShape is the shape the component that declares name gives it, or nil.
@@ -2401,7 +2393,7 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		rename := map[string]Expression{bDep: targetDep}
 		shape := declaredShape(components, targetDep)
 		bLHS := substituteExpr(bEq.LHS, rename)
-		i, ok := positionWritingTheSameCells(a.equations, positions, bLHS, shape, sizes)
+		i, aSide, bSide, ok := sidesWritingTheSameCells(a.equations, positions, bLHS, bEq.RHS, shape, sizes)
 		if !ok {
 			return nil, &ConflictingDerivativeError{Message: fmt.Sprintf(
 				"operator_compose(%s + %s): the equations of %s and %s for '%s' are over different index ranges, "+
@@ -2438,7 +2430,7 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 			}}
 		}
 		merged := append(append([]Contribution(nil), aEq.contributionList()...), bContribs...)
-		a.equations[i] = equationFrom(aEq, merged, mergedLHS(aEq.LHS, bLHS, targetDep, shape))
+		a.equations[i] = equationFrom(aEq, merged, mergedLHS(aSide, bSide, targetDep, shape))
 		mergedPositions[i] = true
 		if targetDep != bDep {
 			if _, seen := mergedAway[bDep]; !seen {
@@ -2563,7 +2555,7 @@ func isStateVar(components map[string]*componentSystem, dep string) bool {
 	if !ok {
 		return false
 	}
-	return comp.stateVars.has(dep)
+	return comp.stateVars.has(dep) && !comp.observed.has(dep)
 }
 
 // bareNameOwner returns which spelling owns the quantity a bare-name match

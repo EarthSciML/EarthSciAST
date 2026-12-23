@@ -2,7 +2,46 @@ package esm
 
 import (
 	"slices"
+	"strings"
 )
+
+// withOwnLoops is lhs with its loops written on it; ok is false when it has none
+// to write. The subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)`
+// are bound by its right-hand side (esm-spec §6.3.1), so its left-hand side alone
+// is `faq{k…}(index(u, k…))`. Any other form is already complete, unless a
+// subscript reads a loop symbol, a name with no dot, that nothing binds this way.
+func withOwnLoops(lhs, rhs Expression) (own Expression, ok bool) {
+	node, isNode := asExprNode(lhs)
+	if !isNode || node.Op != "index" || len(node.Args) == 0 ||
+		!slices.ContainsFunc(node.Args[1:], readsLoopSymbol) {
+		return lhs, true
+	}
+	faq, isNode := asExprNode(rhs)
+	_, direct := node.Args[0].(string)
+	if !isNode || faq.Op != "faq" || !direct || !slices.Equal(faq.OutputIdx, node.Args[1:]) {
+		return nil, false
+	}
+	ranges := map[string]any{}
+	for _, raw := range faq.OutputIdx {
+		s, isName := raw.(string)
+		r, declared := faq.Ranges[s]
+		if !isName || !declared {
+			return nil, false
+		}
+		ranges[s] = r
+	}
+	return ExprNode{Op: "faq", Args: []any{}, OutputIdx: faq.OutputIdx, Ranges: ranges, Expr: lhs}, true
+}
+
+// readsLoopSymbol reports whether subscript reads a name with no dot. In a
+// flattened equation a declared name has one.
+func readsLoopSymbol(subscript any) bool {
+	if s, ok := subscript.(string); ok {
+		return !strings.Contains(s, ".")
+	}
+	node, ok := asExprNode(subscript)
+	return ok && slices.ContainsFunc(node.Args, readsLoopSymbol)
+}
 
 // sameCells reports whether the left-hand sides a and b write the same elements
 // of one variable in the same loops, so their right-hand sides add element by
