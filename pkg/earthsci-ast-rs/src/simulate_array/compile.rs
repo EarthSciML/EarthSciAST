@@ -1080,7 +1080,7 @@ impl ArrayCompiled {
 
         // (6)+(6b) Build the dependency-ordered observed algebraic rules,
         // MOVING each declared observed's body expression out of the model.
-        let mut observed_rules = build_observed_rules(
+        let observed_rules = build_observed_rules(
             &mut model_owned,
             &observed_names,
             &eliminated,
@@ -1125,14 +1125,8 @@ impl ArrayCompiled {
 
         // (7)+(7b)+(8) Build the RHS rules, cover held-at-ic slots, and
         // validate that every state slot has a defining equation.
-        let (rhs_rules, rhs_same_row_key_columns) = build_rhs_rules(
-            model,
-            &slots,
-            &held_at_ic,
-            &ops,
-            &array_axes,
-            &mut observed_rules,
-        )?;
+        let (rhs_rules, rhs_same_row_key_columns) =
+            build_rhs_rules(model, &slots, &held_at_ic, &ops, &array_axes)?;
         let held_at_ic_names = held_at_ic.clone();
 
         let SlotTables {
@@ -4172,7 +4166,6 @@ fn lower_algebraic_body(
         array_axes,
         Some(&plan),
         &loops,
-        None,
         &mut ArrayProducerRefs::new(Instances::empty()),
     );
     Ok(AlgebraicRule::ArrayLoop {
@@ -4359,7 +4352,6 @@ fn lift_by_name(
         array_axes,
         Some(&plan),
         &loops,
-        None,
         &mut ArrayProducerRefs::new(ops),
     );
     let ranges = loops
@@ -4398,7 +4390,6 @@ fn build_rhs_rules(
     held_at_ic: &HashSet<String>,
     ops: &Instances,
     array_axes: &HashMap<String, Vec<String>>,
-    observed: &mut Vec<AlgebraicRule>,
 ) -> Result<(Vec<RhsRule>, Vec<String>), CompileError> {
     let var_shapes = &slots.var_shapes;
     let mut rhs_rules: Vec<RhsRule> = Vec::new();
@@ -4435,7 +4426,6 @@ fn build_rhs_rules(
                     &mut covered_slots,
                     &mut rhs_rules,
                     ops,
-                    observed,
                 )?,
             }
             continue;
@@ -4542,7 +4532,6 @@ fn lower_bare_derivative(
     covered_slots: &mut SlotCoverage,
     rhs_rules: &mut Vec<RhsRule>,
     ops: &Instances,
-    observed: &mut Vec<AlgebraicRule>,
 ) -> Result<(), CompileError> {
     let shape = var_shapes
         .get(&var)
@@ -4576,12 +4565,7 @@ fn lower_bare_derivative(
         lower_wholearray_producer_lift(
             var,
             rhs,
-            DerivativeLift {
-                shape: &shape,
-                model,
-                observed,
-                lazy: false,
-            },
+            &shape,
             target_axes,
             array_axes,
             covered_slots,
@@ -4603,12 +4587,34 @@ fn lower_bare_derivative(
     Ok(())
 }
 
-fn aligned_faq<'a>(
-    node: &'a ExpressionNode,
+/// Whole-array `D(var) = <rhs containing a lowered stencil>`
+/// (an array-PRODUCING `makearray`/`faq` in elementwise
+/// position, the form a §9.6.3 discretization rewrite emits):
+/// lift to the per-cell `faq` (ArrayLoop) form the derivative partition
+/// consumes. An aligned top-level `faq` supplies the output loop. Other
+/// expressions loop over the declared shape and gather each array leaf and
+/// producer per cell via `index(node, loops…)`. This is the loop-form
+/// analog of the Julia `_lift_wholearray_deriv_equations`
+/// (shape_promotion.jl) and keeps the rule eligible for the
+/// vectorized whole-array fast path (ess-bdm).
+#[allow(clippy::too_many_arguments)]
+fn lower_wholearray_producer_lift(
+    var: String,
+    rhs: &Expr,
     shape: &VarShape,
-) -> Option<super::eval::ArrayOpSpec<'a>> {
-    let spec = super::eval::faq_spec(node)?;
-    (spec.ranges.len() == shape.shape.len()
+    target_axes: Option<&[String]>,
+    array_axes: &HashMap<String, Vec<String>>,
+    covered_slots: &mut SlotCoverage,
+    rhs_rules: &mut Vec<RhsRule>,
+    producers: &mut ArrayProducerRefs<'_>,
+) -> Result<(), CompileError> {
+    // A top-level FAQ already supplies the derivative's output loop when its
+    // positional array matches the destination. Keep its contraction in that
+    // loop so each output cell is evaluated once.
+    if let Expr::Operator(node) = rhs
+        && is_faq_op(&node.op)
+        && let Some(spec) = super::eval::faq_spec(node)
+        && spec.ranges.len() == shape.shape.len()
         && spec
             .idx_names
             .iter()
@@ -4618,45 +4624,7 @@ fn aligned_faq<'a>(
             |((&(lo, hi), &origin), &extent)| {
                 lo == 1 && origin == 1 && usize::try_from(hi) == Ok(extent)
             },
-        ))
-    .then_some(spec)
-}
-
-struct DerivativeLift<'a> {
-    shape: &'a VarShape,
-    model: &'a Model,
-    observed: &'a mut Vec<AlgebraicRule>,
-    lazy: bool,
-}
-
-/// Whole-array `D(var) = <rhs containing a lowered stencil>`
-/// (an array-PRODUCING `makearray`/`faq` in elementwise
-/// position, the form a §9.6.3 discretization rewrite emits):
-/// lift to the per-cell `faq` (ArrayLoop) form the derivative partition
-/// consumes. An aligned top-level `faq` supplies the output loop. Other
-/// expressions loop over the declared shape, projecting aligned FAQ operands
-/// onto the cell and gathering other arrays via `index`. This is the loop-form
-/// analog of the Julia `_lift_wholearray_deriv_equations`
-/// (shape_promotion.jl) and keeps the rule eligible for the
-/// vectorized whole-array fast path (ess-bdm).
-#[allow(clippy::too_many_arguments)]
-fn lower_wholearray_producer_lift(
-    var: String,
-    rhs: &Expr,
-    mut lift: DerivativeLift<'_>,
-    target_axes: Option<&[String]>,
-    array_axes: &HashMap<String, Vec<String>>,
-    covered_slots: &mut SlotCoverage,
-    rhs_rules: &mut Vec<RhsRule>,
-    producers: &mut ArrayProducerRefs<'_>,
-) -> Result<(), CompileError> {
-    let shape = lift.shape;
-    // A top-level FAQ already supplies the derivative's output loop when its
-    // positional array matches the destination. Keep its contraction in that
-    // loop so each output cell is evaluated once.
-    if let Expr::Operator(node) = rhs
-        && is_faq_op(&node.op)
-        && let Some(spec) = aligned_faq(node, shape)
+        )
     {
         let total = shape.shape.iter().copied().product::<usize>().max(1);
         covered_slots.insert_range(shape.flat_offset, total);
@@ -4675,19 +4643,7 @@ fn lower_wholearray_producer_lift(
         return Ok(());
     }
     let ndim = shape.shape.len();
-    let mut used = HashSet::new();
-    if let Expr::Operator(node) = rhs {
-        names_bound_or_read(node, &mut used);
-    }
-    let loops: Vec<String> = (0..ndim)
-        .map(|d| {
-            let mut name = format!("_lp{d}_{var}");
-            while used.contains(&name) {
-                name.insert(0, '_');
-            }
-            name
-        })
-        .collect();
+    let loops: Vec<String> = (0..ndim).map(|d| format!("_lp{d}_{var}")).collect();
     let output_ranges: Vec<(i64, i64)> = shape
         .shape
         .iter()
@@ -4696,14 +4652,7 @@ fn lower_wholearray_producer_lift(
         .collect();
     let lhs_idx_exprs: Vec<Expr> = loops.iter().map(|l| Expr::Variable(l.clone())).collect();
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, false)?;
-    let body = index_array_leaves_by_loops(
-        rhs,
-        array_axes,
-        Some(&plan),
-        &loops,
-        Some(&mut lift),
-        producers,
-    );
+    let body = index_array_leaves_by_loops(rhs, array_axes, Some(&plan), &loops, producers);
     let total = shape.shape.iter().copied().product::<usize>().max(1);
     covered_slots.insert_range(shape.flat_offset, total);
     rhs_rules.push(RhsRule::ArrayLoop {
@@ -6565,7 +6514,6 @@ fn index_array_leaves_by_loops(
     array_axes: &HashMap<String, Vec<String>>,
     plan: Option<&GatherPlan>,
     loops: &[String],
-    mut derivative: Option<&mut DerivativeLift<'_>>,
     producers: &mut ArrayProducerRefs<'_>,
 ) -> Expr {
     let wrap = |target: Expr, ix: Vec<&String>| {
@@ -6599,71 +6547,6 @@ fn index_array_leaves_by_loops(
                 return wrap(expr.clone(), loops.iter().collect());
             }
             if is_array_producer(node) {
-                if is_faq_op(&node.op)
-                    && let Some(lift) = derivative
-                    && let Some(spec) = aligned_faq(node, lift.shape)
-                {
-                    // Gates and scan windows need their output axes, including
-                    // for the fold direction of a non-sweepable reverse window.
-                    let window = matches!((&spec.contract_names[..], spec.filter),
-                        ([j], Some(f)) if super::eval::scan_window(spec.idx_names, j, f).is_some());
-                    if window || spec.join.is_some_and(|j| !j.is_empty()) {
-                        // A conditional arm must not run before its guard.
-                        if lift.lazy {
-                            return wrap(expr.clone(), loops.iter().collect());
-                        }
-                        let mut name = format!("_rhs_faq_{}", lift.observed.len());
-                        while lift.model.variables.contains_key(&name)
-                            || lift.observed.iter().any(|r| observed_rule_var(r) == &name)
-                        {
-                            name.insert(0, '_');
-                        }
-                        lift.observed.push(AlgebraicRule::Scalar {
-                            var: name.clone(),
-                            body: Arc::new(expr.clone()),
-                            declared_shape: None,
-                            data_shaped: None,
-                        });
-                        return wrap(Expr::Variable(name), loops.iter().collect());
-                    }
-                    // Keep output axes available for equality scatter. A scalar
-                    // reduction per cell would scan the entire contracted box.
-                    if spec.filter.is_some() && !spec.contract_names.is_empty() {
-                        return wrap(expr.clone(), loops.iter().collect());
-                    }
-                    if !node.args.iter().all(|a| matches!(a, Expr::Variable(_))) {
-                        return wrap(expr.clone(), loops.iter().collect());
-                    }
-                    let rename = |name: &str| {
-                        spec.idx_names
-                            .iter()
-                            .position(|n| n == name)
-                            .map(|i| loops[i].clone())
-                    };
-                    if spec.contract_names.is_empty() && spec.filter.is_none() {
-                        return crate::binders::rename_free_names(
-                            spec.body,
-                            Binders::LOOP,
-                            &rename,
-                        );
-                    }
-                    let mut scalar = ExpressionNode::clone(node);
-                    scalar.output_idx = Some(Vec::new());
-                    if let Some(ranges) = &mut scalar.ranges {
-                        ranges.retain(|name, _| !spec.idx_names.contains(name));
-                        if ranges
-                            .values()
-                            .any(|r| matches!(r, crate::types::RangeSpec::RaggedDyn { .. }))
-                        {
-                            return wrap(expr.clone(), loops.iter().collect());
-                        }
-                    }
-                    return crate::binders::rename_free_names(
-                        &Expr::operator(scalar),
-                        Binders::LOOP,
-                        &rename,
-                    );
-                }
                 let target = if node.op == "makearray" {
                     Expr::operator(inline_region_aggregates(node, loops))
                 } else {
@@ -6682,26 +6565,7 @@ fn index_array_leaves_by_loops(
             out.args = node
                 .args
                 .iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    let mut child = derivative
-                        .as_deref_mut()
-                        .filter(|_| child_plan.is_some())
-                        .map(|lift| DerivativeLift {
-                            shape: lift.shape,
-                            model: lift.model,
-                            observed: lift.observed,
-                            lazy: lift.lazy || (i > 0 && node.op == "ifelse"),
-                        });
-                    index_array_leaves_by_loops(
-                        a,
-                        array_axes,
-                        child_plan,
-                        loops,
-                        child.as_mut(),
-                        producers,
-                    )
-                })
+                .map(|a| index_array_leaves_by_loops(a, array_axes, child_plan, loops, producers))
                 .collect();
             Expr::operator(out)
         }
@@ -8679,53 +8543,9 @@ mod same_row_key_column_tests {
     use super::*;
     use serde_json::json;
 
-    fn scaled_derivative(faq: serde_json::Value, state: &[f64]) -> (Vec<f64>, u64) {
-        let model: Model = serde_json::from_value(json!({
-            "variables": {"u": {"type": "unknown", "shape": ["cells"], "default": 0}},
-            "equations": [{
-                "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
-                "rhs": {"op": "*", "args": [2, faq]}
-            }]
-        }))
-        .unwrap();
-        let sets =
-            serde_json::from_value(json!({"cells": {"kind": "interval", "size": state.len()}}))
-                .unwrap();
-        let compiled = ArrayCompiled::from_model_with_arrays(&model, &sets, None).unwrap();
-        let before = super::super::per_cell_cells();
-        let (dy, _) = compiled.debug_eval_rhs(state, 0.0, &HashMap::new());
-        (dy, super::super::per_cell_cells() - before)
-    }
-
-    #[test]
-    fn scaled_join_walks_each_output_once() {
-        let faq = json!({"op":"faq", "args":[], "output_idx":["i"],
-            "ranges":{"i":[1,2,7], "j":[1,2,7]}, "join":[{"on":[["i","j"]]}], "expr":"j"});
-        assert_eq!(
-            scaled_derivative(faq, &[0.0; 4]),
-            (vec![2., 6., 10., 14.], 8)
-        );
-    }
-
-    #[test]
-    fn scaled_suffix_scan_folds_from_the_top_once() {
-        for n in [3, 32] {
-            let mut state = vec![0.; n];
-            state[..3].copy_from_slice(&[1e16, -1e16, 1.]);
-            // A singleton scalar fold makes each summand visible to the cell counter.
-            let faq = json!({"op":"faq", "args":[], "output_idx":["i"],
-                "ranges":{"i":[1,n], "j":[1,n]}, "filter":{"op":">=", "args":["j","i"]},
-                "expr":{"op":"faq","args":[],"output_idx":[],"ranges":{"k":[1,1]},
-                    "expr":{"op":"index","args":["u","j"]}}});
-            let (dy, visits) = scaled_derivative(faq, &state);
-            assert_eq!(&dy[..3], &[0., -2e16, 2.]);
-            assert_eq!(visits, 3 * n as u64);
-        }
-    }
-
     #[test]
     fn wholearray_stepped_derivative_walks_each_output_cell_once() {
-        let mut file: EsmFile = serde_json::from_value(json!({
+        let file: EsmFile = serde_json::from_value(json!({
             "esm": "2.0.0",
             "metadata": {"name": "stepped_derivative"},
             "models": {"M": {
@@ -8743,32 +8563,58 @@ mod same_row_key_column_tests {
         .unwrap();
         let sets =
             serde_json::from_value(json!({"cells": {"kind": "interval", "size": 4}})).unwrap();
-        let model = &mut file.models.as_mut().unwrap()["M"];
-        let reduction = &model.equations[0].rhs;
-        let scaled = json!({"op": "*", "args": [2, reduction]});
-        let pointwise = json!({"op": "*", "args": [2, {
-            "op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [1, 2, 7]}, "expr": "k"
-        }]});
-        for (rhs, expected, visits) in [
-            (reduction.clone(), [1.0, 20.0, 42.0, 72.0], 4),
+        let model = &file.models.as_ref().unwrap()["M"];
+        let compiled = ArrayCompiled::from_model_with_arrays(model, &sets, None).unwrap();
+        let before = super::super::per_cell_cells();
+        let (dy, _) = compiled.debug_eval_rhs(&[0.0; 4], 0.0, &HashMap::new());
+        assert_eq!(dy, [1.0, 20.0, 42.0, 72.0]);
+        assert_eq!(super::super::per_cell_cells() - before, 4);
+    }
+
+    /// Scaling a `faq` does not change its cells: a stepped join, a stepped
+    /// reduction and a suffix scan, which folds from the top.
+    #[test]
+    fn a_scaled_wholearray_derivative_keeps_the_faq_values() {
+        let cases = [
             (
-                serde_json::from_value(pointwise).unwrap(),
-                [2.0, 6.0, 10.0, 14.0],
-                4,
+                json!({"op": "faq", "args": [], "output_idx": ["i"],
+                       "ranges": {"i": [1, 2, 7], "j": [1, 2, 7]},
+                       "join": [{"on": [["i", "j"]]}], "expr": "j"}),
+                vec![0.0; 4],
+                vec![2.0, 6.0, 10.0, 14.0],
             ),
-            // One derivative cell and one scalar fold per position.
             (
-                serde_json::from_value(scaled).unwrap(),
-                [2.0, 40.0, 84.0, 144.0],
-                8,
+                json!({"op": "faq", "args": [], "output_idx": ["i"],
+                       "ranges": {"i": [1, 2, 7], "j": [1, 2]},
+                       "filter": {"op": ">", "args": ["i", "j"]},
+                       "reduce": "*", "expr": {"op": "+", "args": ["i", "j"]}}),
+                vec![0.0; 4],
+                vec![2.0, 40.0, 84.0, 144.0],
             ),
-        ] {
-            model.equations[0].rhs = rhs;
-            let compiled = ArrayCompiled::from_model_with_arrays(model, &sets, None).unwrap();
-            let before = super::super::per_cell_cells();
-            let (dy, _) = compiled.debug_eval_rhs(&[0.0; 4], 0.0, &HashMap::new());
+            (
+                json!({"op": "faq", "args": ["u"], "output_idx": ["i"],
+                       "ranges": {"i": [1, 3], "j": [1, 3]},
+                       "filter": {"op": ">=", "args": ["j", "i"]},
+                       "expr": {"op": "index", "args": ["u", "j"]}}),
+                vec![1e16, -1e16, 1.0],
+                vec![0.0, -2e16, 2.0],
+            ),
+        ];
+        for (faq, state, expected) in cases {
+            let model: Model = serde_json::from_value(json!({
+                "variables": {"u": {"type": "unknown", "shape": ["cells"], "default": 0}},
+                "equations": [{
+                    "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                    "rhs": {"op": "*", "args": [2, faq]}
+                }]
+            }))
+            .unwrap();
+            let sets =
+                serde_json::from_value(json!({"cells": {"kind": "interval", "size": state.len()}}))
+                    .unwrap();
+            let compiled = ArrayCompiled::from_model_with_arrays(&model, &sets, None).unwrap();
+            let (dy, _) = compiled.debug_eval_rhs(&state, 0.0, &HashMap::new());
             assert_eq!(dy, expected);
-            assert_eq!(super::super::per_cell_cells() - before, visits);
         }
     }
 
