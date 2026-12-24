@@ -68,6 +68,11 @@ mod const_pool;
 #[cfg(test)]
 mod data_gather_tests;
 mod dedup;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DISPATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 mod exec;
 #[cfg(test)]
 mod forcing_tests;

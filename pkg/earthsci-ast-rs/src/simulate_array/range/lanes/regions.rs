@@ -185,52 +185,56 @@ fn overlap(a: &[[i64; 2]], b: &[[i64; 2]]) -> bool {
 /// The regions `which` split into layers, no two of a layer with a cell in
 /// common.
 ///
-/// They are met in the order they start along one axis, and each goes to the
-/// first layer that is free where it is. On one axis that is as many layers as
-/// the most regions that hold one cell; on more it can be more, but no more
-/// than the most that hold one coordinate of the axis. The axis is the one
-/// where that is least, and a region is compared with at most that many.
-fn disjoint_layers(regions: &[Bounded], which: &[usize]) -> Vec<Vec<usize>> {
-    let Some(&first) = which.first() else {
-        return Vec::new();
-    };
-    let along = |r: usize, d: usize| regions[r].0[d];
-    let deepest = |d: usize| {
-        let mut ends: Vec<(i64, i64)> = (which.iter())
-            .flat_map(|&r| [(along(r, d)[0], 1), (along(r, d)[1] + 1, -1)])
-            .collect();
-        ends.sort_unstable();
-        let depth = ends.iter().scan(0, |n, &(_, by)| {
-            *n += by;
-            Some(*n)
-        });
-        depth.max().unwrap_or(0)
-    };
-    let Some(axis) = (0..regions[first].0.len()).min_by_key(|&d| deepest(d)) else {
-        return which.iter().map(|&r| vec![r]).collect();
-    };
+/// Each owner box keeps its first free layer and the highest layer it
+/// needs. Only occupied layers above the first gap need individual entries.
+/// In start order on a line this uses exactly the maximum overlap.
+fn disjoint_layers(
+    regions: &[Bounded],
+    which: &[usize],
+    cuts: &[Vec<i64>],
+) -> (Vec<Vec<usize>>, Vec<usize>) {
     let mut order = which.to_vec();
-    order.sort_by_key(|&r| along(r, axis)[0]);
+    order.sort_by_key(|&r| regions[r].0.first().map(|b| b[0]));
     let mut layers: Vec<Vec<usize>> = Vec::new();
-    // The regions that reach the one met, each with its layer.
-    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut depth = vec![0; cuts.iter().map(Vec::len).product()];
+    let mut free = depth.clone();
+    let mut occupied = HashSet::new();
+    let mut boxes = Vec::new();
     for r in order {
-        count_steps(open.len() + 1);
-        open.retain(|&(o, _)| along(o, axis)[1] >= along(r, axis)[0]);
-        let mut free = vec![true; open.len() + 1];
-        for &(o, layer) in &open {
-            if layer < free.len() && overlap(&regions[o].0, &regions[r].0) {
-                free[layer] = false;
-            }
+        boxes.clear();
+        boxes.push(0);
+        for (cut, &[lo, hi]) in cuts.iter().zip(&regions[r].0) {
+            let start = interval(cut, lo.max(cut[0]));
+            let end = cut.partition_point(|&x| x <= hi);
+            boxes = boxes
+                .iter()
+                .flat_map(|&i| (start..end).map(move |j| i * cut.len() + j))
+                .collect();
         }
-        let layer = free.iter().position(|&f| f).expect("more than are open");
+        let mut layer = boxes.iter().map(|&i| free[i]).max().unwrap_or(0);
+        while boxes.iter().any(|&i| {
+            count_steps(1);
+            occupied.contains(&(i, layer))
+        }) {
+            layer += 1;
+        }
         if layer == layers.len() {
             layers.push(Vec::new());
         }
         layers[layer].push(r);
-        open.push((r, layer));
+        for &i in &boxes {
+            depth[i] = depth[i].max(layer + 1);
+            if free[i] == layer {
+                free[i] += 1;
+                while occupied.remove(&(i, free[i])) {
+                    free[i] += 1;
+                }
+            } else {
+                occupied.insert((i, layer));
+            }
+        }
     }
-    layers
+    (layers, depth)
 }
 
 /// The names the subscripts mention: a binder of one of them in a region value
@@ -944,8 +948,25 @@ impl Rewriter<'_> {
         let (value, suspects) = self.looked_up(regions, &owners, &axes, subs, sc)?;
         self.region_cells.set(cells);
         let lost = self.lost_faults(regions, &owners, suspects, &axes, subs, sc);
+        if lost.is_empty() {
+            return Ok(value);
+        }
+        let (layers, depth) = disjoint_layers(&regions.bounds, &lost, &owners.cuts);
+        // Gate successively larger groups of checks with scalar jumps. A
+        // call reaching layer k runs fewer than 2k checks. Keep their reads
+        // inside the jumps instead of gathering them for every cell.
+        let mut scope = sc.clone();
+        let any = if layers.len() > 1 && depth.iter().any(|&d| d < layers.len()) {
+            let numbers: Vec<_> = depth.iter().map(|&d| (d + 1) as f64).collect();
+            let at = self.hoist(lookup(&numbers, &owners.cuts, &axes), sc);
+            self.any_lane(&at, sc)
+        } else {
+            None
+        };
+        scope.in_place |= any.is_some();
         let mut checks = Vec::new();
-        for layer in disjoint_layers(&regions.bounds, &lost) {
+        for layer in layers {
+            let sc = &scope;
             self.region_cells.set(cells);
             let layer = regions.layer(&layer);
             checks.push(if layer.bounds.len() <= 2 {
@@ -954,6 +975,18 @@ impl Rewriter<'_> {
                 let owners = region_owners(&layer.bounds, &coords);
                 self.looked_up(&layer, &owners, &axes, subs, sc)?.0
             });
+        }
+        if let Some(any) = any {
+            // Layer counts 0..=n are numbered 1..=n+1 for AnyLane.
+            let end = checks.len() + 2;
+            let mut tail = Expr::Integer(1);
+            while !checks.is_empty() {
+                let start = checks.len().next_power_of_two() / 2;
+                let check = checked_value(checks.split_off(start), tail);
+                let cond = any.within(start + 2, end, end);
+                tail = op_node("ifelse", vec![cond, check, Expr::Integer(1)]);
+            }
+            checks.push(tail);
         }
         Ok(checked_value(checks, value))
     }
@@ -2079,15 +2112,25 @@ mod tests {
     }
 
     /// Every region is in one layer, no two of a layer overlap, there are as
-    /// many layers on a line as regions that hold one cell, and a region is
-    /// compared with no more than that many.
+    /// many layers on a line as regions that hold one cell, and disjoint
+    /// singleton regions cost one layer probe each.
     #[test]
     fn layers_are_as_many_as_the_regions_overlap() {
         let value = Expr::Integer(0);
         let layers = |regions: &[Bounds]| {
             let regions: Vec<Bounded> = regions.iter().map(|b| (b.clone(), &value)).collect();
+            let coords: Vec<_> = (0..regions[0].0.len())
+                .map(|d| {
+                    (
+                        regions.iter().map(|r| r.0[d][0]).min().unwrap(),
+                        regions.iter().map(|r| r.0[d][1]).max().unwrap(),
+                    )
+                })
+                .collect();
+            let cuts = region_owners(&regions, &coords).cuts;
             STEPS.set(0);
-            let layers = disjoint_layers(&regions, &(0..regions.len()).collect::<Vec<_>>());
+            let (layers, _) =
+                disjoint_layers(&regions, &(0..regions.len()).collect::<Vec<_>>(), &cuts);
             let steps = STEPS.take();
             let mut all: Vec<usize> = layers.concat();
             all.sort_unstable();
@@ -2117,22 +2160,21 @@ mod tests {
             assert_eq!(count, width as usize);
             assert!(steps <= (width as usize + 1) * r, "{steps} steps");
         }
-        // A row of a 2-D domain and the cells of a grid: one axis tells the
-        // rows apart, and either all but 32 of the cells.
+        // Disjoint rows and grids of disjoint cells.
         let rows: Vec<Bounds> = (1..=n).map(|k| vec![[1, 9], [k, k]]).collect();
         let (count, steps) = layers(&rows);
         assert!(
             count == 1 && steps <= 2 * r,
             "{count} layers, {steps} steps"
         );
-        let grid: Vec<Bounds> = (0..32 * 32)
-            .map(|k| vec![[k / 32; 2], [k % 32; 2]])
-            .collect();
-        let (count, steps) = layers(&grid);
-        assert!(
-            count == 1 && steps <= 65 * grid.len(),
-            "{count} layers, {steps} steps"
-        );
+        for side in [8, 16, 32, 64] {
+            let grid: Vec<Bounds> = (0..side * side)
+                .map(|k| vec![[k / side; 2], [k % side; 2]])
+                .collect();
+            let (count, steps) = layers(&grid);
+            assert_eq!(count, 1);
+            assert!(steps <= 2 * grid.len(), "{side}: {steps} steps");
+        }
     }
 
     #[test]
@@ -2259,6 +2301,10 @@ mod tests {
     }
 
     fn line_lanes(doc: &serde_json::Value) -> crate::LaneProgram {
+        line_capacity(doc, 4)
+    }
+
+    fn line_capacity(doc: &serde_json::Value, capacity: usize) -> crate::LaneProgram {
         let prob = crate::esm_problem(
             crate::ProblemInput::Json(doc),
             (0.0, 1.0),
@@ -2270,7 +2316,7 @@ mod tests {
         .expect("builds");
         let sets = vec!["x".to_string()];
         (crate::rhs_program(&prob).expect("program"))
-            .lanes(crate::LaneKind::Cells { sets }, 4)
+            .lanes(crate::LaneKind::Cells { sets }, capacity)
             .expect("lanes")
     }
 
@@ -2310,6 +2356,46 @@ mod tests {
             }
         }
         own + side
+    }
+
+    #[test]
+    fn localized_checks_scale_with_the_whole_line() {
+        use crate::simulate_array::tape::DISPATCHES;
+        let run = |n: usize| {
+            let mut regions = vec![json!([[1, 1]]); n];
+            let mut values: Vec<_> = (1..=n)
+                .map(|k| {
+                    json!({
+                        "op":"faq","args":[],"output_idx":["p"],"ranges":{"p":[1,1]},
+                        "expr":{"op":"ifelse","args":[
+                            {"op":">","args":[{"op":"index","args":["u","p"]}, n + 1 - k]},
+                            {"op":"index","args":["q",{"op":"+","args":["p",n]}]},0]}
+                    })
+                })
+                .collect();
+            regions.push(json!([[1, n]]));
+            values.push(json!(7));
+            let vars = json!({"q":{"type":"parameter","shape":["x"],"default":vec![1.0;n]}});
+            let lanes = line_capacity(&line_doc(n, vars, json!(regions), json!(values)), 1);
+            let forcing = lanes.forcing_set(vec![]).unwrap();
+            let mut ws = lanes.new_workspace();
+            let mut du = [0.0];
+            let mut eval = |cell: i32, u: f64| {
+                lanes.eval_into(&[u], &[], &[], 0.0, &forcing, &[cell], 1, &mut du, &mut ws)?;
+                Ok::<_, crate::RhsError>(du[0])
+            };
+            DISPATCHES.set(0);
+            for cell in 1..=n {
+                assert_eq!(eval(cell as i32, 0.0).unwrap(), 7.0);
+            }
+            let work = DISPATCHES.take();
+            // Only the final guard is true.
+            assert!(eval(1, 2.0).is_err());
+            assert_eq!(eval(2, 2.0).unwrap(), 7.0);
+            work
+        };
+        let (small, large) = (run(32), run(128));
+        assert!(small > 0 && large <= 6 * small, "{small} -> {large}");
     }
 
     /// Regions that read arrays of their own are different branches. A call
