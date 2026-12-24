@@ -5775,20 +5775,31 @@ pub(super) struct Assembly {
     lookup: RegionLookup,
 }
 
-/// Group by singleton axes, then by their coordinates. A lifted singleton
-/// spans whole columns on the other axes and needs only one index entry.
-type RegionLookup = HashMap<DimU, HashMap<DimI, SmallVec<[usize; 1]>>>;
+/// Group by the common binary prefix length of each axis's endpoints,
+/// then by the prefixes themselves. On zero-based coordinates this puts
+/// each aligned power-of-two block in one exact bucket. Unaligned ranges
+/// sharing a bucket cross its midpoint, so disjoint regions cannot collide.
+type RegionLookup = HashMap<DimI, HashMap<DimI, SmallVec<[usize; 1]>>>;
 
 impl Assembly {
     fn store(&mut self, parts: RegionParts) {
         if parts.len() > 1 {
             for (i, (bounds, _, _)) in parts.iter().enumerate() {
-                let axes: DimU = (0..bounds.len())
-                    .filter(|&d| bounds[d].0 == bounds[d].1)
+                let masks: DimI = bounds
+                    .iter()
+                    .map(|&(lo, hi)| {
+                        let differing = lo.wrapping_sub(1) ^ hi.wrapping_sub(1);
+                        let bits = i64::BITS - differing.leading_zeros();
+                        (-1i64).checked_shl(bits).unwrap_or(0)
+                    })
                     .collect();
-                let key: DimI = axes.iter().map(|&d| bounds[d].0).collect();
+                let key: DimI = bounds
+                    .iter()
+                    .zip(&masks)
+                    .map(|(&(lo, _), &mask)| lo.wrapping_sub(1) & mask)
+                    .collect();
                 self.lookup
-                    .entry(axes)
+                    .entry(masks)
                     .or_default()
                     .entry(key)
                     .or_default()
@@ -5853,12 +5864,16 @@ fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut 
             .all(|(&(lo, hi), &x)| lo <= x && x <= hi)
     };
     let winner = if let Some(entry) = cached.filter(|entry| !entry.lookup.is_empty()) {
-        // The last matching region wins, even across different axis groups.
+        // The last matching region wins, even across different prefix lengths.
         entry
             .lookup
             .iter()
-            .filter_map(|(axes, buckets)| {
-                let key: DimI = axes.iter().map(|&d| raw[d]).collect();
+            .filter_map(|(masks, buckets)| {
+                let key: DimI = raw
+                    .iter()
+                    .zip(masks)
+                    .map(|(&x, &mask)| x.wrapping_sub(1) & mask)
+                    .collect();
                 buckets.get(&key)?.iter().rev().copied().find(contains)
             })
             .max()
@@ -7285,8 +7300,8 @@ mod makearray_extent_tests {
     }
 
     #[test]
-    fn lifted_singleton_gathers_probe_linear_regions() {
-        for n in [8usize, 512] {
+    fn lifted_region_gathers_probe_linear_regions() {
+        for (n, width) in [(8usize, 1), (512, 1), (8, 2), (512, 2)] {
             let inputs = ArrMap::default();
             let scope = StandaloneScope {
                 inputs: &inputs,
@@ -7298,11 +7313,11 @@ mod makearray_extent_tests {
                 ops: Instances::empty(),
             };
             let mut regions = vec![[[1, 2], [1, n + 1]]];
-            regions.extend((1..=n).map(|i| [[1, 2], [i, i]]));
+            regions.extend((1..=n).step_by(width).map(|i| [[1, 2], [i, i + width - 1]]));
             let expr: Expr = serde_json::from_value(json!({
                 "op":"faq","args":[],"output_idx":["c","x"],"ranges":{"c":[1,2],"x":[1,n+2]},
                 "expr":{"op":"index","args":[
-                    {"op":"makearray","args":[],"regions":regions,"values":(1..=n+1).collect::<Vec<_>>()},
+                    {"op":"makearray","args":[],"regions":regions,"values":(1..=n/width+1).collect::<Vec<_>>()},
                     "c","x"]}
             })).unwrap();
             let before = REGION_PROBES.get();
@@ -7314,14 +7329,14 @@ mod makearray_extent_tests {
             let probes = REGION_PROBES.get() - before;
             for c in 0..2 {
                 for x in 0..n {
-                    assert_eq!(result[[c, x]], (x + 2) as f64);
+                    assert_eq!(result[[c, x]], (x / width + 2) as f64);
                 }
                 assert_eq!(result[[c, n]], 1.0);
                 assert_eq!(result[[c, n + 1]], 0.0);
             }
             assert!(
                 probes > 0 && probes <= 2 * result.len(),
-                "{probes} probes for {n} overrides"
+                "{probes} probes for {n} cells with width {width}"
             );
         }
     }
