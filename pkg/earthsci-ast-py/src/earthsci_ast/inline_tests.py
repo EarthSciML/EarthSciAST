@@ -69,6 +69,7 @@ import os
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -85,6 +86,7 @@ from .numpy_interpreter import evaluate
 from .parse import load_path, load_string, rewrite_old_spellings
 from .problem import (
     DEFAULT_ALG,
+    EsmProblem,
     _discover_loader_extents,
     _static_data_parameter_fields,
     esm_problem,
@@ -1221,6 +1223,7 @@ def simulate_states(
     compiler: str | None = None,
     providers: Mapping[str, Any] | None = None,
     source: str | None = None,
+    on_problem: Callable[[EsmProblem], None] | None = None,
 ) -> SimulatedStates:
     """Run the official :func:`earthsci_ast.problem.solve` pathway
     and sample the trajectory at each time of ``saveat``.
@@ -1250,7 +1253,9 @@ def simulate_states(
     because a large enough document can make the CSE pass itself the
     expensive part of a build that is then run once — so a corpus gate that
     is memory- or time-bounded per document needs to be able to say
-    ``cse=False``. It does not change what is computed."""
+    ``cse=False``. It does not change what is computed.
+
+    ``on_problem`` is called with the built problem before it is solved."""
     uses_provider_extents = any(
         getattr(provider, "extent_metaparameter", None) for provider in (providers or {}).values()
     )
@@ -1266,6 +1271,8 @@ def simulate_states(
         compiler=compiler,
         providers=dict(providers or {}),
     )
+    if on_problem is not None:
+        on_problem(prob)
     # esm-spec §2.2.2, most-specific first: an explicit `rtol` / `atol` here
     # wins, else this document's `solver` block, else the runner's own
     # TEST_RELTOL / TEST_ABSTOL. The runner values sit at the BOTTOM of the
@@ -1687,6 +1694,7 @@ def _run_document_tests(
     opts: _ResolvedOptions,
     results: list[AssertionResult],
     extents: _InlineExtents | None = None,
+    on_problem: Callable[[Any, EsmProblem], None] | None = None,
 ) -> None:
     """Run one document's inline tests, appending to ``results``.
 
@@ -1801,6 +1809,7 @@ def _run_document_tests(
                         inspect=insp,
                         compiler=opts.compiler,
                         providers=providers,
+                        on_problem=None if on_problem is None else partial(on_problem, t),
                     )
                 except Exception as err:  # noqa: BLE001 — recorded per assertion
                     sim_err = f"solve failed: {err}"
@@ -2051,6 +2060,7 @@ def run_inline_tests(
     cse: bool = True,
     compiler: str | None = None,
     options_for: Callable[[Any], InlineTestOptions | None] | None = None,
+    on_problem: Callable[[Any, EsmProblem], None] | None = None,
 ) -> list[AssertionResult]:
     """Run every inline test (esm-spec §6.6, including the §6.6.5 PDE
     assertions) of the selected component(s) of ``inputs`` through the
@@ -2117,6 +2127,12 @@ def run_inline_tests(
     refusals off the results rather than losing them. ``options_for`` can name
     a different compiler per document.
 
+    ``on_problem`` is called as ``on_problem(test, prob)`` with the
+    :class:`~earthsci_ast.problem.EsmProblem` built for each test, before it is
+    integrated, so a caller can check the build the assertions run on. It must
+    not modify ``prob``. An error it raises fails the test's assertions as a
+    build error would.
+
     A document that fails to LOAD raises when ``inputs`` names a single
     document, exactly as before. In a BATCH — an iterable or a directory — it
     instead contributes one ERROR row naming the path, so one unreadable file
@@ -2149,7 +2165,7 @@ def run_inline_tests(
             compiler=compiler,
         )
         if isinstance(document, EsmFile):
-            _run_document_tests(document, None, opts, results)
+            _run_document_tests(document, None, opts, results, on_problem=on_problem)
             continue
         try:
             extents = _prepared_inline_extents(document, opts)
@@ -2165,7 +2181,7 @@ def run_inline_tests(
             continue
         if not isinstance(file, EsmFile):
             raise TypeError(f"run_inline_tests expects a path or EsmFile, got {type(document)}")
-        _run_document_tests(file, document, opts, results, extents)
+        _run_document_tests(file, document, opts, results, extents, on_problem)
     return results
 
 
