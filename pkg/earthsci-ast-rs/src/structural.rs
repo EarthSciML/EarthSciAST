@@ -6289,11 +6289,7 @@ fn check_expression_references(
                 });
                 // A bare `index` subscript is an index symbol, not a reference
                 // ([`Binders::ALL`]), and so is one the expansion puts there.
-                for n in reads
-                    .free
-                    .iter()
-                    .filter(|n| !reads.index_subscripts.contains(*n))
-                {
+                for n in &reads.value_reads {
                     references_in_scope(
                         &crate::Expr::Variable(n.clone()),
                         defined_vars,
@@ -6857,7 +6853,7 @@ pub(crate) fn referenced_names(
             && let Some(definition) = operators.resolve(&reference)
         {
             let reads = definition.reads(operators);
-            let read = reads.free.difference(&reads.index_subscripts);
+            let read = reads.value_reads.iter();
             read_by_definitions.extend(read.filter(|n| !bound.contains(&n.as_str())).cloned());
         }
     });

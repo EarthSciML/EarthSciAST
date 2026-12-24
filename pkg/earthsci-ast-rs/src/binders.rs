@@ -93,7 +93,12 @@ impl ExpressionNode {
             }
         }
         if kinds.has(Binders::GRID_INDICES) && self.op == "makearray" {
-            free_subscripts(self, &mut Vec::new(), &mut HashSet::new(), &mut f);
+            let mut grid = HashSet::new();
+            free_subscripts(self, &mut Vec::new(), &mut HashSet::new(), &mut |n| {
+                if grid.insert(n) {
+                    f(n);
+                }
+            });
         }
     }
 
@@ -387,4 +392,21 @@ pub(crate) fn for_each_json_loop_binder<'a>(
             .filter_map(serde_json::Value::as_str)
             .for_each(|k| f(Binders::OUTPUT_IDX, k));
     }
+}
+
+#[test]
+fn repeated_region_subscripts_bind_one_grid_symbol() {
+    use serde_json::json;
+
+    let values = vec![json!({"op": "index", "args": ["u", "i"]}); 1024];
+    let expr: Expr = serde_json::from_value(json!({
+        "op": "makearray", "args": [], "values": values
+    }))
+    .unwrap();
+    let names = free_names_visiting(&expr, Binders::ALL, &mut |node, bound| {
+        if node.op == "index" {
+            assert_eq!(bound, ["i"]);
+        }
+    });
+    assert_eq!(names, HashSet::from(["u".to_string()]));
 }

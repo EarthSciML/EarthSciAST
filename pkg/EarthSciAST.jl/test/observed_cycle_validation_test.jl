@@ -330,3 +330,14 @@ _oc_param() = ESM_OC.ModelVariable(ESM_OC.ParameterVariable; units = "1", defaul
         @test "observed_cycle" in codes
     end
 end
+
+@testset "Dependency collection scales with distinct operands" begin
+    function sum_dependencies(n)
+        rhs = foldl((a, b) -> _op("+", a, b), (_v("v$i") for i in 1:n))
+        collect_names = ESM_OC._observed_dependency_names
+        @test length(collect_names(rhs)) == n
+        return @allocated collect_names(rhs)
+    end
+    small = sum_dependencies(256)
+    @test sum_dependencies(1024) < 8 * small
+end

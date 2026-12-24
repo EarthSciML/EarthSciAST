@@ -98,11 +98,9 @@ pub struct DefinitionReads {
     /// expansion reads is captured by it there (read wide, as Julia's
     /// `_tpl_scope_binders`).
     pub binders: BTreeSet<String>,
-    /// The names the body, or a body it references, spells as a bare `index`
-    /// subscript (`index(f, i, j)`) that no loop symbol around it binds: a
-    /// check that takes a bare subscript for an index symbol rather than a
-    /// reference (as the undeclared-name check does) leaves these out of
-    /// [`Self::free`].
+    /// Free names with at least one occurrence outside bare index subscripts.
+    pub value_reads: BTreeSet<String>,
+    /// Bare index subscripts that no enclosing loop binds.
     pub index_subscripts: BTreeSet<String>,
     /// The names the expansion reads as the base of an `index` (`index(a,
     /// …)`): free names, and params whose binding is substituted there (the
@@ -212,7 +210,15 @@ impl Definition {
             let mut out = (reads, ParamBinders::new());
             if let Some(body) = &self.body {
                 let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
-                body_reads(body, &params, registry, None, &mut Vec::new(), &mut out);
+                body_reads(
+                    body,
+                    &params,
+                    registry,
+                    None,
+                    &mut Vec::new(),
+                    &mut out,
+                    false,
+                );
             }
             out.0
         })
@@ -442,6 +448,7 @@ fn body_reads(
     instances: Option<&Instances>,
     bound: &mut Vec<String>,
     result: &mut (DefinitionReads, ParamBinders),
+    subscript: bool,
 ) {
     let (out, param_binders) = result;
     let node = match e {
@@ -457,6 +464,9 @@ fn body_reads(
                     }
                 } else if !n.starts_with('\0') {
                     out.free.insert(n.clone());
+                    if !subscript {
+                        out.value_reads.insert(n.clone());
+                    }
                 }
             }
             return;
@@ -498,6 +508,12 @@ fn body_reads(
                         out.free.insert(n.clone());
                     }
                 }
+                out.value_reads.extend(
+                    cr.value_reads
+                        .iter()
+                        .filter(|s| !bound.contains(s))
+                        .cloned(),
+                );
                 out.index_subscripts.extend(
                     cr.index_subscripts
                         .iter()
@@ -533,7 +549,15 @@ fn body_reads(
                         .and_then(|by_param| by_param.get(k))
                         .unwrap_or(&cr.binders);
                     bound.extend(captured.iter().cloned());
-                    body_reads(&r.bindings[k], params, registry, instances, bound, result);
+                    body_reads(
+                        &r.bindings[k],
+                        params,
+                        registry,
+                        instances,
+                        bound,
+                        result,
+                        false,
+                    );
                     bound.truncate(depth);
                 }
             }
@@ -542,13 +566,22 @@ fn body_reads(
             None => r
                 .bindings
                 .values()
-                .for_each(|b| body_reads(b, params, registry, instances, bound, result)),
+                .for_each(|b| body_reads(b, params, registry, instances, bound, result, false)),
         }
         return;
     }
     let depth = bound.len();
     node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
-    node.for_each_child(&mut |c| body_reads(c, params, registry, instances, bound, result));
+    if node.op == "index" {
+        node.for_each_child_keyed(&mut |key, c| {
+            let subscript = key.starts_with("args/") && key != "args/0";
+            body_reads(c, params, registry, instances, bound, result, subscript);
+        });
+    } else {
+        node.for_each_child(&mut |c| {
+            body_reads(c, params, registry, instances, bound, result, false)
+        });
+    }
     bound.truncate(depth);
 }
 
@@ -1295,6 +1328,7 @@ impl CallInstance {
                 Some(ops),
                 &mut Vec::new(),
                 &mut out,
+                false,
             );
             out
         })
@@ -1855,6 +1889,24 @@ mod tests {
         assert!(d.param_roles()["v"].operand);
         let back = serde_json::to_value(d.body.as_ref().unwrap()).unwrap();
         assert_eq!(back["ranges"]["k"], json!([1, "n"]));
+    }
+
+    #[test]
+    fn mixed_subscript_and_scalar_dependency() {
+        let r = reg(json!({
+            "inner": {"params": [], "body": {"op": "+", "args": [
+                "k", {"op": "index", "args": ["A", "k", "i"]}]}},
+            "outer": {"params": [], "body": {"op": "apply_operator", "args": [],
+                "name": "inner", "bindings": {}}}
+        }));
+        let call: Expr = serde_json::from_value(json!({
+            "op": "apply_operator", "args": [], "name": "outer", "bindings": {}
+        }))
+        .unwrap();
+        assert_eq!(
+            crate::structural::referenced_names(&call, &r),
+            HashSet::from(["A".to_string(), "k".to_string()])
+        );
     }
 
     #[test]

@@ -321,39 +321,45 @@ end
 # body's own binders, which the expansion puts around a parameter's binding,
 # bind there like any other (`_tpl_scope_binders`).
 #
-# As in `free_variables`, the free set of a subtree is intrinsic to it, so each
-# distinct node is computed once.
+# Accumulate into one set. A shared subtree needs another visit only when
+# the names bound around it differ. Scope sets are never mutated.
 function _observed_dependency_names(rhs::ASTExpr; templates = nothing)::Set{String}
-    memo = IdDict{OpExpr, Set{String}}()
-    free(e::VarExpr) = Set{String}((e.name,))
-    free(::ASTExpr) = Set{String}()
-    function free(e::OpExpr)
-        done = get(memo, e, nothing)
-        done === nothing || return done
-        out = Set{String}()
+    out = Set{String}()
+    seen = Dict{Set{String}, IdDict{OpExpr, Nothing}}()
+    extend(bound, names) = isempty(names) ? bound : union(bound, names)
+    function walk(e::VarExpr, bound)
+        e.name in bound || push!(out, e.name)
+        return nothing
+    end
+    walk(::ASTExpr, bound) = nothing
+    function walk(e::OpExpr, bound)
+        visited = get!(IdDict{OpExpr, Nothing}, seen, bound)
+        haskey(visited, e) && return
+        visited[e] = nothing
         if templates !== nothing && _tpl_is_call(e)
-            foreach(a -> union!(out, free(a)), e.args)
+            foreach(a -> walk(a, bound), e.args)
             for (k, b) in something(e.bindings, ())
                 _tpl_reads_binding(templates, e, k) || continue
-                names = free(b)
+                scope = bound
                 # A declared parameter's binding is substituted into the body,
                 # where the body's own binders may capture its names.
                 if !startswith(k, _TPL_FREE) && !startswith(k, _TPL_OUT)
                     try
-                        names = setdiff(names, _tpl_scope_binders(templates, e.name))
+                        scope = extend(bound, _tpl_scope_binders(templates, e.name))
                     catch err
                         err isa ExpressionTemplateError || rethrow()
                     end
                 end
-                union!(out, names)
+                walk(b, scope)
             end
         else
-            foreach_child(c -> union!(out, free(c)), e)
-            setdiff!(out, _bound_index_symbols(e))
+            inner = extend(bound, _bound_index_symbols(e))
+            foreach_child(c -> walk(c, inner), e)
         end
-        return memo[e] = out
+        return nothing
     end
-    return free(rhs)
+    walk(rhs, Set{String}())
+    return out
 end
 
 # The first cycle among the observed definitions `adj`, by `_find_cycle`
