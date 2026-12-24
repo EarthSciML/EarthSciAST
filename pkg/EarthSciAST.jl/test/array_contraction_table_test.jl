@@ -56,10 +56,6 @@ end
 
 _act_fixture(rel) = joinpath(_ACT_REPO, rel)
 
-# The derivative of `f` at `x`, at one dual-number type for the whole file, so
-# each right-hand side compiles once for it.
-_act_derivative(f, x) = ForwardDiff.partials.(f(ForwardDiff.Dual{Nothing}(x, 1.0)), 1)
-
 # The steady call's allocation, behind a function barrier so the testset's
 # own scope (variables a closure captures) cannot box its arguments.
 function _act_steady_alloc(prob, u)
@@ -137,8 +133,8 @@ end
         for (k, j) in pi_.var_map
             seedi[j] = seed[pn.var_map[k]]
         end
-        gn = _act_derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
-        gi = _act_derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
+        gn = dual_derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
+        gi = dual_derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
         @test all(gn[pn.var_map[k]] == gi[j] for (k, j) in pi_.var_map)
     end
 
@@ -169,7 +165,7 @@ end
         end
         # A derivative through the parameters (a dual-valued `p`).
         kd = Symbol("Regrid.kd")
-        dk(prob, uu) = _act_derivative(
+        dk(prob, uu) = dual_derivative(
             x -> (
                 d = zeros(typeof(x), length(uu));
                 prob.f!(d, uu, merge(prob.p, NamedTuple{(kd,)}((x,))), 0.3); d
@@ -183,8 +179,8 @@ end
         # both, so the mask is filled once and kept across the alternation, and
         # each call still takes the interpreter's result.
         mask = gens[1].mask
-        pd = merge(pn.p, NamedTuple{(kd,)}((ForwardDiff.Dual(pn.p[kd], 1.0),)))
-        pdi = merge(pi_.p, NamedTuple{(kd,)}((ForwardDiff.Dual(pi_.p[kd], 1.0),)))
+        pd = merge(pn.p, NamedTuple{(kd,)}((seeded_dual(pn.p[kd], 1.0),)))
+        pdi = merge(pi_.p, NamedTuple{(kd,)}((seeded_dual(pi_.p[kd], 1.0),)))
         dref = similar(ui); fill!(dref, NaN); pi_.f!(dref, ui, pi_.p, 0.3)
         ddref = zeros(eltype(pdi[kd]), length(ui)); pi_.f!(ddref, ui, pdi, 0.3)
         f(similar(u), u, pn.p, 0.3)
@@ -742,8 +738,8 @@ end
             for (k, j) in pi_.var_map
                 seedi[j] = seed[pn.var_map[k]]
             end
-            gn = _act_derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
-            gi = _act_derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
+            gn = dual_derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
+            gi = dual_derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
             @test all(gn[pn.var_map[k]] == gi[j] for (k, j) in pi_.var_map)
         end
         @test allequal(nodes)

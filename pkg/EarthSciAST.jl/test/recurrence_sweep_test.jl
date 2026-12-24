@@ -250,17 +250,7 @@ function _rs_steady_allocs(prob, u)
     return @allocated prob.f!(du, u, prob.p, 0.0)
 end
 
-# The state Jacobian of the Problem's right-hand side, a column per call at
-# one-partial dual numbers of a single type, so the walker compiles once for it.
-function _rs_jacobian(prob, u)
-    D = ForwardDiff.Dual{Nothing, Float64, 1}
-    function column(j)
-        dy = zeros(D, length(u))
-        prob.f!(dy, D[ForwardDiff.Dual{Nothing}(u[i], Float64(i == j)) for i in eachindex(u)], prob.p, 0.0)
-        return ForwardDiff.partials.(dy, 1)
-    end
-    return reduce(hcat, [column(j) for j in eachindex(u)])
-end
+_rs_jacobian(prob, u) = rhs_jacobian(prob.f!, u, prob.p, 0.0)
 
 @testset "Causal self-reference: the ordered sweep (§4.3.1.1)" begin
     @testset "shared fixture $(basename(path)) under $(c)" for path in _RS_FIXTURES,

@@ -112,14 +112,6 @@ function _scg_agree(bn, bi)
     return true
 end
 
-# The state Jacobian of `f!`, a column per call at one-partial dual numbers of a
-# single type, so a build's generated code compiles once for it.
-function _scg_jac(f!, u, p, t)
-    D = ForwardDiff.Dual{Nothing, Float64, 1}
-    seeded(j) = D[ForwardDiff.Dual{Nothing}(u[i], Float64(i == j)) for i in eachindex(u)]
-    return reduce(hcat, [ForwardDiff.partials.(_scg_du(f!, seeded(j), p, t), 1) for j in eachindex(u)])
-end
-
 _scg_tiers(rep) = Dict(ESM.tier_histogram(rep))
 
 # S scalar template call sites over per-site constant tables, summed into one
@@ -221,7 +213,7 @@ end
         # with a many-member and a one-member class (`Z`) covers it.
         u = _scg_probe(length(bn.u0), 6)
         if B == 3
-            @test _scg_bitsame(_scg_jac(bn.f!, u, bn.p, 0.8), _scg_jac(bi.f!, u, bi.p, 0.8))
+            @test _scg_bitsame(rhs_jacobian(bn.f!, u, bn.p, 0.8), rhs_jacobian(bi.f!, u, bi.p, 0.8))
         end
 
         # Chunked as the threaded path runs it: chunk c of every generated
@@ -291,7 +283,7 @@ end
             @test length(bn.f!.state.scalars.dynp.gens) > 1
             @test _scg_agree(bn, bi)
             u = _scg_probe(length(bn.u0), 7)
-            @test _scg_bitsame(_scg_jac(bn.f!, u, bn.p, 0.8), _scg_jac(bi.f!, u, bi.p, 0.8))
+            @test _scg_bitsame(rhs_jacobian(bn.f!, u, bn.p, 0.8), rhs_jacobian(bi.f!, u, bi.p, 0.8))
         end
     end
 
@@ -366,7 +358,7 @@ end
             u = bn.u0 .+ 0.25
             if S == 12
                 @test _scg_sites_agree(bn, _scg_sites_build(file))
-                @test _scg_bitsame(_scg_jac(bn.f!, u, bn.p, 0.8), _scg_jac(bi.f!, u, bi.p, 0.8))
+                @test _scg_bitsame(rhs_jacobian(bn.f!, u, bn.p, 0.8), rhs_jacobian(bi.f!, u, bi.p, 0.8))
             end
             # Each level chunked as the threaded path runs it.
             cache = ESM._cse_buf(bn.f!.state.scalars.cse_cache, Float64)

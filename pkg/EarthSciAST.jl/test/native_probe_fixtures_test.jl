@@ -69,18 +69,7 @@ function _npf_du(prob, u)
     return du
 end
 
-# The state Jacobian, a column per call at one-partial dual numbers of a single
-# type: each build's generated code compiles once for it, and the walker once
-# for the whole file.
-function _npf_jacobian(prob, u)
-    D = ForwardDiff.Dual{Nothing, Float64, 1}
-    function column(j)
-        du = zeros(D, length(u))
-        prob.f!(du, D[ForwardDiff.Dual{Nothing}(u[i], Float64(i == j)) for i in eachindex(u)], prob.p, 0.4)
-        return ForwardDiff.partials.(du, 1)
-    end
-    return reduce(hcat, [column(j) for j in eachindex(u)])
-end
+_npf_jacobian(prob, u) = rhs_jacobian(prob.f!, u, prob.p, 0.4)
 
 function _npf_agree(path; kw...)
     file = _NPF.load_path(path)

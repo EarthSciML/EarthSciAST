@@ -11,6 +11,7 @@ using Test
 using EarthSciAST
 using ForwardDiff
 using JSON3
+include("testutils.jl")
 const _DM_ESS = EarthSciAST
 
 mutable struct _DMCountedReads
@@ -57,11 +58,6 @@ _dm_problem(file, src; compiler = :native) = _DM_ESS.esm_problem(
     file, (0.0, 1.0); compiler = compiler,
     const_arrays = _DM_CONSTS, param_arrays = Dict("src" => src)
 )
-
-# A dual number with the given partials. Every dual call of this file uses this
-# one tag, so a right-hand side compiles once per number of partials.
-_dm_dual(x, partials...) = ForwardDiff.Dual{Nothing}(x, partials...)
-_dm_derivative(f, x) = ForwardDiff.partials.(f(_dm_dual(x, 1.0)), 1)
 
 @testset "discrete-cadence materialization (DiscreteMaterializer)" begin
     file = _DM_ESS.load_path(_dm_fixture())
@@ -532,7 +528,7 @@ end
             after = f(u)[cells]
             @test after ≈ before .+ (_dm_g([4.0, 9.0]) .- _dm_g([1.0, 2.0]))
             # One column of the Jacobian per seeded component.
-            columns = [f(_dm_dual.(u, float.(eachindex(u) .== k))) for k in eachindex(u)]
+            columns = [f(seeded_dual.(u, float.(eachindex(u) .== k))) for k in eachindex(u)]
             @test all(d -> ForwardDiff.value.(d)[cells] == after, columns)
             J = reduce(hcat, [ForwardDiff.partials.(d, 1) for d in columns])
             runs[compiler] = (before, after, J)
@@ -721,30 +717,30 @@ end
             rhs(o) = (du = zeros(typeof(o), length(u)); f!(du, u, merge(p, NamedTuple{(key,)}((o,))), 0.0); du[cells])
             f0 = rhs(1.0)
             @test f0 ≈ c.val(src, 1.0)
-            d1 = _dm_derivative(rhs, 1.0)
+            d1 = dual_derivative(rhs, 1.0)
             @test d1 ≈ c.der(src, 1.0)
             # The Float64 caches are untouched by the dual call: a Float64 call
             # after it is bit for bit the one before.
             @test rhs(1.0) == f0
             @test dm.caches["M.g"] ≈ c.g(src)
             # Same primal, other partials: the shadows are refilled.
-            @test ForwardDiff.partials.(rhs(_dm_dual(1.0, 2.0)), 1) == 2 .* d1
-            @test ForwardDiff.partials.(rhs(_dm_dual(1.0, 1.0)), 1) == d1
+            @test ForwardDiff.partials.(rhs(seeded_dual(1.0, 2.0)), 1) == 2 .* d1
+            @test ForwardDiff.partials.(rhs(seeded_dual(1.0, 1.0)), 1) == d1
             # Another number of partials is another value type, with shadows of its own.
-            r2 = rhs(_dm_dual(1.0, 1.0, -3.0))
+            r2 = rhs(seeded_dual(1.0, 1.0, -3.0))
             @test ForwardDiff.partials.(r2, 1) == d1
             @test ForwardDiff.partials.(r2, 2) ≈ -3 .* d1
             # Another primal.
-            @test _dm_derivative(rhs, 2.0) ≈ c.der(src, 2.0)
-            @test ForwardDiff.value.(rhs(_dm_dual(2.0, 1.0))) ≈ c.val(src, 2.0)
+            @test dual_derivative(rhs, 2.0) ≈ c.der(src, 2.0)
+            @test ForwardDiff.value.(rhs(seeded_dual(2.0, 1.0))) ≈ c.val(src, 2.0)
             # The forcing refreshed between dual calls (an announced write): the
             # shadows follow it, as the Float64 caches do.
             src .= [3.0, 5.0]
             _DM_ESS.notify_forcing_refresh!(dm)
-            d3 = _dm_derivative(rhs, 1.0)
+            d3 = dual_derivative(rhs, 1.0)
             @test d3 ≈ c.der(src, 1.0)
             @test rhs(1.0) ≈ c.val(src, 1.0)
-            @test _dm_derivative(rhs, 1.0) == d3
+            @test dual_derivative(rhs, 1.0) == d3
             results[(case, pname)] = (f0, d1, d3)
         end
     end
@@ -761,9 +757,9 @@ end
         key = only(k for k in keys(prob.p) if endswith(String(k), "offset"))
         u = zeros(length(prob.u0))
         rhs(o) = (du = zeros(typeof(o), length(u)); prob.f!(du, u, merge(prob.p, NamedTuple{(key,)}((o,))), 0.0); du[cells])
-        @test _dm_derivative(rhs, 1.0) ≈ single.der(src, 1.0)
+        @test dual_derivative(rhs, 1.0) ≈ single.der(src, 1.0)
         h = 1.0e-6
-        @test _dm_derivative(rhs, 1.0) ≈ (rhs(1.0 + h) .- rhs(1.0 - h)) ./ 2h rtol = 1.0e-6
+        @test dual_derivative(rhs, 1.0) ≈ (rhs(1.0 + h) .- rhs(1.0 - h)) ./ 2h rtol = 1.0e-6
     end
     # A reader handed dual-number parameters whose shadows were never filled
     # (it was reached without the refill) refuses, rather than answer from
@@ -772,7 +768,7 @@ end
         src = [1.0, 2.0]
         prob = _dm_problem(_dmp_file(), src)
         key = only(k for k in keys(prob.p) if endswith(String(k), "offset"))
-        pd = merge(prob.p, NamedTuple{(key,)}((_dm_dual(1.0, 1.0),)))
+        pd = merge(prob.p, NamedTuple{(key,)}((seeded_dual(1.0, 1.0),)))
         T = typeof(pd[key])
         flat = prob.dm.caches["M.g"]
         handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
@@ -794,7 +790,7 @@ end
         src = [1.0, 2.0]
         prob = _dm_problem(_dmd_chained_file(; transitive_only = true), src)
         g = _dm_g(src)
-        remade = _DM_ESS.remake(prob; p = Dict("offset" => _dm_dual(3.0, 1.0)))
+        remade = _DM_ESS.remake(prob; p = Dict("offset" => seeded_dual(3.0, 1.0)))
         for (name, expected) in (("M.g", g), ("M.h", 2 .* g))
             got = _DM_ESS.observed_field(remade, name; t = 0.0)
             @test ForwardDiff.value.(got) ≈ 3 .* expected
@@ -815,7 +811,7 @@ end
         @test _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat isa Vector{Float64}
         g = copy(prob.dm.caches["M.g"])
         src .= [3.0, 5.0]
-        for offset in (_dm_dual(1.0, 1.0), _dm_dual(1.0, 2.0), _dm_dual(2.0, 1.0))
+        for offset in (seeded_dual(1.0, 1.0), seeded_dual(1.0, 2.0), seeded_dual(2.0, 1.0))
             q = _DM_ESS.remake_parameters(prob, Dict("offset" => offset))
             prob.f!(zeros(typeof(offset), length(prob.u0)), prob.u0, q, 0.0)
             @test prob.dm.caches["M.g"] == g
@@ -829,7 +825,7 @@ end
         prob = _dm_problem(_dmp_file(), src)
         handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
         group = _DM_ESS._DCacheGroup([handle])
-        q = _DM_ESS.remake_parameters(prob, Dict("offset" => _dm_dual(1.0, 1.0)))
+        q = _DM_ESS.remake_parameters(prob, Dict("offset" => seeded_dual(1.0, 1.0)))
         prob.dm.refill!(q)
         alts = Vector{Any}(undef, 64)
         Threads.@threads for i in eachindex(alts)
@@ -842,7 +838,7 @@ end
         @testset "a same-p Float64 call still does not allocate after dual calls" begin
             (f!, u0, p, _, _), dm = _dm_build(_dmp_file(), [1.0, 2.0])
             key = only(k for k in keys(p) if endswith(String(k), "offset"))
-            pd = merge(p, NamedTuple{(key,)}((_dm_dual(1.0, 1.0),)))
+            pd = merge(p, NamedTuple{(key,)}((seeded_dual(1.0, 1.0),)))
             du = zero(u0); dud = zeros(eltype(pd[key]), length(u0))
             f!(du, u0, p, 0.0); f!(dud, u0, pd, 0.0); f!(du, u0, p, 0.0)
             @test (@allocated f!(du, u0, p, 0.0)) == 0
