@@ -48,6 +48,7 @@ on:
       - 'pkg/**'
       - 'tests/**'
       - 'scripts/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/mtk-compiler.yml'
   pull_request:
     branches: [ main ]
@@ -55,6 +56,7 @@ on:
       - 'pkg/**'
       - 'tests/**'
       - 'scripts/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/mtk-compiler.yml'
   workflow_call:
     # Every checkout below is the default one: on a call that is the caller's
@@ -92,6 +94,9 @@ env:
   # The version conformance-testing.yml runs its harness job at, so this stage is
   # gated at the same Julia as the `interpreter` and `native` ones it left.
   JULIA_VERSION: 'lts'
+  # Every Julia process here reads the CI preferences in .github/julia-ci: the
+  # leading colon keeps the default load path in front of that directory.
+  JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
 
 jobs:
   # Holds a pull request's CI until a reviewer of the `pr-ci` environment
@@ -167,8 +172,9 @@ jobs:
       # package's Project.toml, and on a prefix neither the conformance
       # workflow's depot nor the compiler-agreement job's shares, so the three
       # never evict each other's work.
-      - name: Cache the Julia depot
-        uses: actions/cache@v6
+      - name: Restore the Julia depot
+        id: julia-depot
+        uses: actions/cache/restore@v6
         with:
           path: ~/.julia
           key: ${{ runner.os }}-mtk-tests-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/test/mtk/Project.toml') }}
@@ -188,6 +194,16 @@ jobs:
             Pkg.instantiate()
             Pkg.precompile()
           '
+
+      # Before the suite runs, so a run a newer push cancels still banks the
+      # precompile. From main only, as conformance-testing.yml's julia-tests job explains.
+      - &save-julia-depot
+        name: Save the Julia depot
+        if: ${{ github.ref == 'refs/heads/main' && steps.julia-depot.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.julia
+          key: ${{ steps.julia-depot.outputs.cache-primary-key }}
 
       - name: Run the ModelingToolkit test suite
         run: |
@@ -224,8 +240,9 @@ jobs:
       # that one restores a depot with no ModelingToolkit in it, and if this job
       # then saved under the same key the two would evict each other's work on
       # every run.
-      - name: Cache the Julia depot
-        uses: actions/cache@v6
+      - name: Restore the Julia depot
+        id: julia-depot
+        uses: actions/cache/restore@v6
         with:
           path: ~/.julia
           key: ${{ runner.os }}-mtk-compiler-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_mtk_env/Project.toml') }}
@@ -248,6 +265,8 @@ jobs:
             Pkg.instantiate()
             Pkg.precompile()
           '
+
+      - *save-julia-depot
 
       # The harness self-test plus the `mtk` producer stages the tier ledger
       # names, and nothing else — no per-binding suite, no other tier, no other

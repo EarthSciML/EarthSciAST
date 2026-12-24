@@ -70,6 +70,7 @@ on:
       - 'scripts/test-conformance.sh'
       - 'scripts/fetch-xla-extension.sh'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/xla-backends.yml'
   pull_request:
     branches: [ main ]
@@ -85,6 +86,7 @@ on:
       - 'scripts/test-conformance.sh'
       - 'scripts/fetch-xla-extension.sh'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/xla-backends.yml'
   workflow_dispatch:
 
@@ -205,8 +207,9 @@ jobs:
       # `target` there blew past the 10 GiB per-repository Actions cache and
       # ran the runner disk out. The same applies here, more so -- the `xla`
       # feature's dependency graph is larger, not smaller.
-      - name: Cache Rust dependencies
-        uses: actions/cache@v6
+      - name: Restore Rust dependencies
+        id: cargo-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -237,8 +240,9 @@ jobs:
       # Keyed on the fetch script itself: it pins both the release VERSION and
       # the SHA-256 of each archive, so any bump to either changes this key and
       # re-downloads. Nothing else can change what the script produces.
-      - name: Cache the xla_extension release
-        uses: actions/cache@v6
+      - name: Restore the xla_extension release
+        id: xla-ext-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/xla-ext
           key: xla-ext-cpu-${{ env.XLA_EXTENSION_VERSION }}-${{ hashFiles('scripts/fetch-xla-extension.sh') }}
@@ -249,6 +253,14 @@ jobs:
       # `--dest` is OUTSIDE the checkout, which the script enforces.
       - name: Fetch the xla_extension release (cpu)
         run: scripts/fetch-xla-extension.sh --variant cpu --dest "$HOME/xla-ext"
+
+      # From main only, as conformance-testing.yml's julia-tests job explains.
+      - name: Save the xla_extension release
+        if: ${{ github.ref == 'refs/heads/main' && steps.xla-ext-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/xla-ext
+          key: ${{ steps.xla-ext-cache.outputs.cache-primary-key }}
 
       - name: Export XLA_EXTENSION_DIR
         run: |
@@ -348,6 +360,15 @@ jobs:
         if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' }}
         run: sccache --show-stats
 
+      - name: Save Rust dependencies
+        if: ${{ github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
       - name: Save Rust compiler cache
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-tests.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
         uses: actions/cache/save@v6
@@ -383,6 +404,9 @@ jobs:
       # cheap across precompile, tests (including the RK4 child) and adapter.
       # Reactant still compiles the emitted StableHLO with XLA as usual.
       JULIA_XLA_OPT_LEVEL: '-O0'
+      # Every Julia process here reads the CI preferences in .github/julia-ci: the
+      # leading colon keeps the default load path in front of that directory.
+      JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
     steps:
       - uses: actions/checkout@v7
 

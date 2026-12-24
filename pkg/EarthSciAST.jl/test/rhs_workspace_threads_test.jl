@@ -5,8 +5,8 @@
 #   1. BUDGET — `threads < 1` is an `ArgumentError`; `threads = 1`, and any
 #      budget under `julia -t 1`, is the serial workspace (every section copy
 #      `_SECT_SERIAL_WORKSPACE`); lane programs have no threaded workspace.
-#   2. THREADED EXECUTION (a child process under `julia -t 4`, since the suite's
-#      default pool has one thread): on a fixture whose sections clear the
+#   2. THREADED EXECUTION (in the child process of threaded_checks.jl, since
+#      the suite's default pool has one thread): on a fixture whose sections clear the
 #      work floor, a workspace with a budget of 4 really chunks (verdict 1, at
 #      least two chunks, a dispatch job made and run) and its chunks run on
 #      several threads; its results are bitwise the serial workspace's and the
@@ -19,6 +19,7 @@
 
 using Test
 include("testutils.jl")
+include("threaded_checks.jl")
 using EarthSciAST
 
 const RWT = EarthSciAST
@@ -109,9 +110,9 @@ struct _RWTTouch end
 const _RWT_NX = 160
 const _RWT_NY = 160
 
-if get(ENV, "ESS_RWT_CHILD", "") == "1"
+if in_threaded_child()
     # =========================================================================
-    # CHILD: threaded end-to-end (spawned below with `-t 4`).
+    # CHILD: threaded end-to-end (threaded_checks.jl).
     # =========================================================================
     @testset "threaded workspace (child, $(Threads.nthreads()) threads)" begin
         @test Threads.nthreads() >= 4
@@ -302,16 +303,6 @@ else
             @test _rwt_bits(a) == _rwt_bits(b)
         end
 
-        @testset "threaded subprocess (julia -t 4)" begin
-            env = copy(ENV)
-            for k in collect(keys(env))
-                startswith(k, "ESS_") && delete!(env, k)
-            end
-            env["ESS_RWT_CHILD"] = "1"
-            env["JULIA_PROJECT"] = Base.active_project()
-            cmd = setenv(`$(Base.julia_cmd()) --startup-file=no -t 4 $(@__FILE__)`, env)
-            proc = run(pipeline(ignorestatus(cmd); stdout = stdout, stderr = stderr))
-            @test success(proc)
-        end
+        threaded_checks(@__FILE__)
     end
 end
