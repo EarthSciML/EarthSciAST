@@ -1308,10 +1308,7 @@ run_inline_tests_conformance_julia() {
     # Grade both batches even when an adapter failure left only some reports.
     if [ "${#batch_args[@]}" -gt 0 ]; then
         log "Running the Julia inline-test adapter for both baseline compilers..."
-        # Many distinct models run briefly here. Spend less time optimizing
-        # their generated code while retaining the precompiled package image.
-        # Both ESM compilers still run and are graded against the same goldens.
-        if ! julia -O0 "$adapter" "${batch_args[@]}" > "$log_path" 2>&1; then
+        if ! julia "$adapter" "${batch_args[@]}" > "$log_path" 2>&1; then
             warning "Julia inline-test adapter exited non-zero; last lines of $log_path:"
             tail -n 40 "$log_path"
         fi
