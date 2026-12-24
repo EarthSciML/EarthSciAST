@@ -385,7 +385,7 @@ PLANNED = [
         "emitter is unreachable from `esm_problem`.",
         "resolution": "API_SPEC.md §8 item 21: `esm_problem` gains a `compiler` keyword "
         "over the closed vocabulary `interpreter` / `native` / `xla` / "
-        "`mtk` / `sympy` (§5.8), defaulting to a strict `native`, and every "
+        "`mtk` / `sympy` / `jax` (§5.8), defaulting to a strict `native`, and every "
         "Problem exposes `compiler` and `compiler_report`. Julia "
         "`compiler::Symbol`, Python `compiler: str | None`, Rust "
         "`ProblemOptions.compiler: Option<Compiler>` over a new `Compiler` "
