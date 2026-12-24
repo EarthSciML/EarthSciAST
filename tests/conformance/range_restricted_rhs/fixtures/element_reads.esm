@@ -24,6 +24,14 @@
     "two": {
       "kind": "interval",
       "size": 2
+    },
+    "window64size": {
+      "kind": "interval",
+      "size": 64
+    },
+    "window65size": {
+      "kind": "interval",
+      "size": 65
     }
   },
   "models": {
@@ -225,6 +233,22 @@
           "shape": [
             "x",
             "y"
+          ],
+          "default": 1.0
+        },
+        "window64": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "window65": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
           ],
           "default": 1.0
         }
@@ -1638,6 +1662,144 @@
                   ]
                 }
               ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "window64",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "k": {
+                  "from": "window64size"
+                }
+              },
+              "expr": {
+                "op": "index",
+                "args": [
+                  "u",
+                  {
+                    "op": "min",
+                    "args": [
+                      8,
+                      {
+                        "op": "+",
+                        "args": [
+                          "i",
+                          "k"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "reduce": "+"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "window65",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "k": {
+                  "from": "window65size"
+                }
+              },
+              "expr": {
+                "op": "index",
+                "args": [
+                  "u",
+                  {
+                    "op": "min",
+                    "args": [
+                      8,
+                      {
+                        "op": "+",
+                        "args": [
+                          "i",
+                          "k"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "reduce": "+"
             }
           }
         }

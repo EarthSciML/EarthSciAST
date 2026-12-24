@@ -1988,7 +1988,11 @@ the union over the reads of its output.
    follows an output index. A clamp (`min(i + 1, N)`), a wrap written out and a
    table of neighbours with no pattern are resolved. A subscript that reads a
    state, an observed or a parameter is not, the value of a scalar parameter
-   included.
+   included. To bound work, the report walks the symbol following the output
+   index (or the longest range if none follows it) and resolves at most 64
+   combinations of the remaining symbols per value. More combinations give
+   `Every` on that axis. For example, `u[i+k]` with `k=1:64` resolves, while
+   `k=1:65` gives `Every`. A lone reduction index has no such limit.
 4. **Composition.** A read of an observed is reported as the reads its
    definition makes, composed as in the halo report. Observeds are never named.
    A causal recurrence reads every index along the axis it runs on. Operator
@@ -2001,8 +2005,8 @@ the union over the reads of its output.
    is `Every`, a filter or a join gates the read, two axes vary with one
    reduction index, an `ifelse` is decided by the indices alone, or reads were
    merged to bound the length of the report.
-7. **Cost.** The report's work is one evaluation of each subscript per value of
-   the index it names. It follows the lengths of the axes and not the number of
+7. **Cost.** The report evaluates each resolved subscript once per value of
+   the walked symbol and combination above. It follows the lengths of the axes and not the number of
    cells. The number of evaluations is reported.
 
 `reads_at_cells(reads, sets, cells)` (Rust `ElementReads::at_cells`) lists the

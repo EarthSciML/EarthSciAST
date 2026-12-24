@@ -1036,6 +1036,10 @@ def region_reads(i):
 
 
 ELEMENT_READS = [
+    # min(i+k, N) bounds the window within u. Only the second reduction
+    # exceeds the per-subscript combination limit.
+    ("window64", (N,), lambda i: {"u": [[j] for j in range(min(i + 1, N), N + 1)]}, True, "window"),
+    ("window65", (N,), lambda i: {"u": "every"}, False, "window"),
     # F[i + 1] - F[i], F[j] of u[j - 2] and u[j]; F[N + 1] is a zero ghost.
     (
         "observed",

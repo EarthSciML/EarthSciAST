@@ -168,6 +168,15 @@ impl ElementReads {
                         .filter(|&d| out_extent[d].0 != out_extent[d].1)
                 })
                 .collect();
+            let followed: Vec<_> = (0..r.cells.len()).map(|d| followers(&r.axes, d)).collect();
+            let indexes: Vec<_> = r
+                .axes
+                .iter()
+                .map(|a| match a {
+                    AxisRead::Runs { runs, .. } => run_index(runs),
+                    _ => Vec::new(),
+                })
+                .collect();
             let mut seen: HashSet<Vec<Option<i64>>> = HashSet::new();
             let n = if sets.is_empty() {
                 1
@@ -181,8 +190,20 @@ impl ElementReads {
                         pin[*d] = Some(i64::from(cells[c * sets.len() + k]));
                     }
                 }
+                if pin
+                    .iter()
+                    .zip(&r.cells)
+                    .any(|(x, domain)| x.is_some_and(|x| !holds(domain, x)))
+                {
+                    continue;
+                }
+                for (x, &n) in pin.iter_mut().zip(&followed) {
+                    if n == 0 {
+                        *x = None;
+                    }
+                }
                 if seen.insert(pin.clone()) {
-                    self.collect(r, &mut pin, 0, &mut found);
+                    self.collect(r, &indexes, &mut pin, 0, &mut found);
                 }
             }
         }
@@ -206,40 +227,39 @@ impl ElementReads {
     fn collect<'a>(
         &'a self,
         r: &'a ElementRead,
+        indexes: &[Vec<i64>],
         pin: &mut Vec<Option<i64>>,
         from: usize,
         found: &mut BTreeMap<&'a str, Found>,
     ) {
         for d in from..pin.len() {
-            match pin[d] {
-                Some(x) if !holds(&r.cells[d], x) => return,
-                None if followers(&r.axes, d) > 1 => {
-                    for x in points(&r.cells[d]) {
-                        pin[d] = Some(x);
-                        self.collect(r, pin, d + 1, found);
-                    }
-                    pin[d] = None;
-                    return;
+            if pin[d].is_none() && followers(&r.axes, d) > 1 {
+                for x in points(&r.cells[d]) {
+                    pin[d] = Some(x);
+                    self.collect(r, indexes, pin, d + 1, found);
                 }
-                _ => {}
+                pin[d] = None;
+                return;
             }
         }
         let extent = &self.extent[&r.variable];
         let mut spans: Vec<Vec<Span>> = Vec::with_capacity(r.axes.len());
-        for (a, &whole) in r.axes.iter().zip(extent) {
+        for ((a, &whole), index) in r.axes.iter().zip(extent).zip(indexes) {
             let s = match a {
                 AxisRead::Every => vec![whole],
                 AxisRead::Fixed(s) => s.clone(),
                 AxisRead::Runs { axis, runs } => match pin[*axis] {
-                    Some(x) => union(
-                        runs.iter()
-                            .filter(|r| r.lo <= x && x <= r.hi)
-                            .map(|r| match r.at {
-                                ReadAt::Offset(k) => (x + k, x + k),
-                                ReadAt::Element(g) => (g, g),
-                            })
-                            .collect(),
-                    ),
+                    Some(x) => {
+                        let mut spans = Vec::new();
+                        intersecting(runs, index, (x, x), &mut |r| {
+                            let g = match r.at {
+                                ReadAt::Offset(k) => x + k,
+                                ReadAt::Element(g) => g,
+                            };
+                            spans.push((g, g));
+                        });
+                        union(spans)
+                    }
                     None => image(runs),
                 },
             };
@@ -268,6 +288,8 @@ impl ElementReads {
             offsets = next;
             stride *= (hi - lo + 1) as usize;
         }
+        #[cfg(test)]
+        WORK.set(WORK.get() + offsets.len());
         at.extend(offsets);
     }
 }
@@ -372,31 +394,68 @@ fn tidy(runs: Vec<ReadRun>) -> Vec<ReadRun> {
     out
 }
 
+#[cfg(test)]
+thread_local! { static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+/// Runs are sorted by start. Store each subtree's maximum end at its midpoint
+/// so even a long run overlapping many short ones cannot force a full scan.
+fn run_index(runs: &[ReadRun]) -> Vec<i64> {
+    fn build(runs: &[ReadRun], ends: &mut [i64]) -> i64 {
+        if runs.is_empty() {
+            return i64::MIN;
+        }
+        let m = runs.len() / 2;
+        ends[m] = runs[m]
+            .hi
+            .max(build(&runs[..m], &mut ends[..m]))
+            .max(build(&runs[m + 1..], &mut ends[m + 1..]));
+        ends[m]
+    }
+    let mut ends = vec![0; runs.len()];
+    build(runs, &mut ends);
+    ends
+}
+
+fn intersecting(runs: &[ReadRun], ends: &[i64], span: Span, visit: &mut impl FnMut(&ReadRun)) {
+    if runs.is_empty() {
+        return;
+    }
+    #[cfg(test)]
+    WORK.set(WORK.get() + 1);
+    let m = runs.len() / 2;
+    if ends[m] < span.0 || runs[0].lo > span.1 {
+        return;
+    }
+    intersecting(&runs[..m], &ends[..m], span, visit);
+    if runs[m].lo <= span.1 && runs[m].hi >= span.0 {
+        visit(&runs[m]);
+    }
+    intersecting(&runs[m + 1..], &ends[m + 1..], span, visit);
+}
+
 /// The runs that read `inner` at what each run of `outer` gives.
 fn through(outer: &[ReadRun], inner: &[ReadRun]) -> Vec<ReadRun> {
     let mut out = Vec::new();
+    let ends = run_index(inner);
     for o in outer {
-        for i in inner {
-            match o.at {
-                ReadAt::Offset(k) => out.push(ReadRun {
-                    lo: o.lo.max(i.lo - k),
-                    hi: o.hi.min(i.hi - k),
-                    at: match i.at {
-                        ReadAt::Offset(m) => ReadAt::Offset(k + m),
-                        e => e,
-                    },
-                }),
-                ReadAt::Element(g) if i.lo <= g && g <= i.hi => out.push(ReadRun {
-                    lo: o.lo,
-                    hi: o.hi,
-                    at: match i.at {
-                        ReadAt::Offset(m) => ReadAt::Element(g + m),
-                        e => e,
-                    },
-                }),
-                ReadAt::Element(_) => {}
-            }
-        }
+        intersecting(inner, &ends, run_image(o), &mut |i| match o.at {
+            ReadAt::Offset(k) => out.push(ReadRun {
+                lo: o.lo.max(i.lo - k),
+                hi: o.hi.min(i.hi - k),
+                at: match i.at {
+                    ReadAt::Offset(m) => ReadAt::Offset(k + m),
+                    e => e,
+                },
+            }),
+            ReadAt::Element(g) => out.push(ReadRun {
+                lo: o.lo,
+                hi: o.hi,
+                at: match i.at {
+                    ReadAt::Offset(m) => ReadAt::Element(g + m),
+                    e => e,
+                },
+            }),
+        });
     }
     tidy(out)
 }
@@ -1936,4 +1995,61 @@ pub(super) fn element_reads(prog: &RhsProgram) -> ElementReads {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod element_reads_cost {
+    use super::*;
+
+    fn work(n: i64) -> [usize; 3] {
+        let runs: Vec<_> = (1..=n)
+            .map(|x| ReadRun {
+                lo: x,
+                hi: x,
+                at: ReadAt::Element(1 + (x * 37) % n),
+            })
+            .collect();
+        WORK.set(0);
+        let composed = through(&runs, &runs);
+        assert_eq!(composed.len(), n as usize);
+        let composition = WORK.replace(0);
+
+        let mut report = ElementReads {
+            reads: vec![ElementRead {
+                output: "v".into(),
+                cells: vec![vec![(1, n)]],
+                variable: "u".into(),
+                kind: ReadKind::State,
+                exact: true,
+                axes: vec![AxisRead::Runs { axis: 0, runs }],
+            }],
+            output_sets: HashMap::from([("v".into(), vec!["x".into()])]),
+            output_extent: HashMap::from([("v".into(), vec![(1, n)])]),
+            extent: HashMap::from([("u".into(), vec![(1, n)])]),
+            evaluations: 0,
+        };
+        let cells: Vec<_> = (1..=n as i32).collect();
+        let query = |r: &ElementReads| r.at_cells(&["x".into()], &cells)["u"].at.clone().unwrap();
+        assert_eq!(query(&report), (0..n as usize).collect::<Vec<_>>());
+        let gather = WORK.replace(0);
+
+        report.reads[0].cells = vec![vec![(2, n)]];
+        report.reads[0].axes = vec![AxisRead::Fixed(vec![(1, n / 2)])];
+        assert_eq!(query(&report), (0..n as usize / 2).collect::<Vec<_>>());
+        [composition, gather, WORK.replace(0)]
+    }
+
+    #[test]
+    fn irregular_gathers_and_broadcast_reduction() {
+        // Count interval tree nodes inspected and offsets inserted. Quadrupling
+        // the axis should cost at most 6x for the gathers and 4x for the sum.
+        let small = work(256);
+        let large = work(1024);
+        for (i, factor) in [6, 6, 4].into_iter().enumerate() {
+            assert!(
+                small[i] > 0 && large[i] <= factor * small[i],
+                "{small:?} -> {large:?}"
+            );
+        }
+    }
 }

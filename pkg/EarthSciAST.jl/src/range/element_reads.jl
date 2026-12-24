@@ -156,19 +156,45 @@ function _rd_tidy(runs)
     return sort!(out)
 end
 
+# Runs are sorted by start. Index each subtree's maximum end at its midpoint
+# so a long run overlapping many short ones cannot force a full scan.
+function _rd_index(runs)
+    ends = Vector{Int}(undef, length(runs))
+    function build(l, h)
+        l > h && return typemin(Int)
+        m = (l + h) ÷ 2
+        return ends[m] = max(runs[m].hi, build(l, m - 1), build(m + 1, h))
+    end
+    build(1, length(runs))
+    return ends
+end
+
+function _rd_intersecting(visit, runs, ends, span, l = 1, h = length(runs))
+    l > h && return nothing
+    m = (l + h) ÷ 2
+    (ends[m] < first(span) || runs[l].lo > last(span)) && return nothing
+    _rd_intersecting(visit, runs, ends, span, l, m - 1)
+    runs[m].lo <= last(span) && runs[m].hi >= first(span) && visit(runs[m])
+    _rd_intersecting(visit, runs, ends, span, m + 1, h)
+    return nothing
+end
+
 # The runs that read `inner` at what each run of `outer` gives.
 function _rd_through(outer::Vector{ReadRun}, inner::Vector{ReadRun})
     out = ReadRun[]
-    for o in outer, i in inner
-        if o.kind === :offset
-            push!(
-                out, ReadRun(
-                    max(o.lo, i.lo - o.at), min(o.hi, i.hi - o.at), i.kind,
-                    i.kind === :offset ? o.at + i.at : i.at
+    ends = _rd_index(inner)
+    for o in outer
+        _rd_intersecting(inner, ends, _rd_image(o)) do i
+            if o.kind === :offset
+                push!(
+                    out, ReadRun(
+                        max(o.lo, i.lo - o.at), min(o.hi, i.hi - o.at), i.kind,
+                        i.kind === :offset ? o.at + i.at : i.at
+                    )
                 )
-            )
-        elseif i.lo <= o.at <= i.hi
-            push!(out, ReadRun(o.lo, o.hi, :element, i.kind === :offset ? o.at + i.at : i.at))
+            else
+                push!(out, ReadRun(o.lo, o.hi, :element, i.kind === :offset ? o.at + i.at : i.at))
+            end
         end
     end
     return _rd_tidy(out)
@@ -1107,17 +1133,23 @@ function reads_at_cells(r::ElementReads, sets, cells::AbstractMatrix{<:Integer})
             d = findfirst(==(String(s)), own)
             d === nothing || length(extent[d]) == 1 ? 0 : d
         end
+        indexes = [_rd_index(a.runs) for a in e.axes]
+        followed = [_rd_followers(e.axes, d) for d in eachindex(e.cells)]
         seen = Set{Vector{Int}}()
         for c in axes(cells, 2)
             pin = zeros(Int, length(e.cells))        # 0: every index of the axis
             for (k, d) in enumerate(on)
                 d == 0 || (pin[d] = Int(cells[k, c]))
             end
+            any(d -> pin[d] != 0 && !any(s -> pin[d] in s, e.cells[d]), eachindex(pin)) && continue
+            for d in eachindex(pin)
+                followed[d] == 0 && (pin[d] = 0)
+            end
             pin in seen && continue
             push!(seen, copy(pin))
-            _rd_collect!(found, exact, r, e, pin, 1)
+            _rd_collect!(found, exact, r, e, indexes, pin, 1)
         end
-        isempty(sets) && isempty(seen) && _rd_collect!(found, exact, r, e, zeros(Int, length(e.cells)), 1)
+        isempty(sets) && isempty(seen) && _rd_collect!(found, exact, r, e, indexes, zeros(Int, length(e.cells)), 1)
     end
     return Dict{String, CellElements}(
         n => CellElements(at === nothing ? nothing : sort!(collect(at)), exact[n])
@@ -1128,29 +1160,29 @@ end
 # Add what `e` reads at the output indices `pin` fixes. An unfixed output axis
 # that two axes of the variable follow is fixed index by index, so that they
 # stay together.
-function _rd_collect!(found, exact, r::ElementReads, e::ElementRead, pin::Vector{Int}, from::Int)
+function _rd_collect!(found, exact, r::ElementReads, e::ElementRead, indexes, pin::Vector{Int}, from::Int)
     for d in from:length(pin)
-        if pin[d] != 0
-            any(s -> pin[d] in s, e.cells[d]) || return nothing
-        elseif _rd_followers(e.axes, d) > 1
+        if pin[d] == 0 && _rd_followers(e.axes, d) > 1
             for s in e.cells[d], x in s
                 pin[d] = x
-                _rd_collect!(found, exact, r, e, pin, d + 1)
+                _rd_collect!(found, exact, r, e, indexes, pin, d + 1)
             end
             pin[d] = 0
             return nothing
         end
     end
     extent = r.extents[e.variable]
-    spans = map(e.axes, extent) do a, whole
+    spans = map(e.axes, extent, indexes) do a, whole, ends
         a.kind === :every && return _ISet(whole)
         a.kind === :fixed && return _ISet(a.ranges)
         x = pin[a.axis]
         x == 0 && return _rd_image(a.runs)
-        return _rd_union(
-            q.kind === :offset ? ((x + q.at):(x + q.at)) : (q.at:q.at)
-                for q in a.runs if q.lo <= x <= q.hi
-        )
+        hits = UnitRange{Int}[]
+        _rd_intersecting(a.runs, ends, x:x) do q
+            g = q.kind === :offset ? x + q.at : q.at
+            push!(hits, g:g)
+        end
+        return _rd_union(hits)
     end
     any(isempty, spans) && return nothing
     exact[e.variable] = get(exact, e.variable, true) && e.exact
