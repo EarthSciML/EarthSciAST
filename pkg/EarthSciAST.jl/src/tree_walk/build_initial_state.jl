@@ -740,7 +740,9 @@ function _seed_faq_init_u0!(
     )
     seeded = Set{Int}()
     var_map = state_cs.var_map
-    pp = isnothing(p) ? NamedTuple() : p
+    # The parameter values by position (`cs.param_index`): the seeds run once, so
+    # they do not compile the walker or a fill for this model's names.
+    pp = isnothing(p) ? Float64[] : Float64[v for v in values(p)]
     for eq in init_equations
         cs = eq in ic_seeds ? ic_scope : state_cs
         eq.lhs isa VarExpr || continue
@@ -803,7 +805,7 @@ function _seed_faq_init_u0!(
         # The compiled fill (setup_fill.jl): the aggregate filled through the
         # right-hand-side cascade and emitted code, once, over its own ranges.
         filled = _init_equation_fill(
-            rhs_op, [_expand_int_range(ranges_dict[n]) for n in idx_names], cs, p;
+            rhs_op, [_expand_int_range(ranges_dict[n]) for n in idx_names], cs, pp;
             u0 = u0, target = var_name
         )
         if filled !== nothing
