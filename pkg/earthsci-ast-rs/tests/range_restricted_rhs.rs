@@ -3127,3 +3127,295 @@ fn an_all_empty_makearray_observed_builds_lanes_equal_to_the_interpreter() {
         }
     }
 }
+
+fn op(name: &str, args: Vec<serde_json::Value>) -> serde_json::Value {
+    json!({"op": name, "args": args})
+}
+
+/// The regions of a 24-cell line whose value may read `q` past its end at the
+/// last cell: `k` of them, each its own expression, or all one.
+fn past_the_end(k: i64, alike: bool, guarded: bool) -> serde_json::Value {
+    let n = 24;
+    let width = n / k;
+    let next = |by: i64| ix("q", vec![op("+", vec![json!("j"), json!(by)])]);
+    let mut regions = Vec::new();
+    let mut values = Vec::new();
+    for m in 1..=k {
+        let last = m == k;
+        regions.push(json!([[
+            (m - 1) * width + 1,
+            if last { n } else { m * width }
+        ]]));
+        let value = if alike {
+            op("*", vec![json!(m as f64), next(i64::from(last))])
+        } else if last {
+            next(1)
+        } else {
+            (0..m).fold(ix("q", vec![json!("j")]), |e, _| {
+                op("+", vec![op("*", vec![e, json!(2.0)]), json!("t")])
+            })
+        };
+        values.push(if guarded && (last || alike) {
+            when_positive(value)
+        } else {
+            value
+        });
+    }
+    let array = json!({"op": "makearray", "args": [], "regions": regions, "values": values});
+    op("index", vec![array, json!("j")])
+}
+
+/// `value` where the state is positive, else 7.
+fn when_positive(value: serde_json::Value) -> serde_json::Value {
+    let positive = op(">", vec![ix("u", vec![json!("j")]), json!(0)]);
+    op("ifelse", vec![positive, value, json!(7.0)])
+}
+
+/// A read past the end of a const array raises in a lane exactly where it
+/// raises over the whole domain: where it is taken, however many branches the
+/// read of its makearray has.
+#[test]
+fn a_lane_raises_where_the_whole_domain_does() {
+    let n = 24usize;
+    let next = ix("q", vec![op("+", vec![json!("j"), json!(1)])]);
+    let far = |k: i64| ix("q", vec![op("+", vec![json!("p"), json!(k)])]);
+    let split = |parts: Vec<(i64, i64, serde_json::Value)>| {
+        let regions: Vec<_> = parts.iter().map(|(a, b, _)| json!([[a, b]])).collect();
+        let values: Vec<_> = (parts.iter())
+            .map(|(a, b, e)| faq_node(&["p"], json!({"p": [a, b]}), e.clone()))
+            .collect();
+        let array = json!({"op": "makearray", "args": [], "regions": regions, "values": values});
+        op("index", vec![array, json!("j")])
+    };
+    // (name, right-hand side, read through an array observed, raises when
+    // the state is positive, and when it is not)
+    let mut cases = vec![
+        ("plain".to_string(), next.clone(), false, true, true),
+        (
+            "guarded".into(),
+            when_positive(next.clone()),
+            false,
+            true,
+            false,
+        ),
+        (
+            "guarded template".into(),
+            when_positive(json!({"op": "apply_operator", "name": "twice", "args": [],
+                                 "bindings": {"x": next}})),
+            false,
+            true,
+            false,
+        ),
+        (
+            "one-sided at the ends".into(),
+            split(vec![
+                (2, 23, op("-", vec![far(1), far(-1)])),
+                (1, 1, far(1)),
+                (24, 24, far(-1)),
+            ]),
+            false,
+            false,
+            false,
+        ),
+        (
+            // Evaluated over its whole region, the overwritten cell included.
+            "overwritten".into(),
+            split(vec![(1, 24, far(1)), (24, 24, json!(2.0))]),
+            false,
+            true,
+            true,
+        ),
+        (
+            "overwritten by many".into(),
+            split(
+                std::iter::once((1, 24, far(1)))
+                    .chain((5..=24).map(|k| (k, k, json!(k as f64))))
+                    .collect(),
+            ),
+            false,
+            true,
+            true,
+        ),
+        (
+            "overwritten whole by many".into(),
+            split(
+                std::iter::once((20, 24, far(1)))
+                    .chain((1..=24).map(|k| (k, k, json!(k as f64))))
+                    .collect(),
+            ),
+            false,
+            true,
+            true,
+        ),
+        (
+            "one-sided at the ends, many".into(),
+            split(
+                [
+                    (2, 23, op("-", vec![far(1), far(-1)])),
+                    (1, 1, far(1)),
+                    (24, 24, far(-1)),
+                ]
+                .into_iter()
+                .chain((4..=20).map(|k| (k, k, op("*", vec![json!(k as f64), far(2)]))))
+                .collect(),
+            ),
+            false,
+            false,
+            false,
+        ),
+        (
+            "overwritten whole".into(),
+            split(vec![
+                (20, 24, far(1)),
+                (1, 8, json!(1.0)),
+                (9, 16, json!("t")),
+                (17, 24, json!(3.0)),
+            ]),
+            false,
+            true,
+            true,
+        ),
+    ];
+    for k in [2, 8, 12, 24] {
+        cases.push((
+            format!("{k} branches"),
+            past_the_end(k, false, false),
+            false,
+            true,
+            true,
+        ));
+        let guarded = past_the_end(k, false, true);
+        cases.push((
+            format!("{k} guarded branches"),
+            guarded.clone(),
+            false,
+            true,
+            false,
+        ));
+        // A reader's condition does not guard an observed it does not take.
+        cases.push((
+            format!("observed, {k} unguarded branches"),
+            past_the_end(k, false, false),
+            true,
+            true,
+            true,
+        ));
+        // The observed's own condition holds; its reader's does not.
+        cases.push((
+            format!("observed, {k} branches"),
+            guarded,
+            true,
+            true,
+            false,
+        ));
+    }
+    for k in [12, 24] {
+        let alike = |guarded| past_the_end(k, true, guarded);
+        cases.push((format!("{k} alike"), alike(false), false, true, true));
+        cases.push((
+            format!("{k} alike, guarded"),
+            alike(true),
+            false,
+            true,
+            false,
+        ));
+    }
+    for (name, body, observed, positive_raises, other_raises) in cases {
+        let line = || json!({"j": {"from": "x"}});
+        let q: Vec<f64> = (1..=n).map(|i| 10.0 + i as f64).collect();
+        let mut variables = json!({
+            "u": {"type": "unknown", "shape": ["x"], "default": 1.0},
+            "q": {"type": "parameter", "shape": ["x"], "default": q}
+        });
+        let mut equations = Vec::new();
+        let rhs = if observed {
+            variables["F"] = json!({"type": "unknown", "shape": ["x"]});
+            equations.push(json!({"lhs": "F", "rhs": faq_node(&["j"], line(),
+                op("*", vec![json!("t"), body]))}));
+            let negative = op("<", vec![ix("u", vec![json!("j")]), json!(0)]);
+            op(
+                "ifelse",
+                vec![negative, ix("F", vec![json!("j")]), json!(3.0)],
+            )
+        } else {
+            body
+        };
+        equations.push(json!({"lhs": d_of(json!("u")), "rhs": faq_node(&["j"], line(), rhs)}));
+        let mut doc = model(
+            json!({"x": {"kind": "interval", "size": n}}),
+            variables,
+            json!(equations),
+        );
+        doc["models"]["M"]["operators"] =
+            json!({"twice": {"params": ["x"], "body": op("*", vec![json!(2.0), json!("x")])}});
+        let interpreted = program(&doc, Compiler::Interpreter);
+        let prog = program(&doc, Compiler::Native);
+        let p = prog
+            .parameter_vector(&Default::default())
+            .expect("defaults");
+        let fs = prog.default_forcing();
+        for (value, raises) in [(1.0, positive_raises), (-1.0, other_raises)] {
+            let u = vec![value; n];
+            let whole = |prog: &RhsProgram| {
+                let mut du = vec![f64::NAN; n];
+                prog.eval_into(&u, &[], &p, 0.5, &fs, &mut du, &mut prog.new_workspace())
+                    .map(|_| du)
+            };
+            for r in [whole(&interpreted), whole(&prog)] {
+                assert_eq!(r.is_err(), raises, "{name}, u = {value}: {r:?}");
+            }
+            let want = whole(&prog);
+            for capacity in [1, 4] {
+                let kind = LaneKind::Cells {
+                    sets: vec!["x".to_string()],
+                };
+                let lanes = prog
+                    .lanes(kind, capacity)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let mut ws = lanes.new_workspace();
+                let lu = vec![value; capacity];
+                let mut inputs = lanes.lane_inputs();
+                for (cell, gathered) in (1..=n).flat_map(|c| [(c, false), (c, true)]) {
+                    let mut du = vec![f64::NAN; capacity];
+                    let cells = vec![cell as i32; capacity];
+                    let got = if gathered {
+                        lanes
+                            .gather_lane_inputs(&mut inputs, &p, 0.5, &fs, &cells, 1)
+                            .map(|_| ())
+                            .and_then(|()| {
+                                lanes
+                                    .eval_gathered_into(
+                                        &lu,
+                                        &[],
+                                        &inputs,
+                                        &p,
+                                        0.5,
+                                        &cells,
+                                        1,
+                                        &mut du,
+                                        &mut ws,
+                                    )
+                                    .map(|_| ())
+                            })
+                    } else {
+                        lanes
+                            .eval_into(&lu, &[], &p, 0.5, &fs, &cells, 1, &mut du, &mut ws)
+                            .map(|_| ())
+                    };
+                    let at = format!(
+                        "{name}, u = {value}, capacity {capacity}, cell {cell}, gathered {gathered}"
+                    );
+                    if raises && cell == n {
+                        let err = got.expect_err(&at).to_string();
+                        assert!(err.contains("E_TREEWALK_CONSTARRAY_OOB"), "{at}: {err}");
+                    } else {
+                        got.unwrap_or_else(|e| panic!("{at}: {e}"));
+                        if let Ok(want) = &want {
+                            assert_eq!(du[0].to_bits(), want[cell - 1].to_bits(), "{at}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
