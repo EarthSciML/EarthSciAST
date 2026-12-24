@@ -263,9 +263,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // that an `operator_compose` merges, and six for transforms that alone use a
     // definition of the component they feed; plus five for definitions written
     // per element that an `operator_compose` adds, and seven for the
-    // `operator_imports` of an inline subsystem; plus twelve for a subsystem
+    // `operator_imports` of an inline subsystem; plus seventeen for a subsystem
     // whose definitions stand beside those of the component around it.
-    expect(corpus.cases.length).toBe(121)
+    expect(corpus.cases.length).toBe(126)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

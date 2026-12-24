@@ -21,6 +21,8 @@ import { rejectImpureCouplingLibrary } from './coupling-imports.js'
 import {
   atLeastEmitVersion,
   authoredTemplateNames,
+  awaitsMount,
+  carriesOperators,
   expandLoadedDocument,
   lowerExpressionTemplates,
   materializeComponentBlock,
@@ -709,8 +711,6 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
   // downstream consumer (codegen, units, graph, …) sees the Option-A expanded
   // image and remains numerically bit-identical to pre-0.9.0 behavior. The
   // reference-preserving form is what `emitDocument` re-derives from source.
-  // Each component's `match` rules as declared, before the fixpoint fires them.
-  const componentRules = captureComponentRules(data)
   const loweredTemplates = lowerExpressionTemplates(data as object)
   // Capture the per-component `operators` registries while the
   // Option-B image still holds them: `expandDocument` below strips every block,
@@ -758,13 +758,13 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
       configurable: true,
     })
   }
-  // Each component's `match` rules as declared, including those its own
-  // content referenced (whose `componentTemplates` entry is materialized
-  // match-less): `resolveSubsystemRefs` re-runs them over the content the
-  // component mounts (esm-spec §9.6.3). Same sidecar mechanism.
-  if (Object.keys(componentRules).length > 0) {
-    Object.defineProperty(loweredData, 'componentRules', {
-      value: componentRules,
+  // The components `resolveSubsystemRefs` lowers again with the content they
+  // mount, as they stood before this load applied their definitions. Same
+  // sidecar mechanism.
+  const mountingSources = captureMountingSources(data, loweredData)
+  if (Object.keys(mountingSources).length > 0) {
+    Object.defineProperty(loweredData, 'mountingSources', {
+      value: mountingSources,
       enumerable: false,
       writable: true,
       configurable: true,
@@ -965,27 +965,19 @@ function captureComponentTemplates(
 }
 
 /**
- * The `match` rules of each component of the resolved document `data` (before
- * the fixpoint, which materializes a rule it fired without its `match`), keyed as
- * {@link captureComponentTemplates} keys its registries, each as declared (with
- * its `match`). Components without a rule are omitted.
+ * `EsmFile.mountingSources`: the components of the resolved document `data`
+ * (before the fixpoint) that carry definitions and await a mount, each with a
+ * copy of its image in the loaded `file`.
  */
-function captureComponentRules(data: unknown): Record<string, Record<string, unknown>> {
-  const out: Record<string, Record<string, unknown>> = {}
-  if (data === null || typeof data !== 'object' || Array.isArray(data)) return out
-  const root = data as Record<string, unknown>
+function captureMountingSources(
+  data: unknown,
+  file: EsmFile,
+): Record<string, { source: unknown; loaded: unknown }> {
+  const out: Record<string, { source: unknown; loaded: unknown }> = {}
   for (const section of ['models', 'reaction_systems'] as const) {
-    const comps = root[section]
-    if (comps === null || typeof comps !== 'object' || Array.isArray(comps)) continue
-    for (const [cname, comp] of Object.entries(comps as Record<string, unknown>)) {
-      if (comp === null || typeof comp !== 'object' || Array.isArray(comp)) continue
-      const own = (comp as Record<string, unknown>).operators
-      if (own === null || typeof own !== 'object' || Array.isArray(own)) continue
-      const rules: Record<string, unknown> = {}
-      for (const [n, d] of Object.entries(own as Record<string, unknown>)) {
-        if (d !== null && typeof d === 'object' && 'match' in d) rules[n] = deepClone(d)
-      }
-      if (Object.keys(rules).length > 0) out[`${section}.${cname}`] = rules
+    for (const [name, source] of Object.entries((data as EsmFile)[section] ?? {})) {
+      if (!awaitsMount(source) || !carriesOperators(source)) continue
+      out[`${section}.${name}`] = { source, loaded: deepClone(file[section]![name]) }
     }
   }
   return out

@@ -173,14 +173,15 @@ export type EsmFile = Record<string, unknown> &
     authoredTemplateNames?: Record<string, string[]>
 
     /**
-     * NON-SCHEMA, LOADER-POPULATED. Each component's `match` rules as declared
-     * (`"models.<name>"` / `"reaction_systems.<name>"` → name → definition),
-     * including a rule the component's own content referenced, whose
-     * `componentTemplates` entry is materialized without its `match`.
-     * `resolveSubsystemRefsSync` re-runs them over the content the component
-     * mounts (esm-spec §9.6.3). Non-enumerable, like `componentTemplates`.
+     * NON-SCHEMA, LOADER-POPULATED. Each component that mounts a `{ ref }`
+     * below it and carries definitions (`"models.<name>"` /
+     * `"reaction_systems.<name>"`): `source` as it stood before its definitions
+     * were applied, and `loaded`, a copy of the component this load returned.
+     * `resolveSubsystemRefsSync` lowers `source` together with the content the
+     * mounts bring (esm-spec §9.6.3), taking from the document each field that
+     * was changed since. Non-enumerable, like `componentTemplates`.
      */
-    componentRules?: Record<string, Record<string, unknown>>
+    mountingSources?: Record<string, { source: unknown; loaded: unknown }>
 
     /**
      * NON-SCHEMA, LOADER-POPULATED. The loader-API metaparameter bindings this

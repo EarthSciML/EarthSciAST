@@ -51,7 +51,7 @@ import {
   resolveTemplateMachinery,
 } from './template-imports.js'
 import { isCouplingLibraryDoc } from './coupling-imports.js'
-import { EnumLoweringError, lowerMountedDocumentEnums } from './lower-enums.js'
+import { EnumLoweringError, lowerEnums, lowerMountedDocumentEnums } from './lower-enums.js'
 import {
   canonicalizePath,
   decodeDocument,
@@ -245,10 +245,6 @@ export function resolveSubsystemRefsSync(
   // afterwards the stubs are gone. Only these are re-lowered at the end (see
   // `relowerThroughInlinedMounts`).
   const mountingComponents = componentsWithSubsystemRefs(file)
-  for (const key of mountingComponents) {
-    const [section, name] = splitComponentKey(key)
-    dropReturnedDefinitions(file.componentTemplates?.[key], file[section]?.[name])
-  }
 
   // esm-spec §4.7 "Working precision crosses a mount": the root's effective
   // precision, which every edge it carries compares its leaf against.
@@ -1767,9 +1763,9 @@ function splitComponentKey(key: string): ['models' | 'reaction_systems', string]
 /**
  * Finish each ROOT component that just had mounted content spliced into it:
  * merge the template definitions its mounted leaves brought into its registry
- * (esm-spec §9.6.4 rule 1), re-run the esm-spec §9.6.3 rewrite pass over it with
- * the rules that component resolved at load (kept on the non-enumerable
- * `componentTemplates` sidecar), and expand it into the typed image.
+ * (esm-spec §9.6.4 rule 1), run the esm-spec §9.6.3 rewrite pass over it with
+ * the definitions it and its inline subsystems declare, and expand it into the
+ * typed image.
  *
  * THE REGISTRY. A mounted leaf keeps its references; each of its components
  * carries its match-less definitions on its own block (`mountedRegistries`).
@@ -1796,16 +1792,18 @@ function splitComponentKey(key: string): ['models' | 'reaction_systems', string]
  * the target had added those entries to the end of its own
  * `operator_imports`"), so the two must agree.
  *
- * SAFE TO REPEAT. Only components recorded as mounting a `{ ref }` before
- * resolution are touched, and the pass is a fixpoint: content the load already
- * lowered carries no rewrite-target a rule can match again, so it comes back
- * unchanged — pinned by a test that re-lowers an already-lowered root.
+ * FROM WHERE. The load has already applied the component's definitions to its
+ * own content and expanded it. The pass starts again from the component as it
+ * stood before that (the `mountingSources` sidecar, {@link beforeLowering}), so
+ * the component, its inline subsystems and its mounts are lowered together,
+ * once, as in a binding that resolves mounts first. Only components recorded as
+ * mounting a `{ ref }` before resolution are touched.
  */
 function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<string>): void {
   if (mountingComponents.size === 0) return
   const sidecars = file as {
     componentTemplates?: Record<string, unknown>
-    componentRules?: Record<string, Record<string, unknown>>
+    mountingSources?: Record<string, { source: unknown; loaded: unknown }>
     authoredTemplateNames?: Record<string, string[]>
   }
   const root = file as unknown as Record<string, unknown>
@@ -1814,29 +1812,12 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     const comps = root[section] as Record<string, unknown> | undefined
     const comp = comps?.[name]
     if (!comps || !isPlainObject(comp)) continue
-    const snapshot = sidecars.componentTemplates?.[key]
-    const own = isPlainObject(snapshot)
-      ? snapshot
-      : isPlainObject(comp.operators)
-        ? comp.operators
-        : undefined
-    const work: Record<string, unknown> = { ...comp }
-    if (own !== undefined) work.operators = deepClone(own)
-    else delete work.operators
-    // The component's `match` rules fire on the content it mounts as on its
-    // own (esm-spec §9.6.3), including a rule its own content already
-    // referenced, which the snapshot holds materialized match-less.
-    const rules = sidecars.componentRules?.[key]
-    const rulesRestored = rules !== undefined && Object.keys(rules).length > 0
-    if (rulesRestored) {
-      work.operators = {
-        ...(isPlainObject(work.operators) ? work.operators : {}),
-        ...deepClone(rules),
-      }
-    }
+    const known = sidecars.mountingSources?.[key]
+    const work = deepClone(
+      isPlainObject(known?.source) ? beforeLowering(comp, known.source, known.loaded) : comp,
+    )
     const owners: SubsystemOwners = { paths: new Map(), mounted: new Set() }
     const renames = hoistMountedTemplates(work, name, owners)
-    const rn = renames?.get('')
     const block = work.operators
     // The coupling transforms the component receives resolve against its
     // registry too (esm-spec §10.4), which is complete only now.
@@ -1855,26 +1836,22 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     const single: Record<string, unknown> = {
       esm: root.esm,
       index_sets: root.index_sets,
+      enums: root.enums,
       [section]: { [name]: work },
       coupling: received.entries,
     }
     const lowered = lowerExpressionTemplates(single, { owners: new Map([[key, owners]]) })
     // The registry the component now carries, when mounted definitions joined
     // it (or it is a top-level mount, whose block the load never captured).
-    if (renames !== undefined || rulesRestored || !isPlainObject(snapshot)) {
+    if (renames !== undefined || sidecars.componentTemplates?.[key] === undefined) {
       const lcomp = (lowered[section] as Record<string, unknown>)[name] as Record<string, unknown>
-      const roots = isPlainObject(snapshot)
-        ? Object.keys(snapshot)
-            .filter((n) => !carriesMatch(snapshot[n]))
-            .map((n) => rn?.[n] ?? n)
-        : []
-      const authored =
-        sidecars.authoredTemplateNames?.[key] ??
-        (isPlainObject(snapshot) ? Object.keys(snapshot).filter((n) => !(rn && n in rn)) : [])
-      const names = [...roots, ...asked, ...(receivedTransformRefs(lowered).get(name) ?? [])]
+      const authored = sidecars.authoredTemplateNames?.[key] ?? []
+      const names = [...asked, ...(receivedTransformRefs(lowered).get(name) ?? [])]
       setComponentTemplates(file, key, registrySnapshot(lcomp, authored, names))
     }
-    const expanded = expandLoadedDocument(lowered) as Record<string, unknown>
+    const expanded = lowerEnums(
+      expandLoadedDocument(lowered) as unknown as EsmFile,
+    ) as unknown as Record<string, unknown>
     const out = (expanded[section] as Record<string, unknown> | undefined)?.[name]
     if (isPlainObject(out)) {
       delete out.operators
@@ -1886,18 +1863,33 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
 }
 
 /**
- * Drop from the component's captured registry `block` the `reference_only` copy
- * of each definition an inline subsystem of `node` carries for the content it
- * mounts ({@link lowerExpressionTemplates}). Runs before the mounts resolve:
- * afterwards a leaf's own definitions stand on subsystems too.
+ * The component `node` as it stood before the load applied its definitions
+ * (`source`), its mounts taken from `node`. A field that no longer equals what
+ * the load returned (`loaded`) was changed since and is taken from `node` too.
  */
-function dropReturnedDefinitions(block: unknown, node: unknown): void {
-  if (!isPlainObject(block) || !isPlainObject(node) || !isPlainObject(node.subsystems)) return
-  for (const sub of Object.values(node.subsystems)) {
-    if (!isPlainObject(sub)) continue
-    if (isPlainObject(sub.operators)) for (const n of Object.keys(sub.operators)) delete block[n]
-    dropReturnedDefinitions(block, sub)
+function beforeLowering(
+  node: Record<string, unknown>,
+  source: Record<string, unknown>,
+  loaded: unknown,
+): Record<string, unknown> {
+  const known = isPlainObject(loaded) ? loaded : {}
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(node)) {
+    out[k] = k in source && k in known && deepEqual(v, known[k]) ? source[k] : v
   }
+  if (isPlainObject(node.subsystems) && isPlainObject(source.subsystems)) {
+    const sources = source.subsystems
+    const images = isPlainObject(known.subsystems) ? known.subsystems : {}
+    out.subsystems = Object.fromEntries(
+      Object.entries(node.subsystems).map(([k, sub]) => {
+        const from = sources[k]
+        const authored = isPlainObject(sub) && isPlainObject(from) && typeof from.ref !== 'string'
+        return [k, authored ? beforeLowering(sub, from, images[k]) : sub]
+      }),
+    )
+  }
+  if (isPlainObject(source.operators)) out.operators = source.operators
+  return out
 }
 
 /**

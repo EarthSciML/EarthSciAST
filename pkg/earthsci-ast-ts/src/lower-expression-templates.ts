@@ -178,7 +178,7 @@ interface MatchRule {
   body: Json
   /** Selection precedence (esm-spec §9.6.3): higher fires first, ties by declIndex. */
   priority: number
-  /** Declaration order (0-based) — the tie-breaker under equal priority. */
+  /** Declaration order (0-based) within `owner` — the last tie-breaker. */
   declIndex: number
   /**
    * Registered `where` constraints (param → required ordered shape) or `null`
@@ -1565,28 +1565,6 @@ function markSubsystemOwned(comp: Record<string, unknown>, L: Lowering): void {
 }
 
 /**
- * Give the subsystems of a component that awaits a mount their own definitions
- * back (`L.named` as registered, before rule 3): they apply to the content the
- * mount brings, and the lowering that follows it hoists them again.
- */
-function returnSubsystemDefinitions(
-  comp: Record<string, unknown>,
-  owners: ScopedDefinitions['owners'],
-  registered: Templates,
-): void {
-  for (const [n, paths] of owners) {
-    const d = registered[n]
-    if (d === undefined || isReferenceOnly(d)) continue
-    for (const path of paths) {
-      if (path === '') continue
-      const sub = subsystemAt(comp, path)
-      if (sub === undefined) continue
-      sub.operators = { ...(isObject(sub.operators) ? sub.operators : {}), [n]: d }
-    }
-  }
-}
-
-/**
  * Esm-spec §9.6.4 rule 3 for one component whose expression positions (and the
  * coupling `transforms` it receives, `variable_map` entries) have reached the
  * §9.6.3 fixpoint: rewrite the body of every template instance their
@@ -1606,8 +1584,7 @@ function applyRule3(
     active: [],
     structural: new Map(),
     order: [],
-    // The content a mount brings reads the authored bodies.
-    away: new Set(awaitsMount(comp) && L.scoped.owners.size > 0 ? Object.keys(L.named) : []),
+    away: new Set(),
   }
   const siteRefs = new Map<object, string>()
   const visit = (tree: Json, site: Lowering, scope: string): void => {
@@ -1817,9 +1794,11 @@ interface RewriteContext {
 interface ScopedDefinitions extends Omit<RewriteContext, 'templates'> {
   /**
    * Registry entry => the subsystem paths (below the component) that own it,
-   * with `''` when the component does too; absent = the component's own.
+   * `''` for the component itself, each with the entry's place in that owner's
+   * block, its declaration order there. An absent entry is the component's own,
+   * at its place in the registry.
    */
-  owners: ReadonlyMap<string, ReadonlySet<string>>
+  owners: ReadonlyMap<string, ReadonlyMap<string, number>>
   /** The declared shapes of the component (`''`) or of the subsystem at a path. */
   shapesAt: (path: string) => ShapeEnv
   /**
@@ -1838,7 +1817,7 @@ interface ScopedDefinitions extends Omit<RewriteContext, 'templates'> {
 function ownerOnPath(defs: ScopedDefinitions, name: string, path: string): string | undefined {
   const owners = defs.owners.get(name)
   if (owners === undefined) return ''
-  return innermost(owners, path)
+  return innermost(owners.keys(), path)
 }
 
 /** The innermost of the owner paths `owners` around `path`. */
@@ -1860,7 +1839,7 @@ function isWithin(path: string, owner: string): boolean {
 function homeOf(defs: ScopedDefinitions, path: string): string {
   return (
     innermost(
-      [...defs.owners.values()].flatMap((ps) => [...ps]),
+      [...defs.owners.values()].flatMap((ps) => [...ps.keys()]),
       path,
     ) ?? ''
   )
@@ -1881,7 +1860,8 @@ function narrowed(L: Lowering, path: string, home: string): Lowering {
     rules
       .flatMap((r) => {
         const owner = ownerOnPath(scoped, r.name, home)
-        return owner === undefined ? [] : [{ ...r, owner }]
+        if (owner === undefined) return []
+        return [{ ...r, owner, declIndex: scoped.owners.get(r.name)?.get(owner) ?? r.declIndex }]
       })
       .sort(compareSelection)
   const callRules = new Map<string, MatchRule[]>()
@@ -1913,7 +1893,7 @@ function bodyLowering(L: Lowering, name: string): { at: Lowering; owner: string 
   const { scoped } = L
   const owner = ownerOnPath(scoped, name, L.home)
   if (owner === undefined) {
-    const below = [...scoped.owners.get(name)!].sort(compareUtf8)[0]!
+    const below = [...scoped.owners.get(name)!.keys()].sort(compareUtf8)[0]!
     return { at: loweringAt(L, below), owner: below }
   }
   const crossed = [...scoped.mounted].filter((m) => isWithin(L.home, m) && !isWithin(owner, m))
@@ -2073,19 +2053,23 @@ function buildRewriteContext(
   return { templates, matchRules, callRules, arities }
 }
 
+/**
+ * True if the component or a subsystem below it carries an operators block. A
+ * subsystem's own block joins its component's registry ({@link hoistMountedTemplates}).
+ */
+export function carriesOperators(component: unknown): boolean {
+  if (!isObject(component)) return false
+  if (isObject(component.operators)) return true
+  return (
+    isObject(component.subsystems) && Object.values(component.subsystems).some(carriesOperators)
+  )
+}
+
 /** True if any model / reaction_system declares an operators block. */
 function hasExpressionTemplatesBlock(root: Record<string, unknown>): boolean {
-  // A subsystem's own block counts: it joins its component's registry
-  // (`hoistMountedTemplates`).
-  const carries = (node: Record<string, unknown>): boolean => {
-    if (isObject(node.operators)) return true
-    const subs = node.subsystems
-    if (!isObject(subs)) return false
-    return Object.values(subs).some((sub) => isObject(sub) && carries(sub))
-  }
   let found = false
   forEachRawComponent(root, (_kind, _name, comp) => {
-    if (carries(comp)) found = true
+    if (carriesOperators(comp)) found = true
   })
   return found
 }
@@ -2281,8 +2265,6 @@ export function lowerExpressionTemplates<T extends object>(
   const lowerings: {
     comp: Record<string, unknown>
     L: Lowering
-    /** The registry before rule 3 materializes what references reach. */
-    registered: Templates
     renames: RegistryRenames | undefined
     transforms: { entry: Record<string, unknown>; scope: string; at: string }[]
   }[] = []
@@ -2298,7 +2280,7 @@ export function lowerExpressionTemplates<T extends object>(
     const cscope = `${compKind}.${compName}`
     const known = options.owners?.get(cscope)
     const owners: SubsystemOwners = {
-      paths: new Map([...(known?.paths ?? [])].map(([n, ps]) => [n, new Set(ps)])),
+      paths: new Map([...(known?.paths ?? [])].map(([n, ps]) => [n, new Map(ps)])),
       mounted: new Set(known?.mounted),
     }
     const renames = hoistMountedTemplates(comp, compName, owners)
@@ -2343,7 +2325,7 @@ export function lowerExpressionTemplates<T extends object>(
     // A node is rewritten with the definitions of the component and of the
     // subsystems on the path to it, never with another subsystem's.
     mapScopedFields(comp, L, cscope, (node, Lp, scope) => rewriteToFixpoint(node, Lp, scope).node)
-    lowerings.push({ comp, L, registered: { ...L.named }, renames, transforms: [] })
+    lowerings.push({ comp, L, renames, transforms: [] })
     // Only a component that declares templates receives transforms: one
     // without leaves the transform unrewritten (Expand rejects a dangling ref).
     // One that waits for a mount resolves its transforms with the mount.
@@ -2381,7 +2363,7 @@ export function lowerExpressionTemplates<T extends object>(
   // the references reach, once per template instance, without expanding any
   // reference. Then the call-site checks on surviving references (§9.6.9):
   // unknown name / bindings mismatch, against the registry as rule 3 left it.
-  for (const { comp, L, registered, transforms } of lowerings) {
+  for (const { comp, L, transforms } of lowerings) {
     const instances = applyRule3(comp, L, transforms)
     for (const k of Object.keys(comp)) {
       if (k === 'operators') continue
@@ -2403,7 +2385,6 @@ export function lowerExpressionTemplates<T extends object>(
       }
     }
     markSubsystemOwned(comp, L)
-    if (awaitsMount(comp)) returnSubsystemDefinitions(comp, L.scoped.owners, registered)
   }
 
   // Validation discharge (esm-spec §9.6.9): the makearray-region check on the
@@ -2437,7 +2418,7 @@ function namedRegistry(comp: Record<string, unknown>): Templates {
  * depth. Its registry is complete only once that mount resolves, so the
  * coupling transforms it receives resolve then (esm-spec §10.4).
  */
-function awaitsMount(component: unknown): boolean {
+export function awaitsMount(component: unknown): boolean {
   if (!isObject(component)) return false
   if (typeof component.ref === 'string') return true
   return isObject(component.subsystems) && Object.values(component.subsystems).some(awaitsMount)
@@ -2873,7 +2854,7 @@ export function renameApplyRefs(node: Json, rename: Record<string, string>): Jso
 /**
  * The set of template names the flatten-time registry merge MUST owner-path
  * rename (esm-spec §9.6.4 rule 7 / §10.7). `byname` maps a template name to its
- * per-component occurrences.
+ * occurrence in each component that carries it, by owner path.
  *
  * A name collides directly when its occurrences are not all deep-equal. The set
  * is then closed under the reference DAG: **if a declaration references a
@@ -2897,15 +2878,16 @@ export function renameApplyRefs(node: Json, rename: Record<string, string>): Jso
  * Mirrors the Julia reference `_registry_collision_names`.
  */
 export function registryCollisionNames(
-  byname: Map<string, { path: string; decl: unknown }[]>,
+  byname: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
   ruleNames: ReadonlySet<string> = new Set(),
 ): Set<string> {
   const collide = new Set<string>()
   const refs = new Map<string, Set<string>>()
   for (const [name, occ] of byname) {
-    if (ruleNames.has(name) || !occ.every((o) => deepEqual(occ[0]!.decl, o.decl))) collide.add(name)
+    const [first, ...rest] = occ.values()
+    if (ruleNames.has(name) || !rest.every((decl) => deepEqual(first, decl))) collide.add(name)
     const seen = new Set<string>()
-    for (const { decl } of occ) for (const r of collectApplyNames(decl, [])) seen.add(r)
+    for (const decl of occ.values()) for (const r of collectApplyNames(decl, [])) seen.add(r)
     refs.set(name, seen)
   }
   // Close under the reference edges (monotone; ≤ byname.size rounds).
@@ -2957,11 +2939,15 @@ export interface FlatRegistryMerge {
  *    name ({@link registryCollisionNames} decides which names collide, closed
  *    under the reference DAG).
  *  - A colliding name keeps ONE entry per distinct definition: its occurrences
- *    are settled callees first, each with its nested references renamed to its
- *    own owner's entries; an occurrence deep-equal to an earlier group's entry
+ *    are settled callees first, each with its nested references renamed; an
+ *    occurrence deep-equal to an earlier group's entry
  *    joins that group, otherwise it opens a new group named
  *    `<its owner path>.<name>`. So a definition two owners carry identically
  *    (a leaf mounted twice) stays one definition, named after its first owner.
+ *
+ * A nested reference names the entry of the nearest owner that has one: the
+ * body's own, then the subsystems around it, then `around`, the owner of the
+ * component all the others are subsystems of.
  *
  * Output order: names in first-occurrence (document) order; a colliding name
  * emits its groups in order. The caller applies each owner's `rename` to that
@@ -2970,13 +2956,14 @@ export interface FlatRegistryMerge {
 export function mergeFlatRegistry(
   blocks: readonly { path: string; block: Record<string, unknown> }[],
   ruleNames: ReadonlySet<string> = new Set(),
+  around?: string,
 ): FlatRegistryMerge {
-  const byname = new Map<string, { path: string; decl: unknown }[]>()
+  const byname = new Map<string, Map<string, unknown>>()
   for (const { path, block } of blocks) {
     for (const [name, decl] of Object.entries(block)) {
       let occ = byname.get(name)
-      if (occ === undefined) byname.set(name, (occ = []))
-      occ.push({ path, decl })
+      if (occ === undefined) byname.set(name, (occ = new Map<string, unknown>()))
+      occ.set(path, decl)
     }
   }
   const collide = registryCollisionNames(byname, ruleNames)
@@ -2984,37 +2971,51 @@ export function mergeFlatRegistry(
   for (const name of byname.keys()) if (!collide.has(name)) usedNames.add(name)
   const rename = new Map<string, Record<string, string>>()
   const groups = new Map<string, { name: string; decl: unknown }[]>()
-  const settle = (name: string): void => {
-    if (groups.has(name)) return
-    const gs: { name: string; decl: unknown }[] = []
-    for (const { path, decl } of byname.get(name)!) {
-      const rn: Record<string, string> = {}
-      let renamed = false
-      for (const c of collectApplyNames(decl, []).sort(compareUtf8)) {
-        if (!collide.has(c) || c === name) continue
-        settle(c)
-        const target = rename.get(path)?.[c]
-        if (target !== undefined) {
-          rn[c] = target
-          renamed = true
-        }
-      }
-      const d = renamed ? renameApplyRefs(decl, rn) : decl
-      let g = gs.find((x) => deepEqual(x.decl, d))
-      if (g === undefined) {
-        const owner = path.startsWith('\0') ? path.slice(1) : path
-        const base = `${owner}.${name}`
-        let key = base
-        for (let suffix = 2; usedNames.has(key); suffix++) key = `${base}_${suffix}`
-        usedNames.add(key)
-        g = { name: key, decl: d }
-        gs.push(g)
-      }
-      let perOwner = rename.get(path)
-      if (perOwner === undefined) rename.set(path, (perOwner = {}))
-      perOwner[name] = g.name
+  const started = new Set<string>()
+  const ownerOf = (path: string, name: string): string | undefined => {
+    const occ = byname.get(name)!
+    for (let at = path; ; at = at.slice(0, at.lastIndexOf('.'))) {
+      if (occ.has(at)) return at
+      if (!at.includes('.')) break
     }
-    groups.set(name, gs)
+    return around !== undefined && occ.has(around) ? around : undefined
+  }
+  /** Name the entries of `name`, in document order, up to that of the owner `upTo`. */
+  const settle = (name: string, upTo?: string): void => {
+    for (const [path, decl] of byname.get(name)!) {
+      const entry = `${path}\x1f${name}`
+      if (!started.has(entry)) {
+        started.add(entry)
+        settleEntry(name, path, decl)
+      }
+      if (path === upTo) return
+    }
+  }
+  const settleEntry = (name: string, path: string, decl: unknown): void => {
+    const rn: Record<string, string> = {}
+    for (const c of collectApplyNames(decl, []).sort(compareUtf8)) {
+      const owner = collide.has(c) ? ownerOf(path, c) : undefined
+      if (owner === undefined) continue
+      settle(c, owner)
+      // An entry still being settled is one this body recurses into; its first
+      // name keeps the cycle for the check of the merged block.
+      rn[c] = rename.get(owner)?.[c] ?? `${shownOwner(owner)}.${c}`
+    }
+    const d = Object.keys(rn).length > 0 ? renameApplyRefs(decl, rn) : decl
+    let gs = groups.get(name)
+    if (gs === undefined) groups.set(name, (gs = []))
+    let g = gs.find((x) => deepEqual(x.decl, d))
+    if (g === undefined) {
+      const base = `${shownOwner(path)}.${name}`
+      let key = base
+      for (let suffix = 2; usedNames.has(key); suffix++) key = `${base}_${suffix}`
+      usedNames.add(key)
+      g = { name: key, decl: d }
+      gs.push(g)
+    }
+    let perOwner = rename.get(path)
+    if (perOwner === undefined) rename.set(path, (perOwner = {}))
+    perOwner[name] = g.name
   }
   for (const name of byname.keys()) if (collide.has(name)) settle(name)
   const merged: Record<string, unknown> = {}
@@ -3022,10 +3023,15 @@ export function mergeFlatRegistry(
     if (collide.has(name)) {
       for (const g of groups.get(name)!) merged[g.name] = g.decl
     } else {
-      merged[name] = occ[0]!.decl
+      merged[name] = [...occ.values()][0]
     }
   }
   return { merged, rename }
+}
+
+/** An owner path as a name shows it ({@link hoistMountedTemplates} marks the component's own). */
+function shownOwner(path: string): string {
+  return path.startsWith('\0') ? path.slice(1) : path
 }
 
 /**
@@ -3038,10 +3044,10 @@ export const MOUNTED_KEY = '__esm_mounted'
 /** What {@link hoistMountedTemplates} merged from the subsystems of a component. */
 export interface SubsystemOwners {
   /**
-   * Each merged entry a subsystem's block contributed => the paths of those that
-   * did, with `''` when the component's own block did too.
+   * Each merged entry => the paths of the blocks that contributed it, `''` for
+   * the component's own, with its place in each.
    */
-  paths: Map<string, Set<string>>
+  paths: Map<string, Map<string, number>>
   /** The subsystem paths whose block a mount left. */
   mounted: Set<string>
 }
@@ -3101,7 +3107,7 @@ export function hoistMountedTemplates(
   const ruleNames = new Set(
     isObject(own) ? Object.keys(own).filter((name) => !isMatchless(own[name])) : [],
   )
-  const { merged, rename } = mergeFlatRegistry(blocks, ruleNames)
+  const { merged, rename } = mergeFlatRegistry(blocks, ruleNames, ownPath)
   const rn = rename.get(ownPath)
   const block: Record<string, unknown> = {}
   if (isObject(own)) {
@@ -3126,14 +3132,17 @@ export function hoistMountedTemplates(
   }
   comp.operators = block
   if (owners !== undefined) {
-    const own = new Set(Object.keys(blocks[0]!.block).map((n) => rn?.[n] ?? n))
-    for (const { path, block: b } of blocks.slice(1)) {
-      for (const n of Object.keys(b)) {
-        const m = rename.get(path)?.[n] ?? n
+    const declared: [string, unknown][] = [
+      ['', own],
+      ...blocks.slice(1).map(({ path, block: b }): [string, unknown] => [path, b]),
+    ]
+    for (const [path, b] of declared) {
+      Object.keys(isObject(b) ? b : {}).forEach((n, place) => {
+        const m = rename.get(path === '' ? ownPath : path)?.[n] ?? n
         let ps = owners.paths.get(m)
-        if (ps === undefined) owners.paths.set(m, (ps = new Set(own.has(m) ? [''] : [])))
-        ps.add(path)
-      }
+        if (ps === undefined) owners.paths.set(m, (ps = new Map()))
+        ps.set(path, place)
+      })
     }
   }
   return inForce
