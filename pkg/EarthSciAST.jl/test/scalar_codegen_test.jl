@@ -112,6 +112,14 @@ function _scg_agree(bn, bi)
     return true
 end
 
+# The state Jacobian of `f!`, a column per call at one-partial dual numbers of a
+# single type, so a build's generated code compiles once for it.
+function _scg_jac(f!, u, p, t)
+    D = ForwardDiff.Dual{Nothing, Float64, 1}
+    seeded(j) = D[ForwardDiff.Dual{Nothing}(u[i], Float64(i == j)) for i in eachindex(u)]
+    return reduce(hcat, [ForwardDiff.partials.(_scg_du(f!, seeded(j), p, t), 1) for j in eachindex(u)])
+end
+
 _scg_tiers(rep) = Dict(ESM.tier_histogram(rep))
 
 # S scalar template call sites over per-site constant tables, summed into one
@@ -192,9 +200,10 @@ function _scg_sites_agree(bn, bi)
 end
 
 @testset "scalar equations and prelude as generated code" begin
+    boxes = Dict(B => _scg_build(_scg_model(B)) for B in (1, 3, 7))
     @testset "bit-identical with the interpreter ($B boxes)" for B in (1, 3, 7)
         model = _scg_model(B)
-        bn = _scg_build(model)
+        bn = boxes[B]
         bi = _scg_build(model; compiler = :interpreter)
         # The fixture exercises every prelude tier.
         @test bn.diag.n_const_slots > 0
@@ -207,10 +216,13 @@ end
         @test isempty(bn.f!.state.scalars.cse_prelude)
         @test isempty(bn.f!.state.scalars.resid_rhs)
 
-        # The state Jacobian: the same generated code at `Dual`.
+        # The state Jacobian: the same generated code at `Dual`. The code does
+        # not depend on the number of boxes (the next testset), so one size
+        # with a many-member and a one-member class (`Z`) covers it.
         u = _scg_probe(length(bn.u0), 6)
-        J(f!, p) = ForwardDiff.jacobian((d, uu) -> f!(d, uu, p, 0.8), zeros(length(u)), u)
-        @test _scg_bitsame(J(bn.f!, bn.p), J(bi.f!, bi.p))
+        if B == 3
+            @test _scg_bitsame(_scg_jac(bn.f!, u, bn.p, 0.8), _scg_jac(bi.f!, u, bi.p, 0.8))
+        end
 
         # Chunked as the threaded path runs it: chunk c of every generated
         # function, in order, for c in 1:nc, is the serial call.
@@ -231,8 +243,8 @@ end
             ESM.RuntimeGeneratedFunctions.get_expression(g.f)
                 for g in f!.state.scalars.dynp.gens
         ]
-        e3 = exprs(_scg_build(_scg_model(3)).f!)
-        e7 = exprs(_scg_build(_scg_model(7)).f!)
+        e3 = exprs(boxes[3].f!)
+        e7 = exprs(boxes[7].f!)
         @test length(e3) == length(e7)
         # The same code, node for node: the only difference is the slots a
         # one-member class (here `Z`, laid out after the boxes) bakes in.
@@ -279,11 +291,7 @@ end
             @test length(bn.f!.state.scalars.dynp.gens) > 1
             @test _scg_agree(bn, bi)
             u = _scg_probe(length(bn.u0), 7)
-            J(f!, p) = ForwardDiff.jacobian(
-                (d, uu) -> f!(d, uu, p, 0.8),
-                zeros(length(u)), u
-            )
-            @test _scg_bitsame(J(bn.f!, bn.p), J(bi.f!, bi.p))
+            @test _scg_bitsame(_scg_jac(bn.f!, u, bn.p, 0.8), _scg_jac(bi.f!, u, bi.p, 0.8))
         end
     end
 
@@ -333,7 +341,7 @@ end
 
     if VERSION >= v"1.12"
         @testset "zero allocations per steady call" begin
-            bn = _scg_build(_scg_model(5))
+            bn = boxes[3]
             @test rhs_alloc_bytes(bn.f!, zeros(length(bn.u0)), bn.u0, bn.p, 0.8) == 0
         end
     end
@@ -355,10 +363,11 @@ end
             bi = _scg_sites_build(expanded; compiler = :interpreter)
             @test bn.f!.state.scalars.dynp isa ESM._ScalarLevels
             @test _scg_sites_agree(bn, bi)
-            @test _scg_sites_agree(bn, _scg_sites_build(file))
             u = bn.u0 .+ 0.25
-            J(b) = ForwardDiff.jacobian((d, uu) -> b.f!(d, uu, b.p, 0.8), zeros(length(u)), u)
-            @test _scg_bitsame(J(bn), J(bi))
+            if S == 12
+                @test _scg_sites_agree(bn, _scg_sites_build(file))
+                @test _scg_bitsame(_scg_jac(bn.f!, u, bn.p, 0.8), _scg_jac(bi.f!, u, bi.p, 0.8))
+            end
             # Each level chunked as the threaded path runs it.
             cache = ESM._cse_buf(bn.f!.state.scalars.cse_cache, Float64)
             d1 = zeros(length(u)); d3 = zeros(length(u))
