@@ -9,9 +9,11 @@
 //! Called at flatten, which every evaluator goes through, and by `validate`.
 
 use crate::Expr;
-use crate::operator_refs::{Instances, Reference, reference};
+use crate::operator_refs::{CallInstance, Instances, reference};
 use crate::types::{ExpressionNode, RangeSpec, SteppedRange};
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// What a right-hand side gives values to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +26,7 @@ pub(crate) enum Target {
 }
 
 /// An array whose extents are not the declared ones.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Mismatch {
     /// The declared extent of each axis.
     pub(crate) declared: Vec<i64>,
@@ -91,8 +93,9 @@ pub(crate) fn mismatch(
         target,
         set_size,
         operators,
+        read: Read::default(),
     }
-    .find(rhs, false, None)
+    .find(rhs, false, &Frame::new())
 }
 
 /// The extents of an array written out in place, a `makearray` (esm-spec
@@ -148,6 +151,7 @@ pub(crate) fn cells_set_by_reference(
         target: Target::Initial,
         set_size,
         operators,
+        read: Read::default(),
     };
     let body = referenced_body(value, operators)?;
     let Expr::Operator(node) = &body else {
@@ -260,11 +264,21 @@ fn distinct(names: &[String]) -> bool {
     (1..names.len()).all(|d| !names[..d].contains(&names[d]))
 }
 
-/// One application on the way to the expression being read.
-struct Call<'a> {
-    of: Reference<'a>,
-    within: Option<&'a Call<'a>>,
+/// What an application binds to one parameter, as far as the cover reads it:
+/// the mismatch it has as a whole right-hand side and as an operand (`None` for
+/// a binding that covers). By value, because a refusal shows the extents.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Bound {
+    whole: Option<Mismatch>,
+    operand: Option<Mismatch>,
 }
+
+/// The parameters of the definition whose body is being read.
+type Frame = BTreeMap<String, Bound>;
+
+/// The bodies already read: by instance, as an operand or not, and frame. The
+/// value keeps the instance alive, whose address is the key.
+type Read = RefCell<HashMap<(usize, bool, Frame), (Arc<CallInstance>, Option<Mismatch>)>>;
 
 struct Search<'a> {
     shape: &'a [String],
@@ -272,25 +286,48 @@ struct Search<'a> {
     target: Target,
     set_size: &'a dyn Fn(&str) -> Option<i64>,
     operators: &'a Instances,
+    /// A definition is read once for each distinct contribution of its
+    /// parameters: a chain of definitions that each apply the next twice has
+    /// `2^depth` paths.
+    read: Read,
 }
 
 impl Search<'_> {
-    /// `call` is the application whose body holds `e`, outermost last.
-    fn find(&self, e: &Expr, operand: bool, call: Option<&Call<'_>>) -> Option<Mismatch> {
+    /// `frame` holds the parameters of the definition whose body holds `e`.
+    fn find(&self, e: &Expr, operand: bool, frame: &Frame) -> Option<Mismatch> {
         let node = match e {
             Expr::Operator(node) => node,
             // A parameter of the definition is what the application binds to it.
             Expr::Variable(name) => {
-                let call = call?;
-                return self.find(call.of.binding(name)?, operand, call.within);
+                let bound = frame.get(name)?;
+                return if operand {
+                    &bound.operand
+                } else {
+                    &bound.whole
+                }
+                .clone();
             }
             _ => return None,
         };
         if let Some(of) = reference(e) {
             // An application no definition is found for is refused elsewhere.
             let instance = self.operators.instance(&of).ok()?;
-            let call = Call { of, within: call };
-            return self.find(&instance.body, operand, Some(&call));
+            let bind = |(param, value): (&String, &Expr)| {
+                // Below an operand everything is one.
+                let whole = (!operand).then(|| self.find(value, false, frame)).flatten();
+                let operand = self.find(value, true, frame);
+                (param.clone(), Bound { whole, operand })
+            };
+            let inner: Frame = of.bindings.iter().map(bind).collect();
+            let key = (Arc::as_ptr(&instance) as usize, operand, inner);
+            if let Some((_, found)) = self.read.borrow().get(&key) {
+                return found.clone();
+            }
+            let found = self.find(&instance.body, operand, &key.2);
+            self.read
+                .borrow_mut()
+                .insert(key, (instance, found.clone()));
+            return found;
         }
         if crate::faq::is_faq_op(&node.op) {
             return self.aggregation(e, node, operand);
@@ -300,7 +337,7 @@ impl Search<'_> {
             return self.compare(&spans, operand);
         }
         if crate::op_registry::is_elementwise_node(node) {
-            return node.args.iter().find_map(|a| self.find(a, true, call));
+            return node.args.iter().find_map(|a| self.find(a, true, frame));
         }
         None
     }
@@ -536,4 +573,116 @@ pub(crate) fn names_bound_or_read(node: &ExpressionNode, out: &mut HashSet<Strin
         Expr::Operator(child) => names_bound_or_read(child, out),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operator_refs::OperatorRegistry;
+    use serde_json::{Value, json};
+
+    const DEPTH: usize = 64;
+
+    fn literal(n: usize) -> Value {
+        json!({"op": "const", "args": [], "value": vec![1.0; n]})
+    }
+
+    fn apply(k: usize, x: &Value, y: &Value) -> Value {
+        json!({"op": "apply_operator", "args": [], "name": format!("s{k}"), "bindings": {"x": x, "y": y}})
+    }
+
+    /// Whether a variable over three elements defined as `s1(x, y)` is
+    /// refused, and how many bodies are read. `s_k(x, y)` is the sum of
+    /// `s_{k+1}` applied to `uses(k)`, twice, and the last body is `leaf`.
+    fn chain(
+        (x, y): (Value, Value),
+        uses: impl Fn(usize) -> [(Value, Value); 2],
+        leaf: Value,
+    ) -> (bool, usize) {
+        let mut entries = serde_json::Map::new();
+        for k in 1..=DEPTH {
+            let [a, b] = uses(k);
+            let sum =
+                json!({"op": "+", "args": [apply(k + 1, &a.0, &a.1), apply(k + 1, &b.0, &b.1)]});
+            let body = if k == DEPTH { leaf.clone() } else { sum };
+            entries.insert(format!("s{k}"), json!({"params": ["x", "y"], "body": body}));
+        }
+        let operators = Instances::new(OperatorRegistry::from_json(entries.iter()));
+        let shape = ["i".to_string()];
+        let search = Search {
+            shape: &shape,
+            declared: &[Some(3)],
+            target: Target::Whole,
+            set_size: &|s| (s == "i").then_some(3),
+            operators: &operators,
+            read: Read::default(),
+        };
+        let rhs: Expr = serde_json::from_value(apply(1, &x, &y)).expect("an expression");
+        let refused = search.find(&rhs, false, &Frame::new()).is_some();
+        let read = search.read.borrow().len();
+        (refused, read)
+    }
+
+    fn sum_of_both() -> Value {
+        json!({"op": "+", "args": ["x", "y"]})
+    }
+
+    fn swapped(_: usize) -> [(Value, Value); 2] {
+        [(json!("x"), json!("y")), (json!("y"), json!("x"))]
+    }
+
+    /// The first body is read as the whole right-hand side, the others as
+    /// operands, each once.
+    #[test]
+    fn a_doubling_chain_reads_each_definition_once() {
+        let same = |_| [(json!("x"), json!("y")), (json!("x"), json!("y"))];
+        let u = || json!("u");
+        assert_eq!(chain((u(), u()), same, sum_of_both()), (false, DEPTH));
+    }
+
+    /// Two uses with different arguments that all cover: an operand placed by
+    /// name, one placed by position and one that repeats contribute the same.
+    #[test]
+    fn arguments_that_cover_share_one_reading() {
+        let named = json!({"op": "faq", "args": [], "output_idx": ["i"],
+            "ranges": {"i": {"from": "i"}}, "expr": "i"});
+        for y in [named, literal(3), literal(1)] {
+            let found = chain((json!("u"), y), swapped, sum_of_both());
+            assert_eq!(found, (false, DEPTH));
+        }
+        let built = |k: usize| {
+            let x = |n: usize| json!({"op": "*", "args": ["x", n]});
+            [(x(k), json!("y")), (x(k + 1), json!("x"))]
+        };
+        let found = chain((json!("u"), json!("u")), built, sum_of_both());
+        assert_eq!(found, (false, DEPTH));
+    }
+
+    /// Two arrays that do not cover and that no value path reads: the uses swap
+    /// them, so every body but the first is read in each of the two orders.
+    #[test]
+    fn swapped_arguments_give_two_readings_of_a_definition() {
+        let first = |v: &str| json!({"op": "index", "args": [v, 1]});
+        let leaf = json!({"op": "+", "args": [first("x"), first("y")]});
+        let found = chain((literal(2), literal(4)), swapped, leaf);
+        assert_eq!(found, (false, 2 * DEPTH - 1));
+    }
+
+    /// An array of two elements in one of the two uses at one level is found,
+    /// in the first and in the second use.
+    #[test]
+    fn a_mismatch_in_one_use_is_found() {
+        for (level, second) in [(1, 0), (1, 1), (40, 0), (40, 1), (63, 1)] {
+            let uses = |k: usize| {
+                let mut uses = [(json!("x"), json!("y")), (json!("x"), json!("y"))];
+                if k == level {
+                    uses[second].1 = literal(2);
+                }
+                uses
+            };
+            let (refused, read) = chain((json!("u"), json!("u")), uses, sum_of_both());
+            assert!(refused, "level {level}, use {second}");
+            assert!(read <= 2 * DEPTH, "{read} bodies read");
+        }
+    }
 }
