@@ -53,7 +53,7 @@ fn phase_min_work() -> usize {
     }
 }
 
-/// The largest slot (in elements) the plan gives storage of its own. A
+/// The largest slot (in elements) the plan moves to a storage it adds. A
 /// recycled storage is still in cache when the next slot takes it; a slot
 /// moved out of it is not, and past this size the cache misses cost more
 /// than the fork-joins the move saves.
@@ -102,11 +102,108 @@ pub(in crate::simulate_array::tape) struct CallPlan {
     steps: Vec<Step>,
     tasks: Vec<Task>,
     /// Per slot, its slab offset under this plan: the program's, except
-    /// for the slots the plan moved to storage of their own (see
-    /// [`CallPlan::build`]).
+    /// for the slots the plan moved to storages it adds (see
+    /// [`AddedStorages`]).
     pub(super) slot_off: Vec<usize>,
     /// The slab length that layout needs.
     pub(super) slab_len: usize,
+}
+
+/// The storages a plan adds past the program's own, which it hands to slots
+/// that would otherwise wait for a recycled one (see [`CallPlan::build`]).
+/// A storage serves one slot after another, of any size, as the program's
+/// own do; together they stay within `budget` elements.
+struct AddedStorages {
+    storages: Vec<AddedStorage>,
+    /// The elements all of them hold, at most `budget`.
+    elems: usize,
+    budget: usize,
+}
+
+#[derive(Clone, Copy)]
+struct AddedStorage {
+    /// The size of the largest slot it holds at any time.
+    elems: usize,
+    /// The last instruction, in program order, that touches the slot it
+    /// holds now. Only a later one may define another slot here: a serial
+    /// call runs in the plan's layout too.
+    busy_to: usize,
+}
+
+impl AddedStorages {
+    fn new(budget: usize) -> Self {
+        AddedStorages {
+            storages: Vec::new(),
+            elems: 0,
+            budget,
+        }
+    }
+
+    /// A storage for a slot of `elems` elements that the instructions
+    /// `task` define and that is last touched at `last`: its index, or `None`
+    /// when the slot is as well off waiting for its own until phase `wait`.
+    /// The task's phase is otherwise `phase`, and `ready(i)` is the phase
+    /// storage `i` can next be written in.
+    ///
+    /// It is one that is ready by then, else a new one while the budget
+    /// lasts, else the one ready soonest. So past the budget the tasks still
+    /// spread over every added storage, where waiting for the program's own
+    /// would run them one after another.
+    fn take(
+        &mut self,
+        elems: usize,
+        task: std::ops::RangeInclusive<usize>,
+        last: usize,
+        phase: usize,
+        wait: usize,
+        ready: impl Fn(usize) -> usize,
+    ) -> Option<usize> {
+        let room = self.budget - self.elems;
+        let free = |a: &AddedStorage| a.busy_to < *task.start();
+        let grows = |a: &AddedStorage| elems.saturating_sub(a.elems);
+        // The soonest; among those the one that grows least, then fits
+        // closest, then was used last (the likeliest to be in cache).
+        let soonest = self
+            .storages
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| free(a) && grows(a) <= room)
+            .map(|(i, a)| (ready(i), i, a))
+            .min_by_key(|&(at, _, a)| {
+                let spare = a.elems.saturating_sub(elems);
+                (at.max(phase), grows(a), spare, std::cmp::Reverse(at))
+            })
+            .map(|(at, i, _)| (at, i));
+        let i = match soonest {
+            Some((at, i)) if at <= phase => i,
+            _ if elems <= room => {
+                self.storages.push(AddedStorage {
+                    elems: 0,
+                    busy_to: 0,
+                });
+                self.storages.len() - 1
+            }
+            Some((at, i)) if at < wait => i,
+            _ => return None,
+        };
+        let a = &mut self.storages[i];
+        self.elems += elems.saturating_sub(a.elems);
+        a.elems = a.elems.max(elems);
+        a.busy_to = last.max(*task.end());
+        Some(i)
+    }
+
+    /// The slab offset of each storage, laid out from `from`, and the end.
+    fn offsets(&self, from: usize) -> (Vec<usize>, usize) {
+        let mut end = from;
+        let offsets = self.storages.iter().map(|a| {
+            // Cache-line aligned, as a split cuts its box.
+            let at = end.div_ceil(8) * 8;
+            end = at + a.elems;
+            at
+        });
+        (offsets.collect(), end)
+    }
 }
 
 /// What an instruction does to `dy`: the `[lo, hi)` positions it may write.
@@ -220,23 +317,25 @@ impl CallPlan {
         let tables = prog.slot_tables();
         let n_store = prog.slab.storages.len();
         // Slots defined exactly once, inside the range: the ones the plan
-        // may move to storage of their own.
+        // may move to a storage it adds. And per slot, the last instruction
+        // that touches it.
         let mut defs = vec![0u32; prog.tables.slots.len()];
         let mut def_in = vec![false; prog.tables.slots.len()];
+        let mut last_touch = vec![0usize; prog.tables.slots.len()];
         for (pc, ins) in prog.instrs.iter().enumerate() {
             ins.for_each_def(&tables, |s| {
                 defs[s as usize] += 1;
                 def_in[s as usize] = range.contains(&pc);
+                last_touch[s as usize] = pc;
             });
+            ins.for_each_read(&tables, |s| last_touch[s as usize] = pc);
         }
         let movable = |s: SlotId| defs[s as usize] == 1 && def_in[s as usize];
         // Per slot, the storage the plan gives it (`u32::MAX`: the
         // program's); a moved slot's storage is numbered past the program's.
         let mut moved = vec![u32::MAX; prog.tables.slots.len()];
         let mut slot_off = prep.slot_off.clone();
-        let mut slab_len = prog.slab.total_elems;
-        let budget = prog.slab.total_elems;
-        let mut n_moved = 0usize;
+        let mut added = AddedStorages::new(prog.slab.total_elems);
         let store_of = |moved: &[u32], s: SlotId| -> Option<u32> {
             match moved[s as usize] {
                 u32::MAX => {
@@ -401,28 +500,30 @@ impl CallPlan {
             }
             // A slot whose storage an earlier task of this segment still
             // reads or writes would wait for it, though it needs nothing
-            // that task computes (the storage is recycled between slots):
-            // give it storage of its own instead, while the extra slab
-            // stays within the program's own size.
+            // that task computes (the storage is recycled between slots): it
+            // takes a storage the plan adds instead, if that is sooner.
             for &s in &wslots {
                 let Some(b) = store_of(&moved, s) else {
                     continue;
                 };
-                let wait = last_write[b as usize].max(last_read[b as usize]);
+                let ready = |b: usize| last_write[b].max(last_read[b]);
+                let wait = ready(b as usize);
                 let elems = prog.tables.slots[s as usize].elems().max(1);
                 if wait > phase
                     && movable(s)
                     && elems <= MOVE_MAX_ELEMS
-                    && n_moved + elems <= budget
+                    && let Some(i) = added.take(
+                        elems,
+                        pc..=pc + calls - 1,
+                        last_touch[s as usize],
+                        phase,
+                        wait,
+                        |i| ready(n_store + i),
+                    )
                 {
-                    // Cache-line aligned, as a split cuts its box.
-                    slab_len = slab_len.div_ceil(8) * 8;
-                    slot_off[s as usize] = slab_len;
-                    slab_len += elems;
-                    n_moved += elems;
-                    moved[s as usize] = (last_write.len()) as u32;
-                    last_write.push(0);
-                    last_read.push(0);
+                    moved[s as usize] = (n_store + i) as u32;
+                    last_write.resize(last_write.len().max(n_store + i + 1), 0);
+                    last_read.resize(last_write.len(), 0);
                 }
                 writes.extend(store_of(&moved, s));
             }
@@ -456,6 +557,12 @@ impl CallPlan {
             pc += calls;
         }
         flush(&mut seg, &mut steps, &mut tasks);
+        let (offsets, slab_len) = added.offsets(prog.slab.total_elems);
+        for (off, &m) in slot_off.iter_mut().zip(&moved) {
+            if m != u32::MAX {
+                *off = offsets[m as usize - n_store];
+            }
+        }
         Some(CallPlan {
             ways,
             range,
@@ -464,6 +571,14 @@ impl CallPlan {
             slot_off,
             slab_len,
         })
+    }
+
+    /// Test hook: the number of phases the plan forks, and the elements its
+    /// layout holds past the program's own slab.
+    #[cfg(test)]
+    pub(super) fn phases_and_added(&self, prog: &TapeProgram) -> (usize, usize) {
+        let forks = self.steps.iter().filter(|s| matches!(s, Step::Fork { .. }));
+        (forks.count(), self.slab_len - prog.slab.total_elems)
     }
 
     /// Whether this plan is the one for `range` at width `ways`.
@@ -730,4 +845,72 @@ fn graded_phases_use_only_assigned_shares() {
         }
     }
     assert!(split, "the fixture needs a graded split");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AddedStorages;
+
+    /// Slots a, b, ... of `sizes`, each defined at an instruction of its own
+    /// and dead by the next, all ready to run in phase 0 with their own
+    /// storage free in phase 100: which added storage each takes, where a
+    /// storage is ready the phase after its last slot's.
+    fn placed(budget: usize, sizes: &[usize], alive: bool) -> (Vec<Option<usize>>, usize) {
+        let mut added = AddedStorages::new(budget);
+        let mut at = Vec::new();
+        let out = sizes
+            .iter()
+            .enumerate()
+            .map(|(k, &n)| {
+                let pc = 2 * k;
+                let last = if alive { usize::MAX } else { pc + 1 };
+                let i = added.take(n, pc..=pc, last, 0, 100, |i| at[i])?;
+                at.resize(at.len().max(i + 1), 0);
+                at[i] += 1;
+                Some(i)
+            })
+            .collect();
+        assert!(added.elems <= budget);
+        let (offsets, end) = added.offsets(3);
+        assert!(offsets.iter().all(|o| o % 8 == 0 && *o >= 3));
+        assert!(
+            offsets
+                .windows(2)
+                .zip(&added.storages)
+                .all(|(w, a)| w[0] + a.elems <= w[1])
+        );
+        (out, end)
+    }
+
+    #[test]
+    fn added_storages_go_round_once_the_budget_is_spent() {
+        // Four fit; the later ones take them in turn, not the program's own.
+        let turns = |k: usize| Some(k % 4);
+        let (got, _) = placed(40, &[10; 12], false);
+        let mut per = [0; 4];
+        for g in &got {
+            per[g.expect("a storage")] += 1;
+        }
+        assert_eq!(per, [3; 4], "{got:?}");
+        assert_eq!(got[..4], [0, 1, 2, 3].map(turns));
+    }
+
+    #[test]
+    fn an_added_storage_serves_one_live_slot_at_a_time() {
+        let (got, _) = placed(40, &[10; 6], true);
+        assert_eq!(got, [Some(0), Some(1), Some(2), Some(3), None, None]);
+    }
+
+    #[test]
+    fn an_added_storage_serves_slots_of_other_sizes() {
+        // The third slot grows a storage by what is left of the budget; the
+        // fourth is too big for that.
+        let (got, end) = placed(22, &[10, 10, 11, 14, 4], false);
+        assert_eq!(got[..2], [Some(0), Some(1)]);
+        assert!(
+            got[2].is_some() && got[3].is_none() && got[4].is_some(),
+            "{got:?}"
+        );
+        assert!(end >= 8 + 21);
+    }
 }

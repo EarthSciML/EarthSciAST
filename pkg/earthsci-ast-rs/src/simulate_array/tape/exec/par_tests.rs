@@ -675,3 +675,143 @@ fn split_calls_match_serial_across_the_corpus() {
     }
     assert!(checked >= 50, "only {checked} documents built");
 }
+
+/// `n` tracers over `cells` cells, each `D(u_k) = [0 everywhere, body on the
+/// interior]` with the body a reference to one definition, and one tracer over
+/// `big` cells. Every tracer is a chain of its own (call, assembly, write).
+/// With `same`, the references call one function, as one batch; else each
+/// gives the definition a literal of its own, so calls a function of its own,
+/// and the chains' results take the same few recycled storages in turn.
+fn independent_chains(n: usize, cells: usize, big: usize, same: bool) -> serde_json::Value {
+    use crate::simulate_array::tape::test_support::{apply, d_lhs, document, faq, ix, op};
+    use serde_json::json;
+    let mut vars = serde_json::Map::new();
+    let mut eqs = Vec::new();
+    let mut add = |u: String, axis: &str, len: usize| {
+        let at = |i: serde_json::Value| ix(&u, vec![i]);
+        let body = apply(
+            "mix",
+            json!({"a": at(json!("i")), "b": at(op("-", vec![json!("i"), json!(1)])),
+                   "rate": if same { 0.5 } else { 0.5 + 0.01 * vars.len() as f64 }}),
+        );
+        let part = |lo: usize, e| faq(&["i"], json!({"i": [lo, len]}), e);
+        eqs.push(json!({
+            "lhs": d_lhs(&u, &["i"], json!({"i": [1, len]})),
+            "rhs": {"op": "index", "args": [
+                {"op": "makearray", "args": [],
+                 "regions": [[[1, len]], [[2, len]]],
+                 "values": [0.0, part(2, body)]},
+                "i"]}
+        }));
+        // The left side's ranges give the equation's box.
+        let rhs = eqs.last_mut().unwrap()["rhs"].take();
+        eqs.last_mut().unwrap()["rhs"] = faq(&["i"], json!({"i": [1, len]}), rhs);
+        vars.insert(
+            u,
+            json!({"type": "unknown", "shape": [axis], "default": 1.0}),
+        );
+    };
+    add("w".into(), "wide", big);
+    for k in 0..n {
+        add(format!("u{k}"), "cell", cells);
+    }
+    document(
+        "independent_chains",
+        json!({"cell": {"kind": "interval", "size": cells},
+               "wide": {"kind": "interval", "size": big}}),
+        json!({
+            "variables": vars,
+            "equations": eqs,
+            "operators": {"mix": {"params": ["a", "b", "rate"], "body":
+                op("+", vec![op("exp", vec![op("*", vec![json!("rate"), json!("a")])]),
+                             op("*", vec![json!("a"), json!("b")])])}}
+        }),
+    )
+}
+
+/// Tasks that depend on nothing of each other run together though their
+/// results recycle storage from chain to chain, and though they need more in
+/// all than the plan may add.
+#[test]
+fn independent_chains_share_the_storage_a_plan_adds() {
+    use super::plan::CallPlan;
+    use crate::simulate_array::tape::ir::Cadence;
+    use crate::simulate_array::tape::test_support::{compile, superop_cfg};
+    let (n, cells) = (96usize, 64usize);
+    let compiled = compile(independent_chains(n, cells, 32, false));
+    let (prog, _) = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), true));
+    let range = prog.section_range(Cadence::Continuous);
+    let rhs = range.start..range.start + prog.n_rhs as usize;
+    force_split(Some(4));
+    let plan = CallPlan::build(&prog, prog.prepared(), rhs.clone(), 4).unwrap();
+    force_split(None);
+    let (phases, added) = plan.phases_and_added(&prog);
+    // Padding to a cache line aside, the plan adds at most the program's own.
+    assert!(
+        added <= prog.slab.total_elems + 8 * prog.tables.slots.len(),
+        "{added} elements added to a slab of {}",
+        prog.slab.total_elems
+    );
+    // Every tracer is a call, an assembly, a read of it and a write, and
+    // depends on no other: no more phases than that, whatever their number.
+    assert!(
+        phases <= 6,
+        "{phases} phases for {n} independent chains of four"
+    );
+
+    // Planned calls, and a serial call in the plan's layout, give the serial
+    // call's bits.
+    let state: Vec<f64> = (0..compiled.state_variable_names().len())
+        .map(|k| 1.0 + 0.1 * ((k as f64) * 0.37).sin())
+        .collect();
+    let params = compiled.debug_resolve_params(&HashMap::new());
+    let mut stats = crate::simulate_array::RhsStats::default();
+    let mut scratch = compiled.debug_new_scratch_taped().expect("a tape");
+    let mut call = |ways: usize| {
+        let mut dy = vec![f64::NAN; state.len()];
+        force_split(Some(ways));
+        compiled.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        force_split(None);
+        dy.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    };
+    let serial = call(1);
+    with_test_pool(|| {
+        for ways in [4, 1, 3, 4, 1] {
+            assert_eq!(call(ways), serial, "{ways} ways");
+        }
+    });
+}
+
+/// A batched group's kernels run over whole chunks of each frame when the
+/// frames are long, and over many frames' short parts at one dispatch when
+/// they are not.
+#[test]
+fn a_batch_of_long_frames_runs_whole_chunks() {
+    use super::fused::{FCHUNK, frame_pieces};
+    use crate::simulate_array::tape::test_support::compile;
+    let pieces = |n: usize, cells: usize| {
+        let c = compile(independent_chains(n, cells, 8, true));
+        let state = vec![1.1; c.state_variable_names().len()];
+        let params = c.debug_resolve_params(&HashMap::new());
+        let mut scratch = c.debug_new_scratch_taped().expect("a tape");
+        let mut stats = crate::simulate_array::RhsStats::default();
+        let mut dy = vec![0.0; state.len()];
+        force_split(Some(1));
+        c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        let before = frame_pieces();
+        c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        force_split(None);
+        frame_pieces() - before
+    };
+    let n = 12;
+    let cells = 3 * FCHUNK;
+    let long = pieces(n, cells);
+    assert!(long > 0, "the tracers' references run as one batch");
+    // One group in the body; the wide tracer may be a frame of its own.
+    assert!(
+        long <= n * cells.div_ceil(FCHUNK) + 1,
+        "{long} pieces for {n} frames of {cells} elements"
+    );
+    // A short frame is one piece.
+    assert!(pieces(n, 6) <= n + 1);
+}
