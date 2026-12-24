@@ -292,6 +292,7 @@ const GROUPS = [
         "setup_select_dynamic_test.jl",
         "observed_field_static_test.jl",
         "inline_tests_test.jl",
+        "inline_tests_adapter_test.jl",
         "pde_inline_scalar_slot_collision_test.jl",
         "pde_inline_dead_observed_test.jl",
         "mounted_component_tests_test.jl",

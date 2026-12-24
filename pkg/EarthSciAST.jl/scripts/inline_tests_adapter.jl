@@ -59,7 +59,9 @@
 # `stiffness: "high"`), and a second env carrying the same list would be one
 # more Manifest to keep alive for no coverage.
 include(joinpath(@__DIR__, "adapter_support.jl"))
-activate_adapter_env(normpath(joinpath(@__DIR__, "compiler_agreement_env")))
+if abspath(PROGRAM_FILE) == @__FILE__
+    activate_adapter_env(normpath(joinpath(@__DIR__, "compiler_agreement_env")))
+end
 
 using EarthSciAST
 using JSON3

@@ -91,13 +91,14 @@ Exit codes:
 from __future__ import annotations
 
 import copy
+import heapq
 import json
 import math
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 # The shared harness (adapter discovery, the CLI skeleton, the report writer)
 # lives in scripts/conformance_lib.py; hyphenated runner filenames cannot import
@@ -918,35 +919,40 @@ def _rhs_values(row: dict | None) -> tuple[dict[str, float], str | None]:
         return {}, f"a right-hand-side value is not a number: {e}"
 
 
-def _whole_model_rhs(tests: list[str], rows: dict[str, dict]) -> tuple[int, list[str]]:
+_RhsByTest = dict[str, tuple[dict[str, float], Optional[str]]]
+
+
+def _whole_model_rhs(rhs: _RhsByTest) -> tuple[int, list[str]]:
     elements, problems = 0, []
-    for t in tests:
-        values, why = _rhs_values(rows.get(t))
+    for t, (values, why) in rhs.items():
         elements += len(values)
         if why is not None:
             problems.append(f"{t}: {why}")
     return elements, problems
 
 
-def _rhs_agreement(
-    tests: list[str], rows: dict[str, dict], reference: Any, rhs_class: str
-) -> tuple[int, list[str]]:
+def _rhs_agreement(rhs: _RhsByTest, reference: Any, rhs_class: str) -> tuple[int, list[str]]:
     """Every element of the interpreter's right-hand side, within the §5.38.2
     class band, with no element on one side only."""
     ref_rows, problems = _builds_by_test(reference)
     problems = [f"{REFERENCE_COMPILER}: {p}" for p in problems]
     cls = TOLERANCE_CLASSES[rhs_class]
     elements = 0
-    for t in tests:
-        got, why = _rhs_values(rows.get(t))
+    for t, (got, why) in rhs.items():
         want, ref_why = _rhs_values(ref_rows.get(t))
         if why is not None or ref_why is not None:
             problems.append(f"{t}: {why or f'{REFERENCE_COMPILER}: {ref_why}'}")
             continue
         if got.keys() != want.keys():
+            differing = (
+                name
+                for left, right in ((got, want), (want, got))
+                for name in left
+                if name not in right
+            )
             problems.append(
                 f"{t}: the state elements differ from the {REFERENCE_COMPILER}'s: "
-                f"{sorted(got.keys() ^ want.keys())[:4]}"
+                f"{heapq.nsmallest(4, differing)}"
             )
             continue
         scale = max((abs(v) for v in want.values() if math.isfinite(v)), default=0.0)
@@ -962,10 +968,9 @@ def _rhs_agreement(
     return elements, problems
 
 
-def _rhs_zero_allocation(tests: list[str], rows: dict[str, dict]) -> tuple[int, list[str]]:
+def _rhs_zero_allocation(rhs: _RhsByTest, rows: dict[str, dict]) -> tuple[int, list[str]]:
     elements, problems = 0, []
-    for t in tests:
-        values, why = _rhs_values(rows.get(t))
+    for t, (values, why) in rhs.items():
         n = (rows.get(t) or {}).get("allocated_bytes")
         elements += len(values)
         if why is not None:
@@ -995,6 +1000,7 @@ def check_properties(
     out: dict[str, dict] = {}
     tests = list(dict.fromkeys(a["test_id"] for a in authored))
     rows, malformed = _builds_by_test(produced)
+    rhs = None
     for prop in PROPERTIES:
         if not property_covers(prop, binding, compiler):
             continue
@@ -1004,12 +1010,14 @@ def check_properties(
         if not property_applies(prop, fx, binding, compiler):
             out[prop] = {"status": "not_required"}
             continue
+        if rhs is None:
+            rhs = {t: _rhs_values(rows.get(t)) for t in tests}
         if prop == "whole_model_rhs":
-            elements, problems = _whole_model_rhs(tests, rows)
+            elements, problems = _whole_model_rhs(rhs)
         elif prop == "rhs_agreement":
-            elements, problems = _rhs_agreement(tests, rows, reference, rhs_class)
+            elements, problems = _rhs_agreement(rhs, reference, rhs_class)
         else:
-            elements, problems = _rhs_zero_allocation(tests, rows)
+            elements, problems = _rhs_zero_allocation(rhs, rows)
         problems = malformed + problems
         reason = property_exclusion(fx, prop, binding, compiler)
         record: dict[str, Any] = {"status": "ok", "elements": elements}
@@ -1101,16 +1109,19 @@ class InlineTestsHarness(AdapterHarness):
             )
         if not isinstance(payload, dict):
             return self._broken(binding, "invalid_output", "adapter output is not an object")
+        for field, expected in (("binding", binding), ("compiler", self.compiler)):
+            if payload.get(field) != expected:
+                return self._broken(
+                    binding,
+                    "invalid_output",
+                    f"adapter reported {field} {payload.get(field)!r}, expected {expected!r}",
+                )
         if payload.get("status") == "unavailable":
-            payload.setdefault("binding", binding)
-            payload.setdefault("compiler", self.compiler)
             payload.setdefault("fixtures", {})
             payload["adapter_status"] = "unavailable"
             return payload
         if "fixtures" not in payload:
             return self._broken(binding, "invalid_output", "adapter output missing 'fixtures'")
-        payload.setdefault("binding", binding)
-        payload.setdefault("compiler", self.compiler)
         payload["adapter_status"] = "ok"
         # A non-zero exit WITH a parsable report is read and gated anyway:
         # the per-fixture entries say which fixture broke, and discarding
@@ -2055,6 +2066,36 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
 
     ok = dict.fromkeys(PROPERTIES, "ok")
     failed = dict.fromkeys(PROPERTIES, "fail")
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "native.json"
+        path.write_text(json.dumps({"binding": "julia", "compiler": "native", "fixtures": {}}))
+        for binding, compiler in (("julia", "interpreter"), ("rust", "native")):
+            report = InlineTestsHarness(compiler).read_output(binding, path, None, None)
+            check(
+                report["adapter_status"] == "invalid_output",
+                f"control/reject-native-julia-as-{binding}-{compiler}",
+                str(report),
+            )
+
+    class CountedRhs(dict):
+        reads = 0
+
+        def items(self):
+            self.reads += 1
+            return super().items()
+
+    cells = CountedRhs.fromkeys(["z", "y", "a", "b", "c"], 1.0)
+    records = check_properties(
+        fx, entry(rhs=cells), entry(rhs={"d": 1.0}), authored, "julia", "native"
+    )
+    check(cells.reads == 1, "control/read-rhs-once", str(cells.reads))
+    problems = records["rhs_agreement"].get("problems", [])
+    check(
+        len(problems) == 1 and problems[0].endswith("['a', 'b', 'c', 'd']"),
+        "control/four-state-mismatches",
+        str(problems),
+    )
+
     ulp = math.nextafter(1.0, 2.0)
     missing = {"builds": entry()["builds"][1:]}
     errored = {"builds": [{"test_id": t, "error": "synthetic"} for t in tests]}
