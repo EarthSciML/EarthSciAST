@@ -82,6 +82,11 @@ private structure Scope where
   independent : String
   enums : Json
   rewriteMatches : Bool := true
+  /-- The expressions are a coupling library's, which must arrive lowered (§10.9). -/
+  libraryPayload : Bool := false
+  /-- How many mounts lie between the component being lowered and the file the
+  expression in hand was written in. -/
+  mounts : Nat := 0
   deriving Inhabited
 
 private def Scope.withRules (scope : Scope) (rules : List Rule) : Except Failure Scope := do
@@ -93,7 +98,8 @@ private def Scope.withRules (scope : Scope) (rules : List Rule) : Except Failure
 were applied in that component's own file (§4.7). -/
 private def Scope.within (scope : Scope) (rule : Rule) : Except Failure Scope :=
   if rule.mounts == 0 then .ok scope
-  else scope.withRules (scope.rules.filter fun other => other.mounts ≥ rule.mounts)
+  else return { ← scope.withRules (scope.rules.filter fun other => other.mounts ≥ rule.mounts) with
+    mounts := rule.mounts }
 
 private def referenceNameField (items : Values) (key : String) : Bool :=
   match items.lookup "op" with
@@ -156,9 +162,12 @@ private partial def references : Json → List Json
     | _ => nested
   | _ => []
 
-private def validateReference (scope : Scope) (ref : Json) : Except Failure String := do
+/-- Check a reference written in a file `mounts` mounts away. It names a
+definition of that file (§4.7). -/
+private def validateReference (scope : Scope) (mounts : Nat) (ref : Json) : Except Failure String := do
   let some (.str name) := field ref "name" | throw ⟨"operator_unknown_definition", "missing name"⟩
-  let some rule := scope.rules.find? (fun rule => rule.name == name && rule.pattern.isNone)
+  let some rule := scope.rules.find? (fun rule =>
+      rule.name == name && rule.pattern.isNone && rule.mounts == mounts)
     | throw ⟨"operator_unknown_definition", name⟩
   let some (.arr []) := field ref "args" | throw ⟨"operator_bindings_mismatch", name⟩
   let _ ← readBindings rule ref
@@ -166,7 +175,7 @@ private def validateReference (scope : Scope) (ref : Json) : Except Failure Stri
 
 private def validateRegistry (scope : Scope) : Except Failure Unit := do
   let graph ← scope.rules.mapM fun rule => do
-    let names ← (references rule.body).mapM (validateReference scope)
+    let names ← (references rule.body).mapM (validateReference scope rule.mounts)
     return (rule.name, names)
   (BodyGraph.checkGraph graph).mapError fun (code, detail) => ⟨code, detail⟩
 
@@ -281,6 +290,10 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let some rule := scope.rules.find? (fun rule => rule.name == name)
         | throw ⟨"operator_unknown_definition", name⟩
       let origin := origins.find? (fun origin => origin.path == path)
+      -- A written reference names a definition of its own file (§4.7). Only a
+      -- rule can bring in one of a file that mounts it.
+      if origin.isNone && rule.mounts != scope.mounts then
+        throw ⟨"operator_unknown_definition", name⟩
       let bindings ← readBindings rule tree
       let instanceArgs := bindings.map fun (param, value) =>
         let argument : InstanceArgument :=
@@ -333,7 +346,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
             return { view with tree := .obj (putField expansion valueArgumentsField (.arr valueArguments)) }
       return if materialize then view else ⟨tree, targets⟩
     else
-      if !scope.rewriteMatches then
+      if scope.libraryPayload then
         if let some (.str op) := entries.lookup "op" then
           let wrt := ((field tree "wrt").map (substitute arguments.expanded) >>= Imports.string?).getD "t"
           if !Notation.coreOpNames.contains op ||
@@ -350,7 +363,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
 
 private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json) : Expansion TreeView := do
   (references tree).forM fun ref => do
-    let _ ← validateReference scope ref
+    let _ ← validateReference scope scope.mounts ref
   let lowered ← lowerTree scope {} tree 0 "expression"
   expandTree mode scope {} lowered.origins 0 maxRewritePasses [] [] lowered.tree
 
@@ -565,28 +578,41 @@ private structure ScopeProjection where
   component : Json
   transforms : List (Nat × Json)
 
-private def projectScope (document component : Json) (path : CouplingRewrite.ScopePath) (reaction : Bool)
-    (mode : Projection) (authoredNames : List String) (incoming : List CouplingRewrite.Transform)
+/-- Whether `authored` mounts a component from another file, or is missing
+because such a mount brought the component in. -/
+private def isMounted (authored : Option Json) : Bool :=
+  authored.all fun component => (field component "ref").isSome
+
+/-- Project the expressions of one component. Those of a mounted one were lowered
+in its own file (§4.7), so its definitions do not apply to them again. -/
+private def projectScope (document component : Json) (authored : Option Json)
+    (path : CouplingRewrite.ScopePath) (reaction : Bool)
+    (mode : Projection) (incoming : List CouplingRewrite.Transform)
     (deferred : Std.HashSet Nat := {}) (keepDefinitions : Bool := false) :
     Except Failure ScopeProjection := do
   let rules ← readRules document component
-  let scope ← Scope.withRules ⟨[], {}, shapes component,
-    (Doc.docIndependentVariable document).getD "t", (field document "enums").getD .null, true⟩ rules
+  let scope ← Scope.withRules {
+    rules := [], arities := {}, shapes := shapes component
+    independent := (Doc.docIndependentVariable document).getD "t"
+    enums := (field document "enums").getD .null } rules
   LibraryEnums.checkBlock (".".intercalate path) scope.enums
   validateRegistry scope
   let collections := if reaction then [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
     else [("equations", ["lhs", "rhs"]), ("initialization_equations", ["lhs", "rhs"])]
   let action : Expansion (List (String × TreeView) × List TreeView) := do
     let roots ← (collections.filter fun (key, _) => (field component key).isSome).mapM
-      fun (collection, expressions) => projectItems scope component mode collection expressions
+      fun (collection, expressions) => projectItems { scope with rewriteMatches := !isMounted authored }
+        component mode collection expressions
     let transforms ← incoming.mapM fun transform =>
-      lowerRoot { scope with rewriteMatches := !deferred.contains transform.index } mode transform.body
+      let libraryPayload := deferred.contains transform.index
+      lowerRoot { scope with rewriteMatches := !libraryPayload, libraryPayload } mode transform.body
     return (roots, transforms)
   let ((roots, transforms), state) ← action.run {}
   let tree := Json.obj ((roots.map fun (key, view) => (key, view.tree)) ++
     [("coupling", .arr (transforms.map (·.tree)))])
   let targets := roots.flatMap (·.2.targets) ++ transforms.zipIdx.flatMap fun (view, index) =>
     view.targets.map fun (path, target) => ("coupling" :: toString index :: path, target)
+  let authoredNames := authoredOperatorNames authored component
   let result ← if mode == .emitted then emitProjection scope component authoredNames ⟨tree, targets⟩ state keepDefinitions
     else pure tree
   let .arr lowered := (field result "coupling").getD (.arr [])
@@ -604,7 +630,7 @@ private partial def projectTree (document component : Json) (authored : Option J
   let own := operatorEntries component
   let visible := SubsystemMounts.withSurrounding own inherited
   let withScope := Imports.set component "operators" (.obj visible)
-  let lowered ← projectScope document withScope path reaction mode (authoredOperatorNames authored component)
+  let lowered ← projectScope document withScope authored path reaction mode
     (transforms.filter (fun transform => transform.target == path)) deferred keepDefinitions
   let component := applyScopeProjection mode component lowered.component
   let some subsystems := field component "subsystems" | return { lowered with component }
@@ -613,8 +639,7 @@ private partial def projectTree (document component : Json) (authored : Option J
     let reaction := (field child "species").isSome
     -- The mount loader already lowered a referenced leaf in its own scope
     -- plus its edge injections. Only inline children still see this scope.
-    let inherited := if raw.any (fun child => (field child "ref").isNone) then
-      SubsystemMounts.seenFromSubsystem visible else []
+    let inherited := if isMounted raw then [] else SubsystemMounts.seenFromSubsystem visible
     let lower ← projectTree document child raw (path ++ [name]) reaction mode inherited transforms deferred keepDefinitions
     return (name, lower)
   let component := Imports.set component "subsystems" (.obj (children.map fun (name, lower) => (name, lower.component)))
@@ -677,8 +702,8 @@ private def project (document authored : Json) (componentName : String) (mode : 
   let reaction := (field document "reaction_systems" >>= (field · componentName)).isSome
   let incoming ← CouplingRewrite.readTransforms document
   CouplingRewrite.checkTargets document incoming
-  let authoredNames := authoredOperatorNames (CouplingRewrite.findComponent authored [componentName]) component
-  let lowered ← projectScope document component [componentName] reaction mode authoredNames
+  let lowered ← projectScope document component (CouplingRewrite.findComponent authored [componentName])
+    [componentName] reaction mode
     (incoming.filter (·.target == [componentName]))
   let projection := if mode == .emitted then match field document "index_sets" with
     | some indexSets => Imports.set lowered.component "index_sets" indexSets

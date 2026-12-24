@@ -255,30 +255,6 @@ private def checkRenames (renames : Renames) (ownAxes : List String) (allAxes : 
   unless targets.eraseDups.length == targets.length do
     throw ⟨"operator_import_rename_collision", ", ".intercalate targets⟩
 
-/-- The operators an expression writes. -/
-private partial def writtenOperators : Json → List String
-  | .arr items => items.flatMap writtenOperators
-  | .obj fields => ((fields.lookup "op").bind string?).toList ++
-      fields.flatMap fun (key, value) => if key == "attrs" then [] else writtenOperators value
-  | _ => []
-
-/-- The definitions of `registry` that a body calls, by name or by their operator. -/
-private def calledDefinitions (registry : Entries) (body : Json) : List String :=
-  let operators := writtenOperators body
-  (referenceSites body).filterMap (get · "name" >>= string?) ++
-    registry.filterMap fun (name, declaration) =>
-      let operator := (get declaration "defines" >>= string?).getD (inferredOperator name declaration)
-      if operators.contains operator then some name else none
-
-private partial def matchedDependencies (registry : Entries) (seen pending : List String) : List String :=
-  match pending with
-  | [] => seen
-  | name :: rest =>
-    if seen.contains name then matchedDependencies registry seen rest
-    else
-      let body := registry.lookup name >>= (get · "body")
-      matchedDependencies registry (name :: seen) ((body.map (calledDefinitions registry)).getD [] ++ rest)
-
 /-- The field a definition of a surrounding component carries while it is in a
 subsystem's scope: the mounts and the subsystem levels between the two. It is
 not part of the document format, and `Adapter.Rewrite` removes it. -/
@@ -315,15 +291,6 @@ def withSurrounding (own inherited : Entries) : Entries :=
       let fresh := freshDefinitionName taken name
       ((name, fresh) :: renames, fresh :: taken)).1
   own ++ if renames.isEmpty then inherited else renameDefinitions renames inherited
-
-/-- The definitions a component passes on to a mount below it: every definition
-around the component, its own rules, and what either calls. -/
-private def inheritedMatches (own inherited : Entries) : Entries :=
-  let visible := withSurrounding own inherited
-  let passed := visible.filterMap fun (name, rule) =>
-    if (get rule "match").isSome || (get rule ownerField).isSome then some name else none
-  let keep := matchedDependencies visible [] passed
-  visible.filter fun (name, _) => keep.contains name
 
 private def renameKey (renames : Renames) (name : String) : String :=
   (renames.lookup name).getD name
@@ -633,7 +600,7 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
       else mounted.transforms.map fun (index, body) => (index, renameExpressionAxes renames body)
     return (component, ⟨axes, sources⟩, transforms)
   let own := entries node "operators"
-  let transferable := inheritedMatches own scope.inheritedRules
+  let transferable := withSurrounding own scope.inheritedRules
   let transferable ← liftResult (LibraryEnums.lowerOwnBodies env.source.path.toString env.enums transferable)
   let entry := scope.inheritedRules
   let scope := {scope with inheritedRules := seenFromSubsystem transferable}
