@@ -250,6 +250,21 @@ fn component_graph_and_version() {
 
 mod portable;
 
+#[wasm_bindgen_test]
+fn whole_columns_as_lanes() {
+    portable::lanes::check_whole_columns();
+}
+
+#[wasm_bindgen_test]
+fn referenced_array_projections() {
+    portable::lanes::check_referenced_array_projections();
+}
+
+#[wasm_bindgen_test]
+fn lane_forms_beyond_a_column() {
+    portable::lanes::check_forms_beyond_a_column();
+}
+
 /// One wasm test per scaling family, over its committed small fixtures.
 macro_rules! scaling_family {
     ($test:ident, $family:literal) => {

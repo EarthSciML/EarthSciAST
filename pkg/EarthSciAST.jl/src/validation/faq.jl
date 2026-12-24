@@ -399,27 +399,27 @@ authored. The build passes `false` and checks what the applications expanded
 into, after the elementwise lift (esm-spec §9.6.11). Order: pre-order over nodes,
 `expr` before `filter`, operands left to right — the order Rust and Python
 report in.
+
+`var_shapes` holds the shapes of a whole model and is read as given, at the
+names `expr` contains: a pass calls this once per equation, so a copy here would
+cost equations times variables. Names in `exclude` are not reported.
 """
 function faq_bare_array_operands(
-        expr::ASTExpr, var_shapes::AbstractDict; exclude = (), opaque_applications::Bool = false,
-        through_calls::Bool = false
+        expr::ASTExpr, var_shapes::Dict{String, Vector{String}}; exclude = (),
+        opaque_applications::Bool = false, through_calls::Bool = false
     )
     found = Tuple{String, String, Vector{String}}[]
-    shaped = Dict{String, Vector{String}}(
-        String(n) => String[String(x) for x in s]
-            for (n, s) in var_shapes if !isempty(s) && !(String(n) in exclude)
-    )
-    isempty(shaped) && return found
+    isempty(var_shapes) && return found
+    shaped = name -> !isempty(get(var_shapes, name, ())) && !(name in exclude)
     # `through_calls` (the build): a template reference the build compiles as
     # a call (tree_walk/call.jl) is a scalar function of its arguments, so an
     # argument is an operand in place, read the way the body reads its
     # parameter: elementwise. `validate` reads references as opaque.
     opaque = e -> (!through_calls && e.op == "apply_operator") ||
         (opaque_applications && e.template_origin !== nothing)
-    _faq_bare_walk!(
-        found, expr, shaped, Set{String}(), IdDict{Any, Vector{Set{String}}}(), opaque
+    return _faq_bare_walk!(
+        found, expr, var_shapes, shaped, Set{String}(), IdDict{Any, Vector{Set{String}}}(), opaque
     )
-    return found
 end
 
 # Both walks are DAG-safe: a node shared by many parents (a lifted or folded
@@ -429,7 +429,7 @@ function _faq_bare_operands!(
         out::Vector{String}, e::ASTExpr, shaped, opaque, seen = IdDict{Any, Nothing}()
     )
     if e isa VarExpr
-        haskey(shaped, e.name) && push!(out, e.name)
+        shaped(e.name) && push!(out, e.name)
     elseif e isa OpExpr && (_is_elementwise_node(e) || _tpl_is_call(e)) && !opaque(e)
         haskey(seen, e) && return out
         seen[e] = nothing
@@ -440,7 +440,7 @@ function _faq_bare_operands!(
     return out
 end
 
-function _faq_bare_walk!(found, e::ASTExpr, shaped, bound::Set{String}, visited, opaque)
+function _faq_bare_walk!(found, e::ASTExpr, var_shapes, shaped, bound::Set{String}, visited, opaque)
     (e isa OpExpr && !opaque(e)) || return found
     scopes = get!(() -> Set{String}[], visited, e)
     any(==(bound), scopes) && return found
@@ -455,12 +455,12 @@ function _faq_bare_walk!(found, e::ASTExpr, shaped, bound::Set{String}, visited,
             for name in _faq_bare_operands!(String[], part, shaped, opaque)
                 (name in bound || name in seen) && continue
                 push!(seen, name)
-                push!(found, (field, name, shaped[name]))
+                push!(found, (field, name, var_shapes[name]))
             end
         end
     end
     for c in child_exprs(e)
-        _faq_bare_walk!(found, c, shaped, bound, visited, opaque)
+        _faq_bare_walk!(found, c, var_shapes, shaped, bound, visited, opaque)
     end
     return found
 end

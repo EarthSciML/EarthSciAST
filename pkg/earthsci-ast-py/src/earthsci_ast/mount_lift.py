@@ -9,7 +9,7 @@ from typing import Any
 
 from .error_handling import LIFT_OVER_INVALID, LIFT_OVER_UNSUPPORTED, UNDEFINED_INDEX_SET
 from .index_ranges import is_empty_region, region_value_axes
-from .json_walk import _walk_json
+from .json_walk import _walk_json, iter_child_values
 from .lower_expression_templates import _tpl_binders
 from .op_registry import scalar_fn_names
 
@@ -20,13 +20,14 @@ _VALUE_FIELDS = ("args", "expr", "filter", "key", "lower", "upper", "values")
 
 
 class MountLiftError(ValueError):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, path: str = "") -> None:
         super().__init__(message)
         self.code = code
+        self.path = path
 
 
-def _unsupported(where: str, message: str) -> MountLiftError:
-    return MountLiftError(LIFT_OVER_UNSUPPORTED, f"{where}: lift_over {message}")
+def _unsupported(where: str, message: str, *, path: str = "") -> MountLiftError:
+    return MountLiftError(LIFT_OVER_UNSUPPORTED, f"{where}: lift_over {message}", path=path)
 
 
 def read_lift_axes(value: Any, where: str) -> list[str]:
@@ -127,6 +128,129 @@ def _range_axis(node: dict[str, Any], symbol: str) -> str | None:
 
 def _op(node: Any) -> str | None:
     return node.get("op") if isinstance(node, dict) else None
+
+
+def _is_const_array(node: Any) -> bool:
+    return isinstance(node, dict) and _op(node) == "const" and isinstance(node.get("value"), list)
+
+
+def lifted_models(models: dict[str, Any]) -> set[str]:
+    """The top-level models that are mount edges carrying ``lift_over``."""
+    return {
+        name
+        for name, edge in models.items()
+        if isinstance(edge, dict) and "ref" in edge and LIFT_OVER_KEY in edge
+    }
+
+
+def _refuse_lifted_reads(
+    component: Any, lifted: frozenset[str], where: str, self_name: str | None
+) -> None:
+    """Refuse a lifted component that reads another lifted one by name (esm-spec
+    §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
+    read on the subscripts of one column, which name no element of the lifted
+    variable."""
+    from .structural_checks import _model_tree_reference_sites, _update_rules_with_paths
+
+    for _, system, sites, _ in _model_tree_reference_sites(component, where, where, ()):
+        own = system.get("subsystems") or {}
+
+        def walk(node: Any, own: Any = own) -> None:
+            if isinstance(node, str):
+                other, dot, _ = node.partition(".")
+                if (
+                    dot
+                    and other != self_name
+                    and other in lifted
+                    and other not in own
+                    and not any(c.isspace() for c in node)
+                ):
+                    raise _unsupported(
+                        where,
+                        f"cannot read {node!r} of the lifted sibling {other!r} by name; "
+                        "map it to a parameter with a `variable_map`",
+                        path=where,
+                    )
+            elif isinstance(node, dict) and "op" in node:
+                for _, child in iter_child_values(node):
+                    walk(child)
+                for join in node.get("join") or []:
+                    for pair in join.get("on") or []:
+                        for key in pair:
+                            walk(key)
+                    gate = join.get("overlap") or {}
+                    for key in [*(gate.get("src_env") or []), *(gate.get("tgt_env") or [])]:
+                        walk(key)
+
+        for path, expr, *_ in sites:
+            if "/tests[" not in path:
+                walk(expr)
+        for variable in (system.get("variables") or {}).values():
+            walk(variable.get("lb"))
+            walk(variable.get("ub"))
+            for _, rule in _update_rules_with_paths(variable.get("update")):
+                handler = rule.get("handler") or {}
+                for field in ("read_vars", "read_params"):
+                    for ref in handler.get(field) or []:
+                        walk(ref)
+
+
+def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
+    """Refuse a lifted component that reads the bare array of a component that is
+    not lifted (esm-spec §4.7 "Sibling reads"): it would stand whole in an
+    equation for one element. ``lift_component`` refuses a read of a lifted one."""
+    shapes: dict[str, _Variables] = {}
+    for name in sorted(lifted):
+        component = models[name]
+        own = component.get("subsystems") or {}
+
+        def owner(read: str, own: Any = own, name: str = name) -> str | None:
+            other, dot, _ = read.partition(".")
+            scoped = dot and not any(c.isspace() for c in read)
+            return other if scoped and other != name and other not in own else None
+
+        path = f"/models/{name}"
+        for _, system in _systems(component):
+            for equation in _equations(system):
+                for read in _bare_reads(equation.get("rhs"), whole=False):
+                    other = owner(read)
+                    if other not in models:
+                        continue
+                    if other not in shapes:
+                        shapes[other] = _variable_shapes(models[other], {})
+                    if shapes[other].shapes.get(read.partition(".")[2]):
+                        raise _unsupported(
+                            path,
+                            f"cannot read the whole array {read!r} by its bare name; read it "
+                            "through `index`, or map it to a parameter with a `variable_map`",
+                            path=path,
+                        )
+
+
+def _bare_reads(expr: Any, *, whole: bool) -> Iterator[str]:
+    """The names an equation for one element reads without a subscript. ``whole``
+    says that the operator around ``expr`` reads it as an array."""
+    if isinstance(expr, str):
+        if not whole:
+            yield expr
+        return
+    op = _op(expr)
+    if op is None:
+        return
+    args = expr.get("args", [])
+    if op == "faq":
+        for key in _FAQ_BODY:
+            yield from _bare_reads(expr.get(key), whole=False)
+    elif op == "index":
+        for position, arg in enumerate(args):
+            yield from _bare_reads(arg, whole=position == 0)
+    elif op == "makearray":
+        for value in expr.get("values", []):
+            yield from _bare_reads(value, whole=whole)
+    else:
+        elementwise = op == "broadcast" or op in _SCALAR_OPS
+        for arg in args:
+            yield from _bare_reads(arg, whole=whole or not elementwise)
 
 
 def _value_fields(node: dict[str, Any], index_sets: dict[str, Any]) -> Iterator[str]:
@@ -457,10 +581,21 @@ class _Cell:
             return expr
         if op is None:
             return expr
+        if _is_const_array(expr):
+            raise self.fail(
+                "cannot read an array constant in a value position per cell: the lifted "
+                "equation computes one element and nothing says which"
+            )
         out = dict(expr)
         inner = bound | _tpl_binders(expr)
+        # An elementwise operator reads its operand at the cell; any other
+        # operator says itself how it reads an array.
+        takes_whole = op != "broadcast" and op not in _SCALAR_OPS
         for key in _value_fields(expr, self.variables.index_sets):
-            out[key] = self.rewrite(expr[key], inner)
+            if takes_whole and key == "args":
+                out[key] = [a if _is_const_array(a) else self.rewrite(a, inner) for a in expr[key]]
+            else:
+                out[key] = self.rewrite(expr[key], inner)
         return out
 
     def distribute_index(self, base: Any, subscripts: list[Any], bound: set[str]) -> Any:
@@ -624,6 +759,8 @@ class _Cell:
     def array_operand(self, expr: Any, bound: set[str]) -> Any:
         """An operand of an array read at the cell: an array one read as an array, a
         scalar one read at the cell."""
+        if _is_const_array(expr):
+            return expr
         if self.array_rank(expr, bound) is not None:
             return self.array_value(expr, bound)
         return self.rewrite(expr, bound)
@@ -951,6 +1088,8 @@ def lift_component(
     host_index_sets: dict[str, Any],
     host_env: dict[str, int],
     where: str,
+    lifted_siblings: frozenset[str] = frozenset(),
+    self_name: str | None = None,
 ) -> None:
     """Rewrite one extracted, fully expanded component in place."""
     for axis in axes:
@@ -968,6 +1107,8 @@ def lift_component(
             )
 
     sizes = [_axis_size(host_index_sets, host_env, axis) for axis in axes]
+    if lifted_siblings:
+        _refuse_lifted_reads(component, lifted_siblings, where, self_name)
     variables = _variable_shapes(component, leaf_index_sets)
     for path, system in _systems(component):
         system.pop("tests", None)

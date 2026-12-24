@@ -1,0 +1,23 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_siblings_nested_host",
+    "description": "Mounts a component of siblings-host.esm that is lifted there and reads a sibling lifted there. A mounted document is refused with `lift_over_unsupported` as it is when loaded by itself (esm-spec 4.7, Sibling reads)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Reader": {
+      "ref": "siblings-host.esm",
+      "model": "Reader"
+    }
+  }
+}

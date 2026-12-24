@@ -811,6 +811,31 @@
       "note": "Refusal for a capability a binding lacks."
     },
     {
+      "id": "spec.4.7.lift-over-sibling-read-refused",
+      "section": "4.7",
+      "quote": "A binding whose rewrite cannot read a name this way MUST refuse the document with `lift_over_unsupported`, and MUST refuse to emit it. It MUST NOT leave the read on the subscripts of one column, which name no element of the lifted variable.",
+      "class": "later",
+      "phase": 5,
+      "area": "flatten",
+      "note": "A lift rewrite either addresses the sibling variable at valid subscripts or rejects the document at load and emit with lift_over_unsupported."
+    },
+    {
+      "id": "spec.4.7.lift-over-per-cell-references",
+      "section": "4.7",
+      "quote": "It MUST keep every operator and template reference of the component as the reference its author wrote, and evaluate that definition at the cell.",
+      "class": "out_of_scope",
+      "area": "rewrite",
+      "note": "Reference preservation constrains the internal representation of a binding that chooses per-cell evaluation."
+    },
+    {
+      "id": "spec.4.7.lift-over-rewrite-only-constructs-refused",
+      "section": "4.7",
+      "quote": "A binding that only rewrites MUST refuse a document that uses one of the listed constructs with `lift_over_unsupported`",
+      "class": "out_of_scope",
+      "area": "diagnostics",
+      "note": "The refusal applies to lift constructs that require a per-cell evaluation capability the binding lacks."
+    },
+    {
       "id": "spec.4.7.from-faq-document-scope",
       "section": "4.7",
       "quote": "Therefore `from_faq` MUST be resolved against the expression nodes of the **whole document**, not of one model",
