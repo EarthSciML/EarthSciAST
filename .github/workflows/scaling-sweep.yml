@@ -34,8 +34,8 @@ concurrency:
 
 env:
   RUST_VERSION: 'stable'
-  # The current stable release, like conformance-testing.yml's julia-tests
-  # leg whose depot this restores.
+  # The current stable release, like the PR gates in conformance-testing.yml's
+  # julia-checks job.
   JULIA_VERSION: '1'
   # Every Julia process here reads the CI preferences in .github/julia-ci: the
   # leading colon keeps the default load path in front of that directory.
@@ -150,23 +150,6 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-
-      # Restore only: the julia-tests job in conformance-testing.yml owns this
-      # depot and saves it from main. Its exact key also carries the ISO week;
-      # the prefix match below picks up the newest one.
-      - name: Restore Julia depot
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.julia/artifacts
-            ~/.julia/packages
-            ~/.julia/registries
-            ~/.julia/compiled
-            ~/.julia/scratchspaces
-            ~/.julia/logs
-          key: julia-depot-v2-${{ runner.os }}-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}
-          restore-keys: |
-            julia-depot-v2-${{ runner.os }}-${{ steps.setup-julia.outputs.julia-version }}-
 
       - name: Generate the ladder
         run: |

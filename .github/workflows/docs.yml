@@ -113,6 +113,7 @@ jobs:
             pkg/earthsci-narrative
             pkg/earthsci-ast-rs
             pkg/earthsci-ast-rs/wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build narrative pages
         run: cargo run --manifest-path pkg/earthsci-narrative/Cargo.toml --bin esm-narrative -- build
 

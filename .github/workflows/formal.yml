@@ -215,8 +215,11 @@ jobs:
         python3 scripts/test_run_closed_functions_lean.py
         python3 scripts/run-property-corpus-conformance.py --self-test
 
-    - name: Cache Lean toolchain
-      uses: actions/cache@v6
+    # Restored on every run and saved from main only, as conformance-testing.yml's
+    # julia-tests job explains.
+    - name: Restore Lean toolchain
+      id: elan-cache
+      uses: actions/cache/restore@v6
       with:
         path: ~/.elan
         key: ${{ runner.os }}-elan-${{ hashFiles('formal/lean-toolchain') }}
@@ -230,8 +233,9 @@ jobs:
     # The package checkouts (Mathlib and its dependencies) and the prebuilt
     # Mathlib oleans that `cache get` unpacks into them. The manifest pins every
     # package revision.
-    - name: Cache Lake packages
-      uses: actions/cache@v6
+    - name: Restore Lake packages
+      id: lake-cache
+      uses: actions/cache/restore@v6
       with:
         path: formal/.lake/packages
         key: ${{ runner.os }}-lake-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
@@ -241,6 +245,20 @@ jobs:
     - name: Fetch Mathlib cache
       working-directory: formal
       run: lake exe cache get
+
+    - name: Save Lean toolchain
+      if: ${{ github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.elan
+        key: ${{ steps.elan-cache.outputs.cache-primary-key }}
+
+    - name: Save Lake packages
+      if: ${{ github.ref == 'refs/heads/main' && steps.lake-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: formal/.lake/packages
+        key: ${{ steps.lake-cache.outputs.cache-primary-key }}
 
     # Reuse model artifacts from audited main builds with identical Lean
     # inputs. Lake checks the restored build traces before the registry audit.
