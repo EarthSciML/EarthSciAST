@@ -6865,6 +6865,7 @@ pub(crate) fn referenced_names(
     crate::binders::for_each_distinct_expr(expr, &mut |expr| {
         if let crate::Expr::Variable(name) = expr
             && name.contains('.')
+            && !names.contains(name)
         {
             names.insert(name.clone());
         }

@@ -98,7 +98,7 @@
     "symbols": 1098,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 388,
+      "julia": 389,
       "typescript": 244,
       "python": 282,
       "rust": 461,
@@ -6949,6 +6949,14 @@
       "tier": "extension",
       "bindings": {
         "julia": "provider_sample"
+      }
+    },
+    {
+      "name": "provider_sample_times",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "provider_sample_times"
       }
     },
     {
