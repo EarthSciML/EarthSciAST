@@ -114,6 +114,7 @@ fn batchable(ins: &Instr, prog: &TapeProgram, n_defs: &[u32]) -> bool {
     let ok_operand = |o: &Operand| match o {
         Operand::State(i) => prog.state_vars[*i as usize].shape.is_empty(),
         Operand::Slot(s) => prog.tables.slots[*s as usize].scalar,
+        Operand::Const(_) => false,
         Operand::Lit(_) | Operand::Param(_) | Operand::Time => true,
     };
     let shape_ok = match ins {
@@ -559,6 +560,7 @@ impl Ctx<'_> {
                     },
                     Operand::State(ix) => Leaf::State(ix),
                     Operand::Param(p) => Leaf::Param(p),
+                    Operand::Const(_) => unreachable!("`batchable` refuses a constant table"),
                 };
                 let j = *leaf_ix.entry(leaf).or_insert_with(|| {
                     leaves.push(leaf);

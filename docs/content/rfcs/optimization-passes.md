@@ -86,8 +86,9 @@ registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
 while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
-the order the build already used; making them passes did not reorder anything.
+`reroll`, `narrow`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
+`call_batching`. This is the order the build already used; making them passes
+did not reorder anything. `shared_constants` (§4.6) was added later.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -168,6 +169,7 @@ when it ran in any of them, with the firings summed.
 | `kept_reach` | tape | new (§4.3); before it, a kept section ran again whole whenever any parameter changed |
 | `static_select` | tape | new (§4.4) |
 | `sparse_contraction` | tape | new (§4.4) |
+| `shared_constants` | tape | new (§4.6); before it, every execution context copied each constant table into its own storage |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -332,8 +334,16 @@ and arithmetic, comparisons, logical operators, `ifelse`, `min`, `max`, `abs`
 and the elementary functions of them, evaluated with the executor's own
 kernels so a value known here is the value the program would compute. A state,
 the time, a parameter, a forcing input or a run-time array parameter is not
-known, nor is anything computed from one; an operator body is compiled once
-for every call site, so its arguments are not known inside it either. A `pow`
+known, nor is anything computed from one. An operator body is compiled once
+for every call site, so an argument the call passes as a value (an array it
+reads by reference, a scalar) is not known inside it either; an argument
+whose values the build knows (an array written in the document, an observed
+it folds) is part of the instance and is known inside the body as it is in
+the caller. The body defines such a payload only if one of its instructions
+reads it whole: a read at positions the build knows (a gather at the tuples
+of a join-gated contraction, the overlap gate's envelopes) is the values
+read, so a function passed a large table it reads at a few positions holds
+those positions' values, not the table. A `pow`
 is not evaluated (power lowering may compute it otherwise). The analysis only
 declines: a read outside its array, an operator it does not follow, a box over
 2^20 elements, or a program built in single precision is not known.
@@ -549,6 +559,47 @@ Rust. The timings, first pair then second:
 The first pair's gradient gap did not repeat in the second pair, where the two
 are 0.4 s apart. Every difference is within the run-to-run noise: the pass
 neither slows the load nor speeds up the run.
+
+### 4.6 Reading constant tables where the program holds them (`shared_constants`)
+
+A constant array (an `Instr::ConstArray`, the table of a `const` node) used
+to be copied into its slot in the slab before anything read it. A function
+program's slab is its execution context's storage, so every context of a
+function held its own copy of every table the function reads: a new batched
+frame copied frame 0's tables, and a priming call (a call in the CONST or
+SEGMENT section, whose context is dropped after it returns) filled the table
+again for each call. With `n` such calls into functions reading `O(n)`-entry
+tables the copying and the storage were both `O(n²)`.
+
+The pass rewrites every read of a constant array's slot into
+`Operand::Const(d)` / `SrcRef::Const(d)`, a read of payload `d` of the
+program's constant pool, and deletes the `ConstArray`. A payload is
+immutable and shared by every context of the program (`Arc`), so nothing is
+copied and no slab storage is colored for it. Each reader resolves the payload
+once per instruction (or once per fused group's run), as it resolves a state
+variable read in place: whole reads, run-time gathers, fused inputs (an
+`InputAt::Const` pointer, the same for every frame and split share), chains,
+scalar blocks, row-wise sweeps, call arguments and fault scans. No
+per-element indirection is added.
+
+The pass takes a `ConstArray` only when its slot is defined once, outside a
+conditional, is an array whose box is the payload's shape at origin 1, is not
+exported, and every instruction that reads it reads it through an operand or
+a source (not as a raw slot of a lane program, a region base, a scatter or a
+`dy` write). Values are unchanged: the reads see the same elements.
+
+A gather of such a payload (or of a slot another such gather defines) whose
+value is no larger than the table it comes from — a slice, a reshape, a
+permutation, such as `narrow`'s narrow copy of a broadcast table — is
+evaluated at build time into a payload of its own, held once on the program,
+and read the same way; a value equal to a payload the program already holds
+shares it. A gather that broadcasts a table into a larger box stays: fusion
+reads it with stride 0, or, for a read that repeats (`ChunkGather::repeat`),
+lays one period out per window in the worker's own chunk registers, whatever
+the number of execution contexts.
+
+The pass is for the tape only. The XLA emitter can still emit a payload
+operand as a literal, but the pass does not run for it.
 
 ## 5. Tests
 

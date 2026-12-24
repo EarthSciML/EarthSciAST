@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from functools import partial
 from typing import Any
 
@@ -85,7 +85,9 @@ from .index_alignment import (
     faq_bare_array_operands,
     faq_bare_exempt_names,
 )
-from .json_walk import iter_child_values, walk_dict_exprs
+from .esm_types import ExprNode
+from .expr_walk import iter_children, iter_free_names, lift_loops, lift_stencils, loop_symbols
+from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
 # ``earthsci_ast.parse.SchemaValidationError``, can be imported without
@@ -183,6 +185,14 @@ _BUILTIN_SYMBOLS = frozenset(
 )
 
 
+def implicit_names(esm_file: Any) -> set[str]:
+    """The bare names every component of a parsed document may use without
+    declaring them: the built-in symbols, its index sets and its independent
+    variable."""
+    independent = getattr(esm_file.domain, "independent_variable", None) or "t"
+    return {*_BUILTIN_SYMBOLS, *(esm_file.index_sets or {}), independent}
+
+
 def _implicit_document_symbols(data: dict[str, Any]) -> set[str]:
     """Symbols a document declares IMPLICITLY, and which are therefore always in
     scope in its expressions (esm-spec §5.3, §11.1).
@@ -214,21 +224,6 @@ def _implicit_document_symbols(data: dict[str, Any]) -> set[str]:
     return symbols
 
 
-# Pint-compatible unit aliases for normalizing
-# The raw-dict expression child-field set lives in ONE place now — the shared
-# combinator ``json_walk.iter_child_values`` (the dict-form counterpart of
-# ``expr_walk.iter_children``). The three reference-integrity walkers below
-# descend through it instead of each re-listing ``lower``/``upper``/``expr``/
-# ``filter``/``key`` + ``args``/``values``/``axes``/``bindings``/``regions`` by
-# hand. Each keeps its own LEAF logic; where a walker historically visited a
-# strict SUBSET of that set it filters the combinator's yielded field names to
-# preserve its exact traversal.
-
-
-# Fields that BIND index/integration symbols for a node's body (esm-spec §5;
-# expr_walk.py's module docstring). A symbol introduced here is a bound
-# variable of the aggregate/makearray/integral, not a reference to a declared
-# model symbol, so reference checks must not flag it as undefined.
 def _already_seen(expr: dict | list, seen: set[int] | None) -> bool:
     if seen is None:
         return False
@@ -258,85 +253,110 @@ def _bare_string_leaves(expr, seen: set[int] | None = None) -> set[str]:
     return out
 
 
-def _expression_bound_symbols(expr, seen: set[int] | None = None) -> set[str]:
-    """Collect every index/integration symbol BOUND anywhere in ``expr``.
-
-    Explicit binders live in ``ranges`` (dict keys), ``output_idx`` (string
-    entries), ``wrt`` (derivative variable) and ``var`` (integral variable).
-    A ``makearray`` stencil lowered from a spatial-``D`` template, however, carries
-    NO explicit binder field once round-tripped — its loop symbols (``i``/``j``)
-    appear only as the COORDINATE arguments of the ``index`` ops in its region
-    bodies (``index(field, i + 1, j)``). Those coordinate symbols are therefore
-    also treated as bound. Used by :func:`_check_variable_references` to avoid
-    flagging a contracted/loop index symbol as an undefined variable once the
-    walker descends into aggregate/makearray bodies."""
-    bound: set[str] = set()
-    if not isinstance(expr, dict) or _already_seen(expr, seen):
-        return bound
-    ranges = expr.get("ranges")
-    if isinstance(ranges, dict):
-        bound.update(ranges.keys())
-    output_idx = expr.get("output_idx")
-    if isinstance(output_idx, list):
-        bound.update(s for s in output_idx if isinstance(s, str))
-    for binder_field in ("wrt", "var"):
-        sym = expr.get(binder_field)
-        if isinstance(sym, str):
-            bound.add(sym)
-    if expr.get("op") == "index":
-        # Coordinate positions (everything after the indexed field) are index
-        # expressions over loop symbols, never top-level declared references.
-        for coord in (expr.get("args", []) or [])[1:]:
-            bound |= _bare_string_leaves(coord, set() if seen is not None else None)
-    # Recurse into every child (args, single-child slots, values, axes,
-    # `apply_expression_template` bindings values — free-variable TARGETS whose
-    # bound symbols must stay visible, §10.10.2 — and makearray region bounds)
-    # via the shared child combinator: a binder introduced deeper in the tree is
-    # bound here too.
-    for _field_name, child in iter_child_values(expr):
-        bound |= _expression_bound_symbols(child, seen)
-    return bound
+def _index_symbols(node) -> list[str]:
+    """The names ``node`` binds for its children, as every reference check reads
+    them: its loop symbols, the bare positions of ``index(A, i, j)``, and a
+    ``makearray``'s grid indices. A stencil lowered from a spatial-``D`` template
+    writes those only as subscripts, so the ``i`` of ``index(u, i)`` in one value
+    is the ``i`` of ``index(u, i + 1)`` in another. A qualified name is always a
+    reference."""
+    symbols = loop_symbols(node)
+    op, args = (
+        (node.get("op"), node.get("args")) if isinstance(node, dict) else (node.op, node.args)
+    )
+    if op == "index":
+        symbols.extend(a for a in (args or [])[1:] if isinstance(a, str))
+    elif op == "makearray":
+        symbols.extend(_free_subscripts(node, frozenset(), set()))
+    return [s for s in symbols if "." not in s]
 
 
-def _walk_expression_strings(expr, seen: set[int] | None = None) -> list[str]:
-    """Recursively collect string leaves from EVERY child-expression slot of an
-    op-expression node, not just ``args``.
+def _free_subscripts(node, bound: frozenset[str], seen: set) -> Iterator[str]:
+    """The bare ``index`` subscripts under ``node`` that no loop symbol between
+    them binds."""
+    if isinstance(node, dict):
+        op, args = node.get("op"), node.get("args")
+        children = [child for _, child in iter_child_values(node)]
+    elif isinstance(node, ExprNode):
+        op, args, children = node.op, node.args, list(iter_children(node))
+    else:
+        return
+    key = (id(node), bound)
+    if key in seen:
+        return
+    seen.add(key)
+    bound = bound.union(loop_symbols(node))
+    if op == "index":
+        yield from (a for a in (args or [])[1:] if isinstance(a, str) and a not in bound)
+    for child in children:
+        yield from _free_subscripts(child, bound, seen)
 
-    Earlier this descended only ``args`` and silently skipped the nested
-    single-expression fields (``expr``/``filter``/``key``/``lower``/``upper``)
-    and the ``values`` list — so references hidden in aggregate bodies,
-    ``filter`` predicates, integral bounds, ``distinct`` ``key`` terms, and
-    ``makearray`` value lists were invisible to the reference checks. It now visits the full child-field set
-    the sibling walkers (and :mod:`earthsci_ast.expr_walk`) use. Bound index
-    symbols surfaced from aggregate bodies are filtered by the caller via
-    :func:`_expression_bound_symbols`."""
-    result: list[str] = []
-    if not (isinstance(expr, dict) and "op" in expr) or _already_seen(expr, seen):
-        return result
-    if expr.get("op") == "enum":
-        # `enum`'s two args are STRING LITERALS -- an enum name and a symbol
-        # (esm-spec §4.5) -- not variable references. They are checked by the
-        # load-time lowering pass (`unknown_enum` / `unknown_enum_symbol`),
-        # which is the only thing that can check them. Collecting them here
-        # made every `enum` op outside an `index` coordinate position (where
-        # `_expression_bound_symbols` already masks bare strings) report two
-        # bogus `undefined_variable` findings -- so an `enum` under `+` did
-        # not load at all.
-        return result
-    # Descend the full child set — args, the single-child slots, values, axes,
-    # `apply_expression_template` bindings values (free-variable targets,
-    # §10.10.2), and makearray `[[lo, hi], …]` region bounds — via the shared
-    # combinator, preserving the historical visit ORDER so the order of the
-    # collected references (and hence of any `undefined_variable` findings) is
-    # unchanged. Nested dicts re-apply the `op` guard on recursion; a reference
-    # hidden in a region bound (e.g. metaparameter `N` in `[[2, N - 1]]`) is a
-    # reference like any other.
-    for _field_name, child in iter_child_values(expr):
-        if isinstance(child, str):
-            result.append(child)
-        elif isinstance(child, dict):
-            result.extend(_walk_expression_strings(child, seen))
-    return result
+
+def unbound_references(expr, bound: Iterable[str] = (), *, seen: set | None = None):
+    """Every name ``expr`` reads that must be declared, once per occurrence: those
+    neither ``bound`` nor an enclosing node binds (:func:`_index_symbols`). A
+    ``faq`` binds its symbols inside itself only (esm-spec §4.3.1), so the ``k``
+    of ``k + faq{k}(…)`` is read. ``seen`` is :func:`iter_free_names`'s."""
+    return iter_free_names(expr, bound, binders=_index_symbols, seen=seen)
+
+
+def _lifted_states(m: dict[str, Any]) -> set[str]:
+    """The unknowns of ``m`` the pointwise lift (esm-spec §10.5) can give a grid
+    from an operator ``makearray`` in their own equation: scalar ones, and the
+    ``_var`` placeholder, which stands for the unknowns of another component."""
+    variables = m.get("variables") or {}
+    scalars = {
+        name
+        for name, v in variables.items()
+        if isinstance(v, dict) and v.get("type") == "unknown" and not v.get("shape")
+    }
+    if "_var" not in variables:
+        scalars.add("_var")
+    lifted = set()
+    for eq in m.get("equations") or []:
+        lhs = eq.get("lhs")
+        if not isinstance(lhs, dict) or lhs.get("op") != "D":
+            continue
+        target = (lhs.get("args") or [None])[0]
+        if isinstance(target, str) and target in scalars and any(lift_stencils(eq.get("rhs"))):
+            lifted.add(target)
+    return lifted
+
+
+def _equation_binders(
+    eq: dict[str, Any], lifted: Container[str] = frozenset()
+) -> dict[str, set[str]]:
+    """The symbols in scope on each side of ``eq`` before its own nodes bind any.
+    The right-hand side sees the symbols the left-hand side binds around the
+    variable it defines or differentiates (``faq{i}(y[i])``, ``index(y, i)``,
+    under a ``D`` or not). When it differentiates a ``lifted`` state whole, it
+    also sees the loops the pointwise lift puts around it (esm-spec §10.5). A
+    bare-index definition's left-hand side sees the right-hand side's
+    ``output_idx`` (esm-spec §6.3.1)."""
+    target, symbols = eq.get("lhs"), set()
+    while isinstance(target, dict):
+        op, args = target.get("op"), target.get("args") or [None]
+        if op in ("faq", "index"):
+            symbols.update(_index_symbols(target))
+        if op == "D":
+            target = args[0]
+            if isinstance(target, str) and target in lifted:
+                loops = lift_loops(eq.get("rhs"), lifted) or ()
+                symbols.update(name for name in loops if "." not in name)
+        elif op == "faq":
+            target = target.get("expr")
+        else:
+            break
+    return {"lhs": _rhs_output_idx(eq), "rhs": symbols}
+
+
+def _rhs_output_idx(eq: dict[str, Any]) -> set[str]:
+    """The right-hand ``faq``'s ``output_idx`` when ``eq`` is a bare-index
+    definition, the one form whose left-hand subscripts come from there."""
+    lhs, rhs = eq.get("lhs"), eq.get("rhs")
+    if not (isinstance(rhs, dict) and rhs.get("op") == "faq" and _is_bare_index(lhs)):
+        return set()
+    return {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
 
 
 # The value-invention / index-set-producing semirings (RFC semiring-faq-unified-ir
@@ -348,17 +368,23 @@ _RELATIONAL_SEMIRINGS: frozenset[str] = frozenset({"bool_and_or"})
 
 
 def _components_and_subsystems(data: dict[str, Any], section: str):
-    """Yield each component with its location and its top-level registry owner."""
+    """Yield each component with its location (its JSON pointer below
+    ``section``, without the leading slash) and its top-level registry owner."""
 
     def walk(name: str, m: dict[str, Any], top: dict[str, Any]):
         yield name, m, top
         for sname, sub in (m.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                yield from walk(f"{name}/subsystems/{sname}", sub, top)
+                yield from walk(f"{name}/subsystems/{pointer_token(sname)}", sub, top)
 
     for mname, m in (data.get(section) or {}).items():
         if isinstance(m, dict):
-            yield from walk(mname, m, m)
+            yield from walk(pointer_token(mname), m, m)
+
+
+def _owner_name(location: str) -> str:
+    """The dotted component name at a :func:`_components_and_subsystems` location."""
+    return location.replace("/subsystems/", ".").replace("~1", "/").replace("~0", "~")
 
 
 def _models_and_subsystems(data: dict[str, Any]):
@@ -723,7 +749,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
             if has_ragged_sets
             else {}
         )
-        scope = mname.replace("/subsystems/", ".")
+        scope = _owner_name(mname)
         qualify = partial(resolve_in_component, scope, m)
         # The unknowns the solver integrates or solves for -- DERIVED from the
         # equations (esm-spec §6.3.1). An observed unknown is eliminable, so it
@@ -914,24 +940,18 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
             if not top.get("operators"):
                 continue
             var_shapes = shapes(_members(component))
-            qualify = partial(resolve_in_component, name.replace("/subsystems/", "."), component)
+            qualify = partial(resolve_in_component, _owner_name(name), component)
             if section == "models":
                 for location, expr, *_ in _model_expression_sites(component, name):
                     check(expr, top, location, var_shapes, qualify)
             else:
-                for location, expr, *_ in _reaction_system_expression_sites(component, name):
+                for location, expr, *_ in _reaction_system_expression_sites(
+                    component, name, include_rates=True
+                ):
                     check(expr, top, location, var_shapes, qualify)
-                for i, reaction in enumerate(component.get("reactions") or []):
-                    check(
-                        reaction.get("rate"),
-                        top,
-                        f"reaction_systems/{name}/reactions[{i}]/rate",
-                        var_shapes,
-                        qualify,
-                    )
                 for pname, param in (component.get("parameters") or {}).items():
                     for suffix, rule in _update_rules_with_paths(param.get("update")):
-                        location = f"reaction_systems/{name}/parameters/{pname}/update{suffix}"
+                        location = f"reaction_systems/{name}/parameters/{pointer_token(pname)}/update{suffix}"
                         if isinstance(rule, dict):
                             for field in ("when", "expression"):
                                 check(
@@ -1091,7 +1111,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                 errors.append(
                     (
                         err.code,
-                        _pointer(f"models/{mname}/equations[{i}]/rhs"),
+                        _pointer(f"models/{pointer_token(mname)}/equations[{i}]/rhs"),
                         err.message,
                         {"variable": var},
                     )
@@ -1117,7 +1137,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                     errors.append(
                         (
                             RECURRENCE_GROUP_AXIS_MISMATCH,
-                            _pointer(f"models/{mname}/equations[{i}]/rhs"),
+                            _pointer(f"models/{pointer_token(mname)}/equations[{i}]/rhs"),
                             f"'{qualify(var)}' and '{qualify(first_var)}' read each other as a "
                             f"recurrence group, but '{qualify(var)}' does not sweep the same frame: every member shares one "
                             f"cell frame — the same `output_idx`, the same ranges — and one "
@@ -1136,7 +1156,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                 errors.append(
                     (
                         recurrence.RECURRENCE_NOT_WELLFOUNDED,
-                        _pointer(f"models/{mname}/equations[{i}]/rhs"),
+                        _pointer(f"models/{pointer_token(mname)}/equations[{i}]/rhs"),
                         f"the members of a recurrence group read one another at the cell being "
                         f"written in a cycle ({' -> '.join(map(qualify, cycle))}), so no order within the cell "
                         f"satisfies them. Reads between members at the same position must be "
@@ -1284,7 +1304,7 @@ def _is_observed_cycle_self_edge_exempt(var: str, rhs: Any, *, array_shaped: boo
     widened here for exactly one reason: **the two walks must see the same
     tree.**
 
-    The edge ``V -> V`` is manufactured by :func:`_walk_expression_strings`,
+    The edge ``V -> V`` is manufactured by :func:`unbound_references`,
     which descends the FULL canonical child set (:func:`iter_child_values` —
     ``args``, the single-child slots, ``values``, ``axes``, ``bindings``,
     ``regions``). ``find_self_reads``, which candidacy is built on, descends the
@@ -1331,13 +1351,8 @@ def _observed_definition_reads(var: str, rhs: Any, variables: dict[str, Any]) ->
     model) and §4.9.7 ``circular_dependency`` (the whole document), so the two
     cannot disagree about what a definition reads.
 
-    Free names of the RHS: every string leaf the reference walker reaches, minus
-    the index/integration symbols the expression itself binds. Subtracting the
-    binders BEFORE intersecting with a node set is what stops a loop symbol that
-    happens to share a name with an observed from manufacturing an edge. A
-    top-level bare string RHS (``a ~ b``, the alias form) is a reference in its
-    own right, and :func:`_walk_expression_strings` only descends op-nodes, so
-    it is added here.
+    Free names of the RHS (:func:`unbound_references`), so a loop symbol that
+    happens to share a name with an observed manufactures no edge.
 
     The SELF-EDGE of a §4.3.1.1 causal self-reference is dropped: a causal
     self-read is an ORDERING WITHIN one variable — the sweep publishes each cell
@@ -1355,10 +1370,7 @@ def _observed_definition_reads(var: str, rhs: Any, variables: dict[str, Any]) ->
     ``x ~ x + 1``, or a bare ``s ~ s + 1`` over an array, has no axis to fold
     along, can never be a recurrence, and IS a cycle of length one that
     ``observed_cycle`` must report."""
-    names = set(_walk_expression_strings(rhs))
-    if isinstance(rhs, str):
-        names.add(rhs)
-    names -= _expression_bound_symbols(rhs)
+    names = set(unbound_references(rhs))
     if var in names and _is_observed_cycle_self_edge_exempt(
         var, rhs, array_shaped=bool(_field(variables.get(var), "shape"))
     ):
@@ -1487,7 +1499,7 @@ def _check_observed_cycles(data: dict[str, Any], errors: list) -> None:
             errors.append(
                 (
                     OBSERVED_CYCLE,
-                    _pointer(f"models/{mname}"),
+                    _pointer(f"models/{pointer_token(mname)}"),
                     f"models/{mname}: observed definition cycle: {joined} — each of these "
                     f"observeds is defined in terms of the next, so no evaluation order "
                     f"satisfies every definition",
@@ -1580,7 +1592,7 @@ def _check_broadcast_fn(data: dict[str, Any], errors: list, path: str = "") -> N
                             f"operand(s), got {n}"
                         )
         for key, value in data.items():
-            _check_broadcast_fn(value, errors, f"{path}/{key}")
+            _check_broadcast_fn(value, errors, f"{path}/{pointer_token(key)}")
     elif isinstance(data, list):
         for i, value in enumerate(data):
             _check_broadcast_fn(value, errors, f"{path}[{i}]")
@@ -1622,7 +1634,7 @@ def _index_frame_sites(m: dict[str, Any], mname: str, var_axes: dict):
         target_axes = var_axes.get(vname)
         if target_axes:
             yield (
-                f"models/{mname}/variables/{vname}/expression",
+                f"models/{mname}/variables/{pointer_token(vname)}/expression",
                 vdef["expression"],
                 vname,
                 target_axes,
@@ -1665,7 +1677,9 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
                     var_axes[vname] = axes
         if not var_axes:
             continue
-        for location, expr, target, target_axes in _index_frame_sites(m, mname, var_axes):
+        for location, expr, target, target_axes in _index_frame_sites(
+            m, pointer_token(mname), var_axes
+        ):
             for leaf, axes in index_alignment.iter_named_operands(expr, var_axes):
                 extra = index_alignment.unalignable_axes(axes, target_axes)
                 if not extra:
@@ -2070,14 +2084,12 @@ def _check_variable_references(
     invisible — a silent FALSE NEGATIVE that no fixture pinned. The
     expression-bearing sites are enumerated by :func:`_model_expression_sites`.
 
-    Within an expression, the walker (:func:`_walk_expression_strings`) descends
-    the full child-field set — ``args``, ``expr``, ``axes``, ``lower``, ``upper``,
+    Within an expression, the walker (:func:`unbound_references`) descends the
+    full child-field set — ``args``, ``expr``, ``axes``, ``lower``, ``upper``,
     ``filter``, ``key``, ``values``, ``bindings``, ``regions`` — so a reference
     hidden in an aggregate body, a filter predicate, an integral bound, a Skolem
-    key or a ``makearray`` region bound is visible here. Index symbols BOUND by
-    the expression's own aggregate/makearray/integral nodes are collected via
-    :func:`_expression_bound_symbols` and skipped: they are binders, not
-    references (esm-spec §5).
+    key or a ``makearray`` region bound is visible here. A symbol is a binder,
+    not a reference, inside the node that introduces it (esm-spec §4.3.1).
     """
     global_symbols = tables["global_symbols"]
     coupled = coupling_named_components(data)
@@ -2092,7 +2104,11 @@ def _check_variable_references(
         subsystems = m.get("subsystems") or {}
         # A component's own declarations: what a bare name in it names (§4.6).
         # A subsystem's are not in `global_symbols`, which holds the top level.
-        own_symbols = set(m.get("variables") or {})
+        own_symbols = {
+            *(m.get("variables") or {}),
+            *(m.get("species") or {}),
+            *(m.get("parameters") or {}),
+        }
         # A bare name in a subsystem names one of its own variables or a
         # document-level symbol, never its parent's (§4.6). A subsystem of a
         # model a coupling entry names keeps the top-level reading, since the
@@ -2106,7 +2122,7 @@ def _check_variable_references(
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
         literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
-        for location, expr, check_bare, phrase, extra in sites:
+        for location, expr, phrase, extra, *bound in sites:
             if phrase == "assertion reference expression":
                 # The assertion runner binds standalone aliases in the resolved
                 # tree. A pending mount can also supply aliases in expressions.
@@ -2120,15 +2136,10 @@ def _check_variable_references(
                 if not _contains_template_reference(expr):
                     continue
                 expr = template_sites(expr, m, location)
-            bound_symbols = _expression_bound_symbols(
-                expr, set() if template_sites is not None else None
-            )
             if literal_map and template_sites is None:
                 expr = _strip_literal_bindings(expr, literal_map)
-            refs = (
-                [expr]
-                if isinstance(expr, str)
-                else _walk_expression_strings(expr, set() if template_sites is not None else None)
+            refs = unbound_references(
+                expr, *bound, seen=set() if template_sites is not None else None
             )
             for ref in refs:
                 # `_var` is the reserved operator placeholder (spec §6.4): in an
@@ -2138,12 +2149,6 @@ def _check_variable_references(
                 # nesting depth — not merely in the top-level `D(_var)` position
                 # but also nested, as in the advection idiom `D(_var, wrt: x)`.
                 if ref == "_var":
-                    continue
-                # A symbol BOUND by an aggregate/makearray/integral in this
-                # expression (a contracted index like `i`/`j`/`e`, or an
-                # integration variable) is a binder, not a reference. It is in
-                # scope inside the construct that introduces it.
-                if ref in bound_symbols:
                     continue
                 if phrase == "assertion reference expression":
                     # The build resolves owner-relative and globally unique
@@ -2186,7 +2191,7 @@ def _check_variable_references(
                                     f"Scoped reference '{ref}' cannot be resolved: {problem}",
                                     {
                                         "variable": ref,
-                                        **{k: v for k, v in extra.items() if k == "equation_index"},
+                                        **{k: v for k, v in extra.items() if k != "expected_in"},
                                     },
                                 )
                             )
@@ -2196,15 +2201,36 @@ def _check_variable_references(
                     # real system.
                     system, var, status = _resolve_scoped_ref(ref, tables)
                     if status == "no_system":
-                        errors.append(
-                            f"{location}: reference '{ref}' to undefined system '{system}'"
-                        )
+                        problem = f"'{system}' names no system"
                     elif status == "no_var":
-                        errors.append(
-                            f"{location}: reference '{ref}' — variable '{var}' not found "
-                            f"in system '{system}'"
+                        problem = f"system '{system}' declares no '{var}'"
+                    else:
+                        continue
+                    errors.append(
+                        (
+                            "unresolved_scoped_ref",
+                            _pointer(location),
+                            f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                            {
+                                "variable": ref,
+                                **{k: v for k, v in extra.items() if k != "expected_in"},
+                            },
                         )
-                elif check_bare and ref not in own_symbols and ref not in shared_scope:
+                    )
+                elif phrase == RATE_PHRASE:
+                    # A rate names a species or parameter of its own system, or
+                    # what the document declares implicitly.
+                    if ref not in own_symbols and ref not in tables["document_symbols"]:
+                        errors.append(
+                            (
+                                "undefined_parameter",
+                                _pointer(location),
+                                f'Variable "{resolve_in_component(owner, m, ref)}" in rate '
+                                f"expression is not declared as species or parameter",
+                                {"variable": ref, **extra},
+                            )
+                        )
+                elif ref not in own_symbols and ref not in shared_scope:
                     # Report against the field that actually CARRIES the defect, in
                     # the corpus-pinned message/details shape. `details.variable` is
                     # the settled key across bindings (CONFORMANCE_SPEC row (j)).
@@ -2234,11 +2260,6 @@ def _strip_element_suffix(name: str) -> tuple[str, bool]:
     """``u[1]`` -> ``("u", True)``; a name without an element suffix is unchanged."""
     m = _ELEMENT_SUFFIX.match(name)
     return (m.group(1), True) if m else (name, False)
-
-
-def _pointer_token(key: str) -> str:
-    """Escape one JSON Pointer reference token (RFC 6901)."""
-    return key.replace("~", "~0").replace("/", "~1")
 
 
 def _test_target_declarations(component: dict[str, Any], section: str) -> dict[str, Any]:
@@ -2414,13 +2435,13 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
             for ti, test in enumerate(component.get("tests") or []):
                 if not isinstance(test, dict):
                     continue
-                base = f"/{section}/{cname}/tests/{ti}"
+                base = f"/{section}/{pointer_token(cname)}/tests/{ti}"
                 if complete:
                     for field in ("initial_conditions", "parameter_overrides"):
                         overrides = test.get(field) or {}
                         for key, value in overrides.items():
                             bare_key, _ = _strip_element_suffix(key)
-                            path = f"{base}/{field}/{_pointer_token(key)}"
+                            path = f"{base}/{field}/{pointer_token(key)}"
                             if not _override_key_matches(bare_key, names, namespaces):
                                 errors.append(
                                     (
@@ -2555,27 +2576,11 @@ def _update_rules_with_paths(update: Any):
             yield f"[{i}]", rule
 
 
-def _lhs_is_closed_definition(lhs: Any, declared: set) -> bool:
-    """True when an equation's LHS makes it a closed local definition: a
-    derivative, or a bare / indexed reference to a locally declared variable."""
-    if isinstance(lhs, str):
-        return lhs in declared
-    if not isinstance(lhs, dict):
-        return False
-    op = lhs.get("op")
-    if op == "D":
-        return True
-    if op in ("index", "ic"):
-        args = lhs.get("args") or []
-        return bool(args) and _lhs_is_closed_definition(args[0], declared)
-    if op == "faq":
-        return _lhs_is_closed_definition(lhs.get("expr"), declared)
-    return False
-
-
 def _model_expression_sites(m: dict[str, Any], mname: str):
     """Every EXPRESSION-BEARING field of a model, as
-    ``(location, expression, check_bare_names, phrase)``.
+    ``(location, expression, phrase, details)``. An equation side carries a
+    fifth item, the symbols in scope there before the expression
+    binds any (:func:`_equation_binders`).
 
     This is the ONE shared traversal esm-spec §4.9.5 prescribes. Reference
     integrity applies to every field that CARRIES an expression, not just
@@ -2590,25 +2595,10 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
 
     ``phrase`` names the site in the emitted message (``None`` for an equation,
     which keeps its established finding shape).
-
-    ``check_bare_names`` gates the BARE-name check (scoped refs are always
-    checked). An equation's RHS is checked only when the LHS is a derivative: a
-    plain assignment-style equation is the shape an operator-composed model uses
-    for values coupled in from another system, which are not declared locally.
-    Every other site is a closed definition — every name in it must resolve.
     """
-    declared = set(m.get("variables") or {})
+    lifted = _lifted_states(m)
     for i, eq in enumerate(m.get("equations", []) or []):
-        lhs = eq.get("lhs")
-        # An equation is a CLOSED definition -- every bare name in its RHS must
-        # resolve -- when its LHS is a derivative or names a locally declared
-        # unknown. The latter is the 1.0.0 observed form: what used to live in
-        # `variables[v].expression` (and was checked) is now a bare-variable-LHS
-        # equation, so exempting every non-derivative LHS would reopen exactly
-        # the false negative `_model_expression_sites` was written to close.
-        # The exemption that remains is the operator-composed shape, whose LHS
-        # names no local variable and whose RHS is coupled in from elsewhere.
-        closed = _lhs_is_closed_definition(lhs, declared)
+        binders = _equation_binders(eq, lifted)
         if is_initial_condition(eq):
             # An initialization equation (esm 2.5.0, esm-spec §11.4.3; a
             # deprecated `initialization_equations` entry is rewritten into one
@@ -2618,9 +2608,9 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                     yield (
                         f"models/{mname}/equations[{i}]/{side}",
                         eq[side],
-                        True,
                         "initialization equation",
                         {},
+                        binders[side],
                     )
             continue
         for side in ("lhs", "rhs"):
@@ -2628,9 +2618,9 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                 yield (
                     f"models/{mname}/equations[{i}]/{side}",
                     eq[side],
-                    closed and side == "rhs",
                     None,
                     {"equation_index": i, "expected_in": "variables"},
+                    binders[side],
                 )
 
     # A parameter's `update` carries expression positions (esm-spec §5.4): the
@@ -2642,16 +2632,15 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
         if not isinstance(vdef, dict):
             continue
         for suffix, rule in _update_rules_with_paths(vdef.get("update")):
-            base = f"models/{mname}/variables/{vname}/update{suffix}"
+            base = f"models/{mname}/variables/{pointer_token(vname)}/update{suffix}"
             if not isinstance(rule, dict):
                 continue
             if rule.get("when") is not None:
-                yield (f"{base}/when", rule["when"], True, "parameter update trigger", {})
+                yield (f"{base}/when", rule["when"], "parameter update trigger", {})
             if rule.get("expression") is not None:
                 yield (
                     f"{base}/expression",
                     rule["expression"],
-                    True,
                     "parameter update expression",
                     {},
                 )
@@ -2660,25 +2649,30 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                 yield (
                     f"{base}/from/unit_conversion",
                     binding["unit_conversion"],
-                    True,
                     "unit_conversion expression",
                     {},
                 )
 
     for vname, expr in (m.get("guesses") or {}).items():
-        yield (f"models/{mname}/guesses/{vname}", expr, True, "guesses expression", {})
+        yield (
+            f"models/{mname}/guesses/{pointer_token(vname)}",
+            expr,
+            "guesses expression",
+            {},
+        )
 
     for i, eq in enumerate(m.get("initialization_equations", []) or []):
         if not isinstance(eq, dict):
             continue
+        binders = _equation_binders(eq)
         for side in ("lhs", "rhs"):
             if side in eq:
                 yield (
                     f"models/{mname}/initialization_equations[{i}]/{side}",
                     eq[side],
-                    True,
                     "initialization equation",
                     {},
+                    binders[side],
                 )
 
     yield from _event_expression_sites(m, f"models/{mname}")
@@ -2696,7 +2690,6 @@ def _event_expression_sites(component: dict[str, Any], location: str):
             yield (
                 f"{location}/continuous_events[{i}]/conditions[{j}]",
                 cond,
-                True,
                 "continuous event condition",
                 {},
             )
@@ -2706,7 +2699,6 @@ def _event_expression_sites(component: dict[str, Any], location: str):
                     yield (
                         f"{location}/continuous_events[{i}]/{key}[{j}]/rhs",
                         aff["rhs"],
-                        True,
                         "continuous event affect RHS",
                         {},
                     )
@@ -2719,7 +2711,6 @@ def _event_expression_sites(component: dict[str, Any], location: str):
             yield (
                 f"{location}/discrete_events[{i}]/trigger/expression",
                 trigger["expression"],
-                True,
                 "discrete event trigger expression",
                 {},
             )
@@ -2728,37 +2719,45 @@ def _event_expression_sites(component: dict[str, Any], location: str):
                 yield (
                     f"{location}/discrete_events[{i}]/affects[{j}]/rhs",
                     aff["rhs"],
-                    True,
                     "discrete event affect RHS",
                     {},
                 )
 
 
-def _reaction_system_expression_sites(
-    rs: dict[str, Any], rsname: str, *, include_rates: bool = False
-):
-    """A reaction system's constraint equations, events and inline-test references.
+#: The phrase of a reaction-rate site. A bare name a rate does not declare is
+#: ``undefined_parameter``, where every other site reports ``undefined_variable``
+#: (esm-spec §4.9.5).
+RATE_PHRASE = "rate expression"
 
-    Reference validation checks reaction rates separately to report
-    ``undefined_parameter`` (:func:`_check_reaction_systems`). Other callers can
-    include rates in the same expression walk.
-    """
-    location = f"reaction_systems/{rsname}"
+
+def _reaction_system_expression_sites(
+    rs: dict[str, Any], location: str, *, include_rates: bool = False
+):
+    """The constraint equations, events and inline-test references of the
+    reaction system at ``location``, after its reaction rates when
+    ``include_rates``."""
+    location = f"reaction_systems/{location}"
     if include_rates:
         for i, reaction in enumerate(rs.get("reactions") or []):
             if isinstance(reaction, dict) and "rate" in reaction:
-                yield f"{location}/reactions[{i}]/rate", reaction["rate"], True, None, {}
+                yield (
+                    f"{location}/reactions[{i}]/rate",
+                    reaction["rate"],
+                    RATE_PHRASE,
+                    {"reaction_id": reaction.get("id")},
+                )
     for i, eq in enumerate(rs.get("constraint_equations", []) or []):
         if not isinstance(eq, dict):
             continue
+        binders = _equation_binders(eq)
         for side in ("lhs", "rhs"):
             if side in eq:
                 yield (
                     f"{location}/constraint_equations[{i}]/{side}",
                     eq[side],
-                    True,
                     None,
                     {"equation_index": i, "expected_in": "variables"},
+                    binders[side],
                 )
     yield from _event_expression_sites(rs, location)
     yield from _test_reference_sites(rs, location)
@@ -2779,7 +2778,6 @@ def _test_reference_sites(component: dict[str, Any], location: str):
                     yield (
                         f"{location}/tests[{i}]/assertions[{j}]/{key}",
                         a[key],
-                        True,
                         "assertion reference expression"
                         if key == "reference"
                         else "assertion expression",
@@ -2790,19 +2788,22 @@ def _test_reference_sites(component: dict[str, Any], location: str):
 def _component_reference_sites(data: dict[str, Any], *, nested: bool = True):
     """Yield ``(name, component, sites, ancestors)`` for every component whose
     expressions the reference-integrity check walks: each model's full site
-    list (with its inline model subsystems' at every depth when ``nested``,
-    ``ancestors`` being the models that enclose one, outermost first), and
-    each reaction system's sites outside its reaction rates."""
+    list and each reaction system's, reaction rates included (with its inline
+    subsystems' at every depth when ``nested``, ``ancestors`` being the
+    models that enclose one, outermost first, or a reaction subsystem's
+    top-level system)."""
     for mname, m in (data.get("models") or {}).items():
         if not isinstance(m, dict):
             continue
         if nested:
-            yield from _model_tree_reference_sites(m, mname, mname, ())
+            yield from _model_tree_reference_sites(m, mname, pointer_token(mname), ())
         else:
-            yield mname, m, _model_expression_sites(m, mname), ()
-    for rsname, rs in (data.get("reaction_systems") or {}).items():
-        if isinstance(rs, dict):
-            yield rsname, rs, _reaction_system_expression_sites(rs, rsname), ()
+            yield mname, m, _model_expression_sites(m, pointer_token(mname)), ()
+    for location, rs, top in _components_and_subsystems(data, "reaction_systems"):
+        if rs is top or nested:
+            sites = _reaction_system_expression_sites(rs, location, include_rates=True)
+            owner = _owner_name(location)
+            yield owner, rs, sites, () if rs is top else (top,)
 
 
 def _model_tree_reference_sites(
@@ -2817,7 +2818,10 @@ def _model_tree_reference_sites(
         if not isinstance(sub, dict) or "ref" in sub or "reactions" in sub or "species" in sub:
             continue
         yield from _model_tree_reference_sites(
-            sub, f"{owner}.{sname}", f"{location}/subsystems/{sname}", (*ancestors, m)
+            sub,
+            f"{owner}.{sname}",
+            f"{location}/subsystems/{pointer_token(sname)}",
+            (*ancestors, m),
         )
 
 
@@ -2847,8 +2851,6 @@ def _check_coupling_expressions(
     independent = _independent_variable(data)
 
     def check(expr, pointer: str, what: str) -> None:
-        from .expr_walk import iter_free_names
-
         for ref in iter_free_names(expr):
             if "." not in ref:
                 if ref != independent:
@@ -2970,16 +2972,14 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
             errors.append(
                 (
                     COUPLING_ROLE_UNUSED,
-                    f"/coupling_roles/{_pointer_token(role)}",
+                    f"/coupling_roles/{pointer_token(role)}",
                     f"role '{role}' is declared but referenced by no edge (esm-spec §10.9)",
                     {"role": role},
                 )
             )
 
 
-def _check_coupling_references(
-    data: dict[str, Any], tables: dict[str, Any], errors: list[str]
-) -> None:
+def _check_coupling_references(data: dict[str, Any], tables: dict[str, Any], errors: list) -> None:
     """Check coupling sources at load time. Validation checks variable-map
     targets after subsystem references are loaded."""
     # In a coupling-library file (esm-spec §10.9) the from/to prefixes name
@@ -2999,11 +2999,12 @@ def _check_coupling_references(
         # file) once their head names a real system.
         system, var, status = _resolve_scoped_ref(ref, tables)
         if status == "no_system":
-            errors.append(f"coupling[{i}]/from: reference '{ref}' to undefined system '{system}'")
+            problem = f"reference '{ref}' to undefined system '{system}'"
         elif status == "no_var":
-            errors.append(
-                f"coupling[{i}]/from: reference '{ref}' — variable '{var}' not provided by '{system}'"
-            )
+            problem = f"reference '{ref}' — variable '{var}' not provided by '{system}'"
+        else:
+            continue
+        errors.append((f"/coupling/{i}/from", f"coupling[{i}]/from: {problem}", {"reference": ref}))
 
 
 def _wire_expression(expr: Any) -> Any:
@@ -3281,7 +3282,10 @@ def _check_data_source_references(data: dict[str, Any], errors: list[str]) -> No
                     continue
                 errors.append(
                     (
-                        f"/models/{mname}/variables/{vname}/update{suffix.replace('[', '/').replace(']', '')}",
+                        _pointer(
+                            f"models/{pointer_token(mname)}/variables/{pointer_token(vname)}"
+                            f"/update{suffix}"
+                        ),
                         f"Parameter update names data source '{source}', which the "
                         f"document does not declare",
                         {
@@ -3523,7 +3527,7 @@ def _check_record_axis_index_sets(data: dict[str, Any], errors: list) -> None:
             continue
         errors.append(
             (
-                f"/index_sets/{name}",
+                f"/index_sets/{pointer_token(name)}",
                 f"Index set '{name}' is a record axis (\"records\": true), so its size "
                 f"must be 2; it is {size}",
                 {"index_set": name, "size": size},
@@ -3572,7 +3576,7 @@ def _check_records_per_sample(data: dict[str, Any], errors: list) -> None:
                 if not isinstance(binding, dict):
                     continue
                 qualified = resolve_in_component(scope, comp, vname)
-                at = f"{pointer}/{decls}/{vname}/update{suffix.replace('[', '/').replace(']', '')}"
+                at = f"{pointer}/{decls}/{pointer_token(vname)}/update{suffix.replace('[', '/').replace(']', '')}"
                 if rule.get("kind") != "data":
                     if "records_per_sample" in binding:
                         errors.append(
@@ -3608,14 +3612,14 @@ def _check_records_per_sample(data: dict[str, Any], errors: list) -> None:
                     errors.append((code, at, message, details))
         for sname, sub in (comp.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{sname}", decls)
+                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{pointer_token(sname)}", decls)
 
     for mname, m in (data.get("models") or {}).items():
         if isinstance(m, dict):
-            walk(m, mname, f"/models/{mname}", "variables")
+            walk(m, mname, f"/models/{pointer_token(mname)}", "variables")
     for rname, rs in (data.get("reaction_systems") or {}).items():
         if isinstance(rs, dict):
-            walk(rs, rname, f"/reaction_systems/{rname}", "parameters")
+            walk(rs, rname, f"/reaction_systems/{pointer_token(rname)}", "parameters")
 
 
 def _check_system_kind(data: dict[str, Any], errors: list[str]) -> None:
@@ -3638,7 +3642,7 @@ def _check_system_kind(data: dict[str, Any], errors: list[str]) -> None:
             continue
         errors.append(
             (
-                f"/models/{mname}/system_kind",
+                f"/models/{pointer_token(mname)}/system_kind",
                 f"Model '{mname}' declares system_kind '{declared}' but its "
                 f"equations and parameters derive '{derived}'",
                 {"declared": declared, "derived": derived, "model": mname},
@@ -3704,7 +3708,7 @@ def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -
             )
             errors.append(
                 (
-                    f"{pointer}/{name}",
+                    f"{pointer}/{pointer_token(name)}",
                     f"{owner} declares a {kind} named '{name}', which is {role}",
                     {"name": str(name), "reserved_as": why},
                 )
@@ -3724,18 +3728,25 @@ def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -
         if isinstance(m.get("variables"), dict):
             scan(m["variables"], f"{pointer}/variables", owner, "variable")
         for sname, sub in (m.get("subsystems") or {}).items():
-            scan_model(sub, f"{pointer}/subsystems/{sname}", f"Model '{sname}'")
+            scan_model(sub, f"{pointer}/subsystems/{pointer_token(sname)}", f"Model '{sname}'")
 
     for mname, m in (data.get("models") or {}).items():
-        scan_model(m, f"/models/{mname}", f"Model '{mname}'")
+        scan_model(m, f"/models/{pointer_token(mname)}", f"Model '{mname}'")
     for rname, rs in (data.get("reaction_systems") or {}).items():
         if not isinstance(rs, dict):
             continue
         owner = f"Reaction system '{rname}'"
         if isinstance(rs.get("species"), dict):
-            scan(rs["species"], f"/reaction_systems/{rname}/species", owner, "species")
+            scan(
+                rs["species"], f"/reaction_systems/{pointer_token(rname)}/species", owner, "species"
+            )
         if isinstance(rs.get("parameters"), dict):
-            scan(rs["parameters"], f"/reaction_systems/{rname}/parameters", owner, "parameter")
+            scan(
+                rs["parameters"],
+                f"/reaction_systems/{pointer_token(rname)}/parameters",
+                owner,
+                "parameter",
+            )
 
 
 def _field_of(obj: Any, name: str) -> Any:
@@ -3795,16 +3806,15 @@ def declaration_key_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
     """
     found: list[tuple[str, str, str, dict]] = []
 
-    def esc(key: str) -> str:
-        return key.replace("~", "~0").replace("/", "~1")
-
     def scan(container: Any, pointer: str, kind: str) -> None:
         # Sorted, as in the reserved-name check, for one cross-binding order.
         for name in sorted(_declared_keys(container)):
             for code, applies, why in _UNWALKABLE_KEY_RULES:
                 if applies(name):
                     label = f"{kind} key '{name}'" if name else f"{kind} key"
-                    found.append((code, f"{pointer}/{esc(name)}", f"{label} {why}", {"name": name}))
+                    found.append(
+                        (code, f"{pointer}/{pointer_token(name)}", f"{label} {why}", {"name": name})
+                    )
 
     def scan_component(component: Any, pointer: str) -> None:
         for field, kind in (
@@ -3817,7 +3827,7 @@ def declaration_key_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
         subsystems = _field_of(component, "subsystems")
         if isinstance(subsystems, dict):
             for sname, sub in subsystems.items():
-                scan_component(sub, f"{pointer}/subsystems/{esc(str(sname))}")
+                scan_component(sub, f"{pointer}/subsystems/{pointer_token(sname)}")
 
     for section, kind in (
         ("models", "Model"),
@@ -3828,7 +3838,7 @@ def declaration_key_findings(doc: Any) -> list[tuple[str, str, str, dict]]:
         scan(block, f"/{section}", kind)
         if section != "coupling_roles" and isinstance(block, dict):
             for name, component in block.items():
-                scan_component(component, f"/{section}/{esc(str(name))}")
+                scan_component(component, f"/{section}/{pointer_token(name)}")
     return found
 
 
@@ -3880,7 +3890,7 @@ def duplicate_component_key_findings(
     shared = sorted(str(k) for k in (reaction_system_keys or ()) if str(k) in models)
     return [
         (
-            f"/reaction_systems/{name.replace('~', '~0').replace('/', '~1')}",
+            f"/reaction_systems/{pointer_token(name)}",
             f"Reaction system key '{name}' is also a model key; top-level "
             "models and reaction systems share one namespace",
             {"name": name},
@@ -3937,7 +3947,7 @@ def _check_inline_array_defaults(
                 var = variables[name]
                 if not isinstance(var, dict) or not isinstance(var.get("default"), list):
                     continue
-                path = f"{pointer}/variables/{name}/default"
+                path = f"{pointer}/variables/{pointer_token(name)}/default"
                 named = resolve_in_component(owner, m, str(name))
                 if var.get("shape"):
                     finding = _inline_array_finding(
@@ -3965,12 +3975,16 @@ def _check_inline_array_defaults(
         subsystems = m.get("subsystems")
         if isinstance(subsystems, dict):
             for sname in sorted(subsystems, key=str):
-                scan_model(subsystems[sname], f"{pointer}/subsystems/{sname}", f"{owner}.{sname}")
+                scan_model(
+                    subsystems[sname],
+                    f"{pointer}/subsystems/{pointer_token(sname)}",
+                    f"{owner}.{sname}",
+                )
 
     models = data.get("models")
     if isinstance(models, dict):
         for mname in sorted(models, key=str):
-            scan_model(models[mname], f"/models/{mname}", mname)
+            scan_model(models[mname], f"/models/{pointer_token(mname)}", mname)
 
 
 def _check_duplicate_node_ids(data: dict[str, Any], errors: list) -> None:
@@ -4046,7 +4060,7 @@ def _check_event_affects_parameter(data: dict[str, Any], errors: list[str]) -> N
                             )
                         errors.append(
                             (
-                                f"/models/{mname}/{key}/{ei}/{side}/{ai}",
+                                f"/models/{pointer_token(mname)}/{key}/{ei}/{side}/{ai}",
                                 f"Event '{event.get('name', '')}' affects "
                                 f"'{resolve_in_component(mname, m, lhs)}', which is a parameter; an event may affect unknowns only",
                                 details,
@@ -4121,6 +4135,15 @@ def _lhs_defined_name(lhs: Any):
     return e if isinstance(e, str) else None
 
 
+def _is_bare_index(lhs: Any) -> bool:
+    """Whether an equation LHS is a gather ``index(V, …)`` of a named variable,
+    nested gathers included."""
+    e = lhs
+    while isinstance(e, dict) and e.get("op") == "index" and e.get("args"):
+        e = e["args"][0]
+    return e is not lhs and isinstance(e, str)
+
+
 def _lhs_free_index_symbols(lhs: Any, bound: set, names: set) -> list[str]:
     out: list[str] = []
 
@@ -4183,11 +4206,7 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                         {"variable": base},
                     )
                 )
-            rhs = eq.get("rhs")
-            bound = set()
-            if isinstance(rhs, dict) and rhs.get("op") == "faq":
-                bound = {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
-            free = _lhs_free_index_symbols(lhs, bound, names)
+            free = _lhs_free_index_symbols(lhs, _rhs_output_idx(eq), names)
             defining = _lhs_defined_name(lhs) if free else None
             for sym in free:
                 what = f" (defining '{qualify(defining)}')" if defining else ""
@@ -4202,11 +4221,11 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                 )
         for sname, sub in (model.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                visit(sub, mpath + [sname], f"{ptr}/subsystems/{sname}")
+                visit(sub, mpath + [sname], f"{ptr}/subsystems/{pointer_token(sname)}")
 
     for mname, m in (data.get("models") or {}).items():
         if isinstance(m, dict):
-            visit(m, [mname], f"/models/{mname}")
+            visit(m, [mname], f"/models/{pointer_token(mname)}")
 
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$")
@@ -4267,67 +4286,21 @@ def _json_pointer_from_message(msg: str) -> str:
     return "/" + head.strip("/")
 
 
-def _check_reaction_systems(data: dict[str, Any], errors: list[str]) -> None:
-    """Validate reaction system rate references (raw-dict, load-time).
-
-    Undeclared-species detection (substrates/products referencing a species not
-    in the ``species`` map) is OWNED by the dataclass/coded layer —
-    :func:`earthsci_ast.validation._validate_reaction_consistency` via
-    ``_validate_stoich`` (code ``undeclared_species``). It formerly had a
-    string-blob twin here; that duplicate was removed so the rule has one owner
-    (finding: duplicated-rule dedup). The null-null and rate-reference checks
-    below have coded twins there too, but are kept here as the raw-dict
-    load-time gate.
-    """
-    for rsname, rs in data.get("reaction_systems", {}).items():
-        species = set(rs.get("species", {}).keys())
-        params = set(rs.get("parameters", {}).keys())
-        valid_rate_syms = species | params | _BUILTIN_SYMBOLS
-        for ri, reaction in enumerate(rs.get("reactions", [])):
-            reaction_id = reaction.get("id")
-            reaction_pointer = f"/reaction_systems/{rsname}/reactions/{ri}"
-            substrates = reaction.get("substrates")
-            products = reaction.get("products")
-            # A reaction with both substrates and products explicitly null is a
-            # `null_reaction` (§7.1), carried by the reaction node itself.
-            if (
-                "substrates" in reaction
-                and "products" in reaction
-                and substrates is None
-                and products is None
-            ):
-                errors.append(
-                    (
-                        "null_reaction",
-                        reaction_pointer,
-                        f'Reaction "{reaction_id}" has both substrates: null and products: null',
-                        {"reaction_id": reaction_id},
-                    )
-                )
+def _check_null_reactions(data: dict[str, Any], errors: list[str]) -> None:
+    """A reaction with both substrates and products explicitly null is a
+    ``null_reaction`` (§7.1), carried by the reaction node itself."""
+    for location, rs, _top in _components_and_subsystems(data, "reaction_systems"):
+        for ri, reaction in enumerate(rs.get("reactions") or []):
+            if any(reaction.get(side, ()) is not None for side in ("substrates", "products")):
                 continue
-            # A rate expression symbol that names neither a declared species nor
-            # a declared parameter is an `undefined_parameter`, carried by the
-            # reaction's `rate` field (§7.1; TypeScript reference).
-            rate = reaction.get("rate")
-            if rate is not None:
-                refs = []
-                if isinstance(rate, str):
-                    refs = [rate]
-                elif isinstance(rate, dict):
-                    refs = _walk_expression_strings(rate)
-                for ref in refs:
-                    if "." in ref:
-                        continue  # Scoped refs handled elsewhere
-                    if ref not in valid_rate_syms:
-                        errors.append(
-                            (
-                                "undefined_parameter",
-                                f"{reaction_pointer}/rate",
-                                f'Variable "{resolve_in_component(rsname, rs, ref)}" in rate '
-                                f"expression is not declared as species or parameter",
-                                {"variable": ref, "reaction_id": reaction_id},
-                            )
-                        )
+            reaction_id = reaction.get("id")
+            errors.append(
+                (
+                    _pointer(f"reaction_systems/{location}/reactions[{ri}]"),
+                    f'Reaction "{reaction_id}" has both substrates: null and products: null',
+                    {"reaction_id": reaction_id},
+                )
+            )
 
 
 def _check_event_references(
@@ -4362,7 +4335,7 @@ def _check_event_references(
                             )
                             errors.append(
                                 (
-                                    f"/models/{mname}/{kind}/{ei}/affects/{ai}/lhs",
+                                    f"/models/{pointer_token(mname)}/{kind}/{ei}/affects/{ai}/lhs",
                                     f'Variable "{resolve_in_component(mname, m, name)}" in '
                                     f"{evt_word} affects is not declared",
                                     {"variable": name},
@@ -4399,7 +4372,7 @@ def _check_registered_function_calls(data: dict[str, Any], errors: list[str]) ->
                             f"signature declares arg_count={declared}"
                         )
             for k, v in obj.items():
-                walk(v, f"{path}/{k}")
+                walk(v, f"{path}/{pointer_token(k)}")
         elif isinstance(obj, list):
             for i, v in enumerate(obj):
                 walk(v, f"{path}[{i}]")
@@ -4514,7 +4487,7 @@ def _validate_structural(
                 _check_expression_arity(obj, errors, path)
                 return
             for k, v in obj.items():
-                walk_for_arity(errors, v, f"{path}/{k}")
+                walk_for_arity(errors, v, f"{path}/{pointer_token(k)}")
         elif isinstance(obj, list):
             for i, v in enumerate(obj):
                 walk_for_arity(errors, v, f"{path}[{i}]")
@@ -4637,7 +4610,7 @@ def _validate_structural(
     # dedup). The former operator-state coverage check read the pre-0.3.0
     # runtime-operator registry; a top-level `operators` block is now an operator
     # library's definitions (esm-spec §9.6.12), so that check is gone.
-    collect("reaction_consistency", lambda sub: _check_reaction_systems(data, sub))
+    collect("null_reaction", lambda sub: _check_null_reactions(data, sub))
     collect(
         "missing_registered_function",
         lambda sub: _check_registered_function_calls(data, sub),

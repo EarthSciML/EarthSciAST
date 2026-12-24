@@ -639,6 +639,10 @@ jobs:
         if: matrix.rust == 'stable'
         run: rustup target add wasm32-unknown-unknown
 
+      - name: Check WASM build script flags
+        if: matrix.rust == 'stable'
+        run: bash ../../scripts/test-wasm-build-flags.sh
+
       - name: Resolve WebAssembly test runner version
         if: matrix.rust == 'stable'
         id: wasm-bindgen
@@ -656,8 +660,8 @@ jobs:
       - name: Run WASM test suite
         if: matrix.rust == 'stable'
         env:
-          # Unoptimized code uses larger stack frames, as on the native leg.
-          RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C link-arg=-zstack-size=8388608
+          # Match the browser module SIMD setting and allow larger unoptimized stack frames.
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C link-arg=-zstack-size=8388608
         run: |
           # The binding and integrator suites run against one build of the
           # binding with its default solver and WASM features. Use the browser

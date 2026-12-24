@@ -40,6 +40,7 @@
 //! detects reference cycles (an out-of-scope implicit/iterative solve, RFC §6.1
 //! "Acyclicity") and yields a bottom-up evaluation order.
 
+use crate::json_visit::pointer_token;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -583,7 +584,7 @@ fn walk(
             for (k, v) in map {
                 walk(
                     v,
-                    &format!("{path}/{k}"),
+                    &format!("{path}/{}", pointer_token(k)),
                     model_name,
                     index_sets,
                     variables,
@@ -635,8 +636,12 @@ pub(crate) fn duplicate_node_id_errors(
     models.sort_by(|a, b| a.0.cmp(b.0));
     for (name, model) in models {
         use crate::types::{TreeOrder, component_tree};
-        let token = crate::inline_test_checks::pointer_token(name);
-        for node in component_tree(model, name, &format!("/models/{token}"), TreeOrder::Sorted) {
+        for node in component_tree(
+            model,
+            name,
+            &format!("/models/{}", pointer_token(name)),
+            TreeOrder::Sorted,
+        ) {
             let model = node.component;
             let roots = [
                 (WALK_ROOTS[0], Some(&model.equations)),
@@ -703,7 +708,12 @@ fn collect_ids(
                 );
             }
             for (k, v) in map {
-                collect_ids(v, &format!("{path}/{k}"), model_name, nodes)?;
+                collect_ids(
+                    v,
+                    &format!("{path}/{}", pointer_token(k)),
+                    model_name,
+                    nodes,
+                )?;
             }
         }
         Value::Array(arr) => {
@@ -742,7 +752,12 @@ fn collect_document_node_ids(
         }
         if let Some(subs) = model.get("subsystems").and_then(Value::as_object) {
             for (key, sub) in subs {
-                collect_model(sub, name, &format!("{prefix}subsystems/{key}/"), nodes)?;
+                collect_model(
+                    sub,
+                    name,
+                    &format!("{prefix}subsystems/{}/", pointer_token(key)),
+                    nodes,
+                )?;
             }
         }
         Ok(())
@@ -884,7 +899,7 @@ fn build_reference_graph_impl(
         }
         if let Some(subs) = component.get("subsystems").and_then(Value::as_object) {
             for (key, sub) in subs {
-                let prefix = format!("{prefix}subsystems/{key}/");
+                let prefix = format!("{prefix}subsystems/{}/", pointer_token(key));
                 walk_component(sub, &prefix, model_name, index_sets, graph, id_to_addr)?;
             }
         }

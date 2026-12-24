@@ -1108,7 +1108,7 @@ fn schema_path_segments(pointer: &str) -> Vec<String> {
     pointer
         .split('/')
         .skip(1) // leading empty chunk before the first '/'
-        .map(|c| c.replace("~1", "/").replace("~0", "~"))
+        .map(crate::json_visit::unescape_pointer_token)
         .collect()
 }
 
@@ -2085,7 +2085,7 @@ fn pde_system_kind_sites(models: Option<&serde_json::Value>, at: &str, sites: &m
         if !model.is_object() {
             continue;
         }
-        let here = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
+        let here = format!("{at}/{}", crate::json_visit::pointer_token(name));
         if model.get("system_kind").and_then(|k| k.as_str()) == Some(DEPRECATED_SYSTEM_KIND) {
             sites.push(format!("{here}/system_kind"));
         }

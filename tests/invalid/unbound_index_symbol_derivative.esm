@@ -1,0 +1,96 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "unbound_index_symbol_derivative",
+    "description": "`D(u[k]) ~ faq{k}(k)` and `D(v)[k] ~ faq{k}(k)`: only the bare-index definition `index(V, k) ~ faq{k}(…)` takes its subscripts from the right-hand `output_idx`, so `k` is free on both left-hand sides (esm-spec §6.3.1).",
+    "authors": [
+      "EarthSciAST conformance"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              }
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              {
+                "op": "D",
+                "args": [
+                  "v"
+                ],
+                "wrt": "t"
+              },
+              "k"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": "k"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -99,7 +99,7 @@ function _validate_reaction_consistency_here(
         # declared species, nor the time variable can never resolve to anything
         # — an op name is not a variable (esm-spec §4.1) — so it is flagged
         # (`tests/invalid/undefined_parameter.esm`).
-        for name in sort!(collect(_referenced_var_names(reaction.rate)))
+        for name in sort!(collect(free_variables(reaction.rate)))
             # (d) A DOTTED name is a SCOPED reference (`Meteo.T`) — a rate may
             # legitimately reach into another system, and it is the
             # qualified-reference resolver's job, not this one's.

@@ -46,9 +46,9 @@
       "fixtures": ["valid/template_import_lib", "valid/template_import_rename_lib"],
       "rule": "esm-spec 9.6.4 rule 5, 'Two load modes' -> 'Generic load'",
       "requirement": "An import-free template-library file loaded as the ROOT with an empty (or absent) loader-API binding set takes the GENERIC load mode: its metaparameters stay open, every structural site stays symbolic exactly as authored, and the file 'round-trips to ITSELF: emit(load(f)) MUST parse deep-equal to f'. Both fixtures' own metadata.description says so in as many words.",
-      "conformant": ["python"],
-      "nonconformant": ["julia", "rust", "go", "typescript"],
-      "detail": "The four non-conformant bindings select the INSTANTIATING mode for a library root and fold the metaparameter default into the index-set size (cells.size 'N' -> 8; edges.size 'M' -> 3). Rule 5 states exactly why that is not a harmless normalization: 'the emitted file still carries metaparameters and so still LOOKS generic, while its index-set sizes have been frozen at their defaults, and a later import binding N = 16 is then ignored with no diagnostic.' Closing it needs the generic/instantiating mode split at each binding's library-root load entry point."
+      "conformant": ["python", "typescript"],
+      "nonconformant": ["julia", "rust", "go"],
+      "detail": "The three non-conformant bindings select the INSTANTIATING mode for a library root and fold the metaparameter default into the index-set size (cells.size 'N' -> 8; edges.size 'M' -> 3). Rule 5 states exactly why that is not a harmless normalization: 'the emitted file still carries metaparameters and so still LOOKS generic, while its index-set sizes have been frozen at their defaults, and a later import binding N = 16 is then ignored with no diagnostic.' Closing it needs the generic/instantiating mode split at each binding's library-root load entry point."
     },
     {
       "id": "match_less_registry_entry_expanded",

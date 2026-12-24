@@ -1,0 +1,48 @@
+{
+    "fixture": "observed_by_coupling_replacement",
+    "assertions": [
+        {
+            "test_id": "observed_by_coupling_replacement",
+            "reduce": null,
+            "actual": 5.999999999999999,
+            "assertion_idx": 1,
+            "variable": "y"
+        },
+        {
+            "test_id": "observed_by_coupling_replacement",
+            "reduce": "max",
+            "actual": 5.999999999999999,
+            "assertion_idx": 2,
+            "variable": "y"
+        },
+        {
+            "test_id": "observed_by_coupling_replacement",
+            "reduce": "min",
+            "actual": 1.9999999999999998,
+            "assertion_idx": 3,
+            "variable": "y"
+        },
+        {
+            "test_id": "observed_by_coupling_replacement",
+            "reduce": null,
+            "actual": 12.0,
+            "assertion_idx": 4,
+            "variable": "w"
+        },
+        {
+            "test_id": "observed_by_coupling_replacement",
+            "reduce": "mean",
+            "actual": 12.0,
+            "assertion_idx": 5,
+            "variable": "w"
+        },
+        {
+            "test_id": "observed_by_coupling_replacement",
+            "reduce": null,
+            "actual": 15.499999999999995,
+            "assertion_idx": 6,
+            "variable": "z"
+        }
+    ],
+    "reference_binding": "julia"
+}

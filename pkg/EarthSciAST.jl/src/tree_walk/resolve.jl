@@ -255,12 +255,20 @@ function _resolve_index_of_elementwise(fa::OpExpr, subs::Vector{ASTExpr}, rc::_R
     # `1 + cos(pi*index(zc, j))` instead of dropping the gather and
     # leaving `zc` bare. The leaf test spans every array source an index
     # can gather (`_array_name`).
-    _leaf_is_array(n) = _array_name(n, rc.array_var_info, rc.pgather, rc.const_arrays)
     existing = rc.elementwise
-    _amemo = existing === nothing ? IdDict{OpExpr, Bool}() : existing.arrayish
-    _arrayish(a) = _index_pushdown_arrayish(a, _leaf_is_array, _amemo)
-    if _anyof(_arrayish, fa.args)
-        pushdown = existing === nothing ? _ElementwiseIndexMemo(_amemo) : existing
+    pushdown = existing === nothing ? _ElementwiseIndexMemo() : existing
+    _wide(n) = _array_name(n, rc.array_var_info, rc.pgather, rc.const_arrays)
+    # A const array of one cell reads as a scalar beside a larger array. When
+    # every array operand is one, the combination has one cell too, at their
+    # rank, and each operand is gathered like any other array.
+    function _one_cell(n)
+        _array_source(n, rc.array_var_info, rc.pgather, rc.const_arrays) === :const || return false
+        return _is_scalar_const_field(rc.const_arrays[n]) && ndims(rc.const_arrays[n]) == length(subs)
+    end
+    wide = _anyof(a -> _index_pushdown_arrayish(a, _wide, pushdown.arrayish), fa.args)
+    _arrayish(a) = wide ? _index_pushdown_arrayish(a, _wide, pushdown.arrayish) :
+        _index_pushdown_arrayish(a, _one_cell, get!(IdDict{OpExpr, Bool}, pushdown.one_cell, length(subs)))
+    if wide || _anyof(_arrayish, fa.args)
         inner = existing === nothing ?
             _derive(rc; memo = rc.memo === nothing ? _BuildMemo() : rc.memo, elementwise = pushdown) : rc
         # A combination with an anonymous array operand broadcasts

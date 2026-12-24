@@ -357,6 +357,10 @@ pub(super) fn finish_program(
         let n = super::super::narrow::narrow_const_broadcasts(prog);
         counts.note(Pass::Narrow, n);
     }
+    if passes.on(Pass::SharedConstants) {
+        let n = super::super::shared_consts::share_constants(prog);
+        counts.note(Pass::SharedConstants, n);
+    }
     let cont = prog.section_range(Cadence::Continuous).len() as u32;
     if passes.on(Pass::Prune) {
         super::super::prune::split_output_only(prog);
@@ -1229,10 +1233,16 @@ impl<'m> TapeBuilder<'m> {
             kind: RuleKind::Observed(0),
             cadence: Cadence::Continuous,
         });
+        // Bound deferred: a payload the body reads only through build-time
+        // data (a gather at known positions, a join gate's envelopes) is
+        // never materialized, and one it reads whole is defined once at the
+        // head of the CONST section ([`TapeBuilder::materialize_deferred`]).
+        let defer = std::mem::replace(&mut f.defer_inputs, true);
         for (p, shape, origin, vals) in known {
             let slot = f.emit_const_data(&shape, &origin, vals, false)?;
             f.obs_defined.insert(p, ObsVal::Taped(LV::Arr(slot)));
         }
+        f.defer_inputs = defer;
 
         let lv = if key.wholesale {
             f.lower_wholesale_rule(|f| f.lower_wholesale(&body))?
@@ -1297,6 +1307,7 @@ impl<'m> TapeBuilder<'m> {
             export: 0,
         };
         f.emit(export, Cadence::Continuous);
+        f.materialize_deferred();
         let mut prog = f.assemble(vec![("result".to_string(), result)]);
         prog.is_function = true;
         Ok(Built::Function(Box::new(prog), res))

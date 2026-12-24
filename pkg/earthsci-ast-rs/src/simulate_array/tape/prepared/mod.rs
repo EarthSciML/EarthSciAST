@@ -64,6 +64,9 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// Per state variable, the row-major strides of its box (the layout the
     /// program reads it in, [`super::exec`]'s `state_ptr`).
     pub(in crate::simulate_array::tape) state_rm: Vec<super::super::DimI>,
+    /// Per constant payload ([`TapeProgram`]'s `const_data`), the row-major
+    /// strides of its box, for a read of it in place ([`SrcRef::Const`]).
+    pub(in crate::simulate_array::tape) const_rm: Vec<super::super::DimI>,
     /// Per state variable, the column-major strides of its box: its block
     /// in the flat state vector and in `dy`.
     pub(in crate::simulate_array::tape) state_cm: Vec<super::super::DimI>,
@@ -196,6 +199,12 @@ impl Prepared {
                 .iter()
                 .map(|v| rm_strides(&v.shape))
                 .collect(),
+            const_rm: prog
+                .tables
+                .const_data
+                .iter()
+                .map(|d| rm_strides(&d.shape))
+                .collect(),
             state_cm: prog
                 .state_vars
                 .iter()
@@ -239,7 +248,7 @@ fn assemblies_covered(prog: &TapeProgram) -> Vec<bool> {
         };
         let shape = &prog.tables.slots[*out as usize].shape;
         let rm = rm_strides(shape);
-        let mut hit = vec![false; shape.iter().product::<usize>().max(1)];
+        let mut hit = vec![false; shape.iter().product::<usize>()];
         for (_, region) in &prog.tables.assemblies[*table as usize].parts {
             let spec = &prog.tables.regions[*region as usize];
             let n: usize = spec.shape.iter().product();

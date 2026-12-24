@@ -1,0 +1,120 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "CoupleReplacementArray",
+    "description": "A `couple` `replacement` gives the array unknown `A.y`, which no equation defines, the definition `A.y ~ 2 * B.b`. `A.y` becomes an observed (esm-libraries-spec §4.7.5 step 3); defined by a bare left-hand side, it is filed as the authored array `B.b ~ faq{i}(i)` is, in `observed_variables` and not in `state_variables`. `A.y` is `[2, 4, 6]`, so `D(A.z)` is 4. `A.y` keeps its place in declaration order, before `A.u` and `B.b`.",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "coupling",
+      "couple_replacement",
+      "flatten"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "index",
+            "args": [
+              "y",
+              2
+            ]
+          }
+        },
+        {
+          "lhs": "u",
+          "rhs": 2.0
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": "i"
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "B",
+        "A"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "B.b",
+            "to": "A.y",
+            "transform": "replacement",
+            "expression": {
+              "op": "*",
+              "args": [
+                "B.b",
+                2.0
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

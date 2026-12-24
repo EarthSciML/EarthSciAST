@@ -41,6 +41,7 @@ import {
   definitionDefines,
   indexSetDeclEqual,
   lowerExpressionTemplates,
+  rejectNegativeIndexSetSizes,
   rejectExpressionTemplatesPreV04,
   templateOpBearing,
   validateTemplates,
@@ -732,6 +733,14 @@ function foldStructuralSites(x: Json, ctx: string): void {
  *     binding site.
  */
 type OpenSizePolicy = 'reject' | 'defer'
+
+/** Whether an index-set `size` of the document is not an integer literal. */
+function hasOpenIndexSetSize(doc: unknown): boolean {
+  if (!isObject(doc) || !isObject(doc.index_sets)) return false
+  return Object.values(doc.index_sets).some(
+    (decl) => isObject(decl) && decl.size != null && asInt(decl.size) === undefined,
+  )
+}
 
 /**
  * Fold interval `size` metaparameter expressions in an `index_sets` registry,
@@ -2314,6 +2323,14 @@ export function resolveTemplateMachinery(
         `loader API binds metaparameter(s) ${unknown.join(', ')} which neither this document nor any document it mounts declares (esm-spec §9.7.6)`,
       )
     }
+    // A root document has no enclosing scope to close an axis it cannot size, so
+    // a `size` naming a metaparameter nothing declares is refused here too
+    // (§4.7, §9.7.6). A mounted leaf's stays symbolic for its host to close.
+    if (options.mountedLeaf !== true && hasOpenIndexSetSize(rawData)) {
+      const root = deepClone(rawData) as JsonObject
+      foldIndexSetSizes(root.index_sets as JsonObject, DOCUMENT_ORIGIN, 'reject')
+      return root
+    }
     return null
   }
   const baseDir = basePath.replace(/\\/g, '/')
@@ -2348,6 +2365,19 @@ export function resolveTemplateMachinery(
   // Phase 5 — §9.7.6 name-collision check: no shadowing of visible names.
   checkMetaparamNameCollisions(root, topTemplates, docMeta, docIsets)
 
+  // A library loaded without loader-API bindings is generic: its metaparameters
+  // stay open and its index-set sizes stay as authored (§9.7.6). A size that
+  // names one is not checked until it folds at a binding site.
+  const genericIsets = isLibrary && Object.keys(api).length === 0 ? deepClone(docIsets) : undefined
+  if (isLibrary) {
+    const env = genericIsets === undefined ? values : {}
+    rejectNegativeIndexSetSizes(
+      Object.fromEntries(
+        Object.entries(docIsets).map(([n, d]) => [n, foldMountContribution(d, env)]),
+      ),
+    )
+  }
+
   // Phase 6 — expression-position substitution of the closed values.
   const foldedIsets = substituteClosedValues(root, topTemplates, docIsets, values)
 
@@ -2370,7 +2400,7 @@ export function resolveTemplateMachinery(
   return finalizeDocument(
     root,
     topTemplates,
-    foldedIsets,
+    genericIsets ?? foldedIsets,
     isLibrary,
     declaredTemplates,
     declaredMetaparams,
@@ -2733,8 +2763,8 @@ function foldClosedDocument(
  *
  * So: `operator_imports` is a call site and IS expanded away; the
  * registry and `metaparameters` are declarations and are restored VERBATIM from the
- * pre-fold snapshots. The index-set registry is attached folded, as before — index
- * sets are not §9.7 machinery and their sizes are genuinely resolved by it.
+ * pre-fold snapshots. The caller gives the index-set registry: folded, or as
+ * authored when the load is generic.
  */
 function finalizeDocument(
   root: JsonObject,

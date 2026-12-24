@@ -219,6 +219,8 @@ DEPRECATED_FIELD = "deprecated_field"
 OPERATOR_CONSTRAINT_UNKNOWN_INDEX_SET = "operator_constraint_unknown_index_set"
 MAKEARRAY_REGION_INVERTED = "makearray_region_inverted"
 MAKEARRAY_REGION_OUT_OF_RANGE = "makearray_region_out_of_range"
+# An ``interval`` index set whose size is a negative integer (esm-spec §9.7.6).
+INDEX_SET_SIZE_NEGATIVE = "index_set_size_negative"
 # Projection-pushdown desugar post-condition (``pushdown_rewrite.py``,
 # CONFORMANCE_SPEC §5.5.7): a rect factor the rewrite must re-point onto the
 # generated per-support cell gathers is named FREE in a template body instead of
