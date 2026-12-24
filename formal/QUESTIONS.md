@@ -1202,3 +1202,13 @@ with a pending question among its own clauses.
 - Readings: (a) §4.7: the mounted component's definitions take no part, so `2*F`; (b) Q-179 without the exception, so `5*F`.
 - Recommendation: (a). A mounted file is lowered once, in its own scope, and what a mounting document adds does not depend on the names its operators have.
 - Ruling: Ruled 2026-12-23: reading (a), as the spec text and every implementation have it. Fixture `tests/conformance/expression_templates/subsystem_scope/mounted_component.esm`.
+
+## Q-181 esm-spec.md §9.6.4 rule 3, §9.6.1: what does a `where` read for a body's free name that the calling `faq` binds?
+- Clauses: `spec.9.6.3.outer-definition-read-where-used`
+- Phase: 5
+- Found by: comparing `where` in the bindings and Lean on names that are both a declared variable and a loop symbol
+- Problem: A component declares `z` over `[c]` and has a rule for `sin(p)` with `where: {"p": {"shape": ["c"]}}` and body `5 + p`. Its definition `f(p)` has the body `sin(z) + p`, where `z` is not a parameter. An equation calls `f(s)`, with `s` a scalar, inside a `faq` whose loop symbol is `z`. §9.6.4 rule 3 rewrites the body once per instance, "with the definitions in scope at the reference"; the instance holds what the call binds to the parameters, and nothing about the loop symbols around the call. In the body, `z` is then the declared array and the rule applies. §9.6.3 constraint 5 makes substitution "purely syntactic", so in the expansion `z` stands under the `faq` and is its loop symbol (§4.3, "Shadowing"), which has no declared shape. A `where` on it fails there (§9.6.1).
+- What the bindings do: all five and Lean apply the rule, so the equation reads `5 + z + s` with `z` the loop index. Written out by hand, `sin(z)` stays.
+- Readings: (a) a body is read by itself, so a free name in it is the declared variable for a `where`, although the expansion binds it; (b) the instance also holds which of the body's free names the call's surroundings bind, so that the `where` reads what the expansion holds; (c) a call whose definition reads a declared variable that a `faq` around the call binds is refused.
+- Recommendation: (c). The author of `f` means the variable and the expansion reads the index, so neither (a) nor (b) gives what was written. It newly refuses such documents, so the sharing of a loop symbol's name with a variable that a called body reads should first be searched for in existing models.
+- Ruling: (pending) Every implementation keeps (a) until it is ruled.
