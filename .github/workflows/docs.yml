@@ -120,6 +120,8 @@ jobs:
           tool: wasm-pack
       - name: Build browser assets
         run: scripts/build-docs-wasm.sh
+      - name: Check browser module exports
+        run: node scripts/check-browser-wasm-exports.mjs
 
       - name: Download extracted docstrings
         continue-on-error: true
