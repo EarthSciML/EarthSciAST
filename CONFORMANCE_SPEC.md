@@ -6687,7 +6687,7 @@ a reduction, and adding a fixture to this manifest obligates only the three.
 
 §5.38 governs one right-hand side at fixed probe states. This section governs
 the **whole run**: every compiler a binding offers (`API_SPEC.md` §5.8's closed
-vocabulary — `interpreter`, `native`, `xla`, `mtk`, `sympy`) must reproduce the
+vocabulary — `interpreter`, `native`, `xla`, `mtk`, `sympy`, `jax`) must reproduce the
 **`interpreter` trajectory** of the same document within a written tolerance, or
 say by name that it refuses it. Nothing else in the harness compares two
 compilers of the SAME binding, which is where a strict `native` default can go
@@ -6900,6 +6900,7 @@ first. Today:
 | `mtk` | `.github/workflows/mtk-compiler.yml`, same triggers as the conformance workflow, with its own Julia depot cache keyed on `pkg/EarthSciAST.jl/scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, after it fetches the `xla_extension` release and exports `XLA_EXTENSION_DIR`. Julia is `bindings_optional` there; its producer needs `pkg/EarthSciAST.jl/scripts/compiler_agreement_reactant_env`, and runs meanwhile as `python3 scripts/run-compiler-agreement-conformance.py --bindings julia --compiler xla` |
 | `sympy` | not yet wired |
+| `jax` | not yet wired |
 
 A compiler that needs a package the other stages do not gets its own adapter
 ENVIRONMENT as well as its own workflow: a dependency left in a shared adapter
