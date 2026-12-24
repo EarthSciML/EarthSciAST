@@ -3667,27 +3667,77 @@ end
 # `coords[d]`, and `owners[k…]` the last region of `bounds` that holds the box of
 # intervals `k…`, 0 for none, as a `T`.
 #
-# Each axis of `K` intervals has a binary tree over them: node `i` holds the
-# nodes `2i` and `2i + 1`, and interval `k` is node `K - 1 + k`. A region is
-# written, in order, to the boxes of nodes that make it up, at most `2log2(K)`
-# nodes an axis and no more than it has intervals. The latest region of a node
-# is then handed down to the nodes it holds, one axis at a time. So, however the
-# regions overlap, filling a table of `N` entries over `D` axes from `R` regions
-# is at most `R (2log2(K))^D` writes and `2^(D + 1) N` visits. `N` is at most the
-# number of coordinates, that is of elements of the array the lookup stands for.
-function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}}, ::Type{T} = Int32) where {T}
+# Map each boundary directly to its interval. In one dimension visit regions
+# backwards, skipping runs already assigned. In higher dimensions a shared
+# lower bound makes an axis a chain of prefixes: write just the upper endpoint
+# and pass the latest owner down the chain. Other axes use a binary tree,
+# costing up to O(log K) nodes per region per such axis of K intervals.
+# The optional probe counts boundary lookups, successor hops and decomposition
+# steps independently of the owner writes and comparisons.
+function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}}, ::Type{T} = Int32, probe = () -> nothing) where {T}
     cuts = map(enumerate(coords)) do (d, c)
         at = Int[first(c)]
         for b in bounds, x in (b[d][1], b[d][2] + 1)
             x in c && push!(at, x)
         end
-        return unique!(sort!(at))
+        return sort!(unique!(at))
     end
-    owners = zeros(T, Tuple(2length(c) - 1 for c in cuts))
+    index = [Dict(x => i for (i, x) in enumerate(cut)) for cut in cuts]
+    function intervals(d, (lo, hi))
+        c = coords[d]
+        lo, hi = max(lo, first(c)), min(hi, last(c))
+        lo > hi && return 1:0
+        probe()
+        a = index[d][lo]
+        probe()
+        return a:(hi == last(c) ? length(cuts[d]) : index[d][hi + 1] - 1)
+    end
+    if length(coords) == 1
+        owners = zeros(T, length(only(cuts)))
+        successor = collect(1:(length(owners) + 1))
+        function unassigned(i)
+            while successor[i] != i
+                probe()
+                successor[i] = successor[successor[i]]
+                i = successor[i]
+            end
+            return i
+        end
+        for r in reverse(eachindex(bounds))
+            span = intervals(1, only(bounds[r]))
+            i = unassigned(first(span))
+            while i <= last(span)
+                owners[i] = r
+                i = successor[i] = unassigned(i + 1)
+            end
+        end
+        return owners, cuts
+    end
+    # A clamped subscript can include a gap before the common start.
+    start = map(eachindex(coords)) do d
+        lo = first(coords[d])
+        isempty(bounds) && return 1
+        x = max(lo, first(bounds)[d][1])
+        all(b -> max(lo, b[d][1]) == x, bounds) ? get(index[d], x, 0) : 0
+    end
+    sizes = [start[d] > 0 ? length(c) : 2length(c) - 1 for (d, c) in enumerate(cuts)]
+    owners = zeros(T, Tuple(sizes))
     for (r, b) in enumerate(bounds)
-        view(owners, map(_lane_interval_nodes, b, coords, cuts)...) .= r
+        nodes = map(eachindex(coords)) do d
+            span = intervals(d, b[d])
+            start[d] > 0 || return _lane_interval_nodes(span, length(cuts[d]), probe)
+            return isempty(span) ? Int[] : [last(span)]
+        end
+        view(owners, nodes...) .= r
     end
     for (d, cut) in enumerate(cuts)
+        if start[d] > 0
+            for i in (length(cut) - 1):-1:start[d]
+                node = selectdim(owners, d, i)
+                node .= max.(node, selectdim(owners, d, i + 1))
+            end
+            continue
+        end
         leaves = length(cut):(2length(cut) - 1)
         for i in 2:last(leaves)
             node = selectdim(owners, d, i)
@@ -3698,14 +3748,12 @@ function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}}, ::Type{T} =
     return owners, cuts
 end
 
-# The fewest tree nodes that make up the intervals of `cut` a region's bounds
-# `(lo, hi)` hold, of those of the coordinates `c`.
-function _lane_interval_nodes((lo, hi), c, cut)
+# Interval k is leaf K - 1 + k. Collect the nodes covering the span.
+function _lane_interval_nodes(span, K, probe)
     nodes = Int[]
-    lo, hi = max(lo, first(c)), min(hi, last(c))
-    lo > hi && return nodes
-    a, b = length(cut) - 1 .+ (searchsortedlast(cut, lo), searchsortedlast(cut, hi) + 1)
+    a, b = K - 1 + first(span), K + last(span)
     while a < b
+        probe()
         isodd(a) && (push!(nodes, a); a += 1)
         isodd(b) && push!(nodes, b -= 1)
         a, b = a >> 1, b >> 1
