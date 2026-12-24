@@ -2015,9 +2015,14 @@ elements the outputs at a list of cells read, per variable: positions within the
 variable, column-major (0-based in Rust, 1-based in Julia), or every element,
 and whether each read they come from is exact. `cells` is the cell list
 `cell_program` takes. An output that lacks one of `sets`, or has one element
-along it, lies on every cell. The cost follows the cells listed and the
-elements found; each cell's runs are looked up, not searched for, so asking for
-one cell of a report costs no more when a table of neighbours has no pattern.
+along it, lies on every cell. For axes pinned by a cell,
+the query looks up matching runs in an index. In addition to the cells listed,
+these lookups and the elements found, a query can require work on unpinned
+output axes. For each distinct selection of pinned indices, it may scan and
+merge the images of all runs on an unpinned axis, even if they name only a few
+elements. If several input axes follow the same unpinned axis, the query may
+visit each index of that axis to preserve their correlation, taking the product
+of these index sets when several axes require this treatment.
 
 Python raises `compiler_unavailable` from both.
 

@@ -96,8 +96,8 @@ pub struct ElementRead {
     /// Whether these are exactly the elements the definition names. When
     /// `false` some of them may not be read; none that is read is missing.
     pub exact: bool,
-    /// One index per entry of `axes`, built with it: a request for a few cells
-    /// walks no list of runs.
+    /// One index per entry of `axes`, built with it: a pinned axis
+    /// needs only a lookup.
     indexes: Vec<Vec<i64>>,
 }
 
@@ -366,6 +366,8 @@ fn run_image(r: &ReadRun) -> Span {
 }
 
 fn image(runs: &[ReadRun]) -> Vec<Span> {
+    #[cfg(test)]
+    work::add(work::LOOKUP, runs.len());
     union(runs.iter().map(run_image).collect())
 }
 
@@ -447,7 +449,7 @@ mod work {
     use std::cell::Cell;
 
     pub const BUILD: usize = 0; // runs put into an index
-    pub const LOOKUP: usize = 1; // index nodes visited
+    pub const LOOKUP: usize = 1; // index nodes visited or runs scanned for an image
     pub const DOMAIN: usize = 2; // ranges of a domain probed
     pub const OFFSETS: usize = 3; // elements listed
     pub const MEET: usize = 4;
@@ -2146,6 +2148,23 @@ mod element_reads_cost {
         assert_eq!(c[work::BUILD], 0, "a request builds no index");
         out.push(("a request per cell", work::LOOKUP, c));
         out.push(("a request per cell, its domain", work::DOMAIN, c));
+
+        // Leave the gather axis unpinned. Each request scans n runs even
+        // though the alternating gather names only two elements.
+        let alternating = AxisRead::Runs {
+            axis: 0,
+            runs: (1..=n)
+                .map(|x| ReadRun {
+                    lo: x,
+                    hi: x,
+                    at: ReadAt::Element(1 + x % 2),
+                })
+                .collect(),
+        };
+        let r = report(n, read(vec![(1, n)], alternating));
+        work::take();
+        assert_eq!(r.at_cells(&[], &[])["u"].at, Some(vec![0, 1]));
+        out.push(("an unpinned gather", work::LOOKUP, work::take()));
 
         // The same half of `u` at every cell but the first is listed once.
         let half = AxisRead::Fixed(vec![(1, n / 2)]);
