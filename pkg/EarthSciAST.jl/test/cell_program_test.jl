@@ -130,8 +130,23 @@ _cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
 
     # The helpers the build calls with the program share theirs as well.
     built = (typeof(column), typeof(pointwise), kernels...)
-    for helper in (:_lanes, :_lane_instance, :_lane_carried, :_array_shapes, :_program_sets, :LaneProgram)
-        instances = [mi for m in methods(getfield(EarthSciAST, helper)) for mi in Base.specializations(m)]
+    # A keyword function does its work in a body method of its own. The build
+    # leaves no instance of `_array_shapes` for a concrete program whether or
+    # not it is specialized, so it is called here directly. Lanes over no index
+    # set take `_scalar_lanes`, which `cell_program` does not reach.
+    foreach(EarthSciAST._array_shapes, (column, pointwise))
+    scalar = rhs_program(esm_problem(load_path(joinpath(fixtures, "lanes_scalar_model.esm")), (0.0, 1.0)))
+    EarthSciAST.lanes(scalar, :cells, String[]; chunk = 4)
+    built = (built..., typeof(scalar))
+    helpers = (
+        :_lanes, :_lane_instance, :_lane_carried, :_scalar_lanes, :_array_shapes, :_program_sets, :LaneProgram,
+    )
+    for helper in helpers
+        named = collect(methods(getfield(EarthSciAST, helper)))
+        keyword = filter(m -> !isempty(Base.kwarg_decl(m)), named)
+        bodies = [m for f in map(Base.bodyfunction, keyword) for m in methods(f)]
+        instances = [mi for m in union(named, bodies) for mi in Base.specializations(m)]
+        @test !isempty(instances)
         @test !any(mi -> any(in(built), Base.unwrap_unionall(mi.specTypes).parameters), instances)
     end
 end
