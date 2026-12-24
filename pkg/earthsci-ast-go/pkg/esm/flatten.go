@@ -966,9 +966,15 @@ func exprHasVarPlaceholder(expr Expression) bool {
 //
 // `locals` is the component's own declared names, and gates ONLY the plain-string
 // references a `join` clause carries (CONFORMANCE_SPEC §5.5.6) — see
-// namespaceJoinNames — and the names implicitSymbols leaves as written.
+// namespaceJoinNames — and the index sets and loop symbols left as written.
+// The lift's loop goes around the whole expression, so a stencil's loop symbol
+// is one outside the stencil too.
 func namespaceExprTree(expr Expression, prefix string, leaveAlone, subsystemKeys, locals map[string]bool) Expression {
-	return namespaceExprBound(expr, prefix, leaveAlone, subsystemKeys, locals, nil)
+	var bound map[string]bool
+	if locals != nil {
+		bound = withNames(nil, stencilLoops(expr, locals))
+	}
+	return namespaceExprBound(expr, prefix, leaveAlone, subsystemKeys, locals, bound)
 }
 
 // namespaceExprBound is namespaceExprTree with `bound`, the loop symbols the
@@ -994,8 +1000,9 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 	}
 
 	childBound := expressionBoundNames(node, bound)
-	if locals != nil {
-		childBound = withNames(childBound, implicitSymbols(node, locals))
+	if locals != nil && node.Op == "faq" {
+		// The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
+		childBound = withNames(childBound, undeclaredNames(node.Args, locals))
 	}
 
 	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
@@ -1025,37 +1032,40 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 	return out
 }
 
-// implicitSymbols returns the names node reads as index sets or loop symbols
-// without binding them in a field of its own (esm-libraries-spec §4.7.5 step 2):
-// the index sets a `faq` lists in `args`, and the loops of an operator
-// `makearray` with no `output_idx`, which the pointwise lift binds later. A name
-// in locals is a variable, so it is never one of these.
-func implicitSymbols(node ExprNode, locals map[string]bool) []string {
+// stencilLoops returns the loop symbols of the operator `makearray` nodes in
+// expr: the names their values read in a subscript, which the pointwise lift
+// binds later (esm-libraries-spec §4.7.5 step 2). A name in locals is a
+// variable, so it is never one of these.
+func stencilLoops(expr Expression, locals map[string]bool) []string {
 	var names []string
-	add := func(e Expression) {
-		if s, ok := e.(string); ok && !locals[s] && !strings.Contains(s, ".") {
-			names = append(names, s)
+	walkExprNodes(expr, func(node ExprNode) {
+		if node.Op != "makearray" || len(node.OutputIdx) > 0 {
+			return
 		}
-	}
-	switch {
-	case node.Op == "faq":
-		for _, arg := range node.Args {
-			add(arg)
-		}
-	case node.Op == "makearray" && len(node.OutputIdx) == 0:
 		walkExprNodes(node, func(gather ExprNode) {
 			if gather.Op != "index" || len(gather.Args) == 0 {
 				return
 			}
+			names = append(names, undeclaredNames(gather.Args[1:], locals)...)
 			for _, subscript := range gather.Args[1:] {
-				add(subscript)
 				walkExprNodes(subscript, func(n ExprNode) {
 					for _, child := range exprRefChildren(n) {
-						add(child.Child)
+						names = append(names, undeclaredNames([]any{child.Child}, locals)...)
 					}
 				})
 			}
 		})
+	})
+	return names
+}
+
+// undeclaredNames returns the bare names among exprs that are not in locals.
+func undeclaredNames(exprs []any, locals map[string]bool) []string {
+	var names []string
+	for _, e := range exprs {
+		if s, ok := e.(string); ok && !locals[s] && !strings.Contains(s, ".") {
+			names = append(names, s)
+		}
 	}
 	return names
 }
@@ -1481,7 +1491,8 @@ func (c *componentSystem) namespaceEquations(equations []Equation, prefix string
 			frame = expressionBoundNames(lhs, nil)
 			maps.DeleteFunc(frame, func(name string, _ bool) bool { return locals[name] })
 		}
-		rhs := namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, frame)
+		bound := withNames(frame, stencilLoops(eq.RHS, locals))
+		rhs := namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, bound)
 		c.equations = append(c.equations, FlattenedEquation{
 			LHS:          namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals),
 			RHS:          rhs,

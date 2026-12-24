@@ -251,7 +251,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // five that pin one rule each: bare coordinates, a declared `shape: []`,
     // the loop symbols of a per-cell definition and of a `makearray`, and the
     // conflict check's exemption.
-    expect(corpus.cases.length).toBe(78)
+    expect(corpus.cases.length).toBe(79)
     // 25 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

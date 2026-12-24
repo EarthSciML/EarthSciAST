@@ -4371,7 +4371,16 @@ impl<'a> Namespacer<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Expr {
-        self.scoped(expr, self.root)
+        self.rooted(expr, self.root)
+    }
+
+    /// The whole expression `expr` in `scope`. The lift's loop goes around
+    /// all of it, so a stencil's loop symbol is one outside the stencil too.
+    fn rooted(&mut self, expr: &Expr, scope: usize) -> Expr {
+        let mut loops = HashSet::new();
+        self.stencil_loops(expr, false, &mut HashSet::new(), &mut loops);
+        let scope = self.extend_scope(scope, loops.into_iter().collect());
+        self.scoped(expr, scope)
     }
 
     /// `equations` namespaced. A coordinate stays as written (esm-spec
@@ -4462,7 +4471,7 @@ impl<'a> Namespacer<'a> {
             }
             _ => self.root,
         };
-        self.scoped(rhs, scope)
+        self.rooted(rhs, scope)
     }
 
     /// The scope `parent` extended by the loop symbols `node` binds.
@@ -4472,34 +4481,44 @@ impl<'a> Namespacer<'a> {
         self.extend_scope(parent, names)
     }
 
-    /// The names `node` reads as index sets or loop symbols without binding
-    /// them in a field of its own (esm-libraries-spec §4.7.5 step 2): the
-    /// index sets a `faq` lists in `args`, the loops of an operator
-    /// `makearray` with no `output_idx`, which the pointwise lift binds
-    /// later, and either one passed to a reference. A name the component
-    /// declares is a variable, and so is a dotted one, so neither is ever
-    /// one of these.
-    fn implicit_symbols(&self, node: &ExpressionNode) -> Vec<String> {
+    /// Collect into `loops` the loop symbols of the operator `makearray`s in
+    /// `e`: the names their values read in a subscript, which the pointwise
+    /// lift binds later (esm-libraries-spec §4.7.5 step 2), and those passed to
+    /// a reference that reads them so. `inside` says that `e` is in a value.
+    /// Each shared subtree is visited once inside and once outside.
+    fn stencil_loops(
+        &self,
+        e: &Expr,
+        inside: bool,
+        seen: &mut HashSet<(*const ExpressionNode, bool)>,
+        loops: &mut HashSet<String>,
+    ) {
+        let Expr::Operator(node) = e else { return };
+        if !seen.insert((std::sync::Arc::as_ptr(node), inside)) {
+            return;
+        }
+        if node.op == crate::operator_refs::APPLY_OP || (inside && node.op == "index") {
+            loops.extend(self.undeclared_symbols(node));
+        }
+        let inside = inside
+            || (node.op == "makearray" && node.output_idx.as_ref().is_none_or(Vec::is_empty));
+        node.for_each_child(&mut |c| self.stencil_loops(c, inside, seen, loops));
+    }
+
+    /// The names at `node`'s symbol positions ([`for_each_symbol_position`])
+    /// that the component does not declare. A declared name is a variable, and
+    /// so is a dotted one.
+    fn undeclared_symbols(&self, node: &ExpressionNode) -> Vec<String> {
+        let added = self.refs.and_then(|r| r.bind_added(node));
         let none = HashMap::new();
         let symbols = self.refs.map_or(&none, |r| &r.symbols);
-        let mut names: HashSet<&str> = HashSet::new();
-        if node.op == "makearray" {
-            if node.output_idx.as_ref().is_none_or(|idx| idx.is_empty()) {
-                let mut seen = HashSet::new();
-                for value in node.values.iter().flatten() {
-                    makearray_loops(value, symbols, &mut seen, &mut names);
-                }
+        let mut names = Vec::new();
+        for_each_symbol_position(added.as_ref().unwrap_or(node), symbols, &mut |n| {
+            if !n.contains('.') && !self.locals.contains(n) {
+                names.push(n.to_string());
             }
-        } else if node.op != "index" {
-            for_each_symbol_position(node, symbols, &mut |n| {
-                names.insert(n);
-            });
-        }
+        });
         names
-            .into_iter()
-            .filter(|n| !n.contains('.') && !self.locals.contains(*n))
-            .map(String::from)
-            .collect()
     }
 
     /// The scope `parent` extended by `names`.
@@ -4560,7 +4579,10 @@ impl<'a> Namespacer<'a> {
         // and contracted indices of an `faq`, and an `integral` binds its
         // `int_var`.
         let mut child = self.child_scope(scope, node);
-        child = self.extend_scope(child, self.implicit_symbols(node));
+        if crate::faq::is_faq_op(&node.op) {
+            // The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
+            child = self.extend_scope(child, self.undeclared_symbols(node));
+        }
         // A name a reference binds that its body binds as a loop symbol is
         // that loop symbol where the body reads it, not a variable here.
         if node.op == crate::operator_refs::APPLY_OP
@@ -4636,26 +4658,6 @@ impl<'a> Namespacer<'a> {
         }
         Expr::operator(out)
     }
-}
-
-/// Collect into `names` every bare name a gather inside a `makearray`'s value
-/// `e` reads in a subscript, visiting each shared subtree once.
-fn makearray_loops<'a>(
-    e: &'a Expr,
-    symbols: &HashMap<String, HashSet<String>>,
-    seen: &mut HashSet<*const ExpressionNode>,
-    names: &mut HashSet<&'a str>,
-) {
-    let Expr::Operator(node) = e else { return };
-    if !seen.insert(std::sync::Arc::as_ptr(node)) {
-        return;
-    }
-    if !crate::faq::is_faq_op(&node.op) {
-        for_each_symbol_position(node, symbols, &mut |n| {
-            names.insert(n);
-        });
-    }
-    node.for_each_child(&mut |c| makearray_loops(c, symbols, seen, names));
 }
 
 /// A leaf's namespaced form: the §6.4 `_var` placeholder is global, a name

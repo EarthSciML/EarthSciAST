@@ -266,6 +266,13 @@ CASES: list[tuple[str, str, str]] = [
         "definition_symbol_shadows_variable",
         "scoping/definition_symbol_shadows_variable.esm",
     ),
+    # A stencil's loop symbol read beside the stencil too: the lift's loop goes
+    # around the whole right-hand side.
+    (
+        "arrayed",
+        "stencil_loop_symbol_outside_stencil",
+        "scoping/stencil_loop_symbol_outside_stencil.esm",
+    ),
     # --- expression templates: the merged template_registry ------------------
     # A reaction-system registry (every carried body is closed, esm-spec
     # §10.7: its free names become trailing parameters).

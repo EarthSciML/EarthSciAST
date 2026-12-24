@@ -707,21 +707,23 @@ function namespaceJoin(
 
 const NO_BOUND: ReadonlySet<string> = new Set()
 
+/** True for a bare name the component does not declare. */
+const isUndeclared = (e: unknown, locals: ReadonlySet<string>): e is string =>
+  typeof e === 'string' && !e.includes('.') && !locals.has(e)
+
 /**
- * The names `node` reads as index sets or loop symbols without binding them in
- * a field of its own (esm-libraries-spec §4.7.5 step 2): the index sets a `faq`
- * lists in `args`, and the loops of an operator `makearray` with no
- * `output_idx`, which the pointwise lift binds later. A name in `locals` is a
- * variable, so it is never one of these.
+ * The loop symbols of the operator `makearray` nodes in `expr`: the names their
+ * values read in a subscript, which the pointwise lift binds later
+ * (esm-libraries-spec §4.7.5 step 2). A name in `locals` is a variable, so it is
+ * never one of these.
  */
-function implicitSymbols(node: ExpressionNode, locals: ReadonlySet<string>): string[] {
-  const names: string[] = []
+function stencilLoops(expr: Expression, locals: ReadonlySet<string>): Set<string> {
+  const names = new Set<string>()
   const add = (e: unknown): void => {
-    if (typeof e === 'string' && !e.includes('.') && !locals.has(e)) names.push(e)
+    if (isUndeclared(e, locals)) names.add(e)
   }
-  if (node.op === 'faq') {
-    node.args?.forEach(add)
-  } else if (node.op === 'makearray' && !(node as { output_idx?: unknown[] }).output_idx?.length) {
+  walkNodes(expr, (node) => {
+    if (node.op !== 'makearray' || (node as { output_idx?: unknown[] }).output_idx?.length) return
     walkNodes(node, (gather) => {
       if (gather.op !== 'index') return
       for (const subscript of gather.args?.slice(1) ?? []) {
@@ -734,7 +736,7 @@ function implicitSymbols(node: ExpressionNode, locals: ReadonlySet<string>): str
         })
       }
     })
-  }
+  })
   return names
 }
 
@@ -752,7 +754,7 @@ function implicitSymbols(node: ExpressionNode, locals: ReadonlySet<string>): str
  * "Shadowing"). A bare bound name is the loop index and is left alone; a dotted
  * name is never a loop index, so its head is still checked against
  * `subsystemKeys`. Index-set names and loop symbols a node reads without
- * binding them stay as written too ({@link implicitSymbols}).
+ * binding them stay as written too.
  */
 function namespaceExpr(
   expr: Expression,
@@ -762,6 +764,23 @@ function namespaceExpr(
   locals?: ReadonlySet<string>,
   bound: ReadonlySet<string> = NO_BOUND,
   renames?: Record<string, string>,
+): Expression {
+  // The lift's loop goes around the whole expression, so a stencil's loop
+  // symbol is one outside the stencil too.
+  const loops = locals === undefined ? NO_BOUND : stencilLoops(expr, locals)
+  const all = loops.size > 0 ? new Set([...bound, ...loops]) : bound
+  return namespaceBound(expr, prefix, leaveAlone, subsystemKeys, locals, all, renames)
+}
+
+/** {@link namespaceExpr} below a node, where `bound` is complete. */
+function namespaceBound(
+  expr: Expression,
+  prefix: string,
+  leaveAlone: ReadonlySet<string>,
+  subsystemKeys: ReadonlySet<string> | undefined,
+  locals: ReadonlySet<string> | undefined,
+  bound: ReadonlySet<string>,
+  renames: Record<string, string> | undefined,
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
@@ -784,10 +803,13 @@ function namespaceExpr(
     const syms = binderSymbols(expr)
     const intVar = (expr as { var?: unknown }).var
     if (typeof intVar === 'string') syms.push(intVar)
-    if (locals !== undefined) syms.push(...implicitSymbols(expr, locals))
+    if (locals !== undefined && expr.op === 'faq') {
+      // The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
+      for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
+    }
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
-      namespaceExpr(
+      namespaceBound(
         child as Expression,
         prefix,
         leaveAlone,
