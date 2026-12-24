@@ -516,7 +516,16 @@ impl Cell<'_> {
                     }
                     "transpose" | "concat" => self.array_rank(args.first()?, bound),
                     "reshape" => o.get("shape").and_then(Value::as_array).map(Vec::len),
-                    "const" | "D" | "ic" | "Pre" | "apply_operator" => None,
+                    "const" => {
+                        let mut value = o.get("value")?;
+                        let mut rank = 0;
+                        while let Some(items) = value.as_array() {
+                            rank += 1;
+                            value = items.first()?;
+                        }
+                        (rank > 0).then_some(rank)
+                    }
+                    "D" | "ic" | "Pre" | "apply_operator" => None,
                     _ => args.iter().filter_map(|a| self.array_rank(a, bound)).max(),
                 }
             }

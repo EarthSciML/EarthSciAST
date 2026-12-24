@@ -163,6 +163,34 @@ fn total() -> Value {
 }
 
 #[test]
+fn a_literal_region_uses_offsets_from_its_own_start() {
+    let array = makearray(
+        json!([[[1, 6]], [[3, 4]]]),
+        vec![
+            json!("g"),
+            json!({"op": "const", "args": [], "value": [10, 20]}),
+        ],
+    );
+    let doc = column(NZ, &["z"], minus_y(array));
+    // The unlifted region reads a whole literal, which native lowering refuses.
+    let alone = program(
+        &load_string(&doc.to_string()).unwrap(),
+        Compiler::Interpreter,
+    );
+    let lifted = lift(&doc);
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let (_, got) = eval(&program(&lifted, compiler), 0, NX);
+        for x in 0..NX {
+            let (_, want) = eval(&alone, x, 1);
+            assert_eq!(
+                got.iter().skip(x).step_by(NX).copied().collect::<Vec<_>>(),
+                want
+            );
+        }
+    }
+}
+
+#[test]
 fn a_nested_makearray_over_one_axis_is_the_columns_own() {
     let n = NZ as i64;
     let cases = [

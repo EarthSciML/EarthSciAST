@@ -5699,24 +5699,57 @@ pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
     Value::Array(Box::new(arr))
 }
 
-/// Project a full gather through the makearray AST. Evaluate and check the
-/// live region values before the subscripts, as whole assembly does, then
-/// read the last region covering the requested coordinate. Work is
-/// independent of the dense extent of the assembled result.
+type RegionParts = SmallVec<[(RangeVec, Value, SmallVec<[bool; 4]>); 4]>;
+
+/// Keep the AST alive for the address key. An interned node can occur under
+/// different binders, so check its free names at each use.
+pub(super) struct Assembly {
+    _base: Expr,
+    names: HashSet<String>,
+    parts: Option<RegionParts>,
+}
+
+fn makearray_parts(base: &ExpressionNode, ctx: &mut EvalCtx) -> Option<RegionParts> {
+    makearray_shape(base)?;
+    let mut parts = RegionParts::new();
+    eval_makearray_regions(base, ctx, |bounds, _, value, covered| {
+        parts.push((bounds, value, covered));
+    })?;
+    Some(parts)
+}
+
+/// Reuse loop-independent region values within this evaluation. Keep the
+/// regions separate so gaps never require allocating the dense extent.
 fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
-    let mut parts = SmallVec::<[_; 4]>::new();
-    if makearray_shape(base).is_none()
-        || eval_makearray_regions(base, ctx, |bounds, _, value, covered| {
-            parts.push((bounds, value, covered));
-        })
-        .is_none()
-    {
-        latch_index_on_scalar(&index.args[0], index.args.len() - 1);
-        return Value::Scalar(f64::NAN);
+    let key = std::ptr::from_ref(base) as usize;
+    let cacheable = if !ctx.loop_binds.is_empty() && ctx.recur.is_none() && ctx.frames.is_empty() {
+        let entry = ctx.assemblies.entry(key).or_insert_with(|| Assembly {
+            _base: index.args[0].clone(),
+            names: super::compile::free_names(&index.args[0]),
+            parts: None,
+        });
+        ctx.loop_binds.keys().all(|n| !entry.names.contains(n))
+    } else {
+        false
+    };
+    let mut local = None;
+    if !cacheable || ctx.assemblies[&key].parts.is_none() {
+        let Some(parts) = makearray_parts(base, ctx) else {
+            latch_index_on_scalar(&index.args[0], index.args.len() - 1);
+            return Value::Scalar(f64::NAN);
+        };
+        if cacheable {
+            ctx.assemblies.get_mut(&key).unwrap().parts = Some(parts);
+        } else {
+            local = Some(parts);
+        }
     }
     let (raw, scalar_indices) = eval_index_args(&index.args[1..], ctx);
+    let parts = local
+        .as_ref()
+        .unwrap_or_else(|| ctx.assemblies[&key].parts.as_ref().unwrap());
     if scalar_indices {
-        for (bounds, value, covered) in parts.into_iter().rev() {
+        for (bounds, value, covered) in parts.iter().rev() {
             if bounds
                 .iter()
                 .zip(&raw)
@@ -5730,7 +5763,7 @@ fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut 
                         .iter()
                         .zip(&raw)
                         .zip(covered)
-                        .filter(|(_, axis)| *axis)
+                        .filter(|(_, axis)| **axis)
                         .map(|((&(lo, _), &i), _)| (i - lo) as usize)
                         .collect();
                     return Value::Scalar(a[IxDyn(&offsets)]);
@@ -7091,6 +7124,38 @@ mod reference_cell_tests {
 mod makearray_extent_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_lifted_region_is_walked_once_across_output_cells() {
+        for n in [8, 128] {
+            let inputs = ArrMap::default();
+            let scope = StandaloneScope {
+                inputs: &inputs,
+                params: &[],
+                param_names: &[],
+                t: 0.0,
+                derived_extents: crate::faq::empty_derived_extents(),
+                const_arrays: ConstArrayScope::empty(),
+                ops: Instances::empty(),
+            };
+            let expr: Expr = serde_json::from_value(json!({
+                "op":"faq","args":[],"output_idx":["x"],"ranges":{"x":[1,n]},
+                "expr":{"op":"index","args":[
+                    {"op":"makearray","args":[],"regions":[[[1,n]]],"values":[
+                        {"op":"faq","args":[],"output_idx":["x"],"ranges":{"x":[1,n]},"expr":"x"}
+                    ]},"x"]}
+            }))
+            .unwrap();
+            let before = per_cell_cells();
+            let result = array(
+                scope
+                    .eval_walking(&expr, &mut CellWalks::default())
+                    .unwrap(),
+            );
+            assert_eq!(result[[n - 1]], n as f64);
+            assert!(per_cell_cells() - before <= 2 * n as u64);
+        }
+    }
 
     /// Assemble `makearray(regions, values)` with the interpreter.
     fn assemble(regions: serde_json::Value, values: serde_json::Value) -> Value {
