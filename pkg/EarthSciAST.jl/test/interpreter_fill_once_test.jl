@@ -194,9 +194,11 @@ _ifo_build_bytes(doc) = @allocated ESM_IFO.Internal.build(doc; compiler = :inter
         @test ESM_IFO._exact_int_value(shared, met)
         @test met == ["i", "i"]
         build = ESM_IFO._new_build_ctx(ESM_IFO._compiler_plan(:interpreter), nothing)
-        build.state.calls = ESM_IFO._CallTable(Dict(
-            "add" => Dict("params" => ["x", "y"], "body" => _ifo_op("+", "x", "y"))
-        ))
+        build.state.calls = ESM_IFO._CallTable(
+            Dict(
+                "add" => Dict("params" => ["x", "y"], "body" => _ifo_op("+", "x", "y"))
+            )
+        )
         ESM_IFO._with_build_ctx(build) do
             calls = foldl(1:depth; init = ESM_IFO.VarExpr("i")) do s, _
                 ESM_IFO.OpExpr(
