@@ -83,6 +83,7 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
+import { carryTemplateOrigin } from './template-origin.js'
 import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
@@ -635,11 +636,16 @@ function isNumberExpr(e: unknown): boolean {
 }
 
 /** Pre-order walk over every node of an expression tree. */
-function walkNodes(expr: Expression | undefined, visit: (node: ExpressionNode) => void): void {
-  if (!isNode(expr)) return
+function walkNodes(
+  expr: Expression | undefined,
+  visit: (node: ExpressionNode) => void,
+  seen = new Set<ExpressionNode>(),
+): void {
+  if (!isNode(expr) || seen.has(expr)) return
+  seen.add(expr)
   visit(expr)
   mapChildren(expr, (child) => {
-    walkNodes(child as Expression, visit)
+    walkNodes(child as Expression, visit, seen)
     return child
   })
 }
@@ -784,6 +790,7 @@ function namespaceBound(
   locals: ReadonlySet<string> | undefined,
   bound: ReadonlySet<string>,
   renames: Record<string, string> | undefined,
+  memo = new Map<ExpressionNode, ExpressionNode>(),
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
@@ -799,6 +806,8 @@ function namespaceBound(
   }
 
   if (isNode(expr)) {
+    const known = memo.get(expr)
+    if (known) return known
     // A node's loop symbols — its `output_idx` entries, `ranges` keys and an
     // `integral`'s `var`, whatever its `op` — are local to its children and
     // must not be namespaced. They are binder NAMES, not child expressions, so
@@ -811,6 +820,7 @@ function namespaceBound(
       for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
     }
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
+    const childMemo = childBound === bound ? memo : new Map<ExpressionNode, ExpressionNode>()
     let out = mapChildren(expr, (child) =>
       namespaceBound(
         child as Expression,
@@ -820,6 +830,7 @@ function namespaceBound(
         locals,
         childBound,
         renames,
+        childMemo,
       ),
     )
     const join = (expr as { join?: unknown }).join
@@ -831,6 +842,7 @@ function namespaceBound(
         join: namespaceJoin(join, new Set(binderSymbols(expr)), prefix, locals),
       } as ExpressionNode
     }
+    memo.set(expr, out)
     return out
   }
 
@@ -1345,15 +1357,17 @@ function namespaceEquations(
     // that variable there.
     const frame = isNode(eq.lhs) && eq.lhs.op === 'faq' ? binderSymbols(eq.lhs) : []
     const rhs = namespace(eq.rhs, new Set(frame.filter((name) => locals?.has(name) !== true)))
-    component.equations.push({
-      lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
-      rhs,
-      sourceSystem: prefix,
-      // §4.7.5 steps 1-2: one contribution, authored by this component (a
-      // reaction system's derived ODEs included). `prefix` is the full dotted
-      // path, so it is both the slot owner and the origin.
-      contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
-    })
+    component.equations.push(
+      carryTemplateOrigin(eq, {
+        lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
+        rhs,
+        sourceSystem: prefix,
+        // §4.7.5 steps 1-2: one contribution, authored by this component (a
+        // reaction system's derived ODEs included). `prefix` is the full dotted
+        // path, so it is both the slot owner and the origin.
+        contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
+      }),
+    )
   }
 }
 
@@ -3361,7 +3375,8 @@ function collectFieldIcs(flat: FlattenedSystem): void {
       continue
     }
     const explicit = explicitInitialCondition(eq.lhs, eq.rhs)
-    if (explicit !== null) ics.push({ state: explicit.target, expr: explicit.value })
+    if (explicit !== null)
+      ics.push(carryTemplateOrigin(eq, { state: explicit.target, expr: explicit.value }))
     else system.push(eq)
   }
   // One initial condition per state (esm-libraries-spec §4.7.5 step 4

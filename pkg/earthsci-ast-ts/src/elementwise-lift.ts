@@ -26,7 +26,7 @@ import type { FlattenedEquation, FlattenedSystem, FlattenedVariable } from './fl
 import { mapChildren } from './expression.js'
 import { unionOrigins } from './flatten-contributions.js'
 import { isElementwiseNode } from './op-registry.js'
-import { templateOrigin } from './template-origin.js'
+import { bareApplications, templateOrigin } from './template-origin.js'
 
 /** `array_shape_mismatch` (esm-spec §9.6.11, §4.3.4), for the build to raise. */
 class ElementwiseLiftRefusal extends Error {}
@@ -92,6 +92,12 @@ function producerAxes(node: ExpressionNode): string[] | undefined {
   return axes
 }
 
+// Shared expansions may occur both inside and outside applications and under
+// different reduction binders. Only identical contexts can share a traversal.
+function context(bound: ReadonlySet<string>, depth: number): string {
+  return bound.size === 0 ? String(depth) : JSON.stringify([depth, ...[...bound].sort()])
+}
+
 /**
  * Visit every value position of `expr` (esm-spec §9.6.11). Outside an
  * application those are the operands of elementwise operators, the positions the
@@ -113,6 +119,7 @@ function visit(
   onAnonymous: (node: ExpressionNode) => void,
   bound: ReadonlySet<string> = NONE,
   depth: 0 | 1 | 2 = 0,
+  seen = new Map<ExpressionNode, Set<string>>(),
 ): void {
   if (typeof expr === 'string') {
     if (!bound.has(expr)) onRead({ operand: expr, applied: depth > 0 })
@@ -121,21 +128,30 @@ function visit(
   const node = asNode(expr)
   if (node === undefined) return
   const here = depth === 0 && templateOrigin(node) !== undefined ? 1 : depth
+  const key = context(bound, here)
+  const visited = seen.get(node)
+  if (visited?.has(key)) return
+  if (visited) visited.add(key)
+  else seen.set(node, new Set([key]))
   const produced = producerAxes(node)
   if (produced !== undefined) {
     onRead({ operand: produced, applied: here === 2 })
   } else if (node.op === 'index') {
-    if (here > 0) for (const a of argsOf(node).slice(1)) visit(a, onRead, onAnonymous, bound, 2)
+    if (here > 0)
+      for (const a of argsOf(node).slice(1)) visit(a, onRead, onAnonymous, bound, 2, seen)
   } else if (node.op === 'faq') {
     if (here > 0 && isReduction(node)) {
       const inner = boundBy(node, bound)
-      for (const part of reductionParts(node)) visit(part, onRead, onAnonymous, inner, 2)
+      for (const part of reductionParts(node)) visit(part, onRead, onAnonymous, inner, 2, seen)
     }
   } else if (node.op === 'const' || node.op === 'reshape') {
     const literal = Array.isArray((node as { value?: unknown }).value)
     if (here > 0 && (node.op === 'reshape' || literal)) onAnonymous(node)
   } else if (isElementwiseNode(node)) {
-    for (const a of argsOf(node)) visit(a, onRead, onAnonymous, bound, here)
+    const bare = bareApplications(node)
+    argsOf(node).forEach((a, i) =>
+      visit(a, onRead, onAnonymous, bound, here || (bare?.has(i) ? 1 : 0), seen),
+    )
   }
 }
 
@@ -161,7 +177,7 @@ export function shapedReads(
   return found
 }
 
-function readsOf(expr: Expression): Read[] {
+function readsOf(expr: Expression, owner: object): Read[] {
   const out: Read[] = []
   visit(
     expr,
@@ -169,6 +185,8 @@ function readsOf(expr: Expression): Read[] {
     (node) => {
       throw new ElementwiseLiftRefusal(`an application reads an anonymous array (\`${node.op}\`)`)
     },
+    NONE,
+    bareApplications(owner)?.has('rhs') ? 1 : 0,
   )
   return out
 }
@@ -198,10 +216,12 @@ function unionAxes(reads: readonly Read[], shapes: Shapes): string[] {
  */
 export function freshLoops(exprs: readonly Expression[], n: number): string[] {
   const used = new Set<string>()
+  const seen = new Set<ExpressionNode>()
   const collect = (expr: Expression): Expression => {
     if (typeof expr === 'string') used.add(expr)
     const node = asNode(expr)
-    if (node === undefined) return expr
+    if (node === undefined || seen.has(node)) return expr
+    seen.add(node)
     for (const symbol of outputSymbols(node)) used.add(symbol)
     for (const [symbol, spec] of Object.entries(rangesOf(node))) {
       used.add(symbol)
@@ -240,6 +260,7 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
   const gather = (array: Expression, shape: string[]): ExpressionNode =>
     ({ op: 'index', args: [array, ...loopsOf(shape)] }) as ExpressionNode
 
+  const memo = new Map<ExpressionNode, Map<string, Expression>>()
   const read = (expr: Expression, bound: ReadonlySet<string>, inside: boolean): Expression => {
     if (typeof expr === 'string') {
       const shape = bound.has(expr) ? undefined : shapes.get(expr)
@@ -247,6 +268,21 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
     }
     const node = asNode(expr)
     if (node === undefined) return expr
+    const key = context(bound, Number(inside))
+    let results = memo.get(node)
+    if (!results) memo.set(node, (results = new Map()))
+    const known = results.get(key)
+    if (known !== undefined) return known
+    const result = rewrite(node, bound, inside)
+    results.set(key, result)
+    return result
+  }
+
+  const rewrite = (
+    node: ExpressionNode,
+    bound: ReadonlySet<string>,
+    inside: boolean,
+  ): Expression => {
     const origin = templateOrigin(node)
     const applied = inside || origin !== undefined
     // An unread parameter's dropped binding is read at the cell like every
@@ -254,9 +290,9 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
     for (const shape of origin?.dead ?? []) loopsOf(shape)
 
     const produced = producerAxes(node)
-    if (produced !== undefined) return gather(expr, produced)
+    if (produced !== undefined) return gather(node, produced)
     if (node.op === 'index') {
-      if (!applied) return expr
+      if (!applied) return node
       const [base, ...subscripts] = argsOf(node)
       return {
         ...node,
@@ -264,7 +300,7 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
       } as ExpressionNode
     }
     if (node.op === 'faq') {
-      if (!applied || !isReduction(node)) return expr
+      if (!applied || !isReduction(node)) return node
       const inner = boundBy(node, bound)
       const { expr: body, filter } = node as { expr?: Expression; filter?: Expression }
       return {
@@ -273,7 +309,7 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
         ...(filter === undefined ? {} : { filter: read(filter, inner, true) }),
       } as ExpressionNode
     }
-    if (!isElementwiseNode(node)) return expr
+    if (!isElementwiseNode(node)) return node
     return { ...node, args: argsOf(node).map((a) => read(a, bound, applied)) } as ExpressionNode
   }
 
@@ -327,8 +363,8 @@ export function liftElementwiseApplications(flat: FlattenedSystem): void {
   let equations: FlattenedEquation[]
   let ics: Expression[]
   try {
-    const reads = flat.equations.map((eq) => readsOf(eq.rhs))
-    const icReads = flat.fieldIcs.map((ic) => readsOf(ic.expr))
+    const reads = flat.equations.map((eq) => readsOf(eq.rhs, eq))
+    const icReads = flat.fieldIcs.map((ic) => readsOf(ic.expr, ic))
     const defs = new Map<string, Read[]>()
     flat.equations.forEach((eq, i) => {
       if (typeof eq.lhs !== 'string' || defs.has(eq.lhs)) return

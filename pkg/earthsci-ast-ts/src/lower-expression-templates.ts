@@ -84,7 +84,12 @@ import { lowerEnumOpsForFile } from './lower-enums.js'
 import { wireOldSpellings } from './old-spellings.js'
 import { isCoreOp } from './op-registry.js'
 import { shapedReads } from './elementwise-lift.js'
-import { carryTemplateOrigin, markTemplateOrigin, type TemplateOrigin } from './template-origin.js'
+import {
+  carryTemplateOrigin,
+  markBareApplications,
+  markTemplateOrigin,
+  type TemplateOrigin,
+} from './template-origin.js'
 import { unreadParams } from './validate/operator-param-checks.js'
 import type { Expression } from './types.js'
 import {
@@ -806,6 +811,18 @@ function expandAllNode(
         const rv = expandAllNode(node[k], templates, scope, shapeEnv, memo)
         if (rv !== node[k]) changed = true
         out[k] = rv
+      }
+      if (changed && shapeEnv !== undefined) {
+        const positions = new Set<number | 'rhs'>()
+        if (isObject(node.rhs) && node.rhs.op === APPLY_OP && typeof out.rhs === 'string')
+          positions.add('rhs')
+        const args = out.args
+        if (Array.isArray(node.args) && Array.isArray(args)) {
+          node.args.forEach((a, i) => {
+            if (isObject(a) && a.op === APPLY_OP && typeof args[i] === 'string') positions.add(i)
+          })
+        }
+        if (positions.size) markBareApplications(out, positions)
       }
       res = changed ? carryTemplateOrigin(node, out) : node
     }
@@ -2334,8 +2351,7 @@ export function expandDocument<T extends object>(loaded: T): T {
 /**
  * {@link expandDocument} for the typed load, whose flatten needs to know what
  * came from an application (esm-spec §9.6.11): the root of each expansion is
- * marked with its {@link TemplateOrigin}. A coupling `transform` is not a
- * component expression, and its expansions are not marked.
+ * marked with its {@link TemplateOrigin}. Coupling transforms use qualified names.
  */
 export function expandLoadedDocument<T extends object>(loaded: T): T {
   return expandComponents(loaded, true)
@@ -2347,6 +2363,7 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
 
   // Capture each component's named registry BEFORE stripping the blocks.
   const compNamed = new Map<string, Templates>()
+  const qualified: ShapeEnv = {}
   for (const compKind of COMP_KINDS) {
     const comps = root[compKind]
     if (!isObject(comps)) continue
@@ -2364,6 +2381,9 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
       const named = compNamed.get(`${compKind}\u0000${cname}`)!
       const scope = `${compKind}.${cname}`
       const shapeEnv = mark ? componentShapeEnv(comp) : undefined
+      if (shapeEnv && Array.isArray(root.coupling)) {
+        for (const [name, shape] of Object.entries(shapeEnv)) qualified[`${cname}.${name}`] = shape
+      }
       for (const k of Object.keys(comp)) {
         if (k === 'operators' || k === 'operator_imports') continue
         comp[k] = expandAllNode(comp[k], named, `${scope}.${k}`, shapeEnv)
@@ -2385,7 +2405,12 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
         compNamed.get(`models\u0000${receiver}`) ??
         compNamed.get(`reaction_systems\u0000${receiver}`)
       if (!named) continue
-      entry.transform = expandAllNode(entry.transform, named, `coupling[${i}].transform`)
+      entry.transform = expandAllNode(
+        entry.transform,
+        named,
+        `coupling[${i}].transform`,
+        mark ? qualified : undefined,
+      )
     }
   }
 

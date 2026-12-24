@@ -4,8 +4,8 @@
  * `elementwise-lift.ts`) applies only to what came from one, so the load marks
  * the root of each expansion. The marks are kept beside the nodes, not in them, so
  * a loaded document is plain data; a walk that rebuilds a node carries its mark
- * with {@link carryTemplateOrigin}. An expansion that is a bare name or a number
- * has no node to mark; it holds nothing to lift.
+ * with {@link carryTemplateOrigin}. A bare name has no identity, so its
+ * containing equation or operator records the applied position instead.
  */
 
 export interface TemplateOrigin {
@@ -15,6 +15,16 @@ export interface TemplateOrigin {
    * the cell too (esm-spec §9.6.11).
    */
   dead: string[][]
+}
+
+const bare = new WeakMap<object, ReadonlySet<number | 'rhs'>>()
+
+export function markBareApplications(node: object, positions: Set<number | 'rhs'>): void {
+  bare.set(node, positions)
+}
+
+export function bareApplications(node: object): ReadonlySet<number | 'rhs'> | undefined {
+  return bare.get(node)
 }
 
 const origins = new WeakMap<object, TemplateOrigin>()
@@ -42,6 +52,8 @@ export function markTemplateOrigin(root: object, origin: TemplateOrigin): object
 
 /** Give `to`, a rebuilt copy of `from`, the origin `from` carries. */
 export function carryTemplateOrigin<T extends object>(from: object, to: T): T {
+  const positions = bare.get(from)
+  if (positions) bare.set(to, positions)
   const origin = origins.get(from)
   if (origin !== undefined) origins.set(to, origin)
   return to
