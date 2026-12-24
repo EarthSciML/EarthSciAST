@@ -1000,6 +1000,18 @@ func resolveTemplateMachinery(view map[string]any, orders map[string][]string,
 			return false, newETErr(CodeTemplateImportUnknownName,
 				fmt.Sprintf("loader API binds metaparameter(s) %s which neither this document nor any document it mounts declares (esm-spec §9.7.6)", strings.Join(unknown, ", ")))
 		}
+		// A root document has no enclosing scope to close an axis it cannot size,
+		// so a `size` naming a metaparameter nothing declares is refused here too
+		// (§4.7, §9.7.6). A mounted leaf's stays symbolic for its host to close.
+		if isets, ok := view["index_sets"].(map[string]any); ok && !opts.mountedLeaf {
+			sizes := newOrderedMap()
+			for _, n := range orderedKeysOf(isets, orders["/index_sets"]) {
+				sizes.set(n, isets[n])
+			}
+			if err := foldIndexSetSizes(sizes, "document", true); err != nil {
+				return false, err
+			}
+		}
 		return false, nil
 	}
 	if orders == nil {
@@ -1058,6 +1070,23 @@ func resolveTemplateMachinery(view map[string]any, orders map[string][]string,
 	// --- §9.7.6 name-collision check: no shadowing of visible names ---
 	if err := checkMetaparamNameCollisions(view, topTemplates, docMeta, docIsets); err != nil {
 		return false, err
+	}
+
+	if isLibrary {
+		// Without loader-API bindings the load is generic: the library's
+		// metaparameters stay open (§9.7.6), and a size that names one is not
+		// checked until it folds at a binding site.
+		var env map[string]int64
+		if len(metaparameters) > 0 {
+			env = values
+		}
+		closed := make(map[string]any, docIsets.len())
+		for n, d := range docIsets.m {
+			closed[n] = foldMountContribution(d, env)
+		}
+		if err := rejectNegativeIndexSetSizes(closed); err != nil {
+			return false, err
+		}
 	}
 
 	// --- expression-position substitution of the closed values ---

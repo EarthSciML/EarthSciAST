@@ -1433,8 +1433,9 @@ function checkAndReport(
 }
 
 /**
- * Emit an `unparseable_unit` finding for every model variable whose declared
- * `units` string names no real unit.
+ * Emit an `unparseable_unit` finding for every declaration of a component (a
+ * model's variables, a reaction system's species and parameters) whose `units`
+ * string names no real unit.
  *
  * This is what remains of the old `buildCoordinateBindings` after the bespoke
  * gradient-units rule was removed. Open-tier rewrite-target ops (`integral`, user
@@ -1447,28 +1448,34 @@ function checkAndReport(
  * pass ({@link addBinding}) walks only top-level `file.models` /
  * `file.reaction_systems`, this per-COMPONENT pass — reached for every visited
  * component INCLUDING inline subsystems (`forEachComponent(recurse:true)`) — is
- * the only place an inline subsystem variable's unparseable declaration is
- * caught. For a top-level model both passes raise the finding at the same JSON
+ * the only place an unparseable declaration in an inline subsystem is
+ * caught. For a top-level component both passes raise the finding at the same JSON
  * Pointer and {@link dedupeUnparseable} collapses the pair to one defect / one
  * error. An unparseable unit is a defect in the FILE (a HARD ERROR — see
- * {@link UnitWarning.code}). Parameters live in `variables` (type `parameter`)
- * so they are covered by the same loop.
+ * {@link UnitWarning.code}).
  */
-function reportUnparseableVariableUnits(
-  model: Model,
+function reportUnparseableUnits(
+  component: Model | ReactionSystem,
   warnings: UnitWarning[],
   location: string,
 ): void {
-  for (const [name, variable] of Object.entries(model.variables ?? {})) {
-    if (!variable.units) continue
-    if (tryParseUnit(variable.units) !== null) continue
-    warnings.push({
-      message: `Unit string '${variable.units}' is not a recognised unit`,
-      code: ERROR_CODES.UNPARSEABLE_UNIT,
-      location: `${location}/variables/${pointerToken(name)}`,
-      variable: name,
-      units: variable.units,
-    })
+  const maps: Record<string, Record<string, { units?: string }> | undefined> =
+    'variables' in component
+      ? { variables: component.variables }
+      : 'species' in component
+        ? { species: component.species, parameters: component.parameters }
+        : {}
+  for (const [field, declarations] of Object.entries(maps)) {
+    for (const [name, declaration] of Object.entries(declarations ?? {})) {
+      if (!declaration.units || tryParseUnit(declaration.units) !== null) continue
+      warnings.push({
+        message: `Unit string '${declaration.units}' is not a recognised unit`,
+        code: ERROR_CODES.UNPARSEABLE_UNIT,
+        location: `${location}/${field}/${pointerToken(name)}`,
+        units: declaration.units,
+        variable: name,
+      })
+    }
   }
 }
 
@@ -1505,7 +1512,7 @@ function sharedUnitBindings(file: EsmFile, warnings: UnitWarning[]): Map<string,
             speciesName,
             species.units,
             warnings,
-            `/reaction_systems/${systemName}/species/${speciesName}`,
+            `/reaction_systems/${pointerToken(systemName)}/species/${pointerToken(speciesName)}`,
           )
         }
       }
@@ -1516,7 +1523,7 @@ function sharedUnitBindings(file: EsmFile, warnings: UnitWarning[]): Map<string,
             paramName,
             param.units,
             warnings,
-            `/reaction_systems/${systemName}/parameters/${paramName}`,
+            `/reaction_systems/${pointerToken(systemName)}/parameters/${pointerToken(paramName)}`,
           )
         }
       }
@@ -1536,18 +1543,10 @@ function sharedUnitBindings(file: EsmFile, warnings: UnitWarning[]): Map<string,
  * and a reaction system's `constraint_equations`; models additionally have
  * their `observed` variable expressions checked.
  *
- * BINDINGS: the shared top-level environment (top-level models' variables +
- * reaction systems' species/parameters, bare first-wins) is used
- * for EVERY component, including subsystems. Subsystem-local declarations are
- * deliberately NOT added, so a name defined only inside a subsystem stays an
- * "Unknown variable" and keeps the mismatch-suppression in `checkAndReport`.
- * This is the conservative scope required to broaden coverage without
- * introducing cross-language divergence: binding a subsystem's own variables
- * would un-suppress equation-level mismatches for nondimensionalized subsystem
- * ODEs (e.g. `D(u,t) = k*u` with a dimensionless `u`), which the other bindings
- * — none of which run a full per-equation dimensional check — never flag. A
- * top-level reaction system's `constraint_equations` still resolve fully,
- * because that system's species/parameters ARE in the shared environment.
+ * BINDINGS: each component is typed with its own declarations over the shared
+ * top-level environment, plus its scoped references ({@link
+ * withOwnDeclarations}, {@link withScopedReferenceUnits}). An inline subsystem
+ * is typed exactly as a top-level component is (esm-spec §4.8.4).
  *
  * OPEN-TIER OPS: `integral` and any user op are ordinary open-tier rewrite-target ops with NO dimensional rule
  * (esm-spec §4.2 / §4.8.3 "any other op"): their dimension is UNDETERMINABLE
@@ -1561,12 +1560,6 @@ function sharedUnitBindings(file: EsmFile, warnings: UnitWarning[]): Map<string,
 export function validateUnits(file: EsmFile): UnitWarning[] {
   const warnings: UnitWarning[] = []
 
-  // Shared binding environment: top-level models' variables + reaction systems'
-  // species/parameters, bare first-wins (scoped keys are added per component by
-  // `withScopedReferenceUnits`). This is the ONLY bare-name
-  // environment — subsystem-local declarations are never added (see the
-  // docstring's BINDINGS note), so a subsystem-only name stays unbound and its
-  // equation-level mismatch is suppressed.
   const unitBindings = sharedUnitBindings(file, warnings)
 
   // Reaction-rate / stoichiometry dimensional check lives in validate.ts
@@ -1599,29 +1592,22 @@ export function validateUnits(file: EsmFile): UnitWarning[] {
       // `forEachEquation` walks whichever is present).
       const equationsKey = visit.kind === 'models' ? 'equations' : 'constraint_equations'
 
-      // Components share `unitBindings`, but a BARE name inside this component's
-      // equations means THIS component's declaration (see
-      // {@link bindingsForComponent}); subsystem-local names stay unbound (see
-      // the docstring's BINDINGS note), preserving the legacy
-      // mismatch-suppression.
       // A scoped reference — into a subsystem or a top-level component, mounted
       // by `{ref}` or written inline — has the units its target declares
       // (esm-spec §4.8.4, EarthSciAST#414); leaving it unbound skipped every
       // check across a mount edge.
       const bindings = withScopedReferenceUnits(
-        bindingsForComponent(unitBindings, scopedName, component),
+        withOwnDeclarations(unitBindings, component),
         file,
         component,
         scopedTopLevel,
       )
 
-      // Flag any unparseable variable-unit declarations in this component. For
+      // Flag any unparseable unit declarations in this component. For
       // an INLINE SUBSYSTEM this is the only pass that sees them — the top-level
       // binding loop above walks only top-level components — and
       // `dedupeUnparseable` collapses the top-level overlap with `addBinding`.
-      if ('variables' in component) {
-        reportUnparseableVariableUnits(component, warnings, location)
-      }
+      reportUnparseableUnits(component, warnings, location)
 
       forEachEquation(component, (equation, index) => {
         // Report AT THE EQUATION, not at the enclosing component: the shared
@@ -1689,7 +1675,7 @@ export function validateUnits(file: EsmFile): UnitWarning[] {
           const observedExpr = observedDefs.get(varName)
           if (observedExpr !== undefined) {
             const expression = observedExpr
-            const varLocation = `${location}/variables/${varName}`
+            const varLocation = `${location}/variables/${pointerToken(varName)}`
             checkAndReport(
               warnings,
               varLocation,
@@ -1940,45 +1926,15 @@ function dedupeUnparseable(warnings: UnitWarning[]): UnitWarning[] {
 }
 
 /**
- * The binding view used to check ONE top-level component: the shared
- * environment, with every BARE name this component declares rebound to THIS
- * component's own units.
+ * The binding view used to check ONE component, top-level or inline subsystem
+ * (esm-spec §4.8.4, §4.8.6): `shared` with every bare name `component` declares
+ * (a model's `variables`, a reaction system's `species` and `parameters`)
+ * rebound to its own units; an unparseable declaration leaves the name unbound.
+ * Returns `shared` itself when the component declares no units.
  *
- * The shared table publishes each declaration, first-writer-wins, under its bare
- * name (`B`). That is a single flat namespace across the whole file, so when two models
- * both declare `B`, one model's units silently answered for the other's. That is
- * not a hypothetical: in `tests/valid/units_dimensional_analysis.esm`,
- * `ElectromagneticFields.B` reached the table first, so `ChemicalKinetics`' rate
- * equation `D(C) = k_bimolecular * A * B` resolved `B` to the OTHER model's `B`
- * and was reported as a dimensional mismatch — a false positive with no defect
- * anywhere in the file.
- *
- * A bare name inside a component's equations means that component's own
- * declaration. Rebinding is done per component rather than by removing the bare
- * keys, because a bare name that this component does NOT declare must still
- * resolve against the shared table (that is how a subsystem sees its parent's
- * variables, and how cross-model references keep working).
- *
- * SUBSYSTEMS are deliberately left on the shared table untouched — see the
- * BINDINGS note on {@link validateUnits}. Binding a subsystem's own declarations
- * would un-suppress mismatches the other bindings never flag, which is a
- * separate (and cross-language) decision from fixing the collision above.
- */
-function bindingsForComponent(
-  shared: Map<string, ParsedUnit>,
-  scopedName: string,
-  component: unknown,
-): Map<string, ParsedUnit> {
-  // A dotted scopedName is an inline subsystem.
-  if (scopedName.includes('.')) return shared
-  return withOwnDeclarations(shared, component)
-}
-
-/**
- * `shared` with every bare name `component` declares (a model's `variables`, a
- * reaction system's `species` and `parameters`) rebound to its own units; an
- * unparseable declaration leaves the name unbound. Returns `shared` itself
- * when the component declares no units.
+ * The shared table publishes each top-level declaration under its bare name,
+ * first writer wins, so without the rebinding one model's `B` would answer for
+ * another's (`tests/valid/units_dimensional_analysis.esm`).
  */
 function withOwnDeclarations(
   shared: Map<string, ParsedUnit>,
@@ -2472,11 +2428,9 @@ function siteVerdict(
  * Both rules type a site in the §4.8.6 environment: the component's own
  * declarations over the shared top-level environment, plus scoped references;
  * a rate against its system's own species and parameters, as
- * `validateReactionRateUnits` does. A site the current rule fails there carries
- * no warning. Nor does one {@link validateUnits} already reports: it types an
- * inline subsystem's equations with its own declarations left unbound (see
- * BINDINGS there), so for those sites the validator's own verdict is checked
- * too. The warnings never make a document invalid.
+ * `validateReactionRateUnits` does. A site the current rule fails, which
+ * {@link validateUnits} reports, carries no warning. The warnings never make a
+ * document invalid.
  */
 export function dimensionlessLiteralWarnings(file: EsmFile): UnitWarning[] {
   const out: UnitWarning[] = []
@@ -2496,30 +2450,15 @@ export function dimensionlessLiteralWarnings(file: EsmFile): UnitWarning[] {
 
   /**
    * Judge one site and record the warning when only the dimensionless-literal
-   * rule fails it. `env` is the §4.8.6 environment; `validatorEnv` the one
-   * the validator types the site in, or `null` when the validator does not
-   * check the site.
+   * rule fails it. `env` is the §4.8.6 environment.
    */
-  const site = (
-    pointer: string,
-    exprs: unknown[],
-    check: Check,
-    env: Map<string, ParsedUnit>,
-    validatorEnv: Map<string, ParsedUnit> | null,
-  ) => {
+  const site = (pointer: string, exprs: unknown[], check: Check, env: Map<string, ParsedUnit>) => {
     const literals = nonzeroLiterals(exprs)
     // With no nonzero literal the two rules type the site identically.
     if (literals.length === 0) return
     const found = siteVerdict(() => check(env, candidate))
     if (found === null) return
     if (siteVerdict(() => check(env, current)) !== null) return
-    if (
-      validatorEnv !== null &&
-      validatorEnv !== env &&
-      siteVerdict(() => check(validatorEnv, current)) !== null
-    ) {
-      return
-    }
     out.push({
       message:
         `${pointer}: with bare numeric literals read as dimensionless (esm-spec §4.8.6), ` +
@@ -2531,12 +2470,7 @@ export function dimensionlessLiteralWarnings(file: EsmFile): UnitWarning[] {
     })
   }
 
-  const equations = (
-    pointer: string,
-    list: unknown,
-    env: Map<string, ParsedUnit>,
-    validatorEnv: Map<string, ParsedUnit> | null,
-  ) => {
+  const equations = (pointer: string, list: unknown, env: Map<string, ParsedUnit>) => {
     if (!Array.isArray(list)) return
     ;(list as Array<Equation | null | undefined>).forEach((equation, i) => {
       if (!equation) return
@@ -2545,48 +2479,34 @@ export function dimensionlessLiteralWarnings(file: EsmFile): UnitWarning[] {
         [equation.lhs, equation.rhs],
         (bindings, options) => checkEquationUnits(equation, bindings, options),
         env,
-        validatorEnv,
       )
     })
   }
 
-  // `scopedName` is dotted below the top level, as `forEachComponent` composes
-  // it, so `bindingsForComponent` gives the validator's environment.
   const walkSubsystems = (
     pointer: string,
-    scopedName: string,
     component: unknown,
-    walk: (pointer: string, scopedName: string, sub: unknown) => void,
+    walk: (pointer: string, sub: unknown) => void,
   ) => {
     const subs = (component as { subsystems?: Record<string, unknown> }).subsystems
     for (const [name, sub] of Object.entries(subs ?? {})) {
       if (sub === null || typeof sub !== 'object' || 'ref' in sub) continue
-      walk(`${pointer}/subsystems/${pointerToken(name)}`, `${scopedName}.${name}`, sub)
+      walk(`${pointer}/subsystems/${pointerToken(name)}`, sub)
     }
   }
 
-  // The §4.8.6 environment and the validator's; the same map at the top level.
-  const environments = (scopedName: string, component: unknown) => {
-    const env = scoped(withOwnDeclarations(shared, component), component)
-    const validatorEnv = scopedName.includes('.')
-      ? scoped(bindingsForComponent(shared, scopedName, component), component)
-      : env
-    return { env, validatorEnv }
-  }
-
-  const walkModel = (pointer: string, scopedName: string, model: unknown): void => {
-    const { env, validatorEnv } = environments(scopedName, model)
+  const walkModel = (pointer: string, model: unknown): void => {
+    const env = scoped(withOwnDeclarations(shared, model), model)
     const m = model as { equations?: unknown; initialization_equations?: unknown }
-    equations(`${pointer}/equations`, m.equations, env, validatorEnv)
-    // The validator does not type initialization equations.
-    equations(`${pointer}/initialization_equations`, m.initialization_equations, env, null)
-    walkSubsystems(pointer, scopedName, model, walkModel)
+    equations(`${pointer}/equations`, m.equations, env)
+    equations(`${pointer}/initialization_equations`, m.initialization_equations, env)
+    walkSubsystems(pointer, model, walkModel)
   }
 
-  const walkReactionSystem = (pointer: string, scopedName: string, system: unknown): void => {
-    const { env, validatorEnv } = environments(scopedName, system)
+  const walkReactionSystem = (pointer: string, system: unknown): void => {
+    const env = scoped(withOwnDeclarations(shared, system), system)
     const rs = system as ReactionSystem
-    equations(`${pointer}/constraint_equations`, rs.constraint_equations, env, validatorEnv)
+    equations(`${pointer}/constraint_equations`, rs.constraint_equations, env)
     const rateEnv = scoped(reactionSystemUnitBindings(rs), system)
     ;(rs.reactions ?? []).forEach((reaction, i) => {
       const rate = reaction?.rate
@@ -2599,19 +2519,18 @@ export function dimensionlessLiteralWarnings(file: EsmFile): UnitWarning[] {
           mismatch: null,
         }),
         rateEnv,
-        rateEnv,
       )
     })
-    walkSubsystems(pointer, scopedName, system, walkReactionSystem)
+    walkSubsystems(pointer, system, walkReactionSystem)
   }
 
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (isReferenceStub(model)) continue
-    walkModel(`/models/${pointerToken(name)}`, name, model)
+    walkModel(`/models/${pointerToken(name)}`, model)
   }
   for (const [name, system] of Object.entries(file.reaction_systems ?? {})) {
     if (isReferenceStub(system)) continue
-    walkReactionSystem(`/reaction_systems/${pointerToken(name)}`, name, system)
+    walkReactionSystem(`/reaction_systems/${pointerToken(name)}`, system)
   }
   return out
 }

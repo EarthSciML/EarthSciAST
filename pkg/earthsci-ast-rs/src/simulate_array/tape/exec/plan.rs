@@ -225,7 +225,7 @@ fn dy_written(prog: &TapeProgram, ins: &Instr, dy_home: &[usize]) -> Option<(usi
             let sv = &prog.state_vars[w.var as usize];
             Some((
                 sv.flat_offset,
-                sv.flat_offset + sv.shape.iter().product::<usize>().max(1),
+                sv.flat_offset + sv.shape.iter().product::<usize>(),
             ))
         }
         _ => None,
@@ -239,7 +239,7 @@ fn fused_out(prog: &TapeProgram, s: SlotId, dy_home: &[usize]) -> (bool, Option<
         Some(&UNSTORED) => (false, None),
         Some(&off) if off != usize::MAX => (
             false,
-            Some((off, off + prog.tables.slots[s as usize].elems().max(1))),
+            Some((off, off + prog.tables.slots[s as usize].elems())),
         ),
         _ => (true, None),
     }
@@ -508,7 +508,7 @@ impl CallPlan {
                 };
                 let ready = |b: usize| last_write[b].max(last_read[b]);
                 let wait = ready(b as usize);
-                let elems = prog.tables.slots[s as usize].elems().max(1);
+                let elems = prog.tables.slots[s as usize].elems();
                 if wait > phase
                     && movable(s)
                     && elems <= MOVE_MAX_ELEMS
@@ -728,7 +728,6 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
     let prog = env.prog;
     while exec.peers.len() + 1 < plan.ways {
         exec.peers.push(Scratch {
-            fregs: vec![0.0; exec.scratch.fregs.len()],
             fscratch: super::fused::FusedScratch::for_peer(prog),
             asm_parts: Vec::new(),
             funcs: Vec::new(),

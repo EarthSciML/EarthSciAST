@@ -667,6 +667,58 @@ end
         @test Array(runl(ConcreteRArray(ul), aux, p, t, (), ConcreteRArray(cells))) == expected[vec(cells)]
     end
 
+    @testset "a definition over mixed ranges is stored in a lane fragment" begin
+        N, n = 5, 4
+        over(k, e, body) = Dict(
+            "op" => "faq", "args" => [], "output_idx" => [k, e],
+            "ranges" => Dict(k => Dict("from" => "cell"), e => [1, n]), "expr" => body
+        )
+        sumover(body) = Dict(
+            "op" => "faq", "args" => [], "semiring" => "sum_product", "output_idx" => [],
+            "ranges" => Dict("m" => [1, n]), "expr" => body
+        )
+        D(v) = merge(_op("D", v), Dict("wrt" => "t"))
+        at_cells(body) = Dict(
+            "op" => "faq", "args" => [], "output_idx" => ["i"],
+            "ranges" => Dict("i" => Dict("from" => "cell")), "expr" => body
+        )
+        doc = Dict(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "Mixed ranges"),
+            "index_sets" => Dict("cell" => Dict("kind" => "interval", "size" => N)),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict(
+                        "u" => Dict("type" => "unknown", "default" => 1.0, "shape" => ["cell"]),
+                        "a" => Dict("type" => "unknown"), "b" => Dict("type" => "unknown"),
+                        "total" => Dict("type" => "unknown")
+                    ),
+                    "equations" => [
+                        Dict("lhs" => "a", "rhs" => over("k", "e", _op("*", _ix("u", "k"), "e"))),
+                        Dict("lhs" => "b", "rhs" => over("k", "j", _op("+", _ix("u", "k"), "j"))),
+                        Dict("lhs" => "total", "rhs" => _op("+", "a", "b")),
+                        Dict(
+                            "lhs" => at_cells(D(_ix("u", "i"))),
+                            "rhs" => at_cells(sumover(_op("*", _op("index", "total", "i", "m"), "m")))
+                        ),
+                    ]
+                )
+            )
+        )
+        prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
+        u = [0.5, -1.25, 2.0, 3.5, 0.75]
+        # total[i, m] = u[i] m + u[i] + m
+        expected = [sum((v * m + v + m) * m for m in 1:n) for v in u]
+        aux, p, t = ConcreteRArray(Float64[]), ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.5)
+        ir = operator_ir(prog; target = Lanes(:cells, ["cell"], 3))
+        @test ir.f.rhs.n_total - ir.f.rhs.n_states == 3 * 3n
+        cells = Int32[4 2 1]
+        ul = u[vec(cells)]
+        @test native_lanes(prog, cells, ul) ≈ expected[vec(cells)] rtol = 1.0e-12
+        lane = emit_fragment(ir)
+        run = Reactant.@compile lane(ConcreteRArray(ul), aux, p, t, (), ConcreteRArray(cells))
+        @test Array(run(ConcreteRArray(ul), aux, p, t, (), ConcreteRArray(cells))) ≈ expected[vec(cells)] rtol = 1.0e-12
+    end
+
     @testset "vector parameters and caller-owned loop" begin
         prob = fragment_problem()
         ir = operator_ir(prob)

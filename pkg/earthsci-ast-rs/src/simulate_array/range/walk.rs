@@ -219,14 +219,14 @@ fn mentions_any(e: &Expr, names: &[String]) -> bool {
     }
 }
 
-fn region_box(region: &[[RegionBound; 2]]) -> Option<Vec<(i64, i64)>> {
+pub(super) fn region_box(region: &[[RegionBound; 2]]) -> Option<Vec<(i64, i64)>> {
     region
         .iter()
         .map(|r| crate::types::region_bounds(r).map(|[lo, hi]| (lo, hi)))
         .collect()
 }
 
-fn faq_ranges(node: &ExpressionNode, names: &[String]) -> Option<Vec<(i64, i64)>> {
+pub(super) fn faq_ranges(node: &ExpressionNode, names: &[String]) -> Option<Vec<(i64, i64)>> {
     let ranges = node.ranges.as_ref()?;
     names
         .iter()
@@ -239,7 +239,7 @@ fn faq_ranges(node: &ExpressionNode, names: &[String]) -> Option<Vec<(i64, i64)>
         .collect()
 }
 
-fn contracted_of(node: &ExpressionNode) -> Vec<String> {
+pub(super) fn contracted_of(node: &ExpressionNode) -> Vec<String> {
     let out_idx: &[String] = node.output_idx.as_deref().unwrap_or(&[]);
     let mut c: Vec<String> = node
         .ranges

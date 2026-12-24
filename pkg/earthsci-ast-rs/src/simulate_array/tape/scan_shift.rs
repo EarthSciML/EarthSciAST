@@ -329,6 +329,7 @@ fn is_total(
 fn same_src(prog: &TapeProgram, defs: &DefUse, a: SrcRef, b: SrcRef, depth: u32) -> bool {
     match (a, b) {
         (SrcRef::State(x), SrcRef::State(y)) => x == y,
+        (SrcRef::Const(x), SrcRef::Const(y)) => x == y,
         (SrcRef::Slot(x), SrcRef::Slot(y)) => same_slot(prog, defs, x, y, depth),
         _ => false,
     }

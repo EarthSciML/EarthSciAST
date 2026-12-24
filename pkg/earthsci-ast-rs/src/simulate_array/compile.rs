@@ -926,7 +926,7 @@ impl ArrayCompiled {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        compiled.built_variables.bound_inputs = flat.metadata.bound_inputs.clone();
+        compiled.built_variables.set_coupled(flat);
         compiled.runtime_mode = RuntimeMode::of(compiler);
         Ok(compiled)
     }
@@ -1169,7 +1169,7 @@ impl ArrayCompiled {
             declared_names,
             built_variables: BuiltVariables {
                 shapes: std::sync::Arc::new(shapes),
-                bound_inputs: Default::default(),
+                ..Default::default()
             },
             forcing: Rc::new(RefCell::new(HashMap::new())),
             data_fed,
@@ -1476,11 +1476,8 @@ fn classify_model(
     // (0a) Reject an implicit equation: this runtime has no algebraic
     // solve, and every stage below would skip the equation, leaving the
     // unknown at its initial value.
-    if let Some(eq) = crate::compile_error::first_implicit_equation(&model.equations) {
-        return Err(crate::compile_error::implicit_equation_refusal(
-            crate::compile_error::ARRAY_EVALUATOR,
-            eq,
-        ));
+    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model, None) {
+        return Err(refusal);
     }
 
     // (0a′) Reject an unknown carrying BOTH a derivative equation and a
@@ -2897,7 +2894,7 @@ pub(crate) fn inline_parameter_arrays(
             let (Some(want), Some(scalar)) = (want, default.as_scalar()) else {
                 continue;
             };
-            let n = want.iter().copied().product::<usize>().max(1);
+            let n = want.iter().copied().product::<usize>();
             (want, vec![scalar; n])
         };
         let prec = crate::precision::active();
@@ -3270,7 +3267,7 @@ fn build_slot_tables(
             Some(Err(e)) => return Err(inline_shape_mismatch(format!("state '{name}'"), e)),
             _ => StateDefault::Scalar(var.and_then(|v| v.default_scalar())),
         };
-        let total = shape.iter().copied().product::<usize>().max(1);
+        let total = shape.iter().copied().product::<usize>();
         state_defaults.push(default);
         var_shapes.insert(
             name.clone(),
@@ -4265,9 +4262,23 @@ fn build_rhs_rules(
             }
             continue;
         }
-        // Otherwise: algebraic equation (or something we don't support).
-        // If the LHS is algebraic for an eliminated variable it was
-        // already consumed above; ignore here.
+        // A derivative in neither form has no rule, and its state would hold
+        // its initial value without a word.
+        if matches!(
+            crate::classification::lhs_form_ref(&eq.lhs),
+            crate::classification::LhsFormRef::Derivative(_)
+        ) {
+            return Err(
+                crate::compile_error::unbound_subscript_refusal(eq, model, None).unwrap_or_else(
+                    || CompileError::UnsupportedConstruct {
+                        construct: "derivative equation",
+                        evaluator: crate::compile_error::ARRAY_EVALUATOR,
+                        detail: format!("`{eq}`"),
+                    },
+                ),
+            );
+        }
+        // Otherwise: an algebraic equation, consumed above.
     }
 
     cover_held_at_ic_slots(held_at_ic, var_shapes, &mut covered_slots);
@@ -4454,7 +4465,7 @@ fn lower_wholearray_producer_lift(
     let lhs_idx_exprs: Vec<Expr> = loops.iter().map(|l| Expr::Variable(l.clone())).collect();
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, false)?;
     let body = index_array_leaves_by_loops(rhs, array_axes, Some(&plan), &loops, producers);
-    let total = shape.shape.iter().copied().product::<usize>().max(1);
+    let total = shape.shape.iter().copied().product::<usize>();
     covered_slots.insert_range(shape.flat_offset, total);
     rhs_rules.push(RhsRule::ArrayLoop {
         var_name: var.clone(),
@@ -4498,7 +4509,7 @@ fn lower_wholearray_percell(
     rhs_rules: &mut Vec<RhsRule>,
 ) -> Result<(), CompileError> {
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, true)?;
-    let total = shape.shape.iter().copied().product::<usize>().max(1);
+    let total = shape.shape.iter().copied().product::<usize>();
     if wholearray_body_loops_as_percell(rhs, array_axes, var_shapes) {
         let ndim = shape.shape.len();
         let loops: Vec<String> = (0..ndim).map(|d| format!("_lp{d}_{var}")).collect();
@@ -4556,7 +4567,7 @@ fn cover_held_at_ic_slots(
 ) {
     for name in held_at_ic {
         if let Some(vs) = var_shapes.get(name) {
-            let total = vs.shape.iter().copied().product::<usize>().max(1);
+            let total = vs.shape.iter().copied().product::<usize>();
             covered_slots.insert_range(vs.flat_offset, total);
         }
     }
@@ -6917,7 +6928,7 @@ pub(super) fn infer_shapes(
         let shape: Vec<usize> = mins
             .iter()
             .zip(maxes.iter())
-            .map(|(lo, hi)| (hi - lo + 1).max(1) as usize)
+            .map(|(lo, hi)| (hi - lo + 1).max(0) as usize)
             .collect();
         out.insert(name_s, shape);
     }

@@ -20,6 +20,8 @@ __all__ = [
     "default_forcing_set",
     "select",
     "halo",
+    "element_reads",
+    "reads_at_cells",
     "restrict",
     "lanes",
     "cell_program",
@@ -57,6 +59,16 @@ def select(prog: Any, *, writes: Any = "all", terms: Any = "all") -> Any:
 def halo(op: Any, dec: Any) -> Any:
     """The halo report of ``op`` along ``dec``. Raises ``compiler_unavailable``."""
     raise _unavailable("halo")
+
+
+def element_reads(op: Any) -> Any:
+    """The elements each output element reads. Raises ``compiler_unavailable``."""
+    raise _unavailable("element_reads")
+
+
+def reads_at_cells(reads: Any, sets: Any, cells: Any) -> Any:
+    """The elements a list of cells reads. Raises ``compiler_unavailable``."""
+    raise _unavailable("reads_at_cells")
 
 
 def restrict(op: Any, dec: Any, *, owned: Any, storage: Any) -> Any:

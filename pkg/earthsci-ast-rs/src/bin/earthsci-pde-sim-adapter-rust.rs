@@ -126,7 +126,7 @@ fn rhs_at_probes(prob: &EsmProblem, fx: &Value) -> Result<Value, String> {
     // in the program's layout: `(Problem offset, program offset, length)`.
     let mut blocks = Vec::new();
     for b in prog.state_layout() {
-        let len = b.shape.iter().product::<usize>().max(1);
+        let len = b.shape.iter().product::<usize>();
         let at = names
             .iter()
             .position(|n| var_of(n) == b.name)

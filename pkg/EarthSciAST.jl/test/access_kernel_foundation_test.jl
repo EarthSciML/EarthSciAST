@@ -187,10 +187,11 @@ end
         end
         ca = Dict("conn" => conn)
 
-        f!, u0, p, _, vmap, rep = E.Internal.build(
-            model;
-            initial_conditions = ics, const_arrays = ca
-        )
+        (f!, u0, p, _, vmap, rep), counts = E._with_counts() do
+            E.Internal.build(model; initial_conditions = ics, const_arrays = ca)
+        end
+        # A build of its own tables emits the read's one form, and one nest.
+        @test get(counts, :cg_nest_two_versions, 0) == 0
         @test rep.stats.n_acc_kernels <= 2  # one for the gather and at most one for the held input
         @test count(k -> any(a -> a.kind == E._AK_STATE_TBL_BOX, k.acc), rep.kernels) == 1
         @test [r.tier for r in rep.compiler_report.rules if startswith(r.rule, "D(M.y)[")] == [:affine]

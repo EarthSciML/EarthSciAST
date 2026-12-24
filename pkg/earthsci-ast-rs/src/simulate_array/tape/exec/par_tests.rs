@@ -305,7 +305,7 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
     // Give the initial plan a private box for this output, as the planner
     // can do for a slot sharing storage across tasks.
     initial.slot_off[slot] = initial.slab_len.max(next.slab_len);
-    initial.slab_len = initial.slot_off[slot] + prog.tables.slots[slot].elems().max(1);
+    initial.slab_len = initial.slot_off[slot] + prog.tables.slots[slot].elems();
     ctx.exec.slab.resize(initial.slab_len, 0.0);
     ctx.exec.slot_off.clone_from(&initial.slot_off);
     ctx.exec.plan = Some(initial);
@@ -814,4 +814,65 @@ fn a_batch_of_long_frames_runs_whole_chunks() {
     );
     // A short frame is one piece.
     assert!(pieces(n, 6) <= n + 1);
+}
+
+/// A split fused group's shares borrow their registers from the thread that
+/// runs them: a worker that ran a share for one context runs the same
+/// groups of a second live context in the file it already has, with no new
+/// allocation, through the ordinary split path (`run_split`, `fused_share`).
+#[test]
+fn split_fused_workers_reuse_their_registers_across_contexts() {
+    use super::regfile::take_worker_shares;
+    let me = std::thread::current().id();
+    for path in fixtures() {
+        let opts = ProblemOptions {
+            compiler: Some(Compiler::Native),
+            rhs: Rhs::Always,
+            ..Default::default()
+        };
+        let prob = esm_problem(path.as_path(), (0.0, 1.0), opts).expect("the fixture builds");
+        let c = prob.debug_array_compiled().expect("a right-hand side");
+        let n = c.state_variable_names().len();
+        let state: Vec<f64> = (0..n).map(|k| 1.0 + 0.1 * (k as f64).sin()).collect();
+        let params = c.debug_resolve_params(&HashMap::new());
+        let mut first = c.debug_new_scratch_taped().expect("the tape lowers");
+        let mut second = c.debug_new_scratch_taped().expect("the tape lowers");
+        let mut stats = crate::simulate_array::RhsStats::default();
+        let mut dy = vec![0.0; n];
+        let shares = with_test_pool(|| {
+            force_split(Some(2));
+            take_worker_shares();
+            c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut first, &mut stats);
+            c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut first, &mut stats);
+            let warm = take_worker_shares();
+            // The first context stays alive while the second runs.
+            c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut second, &mut stats);
+            force_split(None);
+            (warm, take_worker_shares())
+        });
+        let (warm, shares) = shares;
+        if warm.is_empty() {
+            continue;
+        }
+        assert!(
+            !shares.is_empty(),
+            "{}: no split fused share ran on a worker for the second context",
+            path.display()
+        );
+        assert!(shares.iter().all(|&(t, _, _)| t != me));
+        assert!(
+            shares.iter().all(|&(_, _, grew)| !grew),
+            "{}: a worker allocated registers again for the second context",
+            path.display()
+        );
+        let warm_files: HashSet<usize> = warm.iter().map(|&(_, p, _)| p).collect();
+        assert!(
+            shares.iter().all(|(_, p, _)| warm_files.contains(p)),
+            "{}: the second context's shares ran in files the first did not use",
+            path.display()
+        );
+        drop(first);
+        return;
+    }
+    panic!("no scaling fixture splits a fused group onto a worker");
 }
