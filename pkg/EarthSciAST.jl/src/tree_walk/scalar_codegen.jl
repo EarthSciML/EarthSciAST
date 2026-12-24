@@ -1326,7 +1326,7 @@ function _scalar_walk_license(
             "would be evaluated as trees by the scalar walker on every " *
             "right-hand-side call. Build with compiler=:interpreter to run it, or " *
             "grow the scalar emitter to cover this construct";
-        probe = _ -> foreach(_sc_check_arity, walked())
+        probe = _ -> _each(_sc_check_arity, walked())
     )
 end
 

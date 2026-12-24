@@ -427,6 +427,9 @@ function _faq_bare_operands!(
     return out
 end
 
+# `string(s)` of an index symbol, a string wherever the document is valid.
+_symbol_string(s) = s isa AbstractString ? String(s) : _dynamic(string, s)::String
+
 function _faq_bare_walk!(found, e::ASTExpr, var_shapes, shaped, bound::Set{String}, visited, opaque)
     (e isa OpExpr && !opaque(e)) || return found
     scopes = get!(() -> Set{String}[], visited, e)
@@ -434,8 +437,8 @@ function _faq_bare_walk!(found, e::ASTExpr, var_shapes, shaped, bound::Set{Strin
     push!(scopes, bound)
     if e.op == "faq"
         bound = copy(bound)
-        e.output_idx === nothing || foreach(s -> push!(bound, string(s)), e.output_idx)
-        e.ranges === nothing || foreach(s -> push!(bound, string(s)), keys(e.ranges))
+        e.output_idx === nothing || _each(s -> push!(bound, _symbol_string(s)), e.output_idx)
+        e.ranges === nothing || _each(s -> push!(bound, _symbol_string(s)), keys(e.ranges))
         for (field, part) in (("expr", e.expr_body), ("filter", e.filter))
             part === nothing && continue
             seen = Set{String}()

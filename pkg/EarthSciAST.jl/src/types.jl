@@ -40,6 +40,20 @@ function _allof(f::F, xs) where {F}
     return true
 end
 
+# `foreach(f, xs)` as a loop: over a document value, which inference knows only
+# as `Any`, `foreach` is inferred through every package's own method of it.
+function _each(f::F, xs) where {F}
+    for x in xs
+        f(x)
+    end
+    return nothing
+end
+
+# `hasproperty(x, name)` and `Array{Float64}(x)` (a dense copy) of a value of
+# unknown type, through a dynamic call (`_dynamic`).
+_has_property(x, name::Symbol) = _dynamic(hasproperty, x, name)::Bool
+_float64_array(x) = _dynamic(Array{Float64}, x)::Array{Float64}
+
 """
     _as_int64(x::Real) -> Union{Int64, Nothing}
 

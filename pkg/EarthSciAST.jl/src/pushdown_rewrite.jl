@@ -213,7 +213,7 @@ function _pd_index_symbols!(out, x)
             _pd_index_symbols!(out, v)
         end
     elseif x isa AbstractVector
-        foreach(v -> _pd_index_symbols!(out, v), x)
+        _each(v -> _pd_index_symbols!(out, v), x)
     end
     return out
 end
@@ -1392,21 +1392,21 @@ function _pd_gather_defn(
         setname::AbstractString, mfactor::AbstractString,
         index_sets, C::AbstractString
     )
+    trailing = String[String(shape[d]) for d in 2:length(shape)]
     decl = Dict{String, Any}(
-        "type" => "unknown",
-        "shape" => Any[setname; Any[String(t) for t in shape[2:end]]...]
+        "type" => "unknown", "shape" => Any[setname, trailing...]
     )
-    syms = String["pd_t" * string(i - 1) for i in 1:(length(shape) - 1)]
+    syms = String["pd_t" * string(i - 1) for i in eachindex(trailing)]
     ranges = Dict{String, Any}("c" => Dict{String, Any}("from" => setname))
-    for (sym, t) in zip(syms, shape[2:end])
-        (index_sets isa AbstractDict && haskey(index_sets, String(t))) || error(
+    for (sym, t) in zip(syms, trailing)
+        (index_sets isa AbstractDict && haskey(index_sets, t)) || error(
             "projection-pushdown desugar: cannot gather '$(F)' onto the derived " *
                 "support set of '$(C)'. Its declared shape is $(shape), whose trailing " *
                 "entry '$(t)' is not a named index set, so the generated gather has no " *
                 "range to iterate it over. Declare the array's trailing axes as index " *
                 "sets, or keep the value off the cell axis."
         )
-        ranges[sym] = Dict{String, Any}("from" => String(t))
+        ranges[sym] = Dict{String, Any}("from" => t)
     end
     defn = Dict{String, Any}(
         "op" => "faq", "output_idx" => Any[Any["c"]; Any[s for s in syms]...],

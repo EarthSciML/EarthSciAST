@@ -1568,7 +1568,7 @@ _tpl_view_memo() = Dict{Set{String}, IdDict{OpExpr, ASTExpr}}()
 
 # `e` with every element read of an array-valued reference an element call
 # and every whole-array use its view. Applied once at the build entry.
-function _tpl_whole_views(tt::_TplTable, e::ASTExpr, scopes = _tpl_view_memo(), bound = Set{String}())
+function _tpl_whole_views(tt::_TplTable, e::ASTExpr, scopes = _tpl_view_memo(), bound::Set{String} = Set{String}())
     e isa OpExpr || return e
     memo = get!(() -> IdDict{OpExpr, ASTExpr}(), scopes, bound)
     r = get(memo, e, nothing)

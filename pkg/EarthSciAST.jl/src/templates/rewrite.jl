@@ -910,7 +910,10 @@ function _explain_unresolved_call(call, registry, shape_env = _EMPTY_SHAPE_ENV):
                 extra = sort!([string(x) for (x, _) in pairs(call) if !(string(x) in ("op", "args"))])
                 push!(lines, "'$name': has no match, so it binds operands only, and the call carries $(join(extra, ", "))")
             else
-                b = Dict{String, Any}(p => a for (p, a) in zip(td.params, args))
+                b = Dict{String, Any}()
+                for i in 1:k
+                    b[td.params[i]] = args[i]
+                end
                 push!(lines, "'$name': its where constraint " * _where_reason(_raw_get(decl, "where"), b, shape_env))
             end
         end
