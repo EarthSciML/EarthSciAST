@@ -133,7 +133,7 @@ impl TileProgram {
         let inner = &*self.inner;
         check_lengths(&inner.blocks, u, aux, du, p, inner.n_params)?;
         check_owner(ws, inner.id)?;
-        check_forcing(forcing, &inner.default_set)?;
+        check_forcing(forcing, inner.default_set.signature())?;
         let nu = inner.blocks.u_len;
         let mut ingress = std::mem::take(&mut ws.ingress);
         let (u, aux, p) = inner.inputs.rounded(&mut ingress, u, aux, p);
@@ -837,6 +837,7 @@ pub(super) fn build(
         makearray_regions_are_clipped: true,
         names: Vec::new(),
         state_ranges: Vec::new(),
+        lane: None,
     };
     let held: HashSet<String> = prog.inner.aux.iter().cloned().collect();
     let mut shell = shell(compiled, var_shapes, clipped.rhs, clipped.observed, held);

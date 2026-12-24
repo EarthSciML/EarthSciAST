@@ -32,12 +32,13 @@
 //!   `"aggregate"` (the pre-1.1.0 spelling, removed at 2.0.0) and `"arrayop"`
 //!   (removed at v0.8.0) are refused by name at load.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
+use crate::binders::{Binders, free_names};
 use crate::compile_error::CompileError;
-use crate::types::{Expr, IndexSet, Model, RangeSpec};
+use crate::types::{Expr, ExpressionNode, IndexSet, Model, RangeSpec, SteppedRange};
 
 /// `max(x, y)` with NaN propagation: a NaN operand, in either position, makes
 /// the result NaN (esm-spec §4.2: IEEE 754-2019 `maximum`, not `maxNum`).
@@ -413,10 +414,11 @@ pub fn is_faq_op(op: &str) -> bool {
 /// Rewrite every `{ "from": <name> }` range reference in `model` against the
 /// document-scoped `index_sets` registry (RFC §5.2). The registry lives on the
 /// top-level document (one registry shared by all models), so it is passed in
-/// explicitly. Operates in
+/// explicitly. A stepped range is lowered to the interval of its positions
+/// (`lower_stepped_ranges`) in the same walk. Operates in
 /// place; call once on an owned model before shape inference and rule building
 /// so every downstream consumer sees only resolved [`RangeSpec::Interval`] /
-/// [`RangeSpec::RaggedDyn`] forms (never an `IndexSetRef`).
+/// [`RangeSpec::RaggedDyn`] forms (never an `IndexSetRef` or a `Strided`).
 ///
 /// Interval/categorical sets resolve to static intervals; a `ragged` contracted
 /// index resolves to a [`RangeSpec::RaggedDyn`] dynamic bound. Errors on an
@@ -503,6 +505,445 @@ pub fn resolve_aggregate_ranges_with_extents(
     }
 }
 
+/// The refusal of a stepped range where its symbol's values cannot be given to
+/// the evaluator: `unsupported_construct` (esm-spec §9.6.6), naming the range.
+pub(crate) fn stepped_range_refusal(sym: &str, range: &SteppedRange, why: &str) -> CompileError {
+    let [start, step, stop] = (*range).into();
+    stepped_refusal(format!("'{sym}': [{start}, {step}, {stop}] ({why})"))
+}
+
+fn stepped_refusal(detail: String) -> CompileError {
+    CompileError::UnsupportedConstruct {
+        construct: crate::compile_error::STEPPED_RANGE,
+        evaluator: crate::compile_error::ARRAY_EVALUATOR,
+        detail,
+    }
+}
+
+/// The refusal of a stepped range that names no finite sequence of values.
+pub(crate) fn unsteppable_range(sym: &str, range: &SteppedRange) -> CompileError {
+    let why = if range.step() == 0 {
+        "a step of 0 never reaches the stop"
+    } else {
+        "it has more values than can be counted"
+    };
+    stepped_range_refusal(sym, range, why)
+}
+
+/// Lower every stepped range of `node` (esm-spec §4.3.1, `[start, step,
+/// stop]`) to the interval `[1, n]` of its positions, reading
+/// `start + (k - 1) * step` wherever the node's children read the symbol `k`,
+/// so that nothing downstream has a step to honour or forget. The positions
+/// are also how an output axis is numbered. A step of 1 needs no rewrite: it is
+/// the interval `[start, stop]`.
+///
+/// The join lowering ([`crate::join::resolve_expr_joins`]) calls this on a node
+/// before it writes the node's key predicate and gate, and the range resolution
+/// on every other node.
+///
+/// # Errors
+///
+/// `unsupported_construct` for a range that names no finite sequence (a step
+/// of 0), and for one whose symbol is the parent of a nested ragged range: the
+/// `of` list names a symbol, so it cannot carry the stepped value.
+pub(crate) fn lower_stepped_ranges(node: &mut ExpressionNode) -> Result<(), CompileError> {
+    let mut stepped: Vec<(String, SteppedRange)> = Vec::new();
+    for (sym, spec) in node.ranges.iter_mut().flatten() {
+        let RangeSpec::Strided(range) = *spec else {
+            continue;
+        };
+        let range = SteppedRange::from(range);
+        *spec = RangeSpec::Interval(match range.unit_interval() {
+            Some(interval) => interval,
+            None => {
+                let n = range
+                    .count()
+                    .ok_or_else(|| unsteppable_range(sym, &range))?;
+                stepped.push((sym.clone(), range));
+                [1, n]
+            }
+        });
+    }
+    if stepped.is_empty() {
+        return Ok(());
+    }
+    // One sorted order, so a refusal names the same range on every run.
+    stepped.sort_by(|a, b| a.0.cmp(&b.0));
+    for (sym, range) in &stepped {
+        let refusal = || {
+            stepped_range_refusal(
+                sym,
+                range,
+                "its symbol is the parent of a ragged range (`of`), which reads the parent by name",
+            )
+        };
+        if node
+            .ranges
+            .iter()
+            .flatten()
+            .any(|(_, r)| names_parent(r, sym))
+        {
+            return Err(refusal());
+        }
+        let value = stepped_value(sym, range);
+        let mut has_ragged_child = false;
+        node.for_each_child_mut(&mut |child| {
+            has_ragged_child |= !replace_symbol(child, sym, &value);
+        });
+        if has_ragged_child {
+            return Err(refusal());
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an operator reference whose binding reads a stepped symbol where the
+/// lowering cannot follow it. A binding is substituted into the definition's
+/// body as it is written (esm-spec §9.6.3 constraint 5), so a name in it that
+/// the body binds again is the body's loop symbol there, and one given to a
+/// parameter the body spells as a literal (the parent of a ragged range) is a
+/// name; neither reads the value [`lower_stepped_ranges`] writes for the symbol
+/// the reference's own site binds.
+pub(crate) fn refuse_stepped_symbols_in_bindings(
+    model: &Model,
+    flat_ics: &[(String, Expr)],
+    operators: &crate::operator_refs::OperatorRegistry,
+) -> Result<(), CompileError> {
+    use crate::binders::for_each_distinct_expr;
+    if operators.is_empty() {
+        return Ok(());
+    }
+    let each_root = |f: &mut dyn FnMut(&Expr)| {
+        let equations = model
+            .equations
+            .iter()
+            .chain(model.initialization_equations.iter().flatten());
+        for eq in equations {
+            f(&eq.lhs);
+            f(&eq.rhs);
+        }
+        flat_ics.iter().for_each(|(_, rhs)| f(rhs));
+        for var in model.variables.values() {
+            var.for_each_expression(&mut |e| f(e));
+        }
+    };
+    let definition_steps = operators.stepped_symbols();
+    if definition_steps.is_empty() {
+        let mut has_steps = false;
+        each_root(&mut |root| {
+            if !has_steps {
+                for_each_distinct_expr(root, &mut |e| {
+                    if let Expr::Operator(node) = e {
+                        has_steps |= node
+                            .ranges
+                            .iter()
+                            .flatten()
+                            .any(|(_, r)| r.stepped().is_some());
+                    }
+                });
+            }
+        });
+        if !has_steps {
+            return Ok(());
+        }
+    }
+    // Inspect specialized but still unlowered bodies, so a range whose
+    // step is a literal parameter has the step supplied by this call.
+    let instances = crate::operator_refs::Instances::new(operators.clone());
+
+    fn is_stepped(node: &ExpressionNode, sym: &str) -> bool {
+        node.ranges
+            .as_ref()
+            .and_then(|ranges| ranges.get(sym))
+            .is_some_and(|range| range.stepped().is_some())
+    }
+
+    // Follow a parameter to its reads, carrying the nearest binder of the
+    // name its argument would read after substitution. When a parameter is
+    // forwarded, the nested callee's scope applies to the binding expression.
+    type Captures = HashSet<Option<bool>>;
+    // Instances owns the specialized bodies for the duration of the walk.
+    type CaptureMemo = HashMap<
+        (
+            *const crate::operator_refs::CallInstance,
+            String,
+            String,
+            Option<bool>,
+        ),
+        Captures,
+    >;
+
+    fn instance_captures(
+        callee: &crate::operator_refs::CallInstance,
+        param: &str,
+        sym: &str,
+        capture: Option<bool>,
+        ops: &crate::operator_refs::Instances,
+        memo: &mut CaptureMemo,
+    ) -> Captures {
+        let key = (
+            std::ptr::from_ref(callee),
+            param.to_owned(),
+            sym.to_owned(),
+            capture,
+        );
+        if let Some(saved) = memo.get(&key) {
+            return saved.clone();
+        }
+        let found = read_captures(&callee.body, param, sym, capture, ops, memo);
+        memo.insert(key, found.clone());
+        found
+    }
+
+    fn read_captures(
+        expr: &Expr,
+        param: &str,
+        sym: &str,
+        capture: Option<bool>,
+        ops: &crate::operator_refs::Instances,
+        memo: &mut CaptureMemo,
+    ) -> Captures {
+        let mut states = Captures::new();
+        let node = match expr {
+            Expr::Variable(name) if name == param => {
+                states.insert(capture);
+                return states;
+            }
+            Expr::Operator(node) => node,
+            _ => return states,
+        };
+        let bound = node.binders(Binders::SCOPE);
+        if bound.contains(&param) {
+            return states;
+        }
+        let capture = if bound.contains(&sym) {
+            Some(is_stepped(node, sym))
+        } else {
+            capture
+        };
+        if let Some(r) = crate::operator_refs::reference_node(node)
+            && let Ok(callee) = ops.instance_of_node(node)
+        {
+            for (p, binding) in r.bindings {
+                if !free_names(binding, Binders::SCOPE).contains(param) {
+                    continue;
+                }
+                for state in instance_captures(&callee, p, sym, capture, ops, memo) {
+                    states.extend(read_captures(binding, param, sym, state, ops, memo));
+                }
+            }
+        } else {
+            node.for_each_child(&mut |child| {
+                states.extend(read_captures(child, param, sym, capture, ops, memo));
+            });
+        }
+        states
+    }
+
+    fn check<'a>(
+        expr: &'a Expr,
+        scope: &mut Vec<(&'a str, bool)>,
+        definition_steps: &HashSet<String>,
+        ops: &crate::operator_refs::Instances,
+        memo: &mut CaptureMemo,
+        refusals: &mut std::collections::BTreeSet<String>,
+    ) {
+        let Expr::Operator(node) = expr else { return };
+        let depth = scope.len();
+        node.for_each_binder(Binders::SCOPE, |name| {
+            scope.push((name, is_stepped(node, name)));
+        });
+        if let Some(r) = crate::operator_refs::reference_node(node) {
+            for (param, binding) in r.bindings {
+                let literal = ops.registry().instance_params(r.name).contains(param);
+                for sym in free_names(binding, Binders::SCOPE) {
+                    let caller_steps = scope
+                        .iter()
+                        .rev()
+                        .find(|(name, _)| *name == sym)
+                        .is_some_and(|(_, stepped)| *stepped);
+                    if !caller_steps && !definition_steps.contains(&sym) {
+                        continue;
+                    }
+                    let literal_step = literal && caller_steps;
+                    if literal_step
+                        || ops.instance_of_node(node).is_ok_and(|callee| {
+                            instance_captures(&callee, param, &sym, None, ops, memo)
+                                .into_iter()
+                                .any(|capture| {
+                                    capture.is_some_and(|stepped| stepped || caller_steps)
+                                })
+                        })
+                    {
+                        refusals.insert(format!(
+                            "'{sym}' (the binding of '{param}' of the operator '{}' reads it, \
+                             where the operator's body {})",
+                            r.name,
+                            if literal_step {
+                                "spells a name"
+                            } else {
+                                "binds it again"
+                            }
+                        ));
+                    }
+                }
+            }
+        }
+        node.for_each_child(&mut |child| {
+            check(child, scope, definition_steps, ops, memo, refusals)
+        });
+        scope.truncate(depth);
+    }
+
+    let mut refusals = std::collections::BTreeSet::new();
+    let mut memo = CaptureMemo::new();
+    let mut check_root = |root: &Expr| {
+        check(
+            root,
+            &mut Vec::new(),
+            &definition_steps,
+            &instances,
+            &mut memo,
+            &mut refusals,
+        );
+    };
+    each_root(&mut check_root);
+    for (_, definition) in operators.iter() {
+        definition.body.iter().for_each(&mut check_root);
+    }
+    match refusals.pop_first() {
+        Some(detail) => Err(stepped_refusal(detail)),
+        None => Ok(()),
+    }
+}
+
+/// The value of position `sym` of `range`: `step * sym + (start - step)`.
+fn stepped_value(sym: &str, range: &SteppedRange) -> Expr {
+    let op = |op: &str, args: Vec<Expr>| {
+        Expr::operator(ExpressionNode {
+            op: op.to_string(),
+            args,
+            ..Default::default()
+        })
+    };
+    let position = Expr::Variable(sym.to_string());
+    let last = range.count().unwrap_or(0);
+    let (start, step) = (range.start(), range.step());
+    let limit = crate::precision::F32_EXACT_INT_LIMIT;
+    // Every intermediate is an integer; past 2^24 a binary32 evaluation would
+    // round one the symbol's own value does not contain.
+    let exact_in_binary32 = [
+        step.checked_mul(last),
+        start.checked_sub(step),
+        Some(start),
+        range.hull().map_or(Some(0), |[lo, hi]| {
+            (lo != i64::MIN && hi != i64::MIN).then(|| lo.abs().max(hi.abs()))
+        }),
+    ]
+    .iter()
+    .all(|v| v.is_some_and(|v| (-limit..=limit).contains(&v)));
+    let value = match start.checked_sub(step) {
+        Some(0) => op("*", vec![Expr::Integer(step), position]),
+        Some(offset) => {
+            let scaled = op("*", vec![Expr::Integer(step), position]);
+            op("+", vec![scaled, Expr::Integer(offset)])
+        }
+        // An offset past `i64`: count the steps from the start instead.
+        None => op(
+            "+",
+            vec![
+                Expr::Integer(start),
+                op(
+                    "*",
+                    vec![
+                        Expr::Integer(step),
+                        op("-", vec![position, Expr::Integer(1)]),
+                    ],
+                ),
+            ],
+        ),
+    };
+    if exact_in_binary32 {
+        value
+    } else {
+        crate::precision_infer::mark_exact_symbol_value(value)
+    }
+}
+
+/// Whether `range` takes its length from the parent symbol `sym`.
+fn names_parent(range: &RangeSpec, sym: &str) -> bool {
+    match range {
+        RangeSpec::IndexSetRef { of: Some(of), .. } | RangeSpec::RaggedDyn { of, .. } => {
+            of.iter().any(|p| p == sym)
+        }
+        _ => false,
+    }
+}
+
+/// Replace every free read of `sym` in `expr` by `value`, leaving a subtree
+/// without one shared. `false` when a nested range takes `sym` as its parent,
+/// a position that holds a name and not an expression.
+fn replace_symbol(expr: &mut Expr, sym: &str, value: &Expr) -> bool {
+    fn reads(e: &Expr, sym: &str) -> bool {
+        match e {
+            Expr::Variable(v) => v == sym,
+            Expr::Operator(node) => {
+                node.ranges
+                    .iter()
+                    .flatten()
+                    .any(|(_, r)| names_parent(r, sym))
+                    || !node.binders(Binders::SCOPE).contains(&sym)
+                        && node.any_child(&mut |c| reads(c, sym))
+            }
+            Expr::Number(_) | Expr::Integer(_) => false,
+        }
+    }
+    if !reads(expr, sym) {
+        return true;
+    }
+    let Some(node) = expr.node_mut() else {
+        *expr = value.clone();
+        return true;
+    };
+    // The nested node may bind `sym` itself: the parent its own ranges name is
+    // then its own symbol, and nothing below reads the outer one.
+    if node.binders(Binders::SCOPE).contains(&sym) {
+        return true;
+    }
+    if node
+        .ranges
+        .iter()
+        .flatten()
+        .any(|(_, r)| names_parent(r, sym))
+    {
+        return false;
+    }
+    let mut replaced = true;
+    node.for_each_child_mut(&mut |child| replaced &= replace_symbol(child, sym, value));
+    replaced
+}
+
+/// `expr` with every stepped range in it lowered ([`lower_stepped_ranges`]):
+/// for a standalone expression that is evaluated without a registry to resolve
+/// ranges against.
+pub(crate) fn with_stepped_ranges_lowered(
+    expr: &Expr,
+) -> Result<std::borrow::Cow<'_, Expr>, CompileError> {
+    if !contains_range(expr, &|r| matches!(r, RangeSpec::Strided(_))) {
+        return Ok(std::borrow::Cow::Borrowed(expr));
+    }
+    fn lower(expr: &mut Expr) -> Result<(), CompileError> {
+        let Some(node) = expr.node_mut() else {
+            return Ok(());
+        };
+        lower_stepped_ranges(node)?;
+        node.try_for_each_child_mut(&mut lower)
+    }
+    let mut lowered = expr.clone();
+    lower(&mut lowered)?;
+    Ok(std::borrow::Cow::Owned(lowered))
+}
+
 /// Recursively resolve `{from}` range references on a node and all its children.
 /// `pub(crate)` so standalone build-time expressions — §6.6.5 analytic
 /// `reference`s and coordinate-expression `ic` RHSs, which live outside the
@@ -517,19 +958,25 @@ pub(crate) fn resolve_expr_ranges(
 }
 
 /// `true` iff any node in `e`'s subtree still carries an unresolved
-/// `{ "from": <index set> }` range reference. The sharing-aware gate for
+/// `{ "from": <index set> }` range reference or a stepped range. The
+/// sharing-aware gate for
 /// [`resolve_expr_ranges_with_extents`]: after load-time interning
 /// (`crate::intern`) operator payloads are shared `Arc`s, and a mutable
 /// descent copy-on-write splits every node it touches — so a subtree whose
 /// ranges are all already concrete (every subtree of a discretized stencil,
 /// which emits dense `[lo, hi]` intervals) is left fully shared.
 fn contains_unresolved_range(e: &Expr) -> bool {
+    contains_range(e, &|r| {
+        matches!(r, RangeSpec::IndexSetRef { .. } | RangeSpec::Strided(_))
+    })
+}
+
+/// `true` iff any node in `e`'s subtree carries a range `is` holds for.
+fn contains_range(e: &Expr, is: &dyn Fn(&RangeSpec) -> bool) -> bool {
     match e {
         Expr::Operator(node) => {
-            node.ranges.as_ref().is_some_and(|r| {
-                r.values()
-                    .any(|s| matches!(s, RangeSpec::IndexSetRef { .. }))
-            }) || node.any_child(&mut contains_unresolved_range)
+            node.ranges.iter().flatten().any(|(_, r)| is(r))
+                || node.any_child(&mut |c| contains_range(c, is))
         }
         _ => false,
     }
@@ -557,6 +1004,8 @@ pub fn resolve_expr_ranges_with_extents(
         return Ok(());
     };
 
+    lower_stepped_ranges(node)?;
+
     // Resolve this node's own ranges in place. A ragged inner range carries no
     // static upper bound; it resolves to a self-describing `RaggedDyn` that the
     // evaluator expands per output tuple. Output indices may not be ragged
@@ -575,6 +1024,7 @@ pub fn resolve_expr_ranges_with_extents(
             let resolved = match spec {
                 // Already-concrete and already-resolved forms are idempotent.
                 RangeSpec::Interval(_)
+                // Lowered above.
                 | RangeSpec::Strided(_)
                 | RangeSpec::RaggedDyn { .. }
                 | RangeSpec::DerivedDyn { .. }
@@ -786,7 +1236,103 @@ fn resolve_index_set_ref(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Equation, ExpressionNode};
+    use crate::types::Equation;
+
+    fn expr(json: serde_json::Value) -> Expr {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn lowered(json: serde_json::Value) -> Result<Expr, CompileError> {
+        with_stepped_ranges_lowered(&expr(json)).map(std::borrow::Cow::into_owned)
+    }
+
+    #[test]
+    fn shared_forwarding_chain_has_no_capture() {
+        use serde_json::json;
+        let mut definitions = HashMap::new();
+        let call = |i, arg| json!({"op":"apply_operator", "args":[], "name":format!("f{i}"), "bindings":{"x":arg}});
+        let mut body = json!("x");
+        for i in (0..26).rev() {
+            definitions.insert(format!("f{i}"), json!({"params":["x"], "body":body}));
+            let next = call(i, "x");
+            body = json!({"op":"ifelse", "args":[1, next, next]});
+        }
+        let ops = crate::operator_refs::OperatorRegistry::from_json(definitions.iter());
+        let model: Model = serde_json::from_value(json!({
+            "variables":{"s":{"type":"unknown"}},
+            "equations":[{"lhs":"s","rhs":{"op":"faq","args":[],"output_idx":[],
+                "ranges":{"k":[1,2,5]},"expr":call(0,"k")}}]
+        }))
+        .unwrap();
+        refuse_stepped_symbols_in_bindings(&model, &[], &ops).unwrap();
+    }
+
+    #[test]
+    fn a_stepped_range_never_passes_its_stop() {
+        let values = |r: [i64; 3]| {
+            let r = SteppedRange::from(r);
+            let values: Option<Vec<i64>> = r.values().map(Iterator::collect);
+            assert_eq!(r.count(), values.as_ref().map(|v| v.len() as i64));
+            values
+        };
+        assert_eq!(values([1, 2, 5]), Some(vec![1, 3, 5]));
+        assert_eq!(values([1, 2, 6]), Some(vec![1, 3, 5]));
+        assert_eq!(values([7, -2, 2]), Some(vec![7, 5, 3]));
+        assert_eq!(values([3, 5, 7]), Some(vec![3]));
+        assert_eq!(values([3, 5, 3]), Some(vec![3]));
+        assert_eq!(values([5, 2, 4]), Some(vec![]));
+        assert_eq!(values([1, -1, 5]), Some(vec![]));
+        assert_eq!(values([1, 0, 5]), None);
+        assert_eq!(values([1, 0, 1]), None);
+        let wide = SteppedRange::from([i64::MIN, i64::MAX, i64::MAX]);
+        assert_eq!(wide.hull(), Some([i64::MIN, i64::MAX - 1]));
+        assert_eq!(SteppedRange::from([i64::MIN, 1, i64::MAX]).count(), None);
+        assert_eq!(SteppedRange::from([7, -2, 2]).hull(), Some([3, 7]));
+        assert_eq!(SteppedRange::from([5, 2, 4]).hull(), None);
+    }
+
+    #[test]
+    fn only_a_step_of_one_has_bounds() {
+        assert_eq!(RangeSpec::Strided([2, 1, 4]).bounds(), Some([2, 4]));
+        assert_eq!(RangeSpec::Strided([2, 2, 4]).bounds(), None);
+    }
+
+    /// Reads of the symbol take the stepped value; a nested node that binds
+    /// the name again keeps its own.
+    #[test]
+    fn lowering_rewrites_free_reads_only() {
+        let inner = serde_json::json!({"op": "faq", "args": [], "output_idx": [],
+            "ranges": {"k": [1, 4]}, "expr": "k"});
+        let node = |range: serde_json::Value, read: serde_json::Value| {
+            serde_json::json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"k": range},
+                "expr": {"op": "*", "args": [read, inner]}})
+        };
+        let value = serde_json::json!({"op": "+", "args": [{"op": "*", "args": [2, "k"]}, -1]});
+        assert_eq!(
+            lowered(node(serde_json::json!([1, 2, 6]), "k".into())).unwrap(),
+            expr(node(serde_json::json!([1, 3]), value))
+        );
+        assert_eq!(
+            lowered(node(serde_json::json!([2, 1, 4]), "k".into())).unwrap(),
+            expr(node(serde_json::json!([2, 4]), "k".into()))
+        );
+    }
+
+    /// A ragged range reads its parent by name, a position no stepped value
+    /// can be written in, on the same node or on a nested one.
+    #[test]
+    fn a_stepped_parent_of_a_ragged_range_is_refused() {
+        let row = serde_json::json!({"from": "rows", "of": ["i"]});
+        let same = serde_json::json!({"op": "faq", "args": [], "output_idx": [],
+            "ranges": {"i": [1, 2, 5], "k": row}, "expr": "k"});
+        let nested = serde_json::json!({"op": "faq", "args": [], "output_idx": [],
+            "ranges": {"i": [1, 2, 5]},
+            "expr": {"op": "faq", "args": [], "output_idx": [], "ranges": {"k": row}, "expr": "k"}});
+        for doc in [same, nested] {
+            let error = lowered(doc).unwrap_err();
+            assert_eq!(error.code(), Some("unsupported_construct"), "{error}");
+        }
+    }
 
     fn interval(size: i64) -> IndexSet {
         IndexSet {

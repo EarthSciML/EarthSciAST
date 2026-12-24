@@ -1,0 +1,346 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "SteppedJoinKeys",
+    "description": "join.on keys that name a loop symbol over [start, step, stop]: the key values are the stepped values."
+  },
+  "index_sets": {
+    "n5": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "SteppedJoinKeys": {
+      "variables": {
+        "against_unit": {
+          "type": "unknown",
+          "units": "1",
+          "description": "i = j in 1, 3, 5: 11 (1 + 3 + 5)"
+        },
+        "both_stepped": {
+          "type": "unknown",
+          "units": "1",
+          "description": "i = j in 1, 7: 11 (1 + 7)"
+        },
+        "descending": {
+          "type": "unknown",
+          "units": "1",
+          "description": "i = j = 5"
+        },
+        "negative": {
+          "type": "unknown",
+          "units": "1",
+          "description": "i = j in -1, 1, 3"
+        },
+        "negative_unit": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same comparison over two intervals: i = j in -1, 0, 1"
+        },
+        "against_index_set": {
+          "type": "unknown",
+          "units": "1",
+          "description": "i = j in 2, 4, j drawn from an index set"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "against_unit",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                1,
+                2,
+                5
+              ],
+              "j": [
+                1,
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                }
+              ]
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "j"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "both_stepped",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                1,
+                2,
+                9
+              ],
+              "j": [
+                1,
+                3,
+                10
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                }
+              ]
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "j"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "descending",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                7,
+                -2,
+                1
+              ],
+              "j": [
+                2,
+                3,
+                8
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                }
+              ]
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "j"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "negative",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                -3,
+                2,
+                3
+              ],
+              "j": [
+                -1,
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                }
+              ]
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "j"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "negative_unit",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                -2,
+                1
+              ],
+              "j": [
+                -1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                }
+              ]
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "j"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "against_index_set",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                2,
+                2,
+                9
+              ],
+              "j": {
+                "from": "n5"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                }
+              ]
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "n5"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0,
+            "end": 0
+          },
+          "assertions": [
+            {
+              "variable": "against_unit",
+              "time": 0,
+              "expected": 99.0
+            },
+            {
+              "variable": "both_stepped",
+              "time": 0,
+              "expected": 88.0
+            },
+            {
+              "variable": "descending",
+              "time": 0,
+              "expected": 55.0
+            },
+            {
+              "variable": "negative",
+              "time": 0,
+              "expected": 33.0
+            },
+            {
+              "variable": "negative_unit",
+              "time": 0,
+              "expected": 0.0
+            },
+            {
+              "variable": "against_index_set",
+              "time": 0,
+              "expected": 66.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

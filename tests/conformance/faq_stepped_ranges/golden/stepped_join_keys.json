@@ -1,0 +1,43 @@
+{
+  "fixture": "stepped_join_keys",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "against_unit",
+      "actual": 99.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "both_stepped",
+      "actual": 88.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "descending",
+      "actual": 55.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "negative",
+      "actual": 33.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "negative_unit",
+      "actual": 0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "against_index_set",
+      "actual": 66.0
+    }
+  ]
+}

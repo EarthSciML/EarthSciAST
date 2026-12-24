@@ -1,3 +1,5 @@
+using OrderedCollections: OrderedSet
+
 # esm-spec §4.7: rewrite a resolved mounted component over the mounting
 # document's extra axes, before coercion. The result is ordinary ESM.
 function _read_mount_lift_axes(raw, where)
@@ -23,7 +25,7 @@ function _mount_lift_axis_size(sets, axis, env)
     return _raw_get(fold_mount_contribution(decl, env), "size", nothing)
 end
 
-function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where)
+function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where; lifted_siblings = Set{String}(), self_name = nothing)
     axes = _read_mount_lift_axes(raw_axes, where)
     axes === nothing && return component
     for axis in axes
@@ -55,6 +57,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
     expanded = expand_document(doc)["models"][name]
     shapes, expanded_equations = _mount_lift_shapes(expanded)
+    _refuse_lifted_reads(component, lifted_siblings, where, self_name)
     lifted = _to_ordered(component)::OrderedDict{String, Any}
     _, equations = _mount_lift_shapes(lifted)
     registry = _component_templates(lifted)
@@ -347,6 +350,141 @@ function _lift_at_cell(cell, e, bound = Set{String}(), memo = IdDict{Any, Any}()
     return e
 end
 
+_is_const_array(e) =
+    e isa AbstractDict && _lift_op(e) == "const" && get(e, "value", nothing) isa AbstractVector
+
+# The top-level models that are mount edges carrying `lift_over`.
+_lifted_models(models) = Set{String}(
+    String(name) for (name, edge) in models
+        if edge isa AbstractDict && haskey(edge, "ref") && haskey(edge, "lift_over")
+)
+
+# Refuse a lifted component that reads another lifted one by name (esm-spec §4.7
+# "Sibling reads"). The rewrite sees one component, so it would leave the read on
+# the subscripts of one column, which name no element of the lifted variable.
+function _refuse_lifted_reads(component, lifted, where, self_name)
+    isempty(lifted) && return
+    definitions = get(component, "operators", Dict())
+    templates = _TplTable(definitions)
+    function visit(model)
+        own = model.subsystems
+        visited = Set{String}()
+        function check(ref)
+            (occursin('.', ref) && !any(isspace, ref)) || return
+            other = first(eachsplit(ref, '.'))
+            other != self_name && other in lifted && !haskey(own, other) && _mount_lift_fail(
+                where, "cannot read '$ref' of the lifted sibling '$other' by name; " *
+                    "map it to a parameter with a `variable_map`"
+            )
+            return
+        end
+        function walk(e)
+            if e isa VarExpr
+                check(e.name)
+            elseif e isa OpExpr
+                if _tpl_is_call(e)
+                    foreach(walk, e.args)
+                    for (key, binding) in pairs(something(e.bindings, Dict()))
+                        _tpl_reads_binding(templates, e, key) && walk(binding)
+                    end
+                else
+                    foreach_child(walk, e)
+                end
+                for clause in something(e.join, [])
+                    if clause isa _OverlapJoinSpec
+                        foreach(check, clause.src_env)
+                        foreach(check, clause.tgt_env)
+                    else
+                        for (left, right) in clause
+                            check(left)
+                            check(right)
+                        end
+                    end
+                end
+                if _tpl_is_call(e) && haskey(definitions, e.name) && !(e.name in visited)
+                    push!(visited, e.name)
+                    walk(expression_from_json(definitions[e.name]["body"]))
+                end
+            end
+            return
+        end
+        foreach_expression(model; subsystems = false) do expr, path, _
+            startswith(path, "/tests/") || walk(expr)
+        end
+        variables = model isa Model ? model.variables : Dict()
+        for variable in values(variables), rule in something(variable.update, [])
+            rule.handler === nothing && continue
+            foreach(check, something(rule.handler.read_vars, []))
+            foreach(check, something(rule.handler.read_params, []))
+        end
+        for sub in values(own)
+            sub isa Model && visit(sub)
+        end
+        return
+    end
+    visit(haskey(component, "species") ? coerce_reaction_system(component) : coerce_model(component))
+    return
+end
+
+# Refuse a lifted component that reads the bare array of a component that is not
+# lifted (esm-spec §4.7 "Sibling reads"): it would stand whole in an equation for
+# one element. `_apply_mount_lift` refuses a read of a lifted one.
+function _refuse_sibling_reads(models, lifted)
+    siblings = Dict{String, Dict{String, Vector{String}}}()
+    for name in sort!(collect(lifted))
+        component = models[name]
+        where = "model '$name'"
+        subsystems = get(component, "subsystems", nothing)
+        own = subsystems isa AbstractDict ? Set(String(k) for k in keys(subsystems)) : Set{String}()
+        function parts(read)
+            (occursin('.', read) && !any(isspace, read)) || return nothing
+            other, variable = String.(split(read, '.'; limit = 2))
+            return other == name || other in own ? nothing : (other, variable)
+        end
+        # A reference the lift kept stands for its expansion.
+        doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
+        _, equations = _mount_lift_shapes(expand_document(doc)["models"][name])
+        for (_, eq) in equations, read in _lift_bare_reads!(OrderedSet{String}(), get(eq, "rhs", nothing), false)
+            p = parts(read)
+            (p !== nothing && get(models, first(p), nothing) isa AbstractDict) || continue
+            shapes = get!(() -> first(_mount_lift_shapes(models[first(p)])), siblings, first(p))
+            isempty(get(shapes, last(p), String[])) || _mount_lift_fail(
+                where, "cannot read the whole array '$read' by its bare name; read it through " *
+                    "`index`, or map it to a parameter with a `variable_map`"
+            )
+        end
+    end
+    return
+end
+
+# The names an equation for one element reads without a subscript. `whole` says
+# that the operator around `e` reads it as an array.
+function _lift_bare_reads!(out, e, whole, visited = IdDict{Any, UInt8}())
+    if e isa AbstractString
+        whole || push!(out, e)
+        return out
+    end
+    e isa AbstractDict || return out
+    flag = whole ? 0x02 : 0x01
+    seen = get(visited, e, 0x00)
+    iszero(seen & flag) || return out
+    visited[e] = seen | flag
+    op = _lift_op(e)
+    if op == "faq"
+        for key in ("expr", "filter", "key")
+            _lift_bare_reads!(out, _raw_get(e, key, nothing), false, visited)
+        end
+    elseif op == "makearray"
+        foreach(v -> _lift_bare_reads!(out, v, whole, visited), _raw_get(e, "values", []))
+    elseif !isempty(op)
+        elementwise = op == "broadcast" || _is_scalar_op(op)
+        for (i, arg) in enumerate(_raw_get(e, "args", []))
+            _lift_bare_reads!(out, arg, op == "index" ? i == 1 : whole || !elementwise, visited)
+        end
+    end
+    return out
+end
+
 function _lift_expr_node(cell, node, bound, memo)
     op = _lift_op(node)
     if op == "index"
@@ -404,10 +542,22 @@ function _lift_expr_node(cell, node, bound, memo)
     elseif isempty(op)
         return node
     end
+    _is_const_array(node) && _mount_lift_fail(
+        cell.where, "cannot read an array constant in a value position per cell: the lifted " *
+            "equation computes one element and nothing says which"
+    )
     out = copy(node)
     inner = _lift_bound(node, bound)
+    # An elementwise operator reads its operand at the cell; any other operator
+    # says itself how it reads an array.
+    takes_whole = op != "broadcast" && !_is_scalar_op(op)
     for key in _MOUNT_LIFT_VALUE_KEYS
-        haskey(node, key) && (out[key] = _lift_at_cell(cell, node[key], inner, memo))
+        haskey(node, key) || continue
+        out[key] = if takes_whole && key == "args"
+            Any[_is_const_array(a) ? a : _lift_at_cell(cell, a, inner, memo) for a in node[key]]
+        else
+            _lift_at_cell(cell, node[key], inner, memo)
+        end
     end
     return out
 end

@@ -194,17 +194,12 @@ minus. esm-libraries-spec §4.6.2 now fixes the lowered tree exactly — a loss 
 1 is `-1 * rate`, with the integer `-1` — and `lower_reactions_to_equations`
 builds it, so every one of these cases is compared in full.
 `tests/conformance/reactions/lowering_form.json` pins the tree itself.)
-* `equations` on `advection_reaction_loaded_ic_bc` — one live difference, not
-  about the field set: (i) the oracle NAMESPACES an aggregate's loop
-  variables (`Advection.i`) and index-set references, which esm-spec v0.8.0 makes
-  wrong — index sets are a document-scoped registry with plain names, and a loop
-  variable is body-local, not a component variable.
-* `equations` on `term_provenance_pointwise_lift` — difference (i) of
-  `advection_reaction_loaded_ic_bc` above, and nothing else: the oracle
-  namespaces the lift's loop variable (`Adv.i`) where Julia keeps `i`. The
-  lift itself — indexing inside each contribution, one `faq` around their sum,
-  ranged over the index set `x` — agrees, and the case's origins are compared
-  like every other case's below.
+* `equations` on `advection_reaction_loaded_ic_bc` — the corpus records the
+  oracle's EXPANDED equations, where the lifted operator `makearray` carries the
+  site's loop symbols as its `output_idx`. Julia keeps the operator reference
+  (esm-spec §9.6.4 rules 1 and 7), so the lift reads it per cell as
+  `index(<reference>, i, j)` and the shared body carries no `output_idx`. Rust
+  records the same case in `FC_DIVERGENCES`.
 (RESOLVED 2026-08-24: `equations` on `advanced_coupling`, a summand-order
 divergence. The document declares a `couple` (an additive deposition term onto
 `Chemistry.O3`), then a `variable_map`, then an `operator_compose` (advection).
@@ -248,11 +243,9 @@ refusal must not lose the diagnostic.)
 """
 const _FC_DIVERGENCES = Dict{String, Vector{String}}(
     "complete_coupling_types" => ["equations"],
-    "edge_enumeration_area_eff" => ["equations"],
     "advection_reaction_loaded_ic_bc" => ["equations"],
     "bare_reference_resolution" => ["discrete_events"],
     "operator_compose_translate" => ["equations", "independent_variables"],
-    "term_provenance_pointwise_lift" => ["equations"],
 )
 
 # There is no `_FC_REFUSED_CASES` any more. `advanced_coupling` was its only
