@@ -1049,9 +1049,16 @@ fn coloring_recycles_different_column_sizes() {
     let nx = 8;
     let ny = 6;
     let rhs = |var: &str, axis: &str, levels: usize| {
+        let cell = ix(var, vec![json!("x"), json!("y"), json!(axis)]);
+        // Both terms are live at the addition, even when the FAQ supplies
+        // the derivative's output loop directly.
+        let expr = json!({"op": "+", "args": [
+            {"op": "sin", "args": [cell]},
+            {"op": "cos", "args": [cell]}
+        ]});
         json!({"op": "faq", "args": [], "output_idx": ["x", "y", axis],
             "ranges": {"x": [1, nx], "y": [1, ny], (axis): [1, levels]},
-            "expr": {"op": "sin", "args": [ix(var, vec![json!("x"), json!("y"), json!(axis)])]}})
+            "expr": expr})
     };
     let doc = json!({
         "esm": "2.0.0",

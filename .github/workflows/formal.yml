@@ -40,6 +40,7 @@ on:
       - 'tests/conformance/scalar_operator_semantics/**'
       - 'tests/conformance/bool_and_or_reductions/**'
       - 'tests/conformance/faq_pointwise_filter/**'
+      - 'tests/conformance/faq_stepped_ranges/**'
       - 'tests/conformance/array_expression_forms/**'
       - 'tests/conformance/broadcast_alignment/**'
       - 'tests/conformance/static_array_semantics/**'
@@ -107,6 +108,7 @@ on:
       - 'tests/conformance/scalar_operator_semantics/**'
       - 'tests/conformance/bool_and_or_reductions/**'
       - 'tests/conformance/faq_pointwise_filter/**'
+      - 'tests/conformance/faq_stepped_ranges/**'
       - 'tests/conformance/array_expression_forms/**'
       - 'tests/conformance/broadcast_alignment/**'
       - 'tests/conformance/static_array_semantics/**'
@@ -334,7 +336,7 @@ jobs:
         python3 formal/scripts/test_static_array_assertions.py
         python3 formal/scripts/test_ragged_faq.py
         (cd formal && lake env lean scripts/RaggedJoin.lean)
-        for tier in faq_pointwise_filter array_expression_forms broadcast_alignment static_array_semantics; do
+        for tier in faq_pointwise_filter faq_stepped_ranges array_expression_forms broadcast_alignment static_array_semantics; do
           python3 scripts/run-inline-tests-conformance.py \
             --manifest "tests/conformance/$tier/manifest.json" \
             --bindings lean --compiler interpreter

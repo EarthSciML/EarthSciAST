@@ -393,6 +393,8 @@ mod source_documents_conformance;
 mod static_evaluation_assertions_conformance;
 #[path = "stdlib_refs_conformance.rs"]
 mod stdlib_refs_conformance;
+#[path = "stepped_ranges.rs"]
+mod stepped_ranges;
 #[path = "stoichiometric_matrix.rs"]
 mod stoichiometric_matrix;
 #[path = "strip_and_expose_conformance.rs"]
