@@ -5148,6 +5148,90 @@
       "lifted_shapes": {}
     },
     {
+      "id": "stencil_loop_symbol_outside_stencil",
+      "tier": "arrayed",
+      "fixture": "scoping/stencil_loop_symbol_outside_stencil.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Op.x",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Op"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Op.A",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            2.0,
+            3.0
+          ],
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Op"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Op.x"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "makearray", "args": [], "regions": [[[1, 2]]], "values": [{"op": "index", "args": ["Op.x", "i"]}]}, {"op": "index", "args": ["Op.A", "i"]}]},
+          "source_system": "Op",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "makearray", "args": [], "regions": [[[1, 2]]], "values": [{"op": "index", "args": ["Op.x", "i"]}]}, {"op": "index", "args": ["Op.A", "i"]}]},
+              "origins": [
+                {
+                  "component": "Op"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Op"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cell"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "expression_templates_arrhenius",
       "tier": "template_registry",
       "fixture": "valid/expression_templates_arrhenius.esm",

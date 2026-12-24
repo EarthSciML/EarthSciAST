@@ -1232,25 +1232,21 @@ def _namespace_join(
     return out
 
 
-def _implicit_symbols(node: ExprNode, locals_: set[str]) -> set[str]:
-    """The names ``node`` reads as index sets or loop symbols without binding
-    them in a field of its own (esm-libraries-spec §4.7.5 step 2): the index
-    sets a ``faq`` lists in ``args``, and the loops of an operator ``makearray``
-    with no ``output_idx``, which the pointwise lift binds later. A name in
-    ``locals_`` is a variable, so it is never one of these."""
-    if node.op == "faq":
-        names: Iterable[Any] = node.args
-    elif node.op == "makearray" and not node.output_idx:
-        names = (
-            leaf
-            for gather in walk(node)
-            if isinstance(gather, ExprNode) and gather.op == "index"
-            for subscript in gather.args[1:]
-            for leaf in walk(subscript)
-        )
-    else:
-        return set()
-    return {n for n in names if isinstance(n, str) and "." not in n and n not in locals_}
+def _stencil_loops(expr: Expr, locals_: set[str]) -> frozenset[str]:
+    """The loop symbols of the operator ``makearray`` nodes in ``expr``: the
+    names their values read in a subscript, which the pointwise lift binds later
+    (esm-libraries-spec §4.7.5 step 2). A name in ``locals_`` is a variable, so
+    it is never one of these."""
+    return frozenset(
+        leaf
+        for node in walk(expr)
+        if isinstance(node, ExprNode) and node.op == "makearray" and not node.output_idx
+        for gather in walk(node)
+        if isinstance(gather, ExprNode) and gather.op == "index"
+        for subscript in gather.args[1:]
+        for leaf in walk(subscript)
+        if isinstance(leaf, str) and "." not in leaf and leaf not in locals_
+    )
 
 
 def _namespace_expr(
@@ -1278,12 +1274,30 @@ def _namespace_expr(
     "Shadowing"). A bare bound name is the loop index and is left alone; a
     dotted name is never a loop index, so its head is still checked against
     ``subsystem_keys``. Index-set names and loop symbols a node reads without
-    binding them stay as written too (:func:`_implicit_symbols`).
+    binding them stay as written too.
 
     Event namespacing supplies ``renames`` for the free references, including
     names displaced by coupling. Unmapped names are kept as written.
     """
-    leave_alone = leave_alone or set()
+    if locals_ is not None:
+        # The lift's loop goes around the whole expression, so a stencil's loop
+        # symbol is one outside the stencil too.
+        bound = bound | _stencil_loops(expr, locals_)
+    return _namespace_bound(
+        expr, prefix, leave_alone or set(), subsystem_keys, locals_, bound, renames
+    )
+
+
+def _namespace_bound(
+    expr: Expr,
+    prefix: str,
+    leave_alone: set[str],
+    subsystem_keys: set[str] | None,
+    locals_: set[str] | None,
+    bound: frozenset[str],
+    renames: dict[str, str] | None,
+) -> Expr:
+    """:func:`_namespace_expr` below a node, where ``bound`` is complete."""
     if expr is None or _is_number(expr):
         return expr
     if isinstance(expr, str):
@@ -1309,8 +1323,11 @@ def _namespace_expr(
         syms.extend((expr.ranges or {}).keys())
         if expr.var is not None:
             syms.append(expr.var)
-        if locals_ is not None:
-            syms.extend(_implicit_symbols(expr, locals_))
+        if locals_ is not None and expr.op == "faq":
+            # The index sets it lists in ``args`` (esm-libraries-spec §4.7.5).
+            syms.extend(
+                a for a in expr.args if isinstance(a, str) and "." not in a and a not in locals_
+            )
         child_bound = bound.union(syms) if syms else bound
         # Aggregate filter / key sub-nodes reference the SAME model-local
         # variables the body does (a sliver ``filter rg_A[a,o] > rg_atol``, a
@@ -1337,7 +1354,7 @@ def _namespace_expr(
         # before this fix (esm-6ka).
         out = map_children(
             expr,
-            lambda c: _namespace_expr(
+            lambda c: _namespace_bound(
                 c, prefix, leave_alone, subsystem_keys, locals_, child_bound, renames
             ),
         )

@@ -264,6 +264,14 @@ private def regionRank (makearray : Json) : Nat :=
   | some (.arr (.arr region :: _)) => region.length
   | _ => 0
 
+/-- The free loop symbols of every operator `makearray` in a tree. -/
+private partial def stencilLoops : Json → List String
+  | .arr items => items.flatMap stencilLoops
+  | tree@(.obj fields) =>
+    if opName tree == some "makearray" then operatorLoops (regionRank tree) tree
+    else fields.flatMap (stencilLoops ·.2)
+  | _ => []
+
 /-- `names` read as loop symbols where the document declares no such variable. -/
 private def NameMap.orLoops (f : NameMap) (names : List String) : NameMap :=
   if names.isEmpty then f else { f with
@@ -397,7 +405,10 @@ private def mapEquationSide (f : NameMap) (isLhs : Bool) (expr : Json) (bound : 
     let some (operand :: subscripts) := arguments expr | throw (invalid "index requires an operand")
     let operand ← mapExpr f .target operand
     return set expr "args" (.arr (operand :: (← subscripts.mapM (mapExpr f .value · bound))))
-  mapExpr f (if isLhs then .target else .equation) expr
+  if isLhs then mapExpr f .target expr else
+    -- The lift's loop goes around the whole right-hand side, so a stencil's loop
+    -- symbol is one outside the stencil too (§4.3.2).
+    mapExpr (f.orLoops (stencilLoops expr)) .equation expr
 
 /-- One summand of a right-hand side and its authors (esm-libraries-spec
 §4.7.5, "Per-term provenance"). -/

@@ -2107,7 +2107,7 @@ Fields:
 - `values`: array of expressions, same length as `regions`. Each entry fills the corresponding region. A scalar expression is broadcast across the region; an array-valued expression must match the region's shape (excluding singleton dimensions).
 - `args`: conventionally `[]` for `makearray` — the operands are carried inside `values`.
 
-**Free loop symbols.** The `values` of an operator's `makearray` may address the cell being written by name. A bare name in a subscript of an `index` inside `values` that no node binds and the component does not declare, such as the `i` of `index(u, i)`, is a loop symbol of the `makearray`; the pointwise lift (§10.5) binds it by giving the `makearray` an `output_idx`. Flattening MUST leave such a loop symbol as written. A name the component declares is that variable, and is prefixed as usual.
+**Free loop symbols.** The `values` of an operator's `makearray` may address the cell being written by name. A bare name in a subscript of an `index` inside `values` that no node binds and the component does not declare, such as the `i` of `index(u, i)`, is a loop symbol of the `makearray`; the pointwise lift (§10.5) binds it by giving the `makearray` an `output_idx`. Flattening MUST leave such a loop symbol as written. The loop of the lift goes around the whole right-hand side, so the same name read outside the `makearray`, as in `makearray(…) + index(A, i)`, is that loop symbol too. A name the component declares is that variable, and is prefixed as usual.
 
 **Overlap semantics.** Regions may overlap. When they do, **later entries overwrite earlier ones**. This matches `@makearray`'s documented behavior and is useful for expressing "default fill, then override" patterns.
 
