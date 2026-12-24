@@ -673,6 +673,7 @@ struct _RekeyedProvider
 end
 provider_refresh_times(p::_RekeyedProvider) = provider_refresh_times(p.inner)
 provider_is_const(p::_RekeyedProvider) = provider_is_const(p.inner)
+provider_sample_times(p::_RekeyedProvider, t::Real) = provider_sample_times(p.inner, t)
 provider_supports_selection(p::_RekeyedProvider) = provider_supports_selection(p.inner)
 provider_gate_spec(p::_RekeyedProvider) = provider_gate_spec(p.inner)
 provider_extent_metaparameter(p::_RekeyedProvider) = provider_extent_metaparameter(p.inner)
