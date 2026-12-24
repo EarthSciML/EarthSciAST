@@ -19,6 +19,10 @@
 #                          every file. Served at /ast/typst/.
 #
 # Needs wasm-pack and the wasm32-unknown-unknown target.
+#
+# The module is built with WebAssembly's 128-bit vectors (`simd128`).
+# WASM_SIMD=0 builds it without the target feature. Either module needs a host
+# with WebAssembly SIMD, because dependencies hold vector code of their own.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 static="$root/docs/static"
@@ -26,7 +30,11 @@ static="$root/docs/static"
 # --- the Rust binding -------------------------------------------------------
 rm -rf "$static/wasm"
 # getrandom (through faer's rand) needs its wasm backend selected by cfg.
-RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\"" \
+# RUSTFLAGS in the environment replaces a cargo config file's flags, so all of
+# them are given here.
+flags="--cfg getrandom_backend=\"wasm_js\""
+[ "${WASM_SIMD:-1}" = 0 ] || flags+=" -C target-feature=+simd128"
+RUSTFLAGS="${RUSTFLAGS:-} $flags" \
   wasm-pack build "$root/pkg/earthsci-ast-rs/wasm" --release --target web \
   --out-dir "$static/wasm" --out-name earthsci_ast --no-pack
 rm -f "$static/wasm/.gitignore"
@@ -35,7 +43,8 @@ cat >"$static/wasm/README.md" <<'README'
 
 `earthsci_ast.js` is an ES module (wasm-bindgen `--target web`); every export
 is documented in `earthsci_ast.d.ts`. Initialise it once before calling
-anything else.
+anything else. The host needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari
+16.4, Node 16.4 or later.
 
 Browser:
 

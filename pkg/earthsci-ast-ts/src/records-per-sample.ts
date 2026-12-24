@@ -19,6 +19,7 @@
  * lists where it is written, for the load-time warning.
  */
 
+import { pointerToken } from './json-pointer.js'
 import { ERROR_CODES } from './errors.js'
 import type { EsmFile, Model, ModelVariable, ParameterUpdate, ReactionSystem } from './types.js'
 
@@ -76,7 +77,7 @@ export function* forEachParameterUpdate(
       if (child === null || typeof child !== 'object' || 'ref' in child) continue
       yield* walkModel(
         child as Model,
-        `${modelPath}/subsystems/${childName}`,
+        `${modelPath}/subsystems/${pointerToken(childName)}`,
         `${scope}.${childName}`,
       )
     }
@@ -98,7 +99,7 @@ export function* forEachParameterUpdate(
       if (child === null || typeof child !== 'object' || 'ref' in child) continue
       yield* walkReactionSystem(
         child as ReactionSystem,
-        `${systemPath}/subsystems/${childName}`,
+        `${systemPath}/subsystems/${pointerToken(childName)}`,
         `${scope}.${childName}`,
       )
     }
@@ -106,14 +107,14 @@ export function* forEachParameterUpdate(
 
   for (const [modelName, model] of Object.entries(esmFile.models ?? {})) {
     if (model === null || typeof model !== 'object' || 'ref' in model) continue
-    yield* walkModel(model as Model, `/models/${modelName}`, modelName)
+    yield* walkModel(model as Model, `/models/${pointerToken(modelName)}`, modelName)
   }
   if (options.reactionSystems !== true) return
   for (const [systemName, system] of Object.entries(esmFile.reaction_systems ?? {})) {
     if (system === null || typeof system !== 'object' || 'ref' in system) continue
     yield* walkReactionSystem(
       system as ReactionSystem,
-      `/reaction_systems/${systemName}`,
+      `/reaction_systems/${pointerToken(systemName)}`,
       systemName,
     )
   }
@@ -440,7 +441,7 @@ export function deprecatedRecordsPerSampleSites(esmFile: EsmFile): string[] {
   const sources = (esmFile.data_sources ?? {}) as SourceMap
   for (const [name, source] of Object.entries(sources)) {
     if (source?.temporal?.records_per_sample !== undefined) {
-      sites.push(`/data_sources/${name}/temporal/records_per_sample`)
+      sites.push(`/data_sources/${pointerToken(name)}/temporal/records_per_sample`)
     }
   }
   for (const { rule, path } of forEachParameterUpdate(esmFile, { reactionSystems: true })) {

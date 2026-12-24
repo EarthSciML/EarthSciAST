@@ -313,6 +313,60 @@ fn a_shaped_state_free_observed_of_t_is_refused_by_name() {
     assert!(at_start.passed, "{}", at_start.message);
 }
 
+/// The same refusal when the dependence on `t` is not in the asserted
+/// component's own equations: read through another component, or written by a
+/// `couple` `replacement`.
+#[test]
+fn a_shaped_observed_that_moves_through_another_component_is_refused_by_name() {
+    let document = |own: &str, b: &str, coupling: &str| {
+        format!(
+            r#"{{
+      "esm": "2.6.0",
+      "metadata": {{"name": "MovesElsewhere"}},
+      "index_sets": {{"x": {{"kind": "interval", "size": 3}}}},
+      "models": {{
+        "A": {{
+          "variables": {{"y": {{"type": "unknown", "units": "1", "shape": ["x"]}}}},
+          "equations": [{own}],
+          "tests": [{{"id": "away", "time_span": {{"start": 0.0, "end": 1.0}},
+            "tolerance": {{"abs": 1e-9}},
+            "assertions": [{{"variable": "y", "time": 1.0, "coords": {{"x": 3}}, "expected": 3.0}}]}}]
+        }},
+        "B": {{
+          "variables": {{"b": {{"type": "unknown", "units": "1", "shape": ["x"]}}}},
+          "equations": [{{"lhs": "b", "rhs": {{"op": "faq", "args": [], "output_idx": ["i"],
+            "ranges": {{"i": {{"from": "x"}}}}, "expr": {b}}}}}]
+        }}
+      }},
+      "coupling": [{coupling}]
+    }}"#
+        )
+    };
+    let read = document(
+        r#"{"lhs": "y", "rhs": {"op": "*", "args": ["B.b", 1.0]}}"#,
+        r#"{"op": "*", "args": ["i", "t"]}"#,
+        "",
+    );
+    let replaced = document(
+        "",
+        r#""i""#,
+        r#"{"type": "couple", "systems": ["B", "A"], "connector": {"equations": [
+            {"from": "B.b", "to": "A.y", "transform": "replacement",
+             "expression": {"op": "*", "args": ["B.b", "t"]}}]}}"#,
+    );
+    for doc in [read, replaced] {
+        let file = load_string(&doc).expect("document loads");
+        let results = run_inline_tests_with_options(&file, &InlineTestOptions::default());
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].passed, "actual {:?}", results[0].actual);
+        assert!(
+            results[0].message.contains("'y' is a function of `t`"),
+            "{}",
+            results[0].message
+        );
+    }
+}
+
 /// esm-spec §6.6.5 names what an analytic `reference` may read — the asserted
 /// field's dimension names, free, and the model's parameters — and `t` is
 /// neither. Refused at the document level, with the sentence the three

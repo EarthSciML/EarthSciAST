@@ -166,6 +166,10 @@ function _build_lower_and_classify(
         array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
         include_initialization, fill_only = fill_only_vars
     )
+    spec = _range_spec_now()
+    if spec isa _LaneSpec
+        setdiff!(mat_array_vars, setdiff(spec.sparse_observed, call_array_vars))
+    end
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by
     # one another — so it is materialized whatever the compiler, and whether or
@@ -1535,7 +1539,7 @@ function _build_evaluator_impl_inner(
     # (build_ic_system.jl), before any pass reads the equations as dynamics.
     model = _split_initialization_system(model)
     # A lane build (src/range/lanes.jl) computes 0-d observeds of `t` per lane.
-    model = _range_promote_model(_range_spec_now(), model, index_sets)
+    model, index_sets = _range_promote_model(_range_spec_now(), model, index_sets)
     # ---- Structural interning (hash-consing) of the expression AST (perf
     # plan A1; src/intern.jl). Every build pass below is identity-memoized;
     # interning makes textually identical subtrees (which template inlining

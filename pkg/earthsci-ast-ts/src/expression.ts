@@ -87,22 +87,30 @@ export function unboundNames(expr: Expr, bound: ReadonlySet<string> = new Set())
   return out
 }
 
-/** Visit each occurrence of a name outside its binders, in expression order. */
+/**
+ * Visit each occurrence of a name outside its binders, in expression order. A
+ * name that is a node's child comes with that node and the field holding it.
+ */
 export function forEachUnboundName(
   expr: Expr,
-  visit: (name: string) => void,
+  visit: (name: string, parent?: ExpressionNode, field?: string) => void,
   bindersAt: (node: ExpressionNode) => string[],
   bound: ReadonlySet<string> = new Set(),
 ): void {
-  const walk = (e: Expr, scope: ReadonlySet<string>): void => {
+  const walk = (
+    e: Expr,
+    scope: ReadonlySet<string>,
+    parent?: ExpressionNode,
+    field?: string,
+  ): void => {
     if (typeof e === 'string') {
-      if (!scope.has(e)) visit(e)
+      if (!scope.has(e)) visit(e, parent, field)
       return
     }
     if (!isExprNode(e)) return
     const binders = bindersAt(e)
     const inner = binders.length === 0 ? scope : new Set([...scope, ...binders])
-    forEachChild(e, (child) => walk(child, inner))
+    forEachChild(e, (child, childField) => walk(child, inner, e, childField))
   }
   walk(expr, bound)
 }

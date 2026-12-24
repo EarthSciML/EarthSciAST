@@ -30,7 +30,7 @@ import { qualifiedName } from '../json-pointer.js'
 import { isRecurrenceCandidate, recurrenceGroups } from '../recurrence.js'
 import type { EsmFile, Model } from '../types.js'
 import type { StructuralError } from './types.js'
-import { extractVariableReferences, collectIndexSymbols } from './expr-utils.js'
+import { unboundReferences } from './expr-utils.js'
 
 /**
  * The free references each observed's defining RHS makes, keyed by observed
@@ -41,11 +41,10 @@ import { extractVariableReferences, collectIndexSymbols } from './expr-utils.js'
  * same graph, built over the whole document") are built from this one walk, so
  * the two cannot disagree about what a definition reads.
  *
- * Binder-introduced symbols are subtracted, exactly as
- * {@link validateReferenceIntegrity} subtracts them: a `faq` range key, an
- * `index` position is a scoped iteration symbol, not a
- * reference, so one that happens to share a name with an observed must not
- * manufacture an edge.
+ * A bound symbol is no reference, exactly as in
+ * {@link validateReferenceIntegrity}: a `faq` range key or an `index` position is
+ * an iteration symbol inside its node, so one that happens to share a name with
+ * an observed must not manufacture an edge.
  *
  * The bare recurrence self-read is dropped here too. esm-spec §4.3.1.1: a causal
  * self-read is an ORDERING WITHIN one variable, not a dependency between two —
@@ -70,8 +69,7 @@ export function observedDefinitionReads(
 ): Map<string, Set<string>> {
   const reads = new Map<string, Set<string>>()
   for (const [name, rhs] of observedDefinitions(model)) {
-    const bound = collectIndexSymbols(rhs)
-    const refs = new Set(extractVariableReferences(rhs).filter((ref) => !bound.has(ref)))
+    const refs = new Set(unboundReferences(rhs))
     if (refs.has(name) && isRecurrenceCandidate(model, name, esmFile)) refs.delete(name)
     reads.set(name, refs)
   }

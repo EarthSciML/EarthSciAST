@@ -18,7 +18,7 @@ consumers read only the manifest.
 |---|---|---|
 | Julia | `pkg/EarthSciAST.jl/test/conformance_range_restricted_rhs_test.jl` | every case, under `compiler = :native` |
 | Rust | `pkg/earthsci-ast-rs/tests/range_restricted_rhs_conformance.rs` | every case, under `Compiler::Native` |
-| Python | `pkg/earthsci-ast-py/tests/test_range_restricted_rhs.py` | builds the first case's Problem and asserts that `rhs_program`, `select`, `halo`, `restrict` and `lanes` each raise `compiler_unavailable` |
+| Python | `pkg/earthsci-ast-py/tests/test_range_restricted_rhs.py` | builds the first case's Problem and asserts that `rhs_program`, `select`, `halo`, `element_reads`, `restrict` and `lanes` each raise `compiler_unavailable` |
 
 TypeScript and Go have no simulator and do not run this suite.
 
@@ -121,6 +121,30 @@ set.
 
 **`halo_ok`** / **`halo_error`** — `halo(op, decomposition)` returns `halo`, or
 raises `expect_error.code`.
+
+**`element_reads`** — `output`, `sets`, `cells`, `exact`. The Problem is built
+with its array parameters as forcing slots.
+
+1. `r = element_reads(op)`, restricted to the reads of `output`.
+2. For every entry of `cells`: the elements `r` gives at `cell` (one index per
+   set of `sets`), as global multi-indices, equal `reads` exactly. `"every"` is
+   every element of the variable, `[]` as a multi-index the one element of a 0-d
+   state, and a variable that is not read is not listed.
+3. Where the report says the elements are exact, each of them matters: in at
+   least one of the generated states with `k` replaced by `k + 1000 s`,
+   `s = 0..5`, adding 0.3125 to the element changes the output's bits.
+4. The reads at all cells are exact if and only if `exact`.
+
+**`element_reads_cost`** — `grids`. The report of the program built at each
+grid's `NX` and `NY` takes `work` times the subscript evaluations of the first
+grid's.
+
+Beside its own cases, `element_reads` is run on the program of **every** case
+(a `selection_error` case has none): with every element of every state and array
+parameter that the report does not list for an output element set to NaN, that
+output element keeps its bits; and where `halo` answers for the case's
+decomposition, the largest offsets of the reported elements from the output's
+own index along each cut or face set (nearest periodic image) are the halo.
 
 **`selection_sum`** — `operators` partition the program's terms. For each,
 `select` with its `writes` and `terms` and assert its `aux` variables are

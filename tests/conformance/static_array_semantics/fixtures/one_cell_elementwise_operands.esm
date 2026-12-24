@@ -1,0 +1,268 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "OneCellElementwiseOperands",
+    "description": "Whole-array elementwise results over index sets of size 1 are arrays of one cell, read by a computed subscript, by `transpose` and by `reshape` as larger ones are (esm-spec \u00a74.3.4, \u00a74.3.5). total = 6 + 3 = 9, picked[1] = total[pointer[1]] = 9; ratio = 6 / 4 = 1.5, turned = transpose(ratio) = [[1.5]] and flat = reshape(ratio, [1])[1] = 1.5."
+  },
+  "index_sets": {
+    "rows": {
+      "kind": "interval",
+      "size": 1
+    },
+    "columns": {
+      "kind": "interval",
+      "size": 1
+    }
+  },
+  "models": {
+    "OneCell": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rows"
+          ],
+          "description": "one cell"
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rows"
+          ],
+          "description": "one cell"
+        },
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rows"
+          ],
+          "description": "elementwise sum"
+        },
+        "pointer": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "columns"
+          ],
+          "description": "subscripts into rows"
+        },
+        "picked": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "columns"
+          ],
+          "description": "total at a computed subscript"
+        },
+        "p": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rows",
+            "columns"
+          ],
+          "description": "one cell on two axes"
+        },
+        "q": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rows",
+            "columns"
+          ],
+          "description": "one cell on two axes"
+        },
+        "ratio": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rows",
+            "columns"
+          ],
+          "description": "elementwise quotient"
+        },
+        "turned": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "columns",
+            "rows"
+          ],
+          "description": "transposed quotient"
+        },
+        "flat": {
+          "type": "unknown",
+          "units": "1",
+          "description": "the reshaped quotient's one element"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              6
+            ]
+          }
+        },
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              3
+            ]
+          }
+        },
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        {
+          "lhs": "pointer",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              1
+            ]
+          }
+        },
+        {
+          "lhs": "picked",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "columns"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "total",
+                {
+                  "op": "index",
+                  "args": [
+                    "pointer",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "p",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              [
+                6
+              ]
+            ]
+          }
+        },
+        {
+          "lhs": "q",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              [
+                4
+              ]
+            ]
+          }
+        },
+        {
+          "lhs": "ratio",
+          "rhs": {
+            "op": "/",
+            "args": [
+              "p",
+              "q"
+            ]
+          }
+        },
+        {
+          "lhs": "turned",
+          "rhs": {
+            "op": "transpose",
+            "args": [
+              "ratio"
+            ]
+          }
+        },
+        {
+          "lhs": "flat",
+          "rhs": {
+            "op": "index",
+            "args": [
+              {
+                "op": "reshape",
+                "args": [
+                  "ratio"
+                ],
+                "shape": [
+                  1
+                ]
+              },
+              1
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "one_cell_results",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "picked",
+              "time": 0,
+              "expected": 9,
+              "coords": {
+                "columns": 1
+              }
+            },
+            {
+              "variable": "turned",
+              "time": 0,
+              "expected": 1.5,
+              "coords": {
+                "columns": 1,
+                "rows": 1
+              }
+            },
+            {
+              "variable": "flat",
+              "time": 0,
+              "expected": 1.5
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

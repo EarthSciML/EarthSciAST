@@ -565,7 +565,7 @@ pub(super) struct RecurScope<'a> {
 
 impl<'a> RecurScope<'a> {
     pub(super) fn new(name: &'a str, shape: DimU, origin: DimI) -> Self {
-        let total = shape.iter().copied().product::<usize>().max(1);
+        let total = shape.iter().copied().product::<usize>();
         Self {
             name,
             shape,

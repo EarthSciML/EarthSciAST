@@ -41,7 +41,9 @@ def decode_float_bits(value):
 def run_fixture(manifest_path, fixture):
     scope = INLINE.lean_assertion_exclusions(fixture, "lean", "interpreter")
     authored = [
-        a for a in INLINE.authored_assertions(manifest_path, fixture) if a["variable"] not in scope
+        a
+        for a in INLINE.authored_assertions(manifest_path, fixture)
+        if INLINE.exclusion_key(scope, a["variable"]) is None
     ]
     keys = [{"test_id": a["test_id"], "assertion_idx": a["assertion_idx"]} for a in authored]
     proc = subprocess.run(

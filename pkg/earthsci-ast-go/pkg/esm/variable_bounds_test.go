@@ -514,10 +514,10 @@ func TestVariableBoundGateDoesNotAllocateKeysOnValidInput(t *testing.T) {
 	for i := range 4096 {
 		declarations[fmt.Sprintf("cell%d", i)] = plain
 	}
-	model := map[string]any{"variables": declarations}
+	models := map[string]any{"M": map[string]any{"variables": declarations}}
 	allocs := testing.AllocsPerRun(5, func() {
-		if field := firstRawBoundField(model, "/models/M", isExpressionBound); field != "" {
-			t.Fatalf("unexpected expression bound at %s", field)
+		if anyRawBound(models, isExpressionBound) {
+			t.Fatal("unexpected expression bound")
 		}
 	})
 	if allocs != 0 {
@@ -527,9 +527,9 @@ func TestVariableBoundGateDoesNotAllocateKeysOnValidInput(t *testing.T) {
 
 func TestVariableBoundGateEscapesTheFirstOffendingPath(t *testing.T) {
 	_, err := LoadString(`{"esm":"2.6.0","metadata":{"name":"escaped bound"},
-		"models":{"Z":{"variables":{"a":{"ub":{"op":"+","args":[1,2]}}}},
-		"M/~":{"variables":{"Z":{"lb":{"op":"+","args":[1,2]}},
-		"NO/NO2":{"lb":0,"ub":{"op":"+","args":[1,2]}}}}}}`)
+		"models":{"M/~":{"variables":{"NO/NO2":{"lb":0,"ub":{"op":"+","args":[1,2]}},
+		"A":{"lb":{"op":"+","args":[1,2]}}}},
+		"B":{"variables":{"a":{"ub":{"op":"+","args":[1,2]}}}}}}`)
 	if err == nil || !strings.Contains(err.Error(), "/models/M~1~0/variables/NO~1NO2/ub") {
 		t.Fatalf("wrong version gate diagnostic: %v", err)
 	}

@@ -1003,7 +1003,7 @@ macro_rules! expr_child_visit {
             let mut keys: Vec<&String> = m.keys().collect();
             keys.sort();
             for k in keys {
-                let token = k.replace('~', "~0").replace('/', "~1");
+                let token = $crate::json_visit::pointer_token(k);
                 $f(format!(concat!(stringify!($field), "/{}"), token), &m[k]);
             }
         }

@@ -1,0 +1,188 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "FaqIndexSymbolScope",
+    "description": "Every `k` is an index symbol in scope: inside the faq that binds it, in a derivative, an event trigger and a reaction rate, and on the right of a definition whose left-hand side binds it (esm-spec \u00a74.3.1)."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "A": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 1.0,
+          "shape": [
+            "c"
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "c"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [
+              "A"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "c"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "A",
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [
+              "w"
+            ],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "c"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "w",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        }
+      ],
+      "discrete_events": [
+        {
+          "name": "reset",
+          "trigger": {
+            "type": "condition",
+            "expression": {
+              "op": ">",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [
+                    "A"
+                  ],
+                  "output_idx": [],
+                  "ranges": {
+                    "k": {
+                      "from": "c"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "A",
+                      "k"
+                    ]
+                  }
+                },
+                2
+              ]
+            }
+          },
+          "affects": [
+            {
+              "lhs": "x",
+              "rhs": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "reaction_systems": {
+    "R": {
+      "species": {
+        "X": {
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "parameters": {
+        "A": {
+          "units": "1/s",
+          "default": 1.0,
+          "shape": [
+            "c"
+          ]
+        }
+      },
+      "reactions": [
+        {
+          "id": "r",
+          "substrates": [
+            {
+              "species": "X",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": {
+            "op": "faq",
+            "args": [
+              "A"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "c"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "A",
+                "k"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

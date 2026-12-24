@@ -1138,6 +1138,13 @@ pub(crate) struct TapeBuilder<'m> {
     /// every input is build-time data: there the program would copy each
     /// whole input into its slab only to gather a chunk's worth of it.
     defer_consts: bool,
+    /// Define the CONST payloads emitted while set as [`Known::Deferred`]
+    /// slots, as under [`Self::defer_consts`]: set while a function binds
+    /// the build-time payloads its call passes ([`ArgKind::Known`] in
+    /// `calls.rs`), whose program then defines only the ones an
+    /// instruction reads. A gather of a deferred slot at build-time
+    /// positions is its gathered values ([`Self::gathers_known`]).
+    defer_inputs: bool,
     /// The scalar parameters a join key column or an overlap envelope factor
     /// reads, with the values the build baked them at
     /// (`crate::join::join_key_cone`): build-time data to
@@ -1581,6 +1588,7 @@ impl<'m> TapeBuilder<'m> {
             baked_params: FxHashMap::default(),
             array_bool_reductions: false,
             defer_consts: false,
+            defer_inputs: false,
             folded: std::cell::RefCell::new(FxHashMap::default()),
             tables: ProgramTables::default(),
             rule: RuleState::default(),
@@ -3105,6 +3113,18 @@ impl<'m> TapeBuilder<'m> {
         Ok(LV::Arr(out))
     }
 
+    /// Whether a gather of `base` at build-time positions is defined as its
+    /// gathered values rather than read out of `base` at run time: under
+    /// [`Self::defer_consts`], and wherever `base` is a payload no
+    /// instruction defines yet ([`Known::Deferred`]). The values are the
+    /// ones the gather would copy, so either definition gives the same
+    /// bits; this one leaves `base` unread, so it is never materialized
+    /// when nothing else reads it whole.
+    fn gathers_known(&self, base: &LV) -> bool {
+        self.defer_consts
+            || matches!(base, LV::Arr(s) if matches!(self.known.get(s), Some(Known::Deferred { .. })))
+    }
+
     /// A CONST slot over `shape` at `origin` holding `values` (row-major):
     /// one [`Instr::ConstArray`], the one way a payload the build holds
     /// becomes a slot. `hoist` defines it ahead of any open conditional
@@ -3131,7 +3151,7 @@ impl<'m> TapeBuilder<'m> {
             self.placement(Cadence::Const)
         };
         let out = self.new_slot(shape, origin, false, sec);
-        if self.defer_consts {
+        if self.defer_consts || self.defer_inputs {
             let k = Known::Deferred {
                 vals: values,
                 rule: self.cur_rule,

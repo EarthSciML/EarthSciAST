@@ -96,6 +96,16 @@ fn test_loop_binder_shadowing() {
     );
 }
 
+/// A template call's operands are Expression children (CONFORMANCE_SPEC §2.2.3
+/// rule 2).
+#[test]
+fn test_template_operands() {
+    run_substitution_fixture(
+        "template_operands",
+        include_str!("../../../tests/substitution/template_operands.json"),
+    );
+}
+
 /// Test substitution in model context
 #[test]
 fn test_model_substitution() {

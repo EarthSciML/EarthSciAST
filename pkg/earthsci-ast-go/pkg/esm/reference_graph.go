@@ -567,7 +567,7 @@ func walkDocumentNodeIDs(document map[string]any, visit func(nodeID, modelName, 
 		}
 		subs, _ := rawObject(model["subsystems"])
 		for _, name := range sortedRawKeys(subs) {
-			if !walkModel(subs[name], prefix+"subsystems/"+jsonPointerToken(name)+"/", modelName) {
+			if !walkModel(subs[name], prefix+"subsystems/"+escapeJSONPointerSegment(name)+"/", modelName) {
 				return false
 			}
 		}

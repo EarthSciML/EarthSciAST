@@ -181,11 +181,11 @@ private def lowerExpression (scope : Joins.Scope) (name : String) (ast : Ast) :
 private def operation (node : Json) : String :=
   (node.getObjValAs? String "op").toOption.getD ""
 
-private partial def variableHead (node : Json) : Option String := do
+private partial def variableHead (node : Json) (throughDerivative : Bool := false) : Option String := do
   if let .ok name := node.getStr? then return name
-  if operation node != "index" then none
+  if operation node != "index" && !(throughDerivative && operation node == "D") then none
   let args ← (node.getObjValD "args").getArr?.toOption
-  variableHead (← args[0]?)
+  variableHead (← args[0]?) throughDerivative
 
 private def differentialTarget (lhs : Json) : Option String := do
   let lhs := if operation lhs == "faq" then lhs.getObjValD "expr" else lhs
@@ -203,13 +203,44 @@ private def indexedTarget (node : Json) : Except String (String × List String) 
 private def outputSymbols (node : Json) : Except String (List String) := do
   (← (← node.getObjVal? "output_idx").getArr?).toList.mapM (·.getStr?)
 
-/-- The string subscripts of an `index` chain, outermost first. -/
+/-- The names an expression reads that no node inside it binds. -/
+private partial def freeNames (bound : List String) : Json → List String
+  | .str name => if bound.contains name then [] else [name]
+  | node@(.obj _) =>
+    let ranges := ((node.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList)).getD []
+    let bound := (outputSymbols node).toOption.getD [] ++ ranges.map Prod.fst ++
+      (node.getObjValAs? String "var").toOption.toList ++ bound
+    let lists := ["args", "values"].flatMap fun key =>
+      ((node.getObjValD key).getArr?.toOption.getD #[]).toList
+    let ranges := ranges.flatMap fun (_, range) => (range.getArr?.toOption.getD #[]).toList
+    let single := ["expr", "filter", "key", "lower", "upper"].map node.getObjValD
+    (lists ++ ranges ++ single).flatMap (freeNames bound)
+  | _ => []
+
+/-- The names free in the subscripts of an `index` chain, outermost first. -/
 private partial def subscriptSymbols (node : Json) : List String :=
   match operation node == "index", (node.getObjValD "args").getArr? with
   | true, .ok args =>
-    let here := args.toList.drop 1 |>.filterMap fun arg => arg.getStr?.toOption
-    here ++ (args[0]?.map subscriptSymbols).getD []
+    (args.toList.drop 1).flatMap (freeNames []) ++ (args[0]?.map subscriptSymbols).getD []
   | _, _ => []
+
+/-- CONFORMANCE §5.36.2: a subscript symbol of a left-hand side that nothing
+binds makes the document invalid. -/
+private def checkSubscripts (bound : List String) (target : Json) : Except String Unit := do
+  if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
+    throw s!"unbound_index_symbol: {(variableHead target (throughDerivative := true)).getD symbol} ({symbol})"
+
+/-- A derivative takes no subscript from its right-hand side (esm-spec §6.3.1):
+only a `faq` around it, or a declaration, binds one. -/
+private def checkDerivativeSubscripts (declared : List String) (lhs : Json) : Except String Unit := do
+  let wrapped := operation lhs == "faq"
+  let derivative := if wrapped then lhs.getObjValD "expr" else lhs
+  let bound := if wrapped then
+      (outputSymbols lhs).toOption.getD [] ++
+        ((lhs.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList.map Prod.fst)).getD []
+    else []
+  if let some target := (derivative.getObjValD "args").getArr?.toOption.bind (·[0]?) then
+    checkSubscripts (bound ++ declared) target
 
 /-- Lower a pointwise definition to the array expression it denotes. A bare
 `index` takes its range from the RHS FAQ; a shelled LHS can bind a cell RHS. -/
@@ -220,11 +251,8 @@ private def staticDefinition (declared : List String) (lhs rhs : Json) :
   let target := if wrapped then lhs.getObjValD "expr" else lhs
   if operation target != "index" then return none
   if !wrapped then
-    -- CONFORMANCE §5.36.2: a subscript symbol that nothing binds (not the
-    -- right-hand faq's output_idx, not a declaration) makes the document invalid.
-    let bound := (outputSymbols rhs).toOption.getD [] ++ declared
-    if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
-      throw s!"unbound_index_symbol: {(variableHead target).getD symbol} ({symbol})"
+    let outputs := if (variableHead target).isSome then (outputSymbols rhs).toOption.getD [] else []
+    checkSubscripts (outputs ++ declared) target
   let (name, symbols) ← match indexedTarget target with
     | .ok result => pure result
     | .error message =>
@@ -333,6 +361,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   for (eq, position) in (← (← component.getObjVal? "equations").getArr?).zipIdx do
     let lhs ← eq.getObjVal? "lhs"
     if let some name := differentialTarget lhs then
+      checkDerivativeSubscripts declared lhs
       differentialStates := name :: differentialStates
     let rhs ← eq.getObjVal? "rhs"
     if let some (name, expr) ← staticDefinition declared lhs rhs then

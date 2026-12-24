@@ -22,36 +22,23 @@ import {
 import type { EsmFile, ReactionSystem, Expression } from '../types.js'
 import type { StructuralError } from './types.js'
 import {
-  collectIndexSymbols,
-  extractVariableReferences,
   qualifiedReference,
   resolveScopedReference,
+  siteBinders,
+  unboundReferences,
 } from './expr-utils.js'
 import { forEachExpressionScope } from '../traverse.js'
 import { formatExpectedRateUnits } from './unit-format.js'
 
 /**
  * Check reaction consistency for a reaction system.
- *
- * `esmFile` supplies the document a SCOPED reference in a rate expression is
- * resolved against. A reaction rate may legitimately name a quantity in ANOTHER
- * system — `MeteorologicalSystem.temperature` in a temperature-dependent
- * Arrhenius rate is the canonical case (`tests/valid/events_cross_system.esm`) —
- * and such a reference is resolved exactly like a scoped reference in a model
- * equation, by navigating `models` / `reaction_systems`. The
- * checker previously tested every rate reference against THIS system's species
- * and parameters alone, so every cross-system rate was reported
- * `undefined_parameter`. When `esmFile` is omitted the scoped reference is left
- * unresolved rather than flagged (nothing to resolve against).
  */
 export function validateReactionConsistency(
   reactionSystem: ReactionSystem,
   systemPath: string,
-  esmFile?: EsmFile,
 ): StructuralError[] {
   const errors: StructuralError[] = []
   const declaredSpecies = new Set(Object.keys(reactionSystem.species || {}))
-  const declaredParameters = new Set(Object.keys(reactionSystem.parameters || {}))
 
   for (let i = 0; i < (reactionSystem.reactions || []).length; i++) {
     const reaction = reactionSystem.reactions![i]
@@ -105,35 +92,6 @@ export function validateReactionConsistency(
             details: { stoichiometry: reactant.stoichiometry, reaction_id: reaction.id },
           })
         }
-      }
-    }
-
-    // Check rate expression references. NOTE: the `undefined_parameter` code
-    // covers BOTH undeclared species and undeclared parameters in a rate
-    // expression; the code string is conformance-pinned so it is not split by
-    // reference kind.
-    const rateVars = extractVariableReferences(reaction.rate)
-    for (const varRef of rateVars) {
-      // A SCOPED reference names another system's quantity and is resolved
-      // against the whole document, not this system's tables.
-      if (varRef.includes('.')) {
-        if (esmFile && !resolveScopedReference(varRef, esmFile)) {
-          errors.push({
-            path: `${reactionPath}/rate`,
-            code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
-            message: `Scoped reference "${varRef}" in rate expression cannot be resolved`,
-            details: { reference: varRef, reaction_id: reaction.id },
-          })
-        }
-        continue
-      }
-      if (!declaredSpecies.has(varRef) && !declaredParameters.has(varRef)) {
-        errors.push({
-          path: `${reactionPath}/rate`,
-          code: ERROR_CODES.UNDEFINED_PARAMETER,
-          message: `Variable "${qualifiedName(reactionPath, varRef)}" in rate expression is not declared as species or parameter`,
-          details: { variable: varRef, reaction_id: reaction.id },
-        })
       }
     }
   }
@@ -308,69 +266,87 @@ export function validateReactionRateUnits(
 }
 
 /**
- * Reference integrity for a REACTION SYSTEM — the (h) coverage that models get
- * from `validateReferenceIntegrity`.
+ * Reference integrity for a reaction system: every reaction `rate`, its
+ * `constraint_equations`, and its events and inline-test references
+ * (esm-spec §4.9.5), read in the scope of the system.
  *
- * A reaction system carries expression positions beyond its `reactions[].rate`
- * (which `validateReactionConsistency` already checks): `constraint_equations`,
- * and — per the schema — its own `discrete_events` / `continuous_events`. None
- * of those were reference-checked at all, so an undefined name in a constraint
- * equation or an event condition was INVISIBLE, exactly as it was in a model's
- * observed `expression`.
+ * A reaction system declares its names in `species` and `parameters`; the
+ * document's index sets and `implicitNames` are declared for it as they are for
+ * a model. A dotted name walks from one of the system's own subsystems or from
+ * the top level (§4.6). A bare name nothing declares is `undefined_parameter` in
+ * a rate and `undefined_variable` anywhere else.
  *
- * A reaction system declares its names in `species` and `parameters` (there is no
- * `variables` map). The independent variable and the spatial coordinates are
- * implicitly declared, as they are for a model.
+ * `equationsOnly` restricts the walk to the rates and constraint equations,
+ * the sites flatten carries into the flattened equations.
  */
 export function validateReactionReferenceIntegrity(
   reactionSystem: ReactionSystem,
   systemPath: string,
   esmFile: EsmFile,
   implicitNames: ReadonlySet<string>,
+  equationsOnly = false,
 ): StructuralError[] {
   const errors: StructuralError[] = []
   const declared = new Set([
     ...Object.keys(reactionSystem.species || {}),
     ...Object.keys(reactionSystem.parameters || {}),
+    ...Object.keys(esmFile.index_sets || {}),
+    ...implicitNames,
   ])
-  const declaredIndexSets = new Set(Object.keys(esmFile.index_sets || {}))
-  let referenceNames: ReadonlySet<string> | undefined
-
-  forEachExpressionScope(reactionSystem, systemPath, (scope) => {
-    const bound = new Set<string>()
-    for (const site of scope) {
-      for (const symbol of collectIndexSymbols(site.expr)) bound.add(symbol)
+  const report = (varRef: string, path: string, rateOf?: string): void => {
+    const details = {
+      variable: varRef,
+      ...(rateOf === undefined ? {} : { reaction_id: rateOf }),
     }
-    for (const site of scope) {
-      const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(site.path)
-      if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
-      for (const varRef of extractVariableReferences(site.expr)) {
-        if (isReference && referenceNames?.has(varRef)) continue
-        if (varRef.includes('.')) {
-          if (!resolveScopedReference(varRef, esmFile, reactionSystem)) {
-            errors.push({
-              path: site.path,
-              code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
-              message: `Scoped reference "${varRef}" cannot be resolved`,
-              details: { reference: varRef },
-            })
-          }
-        } else if (
-          !declared.has(varRef) &&
-          !declaredIndexSets.has(varRef) &&
-          !bound.has(varRef) &&
-          !implicitNames.has(varRef)
-        ) {
-          errors.push({
-            path: site.path,
-            code: ERROR_CODES.UNDEFINED_VARIABLE,
-            message: `Variable "${qualifiedName(site.path, varRef)}" referenced in equation is not declared`,
-            details: { variable: varRef },
-          })
-        }
-      }
+    if (varRef.includes('.')) {
+      if (resolveScopedReference(varRef, esmFile, reactionSystem)) return
+      errors.push({
+        path,
+        code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
+        message: `Scoped reference "${varRef}" cannot be resolved`,
+        details,
+      })
+    } else if (!declared.has(varRef)) {
+      const name = qualifiedName(path, varRef)
+      errors.push({
+        path,
+        ...(rateOf === undefined
+          ? {
+              code: ERROR_CODES.UNDEFINED_VARIABLE,
+              message: `Variable "${name}" referenced in equation is not declared`,
+            }
+          : {
+              code: ERROR_CODES.UNDEFINED_PARAMETER,
+              message: `Variable "${name}" in rate expression is not declared as species or parameter`,
+            }),
+        details,
+      })
+    }
+  }
+
+  ;(reactionSystem.reactions ?? []).forEach((reaction, i) => {
+    for (const varRef of unboundReferences(reaction.rate)) {
+      report(varRef, `${systemPath}/reactions/${i}/rate`, reaction.id)
     }
   })
+
+  let referenceNames: ReadonlySet<string> | undefined
+  forEachExpressionScope(
+    reactionSystem,
+    systemPath,
+    (scope) => {
+      const bound = siteBinders(scope)
+      scope.forEach((site, i) => {
+        const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(site.path)
+        if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
+        for (const varRef of unboundReferences(site.expr, bound[i])) {
+          if (isReference && referenceNames?.has(varRef)) continue
+          report(varRef, site.path)
+        }
+      })
+    },
+    equationsOnly,
+  )
 
   return errors
 }

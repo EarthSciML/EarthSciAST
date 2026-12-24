@@ -62,11 +62,6 @@ func stripElementSuffix(name string) (string, bool) {
 	return name, false
 }
 
-// jsonPointerToken escapes one JSON Pointer reference token (RFC 6901).
-func jsonPointerToken(key string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
-}
-
 // declaredOverrideNames holds the document's declared names qualified as a
 // flatten qualifies them (`<component>.<name>`, `<component>.<subsystem>.<name>`
 // at any depth), the component and subsystem names §6.6.2 rule 2 validates a
@@ -215,7 +210,7 @@ func (s *structuralScan) validateInlineTests() {
 				shapes[v] = *decl.Shape
 			}
 		}
-		s.checkInlineTests(model.Tests, "/models/"+name, name, shapes, declared)
+		s.checkInlineTests(model.Tests, "/models/"+escapeJSONPointerSegment(name), name, shapes, declared)
 	}
 	for _, name := range sortedKeys(s.file.ReactionSystems) {
 		system := s.file.ReactionSystems[name]
@@ -229,7 +224,7 @@ func (s *structuralScan) validateInlineTests() {
 				shapes[p] = *decl.Shape
 			}
 		}
-		s.checkInlineTests(system.Tests, "/reaction_systems/"+name, name, shapes, declared)
+		s.checkInlineTests(system.Tests, "/reaction_systems/"+escapeJSONPointerSegment(name), name, shapes, declared)
 	}
 }
 
@@ -252,7 +247,7 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 				sort.Strings(keys)
 				for _, key := range keys {
 					bareKey, isElement := stripElementSuffix(key)
-					path := fmt.Sprintf("%s/%s/%s", base, field.name, jsonPointerToken(key))
+					path := fmt.Sprintf("%s/%s/%s", base, field.name, escapeJSONPointerSegment(key))
 					if !declared.matches(bareKey) {
 						s.addErr(StructuralError{
 							Path:    path,

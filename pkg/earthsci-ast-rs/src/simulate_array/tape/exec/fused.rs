@@ -1056,6 +1056,8 @@ enum InputAt {
     State(usize),
     Mirror(usize),
     Argument(u32),
+    /// A constant payload, read where the program holds it.
+    Const(u32),
     Whole(usize),
     Kept(usize),
 }
@@ -1073,6 +1075,7 @@ impl InputAt {
                 env.state_rm.as_ptr().wrapping_add(off)
             }
             Self::Argument(ix) => env.arrays[ix as usize],
+            Self::Const(d) => env.prog.tables.const_data[d as usize].values.as_ptr(),
             Self::Whole(off) => whole.wrapping_add(off),
             Self::Kept(off) => kept.wrapping_add(off),
         }
@@ -1161,6 +1164,13 @@ impl Resolved {
                             off => InputAt::Mirror(off),
                         }
                     }
+                }
+                SrcRef::Const(d) => {
+                    debug_assert_eq!(
+                        &env.prog.tables.const_data[d as usize].shape,
+                        &inp.src_shape
+                    );
+                    InputAt::Const(d)
                 }
             };
             // Whole-read gathers use an aligned scratch box as input.
@@ -1506,18 +1516,17 @@ unsafe fn pre_fold_strided(pre: &PreReduce, sv: &super::resolve::SrcView, out: *
     }
 }
 
+pub(super) fn group_regs_len(fs: &FusedSpec) -> usize {
+    (fs.n_regs as usize + fs.n_load_regs as usize) * FCHUNK
+}
+
 /// Execute one fused group. Iterates the precompiled run schedule; each run
 /// is strip-mined into `FCHUNK`-element chunks whose micro-ops execute over
 /// the register file, then live-out registers store to the slab. Per element
 /// this applies exactly the same scalar kernels in the same order as the
 /// unfused instructions (elementwise maps — chunking cannot change a bit).
 #[inline(never)]
-pub(super) unsafe fn exec_fused(
-    spec: usize,
-    cx: &Cx,
-    fregs: &mut [f64],
-    scratch: &mut FusedScratch,
-) {
+pub(super) unsafe fn exec_fused(spec: usize, cx: &Cx, scratch: &mut FusedScratch) {
     let (g, cursor, _workers) = unsafe { resolve_fused(spec, cx, scratch, true) };
     let fs = g.fs;
     // A large group is split into windows across the caller's worker
@@ -1530,6 +1539,7 @@ pub(super) unsafe fn exec_fused(
             return;
         }
     }
+    let fregs = &mut super::regfile::RegFile::take(group_regs_len(fs));
     if let Some(pt) = g.pre {
         let n = fs.pre.as_ref().map_or(0, |p| p.n_inner);
         unsafe { run_pre_tiled(&g, pt, g.red, fregs, cursor, 0, n) };
@@ -3100,14 +3110,11 @@ fn frame_regs_len(fs: &FusedSpec) -> usize {
 /// schedule is kept expanded).
 const FRAMES_MAX_RUNS: usize = 256;
 
-/// The scratch of [`exec_fused_frames`], kept by a function's context.
+/// The scratch of [`exec_fused_frames`], kept by a function's context. It
+/// holds no register file: each share of a group's run is lent its
+/// thread's ([`super::regfile`]).
 #[derive(Default)]
 pub(in crate::simulate_array::tape) struct FramesScratch {
-    regs: Vec<f64>,
-    /// The register files of the pool's workers in a split group, one per
-    /// share past the first (which uses `regs`), grown by the first split
-    /// that needs them.
-    peer_regs: Vec<Vec<f64>>,
     /// Frame-major: frame `k`'s scalars, inputs and outputs.
     svals: Vec<f64>,
     bases: Vec<*const f64>,
@@ -3161,8 +3168,6 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         .filter(|i| i.gather.as_deref().is_some_and(|g| g.whole))
         .count();
     let FramesScratch {
-        regs,
-        peer_regs,
         svals,
         bases,
         outs,
@@ -3186,6 +3191,7 @@ pub(super) unsafe fn exec_fused_frames<'s>(
             let p: *const f64 = match &inp.src {
                 SrcRef::Slot(s) => slab.slot(*s) as *const f64,
                 SrcRef::State(ix) => super::resolve::state_ptr(env, *ix),
+                SrcRef::Const(d) => env.prog.tables.const_data[*d as usize].values.as_ptr(),
             };
             match inp.gather.as_deref() {
                 Some(g) if g.whole => {
@@ -3213,9 +3219,7 @@ pub(super) unsafe fn exec_fused_frames<'s>(
     }
     let runs = runs[spec].get_or_insert_with(|| fs.schedule.expanded());
     let regs_len = frame_regs_len(fs);
-    if regs.len() < regs_len {
-        regs.resize(regs_len, 0.0);
-    }
+    let mut regs = super::regfile::RegFile::take(regs_len);
     let w = FramesWork {
         fs,
         svals,
@@ -3234,18 +3238,9 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         if cut.ways > 1 {
             #[cfg(test)]
             super::par::note_body_split(true);
-            while peer_regs.len() < cut.ways - 1 {
-                peer_regs.push(vec![0.0; regs_len]);
-            }
-            for r in peer_regs.iter_mut() {
-                if r.len() < regs_len {
-                    r.resize(regs_len, 0.0);
-                }
-            }
             let job = FramesJob {
                 w: &w,
                 main: regs.as_mut_ptr(),
-                peers: peer_regs.as_mut_ptr(),
                 regs_len,
                 precision: crate::precision::active(),
             };
@@ -3257,12 +3252,13 @@ pub(super) unsafe fn exec_fused_frames<'s>(
                 // SAFETY: share `share` runs once per dispatch, so each
                 // register file has one user; the windows of the shares are
                 // disjoint, so no two write the same output element.
+                // A share past the first runs with the file of the thread
+                // that runs it.
+                let mut own = (share != 0).then(|| super::regfile::RegFile::take(job.regs_len));
                 unsafe {
-                    let regs = if share == 0 {
-                        std::slice::from_raw_parts_mut(job.main, job.regs_len)
-                    } else {
-                        let r = &mut *job.peers.add(share - 1);
-                        &mut r[..job.regs_len]
+                    let regs = match own.as_deref_mut() {
+                        None => std::slice::from_raw_parts_mut(job.main, job.regs_len),
+                        Some(r) => &mut r[..job.regs_len],
                     };
                     run_frames_window(job.w, regs, simd, &cut.window(share, nk, n_run));
                 }
@@ -3271,8 +3267,8 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (ways, peer_regs);
-    unsafe { run_frames_window(&w, regs, simd, &all) }
+    let _ = ways;
+    unsafe { run_frames_window(&w, &mut regs, simd, &all) }
 }
 
 /// What [`fused_frames`] runs: one group, its frames' resolved operands.
@@ -3369,8 +3365,8 @@ fn frames_cut(fs: &FusedSpec, nk: usize, n_run: usize, ways: usize) -> FramesCut
 #[cfg(not(target_arch = "wasm32"))]
 struct FramesJob<'a> {
     w: &'a FramesWork<'a>,
+    /// The calling thread's register file, share 0's.
     main: *mut f64,
-    peers: *mut Vec<f64>,
     regs_len: usize,
     precision: crate::precision::Precision,
 }

@@ -30,7 +30,7 @@ using JSON3
         fixtures_dir = joinpath(@__DIR__, "..", "..", "..", "tests", "substitution")
         fixture_files = [
             "simple_var_replace.json", "nested_substitution.json", "scoped_reference.json",
-            "loop_binder_shadowing.json",
+            "loop_binder_shadowing.json", "template_operands.json",
         ]
 
         for filename in fixture_files

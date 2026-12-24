@@ -89,6 +89,7 @@ impl<'m> TapeBuilder<'m> {
                     Operand::Param(_) if self.is_function => Cadence::Continuous,
                     Operand::Lit(_) | Operand::Param(_) => Cadence::Const,
                     Operand::Slot(sl) => self.tables.slots[sl as usize].cadence,
+                    Operand::Const(_) => Cadence::Const,
                     Operand::Time | Operand::State(_) => Cadence::Continuous,
                 })
                 .max()

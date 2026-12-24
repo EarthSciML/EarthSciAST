@@ -41,8 +41,8 @@
 //! width, since the width depends only on the box and the call's width.
 
 use super::fused::{
-    Group, PAD_BYTES, RunCursor, Window, fill_whole, n_scans, n_shifted, run_fused_window,
-    run_pre_tiled, seeds_itself,
+    Group, PAD_BYTES, RunCursor, Window, fill_whole, group_regs_len, n_scans, n_shifted,
+    run_fused_window, run_pre_tiled, seeds_itself,
 };
 use super::pool;
 use super::resolve::{Rv, rm_strides};
@@ -817,16 +817,14 @@ fn share_aligned(n: usize, w: usize, ways: usize, align: usize) -> (usize, usize
 /// own (the cursor's lengths change as the worker walks).
 #[repr(align(128))]
 struct FusedWorker {
-    fregs: Vec<f64>,
     cursor: RunCursor,
     /// The worker's own accumulator cells of a split reduction, copied to
     /// the shared accumulator when its window is done.
     acc: Vec<f64>,
 }
 
-/// The workers a program's split fused groups run on, sized for its largest
-/// group. Grown (the only allocation) the first time a call splits wider than
-/// before, so steady calls allocate nothing.
+/// The cursor and accumulator storage of a program's split fused groups.
+/// The registers are lent by each worker thread's register pool.
 pub(in crate::simulate_array::tape) struct FusedWorkers {
     /// The current call's split width ([`call_ways`]), set at its start.
     pub(super) call_ways: usize,
@@ -834,7 +832,6 @@ pub(in crate::simulate_array::tape) struct FusedWorkers {
     /// start.
     pub(super) threads: usize,
     workers: Vec<FusedWorker>,
-    fregs_len: usize,
     depth: usize,
     shifted: usize,
     scans: usize,
@@ -863,7 +860,6 @@ impl FusedWorkers {
             call_ways: 1,
             threads: 1,
             workers: Vec::new(),
-            fregs_len: most(|f| f.n_regs as usize + f.n_load_regs as usize) * super::fused::FCHUNK,
             depth: most(|f| f.schedule.depth),
             shifted: most(n_shifted),
             scans: most(n_scans),
@@ -991,6 +987,9 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
     }
     let period = geom.period;
     let g = &sh.g;
+    let regs = &mut super::regfile::RegFile::take(group_regs_len(g.fs));
+    #[cfg(test)]
+    super::regfile::note_worker_share(regs);
     // The caller's precision is thread-local; carry it over.
     let _p = crate::precision::enter(sh.precision);
     // A leading reduction's cells `[lo, hi)` live in the worker's own
@@ -1006,7 +1005,7 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
         None => g.red,
     };
     if let Some(pt) = g.pre {
-        unsafe { run_pre_tiled(g, pt, red, &mut wk.fregs, &mut wk.cursor, lo, hi) };
+        unsafe { run_pre_tiled(g, pt, red, regs, &mut wk.cursor, lo, hi) };
         return;
     }
     // The cuts of a trailing reduction are in output cells; its input
@@ -1025,14 +1024,14 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
                     hi: r * len + hi,
                     ..Window::all(g.node_elems)
                 };
-                run_fused_window(g, red, &mut wk.fregs, &mut wk.cursor, win);
+                run_fused_window(g, red, regs, &mut wk.cursor, win);
             }
             return;
         }
         run_fused_window(
             g,
             red,
-            &mut wk.fregs,
+            regs,
             &mut wk.cursor,
             Window {
                 lo: start,
@@ -1052,7 +1051,6 @@ impl FusedWorkers {
     fn grow(&mut self, ways: usize) {
         while self.workers.len() < ways {
             self.workers.push(FusedWorker {
-                fregs: padded(self.fregs_len),
                 cursor: RunCursor::for_worker(self.depth, self.shifted, self.scans, self.inputs),
                 acc: Vec::new(),
             });
@@ -1064,6 +1062,7 @@ impl FusedWorkers {
     pub(super) fn run_with_workers(
         &mut self,
         ways: usize,
+        regs_len: usize,
         job: &(dyn Fn(usize, &mut [f64], &mut RunCursor) + Sync),
     ) {
         self.grow(ways);
@@ -1073,12 +1072,13 @@ impl FusedWorkers {
             // SAFETY: share `w` runs exactly once per dispatch, so each
             // worker state has one user.
             let wk = unsafe { &mut *ws.0.add(w) };
-            job(w, &mut wk.fregs, &mut wk.cursor);
+            let mut regs = super::regfile::RegFile::take(regs_len);
+            job(w, &mut regs, &mut wk.cursor);
         });
     }
 }
 
-/// A zeroed register file of `len` for one worker, with [`PAD_BYTES`] of
+/// A zeroed buffer of `len` for one worker, with [`PAD_BYTES`] of
 /// unused room past its end (see [`RunCursor::for_worker`]).
 pub(super) fn padded(len: usize) -> Vec<f64> {
     let mut v = Vec::with_capacity(len + PAD_BYTES / std::mem::size_of::<f64>());

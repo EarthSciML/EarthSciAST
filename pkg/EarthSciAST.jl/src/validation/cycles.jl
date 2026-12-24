@@ -303,25 +303,10 @@ function _strongly_connected(adj::Dict{String, Set{String}})::Vector{Set{String}
     return out
 end
 
-# The bare names an observed's defining RHS DEPENDS ON: every `VarExpr` in the
-# tree minus every symbol some node in that tree BINDS.
-#
-# Binder subtraction is what keeps the graph honest. A `faq` over
-# `ranges: {i: …}` writes `index(hpbl, i)`, and the `i` is a loop symbol, not a
-# reference — so a model that also happens to declare an observed named `i`
-# would otherwise gain a manufactured edge into it from every aggregate in the
-# document. The binder set is `_bound_index_symbols`, the SAME one the
-# `undefined_variable` walk credits into scope (aggregate `output_idx` and
-# `ranges` keys, an integral's `int_var`, `index` subscript positions,
-# template `bindings` keys) —
-# two checks disagreeing about what a binder is, is how a name ends up both
-# "undeclared" here and "bound" there.
-#
-# The subtraction is WHOLE-EXPRESSION rather than scope-threaded, matching Rust
-# `collect_bound_symbols` / Go `collectBoundSymbols` / TS `collectIndexSymbols`.
-# It is therefore slightly wide — a symbol bound in one subtree is credited
-# across the whole RHS — and that direction is the safe one here: it can only
-# MISS an edge, never invent one, and inventing one rejects a legal document.
+# The bare names an observed's defining RHS DEPENDS ON: every `VarExpr` that no
+# enclosing node binds. The binders are `_bound_index_symbols`, the SAME ones the
+# `undefined_variable` walk credits into scope, so the `i` of an
+# `index(hpbl, i)` makes no edge into an observed that happens to be named `i`.
 #
 # `wrt` is deliberately NOT collected (unlike `_referenced_var_names`): it names
 # the coordinate a derivative is taken with respect to, not a value the RHS
@@ -334,47 +319,78 @@ end
 # from the caller, carried by the validation view, and each parameter the body
 # uses as a value), and its binding keys bind none of the caller's names; the
 # body's own binders, which the expansion puts around a parameter's binding,
-# are subtracted like any other (`_tpl_scope_binders`).
+# bind there like any other (`_tpl_scope_binders`).
+#
+# The free set of a subtree is intrinsic to it, so a SHARED node's is computed
+# once and kept, whatever is bound around each of its uses. A node with one use
+# writes straight into the set of the shared node (or the root) above it: a
+# long sum keeps one set, not one per prefix.
 function _observed_dependency_names(rhs::ASTExpr; templates = nothing)::Set{String}
-    free = Set{String}()
-    bound = Set{String}()
-    seen = Base.IdSet{OpExpr}()
-    function walk(e)
-        if e isa VarExpr
-            push!(free, e.name)
-            return
+    shared = _shared_nodes(rhs)
+    memo = IdDict{OpExpr, Set{String}}()
+    # Each destination accumulates names monotonically. Compare node and
+    # destination by identity, but immutable-in-use binder sets by contents.
+    merged = IdDict{Tuple{OpExpr, Set{String}}, Set{Set{String}}}()
+    extend(bound, more) = isempty(more) ? bound : union(bound, more)
+    function free(e::OpExpr)
+        return get!(memo, e) do
+            names = Set{String}()
+            read_children(e, Set{String}(), names)
+            names
         end
-        e isa OpExpr || return
-        e in seen && return
-        push!(seen, e)
+    end
+    walk(::ASTExpr, bound, out) = nothing
+    walk(e::VarExpr, bound, out) = (e.name in bound || push!(out, e.name); nothing)
+    function walk(e::OpExpr, bound, out)
+        e in shared || return read_children(e, bound, out)
+        scopes = get!(Set{Set{String}}, merged, (e, out))
+        bound in scopes && return nothing
+        push!(scopes, bound)
+        for name in free(e)
+            name in bound || push!(out, name)
+        end
+        return nothing
+    end
+    function read_children(e::OpExpr, bound, out)
         if templates !== nothing && _tpl_is_call(e)
-            foreach(walk, e.args)
-            b = e.bindings
-            b === nothing && return
-            for k in sort!(collect(keys(b)))
+            foreach(a -> walk(a, bound, out), e.args)
+            for (k, b) in something(e.bindings, ())
                 _tpl_reads_binding(templates, e, k) || continue
+                scope = bound
                 # A declared parameter's binding is substituted into the body,
                 # where the body's own binders may capture its names.
                 if !startswith(k, _TPL_FREE) && !startswith(k, _TPL_OUT)
                     try
-                        union!(bound, _tpl_scope_binders(templates, e.name))
+                        scope = extend(bound, _tpl_scope_binders(templates, e.name))
                     catch err
                         err isa ExpressionTemplateError || rethrow()
                     end
                 end
-                walk(b[k])
+                walk(b, scope, out)
             end
-            return
+        else
+            inner = extend(bound, _bound_index_symbols(e))
+            foreach_child(c -> walk(c, inner, out), e)
         end
-        for sym in _bound_index_symbols(e)
-            push!(bound, sym)
-        end
-        foreach_child(walk, e)
-        return
+        return nothing
     end
-    walk(rhs)
-    setdiff!(free, bound)
-    return free
+    out = Set{String}()
+    walk(rhs, Set{String}(), out)
+    return out
+end
+
+# The operator nodes of `root` that more than one place in it uses.
+function _shared_nodes(root::ASTExpr)
+    seen, shared = Base.IdSet{OpExpr}(), Base.IdSet{OpExpr}()
+    visit(::ASTExpr) = nothing
+    function visit(e::OpExpr)
+        e in seen && (push!(shared, e); return nothing)
+        push!(seen, e)
+        foreach_child(visit, e)
+        return nothing
+    end
+    visit(root)
+    return shared
 end
 
 # The first cycle among the observed definitions `adj`, by `_find_cycle`

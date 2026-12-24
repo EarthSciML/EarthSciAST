@@ -76,6 +76,7 @@
  *   - metaparameter_name_conflict
  */
 
+import { pointerToken } from './json-pointer.js'
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
 import { deepClone, isObject } from './object-utils.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
@@ -378,7 +379,7 @@ function assertNoNestedApply(body: Json, templateName: string, path: string): vo
       )
     }
     for (const k of Object.keys(body)) {
-      assertNoNestedApply(body[k], templateName, `${path}/${k}`)
+      assertNoNestedApply(body[k], templateName, `${path}/${pointerToken(k)}`)
     }
   }
 }
@@ -1641,7 +1642,7 @@ function findStrayApplyOps(view: unknown): string[] {
         // deleted on the way out; now that §9.6.4 rule 5 keeps the registry, skipping
         // the block is what tells a declaration apart from an unexpanded call.
         if (k === 'operators') continue
-        visit(v[k], `${path}/${k}`)
+        visit(v[k], `${path}/${pointerToken(k)}`)
       }
     }
   }
@@ -1928,6 +1929,33 @@ function hasExpressionTemplatesBlock(root: Record<string, unknown>): boolean {
 }
 
 /**
+ * Refuse an `interval` index set whose `size` is a negative integer with
+ * `index_set_size_negative` (esm-spec §9.7.6 "Index-set size"). A size of 0 is
+ * an empty set; one that has not folded to an integer is not checked.
+ */
+export function rejectNegativeIndexSetSizes(indexSets: unknown): void {
+  if (!isObject(indexSets)) return
+  for (const [name, decl] of Object.entries(indexSets)) {
+    const size = intBound(isObject(decl) ? decl.size : undefined)
+    if (size !== undefined && size < 0) {
+      throw new EsmMachineryError(
+        ERROR_CODES.INDEX_SET_SIZE_NEGATIVE,
+        `/index_sets/${pointerToken(name)}/size: index set '${name}' has size ${size}; an interval has 0 or more members (esm-spec §9.7.6)`,
+      )
+    }
+  }
+}
+
+/**
+ * {@link rejectNegativeIndexSetSizes} on a lowered document. A root operator
+ * library is checked where its metaparameters close, which knows whether the
+ * load is generic (`resolveTemplateMachinery`).
+ */
+function rejectNegativeIndexSetSizesInDocument(doc: Record<string, unknown>): void {
+  if (!('operators' in doc)) rejectNegativeIndexSetSizes(doc.index_sets)
+}
+
+/**
  * Post-expansion validator (esm-spec §4.3.2 / §9.6.4): every `makearray`
  * region bound pair `[start, stop]` on the expanded, metaparameter-folded tree
  * must satisfy `stop >= start - 1`. `stop == start - 1` is the canonical EMPTY
@@ -2004,14 +2032,14 @@ function visitMakearrayRegions(tree: unknown, path: string, seen: Set<object>): 
     // Template bodies/matches are pre-substitution trees; bounds may legally
     // carry metaparameter names or fold later (esm-spec §9.7.6).
     if (k === 'operators') continue
-    visitMakearrayRegions(node[k], `${path}/${k}`, seen)
+    visitMakearrayRegions(node[k], `${path}/${pointerToken(k)}`, seen)
   }
 }
 
 /**
- * A makearray region bound entry read as a concrete integer (plain JSON
- * integer or an int-tagged `NumericLiteral`), or `undefined` for anything else
- * (a still-symbolic bound, a float, a boolean). Only integer pairs are checked.
+ * A makearray region bound entry or an index-set size read as a concrete
+ * integer (plain JSON integer or an int-tagged `NumericLiteral`), or
+ * `undefined` for anything else (a still-symbolic one, a float, a boolean).
  */
 function intBound(v: unknown): number | undefined {
   if (typeof v === 'boolean') return undefined
@@ -2092,6 +2120,7 @@ export function lowerExpressionTemplates<T extends object>(
     // No template machinery at all; the §9.6.4 expanded-form validator still
     // runs — the raw tree IS the expanded form. Return a fresh tree (the
     // "returns a fresh clone" contract callers rely on).
+    rejectNegativeIndexSetSizesInDocument(root)
     validateMakearrayRegions(root)
     return deepClone(root) as T
   }
@@ -2237,6 +2266,7 @@ export function lowerExpressionTemplates<T extends object>(
   // reference-preserving form. Region bounds cannot carry template params, so
   // it runs on the reference-preserving tree AND the retained folded template
   // bodies directly.
+  rejectNegativeIndexSetSizesInDocument(out as Record<string, unknown>)
   validateMakearrayRegions(out)
   validateMakearrayRegionsInRegistries(contextsByKind)
 

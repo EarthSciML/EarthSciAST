@@ -1,0 +1,90 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "IndexSetSizeNegativeFolded",
+    "description": "An index-set size that folds to a negative number: `N - 3` at the default `N = 1` is -2 (esm-spec §9.7.6 \"Index-set size\").",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "index_sets",
+      "metaparameters"
+    ]
+  },
+  "metaparameters": {
+    "N": {
+      "type": "integer",
+      "default": 1
+    }
+  },
+  "index_sets": {
+    "x/cell": {
+      "kind": "interval",
+      "size": {
+        "op": "-",
+        "args": [
+          "N",
+          3
+        ]
+      }
+    }
+  },
+  "models": {
+    "Leaf": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x/cell"
+          ],
+          "default": 1.0
+        },
+        "total": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "u"
+            ]
+          }
+        },
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "faq",
+            "args": [
+              "u"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "x/cell"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "u",
+                "i"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
