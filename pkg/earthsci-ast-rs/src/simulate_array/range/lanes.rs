@@ -852,6 +852,8 @@ enum LBound {
     Array(String),
     /// A subscript bound to the lane's own cell along this index set.
     Cell(String),
+    /// A scalar state passed as its lane block, indexed where used.
+    LaneScalar,
     Scalar,
 }
 
@@ -1102,6 +1104,13 @@ impl Rewriter<'_> {
             };
             let bound = match root {
                 Some(root) => Some(LBound::Array(root)),
+                None if matches!(b, Expr::Variable(v)
+                    if !sc.is_loop(v) && sc.alias(v).is_none() && sc.lane_set(v).is_none()
+                    && self.frame.as_ref().map_or_else(|| self.lane_scalars.contains(v),
+                        |frame| matches!(frame.get(v), Some(LBound::LaneScalar)))) =>
+                {
+                    Some(LBound::LaneScalar)
+                }
                 None => {
                     let nb = self.expr(b, sc)?;
                     if nb != *b {
@@ -1266,6 +1275,7 @@ impl Rewriter<'_> {
                     return self.refuse("holds a nested makearray that does not fit its region");
                 };
                 let mut inside = sc.clone();
+                let mut offsets = Vec::with_capacity(extent.len());
                 let mut positions = Vec::with_capacity(extent.len());
                 for ((sub, [lo, hi]), size) in subs
                     .iter()
@@ -1291,7 +1301,25 @@ impl Rewriter<'_> {
                         inside.unbind(&[name]);
                         inside.alias.push((name.clone(), at));
                     }
+                    offsets.push(lo - 1);
                     positions.push(sub.clone());
+                }
+                // Keep both the sub-box and its value's index bindings in
+                // outer coordinates, including for a region starting past 1.
+                if self.can_assemble_reference(m, &positions, sc, true) {
+                    let mut shifted = m.clone();
+                    if offsets.iter().any(|&x| x != 0) {
+                        for r in Arc::make_mut(&mut shifted).regions.iter_mut().flatten() {
+                            for (b, offset) in r.iter_mut().zip(&offsets) {
+                                let Some(bounds) = crate::types::region_bounds(b) else {
+                                    return self
+                                        .refuse("holds a makearray with a symbolic region bound");
+                                };
+                                *b = bounds.map(|i| RegionBound::Int(i + offset));
+                            }
+                        }
+                    }
+                    return self.makearray_read(&positions, &shifted, sc);
                 }
                 self.makearray_element(m, &positions, &inside)
             }
@@ -1396,6 +1424,9 @@ impl Rewriter<'_> {
                 // binds (esm-spec §9.6.4 rule 7): a parameter's value is the
                 // call's, rewritten there.
                 if let Some(frame) = &self.frame {
+                    if matches!(frame.get(v), Some(LBound::LaneScalar)) {
+                        return Ok(lane_index(v, self.lane));
+                    }
                     if let Some(LBound::Array(root)) = frame.get(v) {
                         let root = root.clone();
                         return self.refuse(format_args!(
@@ -1544,11 +1575,11 @@ impl Rewriter<'_> {
             Expr::Operator(m)
                 if m.op == "makearray"
                     && self.frame.is_some()
-                    && !self.can_assemble_reference(m, subs, sc) =>
+                    && !self.can_assemble_reference(m, subs, sc, false) =>
             {
                 self.makearray_element(m, subs, sc)
             }
-            Expr::Operator(m) if m.op == "makearray" => self.makearray_read(node, m, sc),
+            Expr::Operator(m) if m.op == "makearray" => self.makearray_read(subs, m, sc),
             Expr::Operator(m)
                 if m.op == "faq" && m.output_idx.as_ref().is_some_and(|o| !o.is_empty()) =>
             {
@@ -1578,10 +1609,31 @@ impl Rewriter<'_> {
                 if crate::op_registry::is_elementwise_node(m)
                     && m.args.iter().any(|a| self.is_array(a)) =>
             {
-                let Some(read) = self.element_of(base, subs, sc) else {
-                    return self.refuse("subscripts an array expression a lane cannot restrict");
-                };
-                let read = self.guard_element_read(base, subs, sc, read)?;
+                let plan = crate::simulate_array::index_cell::ElementwiseCell::with_leaf_shape(
+                    base,
+                    &|e| {
+                        if self.is_array(e) {
+                            return array_axes(e, None, self.sizes, self.ops)?
+                                .into_iter()
+                                .map(|(_, size)| usize::try_from(size).ok())
+                                .collect();
+                        }
+                        let axes = match e {
+                            Expr::Variable(v) => self.operand_axes(v, sc)?,
+                            _ => self.project_operand(e, subs, sc)?.0,
+                        };
+                        axes.into_iter()
+                            .map(|set| usize::try_from(*self.sizes.get(set?)?).ok())
+                            .collect()
+                    },
+                )
+                .ok_or_else(|| {
+                    refused(format!(
+                        "lane: rule `{}` subscripts an array expression with unknown extents",
+                        self.rule
+                    ))
+                })?;
+                let read = self.guard_element_read(plan.extents(), subs, sc, plan.project(subs))?;
                 self.expr(&read, sc)
             }
             // An elementwise operation over arrays read at an element
@@ -1599,55 +1651,20 @@ impl Rewriter<'_> {
         }
     }
 
-    /// `index(e, subs…)` with the read moved to the operands of elementwise
-    /// operators, every array operand of the read's rank.
-    fn element_of(&self, e: &Expr, subs: &[Expr], sc: &LScope) -> Option<Expr> {
-        let read = || {
-            let args = std::iter::once(e.clone()).chain(subs.iter().cloned());
-            op_node("index", args.collect())
-        };
-        match e {
-            Expr::Operator(n) if self.is_array(e) && crate::op_registry::is_elementwise_node(n) => {
-                let mut ok = true;
-                let out = n.map_children(&mut |c| {
-                    self.element_of(c, subs, sc).unwrap_or_else(|| {
-                        ok = false;
-                        c.clone()
-                    })
-                });
-                ok.then(|| Expr::operator(out))
-            }
-            Expr::Operator(n) if is_array_faq(n) => {
-                (n.output_idx.as_ref()?.len() == subs.len()).then(read)
-            }
-            _ if self.is_array(e) => Some(read()),
-            Expr::Variable(v) => match self.operand_axes(v, sc)?.len() {
-                0 => Some(e.clone()),
-                n => (n == subs.len()).then(read),
-            },
-            _ => {
-                let (shape, read) = self.project_operand(e, subs, sc)?;
-                (shape.is_empty() || shape.len() == subs.len()).then_some(read)
-            }
-        }
-    }
-
     /// Moving a read to the operands must preserve the result's zero ghost.
     fn guard_element_read(
         &self,
-        base: &Expr,
+        axes: &[usize],
         subs: &[Expr],
         sc: &LScope,
         read: Expr,
     ) -> RResult<Expr> {
-        let Some(axes) = array_axes(base, None, self.sizes, self.ops) else {
-            return self.refuse("subscripts an array expression with unknown extents");
-        };
         if axes.len() != subs.len() {
             return self.refuse("subscripts an array expression at the wrong rank");
         }
         let mut guards = Vec::new();
-        for (s, (_, size)) in subs.iter().zip(axes) {
+        for (s, &size) in subs.iter().zip(axes) {
+            let size = size as i64;
             let bounds = if let Some(set) = self.own_set(s, sc) {
                 self.sizes.get(&set).map(|&n| (1, n))
             } else if let Some(i) = sc.literal_index(s) {
@@ -1797,7 +1814,7 @@ impl Rewriter<'_> {
         if let Some(frame) = &self.frame {
             return match frame.get(v)? {
                 LBound::Array(root) => self.axes.get(root).map(named),
-                LBound::Cell(_) | LBound::Scalar => Some(Vec::new()),
+                LBound::Cell(_) | LBound::LaneScalar | LBound::Scalar => Some(Vec::new()),
             };
         }
         if v == "t" || self.lane_scalars.contains(v) {
@@ -1815,10 +1832,16 @@ impl Rewriter<'_> {
 
     /// Keep an indexed reference's regions when the element call reads a
     /// whole box. Partial lane-set regions still need per-lane membership.
-    fn can_assemble_reference(&self, m: &ExpressionNode, subs: &[Expr], sc: &LScope) -> bool {
+    fn can_assemble_reference(
+        &self,
+        m: &ExpressionNode,
+        subs: &[Expr],
+        sc: &LScope,
+        nested: bool,
+    ) -> bool {
         subs.iter().all(|s| {
             matches!(s, Expr::Variable(x)
-            if sc.lane_set(x).is_some() || sc.inner_extent(x).is_some_and(|(_, (lo, _))| lo == 1))
+            if sc.lane_set(x).is_some() || sc.inner_extent(x).is_some_and(|(_, (lo, _))| nested || lo == 1))
         }) && m
             .regions
             .iter()
@@ -1844,11 +1867,10 @@ impl Rewriter<'_> {
     /// over the lane axis and the other axes.
     fn makearray_read(
         &mut self,
-        node: &Arc<ExpressionNode>,
+        subs: &[Expr],
         m: &Arc<ExpressionNode>,
         sc: &LScope,
     ) -> RResult<Expr> {
-        let subs = &node.args[1..];
         let (Some(regions), Some(values)) = (m.regions.as_ref(), m.values.as_ref()) else {
             return self.refuse("holds a makearray with no regions");
         };
@@ -1987,12 +2009,11 @@ impl Rewriter<'_> {
         let mut nm = ExpressionNode::clone(m);
         nm.regions = Some(new_regions);
         nm.values = Some(new_values);
-        let mut n = ExpressionNode::clone(node);
-        n.args = std::iter::once(Expr::operator(nm))
+        let args = std::iter::once(Expr::operator(nm))
             .chain(std::iter::once(Expr::Variable(self.lane.to_string())))
             .chain(inner_subs)
             .collect();
-        Ok(Expr::operator(n))
+        Ok(op_node("index", args))
     }
 }
 
@@ -4949,7 +4970,7 @@ mod tests {
     fn makearray_one_level_regions_with_inline_tables_have_linear_lane_work() {
         use crate::simulate_array::tape::take_sub_box_key_comparisons;
 
-        let measure = |nz, referenced| {
+        let measure = |nz, referenced, nested| {
             let regions: Vec<_> = (1..=nz).map(|k| json!([[1, 2], [k, k], [1, 2]])).collect();
             let values: Vec<_> = (1..=nz)
                 .map(|k| {
@@ -4997,6 +5018,11 @@ mod tests {
                     "lhs": "out", "rhs": {"op": "apply_operator", "args": [], "name": "column",
                         "bindings": {"q": "u"}}
                 }));
+                if nested {
+                    let rhs = &mut model["equations"][1]["rhs"];
+                    *rhs = json!({"op":"makearray","args":[],"regions":[[[1,2],[1,nz],[1,2]]],
+                        "values":[rhs.take()]});
+                }
             }
             let prob = crate::esm_problem(
                 crate::ProblemInput::Json(&doc),
@@ -5022,9 +5048,11 @@ mod tests {
                 per_call_elements(&lanes.inner.prog),
             )
         };
-        for referenced in [false, true] {
-            let ((small_build, small_eval), (large_build, large_eval)) =
-                (measure(8, referenced), measure(32, referenced));
+        for (referenced, nested) in [(false, false), (true, false), (true, true)] {
+            let ((small_build, small_eval), (large_build, large_eval)) = (
+                measure(8, referenced, nested),
+                measure(32, referenced, nested),
+            );
             // Allow extra comparisons from hash collisions as the table grows.
             assert!(
                 large_build <= 5 * small_build
@@ -5040,7 +5068,7 @@ mod tests {
 
     #[test]
     fn referenced_prefix_scan_keeps_linear_lane_work() {
-        let measure = |n, referenced| {
+        let measure = |n, referenced, scaled, cap: usize| {
             let mut doc = json!({
                 "esm": "2.6.0", "metadata": {"name": "lane_scan"},
                 "index_sets": {"z": {"kind": "interval", "size": n}},
@@ -5064,9 +5092,20 @@ mod tests {
                 let model = &mut doc["models"]["M"];
                 let mut body = model["equations"][1]["rhs"].take();
                 body["expr"]["args"][0] = json!("q");
-                model["operators"] = json!({"scan": {"params": ["q"], "body": body}});
+                let mut params = vec!["q"];
+                let mut bindings = json!({"q": "u"});
+                if scaled {
+                    model["variables"]["scale"] = json!({"type": "unknown", "default": 1.0});
+                    model["equations"].as_array_mut().unwrap().push(json!({
+                        "lhs": {"op": "D", "args": ["scale"], "wrt": "t"}, "rhs": 0.0
+                    }));
+                    body["expr"] = json!({"op": "*", "args": ["factor", body["expr"].take()]});
+                    params.push("factor");
+                    bindings["factor"] = json!("scale");
+                }
+                model["operators"] = json!({"scan": {"params": params, "body": body}});
                 model["equations"][1]["rhs"] = json!({
-                    "op": "apply_operator", "args": [], "name": "scan", "bindings": {"q": "u"}
+                    "op": "apply_operator", "args": [], "name": "scan", "bindings": bindings
                 });
             } else {
                 let rhs = &mut doc["models"]["M"]["equations"][1]["rhs"];
@@ -5086,10 +5125,22 @@ mod tests {
             .expect("whole-domain program");
             let prog = crate::rhs_program(&prob).unwrap();
             let lanes = prog
-                .lanes(LaneKind::Columns { sets: vec![] }, 2)
+                .lanes(LaneKind::Columns { sets: vec![] }, cap)
                 .expect("column lanes");
-            let mut du = vec![0.0; 2 * n];
-            let u: Vec<_> = (0..n).flat_map(|k| [1.0, (k + 1) as f64]).collect();
+            let layout = lanes.layout();
+            let offset =
+                |name: &str| layout.u.iter().find(|b| b.name == name).unwrap().offset * cap;
+            let mut u = vec![0.0; layout.u_len];
+            let start = offset("M.u");
+            for l in 0..cap {
+                if scaled {
+                    u[offset("M.scale") + l] = (l + 1) as f64;
+                }
+                for k in 0..n {
+                    u[start + k * cap + l] = if l == 0 { 1.0 } else { (k + 1) as f64 };
+                }
+            }
+            let mut du = vec![0.0; u.len()];
             lanes
                 .eval_into(
                     &u,
@@ -5098,25 +5149,36 @@ mod tests {
                     0.0,
                     &prog.default_forcing(),
                     &[],
-                    2,
+                    cap,
                     &mut du,
                     &mut lanes.new_workspace(),
                 )
                 .unwrap();
             for k in 1..=n {
-                assert_eq!(du[2 * (k - 1)..2 * k], [k as f64, (k * (k + 1) / 2) as f64]);
+                for l in 0..cap {
+                    let scale = if scaled { l + 1 } else { 1 };
+                    let sum = if l == 0 { k } else { k * (k + 1) / 2 };
+                    assert_eq!(du[start + cap * (k - 1) + l], (scale * sum) as f64);
+                }
             }
             let tape = &lanes.inner.prog;
             assert!(
                 std::iter::once(tape.as_ref())
                     .chain(tape.funcs.iter().map(Arc::as_ref))
-                    .any(|t| t.instrs.iter().any(|i| matches!(i, Instr::Scan { .. })))
+                    .any(|t| t.instrs.iter().any(|i| match i {
+                        Instr::Scan { .. } => true,
+                        Instr::Fused { spec } => t.fused[*spec as usize].micro.iter().any(
+                            |m| matches!(m, crate::simulate_array::tape::MicroOp::Scan { .. })
+                        ),
+                        _ => false,
+                    }))
             );
             per_call_elements(tape)
         };
-        for referenced in [false, true] {
-            assert!(measure(64, referenced) <= 4 * measure(16, referenced));
+        for (referenced, scaled) in [(false, false), (true, false), (true, true)] {
+            assert!(measure(64, referenced, scaled, 2) <= 4 * measure(16, referenced, scaled, 2));
         }
+        assert!(measure(16, true, true, 8) <= 4 * measure(16, true, true, 2));
     }
 
     /// Whether a contraction is listed depends on the box of one lane, not on
@@ -5138,8 +5200,14 @@ mod tests {
                 ]}
             })
         };
-        for referenced in [false, true] {
-            let rhs = if referenced {
+        for (referenced, uneven) in [(false, false), (true, false), (false, true)] {
+            let rhs = if uneven {
+                // Sampling the expanded box at eight lanes used to hit row 501.
+                json!({"op":"faq","args":[],"output_idx":["k"],
+                    "ranges":{"j":{"from":"z"},"k":{"from":"z"}},
+                    "expr":{"op":"index","args":["u","j"]},
+                    "filter":{"op":"==","args":["k",501]}})
+            } else if referenced {
                 json!({"op": "apply_operator", "args": [], "name": "band", "bindings": {"q": "u"}})
             } else {
                 band(json!("u"))
@@ -5168,7 +5236,7 @@ mod tests {
             let measure = |n: usize| {
                 let lanes = prog
                     .lanes(LaneKind::Columns { sets: vec![] }, n)
-                    .expect("column lanes");
+                    .unwrap_or_else(|e| panic!("{n} lanes, uneven {uneven}: {e}"));
                 let u: Vec<f64> = (0..N)
                     .flat_map(|k| (0..n).map(move |l| 1.0 / (1 + k + 7 * l) as f64))
                     .collect();
@@ -5181,8 +5249,15 @@ mod tests {
                 let at = |k: usize, l: usize| 0.3 * (1.0 / (1 + k + 7 * l) as f64);
                 for l in 0..n {
                     for k in 0..N {
-                        let want =
-                            (k.saturating_sub(1)..(k + 2).min(N)).fold(0.0, |s, j| s + at(j, l));
+                        let want = if uneven {
+                            if k == 500 {
+                                (0..N).fold(0.0, |s, j| s + u[j * n + l])
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            (k.saturating_sub(1)..(k + 2).min(N)).fold(0.0, |s, j| s + at(j, l))
+                        };
                         assert_eq!(
                             du[k * n + l].to_bits(),
                             want.to_bits(),

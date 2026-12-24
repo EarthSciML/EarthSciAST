@@ -33,12 +33,22 @@ impl<'a> ElementwiseCell<'a> {
         variable_shape: &impl Fn(&str) -> Option<DimU>,
         operators: Option<&OperatorRegistry>,
     ) -> Option<Self> {
+        Self::with_leaf_shape(expr, &|expr| {
+            let shape = leaf_shape(expr, variable_shape, operators)?;
+            (!matches!(expr, Expr::Variable(_)) || shape.is_empty()).then_some(shape)
+        })
+    }
+
+    pub(super) fn with_leaf_shape(
+        expr: &'a Expr,
+        shape_of: &impl Fn(&Expr) -> Option<DimU>,
+    ) -> Option<Self> {
         let mut operands = Vec::new();
         let shape = match expr {
             Expr::Operator(node) if is_elementwise_node(node) => {
                 let mut shape = DimU::new();
                 for arg in &node.args {
-                    let operand = Self::operand(arg, variable_shape, operators)?;
+                    let operand = Self::with_leaf_shape(arg, shape_of)?;
                     for (axis, &len) in operand.shape.iter().enumerate() {
                         match shape.get_mut(axis) {
                             Some(current) if *current == 1 => *current = len,
@@ -60,13 +70,7 @@ impl<'a> ElementwiseCell<'a> {
                 }
                 shape
             }
-            _ => {
-                let shape = leaf_shape(expr, variable_shape, operators)?;
-                if matches!(expr, Expr::Variable(_)) && !shape.is_empty() {
-                    return None;
-                }
-                shape
-            }
+            _ => shape_of(expr)?,
         };
         Some(Self {
             expr,

@@ -263,6 +263,21 @@ pub fn check_referenced_array_projections() {
     model["equations"][6]["rhs"]["values"][1] = call("inner", json!({"c": "q", "scale": "b"}));
     column_lanes(&nested, "nested");
 
+    let mut replicated = column();
+    let model = &mut replicated["models"]["M"];
+    model["operators"]["first"] = json!({"params":["c"],"body":{
+        "op":"makearray","args":[],"regions":[[[1,1],[1,1]]],
+        "values":[ix(json!("c"), &[json!(1),json!(1)])]}});
+    let sum = json!({"op":"broadcast","fn":"+","args":[call("first",json!({"c":"q"})), "q"]});
+    model["equations"][7]["rhs"]["args"][4]["expr"] = op(
+        "+",
+        json!([
+            ix(sum.clone(), &[json!(2), json!(2)]),
+            ix(sum, &[json!(LEV + 1), json!(2)])
+        ]),
+    );
+    column_lanes(&replicated, "replicated");
+
     let mut boundary = column();
     let rhs = &mut boundary["models"]["M"]["equations"][7]["rhs"]["args"][4]["expr"];
     *rhs = op(
