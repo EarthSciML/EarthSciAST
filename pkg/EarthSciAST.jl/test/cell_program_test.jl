@@ -639,6 +639,87 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         end
     end
 
+    @testset "one fixed column of a wide mixed definition" begin
+        for n in (32, 128)
+            doc = _cp_model(
+                ["lev" => n],
+                Dict(
+                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                    "pair" => Dict("type" => "unknown")
+                ),
+                Any[
+                    Dict(
+                        "lhs" => "pair", "rhs" => _cp_faq(
+                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => [1, n]),
+                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
+                        )
+                    ),
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("pair", "k", 1)),
+                ]
+            )
+            prob = esm_problem(doc, (0.0, 1.0))
+            prog = rhs_program(prob)
+            cells = cell_program(prog, ["lev"]; chunk = 3)
+            @test cells.lanes.f!.observed === nothing
+            u = Float64.(1:n)
+            du = fill(NaN, n)
+            rhs!(
+                du, cells, rhs_workspace(cells), u, Float64[], prob.p, 0.0,
+                default_forcing_set(prog), reshape(Int32.(1:n), 1, :)
+            )
+            @test du == u
+            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
+            @test ir.n_total == ir.n_states
+        end
+    end
+
+    @testset "a mixed contraction reused across bins stays stored" begin
+        n = 16
+        pair = _cp_faq(
+            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => [1, n], "j" => Dict("from" => "bin")),
+            Dict("op" => "*", "args" => Any[_cp_ix("x", "k", "j"), "e"])
+        )
+        pair["semiring"] = "sum_product"
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => 32],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "pair" => Dict("type" => "unknown")
+            ),
+            Any[
+                Dict("lhs" => "pair", "rhs" => pair),
+                _cp_deq("x", ["k", "b"], from("k" => "lev", "b" => "bin"), _cp_ix("pair", "k", 1)),
+            ]
+        )
+        _cp_check_levels(doc)
+        prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
+        cells = cell_program(prog, ["lev"]; chunk = 3)
+        @test length(cells.lanes.f!.observed.ext.f64) == 3 * n
+    end
+
+    @testset "inline axis alignment scales with the chain length" begin
+        function align_chain(n)
+            spec = EarthSciAST._LaneSpec(
+                :cells, ["lev"], 4, Dict("x" => ["lev"]), Dict("lev" => zeros(4)),
+                EarthSciAST._LaneGather[], Set{String}(), Dict{String, Vector{String}}(),
+                Dict{String, Int}(), Dict("lev" => 5), false, nothing, Set{String}(),
+                String[], Set{String}()
+            )
+            shapes = Dict("0" => ["lev", "col"])
+            inline = Dict("0" => Set([2]))
+            for i in 1:n
+                ref = string(i - 1)
+                aligned = EarthSciAST._range_align_inline_axes(spec, [ref], shapes, inline, _ -> 16)
+                shapes[string(i)] = aligned[ref]
+                inline[string(i)] = inline[ref]
+            end
+            return shapes
+        end
+        align_chain(2)
+        small = @allocated align_chain(256)
+        @test (@allocated align_chain(1024)) < 6 * small
+    end
+
     @testset "a definition over mixed ranges is stored like a declared one" begin
         n = 5
         for declared in (false, true)

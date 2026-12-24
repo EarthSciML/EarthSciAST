@@ -217,6 +217,7 @@ mutable struct _LaneSpec <: _RangeSpec
     frame::Union{Nothing, _LaneFrame}
     # Variables declared without a shape, before the program's shape promotion.
     unshaped::Set{String}
+    sparse_observed::Set{String}
     # The active lanes of a call (`_lane_geometry!`): the slot layouts of the
     # sections being emitted that run on every call, innermost last (empty
     # outside them, where nothing follows the active lanes); the lane of each
@@ -233,7 +234,7 @@ end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
-    args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
+    args..., Set{String}(), Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch()
 )
 
@@ -2528,6 +2529,7 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         found[n] = r
     end
     isempty(found) && return model
+    _lane_sparse_gathers!(spec, model, found, inline, extent)
     vars = copy(model.variables)
     eqs = copy(model.equations)
     for (n, (sh, F)) in found
@@ -2536,6 +2538,40 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         eqs[defs[n]] = Equation(eq.lhs, F; _comment = eq._comment)
     end
     return reconstruct(model; variables = vars, equations = eqs)
+end
+
+# A single gather of a fixed column need not fill a wide interval. Keep
+# small rows (up to a cache line of Float64s), contractions and nested
+# loops stored: a reader may itself run over many non-lane cells.
+function _lane_sparse_gathers!(spec, model, found, inline, extent)
+    wide = Dict{String, Vector{Int}}()
+    for (n, (sh, F)) in found
+        ds = [d for d in inline[n] if something(extent(sh[d]), 0) > 8]
+        isempty(ds) && continue
+        length(_ranges_dict(F)) == length(sh) || continue
+        _any_subexpr_once(F.expr_body) do e
+            e isa OpExpr && (_is_faq_op(e.op) || e.op == "call")
+        end && continue
+        wide[n] = ds
+    end
+    isempty(wide) && return
+    seen = Set{String}()
+    for eq in model.equations, expr in (eq.lhs, eq.rhs)
+        expr === eq.lhs && expr isa VarExpr && continue
+        foreach_subexpr_once(expr) do e
+            if e isa VarExpr && haskey(wide, e.name)
+                e.name in seen && delete!(wide, e.name)
+                push!(seen, e.name)
+            elseif e isa OpExpr && e.op == "index" && !isempty(e.args) && first(e.args) isa VarExpr
+                n = first(e.args).name
+                haskey(wide, n) || return
+                any(d -> d < length(e.args) && e.args[d + 1] isa IntExpr, wide[n]) &&
+                    push!(spec.sparse_observed, n)
+            end
+        end
+    end
+    intersect!(spec.sparse_observed, keys(wide))
+    return
 end
 
 # `shapes` with the inline axes of the operands `refs` named alike: elementwise
@@ -2553,7 +2589,8 @@ function _range_align_inline_axes(spec::_LaneSpec, refs, shapes, inline, extent)
         n = extent(s)
         n === nothing || get!(chosen, (length(shapes[r]), d, n), s)
     end
-    out = copy(shapes)
+    # Inference and lifting only look up operands of this expression.
+    out = Dict(r => shapes[r] for r in names)
     for r in names, d in get(inline, r, ())
         s = get(chosen, (length(out[r]), d, extent(out[r][d])), out[r][d])
         s in out[r] && continue
