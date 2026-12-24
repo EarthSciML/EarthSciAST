@@ -96,6 +96,17 @@ pub struct ElementRead {
     /// Whether these are exactly the elements the definition names. When
     /// `false` some of them may not be read; none that is read is missing.
     pub exact: bool,
+    // Keep indexes with the read so filtering a report preserves them.
+    indexes: Vec<Vec<i64>>,
+}
+
+fn run_indexes(axes: &[AxisRead]) -> Vec<Vec<i64>> {
+    axes.iter()
+        .map(|a| match a {
+            AxisRead::Runs { runs, .. } => run_index(runs),
+            _ => Vec::new(),
+        })
+        .collect()
 }
 
 /// The elements of one variable a list of cells reads.
@@ -169,14 +180,6 @@ impl ElementReads {
                 })
                 .collect();
             let followed: Vec<_> = (0..r.cells.len()).map(|d| followers(&r.axes, d)).collect();
-            let indexes: Vec<_> = r
-                .axes
-                .iter()
-                .map(|a| match a {
-                    AxisRead::Runs { runs, .. } => run_index(runs),
-                    _ => Vec::new(),
-                })
-                .collect();
             let mut seen: HashSet<Vec<Option<i64>>> = HashSet::new();
             let n = if sets.is_empty() {
                 1
@@ -203,7 +206,7 @@ impl ElementReads {
                     }
                 }
                 if seen.insert(pin.clone()) {
-                    self.collect(r, &indexes, &mut pin, 0, &mut found);
+                    self.collect(r, &mut pin, 0, &mut found);
                 }
             }
         }
@@ -227,7 +230,6 @@ impl ElementReads {
     fn collect<'a>(
         &'a self,
         r: &'a ElementRead,
-        indexes: &[Vec<i64>],
         pin: &mut Vec<Option<i64>>,
         from: usize,
         found: &mut BTreeMap<&'a str, Found>,
@@ -236,7 +238,7 @@ impl ElementReads {
             if pin[d].is_none() && followers(&r.axes, d) > 1 {
                 for x in points(&r.cells[d]) {
                     pin[d] = Some(x);
-                    self.collect(r, indexes, pin, d + 1, found);
+                    self.collect(r, pin, d + 1, found);
                 }
                 pin[d] = None;
                 return;
@@ -244,7 +246,7 @@ impl ElementReads {
         }
         let extent = &self.extent[&r.variable];
         let mut spans: Vec<Vec<Span>> = Vec::with_capacity(r.axes.len());
-        for ((a, &whole), index) in r.axes.iter().zip(extent).zip(indexes) {
+        for ((a, &whole), index) in r.axes.iter().zip(extent).zip(&r.indexes) {
             let s = match a {
                 AxisRead::Every => vec![whole],
                 AxisRead::Fixed(s) => s.clone(),
@@ -329,7 +331,13 @@ fn size(s: &[Span]) -> i64 {
 }
 
 fn holds(s: &[Span], x: i64) -> bool {
-    s.iter().any(|&(lo, hi)| lo <= x && x <= hi)
+    // Domain intervals are sorted and disjoint.
+    let i = s.partition_point(|&(_, hi)| {
+        #[cfg(test)]
+        WORK.set(WORK.get() + 1);
+        hi < x
+    });
+    i < s.len() && s[i].0 <= x
 }
 
 fn run_image(r: &ReadRun) -> Span {
@@ -411,6 +419,8 @@ fn run_index(runs: &[ReadRun]) -> Vec<i64> {
             .max(build(&runs[m + 1..], &mut ends[m + 1..]));
         ends[m]
     }
+    #[cfg(test)]
+    WORK.set(WORK.get() + runs.len());
     let mut ends = vec![0; runs.len()];
     build(runs, &mut ends);
     ends
@@ -1989,6 +1999,7 @@ pub(super) fn element_reads(prog: &RhsProgram) -> ElementReads {
                     Source::Parameter => ReadKind::Parameter,
                     _ => ReadKind::State,
                 },
+                indexes: run_indexes(&r.axes),
                 axes: r.axes,
                 exact: r.exact,
             });
@@ -2001,7 +2012,7 @@ pub(super) fn element_reads(prog: &RhsProgram) -> ElementReads {
 mod element_reads_cost {
     use super::*;
 
-    fn work(n: i64) -> [usize; 3] {
+    fn work(n: i64) -> [usize; 4] {
         let runs: Vec<_> = (1..=n)
             .map(|x| ReadRun {
                 lo: x,
@@ -2014,6 +2025,7 @@ mod element_reads_cost {
         assert_eq!(composed.len(), n as usize);
         let composition = WORK.replace(0);
 
+        let axes = vec![AxisRead::Runs { axis: 0, runs }];
         let mut report = ElementReads {
             reads: vec![ElementRead {
                 output: "v".into(),
@@ -2021,7 +2033,8 @@ mod element_reads_cost {
                 variable: "u".into(),
                 kind: ReadKind::State,
                 exact: true,
-                axes: vec![AxisRead::Runs { axis: 0, runs }],
+                indexes: run_indexes(&axes),
+                axes,
             }],
             output_sets: HashMap::from([("v".into(), vec!["x".into()])]),
             output_extent: HashMap::from([("v".into(), vec![(1, n)])]),
@@ -2033,19 +2046,34 @@ mod element_reads_cost {
         assert_eq!(query(&report), (0..n as usize).collect::<Vec<_>>());
         let gather = WORK.replace(0);
 
+        // A permutation alternating between two regions leaves one region
+        // covering only odd cells. Query each cell separately on one report.
+        report.reads[0].cells = vec![(1..=n).step_by(2).map(|x| (x, x)).collect()];
+        let sets = ["x".into()];
+        for &x in &cells {
+            let got = report.at_cells(&sets, &[x]);
+            if x % 2 == 1 {
+                assert_eq!(got["u"].at, Some(vec![(x * 37 % n as i32) as usize]));
+            } else {
+                assert!(got.is_empty());
+            }
+        }
+        let tiled = WORK.replace(0);
+
         report.reads[0].cells = vec![vec![(2, n)]];
         report.reads[0].axes = vec![AxisRead::Fixed(vec![(1, n / 2)])];
+        report.reads[0].indexes = run_indexes(&report.reads[0].axes);
         assert_eq!(query(&report), (0..n as usize / 2).collect::<Vec<_>>());
-        [composition, gather, WORK.replace(0)]
+        [composition, gather, tiled, WORK.replace(0)]
     }
 
     #[test]
     fn irregular_gathers_and_broadcast_reduction() {
-        // Count interval tree nodes inspected and offsets inserted. Quadrupling
+        // Count index builds, interval probes and offsets inserted. Quadrupling
         // the axis should cost at most 6x for the gathers and 4x for the sum.
         let small = work(256);
         let large = work(1024);
-        for (i, factor) in [6, 6, 4].into_iter().enumerate() {
+        for (i, factor) in [6, 6, 6, 4].into_iter().enumerate() {
             assert!(
                 small[i] > 0 && large[i] <= factor * small[i],
                 "{small:?} -> {large:?}"

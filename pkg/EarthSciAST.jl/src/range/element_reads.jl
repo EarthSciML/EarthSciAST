@@ -70,7 +70,12 @@ struct ElementRead
     kind::Symbol
     axes::Vector{AxisRead}
     exact::Bool
+    indexes::Vector{Vector{Int}}
 end
+
+ElementRead(output, cells, variable, kind, axes, exact) = ElementRead(
+    output, cells, variable, kind, axes, exact, [_rd_index(a.runs) for a in axes]
+)
 
 """
     ElementReads
@@ -1110,6 +1115,12 @@ function element_reads(op::RhsProgram)
     )
 end
 
+# Domain intervals are sorted and disjoint.
+function _rd_holds(domain, x)
+    i = searchsortedlast(domain, x:x; by = first)
+    return i > 0 && x in domain[i]
+end
+
 """
     reads_at_cells(r::ElementReads, sets, cells) -> Dict{String, CellElements}
 
@@ -1133,7 +1144,6 @@ function reads_at_cells(r::ElementReads, sets, cells::AbstractMatrix{<:Integer})
             d = findfirst(==(String(s)), own)
             d === nothing || length(extent[d]) == 1 ? 0 : d
         end
-        indexes = [_rd_index(a.runs) for a in e.axes]
         followed = [_rd_followers(e.axes, d) for d in eachindex(e.cells)]
         seen = Set{Vector{Int}}()
         for c in axes(cells, 2)
@@ -1141,15 +1151,15 @@ function reads_at_cells(r::ElementReads, sets, cells::AbstractMatrix{<:Integer})
             for (k, d) in enumerate(on)
                 d == 0 || (pin[d] = Int(cells[k, c]))
             end
-            any(d -> pin[d] != 0 && !any(s -> pin[d] in s, e.cells[d]), eachindex(pin)) && continue
+            any(d -> pin[d] != 0 && !_rd_holds(e.cells[d], pin[d]), eachindex(pin)) && continue
             for d in eachindex(pin)
                 followed[d] == 0 && (pin[d] = 0)
             end
             pin in seen && continue
             push!(seen, copy(pin))
-            _rd_collect!(found, exact, r, e, indexes, pin, 1)
+            _rd_collect!(found, exact, r, e, pin, 1)
         end
-        isempty(sets) && isempty(seen) && _rd_collect!(found, exact, r, e, indexes, zeros(Int, length(e.cells)), 1)
+        isempty(sets) && isempty(seen) && _rd_collect!(found, exact, r, e, zeros(Int, length(e.cells)), 1)
     end
     return Dict{String, CellElements}(
         n => CellElements(at === nothing ? nothing : sort!(collect(at)), exact[n])
@@ -1160,19 +1170,19 @@ end
 # Add what `e` reads at the output indices `pin` fixes. An unfixed output axis
 # that two axes of the variable follow is fixed index by index, so that they
 # stay together.
-function _rd_collect!(found, exact, r::ElementReads, e::ElementRead, indexes, pin::Vector{Int}, from::Int)
+function _rd_collect!(found, exact, r::ElementReads, e::ElementRead, pin::Vector{Int}, from::Int)
     for d in from:length(pin)
         if pin[d] == 0 && _rd_followers(e.axes, d) > 1
             for s in e.cells[d], x in s
                 pin[d] = x
-                _rd_collect!(found, exact, r, e, indexes, pin, d + 1)
+                _rd_collect!(found, exact, r, e, pin, d + 1)
             end
             pin[d] = 0
             return nothing
         end
     end
     extent = r.extents[e.variable]
-    spans = map(e.axes, extent, indexes) do a, whole, ends
+    spans = map(e.axes, extent, e.indexes) do a, whole, ends
         a.kind === :every && return _ISet(whole)
         a.kind === :fixed && return _ISet(a.ranges)
         x = pin[a.axis]
