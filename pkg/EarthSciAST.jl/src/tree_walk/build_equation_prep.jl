@@ -651,15 +651,18 @@ _refuse_operand(code, name, sh, operand, why) = throw(
 
 # Whether `rhs`, the definition of an array observed, is ELEMENTWISE: its
 # top-level operator is one of `_WS4_FOLDABLE_ELEMENTWISE_OPS`, or it is a
-# scalar (a number, or a reference to an unshaped declared variable of
-# `variables`), the zero-operand case of the same rule, which replicates along
-# every axis of the observed's declared shape (esm-spec §4.3.4), or it is an
-# alias of another array observed `is_elementwise(name)` accepts. A reference
-# to any other shaped variable is a bare alias, not elementwise. This is what
-# build stores as the producer it denotes (`_fold_elementwise_array_observeds`) and what the
-# start-of-run plan writes as the `faq` it denotes (`_ic_plan`).
-function _is_elementwise_array_def(rhs::ASTExpr, variables::AbstractDict, is_elementwise)
-    rhs isa OpExpr && return rhs.op in _WS4_FOLDABLE_ELEMENTWISE_OPS
+# scalar (a number, a reference to an unshaped declared variable of
+# `variables`, or an expression without axes in `scope`: one element of an
+# array, a reduction, a call), the zero-operand case of the same rule, which
+# replicates along every axis of the observed's declared shape (esm-spec
+# §4.3.4), or it is an alias of another array observed `is_elementwise(name)`
+# accepts. A reference to any other shaped variable is a bare alias, not
+# elementwise. This is what the build stores as the producer it denotes
+# (`_fold_elementwise_array_observeds`) and what the start-of-run plan writes
+# as the `faq` it denotes (`_ic_plan`).
+function _is_elementwise_array_def(rhs::ASTExpr, variables::AbstractDict, is_elementwise, scope::_AxisScope)
+    rhs isa OpExpr && return rhs.op in _WS4_FOLDABLE_ELEMENTWISE_OPS ||
+        (!_is_const_op(rhs) && _operand_axes(scope, rhs) == [])
     (rhs isa NumExpr || rhs isa IntExpr) && return true
     rhs isa VarExpr || return false
     var = get(variables, rhs.name, nothing)
@@ -841,7 +844,7 @@ function _fold_elementwise_array_observeds(
         (is_array_obs(name) && haskey(defs, name) && !haskey(live_aliases, name)) || return false
         rhs = defs[name]
         return stored[name] = _is_elementwise_array_def(
-            rhs, model.variables, n -> !haskey(live_aliases, n) && (aliases_array(name, rhs, n) || is_stored(n))
+            rhs, model.variables, n -> !haskey(live_aliases, n) && (aliases_array(name, rhs, n) || is_stored(n)), scope
         )
     end
     names = Set{String}(n for n in keys(defs) if is_stored(n))

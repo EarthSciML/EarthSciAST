@@ -10,8 +10,8 @@ include("testutils.jl")
 
 const _EOA_IS = Dict("k" => Dict("from" => "nodes"), "j" => Dict("from" => "lev"))
 
-# `D(u) = a` over `shape`, with `a = 2 * operand`.
-function _eoa_doc(operand, shape; vars = Dict(), eqs = [], operators = nothing)
+# `D(u) = a` over `shape`, with `a = 2 * operand`, or `a = def`.
+function _eoa_doc(operand, shape; vars = Dict(), eqs = [], operators = nothing, def = jop("*", 2, operand))
     ids = length(shape) == 1 ? ["k"] : ["k", "j"]
     ranges = Dict(i => Dict("from" => s) for (i, s) in zip(ids, shape))
     all_vars = merge(
@@ -26,7 +26,7 @@ function _eoa_doc(operand, shape; vars = Dict(), eqs = [], operators = nothing)
     )
     all_eqs = Any[
         eqs...,
-        Dict("lhs" => "a", "rhs" => jop("*", 2, operand)),
+        Dict("lhs" => "a", "rhs" => def),
         Dict("lhs" => jfaq(jD(jidx("u", ids...)), ids, ranges), "rhs" => jfaq(jidx("a", ids...), ids, ranges)),
     ]
     sets = Dict("nodes" => Dict("kind" => "interval", "size" => 4), "lev" => Dict("kind" => "interval", "size" => 3))
@@ -86,6 +86,20 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         @test du(jidx("q", 3), NL) == fill(6.0, 4, 3)
         sq = Dict("sq" => Dict("params" => ["x"], "body" => jop("*", "x", "x")))
         @test du(_eoa_call("sq", "x" => 3.0), N; operators = sq) == fill(18.0, 4)
+        # As the whole definition, too.
+        whole(def, shape; kw...) = du(nothing, shape; def, kw...)
+        @test whole(total, NL) == fill(10.0, 4, 3)
+        @test whole(jidx("q", 3), NL) == fill(3.0, 4, 3)
+        @test whole(jop("*", 1.0, jidx("q", 3)), N) == fill(3.0, 4)
+        @test whole(_eoa_call("sq", "x" => 3.0), N; operators = sq) == fill(9.0, 4)
+    end
+    @testset "a scalar definition a start value reads" begin
+        total = jfaq(jidx("q", "k"), [], Dict("k" => Dict("from" => "nodes")))
+        for (def, value) in ((total, 10.0), (jidx("q", 3), 3.0))
+            start = Dict("lhs" => Dict("op" => "ic", "args" => Any["u"]), "rhs" => "a")
+            b = EarthSciAST.Internal.build(_eoa_doc(nothing, NL; def, eqs = [start]); compiler)
+            @test all(==(value), b.u0)
+        end
     end
     @testset "an alias of a scalar definition is stored (scalar_rhs_broadcast)" begin
         # `chain = literal`, `literal = 1.5`: a definition too, which the build
