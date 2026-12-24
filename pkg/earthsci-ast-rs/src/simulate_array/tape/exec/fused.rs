@@ -3464,7 +3464,10 @@ unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
             while done < len {
                 let cc = (len - done).min(cw);
                 #[cfg(test)]
-                FRAME_PIECES.with(|c| c.set(c.get() + fk));
+                FRAME_COUNTS.with(|c| {
+                    let (pieces, dispatches) = c.get();
+                    c.set((pieces + fk, dispatches + 1));
+                });
                 let at = run.out_off as usize + done;
                 // A strided input is pre-loaded into its own register, frame
                 // by frame.
@@ -3641,15 +3644,13 @@ unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
 
 #[cfg(test)]
 thread_local! {
-    static FRAME_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FRAME_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-/// Test hook: into how many pieces (one frame's part of one chunk, which
-/// every micro-op of its group runs over in one kernel call) this thread has
-/// cut batched fused groups.
+/// Frame pieces and chunk dispatches for batched fused groups on this thread.
 #[cfg(test)]
-pub(in crate::simulate_array::tape) fn frame_pieces() -> usize {
-    FRAME_PIECES.with(std::cell::Cell::get)
+pub(in crate::simulate_array::tape) fn frame_counts() -> (usize, usize) {
+    FRAME_COUNTS.with(std::cell::Cell::get)
 }
 
 /// Copy `n` values: a short copy inline, a long one through `memcpy`.

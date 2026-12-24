@@ -36,6 +36,8 @@
 use super::interp::{Cx, exec_calls, exec_share, exec_straight, shares};
 use super::resolve::Slab;
 use super::*;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -115,6 +117,11 @@ pub(in crate::simulate_array::tape) struct CallPlan {
 /// own do; together they stay within `budget` elements.
 struct AddedStorages {
     storages: Vec<AddedStorage>,
+    /// (Last touch, storage), released in program order.
+    busy: BinaryHeap<Reverse<(usize, usize)>>,
+    /// By capacity, then (ready phase, storage). Once released, a storage
+    /// has no more users until reassigned, so its readiness stays fixed.
+    free: BTreeMap<usize, BTreeSet<(usize, usize)>>,
     /// The elements all of them hold, at most `budget`.
     elems: usize,
     budget: usize,
@@ -124,16 +131,14 @@ struct AddedStorages {
 struct AddedStorage {
     /// The size of the largest slot it holds at any time.
     elems: usize,
-    /// The last instruction, in program order, that touches the slot it
-    /// holds now. Only a later one may define another slot here: a serial
-    /// call runs in the plan's layout too.
-    busy_to: usize,
 }
 
 impl AddedStorages {
     fn new(budget: usize) -> Self {
         AddedStorages {
             storages: Vec::new(),
+            busy: BinaryHeap::new(),
+            free: BTreeMap::new(),
             elems: 0,
             budget,
         }
@@ -159,37 +164,58 @@ impl AddedStorages {
         ready: impl Fn(usize) -> usize,
     ) -> Option<usize> {
         let room = self.budget - self.elems;
-        let free = |a: &AddedStorage| a.busy_to < *task.start();
-        let grows = |a: &AddedStorage| elems.saturating_sub(a.elems);
-        // The soonest; among those the one that grows least, then fits
-        // closest, then was used last (the likeliest to be in cache).
+        while let Some(&Reverse((last, i))) = self.busy.peek() {
+            if last >= *task.start() {
+                break;
+            }
+            self.busy.pop();
+            self.free
+                .entry(self.storages[i].elems)
+                .or_default()
+                .insert((ready(i), i));
+        }
+        // Within a size prefer the latest phase already ready (for cache
+        // locality), otherwise the earliest future phase. Break ties by id.
         let soonest = self
-            .storages
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| free(a) && grows(a) <= room)
-            .map(|(i, a)| (ready(i), i, a))
-            .min_by_key(|&(at, _, a)| {
-                let spare = a.elems.saturating_sub(elems);
-                (at.max(phase), grows(a), spare, std::cmp::Reverse(at))
+            .free
+            .range(elems.saturating_sub(room)..)
+            .map(|(&size, slots)| {
+                let at = slots
+                    .range(..=(phase, usize::MAX))
+                    .next_back()
+                    .or_else(|| slots.first())
+                    .unwrap()
+                    .0;
+                let &(_, i) = slots.range((at, 0)..).next().unwrap();
+                (at, size, i)
             })
-            .map(|(at, i, _)| (at, i));
+            .min_by_key(|&(at, size, _)| {
+                (
+                    at.max(phase),
+                    elems.saturating_sub(size),
+                    size.saturating_sub(elems),
+                    Reverse(at),
+                )
+            });
         let i = match soonest {
-            Some((at, i)) if at <= phase => i,
+            Some((at, size, i)) if at <= phase || (elems > room && at < wait) => {
+                let slots = self.free.get_mut(&size).unwrap();
+                slots.remove(&(at, i));
+                if slots.is_empty() {
+                    self.free.remove(&size);
+                }
+                i
+            }
             _ if elems <= room => {
-                self.storages.push(AddedStorage {
-                    elems: 0,
-                    busy_to: 0,
-                });
+                self.storages.push(AddedStorage { elems: 0 });
                 self.storages.len() - 1
             }
-            Some((at, i)) if at < wait => i,
             _ => return None,
         };
         let a = &mut self.storages[i];
         self.elems += elems.saturating_sub(a.elems);
         a.elems = a.elems.max(elems);
-        a.busy_to = last.max(*task.end());
+        self.busy.push(Reverse((last.max(*task.end()), i)));
         Some(i)
     }
 
@@ -427,6 +453,9 @@ impl CallPlan {
                     flush(&mut seg, &mut steps, &mut tasks);
                     last_write.fill(0);
                     last_read.fill(0);
+                    for slots in added.free.values_mut() {
+                        *slots = slots.iter().map(|&(_, i)| (0, i)).collect();
+                    }
                     dy_writes.clear();
                     match steps.last_mut() {
                         Some(Step::Loop(r)) if r.end == pc => r.end = hi,
@@ -879,6 +908,21 @@ mod tests {
                 .all(|(w, a)| w[0] + a.elems <= w[1])
         );
         (out, end)
+    }
+
+    #[test]
+    fn independent_slots_enter_the_free_index_only_after_last_touch() {
+        let mut added = AddedStorages::new(1024);
+        for pc in 0..1024 {
+            assert_eq!(
+                added.take(1, pc..=pc, 1024, 0, 2, |_| unreachable!()),
+                Some(pc)
+            );
+            assert!(added.free.is_empty());
+        }
+        assert_eq!(added.busy.len(), 1024);
+        assert_eq!(added.take(1, 1025..=1025, 1025, 0, 2, |_| 1), Some(0));
+        assert_eq!(added.free[&1].len(), 1023);
     }
 
     #[test]

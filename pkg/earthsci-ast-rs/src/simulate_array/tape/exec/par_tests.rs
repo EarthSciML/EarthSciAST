@@ -787,9 +787,9 @@ fn independent_chains_share_the_storage_a_plan_adds() {
 /// they are not.
 #[test]
 fn a_batch_of_long_frames_runs_whole_chunks() {
-    use super::fused::{FCHUNK, frame_pieces};
+    use super::fused::{FCHUNK, frame_counts};
     use crate::simulate_array::tape::test_support::compile;
-    let pieces = |n: usize, cells: usize| {
+    let counts = |n: usize, cells: usize| {
         let c = compile(independent_chains(n, cells, 8, true));
         let state = vec![1.1; c.state_variable_names().len()];
         let params = c.debug_resolve_params(&HashMap::new());
@@ -798,14 +798,15 @@ fn a_batch_of_long_frames_runs_whole_chunks() {
         let mut dy = vec![0.0; state.len()];
         force_split(Some(1));
         c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-        let before = frame_pieces();
+        let before = frame_counts();
         c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
         force_split(None);
-        frame_pieces() - before
+        let after = frame_counts();
+        (after.0 - before.0, after.1 - before.1)
     };
     let n = 12;
     let cells = 3 * FCHUNK;
-    let long = pieces(n, cells);
+    let (long, _) = counts(n, cells);
     assert!(long > 0, "the tracers' references run as one batch");
     // One group in the body; the wide tracer may be a frame of its own.
     assert!(
@@ -813,7 +814,12 @@ fn a_batch_of_long_frames_runs_whole_chunks() {
         "{long} pieces for {n} frames of {cells} elements"
     );
     // A short frame is one piece.
-    assert!(pieces(n, 6) <= n + 1);
+    let (short, dispatches) = counts(n, 6);
+    assert!(short <= n + 1);
+    assert!(
+        dispatches > 0 && dispatches < short,
+        "{short} pieces in {dispatches} dispatches"
+    );
 }
 
 /// A split fused group's shares borrow their registers from the thread that
