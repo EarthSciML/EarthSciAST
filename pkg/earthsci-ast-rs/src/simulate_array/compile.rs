@@ -1474,11 +1474,8 @@ fn classify_model(
     // (0a) Reject an implicit equation: this runtime has no algebraic
     // solve, and every stage below would skip the equation, leaving the
     // unknown at its initial value.
-    if let Some(eq) = crate::compile_error::first_implicit_equation(&model.equations) {
-        return Err(crate::compile_error::implicit_equation_refusal(
-            crate::compile_error::ARRAY_EVALUATOR,
-            eq,
-        ));
+    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model) {
+        return Err(refusal);
     }
 
     // (0a′) Reject an unknown carrying BOTH a derivative equation and a
@@ -4265,10 +4262,19 @@ fn build_rhs_rules(
         }
         // A derivative in neither form has no rule, and its state would hold
         // its initial value without a word.
-        if let crate::classification::LhsFormRef::Derivative(var) =
-            crate::classification::lhs_form_ref(&eq.lhs)
-        {
-            return Err(unlowered_derivative_refusal(var, eq, model));
+        if matches!(
+            crate::classification::lhs_form_ref(&eq.lhs),
+            crate::classification::LhsFormRef::Derivative(_)
+        ) {
+            return Err(
+                crate::compile_error::unbound_subscript_refusal(eq, model).unwrap_or_else(|| {
+                    CompileError::UnsupportedConstruct {
+                        construct: "derivative equation",
+                        evaluator: crate::compile_error::ARRAY_EVALUATOR,
+                        detail: format!("`{eq}`"),
+                    }
+                }),
+            );
         }
         // Otherwise: an algebraic equation, consumed above.
     }
@@ -4277,37 +4283,6 @@ fn build_rhs_rules(
     check_state_slots_covered(slots, &covered_slots)?;
 
     Ok((rhs_rules, same_row_key_columns.into_iter().collect()))
-}
-
-/// The refusal of a derivative equation no rule form fits: a subscript no `faq`
-/// on the left-hand side binds is `unbound_index_symbol` (esm-spec §6.3.1), the
-/// finding `validate` reports for it; any other form is `unsupported_construct`.
-fn unlowered_derivative_refusal(
-    var: &str,
-    eq: &crate::types::Equation,
-    model: &Model,
-) -> CompileError {
-    let mut free = Vec::new();
-    let declared = |name: &str| model.variables.contains_key(name);
-    crate::structural::collect_free_lhs_subscripts(&eq.lhs, &HashSet::new(), &declared, &mut free);
-    let Some(sym) = free.first() else {
-        return CompileError::UnsupportedConstruct {
-            construct: "derivative equation",
-            evaluator: "Rust array evaluator",
-            detail: format!("`{eq}`"),
-        };
-    };
-    // Flatten namespaces a free subscript (`k` becomes `Model.k`).
-    let prefix = var.rfind('.').map_or("", |p| &var[..=p]);
-    let sym = sym.strip_prefix(prefix).unwrap_or(sym);
-    let code = crate::diagnostic::codes::UNBOUND_INDEX_SYMBOL;
-    CompileError::coded_build_err(
-        code,
-        format!(
-            "{code}: the derivative equation of '{var}' subscripts its left-hand side with \
-             '{sym}', which no faq on that side binds (esm-spec §6.3.1)"
-        ),
-    )
 }
 
 /// Lower an array-op derivative over `(idx_names, ranges)` to one

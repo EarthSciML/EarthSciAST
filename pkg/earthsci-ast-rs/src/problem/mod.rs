@@ -3173,11 +3173,8 @@ fn static_unsupported_construct(
             event.as_deref(),
         ));
     }
-    if let Some(eq) = crate::compile_error::first_implicit_equation(&model.equations) {
-        return Some(crate::compile_error::implicit_equation_refusal(
-            ARRAY_EVALUATOR,
-            eq,
-        ));
+    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model) {
+        return Some(refusal);
     }
     let class = crate::classification::Classification::of(model);
     if let Some(name) = class.brownian_parameters.first() {

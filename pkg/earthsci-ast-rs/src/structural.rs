@@ -2656,7 +2656,7 @@ fn lhs_names_parameter(esm_file: &EsmFile, model: &crate::Model, name: &str) -> 
 
 /// The variable a left-hand side is about, read through `faq`, `index` and
 /// `D` wrappers alike (for naming it in a diagnostic).
-fn lhs_subject_name(lhs: &crate::Expr) -> Option<&str> {
+pub(crate) fn lhs_subject_name(lhs: &crate::Expr) -> Option<&str> {
     let mut e = lhs;
     loop {
         let crate::Expr::Operator(n) = e else {
