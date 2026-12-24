@@ -64,7 +64,8 @@ from .error_handling import (
     OPERATOR_PARAM_UNREAD,
     ErrorCode,
 )
-from .esm_types import EsmFile, Model
+from .esm_types import EsmFile, Model, ReactionSystem
+from .json_walk import pointer_token
 from .parse import SchemaValidationError, SubsystemRefError, load_path, load_string
 from .precision import unspecified_keys
 from .units import (
@@ -173,7 +174,7 @@ def _json_pointer(parts) -> str:
     reference token escapes ``~`` -> ``~0`` and ``/`` -> ``~1`` per the RFC. This
     is the cross-language wire form the conformance comparator matches on
     (CONFORMANCE_SPEC §7.1.2)."""
-    tokens = [str(p).replace("~", "~0").replace("/", "~1") for p in parts]
+    tokens = [pointer_token(p) for p in parts]
     return "/" + "/".join(tokens) if tokens else ""
 
 
@@ -751,7 +752,7 @@ def _validate_equation_balance_enhanced(
             ValidationError(
                 # A JSON Pointer to the offending model (CONFORMANCE_SPEC
                 # §7.1.2; pinned as `/models/<name>`).
-                path=f"/models/{mname}",
+                path=f"/models/{pointer_token(mname)}",
                 message=(
                     f"Number of equations ({num_equations}) does not match "
                     f"number of unknowns ({num_unknowns})"
@@ -907,11 +908,11 @@ def _validate_ic_system_overdetermination(
             )
         for sname, sub in (getattr(model, "subsystems", None) or {}).items():
             if not isinstance(sub, dict):
-                visit(sub, f"{path}/subsystems/{sname}")
+                visit(sub, f"{path}/subsystems/{pointer_token(sname)}")
 
     for mname, model in (getattr(esm_file, "models", None) or {}).items():
         if not isinstance(model, dict):
-            visit(model, f"/models/{mname}")
+            visit(model, f"/models/{pointer_token(mname)}")
 
 
 def _validate_stoich(
@@ -992,6 +993,20 @@ def _validate_stoich(
             )
 
 
+def _reaction_components(esm_file: EsmFile):
+    """``(scoped name, JSON pointer, system)`` for every reaction system and
+    its inline subsystems at every depth. A mount not yet resolved is skipped."""
+
+    def walk(name: str, pointer: str, rs: ReactionSystem):
+        yield name, pointer, rs
+        for key, sub in (rs.subsystems or {}).items():
+            if isinstance(sub, ReactionSystem):
+                yield from walk(f"{name}.{key}", f"{pointer}/subsystems/{pointer_token(key)}", sub)
+
+    for name, rs in esm_file.reaction_systems.items():
+        yield from walk(name, f"/reaction_systems/{pointer_token(name)}", rs)
+
+
 def _validate_reaction_consistency(
     esm_file: EsmFile, structural_errors: list[ValidationError]
 ) -> None:
@@ -1004,20 +1019,13 @@ def _validate_reaction_consistency(
     - No reaction has both substrates: null and products: null
     - Rate expressions only reference declared parameters/species
 
-    This is the single owner of the undeclared-reaction-species rule; the
-    raw-dict layer's twin in
-    ``earthsci_ast.structural_checks._check_reaction_systems`` was dropped.
+    This is the single owner of the undeclared-reaction-species rule.
     """
-    from .structural_checks import resolve_in_component
+    from .structural_checks import implicit_names, resolve_in_component
 
-    for rs_name, rs in esm_file.reaction_systems.items():
+    implicit = implicit_names(esm_file)
+    for rs_name, rs_path, rs in _reaction_components(esm_file):
         qualify = partial(resolve_in_component, rs_name, rs)
-        # Name-keyed JSON pointer, matching the sibling reaction checks
-        # (_validate_reaction_system_ics, and the mass-action rate check in
-        # units.UnitValidator).
-        # reaction_systems is a name-keyed map, so a numeric enumerate() index
-        # here would be a meaningless pointer.
-        rs_path = f"/reaction_systems/{rs_name}"
 
         # Build set of declared species and parameters
         species_names = {species.name for species in rs.species}
@@ -1071,6 +1079,7 @@ def _validate_reaction_consistency(
                     reaction.rate_constant,
                     param_names,
                     species_names,
+                    implicit,
                     rs.name,
                     qualify,
                     reaction_path,
@@ -1092,7 +1101,7 @@ def _validate_reaction_system_ics(
     Equation and ``ic`` is a legal op, so nothing in JSON Schema forbids it) but
     MUST be rejected structurally with code ``ic_in_reaction_system``.
     """
-    for rs_name, rs in esm_file.reaction_systems.items():
+    for rs_name, rs_path, rs in _reaction_components(esm_file):
         for ce_idx, eq in enumerate(rs.constraint_equations):
             lhs = getattr(eq, "lhs", None)
             if getattr(lhs, "op", None) != "ic":
@@ -1101,7 +1110,7 @@ def _validate_reaction_system_ics(
             species = args[0] if args and isinstance(args[0], str) else None
             structural_errors.append(
                 ValidationError(
-                    path=f"/reaction_systems/{rs_name}/constraint_equations/{ce_idx}",
+                    path=f"{rs_path}/constraint_equations/{ce_idx}",
                     message=(
                         "ic equation not allowed in a reaction system; a reaction "
                         "system has no equations field and hosts no ic equations "
@@ -1122,6 +1131,7 @@ def _validate_rate_expression(
     rate_expr,
     param_names: set[str],
     species_names: set[str],
+    implicit: set[str],
     reaction_system_name: str,
     qualify: Callable[[str], str],
     reaction_path: str,
@@ -1134,12 +1144,13 @@ def _validate_rate_expression(
         rate_expr: The rate expression (string, number, or ExprNode)
         param_names: Set of declared parameter names in the reaction system
         species_names: Set of declared species names in the reaction system
+        implicit: The names the document declares for every component
         reaction_system_name: Name of the reaction system for error messages
         qualify: Gives the qualified name a message writes for a variable
         reaction_path: Path to the reaction for error reporting
         structural_errors: List to append validation errors to
     """
-    from .expression import free_variables
+    from .structural_checks import unbound_references
 
     if isinstance(rate_expr, str):
         # Simple parameter reference. A SCOPED one (`Other.k`) names a symbol in
@@ -1147,7 +1158,7 @@ def _validate_rate_expression(
         # matching note in the expression branch below.
         if "." in rate_expr:
             return
-        if rate_expr not in param_names:
+        if rate_expr not in param_names | species_names | implicit:
             structural_errors.append(
                 ValidationError(
                     path=f"{reaction_path}/rate_constant",
@@ -1166,7 +1177,7 @@ def _validate_rate_expression(
     else:
         # Complex expression - parse and validate all variables
         try:
-            referenced_vars = free_variables(rate_expr)
+            referenced_vars = set(unbound_references(rate_expr))
 
             # Check that all referenced variables are declared parameters or species
             for var in referenced_vars:
@@ -1181,7 +1192,7 @@ def _validate_rate_expression(
                 # `undeclared_rate_variable` findings.
                 if "." in var:
                     continue
-                if var not in param_names and var not in species_names:
+                if var not in param_names | species_names | implicit:
                     # Variable is not declared in this reaction system
                     structural_errors.append(
                         ValidationError(
@@ -1383,11 +1394,9 @@ def _validate_ambiguous_assertion_parameters(
     from .inline_tests import _param_scope_with_aliases, _resolve_asserted_name
     from .simulation_common import dotted_suffixes
     from .structural_checks import (
-        _expression_bound_symbols,
-        _pointer_token,
-        _walk_expression_strings,
         _wire_expression,
         declared_scoped_members,
+        unbound_references,
     )
     from .template_imports import ExpressionTemplateError
 
@@ -1407,8 +1416,7 @@ def _validate_ambiguous_assertion_parameters(
             for i, test in enumerate(getattr(component, "tests", None) or []):
                 for j, assertion in enumerate(test.assertions):
                     expr = _wire_expression(assertion.reference)
-                    refs = {expr} if isinstance(expr, str) else set(_walk_expression_strings(expr))
-                    candidates = (refs & ambiguous) - _expression_bound_symbols(expr)
+                    candidates = ambiguous.intersection(unbound_references(expr))
                     if not candidates:
                         continue
                     if needs_effective_scope:
@@ -1432,7 +1440,7 @@ def _validate_ambiguous_assertion_parameters(
                     for ref in sorted(candidates - scope.keys() - set(shape)):
                         structural_errors.append(
                             ValidationError(
-                                path=f"/{section}/{_pointer_token(component_name)}/tests/{i}/assertions/{j}/reference",
+                                path=f"/{section}/{pointer_token(component_name)}/tests/{i}/assertions/{j}/reference",
                                 message=f"Parameter suffix {ref!r} in assertion reference is ambiguous",
                                 code=ErrorCode.UNDEFINED_VARIABLE.value,
                                 details={"variable": ref},

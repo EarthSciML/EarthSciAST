@@ -138,15 +138,15 @@ func boundReferences(b *VariableBound) []string {
 		return []string{*b.Ref}
 	case b.Expr != nil:
 		refs := map[string]bool{}
-		collectBoundReferences(b.Expr, nil, refs)
+		collectUnboundReferences(b.Expr, nil, refs)
 		return sortedKeysOfSet(refs)
 	}
 	return nil
 }
 
-// collectBoundReferences reads the same expression fields as FreeVariables,
+// collectUnboundReferences reads the same expression fields as FreeVariables,
 // with each node's binders in scope only under that node.
-func collectBoundReferences(expr Expression, bound map[string]int, refs map[string]bool) {
+func collectUnboundReferences(expr Expression, bound map[string]int, refs map[string]bool) {
 	switch v := expr.(type) {
 	case string:
 		if bound[v] == 0 {
@@ -155,7 +155,7 @@ func collectBoundReferences(expr Expression, bound map[string]int, refs map[stri
 		return
 	case []any:
 		for _, child := range v {
-			collectBoundReferences(child, bound, refs)
+			collectUnboundReferences(child, bound, refs)
 		}
 		return
 	}
@@ -171,7 +171,7 @@ func collectBoundReferences(expr Expression, bound map[string]int, refs map[stri
 		bound[name]++
 	}
 	_, _ = mapExprChildren(node, func(child Expression) (Expression, error) {
-		collectBoundReferences(child, bound, refs)
+		collectUnboundReferences(child, bound, refs)
 		return child, nil
 	})
 	for _, name := range []*string{node.Wrt, node.Dim} {
@@ -213,88 +213,90 @@ func isExpressionBound(v any) bool {
 
 // rejectVariableBoundsByVersion refuses a bound a file's declared esm does not
 // admit with `variable_bounds_version_too_old` (esm-spec §6.3.2 "Version
-// gate"), naming the first such field (models, variables and subsystems in
-// sorted name order, lb before ub): any `lb` / `ub` below 2.1.0, and one in
-// the expression form below 2.7.0. It reads the raw view before schema
-// validation, so the author sees the version hint rather than an
-// unknown-property or wrong-type error.
-func rejectVariableBoundsByVersion(view map[string]any) error {
+// gate"), naming the first such field in document order: any `lb` / `ub` below
+// 2.1.0, and one in the expression form below 2.7.0. It reads the raw view
+// before schema validation, so the author sees the version hint rather than an
+// unknown-property or wrong-type error. text is the JSON view was decoded from;
+// only a refusal reads it, for the key order the view does not keep.
+func rejectVariableBoundsByVersion(view map[string]any, text string) error {
 	if view == nil {
 		return nil
 	}
 	esmRaw, _ := view["esm"].(string)
 	switch {
 	case esmVersionBelow(view, 2, 1):
-		if path := firstRawBoundFieldIn(view, isAnyBound); path != "" {
+		if anyRawBound(view["models"], isAnyBound) {
 			return newETErr(
 				CodeVariableBoundsVersionTooOld,
-				fmt.Sprintf("variable bounds `lb` / `ub` require esm >= 2.1.0; file declares %s (offending path: %s)", esmRaw, path),
+				fmt.Sprintf("variable bounds `lb` / `ub` require esm >= 2.1.0; file declares %s (offending path: %s)",
+					esmRaw, firstRawBoundPointer(view, text, isAnyBound)),
 			)
 		}
 	case esmVersionBelow(view, 2, 7):
-		if path := firstRawBoundFieldIn(view, isExpressionBound); path != "" {
+		if anyRawBound(view["models"], isExpressionBound) {
 			return newETErr(
 				CodeVariableBoundsVersionTooOld,
-				fmt.Sprintf("a variable bound in the expression form arrives at esm 2.7.0; file declares %s (offending path: %s). A number or a single variable name needs only 2.1.0.", esmRaw, path),
+				fmt.Sprintf("a variable bound in the expression form arrives at esm 2.7.0; file declares %s (offending path: %s). A number or a single variable name needs only 2.1.0.",
+					esmRaw, firstRawBoundPointer(view, text, isExpressionBound)),
 			)
 		}
 	}
 	return nil
 }
 
-// firstRawBoundFieldIn returns the pointer of the first `lb` / `ub` whose value
-// accept admits, over every model of the raw view, or "" when there is none.
-func firstRawBoundFieldIn(view map[string]any, accept func(any) bool) string {
-	models, _ := view["models"].(map[string]any)
-	return firstModelBoundField(models, "/models", accept)
-}
-
-// Visit the maps directly and retain the earliest matching key so that the
-// diagnostic is deterministic without sorting declarations on valid input.
-func firstModelBoundField(models map[string]any, path string, accept func(any) bool) string {
-	var first, hit string
-	for name, raw := range models {
-		if hit != "" && name >= first {
-			continue
-		}
-		if field := firstRawBoundField(raw, path+"/"+jsonPointerToken(name), accept); field != "" {
-			first, hit = name, field
-		}
-	}
-	return hit
-}
-
-// firstRawBoundField prefers a model's own variables to its subsystems.
-func firstRawBoundField(raw any, path string, accept func(any) bool) string {
-	model, ok := raw.(map[string]any)
-	if !ok {
-		return ""
-	}
-	vars, _ := model["variables"].(map[string]any)
-	var first, side string
-	for name, rawDecl := range vars {
-		if side != "" && name >= first {
-			continue
-		}
-		decl, ok := rawDecl.(map[string]any)
-		if !ok {
-			continue
-		}
-		for _, field := range boundNames {
-			if v, has := decl[field]; has && accept(v) {
-				first, side = name, field
-				break
+// anyRawBound reports whether a variable of any of the raw models, or of their
+// subsystems at any depth, has an `lb` / `ub` whose value accept admits. It
+// visits the maps directly, so a document that passes the gate costs no sort.
+func anyRawBound(models any, accept func(any) bool) bool {
+	named, _ := models.(map[string]any)
+	for _, raw := range named {
+		model, _ := raw.(map[string]any)
+		vars, _ := model["variables"].(map[string]any)
+		for _, rawDecl := range vars {
+			decl, _ := rawDecl.(map[string]any)
+			for _, field := range boundNames {
+				if v, has := decl[field]; has && accept(v) {
+					return true
+				}
 			}
 		}
+		if anyRawBound(model["subsystems"], accept) {
+			return true
+		}
 	}
-	if side != "" {
-		return path + "/variables/" + jsonPointerToken(first) + "/" + side
-	}
-	subs, _ := model["subsystems"].(map[string]any)
-	if len(subs) == 0 {
+	return false
+}
+
+// firstRawBoundPointer returns the pointer of the first `lb` / `ub` whose value
+// accept admits, or "" when there is none: models and variables in the order
+// text declares them, a model's own variables before its subsystems', a
+// variable's lb before its ub.
+func firstRawBoundPointer(view map[string]any, text string, accept func(any) bool) string {
+	orders := extractTemplateOrders(text)
+	// at is the pointer as reported; key is the same path as orders spells it,
+	// with its names unescaped.
+	var walk func(models any, at, key string) string
+	walk = func(models any, at, key string) string {
+		named, _ := models.(map[string]any)
+		for _, name := range orderedKeysOf(named, orders[key]) {
+			model, _ := named[name].(map[string]any)
+			modelAt, modelKey := at+"/"+escapeJSONPointerSegment(name), key+"/"+name
+			vars, _ := model["variables"].(map[string]any)
+			for _, varName := range orderedKeysOf(vars, orders[modelKey+"/variables"]) {
+				decl, _ := vars[varName].(map[string]any)
+				for _, field := range boundNames {
+					if v, has := decl[field]; has && accept(v) {
+						return modelAt + "/variables/" + escapeJSONPointerSegment(varName) + "/" + field
+					}
+				}
+			}
+			if hit := walk(model["subsystems"], modelAt+"/subsystems", modelKey+"/subsystems"); hit != "" {
+				return hit
+			}
+		}
 		return ""
 	}
-	return firstModelBoundField(subs, path+"/subsystems", accept)
+	return walk(view["models"], "/models", "/models")
 }
 
 // raiseVariableBoundsEsmFloor raises a document's declared `esm` to the
@@ -317,10 +319,10 @@ func raiseVariableBoundsEsmFloor(jsonStr string) string {
 	if err != nil {
 		return jsonStr
 	}
-	if firstRawBoundFieldIn(view, isExpressionBound) != "" {
+	if anyRawBound(view["models"], isExpressionBound) {
 		return raiseEsmFloorTo(jsonStr, declared, "2.7.0")
 	}
-	if _, belowV21 := declaredEsmBelow(jsonStr, 2, 1); belowV21 && firstRawBoundFieldIn(view, isAnyBound) != "" {
+	if _, belowV21 := declaredEsmBelow(jsonStr, 2, 1); belowV21 && anyRawBound(view["models"], isAnyBound) {
 		return raiseEsmFloorTo(jsonStr, declared, "2.1.0")
 	}
 	return jsonStr
@@ -350,7 +352,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 	walk = func(prefix, basePath string, model *Model) {
 		for _, varName := range sortedKeys(model.Variables) {
 			v := model.Variables[varName]
-			varPath := fmt.Sprintf("%s/variables/%s", basePath, varName)
+			varPath := fmt.Sprintf("%s/variables/%s", basePath, escapeJSONPointerSegment(varName))
 			self := prefix + "." + varName
 			for i, b := range v.bounds() {
 				which := boundNames[i]
@@ -430,13 +432,13 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 				}
 			}
 			if sub, ok := decodeSubsystemAs[Model](raw); ok {
-				walk(prefix+"."+subName, basePath+"/subsystems/"+subName, &sub)
+				walk(prefix+"."+subName, basePath+"/subsystems/"+escapeJSONPointerSegment(subName), &sub)
 			}
 		}
 	}
 	for _, name := range sortedKeys(s.file.Models) {
 		model := s.file.Models[name]
-		walk(name, "/models/"+name, &model)
+		walk(name, "/models/"+escapeJSONPointerSegment(name), &model)
 	}
 }
 

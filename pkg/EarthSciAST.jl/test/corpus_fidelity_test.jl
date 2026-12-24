@@ -120,6 +120,10 @@ include("testutils.jl")
         # §9.7.6 metaparameter folding.
         "tests/valid/data_sources_ingest_and_select.esm" =>
             "esm-spec §9.7.6: metaparameters N_SRC / N_REC / N_POP fold to integers",
+        "tests/valid/index_set_size_zero_folded.esm" =>
+            "esm-spec §9.7.6: metaparameter N folds into the index-set size",
+        "tests/valid/index_set_size_open_library.esm" =>
+            "esm-spec §9.7.6: metaparameter folding sizes `index_sets.interior`",
         "tests/valid/makearray_empty_region_min_extent.esm" =>
             "esm-spec §9.7.6: metaparameter N folds into ranges and regions",
         # §9.3 enum lowering.

@@ -344,7 +344,7 @@ function forEachDocumentNodeId(
               visit(rawId, `${prefix}/${path}`, value, modelName)
             }
           }
-          for (const [k, v] of Object.entries(value)) walk(v, `${path}/${k}`)
+          for (const [k, v] of Object.entries(value)) walk(v, `${path}/${pointerToken(k)}`)
         } else if (Array.isArray(value)) {
           value.forEach((v, i) => walk(v, `${path}/${i}`))
         }
@@ -608,7 +608,7 @@ function buildReferenceGraphImpl(
         const key = registerNode(value, path)
         if (key !== null) pending.push([value, variables, key, path])
       }
-      for (const [k, v] of Object.entries(value)) walk(v, `${path}/${k}`, variables)
+      for (const [k, v] of Object.entries(value)) walk(v, `${path}/${pointerToken(k)}`, variables)
     } else if (Array.isArray(value)) {
       value.forEach((v, i) => walk(v, `${path}/${i}`, variables))
     }

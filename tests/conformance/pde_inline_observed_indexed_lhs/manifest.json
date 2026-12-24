@@ -335,6 +335,26 @@
       "note": "A bare-index definition whose gather is NESTED (`index(index(w_nested, j), k) ~ faq{k}(2*k)`): its base name is `w_nested`, but it addresses a cell of a cell rather than the whole array. Before §5.36.2's head check, Rust and Python both RAN it while Julia refused it with an unrelated shape error. Since the esm-spec 6.3.1 ruling on free index symbols (2026-09-29) the document is invalid with unbound_index_symbol: `j` is bound by nothing (the right-hand faq binds only `k`)."
     },
     {
+      "id": "refuse_derivative_bare_subscript",
+      "path": "fixtures/refuse_derivative_bare_subscript.esm",
+      "model": "M",
+      "test_id": "refuse_derivative_bare_subscript",
+      "assertion_count": 2,
+      "diagnostic": "unbound_index_symbol",
+      "names_variable": "derivative_field",
+      "note": "A subscripted derivative with no `faq` on its side (`D(derivative_field[k]) ~ faq{k}(k)`). The right-hand output_idx binds the subscripts of a bare-index definition only (esm-spec 6.3.1), so `k` is bound by nothing."
+    },
+    {
+      "id": "refuse_index_of_derivative",
+      "path": "fixtures/refuse_index_of_derivative.esm",
+      "model": "M",
+      "test_id": "refuse_index_of_derivative",
+      "assertion_count": 2,
+      "diagnostic": "unbound_index_symbol",
+      "names_variable": "derivative_field",
+      "note": "The RHS FAQ cannot bind k in index(D(derivative_field), k) (§6.3.1)."
+    },
+    {
       "id": "refuse_bare_extent_mismatch",
       "path": "fixtures/refuse_bare_extent_mismatch.esm",
       "model": "M",

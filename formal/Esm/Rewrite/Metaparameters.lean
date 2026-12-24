@@ -239,10 +239,16 @@ private def foldRegion (value : Json) : Except Error Json := do
         unless empty do throw ⟨"makearray_region_out_of_range", s!"[{lo}, {hi}]"⟩
   return folded
 
-private def foldSize (strict : Bool) : Json → Except Error Json
+/-- Fold the `size` of the index set `name`. A negative integer is
+`index_set_size_negative` (§9.7.6 "Index-set size"): 0 is an empty set, and a
+size that stays open is checked when it folds. -/
+private def foldSize (strict : Bool) (name : String) : Json → Except Error Json
   | .obj entries => .obj <$> entries.mapM (fun (key, value) => do
-    if key == "size" then return (key, ← foldSite value strict)
-    return (key, value))
+    unless key == "size" do return (key, value)
+    let folded ← foldSite value strict
+    if let .num (.int size) := folded then
+      if size < 0 then throw ⟨"index_set_size_negative", s!"{name}: {size}"⟩
+    return (key, folded))
   | value => .ok value
 
 private partial def foldDocument (strict strictAxes : Bool) : Json → Except Error Json
@@ -257,7 +263,7 @@ private partial def foldDocument (strict strictAxes : Bool) : Json → Except Er
       if key == "index_sets" then
         if let .obj items := value then
           return (key, .obj (← items.mapM fun (name, decl) => do
-            return (name, ← foldSize strictAxes decl)))
+            return (name, ← foldSize strictAxes name decl)))
       if key == "ranges" && (op == "faq" || op == "aggregate") then
         if let .obj items := value then
           return (key, .obj (← items.mapM fun (name, range) => do
@@ -280,8 +286,8 @@ def foldIndexSets (axes values : Bindings) (strict : Bool := false) :
     Except Error Bindings :=
   axes.mapM fun (name, axis) => do
     let some size := field axis "size" | return (name, axis)
-    let size ← foldSite (substitute size values) strict
-    return (name, .obj (setField (fields axis) "size" size))
+    let axis := .obj (setField (fields axis) "size" (substitute size values))
+    return (name, ← foldSize strict name axis)
 
 /-- Check binding values in the importer's scope. Import edges preserve the
     value's syntax for substitution. A subsystem edge passes `strict` and

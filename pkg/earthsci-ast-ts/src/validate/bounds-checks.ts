@@ -145,7 +145,7 @@ export function validateVariableBounds(
   const checkModel = (scope: string, path: string, model: Model): void => {
     for (const [name, variable] of Object.entries(model.variables ?? {})) {
       if (variable.lb === undefined && variable.ub === undefined) continue
-      const varPath = `${path}/variables/${name}`
+      const varPath = `${path}/variables/${pointerToken(name)}`
       const self = `${scope}.${name}`
 
       for (const side of SIDES) {
