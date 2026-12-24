@@ -1836,6 +1836,7 @@ pub(super) fn lookup_array_ref<'a>(name: &str, ctx: &'a EvalCtx) -> Option<&'a A
 
 #[cfg(test)]
 thread_local! {
+    static REGION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PER_CELL_CELLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -5707,6 +5708,31 @@ pub(super) struct Assembly {
     _base: Expr,
     names: HashSet<String>,
     parts: Option<RegionParts>,
+    lookup: RegionLookup,
+}
+
+/// Group by singleton axes, then by their coordinates. A lifted singleton
+/// spans whole columns on the other axes and needs only one index entry.
+type RegionLookup = HashMap<DimU, HashMap<DimI, SmallVec<[usize; 1]>>>;
+
+impl Assembly {
+    fn store(&mut self, parts: RegionParts) {
+        if parts.len() > 1 {
+            for (i, (bounds, _, _)) in parts.iter().enumerate() {
+                let axes: DimU = (0..bounds.len())
+                    .filter(|&d| bounds[d].0 == bounds[d].1)
+                    .collect();
+                let key: DimI = axes.iter().map(|&d| bounds[d].0).collect();
+                self.lookup
+                    .entry(axes)
+                    .or_default()
+                    .entry(key)
+                    .or_default()
+                    .push(i);
+            }
+        }
+        self.parts = Some(parts);
+    }
 }
 
 fn makearray_parts(base: &ExpressionNode, ctx: &mut EvalCtx) -> Option<RegionParts> {
@@ -5726,6 +5752,7 @@ fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut 
         let entry = ctx.assemblies.entry(key).or_insert_with(|| Assembly {
             _base: index.args[0].clone(),
             names: super::compile::free_names(&index.args[0]),
+            lookup: RegionLookup::new(),
             parts: None,
         });
         ctx.loop_binds.keys().all(|n| !entry.names.contains(n))
@@ -5739,36 +5766,55 @@ fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut 
             return Value::Scalar(f64::NAN);
         };
         if cacheable {
-            ctx.assemblies.get_mut(&key).unwrap().parts = Some(parts);
+            ctx.assemblies.get_mut(&key).unwrap().store(parts);
         } else {
             local = Some(parts);
         }
     }
     let (raw, scalar_indices) = eval_index_args(&index.args[1..], ctx);
+    if !scalar_indices {
+        return Value::Scalar(0.0);
+    }
+    let cached = local.is_none().then(|| &ctx.assemblies[&key]);
     let parts = local
         .as_ref()
-        .unwrap_or_else(|| ctx.assemblies[&key].parts.as_ref().unwrap());
-    if scalar_indices {
-        for (bounds, value, covered) in parts.iter().rev() {
-            if bounds
+        .unwrap_or_else(|| cached.unwrap().parts.as_ref().unwrap());
+    let contains = |&i: &usize| {
+        #[cfg(test)]
+        REGION_PROBES.with(|c| c.set(c.get() + 1));
+        parts[i]
+            .0
+            .iter()
+            .zip(&raw)
+            .all(|(&(lo, hi), &x)| lo <= x && x <= hi)
+    };
+    let winner = if let Some(entry) = cached.filter(|entry| !entry.lookup.is_empty()) {
+        // The last matching region wins, even across different axis groups.
+        entry
+            .lookup
+            .iter()
+            .filter_map(|(axes, buckets)| {
+                let key: DimI = axes.iter().map(|&d| raw[d]).collect();
+                buckets.get(&key)?.iter().rev().copied().find(contains)
+            })
+            .max()
+    } else {
+        (0..parts.len()).rev().find(contains)
+    };
+    if let Some(i) = winner {
+        let (bounds, value, covered) = &parts[i];
+        if let Some(scalar) = value.as_scalar() {
+            return Value::Scalar(scalar);
+        }
+        if let Value::Array(a) = value {
+            let offsets: DimU = bounds
                 .iter()
                 .zip(&raw)
-                .all(|(&(lo, hi), &i)| lo <= i && i <= hi)
-            {
-                if let Some(scalar) = value.as_scalar() {
-                    return Value::Scalar(scalar);
-                }
-                if let Value::Array(a) = value {
-                    let offsets: DimU = bounds
-                        .iter()
-                        .zip(&raw)
-                        .zip(covered)
-                        .filter(|(_, axis)| **axis)
-                        .map(|((&(lo, _), &i), _)| (i - lo) as usize)
-                        .collect();
-                    return Value::Scalar(a[IxDyn(&offsets)]);
-                }
-            }
+                .zip(covered)
+                .filter(|(_, axis)| **axis)
+                .map(|((&(lo, _), &i), _)| (i - lo) as usize)
+                .collect();
+            return Value::Scalar(a[IxDyn(&offsets)]);
         }
     }
     Value::Scalar(0.0)
@@ -7154,6 +7200,48 @@ mod makearray_extent_tests {
             );
             assert_eq!(result[[n - 1]], n as f64);
             assert!(per_cell_cells() - before <= 2 * n as u64);
+        }
+    }
+
+    #[test]
+    fn lifted_singleton_gathers_probe_linear_regions() {
+        for n in [8usize, 512] {
+            let inputs = ArrMap::default();
+            let scope = StandaloneScope {
+                inputs: &inputs,
+                params: &[],
+                param_names: &[],
+                t: 0.0,
+                derived_extents: crate::faq::empty_derived_extents(),
+                const_arrays: ConstArrayScope::empty(),
+                ops: Instances::empty(),
+            };
+            let mut regions = vec![[[1, 2], [1, n + 1]]];
+            regions.extend((1..=n).map(|i| [[1, 2], [i, i]]));
+            let expr: Expr = serde_json::from_value(json!({
+                "op":"faq","args":[],"output_idx":["c","x"],"ranges":{"c":[1,2],"x":[1,n+2]},
+                "expr":{"op":"index","args":[
+                    {"op":"makearray","args":[],"regions":regions,"values":(1..=n+1).collect::<Vec<_>>()},
+                    "c","x"]}
+            })).unwrap();
+            let before = REGION_PROBES.get();
+            let result = array(
+                scope
+                    .eval_walking(&expr, &mut CellWalks::default())
+                    .unwrap(),
+            );
+            let probes = REGION_PROBES.get() - before;
+            for c in 0..2 {
+                for x in 0..n {
+                    assert_eq!(result[[c, x]], (x + 2) as f64);
+                }
+                assert_eq!(result[[c, n]], 1.0);
+                assert_eq!(result[[c, n + 1]], 0.0);
+            }
+            assert!(
+                probes > 0 && probes <= 2 * result.len(),
+                "{probes} probes for {n} overrides"
+            );
         }
     }
 
