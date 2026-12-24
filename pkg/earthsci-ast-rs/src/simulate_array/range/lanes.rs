@@ -40,6 +40,7 @@ use crate::simulate_array::tape::{
     funcs_can_fault, rhs_rule_writes_plus_zero, run_tape_inputs,
 };
 use crate::simulate_array::{AlgebraicRule, ArrayCompiled, RhsRule, VarShape};
+use crate::simulate_array::{DimU, index_cell::ElementwiseCell};
 use crate::types::{Expr, ExpressionNode, RegionBound};
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
@@ -861,7 +862,9 @@ enum LBound {
     /// A scalar with one value per lane, passed as its lane block and indexed
     /// where used: a state, or an expression over the lanes.
     LaneScalar,
-    Scalar,
+    Scalar {
+        shared: bool,
+    },
 }
 
 /// The instance (by address, retained by `Instances`), its lane bindings in
@@ -1125,15 +1128,16 @@ impl Rewriter<'_> {
                         && self
                             .project_operand(b, &[], sc)
                             .is_some_and(|(axes, _)| axes.is_empty());
-                    if scalar && let Some(block) = self.lane_block(&nb, sc) {
-                        bindings.insert(p.clone(), block);
-                        lane_bindings.push(Some(LBound::LaneScalar));
-                        continue;
+                    let (bound, value) = if scalar {
+                        let (bound, value) = self.scalar_binding(nb, sc);
+                        (Some(bound), value)
+                    } else {
+                        (cell, nb)
+                    };
+                    if value != *b {
+                        bindings.insert(p.clone(), value);
                     }
-                    if nb != *b {
-                        bindings.insert(p.clone(), nb);
-                    }
-                    cell.or_else(|| scalar.then_some(LBound::Scalar))
+                    bound
                 }
             };
             lane_bindings.push(bound);
@@ -1188,41 +1192,41 @@ impl Rewriter<'_> {
         Ok(Expr::operator(n))
     }
 
-    /// A rewritten scalar argument that depends on the lane and on no loop
-    /// symbol, as an array over the lanes. A body that gives a scan a lane
-    /// axis of its own then reads it on that axis, where the expression
-    /// itself would bring in the caller's lane as a second one.
-    fn lane_block(&self, arg: &Expr, sc: &LScope) -> Option<Expr> {
-        if !matches!(arg, Expr::Operator(_)) {
-            return None;
-        }
-        let names = free_names(arg, Binders::SCOPE);
-        let per_loop = |x: &String| {
-            let block = |frame: &HashMap<String, LBound>| {
-                matches!(frame.get(x), Some(LBound::Array(_) | LBound::LaneScalar))
+    /// Only loop-independent scalars may enter a lane block in a nested call.
+    fn scalar_binding(&self, arg: Expr, sc: &LScope) -> (LBound, Expr) {
+        let mut binders = free_names(&arg, Binders::SCOPE);
+        let shared = binders.iter().all(|x| {
+            let independent = |frame: &HashMap<String, LBound>| {
+                matches!(
+                    frame.get(x),
+                    Some(LBound::Array(_) | LBound::LaneScalar | LBound::Scalar { shared: true })
+                )
             };
-            sc.is_loop(x) || !(is_lane_name(x, self.lane) || self.frame.as_ref().is_none_or(block))
-        };
-        if !names.contains(self.lane) || names.iter().any(per_loop) {
-            return None;
+            !sc.is_loop(x)
+                && (is_lane_name(x, self.lane) || self.frame.as_ref().is_none_or(independent))
+        });
+        if !shared || !binders.contains(self.lane) {
+            return (LBound::Scalar { shared }, arg);
         }
-        let mut binders = names;
-        collect_binders(arg, Binders::SCOPE, &mut binders);
+        // Bind the lane locally so a scan reads on its own lane axis
+        // instead of capturing the caller's lane as a second axis.
+        collect_binders(&arg, Binders::SCOPE, &mut binders);
         let mut own = format!("{}_arg", self.lane);
         while binders.contains(&own) {
             own.push('_');
         }
-        let value = crate::binders::rename_free_names(arg, Binders::SCOPE, &|name| {
+        let value = crate::binders::rename_free_names(&arg, Binders::SCOPE, &|name| {
             (name == self.lane).then(|| own.clone())
         });
         let range = crate::types::RangeSpec::Interval([1, self.capacity]);
-        Some(Expr::operator(ExpressionNode {
+        let block = Expr::operator(ExpressionNode {
             op: "faq".to_string(),
             output_idx: Some(vec![own.clone()]),
             ranges: Some(std::iter::once((own, range)).collect()),
             expr: Some(Box::new(value)),
             ..Default::default()
-        }))
+        });
+        (LBound::LaneScalar, block)
     }
 
     fn rewrite_reference_body(
@@ -1655,24 +1659,15 @@ impl Rewriter<'_> {
                 if crate::op_registry::is_elementwise_node(m)
                     && m.args.iter().any(|a| self.is_array(a)) =>
             {
-                let plan = crate::simulate_array::index_cell::ElementwiseCell::with_leaf_shape(
-                    base,
-                    &|e| {
-                        if self.is_array(e) {
-                            return array_axes(e, None, self.sizes, self.ops)?
-                                .into_iter()
-                                .map(|(_, size)| usize::try_from(size).ok())
-                                .collect();
-                        }
-                        let axes = match e {
-                            Expr::Variable(v) => self.operand_axes(v, sc)?,
-                            _ => self.project_operand(e, subs, sc)?.0,
-                        };
-                        axes.into_iter()
-                            .map(|set| usize::try_from(*self.sizes.get(set?)?).ok())
-                            .collect()
-                    },
-                )
+                let plan = element_plan(self.sizes, self.ops, base, 0, &|e| {
+                    let axes = match e {
+                        Expr::Variable(v) => self.operand_axes(v, sc)?,
+                        _ => self.project_operand(e, subs, sc)?.0,
+                    };
+                    axes.into_iter()
+                        .map(|set| usize::try_from(*self.sizes.get(set?)?).ok())
+                        .collect()
+                })
                 .ok_or_else(|| {
                     refused(format!(
                         "lane: rule `{}` subscripts an array expression with unknown extents",
@@ -1860,7 +1855,7 @@ impl Rewriter<'_> {
         if let Some(frame) = &self.frame {
             return match frame.get(v)? {
                 LBound::Array(root) => self.axes.get(root).map(named),
-                LBound::Cell(_) | LBound::LaneScalar | LBound::Scalar => Some(Vec::new()),
+                LBound::Cell(_) | LBound::LaneScalar | LBound::Scalar { .. } => Some(Vec::new()),
             };
         }
         if v == "t" || self.lane_scalars.contains(v) {
@@ -3089,6 +3084,47 @@ fn array_rank(e: &Expr, ops: &Instances) -> Option<usize> {
         }
     }
     rank(e, ops, 0)
+}
+
+/// Resolve a definition's parameters in the caller's scope so that
+/// bare arrays participate in the same broadcast as in-place arrays.
+fn element_plan<'a>(
+    sizes: &HashMap<String, i64>,
+    ops: &Instances,
+    e: &'a Expr,
+    depth: usize,
+    shape_of: &dyn Fn(&Expr) -> Option<DimU>,
+) -> Option<ElementwiseCell<'a>> {
+    ElementwiseCell::with_leaf_shape(e, &|leaf| {
+        if let Expr::Operator(n) = leaf
+            && n.op == APPLY_OP
+        {
+            if depth >= MAX_LANE_REFERENCE_DEPTH {
+                return None;
+            }
+            let inst = ops.instance_of_node(n).ok()?;
+            let call = reference_node(n)?;
+            let plan = element_plan(sizes, ops, &inst.body, depth + 1, &|operand| {
+                crate::simulate_array::index_cell::leaf_shape(
+                    operand,
+                    &|param| {
+                        let bound =
+                            element_plan(sizes, ops, call.binding(param)?, depth, shape_of)?;
+                        Some(bound.extents().into())
+                    },
+                    None,
+                )
+            })?;
+            return Some(plan.extents().into());
+        }
+        if array_in_place(leaf, ops) {
+            return array_axes(leaf, None, sizes, ops)?
+                .into_iter()
+                .map(|(_, size)| usize::try_from(size).ok())
+                .collect();
+        }
+        shape_of(leaf)
+    })
 }
 
 /// The axes of an array written in place ([`array_in_place`]) as an operand of
@@ -5119,6 +5155,33 @@ mod tests {
     }
 
     #[test]
+    fn referenced_broadcast_uses_the_bound_array_extent() {
+        let defs = json!({
+            "first": {"params":["x"], "body":{
+                "op":"makearray", "args":[], "regions":[[[1,1]]],
+                "values":[{"op":"index","args":["x",1]}]}},
+            "sum": {"params":["q"], "body":{
+                "op":"broadcast", "fn":"+", "args":[
+                    {"op":"apply_operator","name":"first","args":[],"bindings":{"x":"q"}}, "q"
+                ]}}
+        });
+        let ops = Instances::new(crate::operator_refs::OperatorRegistry::from_json(
+            defs.as_object().unwrap(),
+        ));
+        let base: Expr = serde_json::from_value(json!({"op":"*", "args":[2,
+            {"op":"apply_operator","name":"sum","args":[],"bindings":{"q":"u"}}
+        ]}))
+        .unwrap();
+        let plan = element_plan(&HashMap::new(), &ops, &base, 0, &|e| match e {
+            Expr::Variable(v) if v == "u" => Some(DimU::from_slice(&[5])),
+            Expr::Integer(_) | Expr::Number(_) => Some(DimU::new()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(plan.extents(), &[5]);
+    }
+
+    #[test]
     fn referenced_prefix_scan_keeps_linear_lane_work() {
         // `scaled`: nothing, or the scan's factor bound to a scalar state or
         // to an expression of it.
@@ -5164,6 +5227,16 @@ mod tests {
                 model["equations"][1]["rhs"] = json!({
                     "op": "apply_operator", "args": [], "name": "scan", "bindings": bindings
                 });
+                if scaled == Some("nested") {
+                    model["variables"]["b"] = json!({"type":"parameter", "default":2.0});
+                    let mut scan = model["equations"][1]["rhs"].take();
+                    scan["bindings"] = json!({"q":"x", "factor":{"op":"*", "args":["b","s"]}});
+                    model["operators"]["outer"] = json!({"params":["x","b","s"],"body":scan});
+                    model["equations"][1]["rhs"] = json!({
+                        "op":"apply_operator","args":[],"name":"outer",
+                        "bindings":{"x":"u","b":"b","s":"scale"}
+                    });
+                }
             } else {
                 let rhs = &mut doc["models"]["M"]["equations"][1]["rhs"];
                 *rhs = json!({
@@ -5202,7 +5275,11 @@ mod tests {
                 .eval_into(
                     &u,
                     &[],
-                    &[],
+                    if scaled == Some("nested") {
+                        &[2.0]
+                    } else {
+                        &[]
+                    },
                     0.0,
                     &prog.default_forcing(),
                     &[],
@@ -5241,6 +5318,7 @@ mod tests {
             (true, None),
             (true, Some("name")),
             (true, Some("expression")),
+            (true, Some("nested")),
         ] {
             let work = |n, cap| measure(n, referenced, scaled, cap);
             let base = work(16, 2);

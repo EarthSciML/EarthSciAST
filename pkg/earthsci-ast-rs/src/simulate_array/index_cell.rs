@@ -139,7 +139,7 @@ impl<'a> ElementwiseCell<'a> {
 
 /// Metadata for the operators that consume an entire operand. Their scalar
 /// or array shape is enough; projection leaves their operand scopes intact.
-fn leaf_shape(
+pub(super) fn leaf_shape(
     expr: &Expr,
     variable_shape: &impl Fn(&str) -> Option<DimU>,
     operators: Option<&OperatorRegistry>,
