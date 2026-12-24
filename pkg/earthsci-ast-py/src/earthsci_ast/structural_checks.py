@@ -1073,6 +1073,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                     eq.get("lhs"),
                     eq.get("rhs"),
                     symbol_bounds=bounds,
+                    index_sets=index_sets,
                     peers=group,
                     qualify=qualify,
                 )

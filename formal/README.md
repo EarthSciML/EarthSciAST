@@ -19,6 +19,7 @@ It serves two purposes:
 | `lean-toolchain`, `lakefile.toml` | Pinned Lean toolchain and Mathlib version |
 | `Esm/` | The model, one module per spec area |
 | `Esm/Expr/` | The Expression AST, its evaluator and template expansion (the slice built so far is listed in `Core.lean`) |
+| `Esm/Expr/Recurrence/` | Recurrences and recurrence groups (§4.3.1.1, §4.3.1.2): the coefficient walk, the admission and rejection tables, candidacy, the ordered sweep, and proofs that the walk is sound, that a proven lag never faults in range, that a finished sweep is the unique solution of its equations, and that every slice-by-slice order agrees with it |
 | `Esm/Lib/` | Standard-library templates as ASTs, generated from `lib/*.esm` by `scripts/gen-lib-templates.py` (`--check` runs in CI) |
 | `Esm/Closed/` | Reference definitions (interpolation, calendar, keys and ranks, planar overlap) and the theorems that each standard-library template, expanded and evaluated, computes its reference |
 | `Esm/Determinism.lean` | Ordered distinct keys, dense ranks, exact equality matches and exact additive group-by (CONFORMANCE §5.5). The determinism harness compares model output on the existing producer fixtures and their input variants. |
@@ -92,6 +93,14 @@ elementwise gathers, named-axis alias permutation, and whole-array transpose.
 Run `python3 formal/scripts/test_ragged_faq.py` for ragged parent tuples, empty
 reductions, and scoped backing factors.
 
+Run the `recurrence` manifest and `python3 formal/scripts/test_recurrences.py`
+for recurrences. The test covers what the manifest does not score for Lean: the
+two expected faults, the rejection codes and paths, the reported axes and lags,
+and the cycles that stay an `observed_cycle`. `esm-lean recurrences` reports the
+last three for a JSON array of documents. A recurrence with a `join`, or whose
+frame has a range other than `1 … n` off the recurrence axis, is refused as
+unsupported.
+
 Static `faq.join.on` gates resolve local loop symbols, interval and categorical
 index sets, and rank-one key columns, including constant computed columns.
 Self-joins honor the default side order and explicit `syms`. The evaluator
@@ -118,7 +127,9 @@ Partial gathers keep the trailing axes and use the materialized slice path.
 The `static-assertions` executable mode also accepts a JSON array
 of `{test_id, assertion_idx}` requests on stdin and returns binary64 bit
 patterns in the same order. It reports unsupported precision or scaled angle
-units explicitly when a model declares Float32 or requires angle conversion.
+units explicitly when a model declares Float32 or requires angle conversion. A
+recurrence whose members are all Float32 is swept in binary32 when it reads no
+other variable and no other equation reads it.
 
 ## Rules
 

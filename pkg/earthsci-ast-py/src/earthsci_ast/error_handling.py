@@ -471,8 +471,9 @@ PARSE_ERROR = "parse_error"
 #: A causal self-read that is not strictly earlier along exactly one axis: a
 #: read provably at the same cell or later, an index argument not affine in its
 #: frame symbol with coefficient 1, an offset on more than one axis, self-reads
-#: disagreeing on the axis, a bare read of the variable in its own RHS, or a
-#: recurrence axis that is ragged / derived / strided.
+#: disagreeing on the axis, a bare read of the variable in its own RHS, a
+#: recurrence axis that is ragged / derived / strided or does not start at 1, or an
+#: output index with no declared range.
 RECURRENCE_NOT_WELLFOUNDED = "recurrence_not_wellfounded"
 #: A causal self-read the runtime cannot restrict to one cell -- reached only
 #: through a `makearray` region value or a whole-operand op -- or an RHS that is

@@ -568,7 +568,7 @@ jobs:
         with:
           scope: tests
           dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
-          profile: test-builds
+          profile: test-builds-wasm-opt0
 
       # Registry + git checkouts ONLY -- deliberately NOT `target`.
       #
@@ -656,13 +656,13 @@ jobs:
       - name: Run WASM test suite
         if: matrix.rust == 'stable'
         env:
-          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+          # Unoptimized code uses larger stack frames, as on the native leg.
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C link-arg=-zstack-size=8388608
         run: |
           # The binding and integrator suites run against one build of the
-          # binding with its default solver and WASM features.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator \
-            --config 'profile.test.package."*".opt-level=2' \
-            --config 'profile.test.package.earthsci-ast.opt-level=1'
+          # binding with its default solver and WASM features. Use the browser
+          # workspace's default test profile for these small correctness cases.
+          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator
 
       - name: Run Rust tests
         id: rust-tests

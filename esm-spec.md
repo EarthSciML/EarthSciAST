@@ -1814,8 +1814,15 @@ which may be unknown:
   (coefficient 0, bounds `[v, v]`): the remaining operand, or the literal `1` when
   every operand is pinned, scaled by the product of the pinned values;
 - anything else (another op, a product with two operands that are not pinned, a
-  non-integral literal) is **not affine**. So is any coefficient or bound outside the
-  signed 64-bit integer range.
+  non-integral literal) is **not affine**.
+
+Every coefficient and bound is a signed 64-bit integer, and so is every partial result
+inside one node. The operands are taken in the order the canonical form gives them, which
+sorts those of `+` and `*`. The running sum or difference starts from the first operand;
+the running product is that of the pinned values, by which the remaining operand is then
+scaled. If any of these, partial or final, is outside the signed 64-bit range, the index
+argument is not affine and a checker MUST NOT admit it, even when the final value is back
+inside the range: `k − 2^62 − 2^62 − 1 + 2^62 + 2^62` is refused although its lag is 1.
 
 The read's index argument has coefficient 1 exactly when the walk reaches its root
 with coefficient 1, and the bounds of `lag` in the table above are then the root's
@@ -1824,7 +1831,8 @@ all carry `k` with coefficient 1, while `p·k` with `p` a parameter (whatever it
 value), `−k` and `2·k` do not. The canonical form is only the input of the walk:
 the read itself is evaluated as written (§4.2). `tests/valid/recurrence_index_canonical_forms.esm`
 pins the admitted spellings, and `tests/conformance/recurrence/rejections.json`
-(`scaled_by_parameter`, `negated_frame_symbol`) the refused ones.
+(`scaled_by_parameter`, `negated_frame_symbol`, `partial_sum_outside_int64`,
+`partial_sum_in_canonical_order`, `partial_product_outside_int64`) the refused ones.
 
 That asymmetry is what keeps a binding's validator and its evaluator from
 disagreeing. A validator sees `ranges` before they are resolved against the
@@ -1853,6 +1861,17 @@ a self-read of a cell the sweep has not published cannot return a value at all
 forced the terms to be written out one per lag. The derived maximum lag is reported
 by a binding's build inspection, together with whether it was *proved* or is
 runtime-guarded; **no evaluation rule depends on either**, so neither is authored.
+
+**The frame's ranges (normative).** A recurrence definition MUST declare a range for every
+symbol of its `output_idx`: the order of the sweep is read off those ranges, so the §4.3.1
+inference of an unlisted index does not apply to it. The range of the recurrence axis MUST be
+an ascending unit-step interval that starts at 1. A self-read `index(V, k_d − 1)` names a
+position of `V`, counted from 1, and only on an axis that starts at 1 is `k_d` the
+position being written. A definition that breaks either rule is `recurrence_not_wellfounded`.
+The other axes of the frame may start elsewhere, as those of any `faq` may: a self-read's
+index there is the axis's own symbol, so it names the cell being written wherever the range
+starts. A checker judges what the document states. An index set that is not declared, or a
+start or step that is not yet an integer, it leaves to the build.
 
 **Evaluation order.** The order is the point of the construct, so it is fixed:
 
@@ -1938,7 +1957,8 @@ error, not a boundary case, and every binding MUST reject it:
 | Self-reads on two different axes, or two self-reads that disagree on the axis | `recurrence_not_wellfounded` |
 | A non-identity index at a non-recurrence axis (`index(V, k−1, j+1)`) | `recurrence_not_wellfounded` |
 | Bare `V` (not through `index`) anywhere in `V`'s own RHS | `recurrence_not_wellfounded` |
-| Recurrence axis whose range is ragged, derived, or not a unit-step ascending interval | `recurrence_not_wellfounded` |
+| Recurrence axis whose range is ragged, derived, or not a unit-step ascending interval that starts at 1 | `recurrence_not_wellfounded` |
+| An output index of the frame with no declared range | `recurrence_not_wellfounded` |
 | A self-read reachable only through a construct that cannot be restricted to one cell — a `makearray` region value, a `reshape` / `transpose` / `concat` operand | `recurrence_unsupported_form` |
 | RHS that is not a `faq` over `V`'s frame, or whose output ranges are not statically resolvable | `recurrence_unsupported_form` |
 
@@ -2005,8 +2025,9 @@ which is `a = [1, 3, 5, 11]`, `b = [2, 2, 6, 30]` over a 4-element `lev`.
 candidate's self-edge already dropped. A **strongly connected component** of two or
 more observeds is a **recurrence group candidate** when every member is an
 array-shaped unknown, every edge between two members is carried by at least one
-`index` read of the member it points to, and at least one of those reads has an
-index argument that is not a bare name — a read that can be offset along an axis.
+`index` read of the member it points to, and at least one `index` read of a member by
+a member, its reads of itself included, has an index argument that is not a bare name —
+a read that can be offset along an axis.
 A cycle closed by same-cell gathers alone (`index(x, i)` everywhere) has no axis to
 fold along, exactly as a bare `s ~ s + 1` has none, and is still an `observed_cycle`
 (`tests/invalid/observed_cycle_array_elementwise.esm`). Every edge between two members of a
@@ -2027,7 +2048,8 @@ of any member. Two rules are added:
 1. **A peer read is strictly earlier, or exactly the cell being written, acyclically.**
    A read of `W ≠ V` is either provably strictly earlier on the recurrence axis
    (`lo(lag) ≥ 1` for every value), or reads `W` at **exactly** the cell being
-   written — every index the bare frame symbol of its axis. The second kind is an
+   written — a lag of exactly 0 on every axis by the coefficient walk, whether the index
+   is the bare frame symbol or another spelling of it such as `k + 0`. The second kind is an
    ordering *within* the cell, and the same-cell reads between members must be
    **acyclic**; a cycle of them (`a` reads `b[k]`, `b` reads `a[k]`) is
    `recurrence_not_wellfounded`, reported at the first member on the cycle in
