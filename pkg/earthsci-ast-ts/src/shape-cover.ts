@@ -124,13 +124,10 @@ function spanOf(
   if (isSingleton(sym)) return 'repeats'
   const range = typeof sym === 'string' ? node.ranges?.[sym] : undefined
   if (Array.isArray(range)) {
-    const ends = range.map((e) => (isFloatLit(e) ? undefined : numericValue(e)))
-    if (!ends.every((v): v is number => v !== undefined && Number.isInteger(v))) return undefined
-    if (ends.length === 2) return [ends[0]!, ends[1]!]
-    if (ends.length !== 3 || ends[1] === 0) return undefined
-    const [start, step, stop] = ends as [number, number, number]
-    if (step === 1) return [start, stop]
-    const count = Math.max(0, Math.floor((stop - start) / step) + 1)
+    const values = inlineValues(range)
+    if (values === undefined) return undefined
+    const { start, step, count } = values
+    if (step === 1) return [start, start + count - 1]
     const last = start + (count - 1) * step
     return cells && count > 0 ? [Math.min(start, last), Math.max(start, last)] : [1, count]
   }
@@ -139,6 +136,56 @@ function spanOf(
   return extent === undefined || (range as { of?: unknown }).of !== undefined
     ? undefined
     : [1, extent]
+}
+
+/** The `count` values from `start` by `step` an inline range takes. */
+interface Values {
+  start: number
+  step: number
+  count: number
+}
+
+/** The values of an inline range, `undefined` for any other range. */
+function inlineValues(range: unknown): Values | undefined {
+  if (!Array.isArray(range)) return undefined
+  const ends = range.map((e) => (isFloatLit(e) ? undefined : numericValue(e)))
+  if (!ends.every((v): v is number => v !== undefined && Number.isInteger(v))) return undefined
+  if (ends.length !== 2 && ends.length !== 3) return undefined
+  const [start, step, stop] =
+    ends.length === 2 ? [ends[0]!, 1, ends[1]!] : (ends as [number, number, number])
+  if (step === 0) return undefined
+  return { start, step, count: Math.max(0, Math.floor((stop - start) / step) + 1) }
+}
+
+/** Whether two ranges take a value in common. */
+function valuesMeet(a: Values, b: Values): boolean {
+  const [few, many] = a.count <= b.count ? [a, b] : [b, a]
+  for (let k = 0; k < few.count; k++) {
+    const position = (few.start + k * few.step - many.start) / many.step
+    if (Number.isInteger(position) && position >= 0 && position < many.count) return true
+  }
+  return false
+}
+
+/**
+ * Whether two explicit initial conditions of one unknown, in its frame, set a
+ * cell in common (esm-spec §11.4.3). A `faq` sets the cells its ranges name. A
+ * value of any other kind, and an axis whose range is not inline, is read as
+ * every cell.
+ */
+export function initialValuesMeet(a: Expression, b: Expression): boolean {
+  const axes = (e: Expr): Array<Values | undefined> =>
+    isExprNode(e) && e.op === 'faq'
+      ? outputsOf(e as Faq).map((sym) =>
+          typeof sym === 'string' ? inlineValues((e as Faq).ranges?.[sym]) : undefined,
+        )
+      : []
+  const [mine, others] = [axes(a as Expr), axes(b as Expr)]
+  if ([...mine, ...others].some((values) => values?.count === 0)) return false
+  return mine.every((values, d) => {
+    const other = others[d]
+    return values === undefined || other === undefined || valuesMeet(values, other)
+  })
 }
 
 /** The extents of a literal array's nested lists, `undefined` when ragged. */

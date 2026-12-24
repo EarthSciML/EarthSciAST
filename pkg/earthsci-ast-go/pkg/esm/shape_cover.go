@@ -136,28 +136,95 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 // the whole right-hand side of an initial condition, it sets the cells its
 // values name.
 func steppedSpan(raw any, cells bool) (span [2]int64, ok bool) {
-	r, _ := raw.([]any)
-	if len(r) != 3 {
+	v, ok := inlineValues(raw)
+	if !ok {
 		return span, false
 	}
-	var v [3]int64
-	for i, x := range r {
-		if v[i], ok = integerLiteral(x); !ok {
-			return span, false
+	if last := v.start + (v.count-1)*v.step; cells && v.count > 0 {
+		return [2]int64{min(v.start, last), max(v.start, last)}, true
+	}
+	return [2]int64{1, v.count}, true
+}
+
+// rangeValues is the count values from start by step an inline range takes.
+type rangeValues struct{ start, step, count int64 }
+
+// inlineValues reads `[start, stop]` or `[start, step, stop]`; ok is false for
+// any other range.
+func inlineValues(raw any) (values rangeValues, ok bool) {
+	r, _ := raw.([]any)
+	var v []int64
+	for _, x := range r {
+		n, isInt := integerLiteral(x)
+		if !isInt {
+			return values, false
 		}
+		v = append(v, n)
+	}
+	if len(v) == 2 {
+		v = []int64{v[0], 1, v[1]}
+	}
+	if len(v) != 3 || v[1] == 0 {
+		return values, false
 	}
 	start, step, stop := v[0], v[1], v[2]
-	if step == 0 {
-		return span, false
-	}
-	var n int64
+	values = rangeValues{start: start, step: step}
 	if start == stop || (stop > start) == (step > 0) {
-		n = (stop-start)/step + 1
+		values.count = (stop-start)/step + 1
 	}
-	if last := start + (n-1)*step; cells && n > 0 {
-		return [2]int64{min(start, last), max(start, last)}, true
+	return values, true
+}
+
+// meets reports whether two ranges take a value in common.
+func (v rangeValues) meets(o rangeValues) bool {
+	if v.count > o.count {
+		v, o = o, v
 	}
-	return [2]int64{1, n}, true
+	for k := range v.count {
+		d := v.start + k*v.step - o.start
+		if d%o.step == 0 && d/o.step >= 0 && d/o.step < o.count {
+			return true
+		}
+	}
+	return false
+}
+
+// initialValuesMeet reports whether two explicit initial conditions of one
+// unknown, in its frame, set a cell in common (esm-spec §11.4.3). A `faq` sets
+// the cells its ranges name. A value of any other kind, and an axis whose range
+// is not inline, is read as every cell.
+func initialValuesMeet(a, b Expression) bool {
+	nodeA, faqA := asExprNode(a)
+	nodeB, faqB := asExprNode(b)
+	if !faqA || !faqB || nodeA.Op != "faq" || nodeB.Op != "faq" {
+		return !setsNoCell(nodeA, faqA) && !setsNoCell(nodeB, faqB)
+	}
+	for d := range min(len(nodeA.OutputIdx), len(nodeB.OutputIdx)) {
+		mine, inline := axisValues(nodeA, d)
+		other, otherInline := axisValues(nodeB, d)
+		if inline && otherInline && !mine.meets(other) {
+			return false
+		}
+	}
+	return !setsNoCell(nodeA, faqA) && !setsNoCell(nodeB, faqB)
+}
+
+func axisValues(node ExprNode, d int) (rangeValues, bool) {
+	sym, _ := node.OutputIdx[d].(string)
+	return inlineValues(node.Ranges[sym])
+}
+
+// setsNoCell reports a `faq` with an output range that has no value.
+func setsNoCell(node ExprNode, isNode bool) bool {
+	if !isNode || node.Op != "faq" {
+		return false
+	}
+	for d := range node.OutputIdx {
+		if v, inline := axisValues(node, d); inline && v.count == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // literalExtents returns the extents of a literal array's nested lists; ok is

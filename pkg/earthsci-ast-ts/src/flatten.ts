@@ -87,6 +87,7 @@ import { isElementwiseNode } from './op-registry.js'
 import {
   cellsSet,
   ForeignSetError,
+  initialValuesMeet,
   mismatchDetails,
   mismatchMessage,
   placeInFrame,
@@ -3314,19 +3315,23 @@ function collectFieldIcs(flat: FlattenedSystem): void {
       system.push(placeSolvedForm(flat, eq))
     }
   }
-  // One initial condition per state (esm-libraries-spec §4.7.5 step 4
-  // `field_ics`). Two -- an authored `ic(x)` and an operator's `ic(_var)`
-  // expanded onto `x`, or two such templates -- leave nothing to say which one
-  // holds, so the document is refused rather than one silently winning.
-  const seen = new Set<string>()
+  // Two that set the same cell of one state (esm-spec §11.4.3) -- an authored
+  // `ic(x)` and an operator's `ic(_var)` expanded onto `x`, or two such
+  // templates -- leave nothing to say which one holds, so the document is
+  // refused rather than one silently winning. Two over separate cells are not a
+  // conflict.
+  const seen = new Map<string, Expression[]>()
   const duplicated: string[] = []
-  for (const { state } of ics) {
-    if (seen.has(state) && !duplicated.includes(state)) duplicated.push(state)
-    seen.add(state)
+  for (const { state, expr } of ics) {
+    const before = seen.get(state) ?? []
+    if (!duplicated.includes(state) && before.some((e) => initialValuesMeet(e, expr))) {
+      duplicated.push(state)
+    }
+    seen.set(state, [...before, expr])
   }
   if (duplicated.length > 0) {
     throw new ConflictingDerivativeError(
-      'states have more than one initial condition `ic(x)` ' +
+      'states have more than one initial condition `ic(x)` setting the same cell ' +
         "(an authored one and an operator's `ic(_var)` expanded onto it, " +
         `or two such templates): ${duplicated.join(', ')}`,
     )
