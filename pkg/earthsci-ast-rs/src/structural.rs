@@ -1916,15 +1916,18 @@ pub(crate) fn conflicting_derivative_species(esm_file: &EsmFile) -> Vec<String> 
             }
         }
     }
-    let composed: Vec<&Vec<String>> = esm_file
-        .coupling
-        .iter()
-        .flatten()
-        .filter_map(|entry| match entry {
-            crate::CouplingEntry::OperatorCompose { systems, .. } => Some(systems),
-            _ => None,
-        })
-        .collect();
+    if reacting.is_empty() {
+        return Vec::new();
+    }
+    // Index entries by component without materializing every pair in a large compose.
+    let mut composed: HashMap<&str, HashSet<usize>> = HashMap::new();
+    for (i, entry) in esm_file.coupling.iter().flatten().enumerate() {
+        if let crate::CouplingEntry::OperatorCompose { systems, .. } = entry {
+            for system in systems {
+                composed.entry(system).or_default().insert(i);
+            }
+        }
+    }
     let mut conflicting = std::collections::BTreeSet::new();
     for (holder, model) in esm_file.models.iter().flatten() {
         for node in component_tree(model, holder, "", TreeOrder::Declared) {
@@ -1937,17 +1940,35 @@ pub(crate) fn conflicting_derivative_species(esm_file: &EsmFile) -> Vec<String> 
                 } else {
                     format!("{}.{name}", node.path)
                 };
+                if !reacting.contains(&species) {
+                    continue;
+                }
                 let system = species.split('.').next().unwrap_or_default();
                 let summed = composed
-                    .iter()
-                    .any(|s| s.contains(holder) && s.iter().any(|n| n == system));
-                if reacting.contains(&species) && !summed {
+                    .get(holder.as_str())
+                    .zip(composed.get(system))
+                    .is_some_and(|(a, b)| !a.is_disjoint(b));
+                if !summed {
                     conflicting.insert(species);
                 }
             }
         }
     }
     conflicting.into_iter().collect()
+}
+
+#[test]
+fn derivative_exemption_requires_a_shared_compose_entry() {
+    let mut file = crate::load_string(include_str!(
+        "../../../tests/invalid/conflicting_derivative_separate_composes.esm"
+    ))
+    .unwrap();
+    assert_eq!(conflicting_derivative_species(&file), ["Chem.O3"]);
+    let entries = file.coupling.as_mut().unwrap();
+    if let crate::CouplingEntry::OperatorCompose { systems, .. } = &mut entries[1] {
+        systems.push("Loss".into());
+    }
+    assert!(conflicting_derivative_species(&file).is_empty());
 }
 
 /// `conflicting_derivative` (esm-libraries-spec §4.7.5), the check flatten

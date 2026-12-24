@@ -92,6 +92,7 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
+import { bareApplications, carryTemplateOrigin } from './template-origin.js'
 import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
@@ -652,11 +653,16 @@ function isNumberExpr(e: unknown): boolean {
 }
 
 /** Pre-order walk over every node of an expression tree. */
-function walkNodes(expr: Expression | undefined, visit: (node: ExpressionNode) => void): void {
-  if (!isNode(expr)) return
+function walkNodes(
+  expr: Expression | undefined,
+  visit: (node: ExpressionNode) => void,
+  seen = new Set<ExpressionNode>(),
+): void {
+  if (!isNode(expr) || seen.has(expr)) return
+  seen.add(expr)
   visit(expr)
   mapChildren(expr, (child) => {
-    walkNodes(child as Expression, visit)
+    walkNodes(child as Expression, visit, seen)
     return child
   })
 }
@@ -789,6 +795,8 @@ function namespaceBound(
   locals: ReadonlySet<string> | undefined,
   bound: ReadonlySet<string>,
   renames: Record<string, string> | undefined,
+  scopes = new Map<string, Map<ExpressionNode, ExpressionNode>>(),
+  scope = bound.size ? JSON.stringify([...bound].sort()) : '[]',
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
@@ -804,6 +812,10 @@ function namespaceBound(
   }
 
   if (isNode(expr)) {
+    let memo = scopes.get(scope)
+    if (!memo) scopes.set(scope, (memo = new Map()))
+    const known = memo.get(expr)
+    if (known) return known
     // A node's loop symbols — its `output_idx` entries, `ranges` keys and an
     // `integral`'s `var`, whatever its `op` — are local to its children and
     // must not be namespaced. They are binder NAMES, not child expressions, so
@@ -814,6 +826,7 @@ function namespaceBound(
       for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
     }
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
+    const childScope = childBound === bound ? scope : JSON.stringify([...childBound].sort())
     let out = mapChildren(expr, (child) =>
       namespaceBound(
         child as Expression,
@@ -823,6 +836,8 @@ function namespaceBound(
         locals,
         childBound,
         renames,
+        scopes,
+        childScope,
       ),
     )
     const join = (expr as { join?: unknown }).join
@@ -834,6 +849,7 @@ function namespaceBound(
         join: namespaceJoin(join, new Set(boundLoopSymbols(expr)), prefix, locals),
       } as ExpressionNode
     }
+    memo.set(expr, out)
     return out
   }
 
@@ -1009,6 +1025,11 @@ function renameNames(expr: Expression, renames: Record<string, string>): Express
   return renameJoinNames(substitute(expr, renames) as Expression, renames)
 }
 
+// A bare expansion is still an expression, even though its value is a string.
+function isNamedTransform(entry: CouplingEntry, transform: unknown): boolean {
+  return typeof transform === 'string' && !bareApplications(entry)?.has('rhs')
+}
+
 // ---------------------------------------------------------------------------
 // Coupling-rule descriptions
 // ---------------------------------------------------------------------------
@@ -1088,12 +1109,12 @@ function describeCoupling(entry: CouplingEntry): string {
     case 'couple':
       return `couple(${(e.systems as string[]).join(' <-> ')})`
     case 'variable_map': {
-      // A non-string transform is an EXPRESSION (esm-spec §8.6/§10.4). It is
+      // An expression transform (esm-spec §8.6/§10.4) is
       // reported by KIND rather than by body: the oracle renders its own typed
       // node's repr there, which no other binding can reproduce, and the tree
       // itself is already visible in `equations` as the target's definition.
       const transform = e.transform
-      const shown = typeof transform === 'string' ? transform : 'expression'
+      const shown = isNamedTransform(entry, transform) ? transform : 'expression'
       let rule = `variable_map(${String(e.from)} -> ${String(e.to)}, transform=${shown})`
       const factor = e.factor
       if (factor !== undefined && factor !== null) {
@@ -1177,7 +1198,7 @@ function checkVariableMapUnits(file: EsmFile, entries: CouplingEntry[]): void {
   for (const entry of entries) {
     if (entry.type !== 'variable_map') continue
     const e = entry as unknown as Record<string, unknown>
-    if (e.transform !== 'identity') continue
+    if (e.transform !== 'identity' || !isNamedTransform(entry, e.transform)) continue
     const src = lookupVariableUnits(file, String(e.from ?? ''))
     const tgt = lookupVariableUnits(file, String(e.to ?? ''))
     if (src === undefined || tgt === undefined || src === '' || tgt === '' || src === tgt) continue
@@ -1319,15 +1340,17 @@ function namespaceEquations(
     // so that a later step may move it to another equation.
     const lhs = namespaceLhs(eq.lhs, eq.rhs, namespace)
     const rhs = inLeftHandFrame(lhs, namespace(eq.rhs, new Set(leftHandLoopSymbols(eq.lhs))))
-    component.equations.push({
-      lhs,
-      rhs,
-      sourceSystem: prefix,
-      // §4.7.5 steps 1-2: one contribution, authored by this component (a
-      // reaction system's derived ODEs included). `prefix` is the full dotted
-      // path, so it is both the slot owner and the origin.
-      contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
-    })
+    component.equations.push(
+      carryTemplateOrigin(eq, {
+        lhs,
+        rhs,
+        sourceSystem: prefix,
+        // §4.7.5 steps 1-2: one contribution, authored by this component (a
+        // reaction system's derived ODEs included). `prefix` is the full dotted
+        // path, so it is both the slot owner and the origin.
+        contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
+      }),
+    )
   }
 }
 
@@ -1920,10 +1943,10 @@ function retargetPendingEntry(
   }
   if (entry.type === 'variable_map') {
     const out: Record<string, unknown> = { ...e, from: ren(e.from), to: ren(e.to) }
-    if (e.transform !== undefined && typeof e.transform !== 'string') {
+    if (e.transform !== undefined && !isNamedTransform(entry, e.transform)) {
       out.transform = renameNames(e.transform as Expression, renames)
     }
-    return out as unknown as CouplingEntry
+    return carryTemplateOrigin(entry, out) as unknown as CouplingEntry
   }
   return entry
 }
@@ -2720,12 +2743,14 @@ function applyVariableMapExpression(
   if (removed?.ub !== undefined) observed.ub = removed.ub
   targetComp.observed[e.to] = observed
   // The coupling entry authored this definition (§4.7.5 provenance table).
-  targetComp.equations.push({
-    lhs: e.to,
-    rhs: e.transform,
-    sourceSystem: targetComp.name,
-    contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
-  })
+  targetComp.equations.push(
+    carryTemplateOrigin(entry, {
+      lhs: e.to,
+      rhs: e.transform,
+      sourceSystem: targetComp.name,
+      contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
+    }),
+  )
 }
 
 type VariableMapBinding = { source: string; value: Expression }
@@ -2755,7 +2780,7 @@ function applyVariableMap(
   const fromVar = e.from
   const toVar = e.to
   if (fromVar === undefined || toVar === undefined || fromVar === '' || toVar === '') return
-  if (e.transform !== undefined && typeof e.transform !== 'string') {
+  if (e.transform !== undefined && !isNamedTransform(entry, e.transform)) {
     applyVariableMapExpression(components, entry, index, independent)
     return
   }
@@ -3431,7 +3456,8 @@ function collectFieldIcs(flat: FlattenedSystem): void {
       continue
     }
     const explicit = explicitInitialCondition(eq.lhs, eq.rhs)
-    if (explicit !== null) ics.push({ state: explicit.target, expr: explicit.value })
+    if (explicit !== null)
+      ics.push(carryTemplateOrigin(eq, { state: explicit.target, expr: explicit.value }))
     else system.push(eq)
   }
   // One initial condition per state (esm-libraries-spec §4.7.5 step 4
