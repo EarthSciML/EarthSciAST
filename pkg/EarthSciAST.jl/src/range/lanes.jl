@@ -896,10 +896,9 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         ma = _makearray_without_empty(target::OpExpr)
         # A region that covers only part of a lane set along the axis a lane
         # subscript runs on (a coefficient that exists only at the surface,
-        # region 1..1 along `lev`): which regions hold a lane's element
-        # depends on the lane's cell, so the read is lowered to region
-        # membership (`_lane_membership_read`) and rewritten as any
-        # elementwise expression.
+        # region 1..1 along `lev`): which region holds a lane's element
+        # depends on the lane's cell, so the read looks the region up
+        # (`_lane_membership_read`).
         partial = any(ma.regions) do region
             any(eachindex(region)) do d
                 s = subs[d]
@@ -910,10 +909,7 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
                 !(lo == 1 && hi == get(spec.ext, set, -1))
             end
         end
-        if partial
-            lowered = _lane_membership_read(spec, ctx, ma, subs, sc, rule)
-            return _lane_rewrite(spec, ctx, lowered, sc, rule)
-        end
+        partial && return _lane_membership_read(spec, ctx, ma, subs, sc, rule)
         regions = Vector{Vector{Any}}[]
         bounds = Vector{Union{Nothing, Tuple{Int, Int}}}[]
         for region in ma.regions
@@ -982,7 +978,10 @@ end
 function _lane_subscripts_total(spec::_LaneSpec, ctx, sc::_LaneScope, subs, lane, other)
     vars = String[lane; other]
     index = Dict{String, Int}(v => 1 for v in vars)
-    rest = ASTExpr[e for e in subs if _lane_affine(e, index, spec.params) === nothing]
+    rest = ASTExpr[
+        e for e in subs
+            if _lane_affine(e, index, spec.params) === nothing && !_lane_region_subscript(e, index, spec.params)
+    ]
     isempty(rest) && return true
     iters = UnitRange{Int}[haskey(sc.lanevars, v) ? (1:spec.ext[sc.lanevars[v]]) : sc.columns[v] for v in vars]
     prod(big.(length.(iters)); init = big(1)) <= _LANE_SUBSCRIPT_TABLE_MAX[] || return false
@@ -999,6 +998,22 @@ function _lane_subscripts_total(spec::_LaneSpec, ctx, sc::_LaneScope, subs, lane
         end
     end
     return true
+end
+
+# Whether `e` has a value at every cell by its form alone: integer arithmetic
+# that cannot throw over the loop variables `vars`, literals, build-time integer
+# parameters and the tables of a region lookup (`_lane_membership_read`), which
+# cover every cell that reads them.
+function _lane_region_subscript(e::ASTExpr, vars, params)
+    e isa IntExpr && return true
+    e isa VarExpr && return haskey(vars, e.name) || haskey(params, e.name)
+    e isa OpExpr || return false
+    total(a) = _lane_region_subscript(a, vars, params)
+    if e.op == "index"
+        base = e.args[1]
+        return base isa VarExpr && startswith(base.name, _LANE_REGION) && all(total, @view e.args[2:end])
+    end
+    return e.op in ("+", "-", "*", "neg", "min", "max") && !_tpl_is_call(e) && all(total, e.args)
 end
 
 # Rewrite a folded elementwise observation once per operand identity in
@@ -3243,22 +3258,28 @@ _range_hoist_keep(spec::_LaneSpec, free, sets) =
     !isempty(spec.tnames) && any(in(spec.tnames), free) && !any(in(spec.sets), sets)
 
 
-# `index(makearray(regions, values), subs…)` as region membership:
-# `ifelse(in_k, value_k at subs, …ifelse(in_1, value_1 at subs, 0))`, the last
-# region holding the element winning (esm-spec §4.3.2). The regions must start
-# at 1 along every axis (the Rust binding reads a makearray relative to where
-# its regions start, this one at the absolute subscript; at 1 both agree). A
-# region value is a scalar expression (the same at every element) or an array
-# `faq` whose output indices span either every dimension of its region or only
-# its non-singleton ones, each over a unit stride range exactly as long as its
-# region dimension; it is read at `sub − lo + start` on each dimension it
-# spans. A `faq` value carrying `args`, `key`, `join` or `distinct`, one whose
-# contraction runs over a set of an output index, and one whose contraction
-# (or any nested binder) would capture a subscript are refused. Inside a
-# region one cell thick along a lane set (`lo == hi`), the lane's coordinate
-# there is `lo`, so a read of a lane array at the literal `lo` on that axis is
-# written as the read at the lane's own subscript (a lane reads a state only
-# at its own cell). The Rust binding lowers the same way.
+# `index(makearray(regions, values), subs…)` where a region covers part of a
+# lane set: the value of the last region that holds the lane's cell, and 0 where
+# none does (esm-spec §4.3.2). Which region that is, is worked out here for
+# every cell and kept in a table, so a lane looks its region up and never tests
+# one: a cell's work does not grow with the number of regions, however they
+# overlap.
+#
+#  - The table (`_lane_region_owners`). Along each axis the region bounds cut the
+#    subscript's range into intervals. The table has an entry per box of
+#    intervals and each axis a table from the subscript to its interval, so the
+#    tables hold no more entries than the domain has cells, and far fewer when
+#    a few regions cut a large domain.
+#  - The values (`_lane_region_forms`). Regions whose values are one expression
+#    up to its literals share one compiled branch, which reads its literals from
+#    a table by region. The table numbers the regions so that those of a branch
+#    are consecutive, and a lane finds its branch among the `F` different ones
+#    by `log2(F)` comparisons of that number. A region no cell takes its value
+#    from has no branch.
+#
+# The regions must start at 1 along every axis (the Rust binding reads a
+# makearray relative to where its regions start, this one at the absolute
+# subscript; at 1 both agree) and their bounds must be known at build.
 function _lane_membership_read(spec::_LaneSpec, ctx, ma::OpExpr, subs, sc, rule::String)
     all_bounds = Vector{Tuple{Int, Int}}[]
     for region in ma.regions
@@ -3281,111 +3302,340 @@ function _lane_membership_read(spec::_LaneSpec, ctx, ma::OpExpr, subs, sc, rule:
     for s in subs
         union!(sub_names, free_variables(s))
     end
-    branches = Tuple{ASTExpr, ASTExpr}[]
-    for (bounds, value) in zip(all_bounds, ma.values)
-        conds = ASTExpr[]
-        for (s, (lo, hi)) in zip(subs, bounds)
-            if lo == hi
-                push!(conds, OpExpr("==", ASTExpr[s, IntExpr(lo)]))
-            else
-                push!(conds, OpExpr(">=", ASTExpr[s, IntExpr(lo)]))
-                push!(conds, OpExpr("<=", ASTExpr[s, IntExpr(hi)]))
-            end
+    axes = [_lane_region_axis(spec, sc, s, maximum(b[d][2] for b in all_bounds)) for (d, s) in enumerate(subs)]
+    owners, cuts = _lane_region_owners(all_bounds, last.(axes))
+    reads = Dict{Int, ASTExpr}(
+        r => r == 0 ? NumExpr(0.0) :
+            _lane_region_value(spec, ma.values[r], all_bounds[r], subs, sub_names, sc, rule)
+            for r in unique(owners)
+    )
+    length(reads) == 1 && return _lane_rewrite(spec, ctx, only(values(reads)), sc, rule)
+    forms = _lane_region_forms(spec, ctx, reads, sub_names, sc)
+    # The regions numbered from 1, those of one form in a row.
+    number = Dict{Int, Int}()
+    firsts = Int[]
+    for f in forms
+        push!(firsts, length(number) + 1)
+        for r in f.regions
+            number[r] = length(number) + 1
         end
-        v = value
-        read = if v isa OpExpr && _is_faq_op((v::OpExpr).op) && _lane_array_faq(v::OpExpr)
-            _lane_faq_fields_ok(v::OpExpr) ||
-                _lane_refuse(rule, "a faq region value " * _LANE_FAQ_FIELDS_REFUSAL)
-            dims, outs = _lane_faq_axes(v, length(bounds), bounds)
-            dims === nothing && _lane_refuse(rule, "a faq region value does not fit its region")
-            # The value's element at the read: its body with each output
-            # index renamed to the subscript, shifted onto the value's own
-            # range (`sub - lo + start`). Each output range must be exactly as
-            # long as its region dimension, so the shifted subscript stays
-            # inside it.
-            renames = Dict{String, ASTExpr}()
-            for (o, d) in zip(outs, dims)
-                lo, hi = bounds[d]
-                r = get(v.ranges, o, nothing)
-                b = r === nothing ? nothing : _lane_range_bounds(spec, r)
-                b === nothing && _lane_refuse(
-                    rule, "a faq region value's axis '$o' does not run over a unit stride range"
-                )
-                b[2] - b[1] == hi - lo || _lane_refuse(
-                    rule, "a faq region value's axis '$o' does not run over its region $lo..$hi"
-                )
-                shift = b[1] - lo
-                renames[o] = shift == 0 ? subs[d] : OpExpr("+", ASTExpr[subs[d], IntExpr(shift)])
-            end
-            contracted = Dict{String, Any}(String(k) => x for (k, x) in v.ranges if !(String(k) in outs))
-            any(k -> k in sub_names, keys(contracted)) &&
-                _lane_refuse(rule, "a faq region value's contraction rebinds a subscript")
-            for r in values(contracted)
-                of = r isa IndexSetRef ? r.of :
-                    (r isa AbstractDict ? something(get(r, "of", nothing), String[]) : String[])
-                any(p -> String(p) in outs, of) && _lane_refuse(
-                    rule, "a faq region value's contraction runs over a set of one of its output indices"
-                )
-            end
-            if isempty(contracted) && v.filter === nothing
-                _lane_rename(v.expr_body, renames, rule)
-            else
-                # The filter names a reverse window by the output indices, so
-                # the range takes its fold order before they are renamed.
-                if _reverse_window(v.filter, collect(keys(contracted)), outs)
-                    k, w = only(contracted)
-                    b = _lane_range_bounds(spec, w)
-                    b === nothing &&
-                        _lane_refuse(rule, "a reverse faq window has a contraction range that cannot be reversed")
-                    contracted = Dict{String, Any}(k => Any[b[2], -1, b[1]])
-                end
-                _lane_rename(reconstruct(v; output_idx = Any[], ranges = contracted), renames, rule)
-            end
-        elseif v isa OpExpr && (_is_faq_op((v::OpExpr).op) || _index_target_kind(v) === _IT_MAKEARRAY)
-            _lane_refuse(rule, "a makearray holds an array region value a lane cannot read")
-        else
-            v
-        end
-        # Retargeted after the rename, so a subscript it writes in is not
-        # renamed again.
-        thin = Tuple{String, Int, ASTExpr}[]
-        for (d, s) in enumerate(subs)
-            set = s isa VarExpr ? get(sc.lanevars, (s::VarExpr).name, nothing) : nothing
-            set !== nothing && bounds[d][1] == bounds[d][2] && push!(thin, (set, bounds[d][1], s))
-        end
-        isempty(thin) || (read = _lane_retarget_thin(spec, read, thin, Set{String}(), rule))
-        cond = length(conds) == 1 ? conds[1] : OpExpr("and", conds)
-        push!(branches, (cond, read))
     end
-    axes = [d for d in eachindex(subs) if subs[d] isa VarExpr && haskey(sc.lanevars, subs[d].name)]
-    return _lane_region_tree(all_bounds, branches, subs, axes, eachindex(branches))
+    lookup = _lane_region_lookup(ctx, map(r -> number[r], owners), cuts, axes)
+    region = _lane_rewrite(spec, ctx, lookup, sc, rule)
+    several = length(forms) > 1
+    asc = several ? _LaneScope(sc.lanevars, sc.first, sc.columns, sc.ranges, true) : sc
+    # A pre-gather is read for every lane, whichever branch the lane takes.
+    actx = !spec.fragment && length(forms) > _LANE_PREGATHER_BRANCHES ? merge(ctx, (; pregather = false)) : ctx
+    # A program in place reads a literal's table at the region number the lane
+    # already holds, which stands in the branch under a name of its own until
+    # the branch is rewritten. A fragment has no read at a computed position, so
+    # there it is one more input gathered at the lane's cell.
+    held = _LANE_REGION * "number"
+    branches = map(zip(forms, firsts)) do (f, from)
+        at = spec.fragment ? lookup : VarExpr(held)
+        from == 1 || (at = OpExpr("-", ASTExpr[at, IntExpr(from - 1)]))
+        e = _lane_region_branch(ctx, f, at)
+        return _lane_rename(_lane_rewrite(spec, actx, e, asc, rule), Dict{String, ASTExpr}(held => region), rule)
+    end
+    function pick(a, b)
+        a == b && return branches[a]
+        m = (a + b + 1) ÷ 2
+        return OpExpr(
+            "ifelse", ASTExpr[OpExpr("<", ASTExpr[region, IntExpr(firsts[m])]), pick(a, m - 1), pick(m, b)]
+        )
+    end
+    return pick(1, length(branches))
 end
 
-# Split disjoint slabs at a median start so a lane visits only one side.
-# Keep the leaf tests for gaps and other axes. Where regions overlap, retain
-# source order so the last matching value wins.
-function _lane_region_tree(bounds, branches, subs, axes, ids)
-    if length(ids) > 2
-        for d in axes
-            starts = sort!(unique([bounds[i][d][1] for i in ids]))
-            length(starts) > 1 || continue
-            cut = starts[length(starts) ÷ 2 + 1]
-            any(i -> bounds[i][d][1] < cut <= bounds[i][d][2], ids) && continue
-            left = [i for i in ids if bounds[i][d][2] < cut]
-            right = [i for i in ids if bounds[i][d][1] >= cut]
-            return OpExpr("ifelse", ASTExpr[
-                OpExpr("<", ASTExpr[subs[d], IntExpr(cut)]),
-                _lane_region_tree(bounds, branches, subs, axes, left),
-                _lane_region_tree(bounds, branches, subs, axes, right),
-            ])
+# The prefix of the names of a region lookup's tables.
+const _LANE_REGION = "__region_"
+
+# The most branches of a region lookup whose reads are pre-gathered. A
+# pre-gather is one read for every lane at every new cell, so past this many
+# a branch reads its arrays itself, at the lane's global indices, and a cell's
+# work stays that of its own branch.
+const _LANE_PREGATHER_BRANCHES = 8
+
+# The subscript `s` of a region lookup along one axis, as the expression a table
+# is read at and the coordinates that table covers: `(at, coordinates)`. A
+# literal is one coordinate, and a loop variable its own range. Anything else is
+# clamped to one cell beyond the regions, which end at `hi`, on either side; the
+# table then starts at coordinate 0.
+function _lane_region_axis(spec::_LaneSpec, sc::_LaneScope, s, hi::Int)
+    c = _lane_int(s)
+    c === nothing || return (nothing, c:c)
+    if s isa VarExpr
+        n = (s::VarExpr).name
+        haskey(sc.lanevars, n) && return (s, 1:spec.ext[sc.lanevars[n]])
+        b = haskey(sc.ranges, n) ? _lane_range_bounds(spec, sc.ranges[n]) : nothing
+        b !== nothing && 1 <= b[1] <= b[2] && return (s, 1:b[2])
+    end
+    clamped = OpExpr("min", ASTExpr[OpExpr("max", ASTExpr[s, IntExpr(0)]), IntExpr(hi + 1)])
+    return (OpExpr("+", ASTExpr[clamped, IntExpr(1)]), 0:(hi + 1))
+end
+
+# The region that gives each box of cells its value: `(owners, cuts)`. `cuts[d]`
+# holds the first coordinate of each interval of axis `d`, whose coordinates are
+# `coords[d]`, and `owners[k…]` the last region of `bounds` that holds the box of
+# intervals `k…`, 0 for none.
+function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}})
+    cuts = map(enumerate(coords)) do (d, c)
+        at = Int[first(c)]
+        for b in bounds, x in (b[d][1], b[d][2] + 1)
+            x in c && push!(at, x)
         end
+        return unique!(sort!(at))
     end
-    out = NumExpr(0.0)
-    for i in ids
-        cond, read = branches[i]
-        out = OpExpr("ifelse", ASTExpr[cond, read, out])
+    owners = zeros(Int, Tuple(length.(cuts)))
+    for (r, b) in enumerate(bounds)
+        box = map(b, coords, cuts) do (lo, hi), c, cut
+            lo, hi = max(lo, first(c)), min(hi, last(c))
+            return lo > hi ? (1:0) : (searchsortedlast(cut, lo):searchsortedlast(cut, hi))
+        end
+        owners[box...] .= r
     end
-    return out
+    return owners, cuts
+end
+
+# The read of the table `numbers` over the intervals `cuts` at the lane's cell.
+# An axis of one interval is left out, one whose intervals are its coordinates
+# is read at the subscript itself, and a table with one axis left is written out
+# per coordinate, so it is read once.
+function _lane_region_lookup(ctx, numbers, cuts, axes)
+    keep = findall(c -> length(c) > 1, cuts)
+    table = reshape(Float64.(numbers), Tuple(length(cuts[d]) for d in keep))
+    interval(d) = [searchsortedlast(cuts[d], x) for x in last(axes[d])]
+    if length(keep) == 1
+        d = only(keep)
+        return OpExpr("index", ASTExpr[_lane_region_table(ctx, table[interval(d)]), first(axes[d])])
+    end
+    at = map(keep) do d
+        sub, coords = axes[d]
+        length(cuts[d]) == length(coords) && return sub
+        return OpExpr("index", ASTExpr[_lane_region_table(ctx, Float64.(interval(d))), sub])
+    end
+    return OpExpr("index", ASTExpr[_lane_region_table(ctx, table), at...])
+end
+
+# `values` as const data of the build under a name of its content, so equal
+# tables are one.
+function _lane_region_table(ctx, values::Array{Float64})
+    base = name = _LANE_REGION * string(_inline_const_hash(values); base = 16)
+    i = 0
+    while (v = get(ctx.consts, name, nothing)) !== nothing && !isequal(v, values)
+        name = string(base, "_", i += 1)
+    end
+    ctx.consts[name] = ctx.arrays[name] = values
+    return VarExpr(name)
+end
+
+# One branch of a region lookup: the regions that take it and their values,
+# which are `shape` with literal `k` of region `regions[i]`, `literals[i][k]`,
+# in place of the name `_lane_literal_name(k)`.
+struct _LaneRegionForm
+    shape::ASTExpr
+    regions::Vector{Int}
+    literals::Vector{Vector{ASTExpr}}
+end
+
+_lane_literal_name(k::Int) = _LANE_REGION * "literal_$k"
+
+# The values `reads` (by region) grouped by their shape, in region order.
+function _lane_region_forms(spec::_LaneSpec, ctx, reads::Dict{Int, ASTExpr}, sub_names::Set{String}, sc::_LaneScope)
+    forms = _LaneRegionForm[]
+    at = Dict{ASTExpr, Int}()       # a shape is interned, so it is its own key
+    interned = _InternCtx()
+    for r in sort!(collect(keys(reads)))
+        literals = ASTExpr[]
+        shape = _lane_literals_out!(literals, spec, ctx, reads[r], sub_names, sc)
+        if length(literals) > _LANE_REGION_LITERALS_MAX
+            shape = reads[r]
+            empty!(literals)
+        end
+        k = get!(at, _intern_expr(shape, interned)) do
+            push!(forms, _LaneRegionForm(shape, Int[], Vector{ASTExpr}[]))
+            length(forms)
+        end
+        push!(forms[k].regions, r)
+        push!(forms[k].literals, literals)
+    end
+    return forms
+end
+
+# The most literals taken out of a region's value. The walk visits a value as a
+# tree, and one that shares its parts can be far larger as a tree than as
+# written; past this it is a branch of its own.
+const _LANE_REGION_LITERALS_MAX = 1024
+
+# The value of the regions of `f`, read at the region's place `at` among them. A
+# literal that is the same in all of them stays a literal.
+function _lane_region_branch(ctx, f::_LaneRegionForm, at::ASTExpr)
+    isempty(f.literals[1]) && return f.shape
+    values = Dict{String, ASTExpr}()
+    for k in eachindex(f.literals[1])
+        x = f.literals[1][k]
+        values[_lane_literal_name(k)] = all(l -> l[k] === x, f.literals) ? x :
+            OpExpr("index", ASTExpr[_lane_region_table(ctx, Float64[l[k].value for l in f.literals]), at])
+    end
+    # Interned, so parts that are equal again are one object again.
+    return _intern_expr(_sub_preserving(f.shape, values), _InternCtx())
+end
+
+# `e` with each literal that may be read from a table instead replaced by a name
+# (`_lane_literal_name`) and pushed to `out`. A table gives the same `Float64`,
+# so a literal may go wherever an operand is a computed value: an operand of a
+# scalar operator, a template binding, and a subscript of an array whose element
+# there exists. These stay, and regions that differ in one are different
+# branches: an exponent; a bound that is a constant; anything whose meaning is
+# more than its value (a subscript of a state, a nested array).
+# `sub_names` are the loop variables the lookup reads: under a binder of one of
+# them its table could not be read.
+function _lane_literals_out!(
+        out::Vector{ASTExpr}, spec::_LaneSpec, ctx, e::ASTExpr, sub_names::Set{String}, sc::_LaneScope
+    )
+    length(out) > _LANE_REGION_LITERALS_MAX && return e
+    walk(x) = _lane_literals_out!(out, spec, ctx, x, sub_names, sc)
+    function hole(x)
+        push!(out, x)
+        return VarExpr(_lane_literal_name(length(out)))
+    end
+    e isa Union{NumExpr, IntExpr} && return hole(e)
+    e isa OpExpr || return e
+    o = e::OpExpr
+    o.op == "const" && o.value isa Real && !(o.value isa Bool) && return hole(NumExpr(Float64(o.value)))
+    # An integer of a subscript that is a sum: it moves the read, which the array
+    # then resolves at run time as it does at build.
+    offset(x) = x isa IntExpr ? hole(x) :
+        x isa OpExpr && x.op in ("+", "-") && !_tpl_is_call(x) ?
+        reconstruct(x; args = ASTExpr[offset(a) for a in x.args]) : x
+    if _tpl_is_call(o)
+        # A fragment may use a binding as a position, which must be a literal.
+        (spec.fragment || o.bindings === nothing) && return o
+        names = sort!(collect(keys(o.bindings)))
+        any(n -> startswith(n, '\0'), names) && return o
+        return reconstruct(o; bindings = Dict{String, ASTExpr}(n => walk(o.bindings[n]) for n in names))
+    elseif o.op == "index"
+        base = o.args[1]
+        dims = base isa VarExpr ? _lane_read_dims(spec, ctx, base.name) : nothing
+        (dims !== nothing && length(dims) == length(o.args) - 1) || return o
+        subs = map(enumerate(@view o.args[2:end])) do (d, s)
+            s isa IntExpr && return 1 <= s.value <= dims[d] ? hole(s) : s
+            return offset(s)
+        end
+        return reconstruct(o; args = ASTExpr[base, subs...])
+    elseif _is_faq_op(o.op)
+        # A sum over its own indices, with the terms of its range.
+        isempty(_output_idx_strings(o)) && o.expr_body !== nothing && o.ranges !== nothing &&
+            o.key === nothing && o.distinct !== true && o.join === nothing && o.join_gates === nothing &&
+            !any(n -> String(n) in sub_names, _bound_symbols(o)) || return o
+        ranges = o.ranges
+        if !spec.fragment && length(ranges) == 1
+            # One index whose bounds the lane's cell gives: they are read at
+            # the cell, as a subscript is (`_lane_span_sum`).
+            n, r = only(ranges)
+            if r isa AbstractVector &&
+                    any(b -> b isa ASTExpr && any(v -> haskey(sc.lanevars, v), free_variables(b)), r)
+                ranges = Dict{String, Any}(n => Any[b isa ASTExpr ? offset(b) : b for b in r])
+            end
+        end
+        return reconstruct(
+            o; ranges, expr_body = walk(o.expr_body), filter = o.filter === nothing ? nothing : walk(o.filter)
+        )
+    end
+    _is_scalar_op(o.op) && o.op != "Pre" && o.value === nothing && o.expr_body === nothing && o.values === nothing ||
+        return o
+    # A fragment compares a binary64 key exactly only with a literal.
+    spec.fragment && o.op in ("==", "!=") && return o
+    fixed = o.op in ("^", "pow") ? 2 : 0
+    return reconstruct(o; args = ASTExpr[i == fixed ? a : walk(a) for (i, a) in enumerate(o.args)])
+end
+
+# The extents of the array `n` a lane may read at a computed position: const or
+# live data, or an observed computed over the whole domain. `nothing` for any
+# other name (a lane array is read at the lane's own cell).
+function _lane_read_dims(spec::_LaneSpec, ctx, n::String)
+    n in spec.laned && return nothing
+    haskey(ctx.arrays, n) && return ctx.arrays[n] isa AbstractArray ? size(ctx.arrays[n]) : nothing
+    (n in spec.whole && !spec.fragment) || return nothing
+    v = get(ctx.variables, n, nothing)
+    v !== nothing && _is_array_shape(v.shape) || return nothing
+    return all(s -> haskey(spec.ext, string(s)), v.shape) ? Tuple(spec.ext[string(s)] for s in v.shape) : nothing
+end
+
+# The value `v` of a makearray's region `bounds` at the subscripts `subs`. A
+# region value is a scalar expression (the same at every element) or an array
+# `faq` whose output indices span either every dimension of its region or only
+# its non-singleton ones, each over a unit stride range exactly as long as its
+# region dimension; it is read at `sub − lo + start` on each dimension it
+# spans. A `faq` value carrying `args`, `key`, `join` or `distinct`, one whose
+# contraction runs over a set of an output index, and one whose contraction
+# (or any nested binder) would capture a subscript are refused. Inside a
+# region one cell thick along a lane set (`lo == hi`), the lane's coordinate
+# there is `lo`, so a read of a lane array at the literal `lo` on that axis is
+# written as the read at the lane's own subscript (a lane reads a state only
+# at its own cell). The Rust binding lowers the same way.
+function _lane_region_value(spec::_LaneSpec, v::ASTExpr, bounds, subs, sub_names::Set{String}, sc, rule::String)
+    read = if v isa OpExpr && _is_faq_op((v::OpExpr).op) && _lane_array_faq(v::OpExpr)
+        _lane_faq_fields_ok(v::OpExpr) ||
+            _lane_refuse(rule, "a faq region value " * _LANE_FAQ_FIELDS_REFUSAL)
+        dims, outs = _lane_faq_axes(v, length(bounds), bounds)
+        dims === nothing && _lane_refuse(rule, "a faq region value does not fit its region")
+        # The value's element at the read: its body with each output
+        # index renamed to the subscript, shifted onto the value's own
+        # range (`sub - lo + start`). Each output range must be exactly as
+        # long as its region dimension, so the shifted subscript stays
+        # inside it.
+        renames = Dict{String, ASTExpr}()
+        for (o, d) in zip(outs, dims)
+            lo, hi = bounds[d]
+            r = get(v.ranges, o, nothing)
+            b = r === nothing ? nothing : _lane_range_bounds(spec, r)
+            b === nothing && _lane_refuse(
+                rule, "a faq region value's axis '$o' does not run over a unit stride range"
+            )
+            b[2] - b[1] == hi - lo || _lane_refuse(
+                rule, "a faq region value's axis '$o' does not run over its region $lo..$hi"
+            )
+            shift = b[1] - lo
+            renames[o] = shift == 0 ? subs[d] : OpExpr("+", ASTExpr[subs[d], IntExpr(shift)])
+        end
+        contracted = Dict{String, Any}(String(k) => x for (k, x) in v.ranges if !(String(k) in outs))
+        any(k -> k in sub_names, keys(contracted)) &&
+            _lane_refuse(rule, "a faq region value's contraction rebinds a subscript")
+        for r in values(contracted)
+            of = r isa IndexSetRef ? r.of :
+                (r isa AbstractDict ? something(get(r, "of", nothing), String[]) : String[])
+            any(p -> String(p) in outs, of) && _lane_refuse(
+                rule, "a faq region value's contraction runs over a set of one of its output indices"
+            )
+        end
+        if isempty(contracted) && v.filter === nothing
+            _lane_rename(v.expr_body, renames, rule)
+        else
+            # The filter names a reverse window by the output indices, so
+            # the range takes its fold order before they are renamed.
+            if _reverse_window(v.filter, collect(keys(contracted)), outs)
+                k, w = only(contracted)
+                b = _lane_range_bounds(spec, w)
+                b === nothing &&
+                    _lane_refuse(rule, "a reverse faq window has a contraction range that cannot be reversed")
+                contracted = Dict{String, Any}(k => Any[b[2], -1, b[1]])
+            end
+            _lane_rename(reconstruct(v; output_idx = Any[], ranges = contracted), renames, rule)
+        end
+    elseif v isa OpExpr && (_is_faq_op((v::OpExpr).op) || _index_target_kind(v) === _IT_MAKEARRAY)
+        _lane_refuse(rule, "a makearray holds an array region value a lane cannot read")
+    else
+        v
+    end
+    # Retargeted after the rename, so a subscript it writes in is not
+    # renamed again.
+    thin = Tuple{String, Int, ASTExpr}[]
+    for (d, s) in enumerate(subs)
+        set = s isa VarExpr ? get(sc.lanevars, (s::VarExpr).name, nothing) : nothing
+        set !== nothing && bounds[d][1] == bounds[d][2] && push!(thin, (set, bounds[d][1], s))
+    end
+    return isempty(thin) ? read : _lane_retarget_thin(spec, read, thin, Set{String}(), rule)
 end
 
 # `e` with every lane-array read at the literal `lo` of a `thin` entry on an

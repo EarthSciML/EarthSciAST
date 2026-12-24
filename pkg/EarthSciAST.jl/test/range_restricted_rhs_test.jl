@@ -2376,7 +2376,7 @@ end
     literal = _rrt_faq(["j"], jr, ix(windowed(1, 5; outs = [1, "p"]), 1, "j"))
     function shaped(def; offcell = false)
         # The reverse fold keeps the final unit after cancellation.
-        q = def === downward ? [1.5, 2.25, 3.125, 4.0, 1.0, -1e16, 1e16] :
+        q = def === downward ? [1.5, 2.25, 3.125, 4.0, 1.0, -1.0e16, 1.0e16] :
             [1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75]
         vars = Dict{String, Any}(
             "u" => _rrt_st(["x"]), "F" => unk("x"),
@@ -2584,17 +2584,249 @@ end
     end
 end
 
-@testset "one region per cell takes logarithmically many membership tests" begin
-    depth(e) = e isa RRT.OpExpr && e.op == "ifelse" ?
-        1 + max(depth(e.args[2]), depth(e.args[3])) : 0
-    j = RRT.VarExpr("j")
-    for n in (8, 512)
-        cells = reverse(1:n)
-        bounds = [[(i, i)] for i in cells]
-        branches = [(_op("==", j, RRT.IntExpr(i)), RRT.IntExpr(i)) for i in cells]
-        tree = RRT._lane_region_tree(bounds, branches, [j], [1], eachindex(bounds))
-        @test depth(tree) <= 1 + log2(n)
+# What one lane costs to read a `makearray` at its cell: every operation and
+# array read its program evaluates there, plus one read per pre-gathered input
+# (a call gathers each of them for every lane, whichever region the lane is in).
+# The makearray is read at `subs`, the cell's own indices `i_<set>` unless given,
+# and `arrays` is the data its values name. Returns the function from a cell to
+# the value the lane computes there and that count.
+function _rrt_region_reads(ma, sets, arrays; subs = ["i_" * s for (s, _) in sets])
+    S = String[s for (s, _) in sets]
+    ext = Dict{String, Int}(s => n for (s, n) in sets)
+    spec = RRT._LaneSpec(
+        :cells, S, 1, Dict{String, Vector{String}}(), Dict{String, Vector{Float64}}(s => [0.0] for s in S),
+        RRT._LaneGather[], Set{String}(), Dict{String, Vector{String}}(), Dict{String, Int}(), ext, false,
+        [0.0], Set{String}(), String[], Set{String}()
+    )
+    known = Dict{String, Any}(arrays)
+    need = RRT._NeedCtx(
+        :lane, RRT._AxisModel(
+            Dict{String, Tuple{String, Bool}}(), Dict{String, Int}(), Dict{String, Union{Nothing, Int}}()
+        ), Dict{String, UnitRange{Int}}(), Dict{String, UnitRange{Int}}(), Dict{String, Vector{String}}(),
+        Dict{String, Vector{Int}}(), Set{String}(), Dict{String, RRT.ASTExpr}(), Dict{String, RRT.ASTExpr}(),
+        Set{String}(), Dict{String, Int}(), known, Set{String}(), Dict{Tuple{String, String}, Tuple{Int, Int}}(),
+        Set{String}(), Dict{String, Vector{RRT._Bind}}(), String[], Set{String}()
+    )
+    ctx = (;
+        arrays = known, live = Dict{String, Any}(), livein = Set{String}(),
+        variables = Dict{String, RRT.ModelVariable}(), need, pregather = true, consts = known,
+    )
+    var(s) = "i_" * s
+    ranges = Dict{String, Any}(var(s) => Any[1, n] for (s, n) in sets)
+    sc = RRT._LaneScope(
+        Dict(var(s) => s for s in S), var(S[1]), Dict{String, UnitRange{Int}}(), ranges
+    )
+    read = RRT.OpExpr("index", RRT.ASTExpr[ma, (s isa String ? RRT.VarExpr(s) : s for s in subs)...])
+    out = RRT._lane_rewrite(spec, ctx, read, sc, "F")
+    work = Ref(0)
+    function at(cell::Dict{String, Int})
+        # A pre-gather's subscripts name the document's loop variables.
+        env = Dict{String, Int}(var(s) => i for (s, i) in cell)
+        lane = merge(env, Dict(var(s) => 1 for s in S))
+        get1(a, subs) = checkbounds(Bool, a, subs...) ? Float64(a[subs...]) : 0.0
+        gathered = map(spec.gathers) do g
+            get1(g.src, [RRT._eval_const_int(e, env, known) for e in g.subs])
+        end
+        function ev(e)
+            e isa RRT.VarExpr && return Float64(lane[e.name])
+            e isa RRT.OpExpr || return Float64(e.value)
+            work[] += 1
+            if e.op == "index"
+                n = e.args[1].name
+                subs = [round(Int, ev(a)) for a in e.args[2:end]]
+                k = findfirst(s -> n == "__lane_" * s, S)
+                k === nothing || return Float64(cell[S[k]])
+                startswith(n, "__lane_in_") && return gathered[parse(Int, n[11:end])]
+                return get1(known[n], subs)
+            end
+            e.op == "ifelse" && return ev(e.args[1]) != 0 ? ev(e.args[2]) : ev(e.args[3])
+            e.op == "and" && return Float64(all(a -> ev(a) != 0, e.args))
+            f = getfield(Base, Symbol(e.op))
+            return Float64(foldl(f, [ev(a) for a in e.args]))
+        end
+        work[] = length(gathered)
+        v = ev(out)
+        return v, work[]
     end
+    return at
+end
+
+# The `makearray` of `values` over `regions`, and its elements by the rule of
+# esm-spec §4.3.2: the last region holding a cell gives its value, none is 0.
+_rrt_ma(regions, values) = RRT.OpExpr(
+    "makearray", RRT.ASTExpr[];
+    regions = [[Any[lo, hi] for (lo, hi) in r] for r in regions], values = RRT.ASTExpr[v for (v, _) in values]
+)
+function _rrt_ma_at(regions, values, cell...)
+    k = findlast(r -> all(((c, (lo, hi)),) -> lo <= c <= hi, zip(cell, r)), regions)
+    return k === nothing ? 0.0 : Float64(values[k][2](cell...))
+end
+
+# Layouts of regions over `n` cells whose number grows with `n`, as boxes in
+# document order.
+_rrt_layouts(n) = (
+    disjoint = [[(i, i)] for i in reverse(1:n)],
+    default_and_overrides = [[[(1, n)]]; [[(i, i)] for i in 1:n]],
+    nested = [[(1, n + 1 - i)] for i in 1:n],
+    staggered = [[(i, min(i + 3, n))] for i in 1:n],
+    gaps = [[(i, i)] for i in 1:2:n],
+)
+
+# Stepping a cell costs the same however many regions the makearray has and
+# however they overlap, and regions that write one expression with their own
+# numbers are one compiled branch.
+@testset "lanes: a makearray read does one region's work, whatever the regions" begin
+    x, ix, op = RRT.VarExpr("i_x"), (n, s...) -> RRT.OpExpr("index", RRT.ASTExpr[RRT.VarExpr(n), s...]), _op
+    lit(v) = v isa Int ? RRT.IntExpr(v) : RRT.NumExpr(v)
+    q, w = (i -> 0.1 + 1.7i), (i -> 3.0 - 0.3i)
+    data(n) = Dict{String, Any}("q" => q.(1:n), "w" => w.(1:n))
+    # A region's value, by its number `k` and first cell `lo`: the expression and
+    # its value at a cell.
+    same = (
+        number = (k, lo) -> (lit(1.5k), i -> 1.5k),
+        term = (k, lo) -> (op("+", op("*", lit(0.1k), ix("q", x)), lit(k)), i -> 0.1k * q(i) + k),
+        fixed_read = (k, lo) -> (op("*", ix("q", lit(lo)), ix("w", x)), i -> q(lo) * w(i)),
+        moved_read = (k, lo) -> (ix("q", op("+", op("-", x, lit(lo)), lit(1))), i -> q(i - lo + 1)),
+    )
+    for name in keys(_rrt_layouts(8)), value in keys(same)
+        most = map((8, 512)) do n
+            regions = _rrt_layouts(n)[name]
+            values = [same[value](k, r[1][1]) for (k, r) in enumerate(regions)]
+            at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => n], data(n))
+            cells = [at(Dict("x" => i)) for i in 1:n]
+            @test all(i -> cells[i][1] === _rrt_ma_at(regions, values, i), 1:n)
+            maximum(last, cells)
+        end
+        @test most[2] == most[1] <= 25
+    end
+    # Values of different shapes (each reads an array of its own) are a branch
+    # each, found by halving; a lane reads the arrays of its own branch only.
+    for name in keys(_rrt_layouts(8))
+        most = map((16, 512)) do n
+            regions = _rrt_layouts(n)[name]
+            arrays = Dict{String, Any}("a$k" => [k + 0.01i for i in 1:n] for k in eachindex(regions))
+            values = [(ix("a$k", x), i -> k + 0.01i) for k in eachindex(regions)]
+            at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => n], arrays)
+            cells = [at(Dict("x" => i)) for i in 1:n]
+            @test all(i -> cells[i][1] === _rrt_ma_at(regions, values, i), 1:n)
+            maximum(last, cells)
+        end
+        @test most[2] - most[1] <= 3 * log2(512 / 16)
+    end
+    # Boxes over two and three axes: a default with one-cell overrides on the
+    # diagonal, and rows and columns that cross.
+    y = RRT.VarExpr("i_y")
+    for (name, shape) in (
+            "diagonal" => n -> [[[(1, n), (1, n)]]; [[(i, i), (i, i)] for i in 1:n]],
+            "crossing" => n -> [[[(i, i), (1, n)] for i in 1:n]; [[(1, n), (i, i)] for i in 1:2:n]],
+        )
+        most = map((4, 32)) do n
+            regions = shape(n)
+            values = [(op("*", lit(0.5k), op("+", ix("q", x), ix("w", y))), (i, j) -> 0.5k * (q(i) + w(j))) for k in eachindex(regions)]
+            at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => n, "y" => n], data(n))
+            cells = [at(Dict("x" => i, "y" => j)) for i in 1:n, j in 1:n]
+            @test all(c -> cells[c][1] === _rrt_ma_at(regions, values, Tuple(c)...), CartesianIndices(cells))
+            maximum(last, cells)
+        end
+        @test most[2] == most[1]
+    end
+    regions = [[[(1, 9), (1, 9), (1, 9)]]; [[(i, i), (10 - i, 10 - i), (i, 9)] for i in 1:9]]
+    values = [(lit(2.0k), (c...) -> 2.0k) for k in eachindex(regions)]
+    # A subscript that is a literal, or computed and outside every region at
+    # some cells.
+    for (sub, cell) in ((lit(4), i -> 4), (op("-", op("*", lit(2), x), lit(5)), i -> 2i - 5))
+        at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => 9, "y" => 9], Dict(); subs = ["i_x", sub, "i_y"])
+        @test all(CartesianIndices((9, 9))) do c
+            at(Dict("x" => c[1], "y" => c[2]))[1] === _rrt_ma_at(regions, values, c[1], cell(c[1]), c[2])
+        end
+    end
+    at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => 9, "y" => 9, "z" => 9], Dict())
+    @test all(CartesianIndices((9, 9, 9))) do c
+        at(Dict("x" => c[1], "y" => c[2], "z" => c[3]))[1] === _rrt_ma_at(regions, values, Tuple(c)...)
+    end
+end
+
+# The same layouts through `lanes`, against the whole domain, bit for bit: values
+# that read the state at a one-cell region's own cell, data at a fixed or a moved
+# cell, `t`, a template, and a sum whose terms move with the region.
+@testset "lanes match the whole domain for many overlapping regions" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    n = 12
+    sets = Dict("x" => n, "y" => 3, "src" => 2n)
+    par(v, sh...) = Dict("type" => "parameter", "units" => "1", "default" => v, "shape" => [sh...])
+    q = [sin(1.3i) for i in 1:2n]
+    wave(a) = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "wave", "bindings" => Dict("a" => a, "s" => "t")
+    )
+    function value(kind, k, lo, hi)
+        lo == hi && kind === :state && return op("*", 0.3k, ix("u", lo, "j"))
+        kind === :state && return op("*", 0.3k, "t")
+        kind === :data && return op("+", op("*", 0.1k, ix("q", lo), "t"), op("/", k, op("^", "t", 3 + k % 2)))
+        kind === :template && return wave(0.25k)
+        kind === :shapes && return foldl((e, b) -> op(b ? "+" : "*", e, ix("q", "i")), digits(Bool, k; base = 2); init = "t")
+        # An array over the region's cells counted from 1, so its reads and the
+        # bounds of its sum move with the region.
+        len = hi - lo + 1
+        rows = Any[1, 1 + k % 3]
+        kind === :moved && return faq(["p", "r"], Dict("p" => Any[1, len], "r" => rows), op("*", ix("q", "p"), "t", "r"))
+        return faq(
+            ["p", "r"], Dict("m" => Any["p", op("+", "p", 2)], "p" => Any[1, len], "r" => rows),
+            op("*", ix("q", "m"), op("+", "t", 0.5k))
+        )
+    end
+    out = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
+    kinds = (:state, :data, :template, :shapes, :moved, :window)
+    for name in keys(_rrt_layouts(n))
+        regions = _rrt_layouts(n)[name]
+        # The regions cover one, two or all three cells of `y`.
+        F(kind) = Dict(
+            "op" => "makearray", "args" => Any[],
+            "regions" => [Any[Any[r[1]...], Any[1, 1 + k % 3]] for (k, r) in enumerate(regions)],
+            "values" => [value(kind, k, r[1]...) for (k, r) in enumerate(regions)]
+        )
+        doc = Dict(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "laneregions"),
+            "index_sets" => Dict(k => Dict("kind" => "interval", "size" => v) for (k, v) in sets),
+            "models" => Dict(
+                "M" => Dict(
+                    "operators" => Dict(
+                        "wave" => Dict("params" => ["a", "s"], "body" => op("+", op("sin", op("*", "a", "s")), "a"))
+                    ),
+                    "variables" => Dict("u" => _rrt_st(["x", "y"]), "q" => par(q, "src")),
+                    "equations" => Any[
+                        Dict(
+                            "lhs" => faq(["i", "j"], out, Dict("op" => "D", "args" => Any[ix("u", "i", "j")], "wrt" => "t")),
+                            "rhs" => faq(["i", "j"], out, op("-", op("+", (ix(F(kind), "i", "j") for kind in kinds)...), ix("u", "i", "j")))
+                        ),
+                    ]
+                )
+            )
+        )
+        path = joinpath(mktempdir(), "laneregions.esm")
+        write(path, EarthSciAST.JSON3.write(doc))
+        prob = esm_problem(path, (0.0, 1.0))
+        for (lk, lsets) in ((:cells, ["x", "y"]), (:columns, ["x"]))
+            lp = lanes(rhs_program(prob), lk, lsets; chunk = 4)
+            @test _rrt_lanes_vs_whole(
+                prob, lp, lsets, Dict("M.u" => ["x", "y"]), sets; tsf = l -> 0.1 + 0.25l
+            ) == (3n, 0)
+        end
+    end
+end
+
+# The tables of a region lookup follow the regions, not the domain, and never
+# hold more than the domain's cells.
+@testset "lanes: a region lookup's tables follow the regions" begin
+    sizes = Tuple{Int, Int}[(400, 300), (4000, 3000)]
+    coords(nx, ny) = [1:nx, 1:ny]
+    few = [[(1, 400), (1, 300)], [(3, 7), (1, 300)], [(5, 5), (9, 11)]]
+    for (nx, ny) in sizes
+        owners, cuts = RRT._lane_region_owners(few, coords(nx, ny))
+        @test length(owners) <= 6 * 5 && length.(cuts) == [size(owners)...]
+    end
+    cells = [[(i, i), (j, j)] for i in 1:20 for j in 1:20]
+    owners, _ = RRT._lane_region_owners(cells, coords(20, 20))
+    @test owners == [20 * (i - 1) + j for i in 1:20, j in 1:20]
 end
 
 # A number that counts the arithmetic done on it.
@@ -2641,8 +2873,9 @@ end
             faq(["p"], Dict("i" => near, "p" => Dict("from" => "x")), term)
         elseif write === :literal
             faq(["j"], jr, ix(faq([1, "p"], Dict("i" => near, "p" => Dict("from" => "x")), term), 1, "j"))
-        elseif write in (:region, :regions)
-            cuts = write === :region ? [1:n] : [1:3, 4:n]
+        elseif write in (:region, :regions, :each, :overrides)
+            each = [i:i for i in 1:n]
+            cuts = (region = [1:n], regions = [1:3, 4:n], each, overrides = [[1:n]; each])[write]
             Dict(
                 "op" => "makearray", "args" => Any[], "regions" => [Any[Any[first(c), last(c)]] for c in cuts],
                 "values" => [faq(["p"], Dict("i" => near, "p" => Any[first(c), last(c)]), term) for c in cuts]
@@ -2660,6 +2893,8 @@ end
             ]
         )
         lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 1)
+        # Each is read for every lane at every new cell.
+        @test length(lp.gathers) <= 6
         ws, fs = rhs_workspace(lp), default_forcing_set(lp)
         p = _RRTCounted.(collect(Float64, values(prob.p)))
         du = [_RRTCounted(0.0)]
@@ -2669,7 +2904,7 @@ end
             _RRT_OPS[]
         end
     end
-    inner = (:window, :region, :regions)
+    inner = (:window, :region, :regions, :each, :overrides)
     for write in (:joined, :indexed, :literal, inner...), factor in ("t", ix("u", write in inner ? "p" : "j"))
         # `u` read inside an indexed sum would name the outer index.
         write in (:indexed, :literal) && factor != "t" && continue
