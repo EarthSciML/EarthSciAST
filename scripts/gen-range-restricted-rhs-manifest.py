@@ -1111,6 +1111,17 @@ ELEMENT_READS = [
         True,
         "clamp",
     ),
+    # T[y, x] = w[x, y] + u[x] through one reference, aligned by name.
+    (
+        "permuted",
+        (N, NY),
+        lambda i, j: {
+            "w": [[min(i + 1, N), j]],
+            "u": inside(min(i + 1, N)),
+        },
+        True,
+        "reference_axes_by_name",
+    ),
 ]
 
 

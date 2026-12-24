@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "element_reads",
-    "description": "One state per form of subscript the element-read report describes (API_SPEC §5.8, \"Element reads\"): through an observed, a recurrence, a template reference, the regions of a makearray, a clamp, a periodic wrap, a table of neighbours without a pattern, a data-dependent subscript beside a resolvable one, both arms of an ifelse, a parameter and a reduction. Each case names one of them as its output.",
+    "description": "One state per form of subscript the element-read report describes (API_SPEC §5.8, \"Element reads\"): through an observed, a recurrence, a template reference, a reference whose array has its reader's axes in another order, the regions of a makearray, a clamp, a periodic wrap, a table of neighbours without a pattern, a data-dependent subscript beside a resolvable one, both arms of an ifelse, a parameter and a reduction. Each case names one of them as its output.",
     "authors": [
       "EarthSciAST test suite"
     ],
@@ -203,6 +203,23 @@
           "default": 1.0
         },
         "plane": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": 1.0
+        },
+        "T": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "x"
+          ]
+        },
+        "permuted": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -1543,9 +1560,124 @@
               ]
             }
           }
+        },
+        {
+          "lhs": "T",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "spread",
+            "bindings": {
+              "v": "w",
+              "q": "u"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "permuted",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "T",
+                "j",
+                {
+                  "op": "min",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "i",
+                        1
+                      ]
+                    },
+                    8
+                  ]
+                }
+              ]
+            }
+          }
         }
       ],
       "operators": {
+        "spread": {
+          "params": [
+            "v",
+            "q"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "v",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i",
+                  "j"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "x"
+                  },
+                  "j": {
+                    "from": "y"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "q",
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        },
         "upstream": {
           "params": [
             "q",
