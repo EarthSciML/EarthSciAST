@@ -1201,4 +1201,4 @@ with a pending question among its own clauses.
 - What the bindings do: all five and Lean give `2*F`, as they did before Q-179. An inline subsystem in the place of `L` gives `5*F`.
 - Readings: (a) §4.7: the mounted component's definitions take no part, so `2*F`; (b) Q-179 without the exception, so `5*F`.
 - Recommendation: (a). A mounted file is lowered once, in its own scope, and what a mounting document adds does not depend on the names its operators have.
-- Ruling:
+- Ruling: Ruled 2026-12-23: reading (a), as the spec text and every implementation have it. Fixture `tests/conformance/expression_templates/subsystem_scope/mounted_component.esm`.
