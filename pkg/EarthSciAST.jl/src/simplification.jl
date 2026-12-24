@@ -112,7 +112,7 @@ _simp_binary32(x::Float64) = Float64(Float32(x)) == x
 # binary32 values, the binary64 result exact (no rounding), finite and not -0;
 # an integer when both are integers, `op` is not `/` and it fits in Int64.
 function _simp_exact_fold(op::AbstractString, a::Real, b::Real)
-    fa, fb = Float64(a), Float64(b)
+    fa, fb = Float64(a)::Float64, Float64(b)::Float64
     (isfinite(fa) && isfinite(fb) && _simp_binary32(fa) && _simp_binary32(fb)) || return nothing
     if op == "+" || op == "-"
         y = op == "+" ? fb : -fb
@@ -378,15 +378,15 @@ function _simp_sum(s::_Simplifier, op, a, vp::Bool)  # rule 2
         return ts, absorbed
     end
     # The operator nodes of the chain: one per run of equal signs.
-    runs(ts) = count(i -> i == 2 || ts[i][1] != ts[i - 1][1], 2:length(ts))
-    same(ts) = length(ts) == length(terms) &&
+    runs(ts::Vector{Tuple{Int, Any}}) = count(i -> i == 2 || ts[i][1] != ts[i - 1][1], 2:length(ts))
+    same(ts::Vector{Tuple{Int, Any}}) = length(ts) == length(terms) &&
         all(ts[i][1] == terms[i][1] && ts[i][2] === terms[i][2] for i in eachindex(ts))
-    ts, absorbed = rewrite(true)
-    if same(ts) || runs(ts) > 1 + absorbed
-        ts, _ = rewrite(false)
-        same(ts) && return nothing
+    chain, lost = rewrite(true)
+    if same(chain) || runs(chain) > 1 + lost
+        chain, _ = rewrite(false)
+        same(chain) && return nothing
     end
-    return _simp_chain(s, ts, vp)
+    return _simp_chain(s, chain, vp)
 end
 
 # The first term's sign is always `+`: a negation there stays a node unless it

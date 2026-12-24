@@ -353,7 +353,9 @@ end
 
 function _cellset_push_point!(cs::_DiscoveredCells, idx::AbstractVector{<:Integer}, name)
     _cellset_rank!(cs, length(idx), name)
-    append!(cs.points, idx)
+    for i in idx
+        push!(cs.points, i)
+    end
     cs.npoints += 1
     return cs
 end

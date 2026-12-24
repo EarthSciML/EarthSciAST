@@ -792,6 +792,10 @@ end
 # `rationalize`). `nothing` for a non-finite value or a non-number.
 function _exponent_rational(v)::Union{Rational{Int}, Nothing}
     (v isa Real && !(v isa Bool)) || return nothing
+    v isa Union{Int64, Float64} && return _exponent_rational_of(v)
+    return _dynamic(_exponent_rational_of, v)
+end
+function _exponent_rational_of(v::Real)::Union{Rational{Int}, Nothing}
     isfinite(v) || return nothing
     try
         return isinteger(v) ? Rational{Int}(Int(v)) : rationalize(Int, float(v))
@@ -2167,6 +2171,16 @@ function _param_unit(p::String, call::OpExpr, args, var_units)
     return _absolute_unit(parse_units(var_units[b.name]))
 end
 
+# The product of one or more units. A loop: `reduce` over a `Vector{Any}` is
+# inferred through `mapreduce` code that later-loaded array types invalidate.
+function _unit_product(vals::Vector{Any})
+    u = vals[1]
+    for i in 2:length(vals)
+        u = u * vals[i]
+    end
+    return u
+end
+
 # Evaluate a unit expression (raw JSON over params, names, unit-bearing `const`,
 # `*`, `/`, `^` with a constant exponent). `nothing` when undeterminable.
 function _eval_unit_expr(x, params::Set{String}, punit, var_units)
@@ -2189,7 +2203,7 @@ function _eval_unit_expr(x, params::Set{String}, punit, var_units)
             vals = Any[_eval_unit_expr(a, params, punit, var_units) for a in args]
             any(v -> v === nothing, vals) && return nothing
             isempty(vals) && return nothing
-            op == "*" && return reduce(*, vals)
+            op == "*" && return _unit_product(vals)
             length(vals) == 2 || return nothing
             return vals[1] / vals[2]
         elseif op == "^" && length(args) == 2
