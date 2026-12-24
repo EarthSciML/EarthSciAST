@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import warnings
 from collections import OrderedDict
-from collections.abc import Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import chain
 from typing import Any
 
@@ -1304,6 +1305,23 @@ def _namespace_join(
     return out
 
 
+def _stencil_loops(expr: Expr, locals_: set[str]) -> frozenset[str]:
+    """The loop symbols of the operator ``makearray`` nodes in ``expr``: the
+    names their values read in a subscript, which the pointwise lift binds later
+    (esm-libraries-spec §4.7.5 step 2). A name in ``locals_`` is a variable, so
+    it is never one of these."""
+    return frozenset(
+        leaf
+        for node in walk(expr)
+        if isinstance(node, ExprNode) and node.op == "makearray" and not node.output_idx
+        for gather in walk(node)
+        if isinstance(gather, ExprNode) and gather.op == "index"
+        for subscript in gather.args[1:]
+        for leaf in walk(subscript)
+        if isinstance(leaf, str) and "." not in leaf and leaf not in locals_
+    )
+
+
 def _namespace_expr(
     expr: Expr,
     prefix: str,
@@ -1328,12 +1346,31 @@ def _namespace_expr(
     ``bound`` holds the loop symbols the enclosing nodes bind (esm-spec §4.3,
     "Shadowing"). A bare bound name is the loop index and is left alone; a
     dotted name is never a loop index, so its head is still checked against
-    ``subsystem_keys``.
+    ``subsystem_keys``. Index-set names and loop symbols a node reads without
+    binding them stay as written too.
 
     Event namespacing supplies ``renames`` for the free references, including
     names displaced by coupling. Unmapped names are kept as written.
     """
-    leave_alone = leave_alone or set()
+    if locals_ is not None:
+        # The lift's loop goes around the whole expression, so a stencil's loop
+        # symbol is one outside the stencil too.
+        bound = bound | _stencil_loops(expr, locals_)
+    return _namespace_bound(
+        expr, prefix, leave_alone or set(), subsystem_keys, locals_, bound, renames
+    )
+
+
+def _namespace_bound(
+    expr: Expr,
+    prefix: str,
+    leave_alone: set[str],
+    subsystem_keys: set[str] | None,
+    locals_: set[str] | None,
+    bound: frozenset[str],
+    renames: dict[str, str] | None,
+) -> Expr:
+    """:func:`_namespace_expr` below a node, where ``bound`` is complete."""
     if expr is None or _is_number(expr):
         return expr
     if isinstance(expr, str):
@@ -1359,6 +1396,11 @@ def _namespace_expr(
         syms.extend((expr.ranges or {}).keys())
         if expr.var is not None:
             syms.append(expr.var)
+        if locals_ is not None and expr.op == "faq":
+            # The index sets it lists in ``args`` (esm-libraries-spec §4.7.5).
+            syms.extend(
+                a for a in expr.args if isinstance(a, str) and "." not in a and a not in locals_
+            )
         child_bound = bound.union(syms) if syms else bound
         # Aggregate filter / key sub-nodes reference the SAME model-local
         # variables the body does (a sliver ``filter rg_A[a,o] > rg_atol``, a
@@ -1385,7 +1427,7 @@ def _namespace_expr(
         # before this fix (esm-6ka).
         out = map_children(
             expr,
-            lambda c: _namespace_expr(
+            lambda c: _namespace_bound(
                 c, prefix, leave_alone, subsystem_keys, locals_, child_bound, renames
             ),
         )
@@ -1718,6 +1760,25 @@ def _namespace_variable_update(
     return out if isinstance(update, list) else out[0]
 
 
+def _namespace_lhs(lhs: Expr, rhs: Expr, namespace: Callable[..., Expr]) -> Expr:
+    """Namespace an equation's left-hand side.
+
+    In a bare-index definition ``index(V, k…) ~ faq{k…}(…)`` the right-hand
+    side's ``output_idx`` binds the subscripts (esm-spec §6.3.1), so they are
+    loop symbols and stay as written; ``V`` is a variable whatever its name.
+    """
+    if not (isinstance(lhs, ExprNode) and lhs.op == "index" and lhs.args):
+        return namespace(lhs)
+    symbols = rhs.output_idx if isinstance(rhs, ExprNode) and rhs.op == "faq" else None
+    bound = frozenset(s for s in symbols or () if isinstance(s, str))
+    operand, *subscripts = lhs.args
+    return replace(
+        lhs,
+        args=[_namespace_lhs(operand, rhs, namespace)]
+        + [namespace(s, bound=bound) for s in subscripts],
+    )
+
+
 def _namespace_equations(
     equations: list,
     component: _ComponentSystem,
@@ -1733,23 +1794,18 @@ def _namespace_equations(
     with the system prefix" wire verbatim. ``prefix`` is the full dotted path, so
     it is both the slot owner and the one origin of the equation's contribution.
     """
+    namespace = partial(
+        _namespace_expr,
+        prefix=prefix,
+        leave_alone=leave_alone,
+        subsystem_keys=subsystem_keys,
+        locals_=locals_,
+    )
     for eq in equations:
-        rhs = _namespace_expr(
-            eq.rhs,
-            prefix,
-            leave_alone=leave_alone,
-            subsystem_keys=subsystem_keys,
-            locals_=locals_,
-        )
+        rhs = namespace(eq.rhs)
         component.equations.append(
             FlattenedEquation(
-                lhs=_namespace_expr(
-                    eq.lhs,
-                    prefix,
-                    leave_alone=leave_alone,
-                    subsystem_keys=subsystem_keys,
-                    locals_=locals_,
-                ),
+                lhs=_namespace_lhs(eq.lhs, eq.rhs, namespace),
                 rhs=rhs,
                 source_system=prefix,
                 # §4.7.5 steps 1-2: one contribution, authored by this component

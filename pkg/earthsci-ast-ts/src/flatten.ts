@@ -718,6 +718,39 @@ function namespaceJoin(
 
 const NO_BOUND: ReadonlySet<string> = new Set()
 
+/** True for a bare name the component does not declare. */
+const isUndeclared = (e: unknown, locals: ReadonlySet<string>): e is string =>
+  typeof e === 'string' && !e.includes('.') && !locals.has(e)
+
+/**
+ * The loop symbols of the operator `makearray` nodes in `expr`: the names their
+ * values read in a subscript, which the pointwise lift binds later
+ * (esm-libraries-spec §4.7.5 step 2). A name in `locals` is a variable, so it is
+ * never one of these.
+ */
+function stencilLoops(expr: Expression, locals: ReadonlySet<string>): Set<string> {
+  const names = new Set<string>()
+  const add = (e: unknown): void => {
+    if (isUndeclared(e, locals)) names.add(e)
+  }
+  walkNodes(expr, (node) => {
+    if (node.op !== 'makearray' || (node as { output_idx?: unknown[] }).output_idx?.length) return
+    walkNodes(node, (gather) => {
+      if (gather.op !== 'index') return
+      for (const subscript of gather.args?.slice(1) ?? []) {
+        add(subscript)
+        walkNodes(subscript, (n) => {
+          mapChildren(n, (child) => {
+            add(child)
+            return child
+          })
+        })
+      }
+    })
+  })
+  return names
+}
+
 /**
  * Recursively prefix every variable reference in `expr` with `prefix.`.
  *
@@ -731,7 +764,8 @@ const NO_BOUND: ReadonlySet<string> = new Set()
  * `bound` holds the loop symbols the enclosing nodes bind (esm-spec §4.3,
  * "Shadowing"). A bare bound name is the loop index and is left alone; a dotted
  * name is never a loop index, so its head is still checked against
- * `subsystemKeys`.
+ * `subsystemKeys`. Index-set names and loop symbols a node reads without
+ * binding them stay as written too.
  */
 function namespaceExpr(
   expr: Expression,
@@ -741,6 +775,23 @@ function namespaceExpr(
   locals?: ReadonlySet<string>,
   bound: ReadonlySet<string> = NO_BOUND,
   renames?: Record<string, string>,
+): Expression {
+  // The lift's loop goes around the whole expression, so a stencil's loop
+  // symbol is one outside the stencil too.
+  const loops = locals === undefined ? NO_BOUND : stencilLoops(expr, locals)
+  const all = loops.size > 0 ? new Set([...bound, ...loops]) : bound
+  return namespaceBound(expr, prefix, leaveAlone, subsystemKeys, locals, all, renames)
+}
+
+/** {@link namespaceExpr} below a node, where `bound` is complete. */
+function namespaceBound(
+  expr: Expression,
+  prefix: string,
+  leaveAlone: ReadonlySet<string>,
+  subsystemKeys: ReadonlySet<string> | undefined,
+  locals: ReadonlySet<string> | undefined,
+  bound: ReadonlySet<string>,
+  renames: Record<string, string> | undefined,
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
@@ -763,9 +814,13 @@ function namespaceExpr(
     const syms = binderSymbols(expr)
     const intVar = (expr as { var?: unknown }).var
     if (typeof intVar === 'string') syms.push(intVar)
+    if (locals !== undefined && expr.op === 'faq') {
+      // The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
+      for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
+    }
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
-      namespaceExpr(
+      namespaceBound(
         child as Expression,
         prefix,
         leaveAlone,
@@ -1217,6 +1272,31 @@ const PLACEHOLDER_VAR = '_var'
 /** `_var` is a placeholder expanded by `operator_compose`; never namespace it. */
 const LEAVE_ALONE: ReadonlySet<string> = new Set(['t', PLACEHOLDER_VAR])
 
+/**
+ * Namespace an equation's left-hand side. In a bare-index definition
+ * `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds the
+ * subscripts (esm-spec §6.3.1), so they are loop symbols and stay as written;
+ * `V` is a variable whatever its name.
+ */
+function namespaceLhs(
+  lhs: Expression,
+  rhs: Expression,
+  namespace: (expr: Expression, bound?: ReadonlySet<string>) => Expression,
+): Expression {
+  if (!isNode(lhs) || lhs.op !== 'index' || !lhs.args?.length) return namespace(lhs)
+  const outputIdx =
+    isNode(rhs) && rhs.op === 'faq' ? (rhs as { output_idx?: unknown[] }).output_idx : undefined
+  const bound = new Set(outputIdx?.filter((s): s is string => typeof s === 'string'))
+  const [operand, ...subscripts] = lhs.args as Expression[]
+  return {
+    ...lhs,
+    args: [
+      namespaceLhs(operand!, rhs, namespace),
+      ...subscripts.map((subscript) => namespace(subscript, bound)),
+    ],
+  } as ExpressionNode
+}
+
 function namespaceEquations(
   equations: Equation[],
   component: ComponentSystem,
@@ -1224,10 +1304,12 @@ function namespaceEquations(
   subsystemKeys?: ReadonlySet<string>,
   locals?: ReadonlySet<string>,
 ): void {
+  const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
+    namespaceExpr(expr, prefix, LEAVE_ALONE, subsystemKeys, locals, bound)
   for (const eq of equations) {
-    const rhs = namespaceExpr(eq.rhs, prefix, LEAVE_ALONE, subsystemKeys, locals)
+    const rhs = namespace(eq.rhs)
     component.equations.push({
-      lhs: namespaceExpr(eq.lhs, prefix, LEAVE_ALONE, subsystemKeys, locals),
+      lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
       rhs,
       sourceSystem: prefix,
       // §4.7.5 steps 1-2: one contribution, authored by this component (a

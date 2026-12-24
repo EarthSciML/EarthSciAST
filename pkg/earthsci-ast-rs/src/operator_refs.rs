@@ -1253,6 +1253,34 @@ impl OperatorRegistry {
             .unwrap_or_else(|| EMPTY.get_or_init(HashSet::new))
     }
 
+    /// Every loop symbol some body ranges over by a step that is not literally
+    /// 1: a `[start, step, stop]` on the wire, a parameter among the three
+    /// included.
+    pub(crate) fn stepped_symbols(&self) -> HashSet<String> {
+        fn walk(v: &Value, out: &mut HashSet<String>) {
+            match v {
+                Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+                Value::Object(m) => {
+                    if m.contains_key("op")
+                        && let Some(Value::Object(ranges)) = m.get("ranges")
+                    {
+                        out.extend(ranges.iter().filter_map(|(sym, range)| {
+                            let range = range.as_array()?;
+                            (range.len() == 3 && range[1] != 1).then(|| sym.clone())
+                        }));
+                    }
+                    m.values().for_each(|x| walk(x, out));
+                }
+                _ => {}
+            }
+        }
+        let mut out = HashSet::new();
+        for body in self.entries.values().filter_map(|d| d.raw_body()) {
+            walk(body, &mut out);
+        }
+        out
+    }
+
     /// `name` and every definition its body reaches, each once.
     fn reach_from(&self, name: &str) -> IndexSet<String> {
         let mut out = IndexSet::new();

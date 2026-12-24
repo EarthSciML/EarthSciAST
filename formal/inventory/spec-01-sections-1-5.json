@@ -367,6 +367,15 @@
       "note": "A loop binder of any node (output_idx entry, ranges key, or integral int_var) shadows a same-named component variable throughout the binding node's children; flatten prefixes only the free occurrences. Dotted references are never shadowed. Pinned by tests/scoping/index_symbol_shadows_variable.esm in the flatten conformance corpus."
     },
     {
+      "id": "spec.4.3.1.range-step-nonzero",
+      "section": "4.3.1",
+      "quote": "The `step` of a range MUST NOT be 0.",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "A [start, step, stop] range with step 0 names no sequence of values and is refused at build. The model refuses it in `steppedIndices` (Esm/Expr/Core.lean). The values of every other step are scored by the faq_stepped_ranges tier; the refusal is not, because the spec names no shared code for it."
+    },
+    {
       "id": "spec.4.3.1.ragged-values-not-gathered",
       "section": "4.3.1",
       "quote": "MUST be rejected by `validate()` with `ragged_values_not_gathered` (§9.6.6)",
@@ -525,6 +534,15 @@
       "phase": 3,
       "area": "arrays",
       "note": "An ill-founded self-read in an array-shaped candidate yields a recurrence_* code, never observed_cycle."
+    },
+    {
+      "id": "spec.4.3.2.free-loops-stay-bare",
+      "section": "4.3.2",
+      "quote": "Flattening MUST leave such a loop symbol as written.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "A bare, undeclared, unbound name in an index subscript inside a makearray's values is a loop symbol the pointwise lift binds; flattening does not prefix it. A declared name is the variable."
     },
     {
       "id": "spec.4.3.2.makearray-region-inverted",

@@ -1,0 +1,37 @@
+{
+  "fixture": "stepped_derivative_lhs",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "w",
+      "actual": 0.9999999999999998
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "w",
+      "actual": -1.9999999999999996
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "w",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "w",
+      "actual": -3.999999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "w",
+      "actual": 4.999999999999999
+    }
+  ]
+}

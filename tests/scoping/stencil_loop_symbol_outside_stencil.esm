@@ -1,0 +1,35 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "StencilLoopSymbolOutsideStencil",
+    "description": "esm-spec §4.3.2: the loop symbol `i` of the operator `makearray` is also read by a gather beside it. The pointwise lift binds `i` around the whole right-hand side, so both stay as written."
+  },
+  "index_sets": {
+    "cell": { "kind": "interval", "size": 2 }
+  },
+  "models": {
+    "Op": {
+      "variables": {
+        "x": { "type": "unknown", "units": "1", "default": 1.0, "shape": ["cell"] },
+        "A": { "type": "parameter", "units": "1", "default": [2.0, 3.0], "shape": ["cell"] }
+      },
+      "equations": [
+        {
+          "lhs": { "op": "D", "args": ["x"], "wrt": "t" },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [[[1, 2]]],
+                "values": [{ "op": "index", "args": ["x", "i"] }]
+              },
+              { "op": "index", "args": ["A", "i"] }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
