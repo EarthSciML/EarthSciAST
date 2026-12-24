@@ -1343,6 +1343,33 @@ def self_test(manifest_path: Path) -> int:
             f"{len(off)} assertion(s) disagree: {off[:3]}",
         )
 
+        if fid == "reference_axes_permuted":
+            # Excluding x_reference_argument must preserve its longer namesake.
+            expected = {
+                f"{name}[{i},{j}]"
+                for name in ("x_reference_argument_in_order", "x_array_argument")
+                for i in range(1, 4)
+                for j in range(1, 3)
+            }
+            entries = _stub_entry(authored, golden)["assertions"]
+            retained = [a for a in entries if a["variable"] in expected]
+            args = (golden, authored, rtol, atol, "lean", "interpreter")
+            scored = compare_fixture(fx, {"assertions": retained}, *args)
+            excluded = {_key(a) for a in scored.get("assertion_exclusions", [])}
+            check(
+                scored["status"] == "ok"
+                and {a["variable"] for a in retained} == expected
+                and akeys - excluded == {_key(a) for a in retained},
+                f"{fid}/lean-retained-array-keys",
+                f"unexpected retained keys: {sorted(akeys - excluded)}",
+            )
+            missing = {"assertions": retained[1:]}
+            check(
+                compare_fixture(fx, missing, *args)["status"] == "fail",
+                f"{fid}/lean-missing-array-element",
+                "a missing retained array element passed comparison",
+            )
+
     if failures:
         print(f"\nself-test: {len(failures)} FAILURE(S)")
         return 1
