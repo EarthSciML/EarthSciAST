@@ -486,12 +486,12 @@ function _foreach_document_node_id(f, document::AbstractDict)
         subs = _as_dict(_raw_get(model, "subsystems"))
         subs === nothing && return
         for name in _str_keys(subs)
-            walk_model(_as_dict(_raw_get(subs, name)), "$(prefix)/subsystems/$(_pointer_token(name))")
+            walk_model(_as_dict(_raw_get(subs, name)), "$(prefix)/subsystems/$(_ptr_escape(name))")
         end
         return
     end
     for name in _str_keys(models)
-        walk_model(_as_dict(_raw_get(models, name)), "models/$(_pointer_token(name))")
+        walk_model(_as_dict(_raw_get(models, name)), "models/$(_ptr_escape(name))")
     end
     return nothing
 end
@@ -635,7 +635,7 @@ function _build_reference_graph(
         subs === nothing && return
         for name in _str_keys(subs)
             sub = _as_dict(_raw_get(subs, name))
-            sub === nothing || walk_component(sub, "$(prefix)subsystems/$(name)/")
+            sub === nothing || walk_component(sub, "$(prefix)subsystems/$(_ptr_escape(name))/")
         end
         return
     end

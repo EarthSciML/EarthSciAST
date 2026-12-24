@@ -149,7 +149,7 @@ func ApplyDAEContract(file *ESMFile) (DAEInfo, error) {
 			}
 			residual++
 			residualPaths = append(residualPaths,
-				fmt.Sprintf("/models/%s/equations/%d", mname, i))
+				fmt.Sprintf("/models/%s/equations/%d", escapeJSONPointerSegment(mname), i))
 		}
 		info.AlgebraicEquationCount += residual
 		info.PerModel[mname] = residual

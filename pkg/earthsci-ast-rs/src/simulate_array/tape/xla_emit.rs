@@ -1252,11 +1252,13 @@ fn constant_slots_in(prog: &TapeProgram, args_const: bool) -> Vec<bool> {
                 Operand::Lit(_) => true,
                 Operand::Slot(s) => k[*s as usize],
                 Operand::State(_) | Operand::Param(_) => args_const,
+                Operand::Const(_) => true,
                 Operand::Time => false,
             };
             let src = |s: &SrcRef| match s {
                 SrcRef::Slot(id) => k[*id as usize],
                 SrcRef::State(_) => args_const,
+                SrcRef::Const(_) => true,
             };
             match ins {
                 Instr::ConstArray { .. } | Instr::Ramp { .. } => true,
@@ -1709,7 +1711,7 @@ impl ModelLayout {
                     ),
                 ));
             }
-            next += vs.shape.iter().product::<usize>().max(1);
+            next += vs.shape.iter().product::<usize>();
         }
         if next != compiled.n_states {
             return Err(XlaEmitError::new(
@@ -2000,7 +2002,7 @@ impl<'a> Emitter<'a> {
                     return Ok(v.clone());
                 }
                 let sv = &self.prog.state_vars[ix];
-                let n: usize = sv.shape.iter().product::<usize>().max(1);
+                let n: usize = sv.shape.iter().product::<usize>();
                 let num = lazy.borrow().next_param;
                 let flat = self
                     .b
@@ -2031,7 +2033,7 @@ impl<'a> Emitter<'a> {
                         slots.len()
                     ))
                 })?;
-                let n: usize = sv.shape.iter().product::<usize>().max(1);
+                let n: usize = sv.shape.iter().product::<usize>();
                 let have: usize = self.dims(src)?.iter().product();
                 if off + n > have {
                     return Err(self.err(format!(
@@ -2165,6 +2167,7 @@ impl<'a> Emitter<'a> {
                 .clone()
                 .ok_or_else(|| self.err(format!("read of slot {s} before its definition"))),
             Operand::State(ix) => self.state_at(*ix as usize),
+            Operand::Const(d) => self.const_payload(*d),
         }
     }
 
@@ -2174,7 +2177,21 @@ impl<'a> Emitter<'a> {
                 .clone()
                 .ok_or_else(|| self.err(format!("gather source slot {id} is undefined"))),
             SrcRef::State(ix) => self.state_at(*ix as usize),
+            SrcRef::Const(d) => self.const_payload(*d),
         }
+    }
+
+    /// Constant payload `d` as a literal over its own box. (The tape's
+    /// `shared_constants` pass, which reads payloads in place, is not run
+    /// for XLA; this keeps a program that has one emittable.)
+    fn const_payload(&self, d: u32) -> R<XlaOp> {
+        let payload = &self.prog.tables.const_data[d as usize];
+        let flat = self.wrap(
+            self.b.constant_r1(&payload.values[..]),
+            "const payload: literal",
+        )?;
+        let dims: Vec<i64> = payload.shape.iter().map(|&x| x as i64).collect();
+        self.wrap(flat.reshape(&dims), "const payload: reshape")
     }
 
     fn forcing_at(&self, forcing: u32, out: SlotId) -> R<XlaOp> {
@@ -4124,7 +4141,7 @@ impl<'a> Emitter<'a> {
     /// `take` at the build-time positions, and the ghost positions selected
     /// to `+0.0`.
     fn emit_table_gather(&self, src: &XlaOp, dims: &[usize], pos: &[u32]) -> R<XlaOp> {
-        let n: usize = dims.iter().product::<usize>().max(1);
+        let n: usize = dims.iter().product::<usize>();
         let flat = self.wrap(src.reshape(&[n as i64]), "table gather: flatten")?;
         let at: Vec<i64> = pos
             .iter()
@@ -4282,7 +4299,7 @@ impl<'a> Emitter<'a> {
     /// The variable whose flat block contains `flat`.
     fn var_owning_slot(&self, flat: usize) -> R<usize> {
         for (i, (_, vs)) in self.var_order.iter().enumerate() {
-            let n: usize = vs.shape.iter().product::<usize>().max(1);
+            let n: usize = vs.shape.iter().product::<usize>();
             if flat >= vs.flat_offset && flat < vs.flat_offset + n {
                 return Ok(i);
             }
@@ -4300,7 +4317,7 @@ impl<'a> Emitter<'a> {
         self.cur_rule = "<program>".to_string();
         let mut out = Vec::with_capacity(self.var_order.len());
         for (i, (_, vs)) in self.var_order.iter().enumerate() {
-            let n: usize = vs.shape.iter().product::<usize>().max(1);
+            let n: usize = vs.shape.iter().product::<usize>();
             let blk = match &self.blocks[i] {
                 Some(b) => b.clone(),
                 None if self.written_only => continue,

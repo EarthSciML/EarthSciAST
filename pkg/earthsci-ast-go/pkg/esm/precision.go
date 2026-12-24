@@ -3,7 +3,6 @@ package esm
 import (
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // PrecisionSource returns the declared element type or "unspecified" (§11.3.3).
@@ -72,7 +71,7 @@ func unspecifiedKeys(file *ESMFile) []keySite {
 				continue
 			}
 			if sub, ok := decodeSubsystemAs[Model](raw); ok {
-				model(scope+"."+key, pointer+"/subsystems/"+key, &sub)
+				model(scope+"."+key, pointer+"/subsystems/"+escapeJSONPointerSegment(key), &sub)
 			}
 		}
 	}
@@ -94,18 +93,17 @@ func unspecifiedKeys(file *ESMFile) []keySite {
 				continue
 			}
 			if sub, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
-				reactionSystem(scope+"."+key, pointer+"/subsystems/"+key, &sub)
+				reactionSystem(scope+"."+key, pointer+"/subsystems/"+escapeJSONPointerSegment(key), &sub)
 			}
 		}
 	}
-	token := strings.NewReplacer("~", "~0", "/", "~1")
 	for _, name := range sortedKeys(file.Models) {
 		m := file.Models[name]
-		model(name, "/models/"+token.Replace(name), &m)
+		model(name, "/models/"+escapeJSONPointerSegment(name), &m)
 	}
 	for _, name := range sortedKeys(file.ReactionSystems) {
 		rs := file.ReactionSystems[name]
-		reactionSystem(name, "/reaction_systems/"+token.Replace(name), &rs)
+		reactionSystem(name, "/reaction_systems/"+escapeJSONPointerSegment(name), &rs)
 	}
 	var sites []keySite
 	for _, e := range exprs {

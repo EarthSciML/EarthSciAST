@@ -464,6 +464,9 @@ func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, a
 	if node, isNode := asExprNode(frameNode); isNode && node.Op == opAggregate {
 		ranges = node.Ranges
 	}
+	if bad := recurrenceRangeFinding(varName, shown, frameSyms, axis, ranges, file); bad != nil {
+		return true, bad, ""
+	}
 	parts := make([]string, 0, len(frameSyms))
 	for _, sym := range frameSyms {
 		spec, present := ranges[sym]
@@ -475,6 +478,73 @@ func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, a
 	}
 	sort.Strings(sameCell)
 	return true, nil, fmt.Sprintf("%v|%v|%d|%s", frameSyms, parts, axis, strings.Join(sameCell, ","))
+}
+
+// recurrenceRangeFinding checks the declared ranges of a definition that folds
+// along frame axis axis (-1 for none): every output index declares a range, and
+// the recurrence axis is a unit-step ascending interval that starts at 1.
+func recurrenceRangeFinding(varName, shown string, frameSyms []string, axis int, ranges map[string]any, file *ESMFile) *recurrenceFinding {
+	for _, sym := range frameSyms {
+		if ranges[sym] == nil {
+			return &recurrenceFinding{
+				code: codeRecurrenceNotWellfounded,
+				axis: sym,
+				message: fmt.Sprintf("axis '%s' of the recurrence definition of '%s' has no declared "+
+					"range. The sweep's order is read off the frame's ranges, so a recurrence "+
+					"declares one for every output index (esm-spec §4.3.1.1).", sym, shown),
+			}
+		}
+	}
+	if axis < 0 {
+		return nil
+	}
+	sym := frameSyms[axis]
+	defect := recurrenceAxisDefect(ranges[sym], file)
+	if defect == "" {
+		return nil
+	}
+	return &recurrenceFinding{
+		code: codeRecurrenceNotWellfounded,
+		axis: sym,
+		message: fmt.Sprintf("the recurrence axis '%s' of the definition of '%s' %s. A self-read "+
+			"`index(%s, …)` names a position of the array, counted from 1, so a recurrence folds "+
+			"along a range that takes 1, 2, 3, … in order (esm-spec §4.3.1.1).",
+			sym, shown, defect, varName),
+	}
+}
+
+// recurrenceAxisDefect says why spec cannot be the range of a recurrence axis,
+// or "". What the document leaves open is not judged: a name no index set
+// declares, or a bound or step that is not an integer yet.
+func recurrenceAxisDefect(spec any, file *ESMFile) string {
+	switch s := spec.(type) {
+	case []any:
+		if len(s) == 3 {
+			if step, ok := asExactInt64(s[1]); ok && step != 1 {
+				return fmt.Sprintf("has step %d, not 1", step)
+			}
+		}
+	case map[string]any:
+		name, _ := s["from"].(string)
+		if file == nil {
+			return ""
+		}
+		set, declared := file.IndexSets[name]
+		if !declared {
+			return ""
+		}
+		of, _ := s["of"].([]any)
+		if set.Kind == "ragged" || len(of) > 0 {
+			return "has a ragged range, whose length depends on another index"
+		}
+		if set.Kind == "derived" {
+			return "has a derived range, whose members come from data"
+		}
+	}
+	if bounds, resolved := validatorSymbolBounds(spec, file); resolved && bounds.lo != 1 {
+		return fmt.Sprintf("starts at %d, not 1", bounds.lo)
+	}
+	return ""
 }
 
 // checkRecurrenceReadsGroup is the lag analysis: every causal read must be
@@ -827,7 +897,8 @@ func knownAffine(coef, lo, hi int64) structuralAffine {
 // is not affine. The walk itself is syntactic and identical in every binding,
 // or the validator and the evaluator would disagree about which documents are
 // legal: `+` and `-` of any arity, and `*` in which every operand but at most
-// one is a pinned integer, preserve affinity; nothing else does.
+// one is a pinned integer, preserve affinity; nothing else does. A partial sum
+// or product of a node that leaves int64, in operand order, is not affine.
 //
 // Note the asymmetry with the constant part: a variable this checker cannot
 // bound does NOT make the expression non-affine. It contributes coefficient 0
@@ -949,24 +1020,18 @@ func affineWalkNode(node ExprNode, sym string, env map[string]symBounds) (struct
 // when both operands bound theirs; the coefficients always combine exactly. Any
 // result outside int64 makes the expression not affine.
 func affineAdd(a, b structuralAffine, sub bool) (structuralAffine, bool) {
-	bc, blo, bhi := b.coef, b.konst.lo, b.konst.hi
+	combine, blo, bhi := addInt64, b.konst.lo, b.konst.hi
 	if sub {
-		var ok1, ok2, ok3 bool
-		bc, ok1 = negInt64(b.coef)
-		blo, ok2 = negInt64(b.konst.hi)
-		bhi, ok3 = negInt64(b.konst.lo)
-		if !ok1 || (b.konstOK && (!ok2 || !ok3)) {
-			return structuralAffine{}, false
-		}
+		combine, blo, bhi = subInt64, b.konst.hi, b.konst.lo
 	}
-	coef, ok := addInt64(a.coef, bc)
+	coef, ok := combine(a.coef, b.coef)
 	if !ok {
 		return structuralAffine{}, false
 	}
 	out := structuralAffine{coef: coef, konstOK: a.konstOK && b.konstOK}
 	if out.konstOK {
-		lo, ok1 := addInt64(a.konst.lo, blo)
-		hi, ok2 := addInt64(a.konst.hi, bhi)
+		lo, ok1 := combine(a.konst.lo, blo)
+		hi, ok2 := combine(a.konst.hi, bhi)
 		if !ok1 || !ok2 {
 			return structuralAffine{}, false
 		}
@@ -983,11 +1048,12 @@ func addInt64(a, b int64) (int64, bool) {
 	return s, true
 }
 
-func negInt64(a int64) (int64, bool) {
-	if a == math.MinInt64 {
+func subInt64(a, b int64) (int64, bool) {
+	d := a - b
+	if (b < 0 && d < a) || (b > 0 && d > a) {
 		return 0, false
 	}
-	return -a, true
+	return d, true
 }
 
 func mulInt64(a, b int64) (int64, bool) {
@@ -1183,10 +1249,11 @@ func recurrenceGroups(model *Model, file *ESMFile) []map[string]bool {
 		if states[name] {
 			continue
 		}
-		bound := expressionBoundSymbols(rhs)
+		refs := map[string]bool{}
+		collectUnboundReferences(rhs, nil, refs)
 		succ := map[string]bool{}
-		for ref := range FreeVariables(rhs) {
-			if bound[ref] || states[ref] {
+		for ref := range refs {
+			if states[ref] {
 				continue
 			}
 			if _, isDef := defs[ref]; !isDef {

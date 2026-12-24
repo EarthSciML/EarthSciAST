@@ -98,10 +98,9 @@ pub struct DefinitionReads {
     /// expansion reads is captured by it there (read wide, as Julia's
     /// `_tpl_scope_binders`).
     pub binders: BTreeSet<String>,
-    /// The names the body, or a body it references, spells as a bare `index`
-    /// subscript (`index(f, i, j)`): a check that takes every bare subscript
-    /// of an expression for a binder in scope throughout it (as the
-    /// undeclared-name check does) reads these as bound at the site.
+    /// Free names with at least one occurrence outside bare index subscripts.
+    pub value_reads: BTreeSet<String>,
+    /// Bare index subscripts that no enclosing loop binds.
     pub index_subscripts: BTreeSet<String>,
     /// The names the expansion reads as the base of an `index` (`index(a,
     /// …)`): free names, and params whose binding is substituted there (the
@@ -211,7 +210,15 @@ impl Definition {
             let mut out = (reads, ParamBinders::new());
             if let Some(body) = &self.body {
                 let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
-                body_reads(body, &params, registry, None, &mut Vec::new(), &mut out);
+                body_reads(
+                    body,
+                    &params,
+                    registry,
+                    None,
+                    &mut Vec::new(),
+                    &mut out,
+                    false,
+                );
             }
             out.0
         })
@@ -441,6 +448,7 @@ fn body_reads(
     instances: Option<&Instances>,
     bound: &mut Vec<String>,
     result: &mut (DefinitionReads, ParamBinders),
+    subscript: bool,
 ) {
     let (out, param_binders) = result;
     let node = match e {
@@ -456,6 +464,9 @@ fn body_reads(
                     }
                 } else if !n.starts_with('\0') {
                     out.free.insert(n.clone());
+                    if !subscript {
+                        out.value_reads.insert(n.clone());
+                    }
                 }
             }
             return;
@@ -466,7 +477,7 @@ fn body_reads(
     if node.op == "index" {
         out.index_subscripts
             .extend(node.args.iter().skip(1).filter_map(|a| match a {
-                Expr::Variable(s) => Some(s.clone()),
+                Expr::Variable(s) if !bound.contains(s) => Some(s.clone()),
                 _ => None,
             }));
         if let Some(Expr::Variable(base)) = node.args.first()
@@ -497,8 +508,18 @@ fn body_reads(
                         out.free.insert(n.clone());
                     }
                 }
-                out.index_subscripts
-                    .extend(cr.index_subscripts.iter().cloned());
+                out.value_reads.extend(
+                    cr.value_reads
+                        .iter()
+                        .filter(|s| !bound.contains(s))
+                        .cloned(),
+                );
+                out.index_subscripts.extend(
+                    cr.index_subscripts
+                        .iter()
+                        .filter(|s| !bound.contains(s))
+                        .cloned(),
+                );
                 // The callee's index bases, read here: its free ones as they
                 // are, its params through the bare names bound to them.
                 for (set, mine) in [
@@ -528,7 +549,15 @@ fn body_reads(
                         .and_then(|by_param| by_param.get(k))
                         .unwrap_or(&cr.binders);
                     bound.extend(captured.iter().cloned());
-                    body_reads(&r.bindings[k], params, registry, instances, bound, result);
+                    body_reads(
+                        &r.bindings[k],
+                        params,
+                        registry,
+                        instances,
+                        bound,
+                        result,
+                        false,
+                    );
                     bound.truncate(depth);
                 }
             }
@@ -537,13 +566,28 @@ fn body_reads(
             None => r
                 .bindings
                 .values()
-                .for_each(|b| body_reads(b, params, registry, instances, bound, result)),
+                .for_each(|b| body_reads(b, params, registry, instances, bound, result, false)),
         }
         return;
     }
     let depth = bound.len();
     node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
-    node.for_each_child(&mut |c| body_reads(c, params, registry, instances, bound, result));
+    // A param in a subscript is replaced by its binding, so it is no grid index.
+    node.for_each_binder(Binders::GRID_INDICES, |n| {
+        if !params.contains(n) {
+            bound.push(n.to_string());
+        }
+    });
+    if node.op == "index" {
+        node.for_each_child_keyed(&mut |key, c| {
+            let subscript = key.starts_with("args/") && key != "args/0";
+            body_reads(c, params, registry, instances, bound, result, subscript);
+        });
+    } else {
+        node.for_each_child(&mut |c| {
+            body_reads(c, params, registry, instances, bound, result, false)
+        });
+    }
     bound.truncate(depth);
 }
 
@@ -1290,6 +1334,7 @@ impl CallInstance {
                 Some(ops),
                 &mut Vec::new(),
                 &mut out,
+                false,
             );
             out
         })
@@ -1853,6 +1898,61 @@ mod tests {
     }
 
     #[test]
+    fn mixed_subscript_and_scalar_dependency() {
+        let r = reg(json!({
+            "inner": {"params": [], "body": {"op": "+", "args": [
+                "k", {"op": "index", "args": ["A", "k", "i"]}]}},
+            "outer": {"params": [], "body": {"op": "apply_operator", "args": [],
+                "name": "inner", "bindings": {}}}
+        }));
+        let call: Expr = serde_json::from_value(json!({
+            "op": "apply_operator", "args": [], "name": "outer", "bindings": {}
+        }))
+        .unwrap();
+        assert_eq!(
+            crate::structural::referenced_names(&call, &r),
+            HashSet::from(["A".to_string(), "k".to_string()])
+        );
+    }
+
+    #[test]
+    fn makearray_binds_grid_indices_across_regions() {
+        let r = reg(json!({
+            "stencil": {"params": [], "body": {"op": "makearray", "args": [],
+                "regions": [[[1, 1]], [[2, 3]]], "values": [
+                    {"op": "index", "args": ["u", "i"]},
+                    {"op": "index", "args": ["u", {"op": "+", "args": ["i", 1]}]}
+                ]}}
+        }));
+        let reads = r.get("stencil").unwrap().reads(&r);
+        assert_eq!(reads.value_reads.iter().collect::<Vec<_>>(), ["u"]);
+    }
+
+    #[test]
+    fn a_param_in_a_subscript_is_no_grid_index() {
+        let r = reg(json!({
+            "at": {"params": ["p"], "body": {"op": "makearray", "args": [],
+                "regions": [[[1, 3]]], "values": [
+                    {"op": "index", "args": ["u", {"op": "+", "args": ["i", "p"]}]},
+                    {"op": "index", "args": ["u", "p"]},
+                    {"op": "index", "args": ["u", "i"]}
+                ]}}
+        }));
+        let reads = r.get("at").unwrap().reads(&r);
+        assert_eq!(reads.params.iter().collect::<Vec<_>>(), ["p"]);
+        assert_eq!(reads.value_reads.iter().collect::<Vec<_>>(), ["u"]);
+        let call: Expr = serde_json::from_value(json!({
+            "op": "apply_operator", "args": [], "name": "at",
+            "bindings": {"p": {"op": "+", "args": ["k", 1]}}
+        }))
+        .unwrap();
+        assert_eq!(
+            crate::structural::referenced_names(&call, &r),
+            HashSet::from(["k".to_string(), "u".to_string()])
+        );
+    }
+
+    #[test]
     fn reads_instances_and_site_reads() {
         let r = reg(json!({
             "total": {"params": ["v", "S"], "body": {"op": "faq", "args": ["v"], "output_idx": [],
@@ -1870,7 +1970,7 @@ mod tests {
         // `S` is a literal (an index-set name), `w` a free name, `k` a loop symbol.
         assert_eq!(reads.params.iter().collect::<Vec<_>>(), ["v"]);
         assert_eq!(reads.free.iter().collect::<Vec<_>>(), ["w"]);
-        assert!(reads.binders.contains("k") && reads.index_subscripts.contains("k"));
+        assert!(reads.binders.contains("k") && reads.index_subscripts.is_empty());
         let outer = r.get("outer").unwrap().reads(&r);
         assert_eq!(outer.params.iter().collect::<Vec<_>>(), ["a"]);
         assert_eq!(outer.free.iter().collect::<Vec<_>>(), ["w"]);

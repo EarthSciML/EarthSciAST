@@ -959,7 +959,7 @@ function _coerce_reaction_system_subsystems(raw)::OrderedDict{String, ReactionSy
                     "reaction system subsystem '$(name)' is a `{ref}` include, which " *
                         "is not supported: a reaction-system subsystem must be inline " *
                         "(esm-schema.json ReactionSystem.subsystems oneOf arm 1)";
-                    path = "/subsystems/$(name)/ref"
+                    path = _pointer("", "subsystems", name, "ref")
                 )
             )
         end

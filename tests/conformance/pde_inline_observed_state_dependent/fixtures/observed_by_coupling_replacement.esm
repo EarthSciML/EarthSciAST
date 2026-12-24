@@ -1,0 +1,236 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "observed_by_coupling_replacement",
+    "description": "\u00a76.6.5 inline-test assertions on array observeds that only a `couple` `replacement` defines as asserted (esm-libraries-spec \u00a74.7.5 step 3). `A.y` has no equation of its own and becomes `B.b * B.c`, which moves with the state `B.c`; the authored indexed definition `A.w[i] ~ 9*i` is replaced by `B.b + 10`, which is state-free. With `b = [1, 2, 3]` and `c = 1 + t`: at t = 1, `y = [2, 4, 6]` and `w = [11, 12, 13]`. `D(z) = y[3] + w[1] = 3*(1 + t) + 11` from 0, so z(1) = 3 + 3/2 + 11 = 15.5; it is linear in t, so every pinned solver family integrates it exactly."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "description": "no equation here: the coupling defines it, y[i] = b[i]*c"
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "description": "authored as 9*i; the coupling replaces it, w[i] = b[i] + 10"
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "state, reads one element of each"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              "i"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                9.0,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "y",
+                  3
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "w",
+                  1
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "observed_by_coupling_replacement",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-11
+          },
+          "assertions": [
+            {
+              "variable": "y",
+              "time": 1.0,
+              "expected": 6.0,
+              "coords": {
+                "x": 3
+              }
+            },
+            {
+              "variable": "y",
+              "time": 1.0,
+              "expected": 6.0,
+              "reduce": "max"
+            },
+            {
+              "variable": "y",
+              "time": 1.0,
+              "expected": 2.0,
+              "reduce": "min"
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "expected": 12.0,
+              "coords": {
+                "x": 2
+              }
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "expected": 12.0,
+              "reduce": "mean"
+            },
+            {
+              "variable": "z",
+              "time": 1.0,
+              "expected": 15.5
+            }
+          ]
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "description": "state-free, b[i] = i"
+        },
+        "c": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "state, c = 1 + t"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": "i"
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "B",
+        "A"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "B.b",
+            "to": "A.y",
+            "transform": "replacement",
+            "expression": {
+              "op": "*",
+              "args": [
+                "B.b",
+                "B.c"
+              ]
+            }
+          },
+          {
+            "from": "B.b",
+            "to": "A.w",
+            "transform": "replacement",
+            "expression": {
+              "op": "+",
+              "args": [
+                "B.b",
+                10.0
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

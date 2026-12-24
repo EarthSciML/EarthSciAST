@@ -246,12 +246,12 @@ impl GBuilder {
             .all(|(j, &a)| a as usize == nd - k + j)
             && !self.micro.iter().any(|m| matches!(m, MicroOp::Scan { .. }));
         let (n_inner, trail) = if leading {
-            (src_shape[k..].iter().product::<usize>().max(1), 1)
+            (src_shape[k..].iter().product::<usize>(), 1)
         } else if trailing
             && (1..=MAX_FUSED_TRAIL).contains(&src_shape[nd - k..].iter().product::<usize>())
         {
             (
-                src_shape[..nd - k].iter().product::<usize>().max(1),
+                src_shape[..nd - k].iter().product::<usize>(),
                 src_shape[nd - k..].iter().product::<usize>(),
             )
         } else {
@@ -411,6 +411,8 @@ impl GBuilder {
                     None
                 }
             }
+            Operand::Const(d) => (prog.tables.const_data[*d as usize].shape == self.shape)
+                .then(|| self.aligned(SrcRef::Const(*d))),
         }
     }
 
@@ -509,7 +511,7 @@ impl GBuilder {
         prog: &TapeProgram,
     ) -> bool {
         let resolved = match idx {
-            Operand::Slot(_) | Operand::State(_) => self.resolve(idx, prog),
+            Operand::Slot(_) | Operand::State(_) | Operand::Const(_) => self.resolve(idx, prog),
             _ => None,
         };
         // A subscript the group computes itself: read through a `Load`
@@ -784,7 +786,7 @@ fn is_identity_fold(shape: &[usize], geom: &ShiftedGeom) -> bool {
         return false;
     }
     let sched = build_schedule(shape, std::slice::from_ref(geom));
-    let n_elems: usize = shape.iter().product::<usize>().max(1);
+    let n_elems: usize = shape.iter().product::<usize>();
     match &sched.nodes[..] {
         [RunNode::Run(r)] => r.out_off == 0 && r.len as usize == n_elems && r.in_off[..] == [0],
         _ => false,
@@ -799,7 +801,7 @@ fn is_identity_fold(shape: &[usize], geom: &ShiftedGeom) -> bool {
 /// schedule: a regular row pattern is one node of it however many rows it
 /// covers, but each row is still one dispatch.
 fn fold_runs_acceptable(shape: &[usize], geom: &ShiftedGeom) -> bool {
-    let n_elems: usize = shape.iter().product::<usize>().max(1);
+    let n_elems: usize = shape.iter().product::<usize>();
     let runs = build_schedule(shape, std::slice::from_ref(geom)).n_runs;
     runs <= 8 || n_elems / runs >= 64
 }
@@ -1140,7 +1142,7 @@ fn repeat(
 /// the schedule is built once per interval (not per row) and repeated, and
 /// its size is set by the number of intervals, not by the box's extents.
 fn build_schedule(shape: &[usize], shifted: &[ShiftedGeom]) -> RunSchedule {
-    let n_elems: usize = shape.iter().product::<usize>().max(1);
+    let n_elems: usize = shape.iter().product::<usize>();
     if shifted.is_empty() {
         return RunSchedule::whole(n_elems);
     }
@@ -2003,12 +2005,15 @@ pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
         let fs = &mut prog.fused[*spec as usize];
         let n_elems = fs.n_elems();
         for inp in &mut fs.inputs {
-            let SrcRef::Slot(s) = inp.src else {
-                continue;
+            // A constant payload never changes: primed like a setup slot.
+            let ready = match inp.src {
+                SrcRef::Slot(s) => primed[s as usize],
+                SrcRef::Const(_) => true,
+                SrcRef::State(_) => false,
             };
             if let Some(g) = inp.gather.as_deref_mut()
                 && g.whole
-                && primed[s as usize]
+                && ready
                 && n_elems <= remaining
                 && !g.invariant
             {
@@ -2502,7 +2507,7 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
     // Step 4b histograms (pre-superop, while the program is SSA): single-use
     // producer→consumer adjacency and maximal arith chain lengths, weighted by
     // the group's element count (= per-RHS element-op cost).
-    let n_elems: usize = shape.iter().product::<usize>().max(1);
+    let n_elems: usize = shape.iter().product::<usize>();
     {
         let uses = ssa_uses(&micro, &outputs);
         for i in 0..micro.len().saturating_sub(1) {
@@ -2908,6 +2913,7 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
                     let d = &prog.tables.slots[*s as usize];
                     d.scalar || d.shape == out_desc.shape
                 }
+                Operand::Const(d) => prog.tables.const_data[*d as usize].shape == out_desc.shape,
                 _ => true,
             };
             if let Some(fold) = folded_index_of(spec_ref)
@@ -3066,7 +3072,7 @@ mod run_schedule_tests {
     /// materialized, then sorted and coalesced. The built schedule, expanded,
     /// must reproduce it run for run.
     fn reference_build_runs(shape: &[usize], shifted: &[ShiftedGeom]) -> Vec<FusedRun> {
-        let n_elems: usize = shape.iter().product::<usize>().max(1);
+        let n_elems: usize = shape.iter().product::<usize>();
         if shifted.is_empty() {
             return vec![FusedRun {
                 out_off: 0,
@@ -3388,7 +3394,7 @@ mod run_schedule_tests {
             // The fold test, per input, against the rule it states.
             for g in &shifted {
                 let runs = reference_build_runs(&shape, std::slice::from_ref(g)).len();
-                let n_elems: usize = shape.iter().product::<usize>().max(1);
+                let n_elems: usize = shape.iter().product::<usize>();
                 assert_eq!(
                     fold_runs_acceptable(&shape, g),
                     runs <= 8 || n_elems / runs >= 64,

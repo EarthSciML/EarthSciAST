@@ -22,6 +22,7 @@ def usage : String :=
   "  flatten <document.esm>       flatten a supported scalar document\n" ++
   "  static-assertions <doc.esm> <model> evaluate requested static assertions (JSON on stdin)\n" ++
   "  static-assertions-jsonl <model> evaluate static assertions for a stream of ESM documents\n" ++
+  "  recurrences                report the recurrences of the ESM documents in a JSON array on stdin\n" ++
   "  units <unit_verdicts.json> resolve every unit string in a unit-registry golden\n" ++
   "  expressions <fixture.json> … parse and emit bare expressions for property-corpus conformance\n" ++
   "  canon <doc.esm>              print a document in canonical form (compact JSON)\n" ++
@@ -42,6 +43,7 @@ def main (args : List String) : IO UInt32 := do
   | "flatten" :: rest => Adapter.Flatten.main rest
   | "static-assertions" :: rest => Adapter.Static.main rest
   | "static-assertions-jsonl" :: rest => Adapter.Static.batch rest
+  | "recurrences" :: rest => Adapter.Static.recurrences rest
   | "units" :: rest => Adapter.Units.main rest
   | "expressions" :: rest => Adapter.Expressions.main rest
   | "doc-round-trip" :: rest => Adapter.Doc.roundTrip rest

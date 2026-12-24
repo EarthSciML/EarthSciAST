@@ -372,8 +372,8 @@ shared traversal.
 # binders, not references to enclosing-scope variables.
 #
 # NOT the same set as validation/references.jl's `_bound_index_symbols`, deliberately: that
-# checker additionally credits subscript-position index names
-# (`index(u, i+1)`) and `bindings` KEYS (template formal parameters — the table's `binds_scope`
+# checker additionally credits bare subscripts (`index(u, i)`), a `makearray`'s
+# grid indices and `bindings` KEYS (template formal parameters — the table's `binds_scope`
 # flag) into reference-check scope, because validation answers "could this
 # name legally appear here?" while this helper answers the narrower
 # "does THIS node bind this symbol for `free_variables` subtraction?".

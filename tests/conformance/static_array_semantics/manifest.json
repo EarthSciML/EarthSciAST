@@ -316,6 +316,34 @@
    "named_exclusions": []
   },
   {
+   "id": "one_cell_elementwise_operands",
+   "path": "fixtures/one_cell_elementwise_operands.esm",
+   "model": "OneCell",
+   "golden": "golden/one_cell_elementwise_operands.json",
+   "tags": [
+    "static",
+    "gather",
+    "elementwise",
+    "one-cell"
+   ],
+   "note": "An elementwise result over index sets of size 1 is an array of one cell, read by a computed subscript, a transpose and a reshape as a larger one is.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
    "id": "static_rank2_elementwise_gather",
    "path": "fixtures/static_rank2_elementwise_gather.esm",
    "model": "RankTwoElementwiseGather",

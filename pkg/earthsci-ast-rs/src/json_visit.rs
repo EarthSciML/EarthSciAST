@@ -49,6 +49,16 @@ impl fmt::Display for JsonPath<'_> {
     }
 }
 
+/// Escape one JSON Pointer reference token (RFC 6901).
+pub(crate) fn pointer_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// The key one JSON Pointer reference token names: the inverse of [`pointer_token`].
+pub(crate) fn unescape_pointer_token(token: &str) -> String {
+    token.replace("~1", "/").replace("~0", "~")
+}
+
 impl JsonPath<'_> {
     /// The RFC 6901 JSON pointer of this path: each key escaped (`~` → `~0`,
     /// `/` → `~1`), unlike [`fmt::Display`], which prints raw keys.
@@ -56,11 +66,7 @@ impl JsonPath<'_> {
         match self {
             JsonPath::Root(prefix) => (*prefix).to_string(),
             JsonPath::Key(parent, k) => {
-                format!(
-                    "{}/{}",
-                    parent.pointer(),
-                    crate::inline_test_checks::pointer_token(k)
-                )
+                format!("{}/{}", parent.pointer(), pointer_token(k))
             }
             JsonPath::Index(parent, i) => format!("{}/{i}", parent.pointer()),
         }
