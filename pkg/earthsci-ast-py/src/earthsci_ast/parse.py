@@ -2246,19 +2246,30 @@ def _apply_edge_lift(
     lifted_siblings: frozenset[str] = frozenset(),
     self_name: str | None = None,
 ) -> Model | ReactionSystem:
-    """Lift the resolved component and give the host's fixpoint its lifted AST."""
+    """Lift the resolved component and give the host's fixpoint its lifted AST.
+
+    The lifted component holds no reference of its own. It keeps the definitions
+    a transform it receives reads (esm-spec §10.4, :data:`_RECEIVED`)."""
     if LIFT_OVER_KEY not in edge:
         return component
 
+    from .lower_expression_templates import mounted_registries
     from .serialize import _serialize_data_source, _serialize_subsystem
 
     raw = _serialize_subsystem(component)
+    form = getattr(component, _MOUNTED_FORM_ATTR, None)
+    operators = form.get("operators") if isinstance(form, dict) else None
     enclosing = _ENCLOSING_RENAMES.get()
     if edge.get("index_set_rename") or enclosing:
         # Lifting edges defer rename until the leaf's own mounts have merged
         # their axes and sources. The same substitution rewrites those too.
         sources = {key: _serialize_data_source(ds) for key, ds in parsed.data_sources.items()}
-        resolved = {"component": raw, "index_sets": parsed.index_sets, "data_sources": sources}
+        resolved = {
+            "component": raw,
+            "operators": operators,
+            "index_sets": parsed.index_sets,
+            "data_sources": sources,
+        }
         _apply_edge_renames(resolved, edge, enclosing, pointer)
         parsed.index_sets = resolved["index_sets"]
         for key, source in sources.items():
@@ -2286,7 +2297,11 @@ def _apply_edge_lift(
     )
     lifted = parse_component(raw)
     lifted.name = component.name
-    setattr(lifted, _MOUNTED_FORM_ATTR, _DeferredForm(lambda: raw))
+    if operators:
+        raw["operators"] = operators
+        received = _RECEIVED.get()
+        mounted_registries({"models": {"": raw}}, received.expressions(), received.library)
+    setattr(lifted, _MOUNTED_FORM_ATTR, raw if "operators" in raw else _DeferredForm(lambda: raw))
     return lifted
 
 
@@ -2869,15 +2884,15 @@ def _resolve_subsystems_generic(
                 # component's registry (esm-spec §9.6.4 rule 1).
                 with _receiving(received):
                     _attach_mounted_template_form(templates, parsed, resolved)
-                resolved_subsystems[sub_name] = _apply_edge_lift(
-                    resolved,
-                    sub_value,
-                    parsed,
-                    host_index_sets,
-                    root_env,
-                    mount_pointer,
-                    lifted_siblings,
-                )
+                    resolved_subsystems[sub_name] = _apply_edge_lift(
+                        resolved,
+                        sub_value,
+                        parsed,
+                        host_index_sets,
+                        root_env,
+                        mount_pointer,
+                        lifted_siblings,
+                    )
                 if registry is not None:
                     _merge_subsystem_index_sets(registry, parsed.index_sets, ref_str, root_env)
                 # esm-spec §4.7 "A mounted document's data sources", at this

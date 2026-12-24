@@ -262,7 +262,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // by the component's own dotted name, the lift reading through references, an
     // elementwise application in a derivative and one that cannot be lifted, and
     // a transform a mount receives; plus six for derivatives written per element
-    // that an `operator_compose` merges, and six for transforms that alone use a
+    // that an `operator_compose` merges, and seven for transforms that alone use a
     // definition of the component they feed; plus five for definitions written
     // per element that an `operator_compose` adds, and seven for the
     // `operator_imports` of an inline subsystem; plus seventeen for a subsystem
@@ -273,7 +273,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // a stencil read outside it, plus a cover by a falling range and one the
     // check does not read, definitions composed region by region, and two mounts
     // whose axis renames reach a component mounted inside them.
-    expect(corpus.cases.length).toBe(146)
+    expect(corpus.cases.length).toBe(147)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

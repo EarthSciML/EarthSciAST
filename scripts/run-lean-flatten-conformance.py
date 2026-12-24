@@ -844,6 +844,10 @@ UNSCORED_CASES = {
         "unsupported_construct",
         "a `couple` equation written element by element is not modelled",
     ),
+    "transform_uses_a_lifted_mount": (
+        "unsupported_construct",
+        "`lift_over` at a mount is not modelled",
+    ),
 }
 UNSCORED_WIRE_CASES = {
     "template_time_derivative_unanswered": (

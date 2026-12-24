@@ -13380,6 +13380,209 @@
       "lifted_shapes": {}
     },
     {
+      "id": "transform_uses_a_lifted_mount",
+      "tier": "coupled",
+      "fixture": "conformance/expression_templates/coupling_transform_mounted_receiver/mounted_lifted.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Sink.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        },
+        {
+          "name": "Outer.Sink.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Outer.Sink"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Src.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 4.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        },
+        {
+          "name": "Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        },
+        {
+          "name": "Outer.Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Outer.Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        },
+        {
+          "name": "Outer.Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Outer.Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Sink.u", "_p0"]}], "wrt": "t"}, "ranges": {"_p0": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Sink.F_in", "_p0"]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Sink.F_in", "_p0"]}, "ranges": {"_p0": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.F_in",
+          "rhs": {"op": "*", "args": [2, "Src.F"]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Src.F"]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Outer.Sink.u", "_p0"]}], "wrt": "t"}, "ranges": {"_p0": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Outer.Sink.F_in", "_p0"]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "Outer.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Outer.Sink.F_in", "_p0"]}, "ranges": {"_p0": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "Outer.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Outer.Sink.F_in",
+          "rhs": {"op": "*", "args": [2, "Src.F"]},
+          "source_system": "Outer",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Src.F"]},
+              "origins": [
+                {
+                  "coupling": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Sink",
+          "Outer"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Sink.F_in, transform=expression)",
+          "variable_map(Src.F -> Outer.Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [
+        "Sink.twice",
+        "Outer.twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "transform_uses_a_mounted_reaction_system",
       "tier": "coupled",
       "fixture": "conformance/expression_templates/coupling_transform_mounted_receiver/mounted_reactions.esm",

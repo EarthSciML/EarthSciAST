@@ -1256,8 +1256,15 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 			if form.section == "subsystems" {
 				self = ""
 			}
+			operators, declared := component["operators"]
 			if err := applyMountLiftOver(component, liftAxes, leafAxes, host, edgeLabel, self); err != nil {
 				return err
+			}
+			// The lift expands the component's own references; a transform it
+			// receives still reads its definitions (esm-spec §10.4).
+			if declared {
+				component["operators"] = operators
+				mountedRegistries(view, received(key))
 			}
 			if err := mergeSubsystemIndexSets(registry, view, ref, rootEnv); err != nil {
 				return err

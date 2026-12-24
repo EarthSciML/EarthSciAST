@@ -69,6 +69,8 @@ shows what the mount kept:
 
 * `mounted.esm`: the transform finds `twice`, `half_rule` fires in it, and
   `unused` is dropped. `Sink.F_in = 2*4 + 0.5*3 = 9.5`;
+* `mounted_lifted.esm`: the receiver is mounted with `lift_over`, at the top level
+  and as a subsystem. `F_in = 2*4 = 8` in every cell;
 * `mounted_reactions.esm`: the receiver is a mounted reaction system;
 * `mounted_assembly.esm`: the receiving parameter is in a mount below the
   mounted component;

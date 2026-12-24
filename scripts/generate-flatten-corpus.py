@@ -517,14 +517,16 @@ CASES: list[tuple[str, str, str]] = [
     ),
     # The same where only the transform uses the definitions: imported by the
     # mounted file, and written inline; declared by it beside one nothing uses,
-    # which is dropped; by a mounted reaction system; by a mount below a mounted
-    # component; and from a coupling library's edge.
+    # which is dropped; by a lifted mount in either form; by a mounted reaction
+    # system; by a mount below a mounted component; and from a coupling library's
+    # edge.
     *[
         ("coupled", f"transform_{case_id}", f"conformance/expression_templates/{path}.esm")
         for case_id, path in (
             ("uses_an_import", "coupling_transform_rule_and_import/fixture"),
             ("uses_a_mounted_import", "coupling_transform_rule_and_import/mounted"),
             ("uses_a_mounted_definition", "coupling_transform_mounted_receiver/mounted"),
+            ("uses_a_lifted_mount", "coupling_transform_mounted_receiver/mounted_lifted"),
             (
                 "uses_a_mounted_reaction_system",
                 "coupling_transform_mounted_receiver/mounted_reactions",

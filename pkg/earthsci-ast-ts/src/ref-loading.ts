@@ -710,6 +710,28 @@ function mountedRegistries(
   return doc
 }
 
+/** What {@link applyMountLiftOver} takes after the component and its edge. */
+type LiftArguments =
+  Parameters<typeof applyMountLiftOver> extends [unknown, unknown, ...infer Rest] ? Rest : never
+
+/**
+ * {@link applyMountLiftOver} on a mounted component. The lift expands the
+ * component's own references; it keeps the definitions a coupling transform it
+ * receives still reads (esm-spec §10.4).
+ */
+function liftMounted(
+  component: unknown,
+  received: ReceivedTransforms,
+  edge: { lift_over?: unknown },
+  ...lift: LiftArguments
+): void {
+  const operators = isPlainObject(component) ? component.operators : undefined
+  applyMountLiftOver(component, edge, ...lift)
+  if (!Object.hasOwn(edge, 'lift_over') || operators === undefined) return
+  ;(component as Record<string, unknown>).operators = operators
+  mountedRegistries({ models: { mounted: component } }, received)
+}
+
 /** A plain JSON object (not an array, not null). */
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -1710,8 +1732,9 @@ function inlineTopLevelRef(
       // leaf's document-scoped axes join this document's registry, so the
       // assembly may shape its coupling over them without redeclaring them.
       const resolved = extractTopLevelComponent(form, parsed, edge, ref, pointer)
-      applyMountLiftOver(
+      liftMounted(
         resolved,
+        meta.received(name),
         edge,
         parsed.index_sets,
         hostIndexSets,
@@ -2150,8 +2173,9 @@ function resolveModelRefs(
       assertSingleTopLevelSystem(parsed, ref, subPointer)
       const resolved = Object.values(parsed.models ?? {})[0]
       if (resolved !== undefined) {
-        applyMountLiftOver(
+        liftMounted(
           resolved,
+          meta.received(subName),
           edge,
           parsed.index_sets,
           hostIndexSets,
@@ -2229,8 +2253,9 @@ function resolveReactionSystemRefs(
         const firstEntry = Object.entries(parsed.reaction_systems)[0]
         if (firstEntry) {
           const resolvedRs = firstEntry[1]
-          applyMountLiftOver(
+          liftMounted(
             resolvedRs,
+            meta.received(subName),
             edge,
             parsed.index_sets,
             hostIndexSets,
