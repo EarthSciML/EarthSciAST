@@ -540,7 +540,10 @@ func jsonEqual(a, b any) bool {
 // leaf — a metavariable captures it whole, and any other pattern node sees it
 // only as the literal its instance binds in a structural position (and never
 // matches an operand-position parameter).
-func matchPattern(pattern, node any, params map[string]struct{}, bindings map[string]any, bv *bodyView) bool {
+//
+// `loops` records the metavariables captured as a loop index: one of `bound`,
+// the loop symbols in scope at `node` (nil when no caller reads them).
+func matchPattern(pattern, node any, params map[string]struct{}, bindings map[string]any, bv *bodyView, bound nameSet, loops nameSet) bool {
 	if ns, ok := node.(string); ok && bv.isParam(ns) {
 		ps, pIsStr := pattern.(string)
 		_, pIsMeta := params[ps]
@@ -549,7 +552,7 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 			if !has {
 				return false
 			}
-			return matchPattern(pattern, lit, params, bindings, nil)
+			return matchPattern(pattern, lit, params, bindings, nil, nil, loops)
 		}
 	}
 	if pb, ok := pattern.(bool); ok {
@@ -558,6 +561,9 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 	}
 	if ps, ok := pattern.(string); ok {
 		if _, isParam := params[ps]; isParam {
+			if name, isName := node.(string); isName && bound[name] {
+				loops[ps] = true
+			}
 			if existing, seen := bindings[ps]; seen {
 				return jsonEqual(existing, node)
 			}
@@ -580,7 +586,7 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 			return false
 		}
 		for i := range pa {
-			if !matchPattern(pa[i], na[i], params, bindings, bv) {
+			if !matchPattern(pa[i], na[i], params, bindings, bv, bound, loops) {
 				return false
 			}
 		}
@@ -591,12 +597,13 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 		if !ok {
 			return false
 		}
+		inner := namesBoundIn(nm, bound, bv)
 		for k, pv := range pm {
 			nv, present := nm[k]
 			if !present {
 				return false
 			}
-			if !matchPattern(pv, nv, params, bindings, bv) {
+			if !matchPattern(pv, nv, params, bindings, bv, inner, loops) {
 				return false
 			}
 		}
@@ -610,6 +617,89 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 // Static match-scoping constraints (`where`, esm-spec §9.6.1;
 // docs/rfcs/match-pattern-scoping-constraints.md)
 // ---------------------------------------------------------------------------
+
+// nameSet is a set of names; the nil set is empty.
+type nameSet map[string]bool
+
+// namesBoundIn is `bound` with the loop symbols `node` binds for its children
+// (esm-spec §4.3, "Shadowing"). A `ranges` key is no substitution site
+// (§9.6.1), so in the body `bv` views one spelled as a parameter does not bind
+// that parameter.
+func namesBoundIn(node map[string]any, bound nameSet, bv *bodyView) nameSet {
+	var names []string
+	if idx, ok := node["output_idx"].([]any); ok {
+		for _, x := range idx {
+			if s, ok := x.(string); ok {
+				names = append(names, s)
+			}
+		}
+	}
+	if ranges, ok := node["ranges"].(map[string]any); ok {
+		for k := range ranges {
+			if !bv.isParam(k) {
+				names = append(names, k)
+			}
+		}
+	}
+	if v, ok := node["var"].(string); ok && node["op"] == "integral" {
+		names = append(names, v)
+	}
+	if len(names) == 0 {
+		return bound
+	}
+	inner := make(nameSet, len(bound)+len(names))
+	for s := range bound {
+		inner[s] = true
+	}
+	for _, s := range names {
+		inner[s] = true
+	}
+	return inner
+}
+
+// loopScopes maps each object of a tree to the loop symbols in scope there,
+// keyed as rewriteMemo is. A document tree holds each object once.
+type loopScopes map[uintptr]nameSet
+
+// loopScopes is loopSymbolsInScope for a component where a `where` can read
+// them, nil for any other.
+func (L *lowering) loopScopes(tree any, bv *bodyView) loopScopes {
+	if !L.constrained {
+		return nil
+	}
+	return loopSymbolsInScope(tree, bv)
+}
+
+// loopSymbolsInScope records the loop symbols in scope at each object of `tree`
+// that is below a binder. A `faq` on the left-hand side of an equation binds
+// its symbols over the right-hand side too (esm-spec §4.3). Mirrors the Julia
+// `_loop_symbols_in_scope`.
+func loopSymbolsInScope(tree any, bv *bodyView) loopScopes {
+	scopes := loopScopes{}
+	var walk func(x any, bound nameSet)
+	walk = func(x any, bound nameSet) {
+		switch n := x.(type) {
+		case []any:
+			for _, c := range n {
+				walk(c, bound)
+			}
+		case map[string]any:
+			if len(bound) > 0 {
+				scopes[mapPtr(n)] = bound
+			}
+			inner := namesBoundIn(n, bound, bv)
+			for k, c := range n {
+				if lhs, ok := n["lhs"].(map[string]any); ok && k == "rhs" {
+					walk(c, namesBoundIn(lhs, inner, bv))
+				} else {
+					walk(c, inner)
+				}
+			}
+		}
+	}
+	walk(tree, nil)
+	return scopes
+}
 
 // componentShapeEnv is the static shape environment of one component: every
 // declared variable name mapped to its declared `shape` (ordered index-set
@@ -674,7 +764,9 @@ func strSliceEqual(a, b []string) bool {
 // equals the required list exactly (same names, same order). Everything else — a
 // compound sub-AST, a numeric literal, a scalar-field-bound literal, a scoped
 // (`System.var`) reference, an undeclared name, a scalar variable, or a param
-// that never bound — fails the constraint. The judgment is deliberately
+// that never bound — fails the constraint, and so does a param of `loops`,
+// those the match bound to a loop index (esm-spec §4.3, "Shadowing"). The
+// judgment is deliberately
 // syntactic and conservative: no shape inference over compound expressions, so
 // eligibility depends only on declarations and is byte-identical across
 // bindings.
@@ -682,7 +774,7 @@ func strSliceEqual(a, b []string) bool {
 // Inside a template body (`bv` non-nil) a captured value that is one of the
 // body's parameters satisfies a constraint iff its instance binds a bare
 // variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
-func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEnv map[string][]string, bv *bodyView) bool {
+func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEnv map[string][]string, bv *bodyView, loops nameSet) bool {
 	if whereC == nil {
 		return true
 	}
@@ -692,7 +784,7 @@ func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEn
 			return false
 		}
 		bs, ok := b.(string)
-		if !ok {
+		if !ok || loops[p] {
 			return false
 		}
 		if bv.isParam(bs) {
@@ -924,6 +1016,9 @@ type lowering struct {
 	// home the innermost owner of the definitions in scope here.
 	path, home string
 	shapeEnv   map[string][]string
+	// constrained reports whether any definition carries a `where`. Without
+	// one, declarations and the loop symbols that shadow them do not matter.
+	constrained bool
 	// at builds the context with the given path and home. It is nil when every
 	// site below the component resolves alike.
 	at    func(path, home string) (*lowering, error)
@@ -1064,17 +1159,18 @@ type rewriteMemoEntry struct {
 // descends into the values of its `bindings`, which are expressions of the
 // call site. `bv` is the template-body view when `node` is a template body
 // being rewritten for one instance (§9.6.4 rule 3), nil at a component's
-// expression positions. `last` records the name of the last rule that fired.
+// expression positions, and `scopes` holds the loop symbols in scope at each of
+// its objects. `last` records the name of the last rule that fired.
 //
 // The pass is IDENTITY-PRESERVING (returns the same map/slice when no rewrite
 // fired at or below it — the returned bool doubles as "result is a new
 // object") and memoized by pointer identity. Mirrors the Julia `_rewrite_pass`.
-func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, memo rewriteMemo) (any, bool) {
+func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, scopes loopScopes, memo rewriteMemo) (any, bool) {
 	switch n := node.(type) {
 	case []any:
 		var out []any
 		for i, c := range n {
-			nc, ch := rewritePass(c, L, pass, last, bv, memo)
+			nc, ch := rewritePass(c, L, pass, last, bv, scopes, memo)
 			if ch && out == nil {
 				out = make([]any, len(n))
 				copy(out, n[:i])
@@ -1101,7 +1197,7 @@ func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, me
 			}
 			var nb map[string]any
 			for _, bk := range sortedKeys(b) {
-				nv, ch := rewritePass(b[bk], L, pass, last, bv, memo)
+				nv, ch := rewritePass(b[bk], L, pass, last, bv, scopes, memo)
 				if ch {
 					if nb == nil {
 						nb = cloneMapAny(b)
@@ -1122,7 +1218,7 @@ func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, me
 			memo[key] = rewriteMemoEntry{out: nn, changed: true}
 			return nn, true
 		}
-		if rule, bindings := selectDefinition(L, n, op, bv); rule != nil {
+		if rule, bindings := selectDefinition(L, n, op, bv, scopes[key]); rule != nil {
 			*last = rule.name
 			r := ruleReference(rule, bindings)
 			if rm, ok := r.(map[string]any); ok && isApplyMap(rm) {
@@ -1134,7 +1230,7 @@ func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, me
 		// No rule fired here — descend into children.
 		var out map[string]any
 		for _, k := range sortedKeys(n) {
-			nv, ch := rewritePass(n[k], L, pass, last, bv, memo)
+			nv, ch := rewritePass(n[k], L, pass, last, bv, scopes, memo)
 			if ch {
 				if out == nil {
 					out = cloneMapAny(n)
@@ -1165,7 +1261,7 @@ func rewriteToFixpoint(node any, L *lowering, scope string, bv *bodyView) (any, 
 	current := node
 	for pass := 1; pass <= MaxRewritePasses+1; pass++ {
 		// Fresh memo per pass: a node's rewrite result is pass-local.
-		next, changed := rewritePass(current, L, pass, &last, bv, rewriteMemo{})
+		next, changed := rewritePass(current, L, pass, &last, bv, L.loopScopes(current, bv), rewriteMemo{})
 		current = next
 		if !changed {
 			return current, pass - 1, nil // fixpoint reached
@@ -1703,6 +1799,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			if orders != nil {
 				order = orders["/"+kind+"/"+cname+"/operators"]
 			}
+			constrained := anyWhere(tplMap)
 			byPath := map[[2]string]*lowering{}
 			depth := map[uintptr]depthRec{}
 			var at func(path, home string) (*lowering, error)
@@ -1718,7 +1815,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 				// One depth record per component: rule 3 reads it to tell the
 				// references a firing wrote.
 				Lp.enums, Lp.scope, Lp.depth = enums, cscope, depth
-				Lp.mounted, Lp.path, Lp.at = mounted, path, at
+				Lp.mounted, Lp.path, Lp.at, Lp.constrained = mounted, path, at, constrained
 				Lp.shapeEnv = componentShapeEnv(subsystemAt(compObj, path))
 				byPath[key] = Lp
 				return Lp, nil
@@ -1727,7 +1824,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			if err != nil {
 				return err
 			}
-			if owners == nil && !anyWhere(tplMap) {
+			if owners == nil && !constrained {
 				L.at = nil
 			}
 			// Outermost-first, priority-ordered, bounded-fixpoint rewrite per

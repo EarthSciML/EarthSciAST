@@ -91,7 +91,10 @@ import {
   deepEqual,
   isReferenceOnly,
   definitionDefines,
+  type LoopSymbols,
+  loopSymbolsInScope,
   matchPattern,
+  NO_LOOPS,
   matchRootOp,
   onlyOpArgs,
   substituteBindings,
@@ -305,20 +308,22 @@ function componentShapeEnv(comp: Record<string, unknown>): ShapeEnv {
  * string naming an entry of `shapeEnv` whose declared shape equals the required
  * list exactly (same names, same order). Everything else — a compound sub-AST, a
  * numeric literal, a scalar-field-bound literal, a scoped reference, an
- * undeclared name, a scalar variable, or a param that never bound — fails. The
- * judgment is deliberately syntactic and conservative: no shape inference over
+ * undeclared name, a scalar variable, or a param that never bound — fails, and
+ * so does a param of `loops`, those the match bound to a loop index (esm-spec
+ * §4.3, "Shadowing"). The judgment is deliberately syntactic and conservative: no shape inference over
  * compound expressions, so eligibility is byte-identical across bindings.
  */
 function whereSatisfied(
   whereC: Record<string, string[]> | null,
   bindings: Record<string, Json>,
   shapeEnv: ShapeEnv,
-  bv?: BodyView,
+  bv: BodyView | undefined,
+  loops: LoopSymbols,
 ): boolean {
   if (whereC === null) return true
   for (const [p, req] of Object.entries(whereC)) {
     const b = Object.prototype.hasOwnProperty.call(bindings, p) ? bindings[p] : undefined
-    if (typeof b !== 'string') return false
+    if (typeof b !== 'string' || loops.has(p)) return false
     // A template-body parameter satisfies it iff its instance binds a bare
     // variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
     if (bv !== undefined && bv.params.has(b)) {
@@ -956,6 +961,11 @@ interface Lowering {
   enums: unknown
   scope: string
   depth: Map<object, number>
+  /**
+   * {@link loopSymbolsInScope}, or no scopes where no definition carries a
+   * `where` to read them.
+   */
+  loopScopes: typeof loopSymbolsInScope
 }
 
 /**
@@ -988,7 +998,8 @@ function ruleReference(rule: MatchRule, captured: Record<string, Json>): Json {
  * pass. At a reference — authored or written — no pattern matches (§9.6.4
  * rule 4), but the walk descends into the values of its `bindings`. `bv` is the
  * template-body view when `node` is a body rewritten for one instance (§9.6.4
- * rule 3). Mirrors the Julia reference `_rewrite_pass`.
+ * rule 3), and `scopes` holds the loop symbols in scope at each of its objects.
+ * Mirrors the Julia reference `_rewrite_pass`.
  */
 function rewritePass(
   node: Json,
@@ -996,6 +1007,7 @@ function rewritePass(
   pass: number,
   last: { name: string },
   bv: BodyView | undefined,
+  scopes: ReadonlyMap<object, LoopSymbols>,
 ): { node: Json; changed: boolean } {
   let changed = false
   const out = rewriteJson(node, (rw, n) => {
@@ -1010,7 +1022,7 @@ function rewritePass(
       if (d !== undefined) L.depth.set(nn, d)
       return nn
     }
-    const win = selectDefinition(L, n, bv)
+    const win = selectDefinition(L, n, bv, scopes.get(n) ?? NO_LOOPS)
     if (win !== null) {
       last.name = win.rule.name
       changed = true
@@ -1027,35 +1039,36 @@ function rewritePass(
  * The definition that resolves node `n` (esm-spec §9.6.3 constraint 2,
  * §9.6.12): among the `match` rules whose pattern matches and the match-less
  * definitions of the defined operator `n.op` that take `n`'s operands, those
- * whose `where` holds, the first in {@link compareSelection} order.
+ * whose `where` holds, the first in {@link compareSelection} order. `bound` is
+ * the loop symbols in scope at `n`.
  */
 function selectDefinition(
   L: Lowering,
   n: Record<string, unknown>,
   bv: BodyView | undefined,
+  bound: LoopSymbols,
 ): { rule: MatchRule; bindings: Record<string, Json> } | null {
   const shapes = L.scoped.shapesAt(L.path)
+  const capture = (rule: MatchRule): { rule: MatchRule; bindings: Record<string, Json> } | null => {
+    const bindings: Record<string, Json> = {}
+    const loops = new Set<string>()
+    return matchPattern(rule.match, n, rule.params, bindings, bv, bound, loops) &&
+      whereSatisfied(rule.whereConstraint, bindings, shapes, bv, loops)
+      ? { rule, bindings }
+      : null
+  }
   let best: { rule: MatchRule; bindings: Record<string, Json> } | null = null
   for (const rule of L.matchRules) {
-    const b: Record<string, Json> = {}
-    if (
-      matchPattern(rule.match, n, rule.params, b, bv) &&
-      whereSatisfied(rule.whereConstraint, b, shapes, bv)
-    ) {
-      best = { rule, bindings: b }
-      break
-    }
+    best = capture(rule)
+    if (best !== null) break
   }
   const calls = typeof n.op === 'string' && n.op !== '' ? L.callRules.get(n.op) : undefined
   if (calls !== undefined && onlyOpArgs(n)) {
     for (const rule of calls) {
       if (best !== null && compareSelection(best.rule, rule) < 0) break
-      const b: Record<string, Json> = {}
-      if (
-        matchPattern(rule.match, n, rule.params, b, bv) &&
-        whereSatisfied(rule.whereConstraint, b, shapes, bv)
-      ) {
-        best = { rule, bindings: b }
+      const called = capture(rule)
+      if (called !== null) {
+        best = called
         break
       }
     }
@@ -1105,7 +1118,7 @@ function rewriteToFixpoint(
   const last = { name: '' }
   let current = node
   for (let pass = 1; pass <= MAX_REWRITE_PASSES + 1; pass++) {
-    const r = rewritePass(current, L, pass, last, bv)
+    const r = rewritePass(current, L, pass, last, bv, L.loopScopes(current, bv))
     current = r.node
     if (!r.changed) return { node: current, passes: pass - 1 }
   }
@@ -1181,8 +1194,9 @@ function isNumberLike(v: unknown): boolean {
  * inside a body (`bv`), a binding that is one of the body's own parameters
  * forwards the enclosing instance's entry; a structural parameter takes the
  * literal bound (`"L" + canonical bytes`); otherwise the kind — `"V" + shape`
- * for a bare variable with a declared shape, `"V"` for one without, `"N"` for a
- * number or boolean literal, `"E"` for any other expression. The literal is
+ * for a bare variable with a declared shape, `"V"` for one without and for a
+ * loop index (a name in `bound`, esm-spec §4.3 "Shadowing"), `"N"` for a number
+ * or boolean literal, `"E"` for any other expression. The literal is
  * the value a structural position reads, or {@link NO_LIT}.
  */
 function instanceEntry(
@@ -1190,16 +1204,19 @@ function instanceEntry(
   structural: boolean,
   shapeEnv: ShapeEnv,
   bv: BodyView | undefined,
+  bound: LoopSymbols,
 ): [string, Json | typeof NO_LIT] {
   if (typeof v === 'string' && bv !== undefined && bv.params.has(v)) {
-    return [bv.entries.get(v)!, bv.lit.has(v) ? bv.lit.get(v) : NO_LIT]
+    if (bv.lit.has(v)) return [bv.entries.get(v)!, bv.lit.get(v)]
+    return [bound.has(v) ? 'V' : bv.entries.get(v)!, NO_LIT]
   }
   if (structural) {
     if (typeof v === 'string' || isNumberLike(v)) return ['L' + canonicalCompact(v), v]
     return ['E', NO_LIT]
   }
   if (typeof v === 'string') {
-    const shp = Object.prototype.hasOwnProperty.call(shapeEnv, v) ? shapeEnv[v] : undefined
+    const declared = !bound.has(v) && Object.prototype.hasOwnProperty.call(shapeEnv, v)
+    const shp = declared ? shapeEnv[v] : undefined
     return [shp === undefined ? 'V' : shapeEntry(shp), NO_LIT]
   }
   if (isNumberLike(v)) return ['N', NO_LIT]
@@ -1273,13 +1290,14 @@ function templateStructural(st: Rule3State, name: string, decl: TemplateDecl): S
  * reference the author wrote must name a match-less template (§9.6.2); one a
  * firing wrote (it has a depth) names its rule. `bv` is the enclosing body's
  * view when `n` sits in a template body, `undefined` at a call site; `site` is
- * the state in scope at `n`.
+ * the state in scope at `n`, and `bound` the loop symbols.
  */
 function refInstance(
   st: Rule3State,
   site: Lowering,
   n: Record<string, unknown>,
   bv: BodyView | undefined,
+  bound: LoopSymbols,
   scope: string,
 ): InstanceResult {
   const written = st.L.depth.has(n)
@@ -1290,7 +1308,7 @@ function refInstance(
   const lits = new Map<string, Json>()
   const shapeEnv = site.scoped.shapesAt(site.path)
   for (const p of params) {
-    const [e, l] = instanceEntry(bindings[p], S.has(p), shapeEnv, bv)
+    const [e, l] = instanceEntry(bindings[p], S.has(p), shapeEnv, bv, bound)
     entries.push(e)
     if (l !== NO_LIT) lits.set(p, l)
   }
@@ -1331,9 +1349,10 @@ function instance(
   const { node: rewritten, passes } = rewriteToFixpoint(body, at, tscope, bv)
   const refs = new Map<object, string>()
   let height = passes
+  const scopes = at.loopScopes(rewritten, bv)
   visitJson(rewritten, (n) => {
     if (n.op !== APPLY_OP) return
-    const child = refInstance(st, at, n, bv, tscope)
+    const child = refInstance(st, at, n, bv, scopes.get(n) ?? NO_LOOPS, tscope)
     refs.set(n, child.key)
     height = Math.max(height, (st.L.depth.get(n) ?? 0) + child.height)
   })
@@ -1588,9 +1607,10 @@ function applyRule3(
   }
   const siteRefs = new Map<object, string>()
   const visit = (tree: Json, site: Lowering, scope: string): void => {
+    const scopes = L.loopScopes(tree)
     visitJson(tree, (n) => {
       if (n.op !== APPLY_OP) return
-      const res = refInstance(st, site, n, undefined, scope)
+      const res = refInstance(st, site, n, undefined, scopes.get(n) ?? NO_LOOPS, scope)
       siteRefs.set(n, res.key)
       const d = (L.depth.get(n) ?? 0) + res.height
       if (d > MAX_REWRITE_PASSES) {
@@ -2291,6 +2311,9 @@ export function lowerExpressionTemplates<T extends object>(
       contextsByKind[compKind].set(compName, ctx)
     }
     const shapes = new Map<string, ShapeEnv>()
+    const constrained = [...ctx.matchRules, ...[...ctx.callRules.values()].flat()].some(
+      (rule) => rule.whereConstraint !== null,
+    )
     const L: Lowering = {
       named: ctx.templates,
       matchRules: [],
@@ -2314,6 +2337,7 @@ export function lowerExpressionTemplates<T extends object>(
       enums,
       scope: cscope,
       depth: new Map(),
+      loopScopes: constrained ? loopSymbolsInScope : () => new Map(),
     }
     Object.assign(L, loweringAt(L, ''))
     L.scoped.at.set('\x1f', L)

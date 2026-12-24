@@ -48,7 +48,7 @@ import contextvars
 import copy
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from typing import Any
 
 from .error_handling import (
@@ -332,11 +332,36 @@ def _component_shape_env(comp: dict) -> dict[str, list]:
     return env
 
 
+def _names_bound_in(node: Any, bound: frozenset[str], bv: _BodyView | None) -> frozenset[str]:
+    """``bound`` and the loop symbols ``node`` binds for its children (esm-spec
+    §4.3, "Shadowing"). A ``ranges`` key is no substitution site (§9.6.1), so in
+    the body ``bv`` views one spelled as a parameter does not bind that
+    parameter."""
+    if not _is_object(node):
+        return bound
+    names = _tpl_binders(node)
+    if names and bv is not None and _is_object(node.get("ranges")):
+        names -= (node["ranges"].keys() & bv.params) - set(node.get("output_idx") or ())
+    return bound | names if names else bound
+
+
+def _bound_children(
+    node: dict, bound: frozenset[str], bv: _BodyView | None
+) -> Iterator[tuple[str, Any, frozenset[str]]]:
+    """Each field of ``node``, its value, and the loop symbols bound there. A
+    ``faq`` on the left-hand side of an equation binds its symbols over the
+    right-hand side too (esm-spec §4.3)."""
+    inner = _names_bound_in(node, bound, bv)
+    for k, v in node.items():
+        yield k, v, _names_bound_in(node.get("lhs"), inner, bv) if k == "rhs" else inner
+
+
 def _where_satisfied(
     where_c: dict[str, list] | None,
     bindings: dict,
     shape_env: dict[str, list],
     bv: _BodyView | None = None,
+    loops: Collection[str] = (),
 ) -> bool:
     """Evaluate a registered ``where`` constraint map (param -> required shape)
     against the bindings produced by a successful structural match (esm-spec
@@ -345,9 +370,11 @@ def _where_satisfied(
     shape equals the required list exactly (same names, same order). Everything
     else — a compound sub-AST, a numeric literal, a scalar-field-bound literal, a
     scoped (``System.var``) reference, an undeclared name, a scalar variable, or
-    a param that never bound — fails the constraint. Deliberately syntactic and
-    conservative: no shape inference over compound expressions, so eligibility
-    depends only on declarations and is byte-identical across bindings.
+    a param that never bound — fails the constraint, and so does a param of
+    ``loops``, those the match bound to a loop index (esm-spec §4.3, "Shadowing").
+    Deliberately syntactic and conservative: no shape inference over compound
+    expressions, so eligibility depends only on declarations and is byte-identical
+    across bindings.
 
     Inside a template body rewritten for one instance (``bv``, esm-spec §9.6.4
     rule 3), a captured value that is one of the body's parameters satisfies
@@ -357,7 +384,7 @@ def _where_satisfied(
         return True
     for p, req in where_c.items():
         b = bindings.get(p)
-        if not isinstance(b, str):
+        if not isinstance(b, str) or p in loops:
             return False
         if bv is not None and b in bv.params:
             if bv.entries.get(b, "") != _shape_entry(req):
@@ -555,7 +582,14 @@ def _merge_bindings(acc: dict, new: dict) -> bool:
     return True
 
 
-def _match(pattern: Any, node: Any, params: set, bv: _BodyView | None = None):
+def _match(
+    pattern: Any,
+    node: Any,
+    params: set,
+    bv: _BodyView | None = None,
+    bound: frozenset[str] = frozenset(),
+    loops: set[str] | None = None,
+):
     """Structurally match ``pattern`` against ``node``. Returns a dict of
     metavariable bindings on success, or ``None`` on failure. A bare-string
     pattern that is a param is a wildcard binding to whatever ``node`` is;
@@ -565,7 +599,10 @@ def _match(pattern: Any, node: Any, params: set, bv: _BodyView | None = None):
     rules 3 and 4) a parameter of the body is a leaf: a metavariable captures it
     whole, and any other pattern node sees it only as the literal its instance
     binds in a structural position (and never matches an operand-position
-    parameter)."""
+    parameter).
+
+    ``bound`` holds the loop symbols in scope at ``node``; each metavariable
+    captured as one of them is added to ``loops``."""
     if (
         bv is not None
         and isinstance(node, str)
@@ -578,6 +615,8 @@ def _match(pattern: Any, node: Any, params: set, bv: _BodyView | None = None):
         return _match(pattern, lit, params)
     if isinstance(pattern, str):
         if pattern in params:
+            if loops is not None and isinstance(node, str) and node in bound:
+                loops.add(pattern)
             return {pattern: node}
         return {} if (isinstance(node, str) and node == pattern) else None
     if isinstance(pattern, bool):
@@ -592,7 +631,7 @@ def _match(pattern: Any, node: Any, params: set, bv: _BodyView | None = None):
             return None
         acc: dict = {}
         for p, n in zip(pattern, node):
-            b = _match(p, n, params, bv)
+            b = _match(p, n, params, bv, bound, loops)
             if b is None or not _merge_bindings(acc, b):
                 return None
         return acc
@@ -600,10 +639,11 @@ def _match(pattern: Any, node: Any, params: set, bv: _BodyView | None = None):
         if not _is_object(node):
             return None
         acc = {}
+        inner = _names_bound_in(node, bound, bv)
         for k, pv in pattern.items():
             if k not in node:
                 return None
-            b = _match(pv, node[k], params, bv)
+            b = _match(pv, node[k], params, bv, inner, loops)
             if b is None or not _merge_bindings(acc, b):
                 return None
         return acc
@@ -1306,7 +1346,8 @@ def _rewrite_pass(
     pass_no: int,
     last: list,
     bv: _BodyView | None = None,
-    memo: dict[int, tuple] | None = None,
+    memo: dict[tuple, tuple] | None = None,
+    bound: frozenset[str] = frozenset(),
 ) -> tuple:
     """One pre-order (outermost-first) rewrite pass over ``node`` (esm-spec
     §9.6.3). At each object node the first rule in ``L.match_rules`` (highest
@@ -1320,34 +1361,36 @@ def _rewrite_pass(
     ``bindings``, which are expressions of the call site. ``bv`` is the
     template-body view when ``node`` is a template body being rewritten for one
     instance (§9.6.4 rule 3), ``None`` at a component's expression positions.
+    ``bound`` holds the loop symbols in scope at ``node`` (§4.3, "Shadowing").
     Returns ``(new_node, changed)``; ``last`` (a one-element list) records the
     name of the last rule that fired, for the non-convergence diagnostic.
 
     The pass is IDENTITY-PRESERVING (an unchanged subtree is returned as the
     same object) and MEMOIZED on node identity via ``memo`` (one dict per
-    pass): a subtree shared under many parents is rewritten once. The memo
-    stores ``(node, new_node, changed)`` tuples so ids are not recycled
-    mid-pass.
+    pass) and ``bound``: a subtree shared under many parents is rewritten once
+    under the same loop symbols. The memo stores ``(node, new_node, changed)``
+    tuples so ids are not recycled mid-pass.
     """
     if memo is None:
         memo = {}
+    key = (id(node), bound)
     if _is_array(node):
-        hit = memo.get(id(node))
+        hit = memo.get(key)
         if hit is not None:
             return hit[1], hit[2]
         changed = False
         out: Any = []
         for c in node:
-            nc, ch = _rewrite_pass(c, L, pass_no, last, bv, memo)
+            nc, ch = _rewrite_pass(c, L, pass_no, last, bv, memo, bound)
             out.append(nc)
             changed = changed or ch
         if not changed:
             out = node  # identity-preserving
-        memo[id(node)] = (node, out, changed)
+        memo[key] = (node, out, changed)
         return out, changed
     if not _is_object(node):
         return node, False
-    hit = memo.get(id(node))
+    hit = memo.get(key)
     if hit is not None:
         return hit[1], hit[2]
     if node.get("op") == APPLY_OP:
@@ -1355,55 +1398,62 @@ def _rewrite_pass(
         # descends into the values of its ``bindings`` only.
         b = node.get("bindings")
         if not _is_object(b):
-            memo[id(node)] = (node, node, False)
+            memo[key] = (node, node, False)
             return node, False
         nb = {}
         changed = False
         for k, v in b.items():
-            nv, ch = _rewrite_pass(v, L, pass_no, last, bv, memo)
+            nv, ch = _rewrite_pass(v, L, pass_no, last, bv, memo, bound)
             nb[k] = nv
             changed = changed or ch
         if not changed:
-            memo[id(node)] = (node, node, False)
+            memo[key] = (node, node, False)
             return node, False
         nn = {k: (nb if k == "bindings" else v) for k, v in node.items()}
         d = L.depth_of(node)
         if d is not None:
             L.set_depth(nn, d)  # the same reference, rebuilt
-        memo[id(node)] = (node, nn, True)
+        memo[key] = (node, nn, True)
         return nn, True
-    win, binds = _select_definition(L, node, bv)
+    win, binds = _select_definition(L, node, bv, bound)
     if win is not None:
         last[0] = win.name
         r = _rule_reference(win, binds)
         if _is_object(r) and r.get("op") == APPLY_OP:
             L.set_depth(r, pass_no)
-        memo[id(node)] = (node, r, True)
+        memo[key] = (node, r, True)
         return r, True
     # No rule fired here — descend into children.
     changed = False
     out = {}
-    for k, v in node.items():
-        nv, ch = _rewrite_pass(v, L, pass_no, last, bv, memo)
+    for k, v, inner in _bound_children(node, bound, bv):
+        nv, ch = _rewrite_pass(v, L, pass_no, last, bv, memo, inner)
         out[k] = nv
         changed = changed or ch
     if not changed:
         out = node  # identity-preserving
-    memo[id(node)] = (node, out, changed)
+    memo[key] = (node, out, changed)
     return out, changed
 
 
-def _select_definition(L: _Lowering, n: dict, bv: _BodyView | None) -> tuple:
+def _select_definition(L: _Lowering, n: dict, bv: _BodyView | None, bound: frozenset[str]) -> tuple:
     """The definition that resolves node ``n`` (esm-spec §9.6.3 constraint 2,
     §9.6.12): among the ``match`` rules whose pattern matches and the
     match-less definitions of the defined operator ``n`` calls that take its
     operands, those whose ``where`` holds, the first in :func:`_selection_key`
-    order. Returns ``(rule, bindings)`` or ``(None, None)``."""
+    order. ``bound`` holds the loop symbols in scope at ``n``. Returns ``(rule, bindings)`` or ``(None, None)``."""
+
+    def captured(rule: MatchRule) -> dict | None:
+        loops: set[str] = set()
+        b = _match(rule.pattern, n, rule.params, bv, bound, loops)
+        holds = b is not None and _where_satisfied(rule.where_c, b, L.shape_env, bv, loops)
+        return b if holds else None
+
     best = None
     bestb = None
     for rule in L.match_rules:
-        b = _match(rule.pattern, n, rule.params, bv)
-        if b is not None and _where_satisfied(rule.where_c, b, L.shape_env, bv):
+        b = captured(rule)
+        if b is not None:
             best, bestb = rule, b
             break
     op = n.get("op")
@@ -1412,8 +1462,8 @@ def _select_definition(L: _Lowering, n: dict, bv: _BodyView | None) -> tuple:
         for rule in calls:
             if best is not None and _selection_key(best) < _selection_key(rule):
                 break
-            b = _match(rule.pattern, n, rule.params, bv)
-            if b is not None and _where_satisfied(rule.where_c, b, L.shape_env, bv):
+            b = captured(rule)
+            if b is not None:
                 best, bestb = rule, b
                 break
     return best, bestb

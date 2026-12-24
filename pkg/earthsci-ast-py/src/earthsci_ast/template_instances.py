@@ -24,6 +24,7 @@ fixed there and reproduced here byte for byte.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .enums import lower_enum_op
@@ -40,6 +41,7 @@ from .lower_expression_templates import (
     _NO_LIT,
     FIXED_UNITS_KEY,
     MAX_REWRITE_PASSES,
+    _bound_children,
     _BodyView,
     _canonical_compact,
     _fixed_unit_expr,
@@ -106,24 +108,26 @@ def _is_scalar_literal(v: Any) -> bool:
 
 
 def _instance_entry(
-    v: Any, structural: bool, shape_env: dict, bv: _BodyView | None
+    v: Any, structural: bool, shape_env: dict, bv: _BodyView | None, bound: frozenset[str]
 ) -> tuple[str, Any]:
     """The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to
     ``v``: inside a body (``bv``), a binding that is one of the body's own
     parameters forwards the enclosing instance's entry; a structural parameter
     takes the literal bound (``"L" + canonical bytes``); otherwise the kind —
     ``"V" + shape`` for a bare variable with a declared shape, ``"V"`` for one
-    without, ``"N"`` for a number or boolean literal, ``"E"`` for any other
+    without and for a loop index (a name in ``bound``, esm-spec §4.3
+    "Shadowing"), ``"N"`` for a number or boolean literal, ``"E"`` for any other
     expression. The second value is the literal a structural position reads,
     or ``_NO_LIT``."""
     if isinstance(v, str) and bv is not None and v in bv.params:
-        return bv.entries[v], bv.lit.get(v, _NO_LIT)
+        shadowed = v in bound and v not in bv.lit
+        return "V" if shadowed else bv.entries[v], bv.lit.get(v, _NO_LIT)
     if structural:
         if _is_scalar_literal(v):
             return "L" + _canonical_compact(v), v
         return "E", _NO_LIT
     if isinstance(v, str):
-        shp = shape_env.get(v)
+        shp = None if v in bound else shape_env.get(v)
         return ("V" if shp is None else _shape_entry(shp)), _NO_LIT
     if isinstance(v, (int, float, bool)):
         return "N", _NO_LIT
@@ -199,6 +203,29 @@ def _template_structural(st: _Rule3State, name: str, decl: dict) -> set[str]:
     return S
 
 
+def _visit_references(
+    tree: Any, visit: Callable[[dict, frozenset[str]], None], bv: _BodyView | None
+) -> None:
+    """Call ``visit`` on each reference in ``tree``, in pre-order, with the loop
+    symbols in scope there (esm-spec §4.3, "Shadowing")."""
+    seen: set[tuple[int, frozenset[str]]] = set()
+
+    def walk(x: Any, bound: frozenset[str]) -> None:
+        if not (_is_array(x) or _is_object(x)) or (id(x), bound) in seen:
+            return
+        seen.add((id(x), bound))
+        if _is_array(x):
+            for v in x:
+                walk(v, bound)
+            return
+        if x.get("op") == APPLY_OP:
+            visit(x, bound)
+        for _, v, inner in _bound_children(x, bound, bv):
+            walk(v, inner)
+
+    walk(tree, frozenset())
+
+
 def _nonterminating(scope: str, msg: str) -> ExpressionTemplateError:
     return ExpressionTemplateError(
         REWRITE_RULE_NONTERMINATING, f"{scope}: {msg} (esm-spec §9.6.4 rule 3)"
@@ -206,13 +233,19 @@ def _nonterminating(scope: str, msg: str) -> ExpressionTemplateError:
 
 
 def _ref_instance(
-    st: _Rule3State, site: _Lowering, n: dict, bv: _BodyView | None, scope: str
+    st: _Rule3State,
+    site: _Lowering,
+    n: dict,
+    bv: _BodyView | None,
+    scope: str,
+    bound: frozenset[str],
 ) -> _InstanceResult:
     """The rewritten instance a reference ``n`` names, computed once per
     instance. A reference the author wrote must name a match-less template
     (§9.6.2); one a firing wrote (it has a depth) names its rule. ``bv`` is the
     enclosing body's view when ``n`` sits in a template body, ``None`` at a
-    call site; ``site`` is the state in scope at ``n``."""
+    call site; ``site`` is the state in scope at ``n``, and ``bound`` holds the
+    loop symbols in scope there."""
     written = st.L.depth_of(n) is not None
     _validate_apply_ref(n, st.L.named, scope, reject_match_rule=not written)
     name = n["name"]
@@ -223,7 +256,7 @@ def _ref_instance(
     entries: list[str] = []
     lits: dict[str, Any] = {}
     for p in params:
-        e, lit = _instance_entry(b.get(p), p in S, site.shape_env, bv)
+        e, lit = _instance_entry(b.get(p), p in S, site.shape_env, bv, bound)
         entries.append(e)
         if lit is not _NO_LIT:
             lits[p] = lit
@@ -263,15 +296,13 @@ def _instance(
     refs: dict[int, tuple[Any, str]] = {}
     height = [passes]
 
-    def visit(n: dict, _path: str) -> None:
-        if n.get("op") != APPLY_OP:
-            return
-        child = _ref_instance(st, at, n, bv, tscope)
+    def visit(n: dict, bound: frozenset[str]) -> None:
+        child = _ref_instance(st, at, n, bv, tscope, bound)
         refs[id(n)] = (n, child.key)
         d = st.L.depth_of(n)
         height[0] = max(height[0], (0 if d is None else d) + child.height)
 
-    _walk_json(rewritten, on_obj=visit, dedup=True)
+    _visit_references(rewritten, visit, bv)
     if height[0] > MAX_REWRITE_PASSES:
         raise _nonterminating(
             tscope,
@@ -507,10 +538,8 @@ def apply_rule3(comp: dict, L: _Lowering, transforms: list[dict]) -> list[_Insta
         sites.append((e["transform"], at, f"{L.scope} coupling transform"))
     for tree, at, scope in sites:
 
-        def visit(n: dict, _path: str, at: _Lowering = at, scope: str = scope) -> None:
-            if n.get("op") != APPLY_OP:
-                return
-            res = _ref_instance(st, at, n, None, scope)
+        def visit(n: dict, bound: frozenset[str], at: _Lowering = at, scope: str = scope) -> None:
+            res = _ref_instance(st, at, n, None, scope, bound)
             site_refs[id(n)] = (n, res.key)
             d0 = L.depth_of(n)
             d = (0 if d0 is None else d0) + res.height
@@ -522,7 +551,7 @@ def apply_rule3(comp: dict, L: _Lowering, transforms: list[dict]) -> list[_Insta
                     "template bodies)",
                 )
 
-        _walk_json(tree, on_obj=visit, dedup=True)
+        _visit_references(tree, visit, None)
     if not st.order:
         return []
 

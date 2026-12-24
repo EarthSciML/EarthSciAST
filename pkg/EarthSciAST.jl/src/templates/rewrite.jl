@@ -404,7 +404,8 @@ allowed, so a pattern constrains only the fields it names).
 """
 function _match_pattern(
         pattern, node, params::Set{String}, bindings::Dict{String, Any},
-        bv::Union{Nothing, _BodyView} = nothing
+        bv::Union{Nothing, _BodyView} = nothing,
+        bound::Set{String} = _NO_LOOPS, loops::Set{String} = Set{String}()
     )::Bool
     # Inside a template body (esm-spec §9.6.4 rules 3 and 4) a parameter is a
     # leaf: a metavariable captures it whole, and any other pattern node sees
@@ -414,13 +415,14 @@ function _match_pattern(
             !(pattern isa AbstractString && String(pattern) in params)
         lit = get(bv.lit, String(node), _NO_LIT)
         lit === _NO_LIT && return false
-        return _match_pattern(pattern, lit, params, bindings)
+        return _match_pattern(pattern, lit, params, bindings, nothing, _NO_LOOPS, loops)
     end
     if pattern isa Bool
         return (node isa Bool) && node == pattern
     elseif pattern isa AbstractString
         s = string(pattern)
         if s in params
+            node isa AbstractString && String(node) in bound && push!(loops, s)
             if haskey(bindings, s)
                 return _json_equal(bindings[s], node)
             end
@@ -434,16 +436,17 @@ function _match_pattern(
         _is_array(node) || return false
         length(pattern) == length(node) || return false
         for (pp, nn) in zip(pattern, node)
-            _match_pattern(pp, nn, params, bindings, bv) || return false
+            _match_pattern(pp, nn, params, bindings, bv, bound, loops) || return false
         end
         return true
     elseif _is_object(pattern)
         _is_object(node) || return false
+        inner = _names_bound_in(node, bound, bv)
         for (k, pv) in pairs(pattern)
             ks = string(k)
             nv = _raw_get(node, ks)
             (nv === nothing && !_raw_haskey(node, ks)) && return false
-            _match_pattern(pv, nv, params, bindings, bv) || return false
+            _match_pattern(pv, nv, params, bindings, bv, inner, loops) || return false
         end
         return true
     else
@@ -456,6 +459,57 @@ end
 # Static match-scoping constraints (`where`, esm-spec §9.6.1;
 # docs/content/rfcs/match-pattern-scoping-constraints.md)
 # ---------------------------------------------------------------------------
+
+# No loop symbol in scope. Never mutated.
+const _NO_LOOPS = Set{String}()
+
+"""
+    _names_bound_in(node, bound, bv) -> Set{String}
+
+`bound` with the loop symbols the object `node` binds for its children (esm-spec
+§4.3, "Shadowing"). A `ranges` key is no substitution site (§9.6.1), so in the
+body `bv` views one spelled as a parameter does not bind that parameter.
+"""
+function _names_bound_in(node, bound::Set{String}, bv::Union{Nothing, _BodyView})::Set{String}
+    names = String[]
+    output_idx = _raw_get(node, "output_idx")
+    _is_array(output_idx) && append!(names, (String(s) for s in output_idx if s isa AbstractString))
+    ranges = _raw_get(node, "ranges")
+    if _is_object(ranges)
+        is_param(k) = bv !== nothing && k in bv.params
+        append!(names, (string(k) for k in keys(ranges) if !is_param(string(k))))
+    end
+    var = _raw_get(node, "var")
+    var isa AbstractString && _raw_get(node, "op") == "integral" && push!(names, String(var))
+    return isempty(names) ? bound : union(bound, names)
+end
+
+"""
+    _loop_symbols_in_scope(tree, bv) -> IdDict{Any, Set{String}}
+
+The loop symbols in scope at each object of `tree` that is below a binder. A
+`faq` on the left-hand side of an equation binds its symbols over the right-hand
+side too (esm-spec §4.3). A document tree holds each object once.
+"""
+function _loop_symbols_in_scope(tree, bv::Union{Nothing, _BodyView})
+    scopes = IdDict{Any, Set{String}}()
+    function walk(x, bound)
+        if _is_array(x)
+            _may_hold_object(x) && foreach(v -> walk(v, bound), x)
+        elseif _is_object(x)
+            isempty(bound) || (scopes[x] = bound)
+            inner = _names_bound_in(x, bound, bv)
+            lhs = _raw_get(x, "lhs")
+            for (k, v) in pairs(x)
+                framed = string(k) == "rhs" && _is_object(lhs)
+                walk(v, framed ? _names_bound_in(lhs, inner, bv) : inner)
+            end
+        end
+        return nothing
+    end
+    walk(tree, _NO_LOOPS)
+    return scopes
+end
 
 """
     _component_shape_env(comp) -> Dict{String,Vector{String}}
@@ -495,19 +549,20 @@ string naming an entry of `shape_env` whose declared shape equals the required
 list exactly (same names, same order). Everything else — a compound sub-AST, a
 numeric literal, a scalar-field-bound literal, a scoped (`System.var`)
 reference, an undeclared name, a scalar variable, or a param that never bound
-— fails the constraint. The judgment is deliberately syntactic and
+— fails the constraint, and so does a param of `loops`, those the match bound to
+a loop index (esm-spec §4.3, "Shadowing"). The judgment is deliberately syntactic and
 conservative: no shape inference over compound expressions, so eligibility
 depends only on declarations and is byte-identical across bindings.
 """
 function _where_satisfied(
         where_c, bindings::Dict{String, Any},
         shape_env::Dict{String, Vector{String}},
-        bv::Union{Nothing, _BodyView} = nothing
+        bv::Union{Nothing, _BodyView}, loops::Set{String}
     )::Bool
     where_c === nothing && return true
     for (p, req) in where_c
         b = get(bindings, p, nothing)
-        b isa AbstractString || return false
+        (b isa AbstractString && !(p in loops)) || return false
         # A template-body parameter satisfies it iff its instance binds a bare
         # variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
         if bv !== nothing && String(b) in bv.params
@@ -822,6 +877,11 @@ function _definitions_in_scope(L::_Lowering)
     end
 end
 
+# `_loop_symbols_in_scope`, or no scopes where no definition carries a `where` to
+# read them.
+_loop_scopes(L::_Lowering, tree, bv::Union{Nothing, _BodyView}) =
+    L.constrained ? _loop_symbols_in_scope(tree, bv) : IdDict{Any, Set{String}}()
+
 # The declarations a `where` reads at `L`'s site (esm-spec §9.6.1).
 _where_shapes(L::_Lowering) = get(L.shape_envs, L.site[].declarations, _EMPTY_SHAPE_ENV)
 
@@ -862,7 +922,7 @@ function _rule_reference(rule::_RewriteRule, captured::Dict{String, Any})
 end
 
 """
-    _rewrite_pass(node, L, pass, last, bv) -> (new_node, changed)
+    _rewrite_pass(node, L, pass, last, scopes, bv) -> (new_node, changed)
 
 One pre-order (outermost-first) rewrite pass over `node` (esm-spec §9.6.3), a
 sharing-preserving [`_rewrite_json`](@ref) walk. At each object node the first
@@ -876,11 +936,12 @@ matches (§9.6.4 rule 4), but the walk descends into the values of its
 `bindings`, which are expressions of the call site. `bv` is the template-body
 view when `node` is a template body being rewritten for one instance (§9.6.4
 rule 3), `nothing` at a component's expression positions. `last` records the
-name of the last rule that fired, for the non-convergence diagnostic.
+name of the last rule that fired, for the non-convergence diagnostic. `scopes`
+holds the loop symbols in scope at each object of `node`.
 """
 function _rewrite_pass(
         node, L::_Lowering, pass::Int, last::Ref{String},
-        bv::Union{Nothing, _BodyView} = nothing
+        scopes::IdDict{Any, Set{String}}, bv::Union{Nothing, _BodyView} = nothing
     )
     changed = Ref(false)
     # One rewrite per unique node: the rewrite of a node is a function of the
@@ -900,7 +961,7 @@ function _rewrite_pass(
             d === nothing || (L.depth[nn] = d)
             return nn
         end
-        win, wb = _select_definition(L, n, op_str, bv)
+        win, wb = _select_definition(L, n, op_str, bv, get(scopes, n, _NO_LOOPS))
         if win !== nothing
             last[] = win.name
             changed[] = true
@@ -1020,20 +1081,21 @@ function _where_reason(whr, b::Dict{String, Any}, shape_env)::String
 end
 
 """
-    _select_definition(L, n, op, bv) -> (rule, bindings) or (nothing, nothing)
+    _select_definition(L, n, op, bv, bound) -> (rule, bindings) or (nothing, nothing)
 
 The definition that resolves node `n` (esm-spec §9.6.3 constraint 2, §9.6.12):
 among the `match` rules whose pattern matches and the match-less definitions of
 the defined operator `op` that take `n`'s operands, those whose `where` holds,
-the first in [`_selection_key`](@ref) order.
+the first in [`_selection_key`](@ref) order. `bound` is the loop symbols in scope
+at `n`.
 """
-function _select_definition(L::_Lowering, n, op::String, bv::Union{Nothing, _BodyView})
+function _select_definition(L::_Lowering, n, op::String, bv::Union{Nothing, _BodyView}, bound::Set{String})
     scope = _definitions_in_scope(L)
     calls = get(scope.by_operator, op, nothing)
     for rule in (calls !== nothing && _only_op_args(n) ? calls : scope.rules)
-        b = Dict{String, Any}()
-        if _match_pattern(rule.pattern, n, rule.params, b, bv) &&
-                _where_satisfied(rule.where_clause, b, _where_shapes(L), bv)
+        b, loops = Dict{String, Any}(), Set{String}()
+        if _match_pattern(rule.pattern, n, rule.params, b, bv, bound, loops) &&
+                _where_satisfied(rule.where_clause, b, _where_shapes(L), bv, loops)
             return (rule, b)
         end
     end
@@ -1057,7 +1119,7 @@ function _rewrite_to_fixpoint(
     last = Ref{String}("")
     current = node
     for pass in 1:(MAX_REWRITE_PASSES + 1)
-        current, changed = _rewrite_pass(current, L, pass, last, bv)
+        current, changed = _rewrite_pass(current, L, pass, last, _loop_scopes(L, current, bv), bv)
         changed || return (current, pass - 1)
     end
     throw(

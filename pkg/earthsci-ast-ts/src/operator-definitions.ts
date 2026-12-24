@@ -92,6 +92,54 @@ export function deepEqual(a: Json, b: Json): boolean {
   return false
 }
 
+/** The loop symbols in scope at a node. */
+export type LoopSymbols = ReadonlySet<string>
+
+/** No loop symbol in scope. */
+export const NO_LOOPS: LoopSymbols = new Set()
+
+/**
+ * `bound` with the loop symbols `node` binds for its children (esm-spec §4.3,
+ * "Shadowing"). A `ranges` key is no substitution site (§9.6.1), so in the body
+ * `bv` views one spelled as a parameter does not bind that parameter.
+ */
+function namesBoundIn(
+  node: Record<string, unknown>,
+  bound: LoopSymbols,
+  bv: BodyView | undefined,
+): LoopSymbols {
+  const names: unknown[] = Array.isArray(node.output_idx) ? [...node.output_idx] : []
+  if (isObject(node.ranges)) {
+    names.push(...Object.keys(node.ranges).filter((k) => !bv?.params.has(k)))
+  }
+  if (node.op === 'integral') names.push(node.var)
+  const symbols = names.filter((s) => typeof s === 'string')
+  return symbols.length === 0 ? bound : new Set([...bound, ...symbols])
+}
+
+/**
+ * The loop symbols in scope at each object of `tree` that is below a binder. A
+ * `faq` on the left-hand side of an equation binds its symbols over the
+ * right-hand side too (esm-spec §4.3). A document tree holds each object once.
+ */
+export function loopSymbolsInScope(tree: Json, bv?: BodyView): Map<object, LoopSymbols> {
+  const scopes = new Map<object, LoopSymbols>()
+  const walk = (x: unknown, bound: LoopSymbols): void => {
+    if (Array.isArray(x)) {
+      for (const v of x) walk(v, bound)
+      return
+    }
+    if (!isObject(x)) return
+    if (bound.size > 0) scopes.set(x, bound)
+    const inner = namesBoundIn(x, bound, bv)
+    for (const [k, v] of Object.entries(x)) {
+      walk(v, k === 'rhs' && isObject(x.lhs) ? namesBoundIn(x.lhs, inner, bv) : inner)
+    }
+  }
+  walk(tree, NO_LOOPS)
+  return scopes
+}
+
 /**
  * Attempt to structurally match `pattern` against `node`, treating any
  * bare string in `params` as a wildcard metavariable. On success the
@@ -103,6 +151,9 @@ export function deepEqual(a: Json, b: Json): boolean {
  * Pattern object fields are matched by key; node keys absent from the
  * pattern are ignored (so a partial operator pattern listing only
  * `op`/`args`/`dim` still matches a node that carries extra fields).
+ *
+ * `loops` records the metavariables captured as a loop index: one of `bound`,
+ * the loop symbols in scope at `node`.
  */
 export function matchPattern(
   pattern: Json,
@@ -110,6 +161,8 @@ export function matchPattern(
   params: Set<string>,
   bindings: Record<string, Json>,
   bv?: BodyView,
+  bound: LoopSymbols = NO_LOOPS,
+  loops?: Set<string>,
 ): boolean {
   // Inside a template body (esm-spec §9.6.4 rules 3 and 4) a parameter is a
   // leaf: a metavariable captures it whole, and any other pattern node sees it
@@ -122,11 +175,12 @@ export function matchPattern(
     !(typeof pattern === 'string' && params.has(pattern))
   ) {
     if (!bv.lit.has(node)) return false
-    return matchPattern(pattern, bv.lit.get(node), params, bindings)
+    return matchPattern(pattern, bv.lit.get(node), params, bindings, undefined, NO_LOOPS, loops)
   }
   // Metavariable: binds to whatever node occupies this position (sub-AST
   // in an operand/`args` slot, literal in a scalar field / `attrs.<key>`).
   if (typeof pattern === 'string' && params.has(pattern)) {
+    if (typeof node === 'string' && bound.has(node)) loops?.add(pattern)
     if (Object.prototype.hasOwnProperty.call(bindings, pattern)) {
       return deepEqual(bindings[pattern], node)
     }
@@ -145,7 +199,7 @@ export function matchPattern(
   if (Array.isArray(pattern)) {
     if (!Array.isArray(node) || node.length !== pattern.length) return false
     for (let i = 0; i < pattern.length; i++) {
-      if (!matchPattern(pattern[i], node[i], params, bindings, bv)) return false
+      if (!matchPattern(pattern[i], node[i], params, bindings, bv, bound, loops)) return false
     }
     return true
   }
@@ -154,9 +208,10 @@ export function matchPattern(
   // allowed). Generic recursion is what makes `attrs.<key>` metavariables work.
   if (isObject(pattern)) {
     if (!isObject(node)) return false
+    const inner = namesBoundIn(node, bound, bv)
     for (const k of Object.keys(pattern)) {
       if (!Object.prototype.hasOwnProperty.call(node, k)) return false
-      if (!matchPattern(pattern[k], node[k], params, bindings, bv)) return false
+      if (!matchPattern(pattern[k], node[k], params, bindings, bv, inner, loops)) return false
     }
     return true
   }

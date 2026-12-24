@@ -118,20 +118,23 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool)
 end
 
 """
-    _instance_entry(v, structural, shape_env, bv) -> (entry, literal)
+    _instance_entry(v, structural, shape_env, bv, bound) -> (entry, literal)
 
 The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`:
 inside a body (`bv`), a binding that is one of the body's own parameters
 forwards the enclosing instance's entry; a structural parameter takes the
 literal bound (`"L" * canonical bytes`); otherwise the kind — `"V" * shape` for
-a bare variable with a declared shape, `"V"` for one without, `"N"` for a
-number or boolean literal, `"E"` for any other expression. `literal` is the
+a bare variable with a declared shape, `"V"` for one without and for a loop
+index (a name in `bound`, esm-spec §4.3 "Shadowing"), `"N"` for a number or
+boolean literal, `"E"` for any other expression. `literal` is the
 value a structural position reads, or `_NO_LIT`.
 """
 function _instance_entry(
-        v, structural::Bool, shape_env::Dict{String, Vector{String}}, bv::Union{Nothing, _BodyView}
+        v, structural::Bool, shape_env::Dict{String, Vector{String}}, bv::Union{Nothing, _BodyView},
+        bound::Set{String}
     )
     if v isa AbstractString && bv !== nothing && String(v) in bv.params
+        String(v) in bound && !haskey(bv.lit, String(v)) && return ("V", _NO_LIT)
         return (bv.entries[String(v)], get(bv.lit, String(v), _NO_LIT))
     end
     if structural
@@ -140,7 +143,7 @@ function _instance_entry(
         return ("E", _NO_LIT)
     end
     if v isa AbstractString
-        shp = get(shape_env, String(v), nothing)
+        shp = String(v) in bound ? nothing : get(shape_env, String(v), nothing)
         return (shp === nothing ? "V" : _shape_entry(shp), _NO_LIT)
     end
     (v isa Number || v isa Bool) && return ("N", _NO_LIT)
@@ -179,21 +182,23 @@ _Rule3State(L::_Lowering) =
 # each parameter forwarded whole into a structural parameter of a template its
 # body references (transitively): through the reference the parameter reaches
 # a structural position of the expansion.
-function _template_structural!(st::_Rule3State, name::String, decl)
-    r = get(st.structural, name, nothing)
+_template_structural!(st::_Rule3State, name::String, decl) =
+    _template_structural!(st.structural, st.L.named, name, decl)
+function _template_structural!(structural::Dict{String, Set{String}}, named, name::String, decl)
+    r = get(structural, name, nothing)
     r === nothing || return r
     td = _TemplateDecl(decl)
     S = _structural_params(td.body, td.params)
-    st.structural[name] = S          # a cycle reads the direct set
+    structural[name] = S          # a cycle reads the direct set
     P = Set{String}(td.params)
     _visit_json(td.body) do _, n
         _is_apply_node(n) || return true
         inner = _raw_get(n, "name")
         b = _raw_get(n, "bindings")
         (inner isa AbstractString && _is_object(b)) || return true
-        idecl = get(st.L.named, String(inner), nothing)
+        idecl = _raw_get(named, String(inner))
         idecl === nothing && return true
-        IS = _template_structural!(st, String(inner), idecl)
+        IS = _template_structural!(structural, named, String(inner), idecl)
         for (k, v) in pairs(b)
             v isa AbstractString && String(v) in P && string(k) in IS && push!(S, String(v))
         end
@@ -207,14 +212,15 @@ _nonterminating(scope, msg) = throw(
 )
 
 """
-    _ref_instance!(st, n, bv, scope) -> _InstanceResult
+    _ref_instance!(st, n, bv, bound, scope) -> _InstanceResult
 
 The rewritten instance a reference `n` names, computed once per instance. A
 reference the author wrote must name a match-less template (§9.6.2); one a
 firing wrote (it has a depth) names its rule. `bv` is the enclosing body's
-view when `n` sits in a template body, `nothing` at a call site.
+view when `n` sits in a template body, `nothing` at a call site, and `bound` the
+loop symbols in scope at `n`.
 """
-function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, scope::String)
+function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, bound::Set{String}, scope::String)
     written = haskey(st.L.depth, n)
     name, decl, b = _resolve_apply_site(n, st.L.named, scope; reject_match_rule = !written)
     params = _TemplateDecl(decl).params
@@ -223,7 +229,7 @@ function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, scope
     lits = Dict{String, Any}()
     shape_env = _where_shapes(st.L)
     for p in params
-        e, l = _instance_entry(_raw_get(b, p), p in S, shape_env, bv)
+        e, l = _instance_entry(_raw_get(b, p), p in S, shape_env, bv, bound)
         push!(entries, e)
         l === _NO_LIT || (lits[p] = l)
     end
@@ -257,9 +263,10 @@ function _instance!(
     end
     refs = IdDict{Any, String}()
     height = passes
+    scopes = _loop_scopes(st.L, rewritten, bv)
     _visit_json(rewritten) do _, n
         _is_apply_node(n) || return true
-        child = _at_site(() -> _ref_instance!(st, n, bv, tscope), st.L, site)
+        child = _at_site(() -> _ref_instance!(st, n, bv, get(scopes, n, _NO_LOOPS), tscope), st.L, site)
         refs[n] = child.key
         height = max(height, get(st.L.depth, n, 0) + child.height)
         return true
@@ -493,9 +500,10 @@ function _apply_rule3!(comp, L::_Lowering, transforms)
         push!(sites, (e, "transform", _written_subsystem(e), "$(L.scope) coupling transform"))
     end
     for (holder, k, path, scope) in sites
+        scopes = _loop_scopes(L, holder[k], nothing)
         _visit_json(holder[k]) do _, n
             _is_apply_node(n) || return true
-            res = _at_site(() -> _ref_instance!(st, n, nothing, scope), L, path)
+            res = _at_site(() -> _ref_instance!(st, n, nothing, get(scopes, n, _NO_LOOPS), scope), L, path)
             site_refs[n] = res.key
             d = get(L.depth, n, 0) + res.height
             d > MAX_REWRITE_PASSES && _nonterminating(

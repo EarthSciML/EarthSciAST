@@ -76,13 +76,15 @@ private def isReference (op : String) : Bool :=
   op == "apply_operator" || op == "apply_expression_template"
 
 /-- Loop symbols bound at a node. Their declarations shadow free variables
-while walking the node's children (§4.3.1). -/
-def loopNames (fields : List (String × Json)) : List String :=
+while walking the node's children (§4.3.1). A `ranges` key is no substitution
+site (§9.6.1), so one spelled as a parameter of the enclosing definition body
+(`params`) does not bind that parameter. -/
+def loopNames (fields : List (String × Json)) (params : List String := []) : List String :=
   let outputs := match field? fields "output_idx" with
     | some (.arr names) => names.filterMap asString
     | _ => []
   let ranges := match field? fields "ranges" with
-    | some (.obj entries) => entries.map Prod.fst
+    | some (.obj entries) => (entries.map Prod.fst).filter (!params.contains ·)
     | _ => []
   let integral := if operator? (.obj fields) == some "integral" then
       ((field? fields "var").bind asString).toList
@@ -318,19 +320,19 @@ private def referenceParams (rules : List Rule) (fields : List (String × Json))
   | some rule => rule.params
   | none => []
 
-private def walk (rules : List Rule) (matcher : MatchRule) (origins : List Origin)
+private def walk (rules : List Rule) (matcher : MatchRule) (params : List String) (origins : List Origin)
     (depth : Nat) (shadowed : List String) (mode : Walk) (path : Path) (term : Json) : PassResult :=
   match term with
   | .arr args =>
     let children := args.attach.zipIdx.map fun (arg, index) =>
-      walk rules matcher origins depth shadowed .expression (path ++ [toString index]) arg.val
+      walk rules matcher params origins depth shadowed .expression (path ++ [toString index]) arg.val
     ⟨.arr (children.map PassResult.tree), children.flatMap PassResult.origins, lastFiring children⟩
   | .obj fields =>
     match mode with
-    | .bindings params =>
-      let ordered := fields.attach.mergeSort fun lhs rhs => params.idxOf lhs.val.1 ≤ params.idxOf rhs.val.1
+    | .bindings order =>
+      let ordered := fields.attach.mergeSort fun lhs rhs => order.idxOf lhs.val.1 ≤ order.idxOf rhs.val.1
       let rewritten := ordered.map fun entry =>
-        (entry.val.1, walk rules matcher origins depth shadowed .expression (path ++ [entry.val.1]) entry.val.2)
+        (entry.val.1, walk rules matcher params origins depth shadowed .expression (path ++ [entry.val.1]) entry.val.2)
       let values := fields.map fun (key, value) => (key, ((field? rewritten key).map PassResult.tree).getD value)
       let children := rewritten.map Prod.snd
       ⟨.obj values, children.flatMap PassResult.origins, lastFiring children⟩
@@ -341,17 +343,17 @@ private def walk (rules : List Rule) (matcher : MatchRule) (origins : List Origi
       match eligible with
       | some (winner, captured) => replace origins depth path winner captured
       | none =>
-        let innerShadowed := loopNames fields ++ shadowed
+        let innerShadowed := loopNames fields params ++ shadowed
         let children := fields.attach.map fun entry =>
           let key := entry.val.1
           let value := entry.val.2
           let childPath := path ++ [key]
           let result := if reference then
             if key == "bindings" then
-              walk rules matcher origins depth innerShadowed (.bindings (referenceParams rules fields)) childPath value
+              walk rules matcher params origins depth innerShadowed (.bindings (referenceParams rules fields)) childPath value
             else unchanged origins childPath value
           else if expressionField key then
-            walk rules matcher origins depth innerShadowed .expression childPath value
+            walk rules matcher params origins depth innerShadowed .expression childPath value
           else unchanged origins childPath value
           (key, result)
         let prior := origins.filter fun origin => origin.path == path
@@ -377,36 +379,47 @@ decreasing_by
         simp_wf
         omega
 
+/-- Where a term stands: the parameters of the definition body it is, and the loop
+symbols bound around it (§4.3). -/
+structure Site where
+  params : List String := []
+  shadowed : List String := []
+
 /-- One outermost-first pass. A firing seals its replacement until the next pass. -/
-def rewritePass (rules : List Rule) (matcher : MatchRule) (origins : List Origin)
+def rewritePass (rules : List Rule) (matcher : MatchRule) (site : Site) (origins : List Origin)
     (depth : Nat) (term : Json) : PassResult :=
-  walk rules matcher origins depth [] .expression [] term
+  walk rules matcher site.params origins depth site.shadowed .expression [] term
 
 def maxRewritePasses : Nat := 64
 
-private def drive (rules : List Rule) (matcher : MatchRule) (start : Nat) :
+private def drive (rules : List Rule) (matcher : MatchRule) (site : Site) (start : Nat) :
     Nat → Nat → Json → List Origin → Except Nontermination RewriteResult
   | fuel, depth, current, origins =>
-    let pass := rewritePass rules matcher origins depth current
+    let pass := rewritePass rules matcher site origins depth current
     match pass.last with
     | none => .ok ⟨current, origins, depth - start - 1⟩
     | some firing =>
       match fuel with
       | 0 => .error ⟨pointer firing.path, firing.rule, depth⟩
-      | remaining + 1 => drive rules matcher start remaining (depth + 1) pass.tree pass.origins
+      | remaining + 1 => drive rules matcher site start remaining (depth + 1) pass.tree pass.origins
 
 /-- Run enough passes to detect a fixpoint within the allowed depth. A
 nonproductive probe at depth 65 is permitted; a firing there is rejected. -/
+def rewriteTrackedAt (site : Site) (rules : List Rule) (matcher : MatchRule) (tree : Json)
+    (initialDepth : Nat := 0) : Except Nontermination RewriteResult :=
+  drive rules matcher site initialDepth (maxRewritePasses - initialDepth) (initialDepth + 1) tree []
+
+/-- `rewriteTrackedAt` for a term that stands by itself. -/
 def rewriteTracked (rules : List Rule) (matcher : MatchRule) (tree : Json)
     (initialDepth : Nat := 0) : Except Nontermination RewriteResult :=
-  drive rules matcher initialDepth (maxRewritePasses - initialDepth) (initialDepth + 1) tree []
+  rewriteTrackedAt {} rules matcher tree initialDepth
 
 def rewrite (rules : List Rule) (matcher : MatchRule) (tree : Json) : Except Nontermination Json :=
   (rewriteTracked rules matcher tree).map RewriteResult.tree
 
-private theorem drive_success_bounded (rules : List Rule) (matcher : MatchRule) (start : Nat)
+private theorem drive_success_bounded (rules : List Rule) (matcher : MatchRule) (site : Site) (start : Nat)
     (fuel depth : Nat) (term : Json) (origins : List Origin) (result : RewriteResult)
-    (h : drive rules matcher start fuel depth term origins = .ok result) :
+    (h : drive rules matcher site start fuel depth term origins = .ok result) :
     result.productivePasses ≤ fuel + (depth - start - 1) := by
   induction fuel generalizing depth term origins with
   | zero =>
@@ -426,15 +439,22 @@ private theorem drive_success_bounded (rules : List Rule) (matcher : MatchRule) 
 
 /-- Every successful result fits the original budget, including the caller's
 starting depth when rewriting the body of an instance. -/
-theorem rewriteTracked_bounded (rules : List Rule) (matcher : MatchRule) (term : Json) (depth : Nat)
-    (result : RewriteResult) (h : rewriteTracked rules matcher term depth = .ok result) :
+theorem rewriteTrackedAt_bounded (site : Site) (rules : List Rule) (matcher : MatchRule) (term : Json)
+    (depth : Nat) (result : RewriteResult)
+    (h : rewriteTrackedAt site rules matcher term depth = .ok result) :
     result.productivePasses ≤ maxRewritePasses - depth := by
-  have bound := drive_success_bounded rules matcher depth _ _ term [] result h
+  have bound := drive_success_bounded rules matcher site depth _ _ term [] result h
   omega
 
-private theorem drive_failure_depth (rules : List Rule) (matcher : MatchRule) (start : Nat)
+/-- `rewriteTrackedAt_bounded` for a term that stands by itself. -/
+theorem rewriteTracked_bounded (rules : List Rule) (matcher : MatchRule) (term : Json) (depth : Nat)
+    (result : RewriteResult) (h : rewriteTracked rules matcher term depth = .ok result) :
+    result.productivePasses ≤ maxRewritePasses - depth :=
+  rewriteTrackedAt_bounded {} rules matcher term depth result h
+
+private theorem drive_failure_depth (rules : List Rule) (matcher : MatchRule) (site : Site) (start : Nat)
     (fuel depth : Nat) (term : Json) (origins : List Origin) (failure : Nontermination)
-    (h : drive rules matcher start fuel depth term origins = .error failure) :
+    (h : drive rules matcher site start fuel depth term origins = .error failure) :
     failure.depth = depth + fuel := by
   induction fuel generalizing depth term origins with
   | zero =>
@@ -452,11 +472,18 @@ private theorem drive_failure_depth (rules : List Rule) (matcher : MatchRule) (s
 
 /-- Starting from a legal depth, the engine rejects precisely the first firing
 that would exceed the shared depth limit. -/
+theorem rewriteTrackedAt_failure_depth (site : Site) (rules : List Rule) (matcher : MatchRule)
+    (term : Json) (depth : Nat) (failure : Nontermination) (legal : depth ≤ maxRewritePasses)
+    (h : rewriteTrackedAt site rules matcher term depth = .error failure) :
+    failure.depth = maxRewritePasses + 1 := by
+  have rejected := drive_failure_depth rules matcher site depth _ _ term [] failure h
+  omega
+
+/-- `rewriteTrackedAt_failure_depth` for a term that stands by itself. -/
 theorem rewriteTracked_failure_depth (rules : List Rule) (matcher : MatchRule) (term : Json)
     (depth : Nat) (failure : Nontermination) (legal : depth ≤ maxRewritePasses)
     (h : rewriteTracked rules matcher term depth = .error failure) :
-    failure.depth = maxRewritePasses + 1 := by
-  have rejected := drive_failure_depth rules matcher depth _ _ term [] failure h
-  omega
+    failure.depth = maxRewritePasses + 1 :=
+  rewriteTrackedAt_failure_depth {} rules matcher term depth failure legal h
 
 end Esm.Rewrite

@@ -80,6 +80,7 @@ end
             ("scalar_field_param", "fixture.esm", "expanded.esm"),
             ("ranges_param", "fixture.esm", "expanded.esm"),
             ("ranges_from_param", "fixture.esm", "expanded.esm"),
+            ("shadowed_match_scope", "fixture.esm", "expanded.esm"),
             ("two_div_two_meshes", "fixture.esm", "expanded.esm"),
         ]
         for (dir, fix, gold) in cases

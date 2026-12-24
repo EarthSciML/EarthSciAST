@@ -224,21 +224,24 @@ pub(super) fn collect_apply_nodes(node: &Sv, out: &mut Vec<Sv>, seen: &mut PtrSe
 /// (`bv`), a binding that is one of the body's own parameters forwards the
 /// enclosing instance's entry; a structural parameter takes the literal bound
 /// (`"L"` + canonical bytes); otherwise the kind — `"V"` + shape for a bare
-/// variable with a declared shape, `"V"` for one without, `"N"` for a number or
-/// boolean literal, `"E"` for any other expression. Mirrors `_instance_entry`.
+/// variable with a declared shape, `"V"` for one without and for a loop index (a
+/// name in `bound`, esm-spec §4.3 "Shadowing"), `"N"` for a number or boolean
+/// literal, `"E"` for any other expression. Mirrors `_instance_entry`.
 fn instance_entry(
     v: &Sv,
     structural: bool,
     shapes: &super::rewrite::ShapeEnv,
     bv: Option<&BodyView>,
+    bound: &LoopSymbols,
 ) -> (String, Option<Sv>) {
     if let (SNode::Str(s), Some(view)) = (&**v, bv)
         && view.params.contains(s)
     {
-        return (
-            view.entries.get(s).cloned().unwrap_or_default(),
-            view.lit.get(s).cloned(),
-        );
+        let lit = view.lit.get(s).cloned();
+        if lit.is_none() && bound.contains(s) {
+            return ("V".to_string(), None);
+        }
+        return (view.entries.get(s).cloned().unwrap_or_default(), lit);
     }
     if structural {
         return match &**v {
@@ -249,7 +252,7 @@ fn instance_entry(
         };
     }
     match &**v {
-        SNode::Str(s) => match shapes.get(s) {
+        SNode::Str(s) => match shapes.get(s).filter(|_| !bound.contains(s)) {
             Some(shape) => (shape_entry(shape), None),
             None => ("V".to_string(), None),
         },
@@ -342,12 +345,13 @@ fn nonterminating(scope: &str, msg: String) -> ExpressionTemplateError {
 /// instance. A reference the author wrote must name a match-less template
 /// (§9.6.2); one a firing wrote (it has a depth) names its rule. `bv` is the
 /// enclosing body's view when `n` sits in a template body, `None` at a call
-/// site. Mirrors `_ref_instance!`.
+/// site, and `bound` the loop symbols in scope at `n`. Mirrors `_ref_instance!`.
 fn ref_instance(
     st: &mut Rule3State,
     l: &Lowering,
     n: &Sv,
     bv: Option<&BodyView>,
+    bound: &LoopSymbols,
     scope: &str,
 ) -> Result<String, ExpressionTemplateError> {
     let SNode::Obj(fields) = &**n else {
@@ -362,7 +366,7 @@ fn ref_instance(
     let shapes = l.place().shapes.clone();
     for p in &params {
         let v = binds_get(&b, p).expect("bindings cover params");
-        let (e, lit) = instance_entry(v, structural.contains(p), &shapes, bv);
+        let (e, lit) = instance_entry(v, structural.contains(p), &shapes, bv, bound);
         entries.push(e);
         if let Some(lit) = lit {
             lits.insert(p.clone(), lit);
@@ -424,10 +428,11 @@ fn instance(
     let mut ref_keys = Vec::new();
     let mut height = passes;
     let mut applies = Vec::new();
+    let scopes = l.loop_scopes(&rewritten, Some(&view));
     collect_apply_nodes(&rewritten, &mut applies, &mut PtrSet::default());
     for n in applies {
         let ck = l.with_place(place.clone(), || {
-            ref_instance(st, l, &n, Some(&view), &tscope)
+            ref_instance(st, l, &n, Some(&view), scopes.at(&n), &tscope)
         })?;
         let child_height = st.done[&ck].height;
         height = height.max(l.depth_of(&n).unwrap_or(0) + child_height);
@@ -905,10 +910,11 @@ pub(super) fn apply_rule3(
     let mut site_refs: PtrMemo<String> = PtrMemo::default();
     for (scope, path, tree) in sites.iter() {
         let mut applies = Vec::new();
+        let scopes = l.loop_scopes(tree, None);
         collect_apply_nodes(tree, &mut applies, &mut PtrSet::default());
         for n in applies {
             let key = l.with_place(l.place_at(path), || {
-                ref_instance(&mut st, l, &n, None, scope)
+                ref_instance(&mut st, l, &n, None, scopes.at(&n), scope)
             })?;
             let res = &st.done[&key];
             let d = l.depth_of(&n).unwrap_or(0) + res.height;

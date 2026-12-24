@@ -506,6 +506,16 @@ impl Lowering {
     }
 
     /// `f` run at `place`, the previous one restored after.
+    /// The loop symbols in scope at each node of `tree`; none where no
+    /// definition carries a `where` to read them.
+    pub(super) fn loop_scopes(&self, tree: &Sv, bv: Option<&BodyView>) -> LoopScopes {
+        if self.definitions.iter().any(|d| d.where_c.is_some()) {
+            LoopScopes::of(tree, bv)
+        } else {
+            LoopScopes::default()
+        }
+    }
+
     pub(super) fn with_place<T>(&self, place: Rc<Place>, f: impl FnOnce() -> T) -> T {
         let prev = self.place.replace(place);
         let out = f();
@@ -602,18 +612,23 @@ fn component_shape_env(comp: &Map<String, Value>) -> ShapeEnv {
 /// shape equals the required list exactly (same names, same order). Everything
 /// else — a compound sub-AST, a numeric literal, a scalar-field-bound literal,
 /// a scoped (`System.var`) reference, an undeclared name, a scalar variable, or
-/// a param that never bound — fails the constraint. Deliberately syntactic and
-/// conservative. Mirrors the Julia reference `_where_satisfied`.
+/// a param that never bound — fails the constraint, and so does a param of
+/// `loops`, those the match bound to a loop index (esm-spec §4.3, "Shadowing").
+/// Deliberately syntactic and conservative. Mirrors the Julia reference `_where_satisfied`.
 fn where_satisfied(
     where_c: &Option<ShapeEnv>,
     bindings: &Binds,
     shape_env: &ShapeEnv,
     bv: Option<&BodyView>,
+    loops: &[String],
 ) -> bool {
     let Some(where_c) = where_c else {
         return true;
     };
     for (p, req) in where_c {
+        if loops.contains(p) {
+            return false;
+        }
         let Some(bound) = binds_get(bindings, p) else {
             return false;
         };
@@ -793,13 +808,14 @@ fn collect_rules(
 /// constraint 2, §9.6.12): among the `match` rules whose pattern matches and
 /// the match-less definitions of the defined operator `node` calls that take
 /// its operands, those whose `where` holds, the first in
-/// [`MatchRule::selection_key`] order, with what it bound. Mirrors the Julia
-/// reference `_select_definition`.
+/// [`MatchRule::selection_key`] order, with what it bound. `bound` is the loop
+/// symbols in scope at `node`. Mirrors the Julia reference `_select_definition`.
 fn select_definition<'l>(
     l: &'l Lowering,
     node: &Sv,
     fields: &[(String, Sv)],
     bv: Option<&BodyView>,
+    bound: &LoopSymbols,
 ) -> Option<(&'l MatchRule, Binds)> {
     let place = l.place();
     let calls = obj_op(fields).and_then(|op| place.in_scope.by_operator.get(op));
@@ -810,8 +826,16 @@ fn select_definition<'l>(
     candidates.iter().find_map(|&i| {
         let rule = &l.definitions[i];
         let mut binds = Binds::new();
-        (try_match(&rule.pattern, node, &rule.param_set, &mut binds, bv)
-            && where_satisfied(&rule.where_c, &binds, &place.shapes, bv))
+        let mut loops = Vec::new();
+        (try_match(
+            &rule.pattern,
+            node,
+            &rule.param_set,
+            &mut binds,
+            bv,
+            bound,
+            &mut loops,
+        ) && where_satisfied(&rule.where_c, &binds, &place.shapes, bv, &loops))
         .then_some((rule, binds))
     })
 }
@@ -861,7 +885,16 @@ pub(crate) fn explain_unresolved_call(
                 continue;
             }
             let mut b = Binds::new();
-            if !try_match(m, &target, &param_set, &mut b, None) {
+            let bound = LoopSymbols::default();
+            if !try_match(
+                m,
+                &target,
+                &param_set,
+                &mut b,
+                None,
+                &bound,
+                &mut Vec::new(),
+            ) {
                 lines.push(format!("'{name}': its match does not match the call"));
                 continue;
             }
@@ -959,12 +992,17 @@ fn where_reason(whr: Option<&Value>, b: &Binds, shape_env: &ShapeEnv) -> String 
 /// only as the literal its instance binds in a structural position (and never
 /// matches an operand-position parameter). Mirrors the Julia reference
 /// `_match_pattern`.
+///
+/// `loops` records the metavariables captured as a loop index: one of `bound`,
+/// the loop symbols in scope at `target`.
 fn try_match(
     pattern: &Value,
     target: &Sv,
     params: &std::collections::HashSet<String>,
     binds: &mut Binds,
     bv: Option<&BodyView>,
+    bound: &LoopSymbols,
+    loops: &mut Vec<String>,
 ) -> bool {
     if let Some(view) = bv
         && let SNode::Str(s) = &**target
@@ -972,13 +1010,16 @@ fn try_match(
         && !matches!(pattern, Value::String(p) if params.contains(p.as_str()))
     {
         return match view.lit.get(s) {
-            Some(lit) => try_match(pattern, lit, params, binds, None),
+            Some(lit) => try_match(pattern, lit, params, binds, None, &Rc::default(), loops),
             None => false,
         };
     }
     match pattern {
         Value::String(s) => {
             if params.contains(s.as_str()) {
+                if matches!(&**target, SNode::Str(name) if bound.contains(name)) {
+                    loops.push(s.clone());
+                }
                 // A repeated metavariable must bind consistently; the
                 // pointer fast path in `sv_eq` makes re-binding a shared
                 // subtree O(1) instead of a deep compare.
@@ -1000,23 +1041,26 @@ fn try_match(
             SNode::Arr(tarr) if parr.len() == tarr.len() => parr
                 .iter()
                 .zip(tarr.iter())
-                .all(|(p, t)| try_match(p, t, params, binds, bv)),
+                .all(|(p, t)| try_match(p, t, params, binds, bv, bound, loops)),
             // A pattern array may name parameters at its elements: match it
             // against the data's own node form.
             SNode::Data(v) => match &**v {
                 Value::Array(items) if parr.len() == items.len() => {
                     let t = Rc::new(SNode::Arr(items.iter().map(to_shared).collect()));
-                    try_match(pattern, &t, params, binds, bv)
+                    try_match(pattern, &t, params, binds, bv, bound, loops)
                 }
                 _ => false,
             },
             _ => false,
         },
         Value::Object(pobj) => match &**target {
-            SNode::Obj(tfields) => pobj.iter().all(|(k, pv)| match obj_get(tfields, k) {
-                Some(tv) => try_match(pv, tv, params, binds, bv),
-                None => false,
-            }),
+            SNode::Obj(tfields) => {
+                let inner = names_bound_in(tfields, bound, bv);
+                pobj.iter().all(|(k, pv)| match obj_get(tfields, k) {
+                    Some(tv) => try_match(pv, tv, params, binds, bv, &inner, loops),
+                    None => false,
+                })
+            }
             _ => false,
         },
         // numbers / bools / null: exact equality.
@@ -1378,7 +1422,8 @@ fn rule_reference(rule: &MatchRule, captured: &Binds) -> Sv {
 /// of the call site; a reference rebuilt because a binding changed keeps its
 /// depth. `bv` is the template-body view when `node` is a template body being
 /// rewritten for one instance (§9.6.4 rule 3), `None` at a component's
-/// expression positions. Returns the rewritten node and whether any rule fired;
+/// expression positions, and `scopes` holds the loop symbols in scope at each of
+/// its nodes. Returns the rewritten node and whether any rule fired;
 /// `last` records the name of the last rule that fired, for the
 /// non-convergence diagnostic.
 ///
@@ -1395,6 +1440,7 @@ fn rewrite_pass(
     last: &mut String,
     memo: &mut PtrMemo<(Sv, bool, Option<String>)>,
     bv: Option<&BodyView>,
+    scopes: &LoopScopes,
 ) -> (Sv, bool) {
     match &**node {
         SNode::Arr(items) => {
@@ -1407,7 +1453,7 @@ fn rewrite_pass(
             let mut changed = false;
             let mut out = Vec::with_capacity(items.len());
             for c in items {
-                let (nc, ch) = rewrite_pass(c, l, pass, last, memo, bv);
+                let (nc, ch) = rewrite_pass(c, l, pass, last, memo, bv, scopes);
                 out.push(nc);
                 changed |= ch;
             }
@@ -1434,7 +1480,7 @@ fn rewrite_pass(
                         let mut changed = false;
                         let mut nb = Vec::with_capacity(b.len());
                         for (k, v) in b {
-                            let (nv, ch) = rewrite_pass(v, l, pass, last, memo, bv);
+                            let (nv, ch) = rewrite_pass(v, l, pass, last, memo, bv, scopes);
                             changed |= ch;
                             nb.push((k.clone(), nv));
                         }
@@ -1465,7 +1511,7 @@ fn rewrite_pass(
                 memo.insert(node, (res.clone(), changed, changed.then(|| last.clone())));
                 return (res, changed);
             }
-            if let Some((rule, binds)) = select_definition(l, node, fields, bv) {
+            if let Some((rule, binds)) = select_definition(l, node, fields, bv, scopes.at(node)) {
                 *last = rule.name.clone();
                 let res = rule_reference(rule, &binds);
                 if matches!(&*res, SNode::Obj(f) if obj_op(f) == Some(APPLY_OP)) {
@@ -1478,7 +1524,7 @@ fn rewrite_pass(
             let mut changed = false;
             let mut out = Vec::with_capacity(fields.len());
             for (k, v) in fields {
-                let (nv, ch) = rewrite_pass(v, l, pass, last, memo, bv);
+                let (nv, ch) = rewrite_pass(v, l, pass, last, memo, bv, scopes);
                 out.push((k.clone(), nv));
                 changed |= ch;
             }
@@ -1518,7 +1564,8 @@ pub(super) fn rewrite_to_fixpoint(
         // (written references are deliberately not revisited until the next
         // pass).
         let mut memo = PtrMemo::default();
-        let (next, changed) = rewrite_pass(&current, l, pass, &mut last, &mut memo, bv);
+        let scopes = l.loop_scopes(&current, bv);
+        let (next, changed) = rewrite_pass(&current, l, pass, &mut last, &mut memo, bv, &scopes);
         current = next;
         if !changed {
             return Ok((current, pass - 1));

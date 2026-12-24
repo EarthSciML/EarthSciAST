@@ -137,14 +137,19 @@ func selectionLess(a, b *matchRule) bool {
 // selectDefinition is the definition that resolves node n (esm-spec §9.6.3
 // constraint 2, §9.6.12): among the `match` rules whose pattern matches and
 // the match-less definitions of the defined operator op that take n's
-// operands, those whose `where` holds, the first in selection order.
-func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView) (*matchRule, map[string]any) {
+// operands, those whose `where` holds, the first in selection order. `bound` is
+// the loop symbols in scope at n.
+func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView, bound nameSet) (*matchRule, map[string]any) {
 	var best *matchRule
 	var bestB map[string]any
+	capture := func(rule *matchRule) (map[string]any, bool) {
+		b, loops := map[string]any{}, nameSet{}
+		return b, matchPattern(rule.pattern, n, rule.params, b, bv, bound, loops) &&
+			whereSatisfied(rule.whereC, b, L.shapeEnv, bv, loops)
+	}
 	for i := range L.rules {
 		rule := &L.rules[i]
-		b := map[string]any{}
-		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapeEnv, bv) {
+		if b, ok := capture(rule); ok {
 			best, bestB = rule, b
 			break
 		}
@@ -161,8 +166,7 @@ func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView) (*
 		if best != nil && selectionLess(best, rule) {
 			break
 		}
-		b := map[string]any{}
-		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapeEnv, bv) {
+		if b, ok := capture(rule); ok {
 			best, bestB = rule, b
 			break
 		}
@@ -361,7 +365,7 @@ func explainUnresolvedCall(call map[string]any, registry map[string]any, shapeEn
 				continue
 			}
 			b := map[string]any{}
-			if !matchPattern(m, call, pset, b, nil) {
+			if !matchPattern(m, call, pset, b, nil, nil, nil) {
 				lines = append(lines, fmt.Sprintf("'%s': its match does not match the call", name))
 				continue
 			}

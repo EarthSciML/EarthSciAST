@@ -134,10 +134,14 @@ private def bindingShape (scope : Scope) (arguments : Arguments) (shadowed : Lis
       | none => scope.shapes.lookup name
   | _ => none
 
-private def lowerTree (scope : Scope) (arguments : Arguments) (tree : Json) (depth : Nat)
-    (owner : String) : Except Failure RewriteResult := do
+private def Arguments.params (arguments : Arguments) : List String :=
+  arguments.instanceArgs.map Prod.fst
+
+/-- `tree` rewritten to its fixpoint, with the symbols `shadowed` bound around it. -/
+private def lowerTree (scope : Scope) (arguments : Arguments) (shadowed : List String)
+    (tree : Json) (depth : Nat) (owner : String) : Except Failure RewriteResult := do
   unless scope.rewriteMatches do return ⟨tree, [], 0⟩
-  let lowered ← (rewriteTracked scope.rules
+  let lowered ← (rewriteTrackedAt ⟨arguments.params, shadowed⟩ scope.rules
     (eligibleWithTime scope.independent scope.shapes arguments.instanceArgs) tree depth)
     |>.mapError fun error => ⟨"rewrite_rule_nonterminating", s!"{owner}: {error.rule} at {error.path}"⟩
   (checkCallArities scope.arities lowered.tree).mapError fun error => ⟨error.code, error.detail⟩
@@ -319,7 +323,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let body ← (LibraryEnums.lowerBody scope.enums rule.params symbols rule.body).mapError fun error =>
         (⟨error.code, s!"{name}: {error.detail}"⟩ : Failure)
       let within ← scope.within rule
-      let lowered ← lowerTree within passed body depth name
+      let lowered ← lowerTree within passed [] body depth name
       let remaining + 1 := remaining
         | throw ⟨"operator_body_expansion_too_deep", name⟩
       modify fun state => { state with active := currentInstance :: active }
@@ -352,7 +356,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
           if !Notation.coreOpNames.contains op ||
               (op == "D" && wrt != "t" && wrt != scope.independent) then
             throw ⟨"coupling_library_illegal_payload", s!"unlowered operator {op} at {pathText path}"⟩
-      let shadowed := loopNames entries ++ shadowed
+      let shadowed := loopNames entries arguments.params ++ shadowed
       let children ← entries.mapM fun (key, value) => do
         if key == "attrs" then
           return (key, (⟨if materialize then substitute arguments.expanded value else value, []⟩ : TreeView))
@@ -361,11 +365,19 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
         children.flatMap (·.2.targets)⟩
   | _ => return ⟨tree, []⟩
 
-private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json) : Expansion TreeView := do
+private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json)
+    (shadowed : List String := []) : Expansion TreeView := do
   (references tree).forM fun ref => do
     let _ ← validateReference scope scope.mounts ref
-  let lowered ← lowerTree scope {} tree 0 "expression"
-  expandTree mode scope {} lowered.origins 0 maxRewritePasses [] [] lowered.tree
+  let lowered ← lowerTree scope {} shadowed tree 0 "expression"
+  expandTree mode scope {} lowered.origins 0 maxRewritePasses shadowed [] lowered.tree
+
+/-- The loop symbols the `faq` on an equation's left-hand side binds over the
+right-hand side (§4.3). -/
+private def leftHandLoops (equation : Values) : List String :=
+  match equation.lookup "lhs" with
+  | some lhs@(.obj entries) => if field lhs "op" matches some (.str "faq") then loopNames entries else []
+  | _ => []
 
 private def projectItems (scope : Scope) (component : Json) (mode : Projection)
     (collection : String) (expressions : List String) : Expansion (String × TreeView) := do
@@ -374,7 +386,9 @@ private def projectItems (scope : Scope) (component : Json) (mode : Projection)
   let views ← items.zipIdx.mapM fun (item, index) => do
     let .obj record := item | throw ⟨"invalid_document", s!"{collection}: expected an object"⟩
     let children ← record.mapM fun (key, value) => do
-      let view ← if expressions.contains key then lowerRoot scope mode value else pure ⟨value, []⟩
+      let view ← if expressions.contains key then
+          lowerRoot scope mode value (if key == "rhs" then leftHandLoops record else [])
+        else pure ⟨value, []⟩
       let targets := view.targets.map fun (path, target) => (collection :: toString index :: key :: path, target)
       return (key, { view with targets })
     return (⟨.obj (children.map fun (key, view) => (key, view.tree)),

@@ -260,6 +260,14 @@ variables. `div(F_edge)` (over `["edges"]`) is rewritten; `div(F_cell)` (over
 and negative case in one golden. The surviving `div` would be rejected by
 `unlowered_operator` only at evaluation (loading is permissive).
 
+### `shadowed_match_scope/` (expanded.esm)
+
+A `where` reads a captured name as the node it stands in does (esm-spec §4.3,
+"Shadowing"). The component declares an array `i`, and its equations also bind
+`i` as a loop symbol: in `expr`, `filter`, `key`, an `integral`'s bounds, a
+nested node, a definition's body, a binding, and an equation's left-hand side.
+The scoped definition applies to the array and never to the loop index.
+
 ### `two_div_two_meshes/` (expanded.esm)
 
 Two structurally IDENTICAL equal-priority `{op: "div", args: ["F"]}` rules,

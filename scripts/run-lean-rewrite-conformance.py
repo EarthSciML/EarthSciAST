@@ -30,6 +30,7 @@ EXPANDED = (
     "rewrite_in_template_body",
     "rule_writes_reference",
     "scalar_field_param",
+    "shadowed_match_scope",
     "template_instance_variants",
     "time_axis_in_definition",
     "two_div_two_meshes",

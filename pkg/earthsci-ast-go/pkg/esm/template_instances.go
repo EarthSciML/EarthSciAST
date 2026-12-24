@@ -227,12 +227,16 @@ func structuralWalk(out map[string]struct{}, x any, P map[string]struct{}, opera
 // body's own parameters forwards the enclosing instance's entry; a structural
 // parameter takes the literal bound (`"L"` + canonical bytes); otherwise the
 // kind — `"V"` + shape for a bare variable with a declared shape, `"V"` for
-// one without, `"N"` for a number or boolean literal, `"E"` for any other
+// one without and for a loop index (a name in `bound`, esm-spec §4.3
+// "Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
 // expression. The second and third results are the value a structural
 // position reads, and whether there is one. Mirrors `_instance_entry`.
-func instanceEntry(v any, structural bool, shapes map[string][]string, bv *bodyView) (string, any, bool) {
+func instanceEntry(v any, structural bool, shapes map[string][]string, bv *bodyView, bound nameSet) (string, any, bool) {
 	if s, ok := v.(string); ok && bv.isParam(s) {
 		lit, has := bv.lit[s]
+		if bound[s] && !has {
+			return "V", nil, false
+		}
 		return bv.entries[s], lit, has
 	}
 	_, isStr := v.(string)
@@ -245,7 +249,7 @@ func instanceEntry(v any, structural bool, shapes map[string][]string, bv *bodyV
 		return "E", nil, false
 	}
 	if s, ok := v.(string); ok {
-		if shp, ok := shapes[s]; ok {
+		if shp, ok := shapes[s]; ok && !bound[s] {
 			return shapeEntry(shp), nil, false
 		}
 		return "V", nil, false
@@ -378,8 +382,8 @@ func resolveApplySite(node map[string]any, templates map[string]any, scope strin
 // per instance. A reference the author wrote must name a match-less template
 // (§9.6.2); one a firing wrote (it has a depth) names its rule. `bv` is the
 // enclosing body's view when `n` sits in a template body, nil at a call site;
-// `site` is the context in scope at `n`. Mirrors the Julia `_ref_instance!`.
-func (st *rule3State) refInstance(site *lowering, n map[string]any, bv *bodyView, scope string) (*instanceResult, error) {
+// `site` is the context in scope at `n`, and `bound` the loop symbols. Mirrors the Julia `_ref_instance!`.
+func (st *rule3State) refInstance(site *lowering, n map[string]any, bv *bodyView, bound nameSet, scope string) (*instanceResult, error) {
 	_, written := st.L.depthOf(n)
 	name, decl, b, err := resolveApplySite(n, st.L.named, scope, !written)
 	if err != nil {
@@ -391,7 +395,7 @@ func (st *rule3State) refInstance(site *lowering, n map[string]any, bv *bodyView
 	lits := map[string]any{}
 	for _, p := range params {
 		_, isStruct := S[p]
-		e, l, has := instanceEntry(b[p], isStruct, site.shapeEnv, bv)
+		e, l, has := instanceEntry(b[p], isStruct, site.shapeEnv, bv, bound)
 		entries = append(entries, e)
 		if has {
 			lits[p] = l
@@ -436,8 +440,9 @@ func (st *rule3State) instance(at *lowering, name string, decl map[string]any, p
 	}
 	refs := map[uintptr]instRef{}
 	height := passes
+	scopes := st.L.loopScopes(rewritten, bv)
 	err = visitApplyNodes(rewritten, func(n map[string]any) error {
-		child, err := st.refInstance(at, n, bv, tscope)
+		child, err := st.refInstance(at, n, bv, scopes[mapPtr(n)], tscope)
 		if err != nil {
 			return err
 		}
@@ -915,8 +920,9 @@ func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) (
 	}
 	siteRefs := map[uintptr]instRef{}
 	for _, s := range sites {
+		scopes := L.loopScopes(s.holder[s.key], nil)
 		err := visitApplyNodes(s.holder[s.key], func(n map[string]any) error {
-			res, err := st.refInstance(s.at, n, nil, s.scope)
+			res, err := st.refInstance(s.at, n, nil, scopes[mapPtr(n)], s.scope)
 			if err != nil {
 				return err
 			}
