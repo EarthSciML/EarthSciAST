@@ -227,6 +227,8 @@ diagnostic_code_registry! {
     MAKEARRAY_REGION_INVERTED = "makearray_region_inverted";
     /// A non-empty `makearray` region that starts below position 1.
     MAKEARRAY_REGION_OUT_OF_RANGE = "makearray_region_out_of_range";
+    /// An `interval` index set whose size is a negative integer.
+    INDEX_SET_SIZE_NEGATIVE = "index_set_size_negative";
 
     // ---- template-library imports: §9.7 (`template_imports.rs`) ----
 
@@ -998,6 +1000,7 @@ mod error_code_tests {
             "ic_invalid_argument",
             "ic_system_unbalanced",
             "ic_system_unsolved",
+            "index_set_size_negative",
             "indexed_definition_unsupported_form",
             "inline_array_shape_mismatch",
             "invalid_broadcast_fn",

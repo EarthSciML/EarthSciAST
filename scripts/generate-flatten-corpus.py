@@ -423,6 +423,12 @@ CASES: list[tuple[str, str, str]] = [
             ("reaction_system", "compose_exempts_explicit_derivative"),
         )
     ],
+    # --- a `couple` replacement that defines an array unknown -----------------
+    (
+        "coupled",
+        "couple_replacement_array",
+        "conformance/flatten/fixtures/couple_replacement_array.esm",
+    ),
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (
@@ -512,6 +518,7 @@ CASES: list[tuple[str, str, str]] = [
             "placeholder_expansion",
             "couple_additive_tendency",
             "couple_replacement",
+            "couple_replacement_indexed",
             "couple_multiplicative",
             "variable_map",
             "pointwise_lift",

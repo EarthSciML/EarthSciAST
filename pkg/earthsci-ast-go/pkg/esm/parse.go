@@ -253,7 +253,7 @@ func prepareRoot(jsonStr string) (string, map[string]any, error) {
 	if derr != nil {
 		return prepared, nil, nil
 	}
-	if err := fileVersionGates(view); err != nil {
+	if err := fileVersionGates(view, jsonStr); err != nil {
 		return "", nil, err
 	}
 	// Classify the authored root before LoadPath follows its component refs.
@@ -274,9 +274,10 @@ func prepareRoot(jsonStr string) (string, map[string]any, error) {
 //
 // It must be given ONE file's view, the root's before its mounts are inlined.
 // Given a document with mounted content spliced in, it would judge that
-// content against the mounting file's version.
-func fileVersionGates(view map[string]any) error {
-	if err := mountedContentVersionGates(view); err != nil {
+// content against the mounting file's version. text is the JSON the view was
+// decoded from.
+func fileVersionGates(view map[string]any, text string) error {
+	if err := mountedContentVersionGates(view, text); err != nil {
 		return err
 	}
 	for _, gate := range []func(map[string]any) error{
@@ -297,20 +298,20 @@ func fileVersionGates(view map[string]any) error {
 // expression form 2.7.0). The `solver.external` and
 // `solver.time_span` gates are the root's alone: those fields do not cross
 // the mount (esm-spec §2.2.6 "Mounting";
-// tests/conformance/solver_external/fixtures/mount_leaf_v120.esm).
-func mountedContentVersionGates(view map[string]any) error {
+// tests/conformance/solver_external/fixtures/mount_leaf_v120.esm). text is the
+// JSON the view was decoded from.
+func mountedContentVersionGates(view map[string]any, text string) error {
 	for _, gate := range []func(map[string]any) error{
 		RejectExpressionTemplatesPreV04,
 		RejectTemplateImportsPreV08,
 		RejectSolverPreV11,
 		rejectConstUnitsPreV12,
-		rejectVariableBoundsByVersion,
 	} {
 		if err := gate(view); err != nil {
 			return err
 		}
 	}
-	return nil
+	return rejectVariableBoundsByVersion(view, text)
 }
 
 // LoadDocument parses an ESM document that is ALREADY decoded into a Go map

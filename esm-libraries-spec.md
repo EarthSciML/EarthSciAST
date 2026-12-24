@@ -1890,8 +1890,10 @@ All libraries (including Core tier) must implement the flattening algorithm. Fla
   UNKNOWNS and are recovered by the accessors of that section; they are a different
   axis from this field. `state_variables` is what a solver integrates or solves,
   so `algebraic_variables` is a SUBSET of it (a DAE solves for an algebraic
-  unknown), and a materialized arrayed observed is in it too, while an inlineable
-  scalar observed is not. A binding that flattens `algebraic_variables` into a
+  unknown). An arrayed observed with an indexed definition (`y[i] ~ …`, or
+  `faq{i}(y[i]) ~ …`) is in it too, because its cells are filled into a buffer. An
+  observed with a bare definition (`y ~ …`) is not, scalar or arrayed, a whole-array
+  `y ~ faq{i}(…)` included: the definition is substituted where `y` is read. A binding that flattens `algebraic_variables` into a
   bucket disjoint from `state_variables` produces a `u` vector that silently omits
   the algebraic unknowns.
 - **`field_ics` entries are REMOVED from `equations`.** An initial condition is a
@@ -1946,9 +1948,9 @@ TypeScript `camelCase`, others verbatim).
 | Field | Type | Contents |
 |---|---|---|
 | `independent_variables` | list of name | Computed by the §4.7.6 algorithm: `["t"]` for a 0D system, `["t", <spatial axes>]` for a PDE. This is what tells a downstream constructor whether the system is an ODE or a PDE. NOT always `["t"]`. |
-| `state_variables` | ordered map name → variable | The **solved-for vector**: every unknown the solver advances or solves for. Differential unknowns (under `D(·,t)`, including each reaction-system species that step 1 derives a `D` equation for — which is not all of them: see §4.6.1 for the reservoir and no-reaction exceptions), PLUS `algebraic_variables`, PLUS any arrayed observed that materializes into a buffer. NOT the same set as esm-spec §6.3.1's `ode_states`. A species §4.6.1 emits no equation for is still IN this map — it is solved for either way; what changes is which half it lands in. |
+| `state_variables` | ordered map name → variable | The **solved-for vector**: every unknown the solver advances or solves for. Differential unknowns (under `D(·,t)`, including each reaction-system species that step 1 derives a `D` equation for — which is not all of them: see §4.6.1 for the reservoir and no-reaction exceptions), PLUS `algebraic_variables`, PLUS any arrayed observed with an indexed definition (`y[i] ~ …`). NOT the same set as esm-spec §6.3.1's `ode_states`. A species §4.6.1 emits no equation for is still IN this map — it is solved for either way; what changes is which half it lands in. |
 | `parameters` | ordered map name → variable | **ALL** parameters of every cadence, minus every `variable_map` target (§4.7.3). |
-| `observed_variables` | ordered map name → variable | Unknowns DEFINED by an equation, bare-LHS or indexed-LHS (esm-spec §6.3.1). A scalar observed is eliminated by substitution and is NOT in `state_variables`; an arrayed observed materializes into a buffer and IS. |
+| `observed_variables` | ordered map name → variable | Unknowns DEFINED by an equation, bare-LHS or indexed-LHS (esm-spec §6.3.1). One with a bare definition (`y ~ …`), scalar or arrayed, is eliminated by substitution and is NOT in `state_variables`; an arrayed one with an indexed definition (`y[i] ~ …`) is filled into a buffer and IS. |
 | `algebraic_variables` | ordered map name → variable | Unknowns CONSTRAINED only by an expression-LHS equation (esm-spec §6.3.1). A **subset** of `state_variables` — a DAE solves for them. |
 | `brownian_parameters` | ordered map name → variable | `update.kind == "wiener"`. A **subset** of `parameters`, not a sibling bucket. |
 | `discrete_parameters` | ordered map name → variable | Any other `update`. A **subset** of `parameters`. |
@@ -2221,7 +2223,7 @@ How each step of this algorithm fills the list:
 | 3. Merged-away rename (§4.7.1 step 4, CONFORMANCE_SPEC §5.35) | Applies inside each `expr`. |
 | 3. `couple` additive | Appends `{expression, [{"coupling": k}]}` to the list of the LAST `D(to, t)` equation (the tendency, as the multiplicative row reads it; a bare `to ~ …` equation, even a later one, keeps its list). A `to` with no `D(to, t)` equation is refused with `couple_additive_no_tendency` (§4.7.2); no equation is created. |
 | 3. `couple` multiplicative | Applies to the LAST `D(to, t)` equation, not the last defining equation the additive row uses: a bare `to ~ …` equation, even a later one, keeps its list. Collapse: ONE contribution, `expr = (left fold of the list) * expression`, origins = the union of the list's origins in first-appearance order, then `{"coupling": k}`. |
-| 3. `couple` replacement | The list of the LAST bare `to ~ …` equation is REPLACED by `[{expression, [{"coupling": k}]}]`. When `to` is an unknown with no defining equation, a new equation `to ~ expression` with that one contribution is appended to the equation list of the component that declares `to`, and `to` becomes an observed. A `to` with a `D(to, t)` equation, a parameter, an undeclared name, or a `to` occurring in an implicit equation is refused with `couple_replacement_not_algebraic` (§4.7.2). |
+| 3. `couple` replacement | The LAST equation that defines `to`, bare or indexed (esm-spec §6.3.1), becomes `to ~ expression`, its list `[{expression, [{"coupling": k}]}]`; a `to` whose definition was indexed leaves `state_variables`, as its definition is now bare. When `to` is an unknown with no defining equation, a new equation `to ~ expression` with that one contribution is appended to the equation list of the component that declares `to`, and `to` becomes an observed. A `to` with a `D(to, t)` equation, a parameter, an undeclared name, or a `to` occurring in an implicit equation is refused with `couple_replacement_not_algebraic` (§4.7.2). |
 | 3. `couple` explicit `{lhs, rhs}` connector equation (a binding that accepts the form) | A new equation with one contribution, origin `{"coupling": k}`. |
 | 3. `variable_map`, every named transform (§4.7.3: all are replacements, `additive` and `multiplicative` included) | The substitution applies inside each `expr` (and to the left-hand side); origins unchanged; nothing is appended. |
 | 3. `variable_map`, Expression transform | The new observed's defining equation `to ~ transform` has one contribution, origin `{"coupling": k}`. |

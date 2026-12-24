@@ -95,11 +95,9 @@ describe('the warning pass and validity', () => {
     ])
   })
 
-  it('an inline subsystem site the validator already rejects carries no warning', () => {
+  it('types an inline subsystem by its own declarations, not its parent (§4.8.6)', () => {
     // In the subsystem `a` is metres, so `b = a + 1` fails only with the
-    // literal dimensionless. The validator leaves subsystem-local names
-    // unbound and types `a` as the parent's seconds, so it already rejects the
-    // equation: that is an error, not a warning.
+    // literal dimensionless. The parent's `a` in seconds says nothing about it.
     const result = validateText(
       doc({
         M: {
@@ -121,14 +119,12 @@ describe('the warning pass and validity', () => {
       }),
     )
     const sub = '/models/M/subsystems/Inner/equations/0'
-    expect(result.structural_errors.map((e) => `${e.code} ${e.path}`)).toContain(
-      `unit_inconsistency ${sub}`,
-    )
+    expect(result.structural_errors.filter((e) => e.path.startsWith('/models/M/sub'))).toEqual([])
     expect(
       result.unit_warnings
         .filter((w) => w.code === ERROR_CODES.UNITS_DIMENSIONLESS_LITERAL_MISMATCH)
         .map((w) => w.location),
-    ).not.toContain(sub)
+    ).toEqual([sub])
   })
 })
 

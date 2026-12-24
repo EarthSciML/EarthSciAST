@@ -1,0 +1,48 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "IndexSetSizeOpenLibrary",
+    "description": "An operator library whose index-set size is negative at its metaparameter's default (`N - 3` at `N = 1`). Loaded on its own the library is generic: `N` stays open, so the size is not checked (esm-spec §9.7.6 \"Index-set size\", §9.6.4 rule 5).",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "index_sets",
+      "metaparameters",
+      "template-library"
+    ]
+  },
+  "metaparameters": {
+    "N": {
+      "type": "integer",
+      "default": 1
+    }
+  },
+  "index_sets": {
+    "interior": {
+      "kind": "interval",
+      "size": {
+        "op": "-",
+        "args": [
+          "N",
+          3
+        ]
+      }
+    }
+  },
+  "operators": {
+    "twice": {
+      "params": [
+        "a"
+      ],
+      "body": {
+        "op": "*",
+        "args": [
+          2,
+          "a"
+        ]
+      }
+    }
+  }
+}

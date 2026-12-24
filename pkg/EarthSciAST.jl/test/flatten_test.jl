@@ -1674,6 +1674,26 @@ end
     end
 end
 
+# A reaction system's references are read as a model's are, at every depth
+# (esm-spec §4.6, §4.9.5).
+@testset "a reaction system reference is resolved as a model's is" begin
+    load(rel) = EarthSciAST.load_path(joinpath(TESTUTILS_REPO_ROOT, "tests", rel))
+    @test length(flatten(load("valid/reaction_rate_reads_subsystem.esm")).equations) == 4
+    for (f, code, at) in (
+            (
+                "undefined_names_in_reaction_subsystem.esm", "undefined_parameter",
+                "/reaction_systems/Chem/subsystems/Slow/reactions/0/rate",
+            ),
+            (
+                "unresolved_scoped_ref_in_reaction_rate.esm", "unresolved_scoped_ref",
+                "/reaction_systems/Chem/reactions/0/rate",
+            ),
+        )
+        err = _cover_refusal(load(joinpath("invalid", f)))
+        @test err isa EarthSciAST.FlattenRefusal && err.code == code && occursin(at, err.message)
+    end
+end
+
 @testset "flatten refuses a missing top-level scoped equation reference" begin
     file = EarthSciAST.load_string(
         """
@@ -1695,7 +1715,7 @@ end
         end
         function preflight(rhs)
             equations[1] = Equation(eq.lhs, rhs)
-            return EarthSciAST._local_scoped_ref_errors(file; absolute = true)
+            return EarthSciAST._local_scoped_ref_errors(file)
         end
         small, large = long_sum(512), long_sum(2048)
         @test only(preflight(small)).details["variable"] == "Missing.k"

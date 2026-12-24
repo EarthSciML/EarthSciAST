@@ -82,6 +82,7 @@ include("tree_walk/acc_merge.jl")        # §4e  per-cell merge into access kern
 include("tree_walk/oop_merge.jl")        #      kernel-CLASS merge, for both forms
 include("tree_walk/xcse.jl")             #      cross-kernel / kernel↔prelude CSE
 include("tree_walk/obs_buffers.jl")      #      run-time observed slot space + discrete refill
+include("tree_walk/live_loads.jl")       #      live inputs read as slots, so kernels merge
 include("tree_walk/codegen_kernel.jl")   # §4f  Julia-codegen tier for access kernels
 include("tree_walk/scan_fused.jl")       #      a prefix scan's term and fold in one pass
 include("tree_walk/array_contraction.jl") # §4f  …and for the whole-array contraction nest

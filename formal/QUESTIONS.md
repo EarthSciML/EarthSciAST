@@ -392,7 +392,7 @@ with a pending question among its own clauses.
 - Found by: inventory
 - Problem: Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant.
 - Ruling: Editorial (2026-12-16): rule 2 now says substitution descends into every Expression-valued child, including the values of an `apply_operator`'s `bindings` map. Rule 3 lists only fields that hold no Expression. The editorial correction is done in this PR. Substitution under loop binders is ruled separately as Q-117.
-- Binding follow-up: Python's public `substitute` skips map-valued child fields in raw expression dictionaries. With `{"x": 2}`, an `apply_operator` call with `bindings: {"f": "x"}` keeps `"x"` in Python and substitutes `2` in TypeScript. Align the bindings and add a shared `tests/substitution/` case for template-call operands.
+- Binding follow-up: DONE. All five bindings substitute in a template call's operands; `tests/substitution/template_operands.json`.
 
 ## Q-48 esm-spec.md §6.6.6: standalone undeclared index set
 - Clauses: `spec.6.6.6.standalone-undeclared-index-set`
@@ -1171,3 +1171,20 @@ with a pending question among its own clauses.
 - Readings: (a) the lift covers defining equations and initial conditions only, and an application in a differential equation is written through a variable; (b) the lift covers it too, over the index sets `u` declares.
 - Recommendation: (b). The meaning of the application does not depend on the left-hand side, and today a valid application is refused only because of where it stands. (a) needs no binding change, only a change to Lean.
 - Ruling:
+
+## Q-176 esm-spec.md §9.7.6: what does a negative index-set size mean?
+- Clauses: `spec.9.7.6.index-set-size-not-negative`, `spec.9.7.6.index-set-size-open-not-checked`
+- Phase: 4
+- Found by: the comparison of arrays over empty index sets across the evaluators
+- Problem: No text says what an `interval` whose size is negative means, for example `N - 3` at `N = 1`. Every binding's validation accepted it; Julia then ran it as an empty set, Python failed during the solve and Rust crashed. A size of 0 is a separate case, which all three run.
+- Readings: (a) refuse it at load; (b) treat it as an empty set.
+- Recommendation: (a).
+- Ruling: (a), 2026-12-23. DONE: esm-spec §9.7.6 "Index-set size" and the §9.6.6 row `index_set_size_negative`, checked on the folded form as `makearray_region_inverted` is; all five bindings and the model (`Esm.Rewrite.Metaparameters`); fixtures `tests/invalid/index_set_size_negative_{literal,folded,mounted}.esm`, `tests/valid/index_set_size_zero_folded.esm` and `tests/valid/index_set_size_open_library.esm`.
+
+## Q-177 esm-libraries-spec.md §4.7.5 step 4: is an arrayed observed with a bare definition in `state_variables`?
+- Clauses: none
+- Phase: 4
+- Found by: the comparison of a `couple` `replacement` on an array across the bindings
+- Problem: The text said that an arrayed observed "materializes into a buffer" and so is in `state_variables`. Every binding, the model and the flatten corpus put it there only when its definition is indexed (`y[i] ~ …`); one with a bare definition, `y ~ faq{i}(…)` included, is in `observed_variables` alone.
+- Readings: none; the corpus and all the bindings agree.
+- Ruling: Editorial (2026-12-23). DONE: the "solved-for vector" paragraph and the `state_variables` and `observed_variables` rows of §4.7.5 step 4 say which form of definition decides, and the `couple` replacement row of the step-3 table says that replacing an indexed definition takes the variable out of `state_variables`. No binding changes for the wording.

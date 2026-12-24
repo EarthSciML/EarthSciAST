@@ -8,7 +8,18 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-cargo build --release
+# `.cargo/config.toml` turns on WebAssembly's 128-bit vectors. WASM_SIMD=0
+# builds without them. Cargo joins the flags of its configuration, so turning
+# the feature off again there keeps a caller's. A RUSTFLAGS in the environment
+# replaces them all, so it gets the getrandom flag that file would have given.
+if [[ "${WASM_SIMD:-1}" != 0 ]]; then
+  cargo build --release
+elif [[ -n "${RUSTFLAGS+x}" ]]; then
+  RUSTFLAGS="$RUSTFLAGS --cfg getrandom_backend=\"custom\"" cargo build --release
+else
+  cargo build --release --config \
+    'target.wasm32-unknown-unknown.rustflags=["-C","target-feature=-simd128"]'
+fi
 wasm=target/wasm32-unknown-unknown/release/earthsci_typst_plugin.wasm
 
 if command -v wasm-objdump >/dev/null; then

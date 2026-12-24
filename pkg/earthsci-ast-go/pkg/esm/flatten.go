@@ -1431,12 +1431,15 @@ func formatFactor(v float64) string {
 // componentSystem is one system's bag of variables and already-namespaced
 // equations, before merging.
 type componentSystem struct {
-	name         string
-	stateVars    *varTable
-	parameters   *varTable
-	observed     *varTable
-	equations    []FlattenedEquation
-	loaderFields []LoaderField
+	name       string
+	stateVars  *varTable
+	parameters *varTable
+	observed   *varTable
+	// declaredUnknowns names every unknown, whichever table holds it, in
+	// declaration order.
+	declaredUnknowns []string
+	equations        []FlattenedEquation
+	loaderFields     []LoaderField
 }
 
 func newComponentSystem(name string) *componentSystem {
@@ -1456,6 +1459,7 @@ func (c *componentSystem) merge(other *componentSystem) {
 	c.stateVars.update(other.stateVars)
 	c.parameters.update(other.parameters)
 	c.observed.update(other.observed)
+	c.declaredUnknowns = append(c.declaredUnknowns, other.declaredUnknowns...)
 	c.equations = append(c.equations, other.equations...)
 	c.loaderFields = append(c.loaderFields, other.loaderFields...)
 }
@@ -1631,6 +1635,9 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			LB:           namespaceBound(v.LB, fullPrefix, leaveAlone, subKeys, locals),
 			UB:           namespaceBound(v.UB, fullPrefix, leaveAlone, subKeys, locals),
 		}
+		if role != "parameter" {
+			component.declaredUnknowns = append(component.declaredUnknowns, namespaced)
+		}
 		switch role {
 		case "parameter":
 			component.parameters.set(flatVar)
@@ -1782,6 +1789,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 			Name: namespaced, Role: "species", SourceSystem: fullPrefix,
 			Units: sp.Units, Default: sp.Default, Description: sp.Description,
 		})
+		component.declaredUnknowns = append(component.declaredUnknowns, namespaced)
 	}
 
 	paramOrder := orderedKeys(rs.Parameters, file.declarationOrder(docPath+"/parameters"))
@@ -2786,7 +2794,8 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 // `additive` (the default) and `multiplicative` act on the LAST `D(to)`
 // equation, even when a bare `to ~ g` comes later, and fail with
 // *CoupleAdditiveNoTendencyError / *CoupleMultiplicativeNoTendencyError when
-// there is none. `replacement` acts on the LAST bare `to ~ g` equation, or adds
+// there is none. `replacement` turns the LAST equation that defines `to`, bare
+// or indexed (§6.3.1), into `to ~ expression`, or adds
 // `to ~ expression` to the component that declares an unknown with no defining
 // equation, and fails with *CoupleReplacementNotAlgebraicError when `to` has a
 // `D(to)` equation, is a parameter, names nothing, or occurs in an implicit
@@ -2812,13 +2821,16 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 		system string
 		index  int
 	}
-	// The last TENDENCY (`D(x)`) of each target and its last bare definition
-	// (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
-	// (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
+	// The last TENDENCY (`D(x)`) of each target and its last definition
+	// (`x ~ g`, or the indexed `x[i] ~ g`). `additive` and
+	// `multiplicative` are defined against the ODE RHS (§10.3, §4.7.2), so they
+	// read the first map even when a bare `x ~ g` comes
 	// later; `replacement` reads the second.
 	tendencies := map[string]eqRef{}
 	definitions := map[string]eqRef{}
 	replacements := false
+	// Components a replacement gave a new observed.
+	promoted := map[*componentSystem]bool{}
 	for _, ceq := range entry.Connector.Equations {
 		if ceq.Transform == "replacement" {
 			replacements = true
@@ -2839,7 +2851,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			}
 		}
 		for i, eq := range comp.equations {
-			if name, ok := eq.LHS.(string); ok {
+			if name := definedVariableName(eq.LHS); name != "" {
 				definitions[name] = eqRef{system: sysName, index: i}
 			} else {
 				for name := range derivativeTargets(eq.LHS) {
@@ -2894,22 +2906,19 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 							"(esm-spec §10.3).", ceq.To),
 				}
 			}
+			// The definition the replacement writes has a bare left side, so its
+			// target is an observed alone, arrayed or not, as an authored one is.
+			if v, ok := owner.stateVars.m[ceq.To]; ok {
+				v.Role = "observed"
+				owner.observed.set(v)
+				delete(owner.stateVars.m, ceq.To)
+				promoted[owner] = true
+			}
 			if def, ok := definitions[ceq.To]; ok {
 				comp := components[def.system]
 				existing := comp.equations[def.index]
-				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, existing.LHS)
+				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, ceq.To)
 				continue
-			}
-			// The unknown is now defined by an equation, so it is an observed
-			// (§6.3.1); an arrayed one stays in the solved-for vector too, as an
-			// authored arrayed observed does.
-			if v, ok := owner.stateVars.m[ceq.To]; ok {
-				v.Role = "observed"
-				owner.stateVars.set(v)
-				owner.observed.set(v)
-				if len(v.Shape) == 0 {
-					owner.stateVars.remove(ceq.To)
-				}
 			}
 			owner.equations = append(owner.equations, FlattenedEquation{
 				LHS:           ceq.To,
@@ -2944,6 +2953,12 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			contributions = append(append([]Contribution(nil), existing.contributionList()...), authored)
 		}
 		comp.equations[tendency.index] = equationFrom(existing, contributions, existing.LHS)
+	}
+	// Document order (§4.7.5 step 4): a new observed takes its declared place.
+	for comp := range promoted {
+		states := comp.stateVars
+		states.keys = slices.DeleteFunc(states.keys, func(name string) bool { return !states.has(name) })
+		comp.observed.keys = orderedKeys(comp.observed.m, comp.declaredUnknowns)
 	}
 	return nil
 }
@@ -3554,22 +3569,33 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 }
 
 // unresolvedReferenceError refuses the first reference that resolves nowhere
-// in a model's equations, variable `update` expressions or bounds, at any
-// depth (esm-spec §4.6, §6.3.2): namespacing would otherwise emit it as a
-// dangling name. It is validate's own reference walk (validateModelReferences,
-// validateVariableBounds), so validate and flatten refuse the same names with
-// the same codes, `undefined_variable` for a bare name or a bound and
-// `unresolved_scoped_ref` for a dotted name in an expression; a model a
-// coupling entry names keeps validate's leniency for bare names.
+// in a model's equations, variable `update` expressions or bounds, or in a
+// reaction system's rates or constraint equations, at any depth (esm-spec §4.6,
+// §4.9.5, §6.3.2): namespacing would otherwise emit it as a dangling name. It is
+// validate's own reference walk (validateModelReferences,
+// validateReactionReferences, validateVariableBounds), so validate and flatten
+// refuse the same names with the same codes: `undefined_variable` for a bare
+// name or a bound, `undefined_parameter` for a bare name in a rate and
+// `unresolved_scoped_ref` for a dotted name in an expression; a model a coupling
+// entry names keeps validate's leniency for bare names.
 func unresolvedReferenceError(file *ESMFile) error {
 	s := newStructuralScan(file)
 	for _, name := range sortedKeys(file.Models) {
 		model := file.Models[name]
-		s.validateModelReferences(name, &model, "/models/"+name)
+		s.validateModelReferences(name, &model, "/models/"+escapeJSONPointerSegment(name))
+	}
+	var visitSystem func(name string, system *ReactionSystem, path string)
+	visitSystem = func(name string, system *ReactionSystem, path string) {
+		s.validateReactionReferences(name, system, path)
+		forEachReactionSubsystem(name, system, path, visitSystem)
+	}
+	for _, name := range sortedKeys(file.ReactionSystems) {
+		system := file.ReactionSystems[name]
+		visitSystem(name, &system, "/reaction_systems/"+escapeJSONPointerSegment(name))
 	}
 	s.validateVariableBounds(true)
 	for _, e := range s.errors {
-		if e.Code == ErrorUndefinedVariable || e.Code == ErrorUnresolvedScopedRef {
+		if e.Code == ErrorUndefinedVariable || e.Code == ErrorUndefinedParameter || e.Code == ErrorUnresolvedScopedRef {
 			return withETPath(newETErr(e.Code, fmt.Sprintf(
 				"flatten: %s; a reference names a variable of the component that carries it, or reaches another by a scoped name (esm-spec §4.6)",
 				e.Message)), e.Path)

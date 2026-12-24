@@ -33,6 +33,7 @@ pub(crate) fn validate_coupling(
                 // holds the unresolvable reference, not the whole coupling entry.
                 validate_scoped_reference(
                     from,
+                    "reference",
                     system_refs,
                     &format!("{coupling_path}/from"),
                     "variable_map",
@@ -40,6 +41,7 @@ pub(crate) fn validate_coupling(
                 );
                 validate_scoped_reference(
                     to,
+                    "reference",
                     system_refs,
                     &format!("{coupling_path}/to"),
                     "variable_map",
@@ -265,6 +267,7 @@ pub(crate) fn variable_map_from_errors(
         if let crate::CouplingEntry::VariableMap { from, .. } = entry {
             validate_scoped_reference(
                 from,
+                "reference",
                 system_refs,
                 &format!("/coupling/{idx}/from"),
                 "variable_map",
@@ -509,7 +512,7 @@ fn validate_coupling_expression(
             // coupling expression names nothing in the flattened scope, and
             // `validate_scoped_reference` returns early on it rather than
             // inventing a diagnostic the corpus does not pin.
-            validate_scoped_reference(name, system_refs, path, coupling_type, errors);
+            validate_scoped_reference(name, "variable", system_refs, path, coupling_type, errors);
         }
         crate::Expr::Operator(node) => {
             let mut scope = bound.clone();
@@ -534,8 +537,11 @@ fn validate_coupling_expression(
     }
 }
 
+/// `key` is the `details` key that carries the name (CONFORMANCE_SPEC §7.1.3 row
+/// i): `variable` for a name in an expression, `reference` for an endpoint.
 fn validate_scoped_reference(
     reference: &str,
+    key: &str,
     system_refs: &HashMap<String, SystemInfo>,
     coupling_path: &str,
     coupling_type: &str,
@@ -554,7 +560,7 @@ fn validate_scoped_reference(
             code: StructuralErrorCode::UnresolvedScopedRef,
             message: format!("Scoped reference '{reference}' cannot be resolved"),
             details: serde_json::json!({
-                "reference": reference,
+                key: reference,
                 "coupling_type": coupling_type,
                 "missing_component": missing_component
             }),

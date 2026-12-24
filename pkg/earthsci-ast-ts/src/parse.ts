@@ -1031,7 +1031,7 @@ function rejectRemovedV02Blocks(view: unknown): void {
     if (typeof node !== 'object') return
     const obj = node as Record<string, unknown>
     if (obj.op === 'call') callPaths.push(path)
-    for (const k of Object.keys(obj)) walk(obj[k], `${path}/${k}`)
+    for (const k of Object.keys(obj)) walk(obj[k], `${path}/${pointerToken(k)}`)
   }
   walk(root, '')
   for (const p of callPaths) {
@@ -1071,7 +1071,7 @@ function findOpIn(
     const obj = node as Record<string, unknown>
     if (want(obj.op)) return { at, op: String(obj.op) }
     for (const k of Object.keys(obj)) {
-      const hit = findOpIn(obj[k], want, `${at}/${k}`)
+      const hit = findOpIn(obj[k], want, `${at}/${pointerToken(k)}`)
       if (hit !== null) return hit
     }
   }
@@ -1134,7 +1134,7 @@ function findFirstOp(
     const obj = node as Record<string, unknown>
     if (typeof obj.op === 'string' && ops.has(obj.op)) return { path: at, op: obj.op }
     for (const k of Object.keys(obj)) {
-      const hit = findFirstOp(obj[k], ops, `${at}/${k}`)
+      const hit = findFirstOp(obj[k], ops, `${at}/${pointerToken(k)}`)
       if (hit !== null) return hit
     }
   }
@@ -1155,7 +1155,7 @@ function findFunctionTables(doc: unknown): string | null {
     const subs = component.subsystems
     if (isObj(subs)) {
       for (const [k, sub] of Object.entries(subs)) {
-        const hit = visit(sub, `${at}/subsystems/${k}`)
+        const hit = visit(sub, `${at}/subsystems/${pointerToken(k)}`)
         if (hit !== null) return hit
       }
     }

@@ -23,6 +23,7 @@
 use serde_json::{Map, Value};
 
 use crate::diagnostic::{DiagnosticError, codes, err};
+use crate::json_visit::pointer_token;
 
 /// Rewrite every model's `initialization_equations` of `doc` in place and
 /// return the sites, as `<model pointer>/initialization_equations
@@ -40,7 +41,7 @@ pub(crate) fn migrate_initialization_equations(
         return Ok(sites);
     };
     for (name, model) in models.iter_mut() {
-        let ptr = format!("/models/{}", token(name));
+        let ptr = format!("/models/{}", pointer_token(name));
         migrate_model(model, &ptr, &root, legacy, &mut sites)?;
     }
     Ok(sites)
@@ -149,10 +150,6 @@ pub(crate) fn has_initialization_equations(doc: &Value) -> bool {
         .is_some_and(|m| m.values().any(model_has))
 }
 
-fn token(k: &str) -> String {
-    k.replace('~', "~0").replace('/', "~1")
-}
-
 fn migrate_model(
     model: &mut Value,
     ptr: &str,
@@ -165,7 +162,7 @@ fn migrate_model(
     };
     if let Some(subs) = obj.get_mut("subsystems").and_then(Value::as_object_mut) {
         for (name, sub) in subs.iter_mut() {
-            let sub_ptr = format!("{ptr}/subsystems/{}", token(name));
+            let sub_ptr = format!("{ptr}/subsystems/{}", pointer_token(name));
             migrate_model(sub, &sub_ptr, root, legacy, sites)?;
         }
     }
@@ -420,7 +417,7 @@ pub(crate) fn check_ic_parameter_arguments(doc: &Value) -> Result<(), Diagnostic
                     return Ok(());
                 }
                 for (k, v) in m {
-                    walk(v, &format!("{at}/{}", token(k)), model, root)?;
+                    walk(v, &format!("{at}/{}", pointer_token(k)), model, root)?;
                 }
                 Ok(())
             }
@@ -439,7 +436,11 @@ pub(crate) fn check_ic_parameter_arguments(doc: &Value) -> Result<(), Diagnostic
         }
         if let Some(subs) = model.get("subsystems").and_then(Value::as_object) {
             for (name, sub) in subs {
-                model_walk(sub, &format!("{ptr}/subsystems/{}", token(name)), root)?;
+                model_walk(
+                    sub,
+                    &format!("{ptr}/subsystems/{}", pointer_token(name)),
+                    root,
+                )?;
             }
         }
         Ok(())
@@ -450,7 +451,7 @@ pub(crate) fn check_ic_parameter_arguments(doc: &Value) -> Result<(), Diagnostic
         .into_iter()
         .flatten()
     {
-        model_walk(model, &format!("/models/{}", token(name)), doc)?;
+        model_walk(model, &format!("/models/{}", pointer_token(name)), doc)?;
     }
     Ok(())
 }

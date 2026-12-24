@@ -22,7 +22,9 @@ import type { Expr } from '../expression.js'
 import type { StructuralError } from './types.js'
 import {
   extractVariableReferences,
-  collectIndexSymbols,
+  rhsOutputIdx,
+  siteBinders,
+  unboundReferences,
   lhsAssignmentTarget,
   countDerivatives,
   writesArrayPart,
@@ -219,6 +221,38 @@ export function implicitNames(esmFile: EsmFile): Set<string> {
   return new Set<string>([independentVariableName(esmFile), ...SPATIAL_COORDINATE_NAMES])
 }
 
+/** The names each `callback` coupling entry injects, by its `target_system`. */
+function callbackInjectedNames(esmFile: EsmFile): Map<string, Set<string>> {
+  const callbacks = new Map<string, Set<string>>()
+  for (const entry of esmFile.coupling ?? []) {
+    const { config } = entry as {
+      config?: { target_system?: string; callback_variables?: { name?: unknown }[] }
+    }
+    const target = config?.target_system
+    if (config === undefined || target === undefined) continue
+    for (const variable of config.callback_variables ?? []) {
+      if (typeof variable.name !== 'string') continue
+      let names = callbacks.get(target)
+      if (names === undefined) callbacks.set(target, (names = new Set()))
+      names.add(variable.name)
+    }
+  }
+  return callbacks
+}
+
+/**
+ * The names the document declares for every expression of the top-level system
+ * `systemName` and its subsystems without a declaration of their own: the
+ * implicit names and those a `callback` coupling entry injects into it.
+ */
+export function systemImplicitNames(esmFile: EsmFile, systemName: string): Set<string> {
+  const names = implicitNames(esmFile)
+  for (const [target, injected] of callbackInjectedNames(esmFile)) {
+    if (target.split('.')[0] === systemName) for (const name of injected) names.add(name)
+  }
+  return names
+}
+
 /** Why a name is reserved, for the `reserved_variable_name` details payload. */
 type ReservedReason = 'independent_variable' | 'operator_placeholder'
 
@@ -276,7 +310,7 @@ export function validateReservedDeclarationNames(
         ? "the document's independent variable"
         : 'the operator-model placeholder'
     errors.push({
-      path: `${containerPath}/${name}`,
+      path: `${containerPath}/${pointerToken(name)}`,
       code: ERROR_CODES.RESERVED_VARIABLE_NAME,
       message: `${owner} declares a ${kind} named '${name}', which is ${role}`,
       details: { name, reserved_as: reason },
@@ -509,7 +543,7 @@ export function validateArrayDefaults(
   for (const name of Object.keys(variables).sort()) {
     const variable = variables[name]
     if (!variable || !Array.isArray(variable.default)) continue
-    const path = `${modelPath}/variables/${name}/default`
+    const path = `${modelPath}/variables/${pointerToken(name)}/default`
     if (Array.isArray(variable.shape) && variable.shape.length > 0) {
       const shape = variable.shape
       const known = shapeExtents(shape, extents)
@@ -560,9 +594,8 @@ export function validateArrayDefaults(
  *
  *   - {@link forEachExpressionScope} (traverse.ts) enumerates WHICH expressions
  *     the component has and the JSON Pointer each one lives at;
- *   - `extractVariableReferences` / `collectIndexSymbols` descend INSIDE one
- *     expression through `forEachChild` (expression.ts), so every
- *     expression-bearing sidecar — `expr`, `filter`, `key`, `lower`, `upper`,
+ *   - `unboundReferences` descends INSIDE one expression through `forEachChild`
+ *     (expression.ts), so every expression-bearing sidecar — `expr`, `filter`, `key`, `lower`, `upper`,
  *     `values`, `axes`, `bindings` — is visited, not just `args`.
  *
  * Adding a new expression position to the format now means teaching ONE
@@ -613,20 +646,7 @@ export function referenceScopeIndex(esmFile: EsmFile) {
 
   // Coupled models share the document-wide declaration scope.
   let coupledNames: Set<string> | undefined
-  const callbacks = new Map<string, Set<string>>()
-  for (const entry of esmFile.coupling ?? []) {
-    const { config } = entry as {
-      config?: { target_system?: string; callback_variables?: { name?: unknown }[] }
-    }
-    const target = config?.target_system
-    if (config === undefined || target === undefined) continue
-    for (const variable of config.callback_variables ?? []) {
-      if (typeof variable.name !== 'string') continue
-      let names = callbacks.get(target)
-      if (names === undefined) callbacks.set(target, (names = new Set()))
-      names.add(variable.name)
-    }
-  }
+  const callbacks = callbackInjectedNames(esmFile)
   return (model: Model, modelName: string, isCoupled: boolean) => {
     const shared = isCoupled ? (coupledNames ??= documentDeclaredNames(esmFile)) : undefined
     const injected = callbacks.get(modelName)
@@ -664,7 +684,7 @@ export function validateReferenceIntegrity(
   model: Model,
   modelPath: string,
   esmFile: EsmFile,
-  modelName = modelPath.split('/').pop() ?? '',
+  modelName: string,
   isCoupled = false,
   {
     scopeIndex = referenceScopeIndex(esmFile),
@@ -680,7 +700,7 @@ export function validateReferenceIntegrity(
   const checkExpression = (
     expr: Expression,
     sitePath: string,
-    boundSymbols: Set<string>,
+    boundSymbols: ReadonlySet<string>,
     coordinatesInScope: boolean,
   ): void => {
     const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(sitePath)
@@ -690,7 +710,7 @@ export function validateReferenceIntegrity(
     if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
     const indexSets = esmFile.index_sets ?? undefined
     let icArguments: Set<string> | undefined
-    for (const varRef of extractVariableReferences(expr, indexSets)) {
+    for (const varRef of unboundReferences(expr, boundSymbols, indexSets)) {
       // Inline reference solutions may read index-set names as coordinates (§6.6.5).
       if (
         isReference &&
@@ -726,16 +746,15 @@ export function validateReferenceIntegrity(
             code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
             message: local
               ? `Scoped reference '${varRef}' cannot be resolved: '${head}' is a subsystem of ` +
-                `'${modelName}', which declares no '${varRef.slice(head.length + 1)}'`
+                `'${componentOf(sitePath)}', which declares no '${varRef.slice(head.length + 1)}'`
               : `Scoped reference "${varRef}" cannot be resolved`,
-            details: { reference: varRef, ...at },
+            details: { variable: varRef, ...at },
           })
         }
         // `isDeclared` checks the COMPLETE declaration-site union (see
-        // `referenceScopeIndex`); `boundSymbols` adds the binders in scope HERE.
+        // `referenceScopeIndex`).
       } else if (
         !isDeclared(varRef) &&
-        !boundSymbols.has(varRef) &&
         !(coordinatesInScope && INITIALIZATION_COORDINATE_NAMES.has(varRef))
       ) {
         // Local reference
@@ -755,16 +774,6 @@ export function validateReferenceIntegrity(
   // the field it lives in, so the error names the SIDECAR at fault and not just
   // the enclosing model.
   const checkScope = (scope: ExpressionScope): void => {
-    // Binder-introduced index / contraction symbols (aggregate ranges and
-    // output indices, `index` element positions, template binding names) are
-    // iteration positions, not declared variables — collect them so they are not
-    // flagged as undefined references. The scope is the unit: an equation's two
-    // sides share one binder scope, so an `i` bound on the LHS is in scope on
-    // the RHS.
-    const boundSymbols = new Set<string>()
-    for (const site of scope) {
-      for (const symbol of collectIndexSymbols(site.expr)) boundSymbols.add(symbol)
-    }
     // esm-spec §4.9.1 clause (iii), §11.4.3: an initialization equation — any
     // equation that mentions `ic`, on either side — may read a conventional
     // coordinate name undeclared.
@@ -773,9 +782,10 @@ export function validateReferenceIntegrity(
       scope[0]!.path.endsWith('/lhs') &&
       scope[1]!.path.endsWith('/rhs') &&
       isInitializationEquation({ lhs: scope[0]!.expr, rhs: scope[1]!.expr })
-    for (const site of scope) {
-      checkExpression(site.expr, site.path, boundSymbols, coordinatesInScope)
-    }
+    const bound = siteBinders(scope)
+    scope.forEach((site, i) => {
+      checkExpression(site.expr, site.path, bound[i]!, coordinatesInScope)
+    })
   }
   forEachExpressionScope(model, modelPath, checkScope, equationsAndUpdatesOnly)
 
@@ -783,19 +793,19 @@ export function validateReferenceIntegrity(
   // `when` and the value `expression` — are read in the scope of the component
   // that declares the variable, by the same first-segment rule as its equations
   // (esm-spec §4.6 "References inside a component", Q-150; the §4.9.5 table).
-  // Each is its own binder scope. A `from` binding's `unit_conversion` is
+  // A `from` binding's `unit_conversion` is
   // checked by `validateDataSourceExpressions`, in the same scope.
   for (const [name, variable] of Object.entries(model.variables ?? {})) {
     const array = Array.isArray(variable.update)
     updateRules(variable.update).forEach((rule, i) => {
-      const base = `${modelPath}/variables/${name}/update${array ? `/${i}` : ''}`
+      const base = `${modelPath}/variables/${pointerToken(name)}/update${array ? `/${i}` : ''}`
       const { when, expression } = rule as { when?: Expression; expression?: Expression }
       for (const [expr, field] of [
         [when, 'when'],
         [expression, 'expression'],
       ] as const) {
         if (expr === undefined || expr === null) continue
-        checkExpression(expr, `${base}/${field}`, collectIndexSymbols(expr), false)
+        checkExpression(expr, `${base}/${field}`, new Set(), false)
       }
     })
   }
@@ -1065,7 +1075,7 @@ export function validatePhysicalConstantUnits(model: Model, modelPath: string): 
     }
     const targetName = usageName ?? name
     errors.push({
-      path: `${modelPath}/variables/${targetName}`,
+      path: `${modelPath}/variables/${pointerToken(targetName)}`,
       code: ERROR_CODES.UNIT_INCONSISTENCY,
       message: 'Physical constant used with incorrect dimensional analysis',
       details: {
@@ -1142,7 +1152,7 @@ export function validateConversionFactorConsistency(
     if (Math.abs(numeric - factor) <= tol) continue
 
     errors.push({
-      path: `${modelPath}/variables/${vname}`,
+      path: `${modelPath}/variables/${pointerToken(vname)}`,
       code: ERROR_CODES.UNIT_INCONSISTENCY,
       message: 'Unit conversion factor is incorrect for specified unit transformation',
       details: {
@@ -1171,7 +1181,7 @@ export function validateDefaultUnits(model: Model, modelPath: string): Structura
     if (!default_units || !units || default_units === units) continue
     if (isAffineTempUnit(default_units) || isAffineTempUnit(units)) {
       errors.push({
-        path: `${modelPath}/variables/${vname}`,
+        path: `${modelPath}/variables/${pointerToken(vname)}`,
         code: ERROR_CODES.UNIT_INCONSISTENCY,
         message: `default_units '${default_units}' requires an affine conversion to/from '${units}'; use an expression instead of a scalar default`,
         details: { variable: vname, units, default_units },
@@ -1804,15 +1814,6 @@ function lhsFreeSymbols(
   if (n.expr !== undefined) lhsFreeSymbols(n.expr, bound, declared, out)
 }
 
-function rhsOutputIdx(e: unknown): Set<string> {
-  const out = new Set<string>()
-  if (typeof e !== 'object' || e === null || !('op' in e)) return out
-  const n = e as { op: string; output_idx?: unknown[] }
-  if (n.op !== 'faq') return out
-  for (const x of n.output_idx ?? []) if (typeof x === 'string') out.add(x)
-  return out
-}
-
 /** The declared type of `name` as a local variable, or as a scoped reference
  * into an inline subsystem (optionally led by the model's own name). */
 function declaredTypeOf(model: Model, modelName: string, name: string): string | undefined {
@@ -1870,7 +1871,7 @@ export function validateLhsRules(
       })
     }
     const free: string[] = []
-    lhsFreeSymbols(eq.lhs, rhsOutputIdx(eq.rhs), declared, free)
+    lhsFreeSymbols(eq.lhs, rhsOutputIdx(eq.lhs, eq.rhs), declared, free)
     const defined = lhsDefinedName(eq.lhs)
     for (const sym of [...new Set(free)]) {
       errors.push({

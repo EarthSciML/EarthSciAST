@@ -296,6 +296,8 @@ const ERROR_CODES = (
     OPERATOR_CONSTRAINT_UNKNOWN_INDEX_SET = "operator_constraint_unknown_index_set",
     MAKEARRAY_REGION_INVERTED = "makearray_region_inverted",
     MAKEARRAY_REGION_OUT_OF_RANGE = "makearray_region_out_of_range",
+    # An `interval` index set with a negative integer size (esm-spec §9.7.6).
+    INDEX_SET_SIZE_NEGATIVE = "index_set_size_negative",
     # Flatten-time shadow-registry guard (flatten.jl): a surviving registry
     # body references a variable a coupling `variable_map` rewrote in the
     # flattened equations (esm-spec §9.6.4 / §10.4).

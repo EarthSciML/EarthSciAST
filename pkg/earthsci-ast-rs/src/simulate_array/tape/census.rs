@@ -796,6 +796,7 @@ impl Counter<'_, '_> {
             Operand::Time => CondDepends::State,
             Operand::State(i) => self.state_dep(*i),
             Operand::Slot(s) => self.deps.get(*s as usize).copied().unwrap_or_default(),
+            Operand::Const(_) => CondDepends::Constant,
         }
     }
 
@@ -803,6 +804,7 @@ impl Counter<'_, '_> {
         match s {
             SrcRef::Slot(s) => self.operand_dep(&Operand::Slot(*s)),
             SrcRef::State(i) => self.state_dep(*i),
+            SrcRef::Const(_) => CondDepends::Constant,
         }
     }
 
@@ -910,7 +912,7 @@ impl Counter<'_, '_> {
     fn src(&self, s: &SrcRef) -> SmallVec<[u32; 1]> {
         match s {
             SrcRef::Slot(s) => self.slot(*s),
-            SrcRef::State(_) => SmallVec::new(),
+            SrcRef::State(_) | SrcRef::Const(_) => SmallVec::new(),
         }
     }
 
@@ -1102,7 +1104,7 @@ impl Counter<'_, '_> {
                 out,
                 ..
             } => {
-                let n = src_shape.iter().product::<usize>().max(1) as u64 * times;
+                let n = src_shape.iter().product::<usize>() as u64 * times;
                 self.arith(format!("Reduce:{}", bin_name(*op)), n);
                 let s = self.src(src);
                 self.plain(&[s], n, Some(*out), false);
@@ -1114,7 +1116,7 @@ impl Counter<'_, '_> {
                 out,
                 ..
             } => {
-                let n = src_shape.iter().product::<usize>().max(1) as u64 * times;
+                let n = src_shape.iter().product::<usize>() as u64 * times;
                 self.arith(format!("Scan:{}", bin_name(*op)), n);
                 let s = self.src(src);
                 self.plain(&[s], n, Some(*out), false);
