@@ -548,6 +548,14 @@ _is_int_lit(e, v) = e isa IntExpr && e.value == v
 # rather than a table of slots. Only through `+`, `-`, `*`, `min` and `max`.
 function _unround_bound_subscript(e::ASTExpr, rc::_ResolveCtx)
     e isa OpExpr || return e
+    memo = _is_symbolic(rc) ? rc.memo : nothing
+    memo === nothing && return _unround_bound_subscript_op(e, rc)
+    return get!(memo.unrounded, e) do
+        _unround_bound_subscript_op(e, rc)
+    end
+end
+
+function _unround_bound_subscript_op(e::OpExpr, rc::_ResolveCtx)
     x = _rounded_operand(e)
     if x !== nothing
         return _is_exact_int_subscript(x) && !_producer_runtime_subscript(x, rc) ? x : e

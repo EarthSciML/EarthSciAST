@@ -1916,11 +1916,13 @@ function _esm_problem(
     # takes: the refresh callback announces to `dm`, and `observed_field`
     # reads its epoch.
     req.program_build && (dm.epoch = products.forcing_epoch)
-    # With no caller `param_arrays`, every live buffer of the build is a
-    # discrete provider's, written only by this Problem's refresh callback,
-    # which announces its writes: forcing-only observeds may then be kept
-    # across a new `t` (cadence_stamp.jl, `announced`).
-    isempty(req.param_arrays) && (dm.epoch.announced = true)
+    # Only provider and materializer buffers have announcing writers. Check
+    # the build's bindings too: it may add mutable runtime array parameters.
+    provider_buffers = Base.IdSet{Any}(merged_param[n] for n in keys(discrete_providers))
+    dm.epoch.announced = isempty(req.param_arrays) && all(
+        n -> haskey(dm.caches, n) || get(merged_param, n, nothing) in provider_buffers,
+        keys(products.forcing_buffer_index)
+    )
 
     if compiler === :xla
         f! = _xla_problem_rhs(

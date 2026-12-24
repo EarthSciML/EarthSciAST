@@ -182,6 +182,7 @@ const GROUPS = [
         "special_function_namespace_test.jl",
         "scalar_batch_test.jl",
         "oop_merge_test.jl",
+        "live_loads_test.jl",
         "tree_walk_iip_generic_test.jl",
         "parameter_gradient_test.jl",
         "parameter_vector_abi_test.jl",

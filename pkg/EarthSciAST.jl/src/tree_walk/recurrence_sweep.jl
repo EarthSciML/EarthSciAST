@@ -207,6 +207,8 @@ function _recurrence_axis(name::String, def::OpExpr, idx_names::Vector{String})
         member_sym = RECURRENCE_MEMBER_SYM
     )
     v isa _RecurrenceProblem && throw(_recurrence_build_error(v, name))
+    bad_range = _recurrence_range_problem(idx_names, ranges, v.axis, Dict{String, IndexSet}())
+    bad_range === nothing || throw(_recurrence_build_error(bad_range, name))
     return v.axis, v.max_lag, v.lag_proven
 end
 

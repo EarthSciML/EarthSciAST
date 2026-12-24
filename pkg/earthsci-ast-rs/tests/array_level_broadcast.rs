@@ -588,3 +588,60 @@ fn undeclared_operand_and_result_span_the_union() {
         }
     }
 }
+
+/// An array argument in another order than its target, beside an array the
+/// definition computes. Python's interpreter cannot run the form, so it is not
+/// in the shared `broadcast_alignment` tier.
+#[test]
+fn an_argument_beside_a_definitions_own_array_is_placed_by_name() {
+    use serde_json::json;
+
+    let table = |out: [&str; 2]| {
+        json!({"op": "faq", "args": [], "output_idx": out,
+            "ranges": {"k": {"from": "lev"}, "s": {"from": "sp"}},
+            "expr": {"op": "+", "args": [{"op": "*", "args": [10, "k"]}, "s"]}})
+    };
+    let assertions: Vec<_> = (1..=3)
+        .flat_map(|k| (1..=2).map(move |s| (k, s)))
+        .map(|(k, s)| {
+            json!({"variable": format!("x[{k},{s}]"), "time": 0, "expected": 2 * (10 * k + s)})
+        })
+        .collect();
+    let document = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "argument_beside_table"},
+        "index_sets": {"lev": {"kind": "interval", "size": 3}, "sp": {"kind": "interval", "size": 2}},
+        "models": {"M": {
+            "variables": {
+                "w": {"type": "unknown", "shape": ["sp", "lev"]},
+                "x": {"type": "unknown", "shape": ["lev", "sp"]},
+                "q": {"type": "unknown", "default": 0}
+            },
+            "operators": {"plus": {"params": ["v"], "body":
+                {"op": "+", "args": ["v", table(["k", "s"])]}}},
+            "equations": [
+                {"lhs": "w", "rhs": table(["s", "k"])},
+                {"lhs": "x", "rhs": {"op": "apply_operator", "args": [], "name": "plus",
+                    "bindings": {"v": "w"}}},
+                {"lhs": {"op": "D", "args": ["q"], "wrt": "t"}, "rhs": 0}
+            ],
+            "tests": [{"id": "t", "time_span": {"start": 0, "end": 1}, "assertions": assertions}]
+        }}
+    });
+    let file = load_string(&document.to_string()).expect("loads");
+    for compiler in [
+        earthsci_ast::Compiler::Native,
+        earthsci_ast::Compiler::Interpreter,
+    ] {
+        let options = earthsci_ast::InlineTestOptions {
+            solve: opts(),
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        let results = earthsci_ast::run_inline_tests_with_options(&file, &options);
+        assert_eq!(results.len(), 6);
+        for r in &results {
+            assert!(r.passed, "{compiler}: {}: {}", r.variable, r.message);
+        }
+    }
+}

@@ -325,6 +325,13 @@ fn a_recurrence_group_compares_resolved_frames() {
     assert_fixture_passes("17_recurrence_group_frame_spellings.esm");
 }
 
+/// **A same-cell read however it is spelled**: `k + 0` and `k + 1 - 1` order
+/// the members as `k` does, with every reader declared before what it reads.
+#[test]
+fn a_recurrence_group_orders_same_cell_reads_by_lag() {
+    assert_fixture_passes("18_recurrence_group_same_cell_spellings.esm");
+}
+
 // ---------------------------------------------------------------------------
 // 2. Fail-closed reads
 // ---------------------------------------------------------------------------
@@ -640,7 +647,7 @@ fn the_shared_rejection_corpus_agrees_on_code_and_path() {
     );
 
     let cases = corpus["cases"].as_array().expect("cases is an array");
-    assert_eq!(cases.len(), 16, "the corpus size is itself a pin");
+    assert_eq!(cases.len(), 29, "the corpus size is itself a pin");
     for case in cases {
         let id = case["id"].as_str().expect("id");
         let want_code = case["expected_code"].as_str().expect("expected_code");
@@ -694,6 +701,21 @@ fn the_shared_rejection_corpus_agrees_on_code_and_path() {
             "{id}: expected ({want_code}, {want_path}); got {got:?}. \
              Why this case is illegal: {}",
             case["why"].as_str().unwrap_or("")
+        );
+    }
+
+    // The accepted neighbours are valid documents: nothing is reported.
+    let accepted = corpus["accepted"].as_array().expect("accepted is an array");
+    assert!(!accepted.is_empty());
+    for case in accepted {
+        let report = earthsci_ast::validate_text(&case["document"].to_string(), None);
+        assert!(
+            report.schema_errors.is_empty() && report.structural_errors.is_empty(),
+            "{}: {} got {:?} {:?}",
+            case["id"],
+            case["why"],
+            report.schema_errors,
+            report.structural_errors
         );
     }
 }
@@ -1045,6 +1067,10 @@ pipeline_test!(
     pipeline_recurrence_group_frame_spellings,
     "17_recurrence_group_frame_spellings.esm"
 );
+pipeline_test!(
+    pipeline_recurrence_group_same_cell_spellings,
+    "18_recurrence_group_same_cell_spellings.esm"
+);
 
 /// A recurrence group built by `esm_problem` with default options. A document
 /// with no state is evaluated statically from the flattened system, so this is
@@ -1079,6 +1105,10 @@ default_problem_test!(
 default_problem_test!(
     default_problem_recurrence_group_frame_spellings,
     "17_recurrence_group_frame_spellings.esm"
+);
+default_problem_test!(
+    default_problem_recurrence_group_same_cell_spellings,
+    "18_recurrence_group_same_cell_spellings.esm"
 );
 
 /// The regression itself, stated as a value that must NOT come back.
