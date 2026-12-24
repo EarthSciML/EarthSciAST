@@ -1793,7 +1793,8 @@ end
         Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
     )
     ctx = (;
-        arrays = Dict("a" => [1.0, 2.0, 3.0]), livein = Set{String}(),
+        # One element more than the axis has cells: only a read in range is hoisted.
+        arrays = Dict("a" => [1.0, 2.0, 3.0, 4.0]), livein = Set{String}(),
         live = Dict{String, Any}(), pregather = true,
     )
     build = RRT._new_build_ctx(RRT._compiler_plan(:native), nothing)
@@ -2175,11 +2176,11 @@ end
     end
 end
 
-# An observed of `t` on the lane set that reads other cells of it (a
-# contraction over the set, as Rust's lane program handles it): the lane
-# program computes it, and the observed of `t` it reads, over the whole domain
-# once per call. A call at one time equals the whole-domain program; a call at
-# mixed times is refused naming them. An observed of a state that reads other
+# An observed of `t` on the lane set read at other cells of it (a contraction
+# over the set, as Rust's lane program handles it): the lane program computes
+# it over the whole domain once per call, and its reader at each lane's cell. A
+# call at one time equals the whole-domain program; a call at mixed times is
+# refused naming both. An observed of a state that reads other
 # cells is still refused at build.
 @testset "lane observeds of t that read other cells" begin
     ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
@@ -2230,6 +2231,8 @@ end
     end
     @test err isa ArgumentError && occursin("'M.q'", err.msg) && occursin("'M.s'", err.msg) &&
         !occursin("'M.r'", err.msg)
+    # Only `s` is computed over the whole domain: `q` sums it at each lane's cell.
+    @test lp.tshared == ["M.s"]
     # The same read in an observed of the state has no fallback.
     sprob = _rrt_doc_of(
         "lanefall_state", sets, vars, Any[
@@ -2240,6 +2243,925 @@ end
         ]
     )
     @test _rrt_lane_refusal(() -> lanes(rhs_program(sprob), :cells, ["x"]; chunk = 4)) === :refused
+end
+
+struct _RRTCountedKeys <: AbstractVector{Int}
+    values::Vector{Int}
+    reads::Ref{Int}
+end
+Base.size(keys::_RRTCountedKeys) = size(keys.values)
+function Base.getindex(keys::_RRTCountedKeys, i::Int)
+    keys.reads[] += 1
+    return keys.values[i]
+end
+
+# A sum whose terms the cell chooses (a `join` that matches on the cell's index,
+# or a range the cell bounds) folds the terms of the lane's own cell, whatever
+# it reads and wherever it is written, never those of the lane's position in the
+# batch, and no observed is computed over the whole domain for it.
+@testset "lanes give a sum the terms of their own cells ($kind)" for kind in (:cells, :columns)
+    ix, op = _rrt_ix, _rrt_op
+    sets = Dict("x" => 5, "src" => 7)
+    jr = Dict("j" => Dict("from" => "x"))
+    ijr = Dict("i" => Dict("from" => "src"), "j" => Dict("from" => "x"))
+    par(v) = Dict("type" => "parameter", "units" => "1", "default" => v)
+    par(v, sh) = merge(par(v), Dict("shape" => [sh]))
+    unk(sh...) = Dict("type" => "unknown", "units" => "1", "shape" => [sh...])
+    # The envelopes of source `i` (width 2) and cell `j` (width 1) along a line.
+    line = Dict{String, Any}(
+        "sw" => par([0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0], "src"),
+        "se" => par([2.0, 3.5, 5.0, 6.5, 8.0, 9.5, 11.0], "src"),
+        "tw" => par([0.25, 2.25, 4.25, 6.25, 8.25], "x"),
+        "te" => par([1.25, 3.25, 5.25, 7.25, 9.25], "x"),
+        "s0" => par(zeros(7), "src"), "s1" => par(ones(7), "src"),
+        "t0" => par(zeros(5), "x"), "t1" => par(ones(5), "x"),
+    )
+    keyed = Dict("join" => Any[Dict("on" => Any[Any["ks", "kt"]])])
+    overlap = Dict(
+        "join" => Any[
+            Dict(
+                "overlap" => Dict(
+                    "src_env" => ["sw", "s0", "se", "s1"], "tgt_env" => ["tw", "t0", "te", "t1"]
+                )
+            ),
+        ]
+    )
+    bounded = Dict("ranges" => Dict("i" => Any[1, "j"], "j" => Dict("from" => "x")))
+    dudt(body) = Dict(
+        "lhs" => _rrt_faq(["j"], jr, Dict("op" => "D", "args" => Any[ix("u", "j")], "wrt" => "t")),
+        "rhs" => body
+    )
+    # `D(u) = F - u`, `F[j] = Σ_i factor · f · q[i]` over the terms `terms`
+    # admits; `write` puts the sum in the equation of `u` (`:inline`), under an
+    # operator beside a read (`:nested`, `:indexed`: a sum indexed at `j`), or
+    # in an observed (`:observed`). `plus` is added to it.
+    function program(factor, terms; write = :observed, plus = 0, offcell = false, kwargs...)
+        vars = Dict{String, Any}(
+            "u" => _rrt_st(["x"]), "S" => unk("x"),
+            "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src"),
+            "ks" => par([5, 1, 3, 3, 2, 4, 1], "src"), "kt" => par([1, 2, 3, 4, 5], "x"),
+            "k" => par(1.25), "f" => delete!(unk(), "shape")
+        )
+        terms === overlap && merge!(vars, line)
+        term = op("*", factor, "f", ix("q", "i"))
+        sum = if write === :nested
+            inner = Dict(k => v for (k, v) in terms["ranges"] if k != "j")
+            _rrt_faq(["j"], jr, op("+", plus, _rrt_faq([], inner, term)))
+        elseif write === :indexed
+            inner = Dict("i" => Any["p", op("+", "p", 1)], "p" => Dict("from" => "x"))
+            _rrt_faq(["j"], jr, op("+", plus, ix(_rrt_faq(["p"], inner, term), "j")))
+        else
+            merge(_rrt_faq(["j"], ijr, plus == 0 ? term : op("+", plus, term)), terms)
+        end
+        eqs = Any[
+            Dict("lhs" => "f", "rhs" => op("+", 1, op("*", 0.1, "k"))),
+            Dict("lhs" => "S", "rhs" => _rrt_faq(["j"], jr, op("cos", op("+", "t", "j")))),
+        ]
+        if write === :inline
+            push!(eqs, dudt(sum))
+        else
+            vars["F"] = unk("x")
+            push!(eqs, Dict("lhs" => "F", "rhs" => sum))
+            read = offcell ? op("+", ix("F", "j"), ix("F", 1)) : ix("F", "j")
+            push!(eqs, dudt(_rrt_faq(["j"], jr, op("-", read, ix("u", "j")))))
+        end
+        return _rrt_doc_of("lanesum", sets, vars, eqs; kwargs...)
+    end
+    # Lanes, plain and pre-gathered, each at its own time (or all at one), and
+    # the cell program, against the whole domain. Returns the lane program.
+    function agrees(prob, chunk; tsf = l -> 0.1 + 0.25l)
+        prog = rhs_program(prob)
+        lp = lanes(prog, kind, ["x"]; chunk)
+        for gathered in (false, true)
+            @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered, tsf) == (5, 0)
+        end
+        cp = cell_program(prog, ["x"]; chunk)
+        u, du, whole = [0.5, 1.5, -2.0, 3.0, 4.0], fill(NaN, 5), zeros(5)
+        fs = default_forcing_set(prog)
+        rhs!(whole, prog, rhs_workspace(prog), u, Float64[], prob.p, 0.5, fs)
+        rhs!(du, cp, rhs_workspace(cp), u, Float64[], prob.p, 0.5, fs, Int32[4 2])
+        @test _rrt_bits.(du[[4, 2]]) == _rrt_bits.(whole[[4, 2]]) && whole[4] != whole[1]
+        return lp
+    end
+    window = Dict("ranges" => Dict("i" => Any["j", op("+", "j", 1)], "j" => Dict("from" => "x")))
+    for terms in (keyed, overlap, bounded, window), factor in (2, "k", "t", ix("u", "j")),
+            write in (:observed, :inline), chunk in (1, 4)
+        lp = agrees(program(factor, terms; write), chunk)
+        @test isempty(lp.tshared)
+    end
+    for terms in (bounded, window), chunk in (1, 4)
+        @test isempty(agrees(program("t", terms; write = :nested), chunk).tshared)
+    end
+    @test isempty(agrees(program("t", window; write = :indexed), 4).tshared)
+    # A read of another cell of an observed of `t` takes that observed over the
+    # whole domain, and only it: the sum beside the read stays the cell's.
+    for (terms, write) in ((keyed, :observed), (window, :nested), (window, :indexed))
+        lp = agrees(program("t", terms; write, plus = ix("S", 1)), 4; tsf = _ -> 0.75)
+        @test lp.tshared == ["M.S"]
+    end
+    # The same sum as the value of a `makearray`'s regions, and of a `faq` with
+    # an axis of one cell written as a literal, has a lane form too.
+    windowed(lo, hi, f = "t"; outs = ["p"]) = _rrt_faq(
+        outs, Dict("i" => Any["p", op("+", "p", 1)], "p" => Any[lo, hi]), op("*", f, ix("q", "i"))
+    )
+    regions(cuts...) = Dict(
+        "op" => "makearray", "args" => Any[], "regions" => [Any[Any[c...]] for c in cuts],
+        "values" => [windowed(c...) for c in cuts]
+    )
+    # The same with a filter that makes the second region's sum a reverse window.
+    downward = regions((1, 2), (3, 5))
+    downward["values"][2] = merge(
+        _rrt_faq(["p"], Dict("i" => Dict("from" => "src"), "p" => Any[3, 5]), op("*", "t", ix("q", "i"))),
+        Dict("filter" => op(">=", "i", "p"))
+    )
+    literal = _rrt_faq(["j"], jr, ix(windowed(1, 5; outs = [1, "p"]), 1, "j"))
+    function shaped(def; offcell = false)
+        # The reverse fold keeps the final unit after cancellation.
+        q = def === downward ? [1.5, 2.25, 3.125, 4.0, 1.0, -1.0e16, 1.0e16] :
+            [1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75]
+        vars = Dict{String, Any}(
+            "u" => _rrt_st(["x"]), "F" => unk("x"),
+            "q" => par(q, "src")
+        )
+        read = offcell ? op("+", ix("F", "j"), ix("F", 1)) : ix("F", "j")
+        return _rrt_doc_of(
+            "laneshape", sets, vars, Any[
+                Dict("lhs" => "F", "rhs" => def), dudt(_rrt_faq(["j"], jr, op("-", read, ix("u", "j")))),
+            ]
+        )
+    end
+    for def in (regions((1, 5)), regions((1, 2), (3, 5)), regions((4, 5), (1, 2), (3, 3)), downward, literal)
+        prob = shaped(def)
+        for chunk in (1, 4)
+            lp = lanes(rhs_program(prob), kind, ["x"]; chunk)
+            @test isempty(lp.tshared)
+            for gathered in (false, true)
+                tsf = l -> def === downward ? 0.5^l : 0.1 + 0.25l
+                @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered, tsf) == (5, 0)
+            end
+        end
+        def === downward && continue
+        prog = rhs_program(shaped(def; offcell = true))
+        @test_throws "the range of 'i' depends on the lane index" lanes(prog, kind, ["x"]; chunk = 1)
+        @test_throws "the range of 'i' depends on the lane index" cell_program(prog, ["x"]; chunk = 1)
+    end
+    # Moving F itself to the whole domain would refold every cell at each time.
+    joined = rhs_program(program("t", keyed; offcell = true))
+    @test_throws "a `join` matches on the lane index" lanes(joined, kind, ["x"]; chunk = 1)
+    indexed = rhs_program(program("t", window; write = :indexed, plus = ix("S", 1), offcell = true))
+    @test_throws "the range of 'i' depends on the lane index" lanes(indexed, kind, ["x"]; chunk = 1)
+    # A reducer with no numeric fold and terms that are not known at build are
+    # refused, never folded over the whole domain at a cell's time.
+    prog = rhs_program(program("t", keyed))
+    @test_throws "cell chooses the terms" RRT._lanes(prog, kind, ["x"], 4; form = :oop)
+
+    # `K` joined observeds, each reading the one before it at its own cell: the
+    # lane build reads the key columns once per join, not once per join and
+    # retry.
+    keys = _RRTCountedKeys([5, 1, 3, 3, 2, 4, 1], Ref(0))
+    function chain(K; first = "t")
+        vars = Dict{String, Any}(
+            "u" => _rrt_st(["x"]), "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src"),
+            "ks" => par([5, 1, 3, 3, 2, 4, 1], "src"), "kt" => par([1, 2, 3, 4, 5], "x"),
+            "k" => par(1.25)
+        )
+        eqs = Any[]
+        for n in 1:K
+            vars["F$n"] = unk("x")
+            before = n == 1 ? first : ix("F$(n - 1)", "j")
+            push!(eqs, Dict("lhs" => "F$n", "rhs" => merge(_rrt_faq(["j"], ijr, op("*", before, ix("q", "i"))), keyed)))
+        end
+        push!(eqs, dudt(_rrt_faq(["j"], jr, op("-", ix("F$K", "j"), ix("u", "j")))))
+        prob = _rrt_doc_of("lanechain", sets, vars, eqs; const_arrays = Dict("M.ks" => keys))
+        prog = rhs_program(prob)
+        keys.reads[] = 0
+        lp = lanes(prog, kind, ["x"]; chunk = 4)
+        reads = keys.reads[]
+        @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets) == (5, 0)
+        return reads
+    end
+    reads = chain.((1, 2, 4))
+    @test 0 < reads[1] && reads[2] <= 2reads[1] && reads[3] <= 4reads[1]
+    reads = [chain(K; first = "k") for K in (1, 2, 4, 8)]
+    @test 0 < reads[1] && all(reads[2:4] .<= [2, 4, 8] .* reads[1])
+end
+
+@testset "lanes preserve pointwise join admission and signed zero" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 2, "y" => 2)
+    ranges(a, b) = Dict(a => Dict("from" => "x"), b => Dict("from" => "y"))
+    par(v, sh) = Dict("type" => "parameter", "units" => "1", "default" => v, "shape" => [sh])
+    vars = Dict("u" => _rrt_st(["x", "y"]), "kx" => par([1, 2], "x"), "ky" => par([1, 2], "y"))
+    join = Dict("join" => Any[Dict("on" => Any[Any["kx", "ky"]])])
+    out = ranges("j", "k")
+    lhs = faq(["j", "k"], out, Dict("op" => "D", "args" => Any[ix("u", "j", "k")], "wrt" => "t"))
+    for indexed in (true, false)
+        rhs = if indexed
+            inner = merge(faq(["a", "b"], ranges("a", "b"), op("+", "t", 1)), join)
+            # The native whole-domain build needs concrete subscripts for an indexed join.
+            pick = op("ifelse", op("==", "j", 1), ix(inner, 1, 1), ix(inner, 2, 1))
+            faq(["j", "k"], out, pick)
+        else
+            merge(faq(["j", "k"], out, op("-", "t")), join)
+        end
+        prob = _rrt_doc_of("pointwise_join", sets, vars, [Dict("lhs" => lhs, "rhs" => rhs)])
+        lp = lanes(rhs_program(prob), :cells, ["x", "y"]; chunk = 2)
+        # The first cell misses and the second matches, in reversed global order.
+        cells = Int32[2 1; 1 1]
+        du = fill(NaN, 2)
+        rhs!(du, lp, rhs_workspace(lp), ones(2), Float64[], prob.p, 0.0, default_forcing_set(lp), cells, 2)
+        @test isequal(du, [0.0, indexed ? 1.0 : -0.0])
+        @test _rrt_lanes_vs_whole(prob, lp, ["x", "y"], Dict("M.u" => ["x", "y"]), sets; t = 0.0) == (4, 0)
+    end
+end
+
+# A subscript that has no value where a join rejects the cell, or where the cell
+# has no terms, is not evaluated there: the read is not gathered ahead of the
+# program. One with a value at every cell still is.
+@testset "lanes evaluate no subscript of a term the cell leaves out ($name)" for (name, throws) in
+    (("quotient by zero", true), ("defined everywhere", false))
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 4, "y" => 3, "src" => 5)
+    from(s) = Dict("from" => s)
+    par(v, sh) = Dict("type" => "parameter", "units" => "1", "default" => v, "shape" => [sh])
+    vars = Dict{String, Any}(
+        "u" => _rrt_st(["x", "y"]), "q" => par([1.5, 2.5, 3.5, 4.5, 5.5], "src"),
+        # No key matches the first cell's.
+        "kx" => par([9, 2, 3, 1], "x"), "ky" => par([1, 2, 3], "y"), "ks" => par([2, 2, 3, 1, 1], "src")
+    )
+    # `q` at a subscript that divides by zero at `j = 1`.
+    at(j) = ix("q", op("+", 1, op("floor", op("/", 2, throws ? op("-", j, 1) : j))))
+    out = Dict("j" => from("x"), "k" => from("y"))
+    on(l, r) = Dict("join" => Any[Dict("on" => Any[Any[l, r]])])
+    term = op("*", at("j"), op("+", "t", ix("u", "j", "k")))
+    cases = (
+        merge(faq(["j", "k"], out, term), on("kx", "ky")),
+        merge(faq(["j", "k"], out, term), on("kx", "ky"), Dict("filter" => op(">", "k", 1))),
+        merge(faq(["j", "k"], merge(out, Dict("i" => from("src"))), op("*", term, ix("q", "i"))), on("ks", "kx")),
+        faq(["j", "k"], merge(out, Dict("i" => Any[2, "j"])), op("*", term, ix("q", "i"))),
+    )
+    lhs = faq(["j", "k"], out, Dict("op" => "D", "args" => Any[ix("u", "j", "k")], "wrt" => "t"))
+    for rhs in cases
+        prob = _rrt_doc_of("lanerejected", sets, vars, [Dict("lhs" => lhs, "rhs" => rhs)])
+        for chunk in (1, 4)
+            lp = lanes(rhs_program(prob), :cells, ["x", "y"]; chunk)
+            @test any(g -> g.name == "M.q", lp.gathers) == !throws
+            for gathered in (false, true)
+                @test _rrt_lanes_vs_whole(
+                    prob, lp, ["x", "y"], Dict("M.u" => ["x", "y"]), sets; gathered, tsf = l -> 0.1 + 0.25l
+                ) == (12, 0)
+            end
+        end
+    end
+end
+
+# The same with several lane sets, a column, more than one contracted index, a
+# filter, a reverse window and every numeric reducer: the lane folds the
+# whole-domain build's terms in its order, from its seed, bit for bit.
+@testset "lanes fold the terms of their own cells: shapes and reducers ($kind)" for kind in (:cells, :columns)
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 4, "y" => 3, "lev" => 3, "src" => 8)
+    lanesets = kind === :cells ? ["x", "y", "lev"] : ["x", "y"]
+    from(s) = Dict("from" => s)
+    out = Dict("a" => from("x"), "b" => from("y"), "l" => from("lev"))
+    par(v, sh) = Dict("type" => "parameter", "units" => "1", "default" => v, "shape" => [sh])
+    vars = Dict{String, Any}(
+        "u" => _rrt_st(["x", "y", "lev"]),
+        "q" => par([0.1, -2.25, 3.3, -0.0, 5.7, 6.1, -7.9, 1.0e-3], "src"),
+        "ks" => par([4, 1, 3, 3, 1, 4, 1, 3], "src"), "kx" => par([1, 2, 3, 4], "x"),
+        "ms" => par([1, 2, 3, 1, 2, 3, 1, 2], "src"), "ky" => par([1, 2, 3], "y")
+    )
+    here = ix("u", "a", "b", "l")
+    onx = Dict("join" => Any[Dict("on" => Any[Any["ks", "kx"]])])
+    onxy = Dict("join" => Any[Dict("on" => Any[Any["ks", "kx"]]), Dict("on" => Any[Any["ms", "ky"]])])
+    sum(ranges, body; kw...) = merge(
+        faq(["a", "b", "l"], merge(out, ranges), body), Dict{String, Any}(String(k) => v for (k, v) in kw)
+    )
+    q = ix("q", "i")
+    i = Dict("i" => from("src"))
+    cases = Any[
+        merge(sum(i, op("*", here, q); filter = op(">=", "i", 2)), onx),
+        merge(sum(i, op("*", op("+", "t", "l"), q)), onxy),
+        # Two contracted indices, one of them the cell's sources.
+        merge(sum(merge(i, Dict("m" => Any[1, 3])), op("*", op("+", here, "m"), q)), onx),
+        sum(Dict("i" => Any["a", op("+", "a", 1)], "m" => Any[1, 2]), op("*", op("+", here, "m"), q)),
+        # Bounds of a lane set and of the column's index; empty rows.
+        sum(Dict("i" => Any["a", op("+", "a", "l")]), op("*", here, q)),
+        sum(Dict("i" => Any[op("+", "a", 1), op("*", 2, "b")]), op("*", here, q)),
+        # A reverse window, which folds from the top.
+        sum(Dict("i" => Any[1, op("+", "a", 4)]), op("*", here, q); filter = op(">=", "i", "l")),
+    ]
+    for r in ("max_product", "min_sum")
+        push!(cases, merge(sum(i, op("*", here, q); semiring = r), onx))
+        push!(cases, sum(Dict("i" => Any[op("+", "a", 1), op("*", 2, "b")]), op("*", here, q); semiring = r))
+    end
+    # A column's state read at a contracted index.
+    kind === :columns && push!(
+        cases, merge(
+            sum(merge(i, Dict("m" => from("lev"))), op("*", ix("u", "a", "b", "m"), q)), onx
+        ), sum(Dict("m" => Any[1, op("-", "a", 1)]), ix("u", "a", "b", "m"))
+    )
+    for def in cases, observed in (true, false)
+        eqs = observed ? Any[
+                Dict("lhs" => "F", "rhs" => def),
+            ] : Any[]
+        v = observed ? merge(
+                vars, Dict("F" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "y", "lev"]))
+            ) : vars
+        push!(
+            eqs, Dict(
+                "lhs" => faq(["a", "b", "l"], out, Dict("op" => "D", "args" => Any[here], "wrt" => "t")),
+                "rhs" => observed ? faq(["a", "b", "l"], out, op("-", ix("F", "a", "b", "l"), here)) : def
+            )
+        )
+        prob = _rrt_doc_of("lanefolds", sets, v, eqs)
+        for chunk in (1, 4)
+            lp = lanes(rhs_program(prob), kind, lanesets; chunk)
+            @test _rrt_lanes_vs_whole(
+                prob, lp, lanesets, Dict("M.u" => ["x", "y", "lev"]), sets; tsf = l -> 0.1 + 0.25l
+            ) == (36, 0)
+            @test isempty(lp.tshared)
+        end
+    end
+end
+
+# What one lane costs to read a `makearray` at its cell: every operation and
+# array read its program evaluates there, plus one read per pre-gathered input
+# (a call gathers each of them for every lane, whichever region the lane is in).
+# The makearray is read at `subs`, the cell's own indices `i_<set>` unless given,
+# and `arrays` is the data its values name. Returns the function from a cell to
+# the value the lane computes there and that count.
+function _rrt_region_reads(ma, sets, arrays; subs = ["i_" * s for (s, _) in sets])
+    S = String[s for (s, _) in sets]
+    ext = Dict{String, Int}(s => n for (s, n) in sets)
+    spec = RRT._LaneSpec(
+        :cells, S, 1, Dict{String, Vector{String}}(), Dict{String, Vector{Float64}}(s => [0.0] for s in S),
+        RRT._LaneGather[], Set{String}(), Dict{String, Vector{String}}(), Dict{String, Int}(), ext, false,
+        [0.0], Set{String}(), String[], Set{String}()
+    )
+    known = Dict{String, Any}(arrays)
+    need = RRT._NeedCtx(
+        :lane, RRT._AxisModel(
+            Dict{String, Tuple{String, Bool}}(), Dict{String, Int}(), Dict{String, Union{Nothing, Int}}()
+        ), Dict{String, UnitRange{Int}}(), Dict{String, UnitRange{Int}}(), Dict{String, Vector{String}}(),
+        Dict{String, Vector{Int}}(), Set{String}(), Dict{String, RRT.ASTExpr}(), Dict{String, RRT.ASTExpr}(),
+        Set{String}(), Dict{String, Int}(), known, Set{String}(), Dict{Tuple{String, String}, Tuple{Int, Int}}(),
+        Set{String}(), Dict{String, Vector{RRT._Bind}}(), String[], Set{String}()
+    )
+    ctx = (;
+        arrays = known, live = Dict{String, Any}(), livein = Set{String}(),
+        variables = Dict{String, RRT.ModelVariable}(), need, pregather = true, consts = known,
+    )
+    var(s) = "i_" * s
+    ranges = Dict{String, Any}(var(s) => Any[1, n] for (s, n) in sets)
+    sc = RRT._LaneScope(
+        Dict(var(s) => s for s in S), var(S[1]), Dict{String, UnitRange{Int}}(), ranges
+    )
+    read = RRT.OpExpr("index", RRT.ASTExpr[ma, (s isa String ? RRT.VarExpr(s) : s for s in subs)...])
+    out = RRT._lane_rewrite(spec, ctx, read, sc, "F")
+    work = Ref(0)
+    function at(cell::Dict{String, Int})
+        # A pre-gather's subscripts name the document's loop variables.
+        env = Dict{String, Int}(var(s) => i for (s, i) in cell)
+        lane = merge(env, Dict(var(s) => 1 for s in S))
+        get1(a, subs) = checkbounds(Bool, a, subs...) ? Float64(a[subs...]) : 0.0
+        gathered = map(spec.gathers) do g
+            get1(g.src, [RRT._eval_const_int(e, env, known) for e in g.subs])
+        end
+        function ev(e)
+            e isa RRT.VarExpr && return Float64(lane[e.name])
+            e isa RRT.OpExpr || return Float64(e.value)
+            work[] += 1
+            if e.op == "index"
+                n = e.args[1].name
+                subs = [round(Int, ev(a)) for a in e.args[2:end]]
+                k = findfirst(s -> n == "__lane_" * s, S)
+                k === nothing || return Float64(cell[S[k]])
+                startswith(n, "__lane_in_") && return gathered[parse(Int, n[11:end])]
+                # Not gathered ahead, so a read out of range raises.
+                return Float64(known[n][subs...])
+            end
+            e.op == "ifelse" && return ev(e.args[1]) != 0 ? ev(e.args[2]) : ev(e.args[3])
+            e.op == "and" && return Float64(all(a -> ev(a) != 0, e.args))
+            f = getfield(Base, Symbol(e.op))
+            return Float64(foldl(f, [ev(a) for a in e.args]))
+        end
+        work[] = length(gathered)
+        v = ev(out)
+        return v, work[]
+    end
+    return at
+end
+
+# The `makearray` of `values` over `regions`, and its elements by the rule of
+# esm-spec §4.3.2: the last region holding a cell gives its value, none is 0.
+_rrt_ma(regions, values) = RRT.OpExpr(
+    "makearray", RRT.ASTExpr[];
+    regions = [[Any[lo, hi] for (lo, hi) in r] for r in regions], values = RRT.ASTExpr[v for (v, _) in values]
+)
+function _rrt_ma_at(regions, values, cell...)
+    k = findlast(r -> all(((c, (lo, hi)),) -> lo <= c <= hi, zip(cell, r)), regions)
+    return k === nothing ? 0.0 : Float64(values[k][2](cell...))
+end
+
+# Layouts of regions over `n` cells whose number grows with `n`, as boxes in
+# document order.
+_rrt_layouts(n) = (
+    disjoint = [[(i, i)] for i in reverse(1:n)],
+    default_and_overrides = [[[(1, n)]]; [[(i, i)] for i in 1:n]],
+    nested = [[(1, n + 1 - i)] for i in 1:n],
+    staggered = [[(i, min(i + 3, n))] for i in 1:n],
+    gaps = [[(i, i)] for i in 1:2:n],
+)
+
+# A region number that counts how often one is written or compared.
+struct _RRTOwner <: Integer
+    r::Int
+end
+const _RRT_OWNER_WORK = Ref(0)
+Base.zero(::Type{_RRTOwner}) = _RRTOwner(0)
+Base.convert(::Type{_RRTOwner}, x::_RRTOwner) = x
+Base.convert(::Type{_RRTOwner}, r::Int) = (_RRT_OWNER_WORK[] += 1; _RRTOwner(r))
+Base.max(a::_RRTOwner, b::_RRTOwner) = (_RRT_OWNER_WORK[] += 1; a.r >= b.r ? a : b)
+
+_rrt_owner_probe() = (_RRT_OWNER_WORK[] += 1)
+
+# Doubling the side must not increase work per cell for dense prefixes or
+# singleton overrides. Include the steps before a region number is written.
+@testset "lanes: owner construction scales with cells and regions" begin
+    for D in 1:3, prefixes in (true, false)
+        sizes = D == 1 ? (8, 64, 512, 4096) : (4, 8, 16, 32)
+        rates = map(sizes) do m
+            cells = vec(CartesianIndices(ntuple(_ -> m, D)))
+            bounds = [[(prefixes ? 1 : x, x) for x in Tuple(c)] for c in reverse(cells)]
+            _RRT_OWNER_WORK[] = 0
+            owners, _ = RRT._lane_region_owners(bounds, fill(1:m, D), _RRTOwner, _rrt_owner_probe)
+            @test [o.r for o in vec(owners)] == length(cells):-1:1
+            _RRT_OWNER_WORK[] / length(cells)
+        end
+        @test maximum(rates) <= 1.25 * first(rates)
+    end
+end
+
+# Check the work and last-region semantics of mixed layouts too.
+@testset "lanes: finding each cell's region is linear work in $D dimensions" for D in 1:3
+    m = (512, 128, 20)[D]
+    cube(lo, hi) = fill((lo, hi), D)
+    corners = [collect(Tuple(i)) for i in vec(CartesianIndices(ntuple(_ -> m, D)))]
+    layouts = (
+        nested = [cube(1, m - i + 1) for i in 1:m],
+        staggered = [cube(i, min(m, i + m ÷ 2)) for i in 1:m],
+        overrides = [[cube(1, m)]; [[(x, x) for x in c] for c in corners]],
+        # Each region gives one cell its value, whichever axis is looked along.
+        prefixes = [[(1, x) for x in c] for c in reverse(corners)],
+        slabs = [[(1, d == mod1(i, D) ? cld(m * (3m - i), 3m) : m) for d in 1:D] for i in 1:3m],
+    )
+    for (name, bounds) in pairs(layouts)
+        _RRT_OWNER_WORK[] = 0
+        owners, cuts = RRT._lane_region_owners(bounds, fill(1:m, D), _RRTOwner, _rrt_owner_probe)
+        @test _RRT_OWNER_WORK[] <= 16 * (length(owners) + length(bounds))
+        # The last region written over a cell is the one the table gives.
+        last_region = zeros(Int, ntuple(_ -> m, D))
+        for (r, b) in enumerate(bounds)
+            last_region[(lo:hi for (lo, hi) in b)...] .= r
+        end
+        at = [[searchsortedlast(cut, x) for x in 1:m] for cut in cuts]
+        @test [o.r for o in owners[at...]] == last_region
+    end
+end
+
+# Stepping a cell costs the same however many regions the makearray has and
+# however they overlap, and regions that write one expression with their own
+# numbers are one compiled branch.
+@testset "lanes: a makearray read does one region's work, whatever the regions" begin
+    x, ix, op = RRT.VarExpr("i_x"), (n, s...) -> RRT.OpExpr("index", RRT.ASTExpr[RRT.VarExpr(n), s...]), _op
+    lit(v) = v isa Int ? RRT.IntExpr(v) : RRT.NumExpr(v)
+    q, w = (i -> 0.1 + 1.7i), (i -> 3.0 - 0.3i)
+    data(n) = Dict{String, Any}("q" => q.(1:n), "w" => w.(1:n))
+    # A region's value, by its number `k` and first cell `lo`: the expression and
+    # its value at a cell.
+    same = (
+        number = (k, lo) -> (lit(1.5k), i -> 1.5k),
+        term = (k, lo) -> (op("+", op("*", lit(0.1k), ix("q", x)), lit(k)), i -> 0.1k * q(i) + k),
+        fixed_read = (k, lo) -> (op("*", ix("q", lit(lo)), ix("w", x)), i -> q(lo) * w(i)),
+        moved_read = (k, lo) -> (ix("q", op("+", op("-", x, lit(lo)), lit(1))), i -> q(i - lo + 1)),
+    )
+    for name in keys(_rrt_layouts(8)), value in keys(same)
+        most = map((8, 512)) do n
+            regions = _rrt_layouts(n)[name]
+            values = [same[value](k, r[1][1]) for (k, r) in enumerate(regions)]
+            at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => n], data(n))
+            cells = [at(Dict("x" => i)) for i in 1:n]
+            @test all(i -> cells[i][1] === _rrt_ma_at(regions, values, i), 1:n)
+            maximum(last, cells)
+        end
+        @test most[2] == most[1] <= 25
+    end
+    # Values of different shapes (each reads an array of its own) are a branch
+    # each, found by halving; a lane reads the arrays of its own branch only.
+    for name in keys(_rrt_layouts(8))
+        most = map((16, 512)) do n
+            regions = _rrt_layouts(n)[name]
+            arrays = Dict{String, Any}("a$k" => [k + 0.01i for i in 1:n] for k in eachindex(regions))
+            values = [(ix("a$k", x), i -> k + 0.01i) for k in eachindex(regions)]
+            at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => n], arrays)
+            cells = [at(Dict("x" => i)) for i in 1:n]
+            @test all(i -> cells[i][1] === _rrt_ma_at(regions, values, i), 1:n)
+            maximum(last, cells)
+        end
+        @test most[2] - most[1] <= 3 * log2(512 / 16)
+    end
+    # Boxes over two and three axes: a default with one-cell overrides on the
+    # diagonal, and rows and columns that cross.
+    y = RRT.VarExpr("i_y")
+    for (name, shape) in (
+            "diagonal" => n -> [[[(1, n), (1, n)]]; [[(i, i), (i, i)] for i in 1:n]],
+            "crossing" => n -> [[[(i, i), (1, n)] for i in 1:n]; [[(1, n), (i, i)] for i in 1:2:n]],
+        )
+        most = map((4, 32)) do n
+            regions = shape(n)
+            values = [(op("*", lit(0.5k), op("+", ix("q", x), ix("w", y))), (i, j) -> 0.5k * (q(i) + w(j))) for k in eachindex(regions)]
+            at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => n, "y" => n], data(n))
+            cells = [at(Dict("x" => i, "y" => j)) for i in 1:n, j in 1:n]
+            @test all(c -> cells[c][1] === _rrt_ma_at(regions, values, Tuple(c)...), CartesianIndices(cells))
+            maximum(last, cells)
+        end
+        @test most[2] == most[1]
+    end
+    regions = [[[(1, 9), (1, 9), (1, 9)]]; [[(i, i), (10 - i, 10 - i), (i, 9)] for i in 1:9]]
+    values = [(lit(2.0k), (c...) -> 2.0k) for k in eachindex(regions)]
+    # A subscript that is a literal, or computed and outside every region at
+    # some cells.
+    for (sub, cell) in ((lit(4), i -> 4), (op("-", op("*", lit(2), x), lit(5)), i -> 2i - 5))
+        at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => 9, "y" => 9], Dict(); subs = ["i_x", sub, "i_y"])
+        @test all(CartesianIndices((9, 9))) do c
+            at(Dict("x" => c[1], "y" => c[2]))[1] === _rrt_ma_at(regions, values, c[1], cell(c[1]), c[2])
+        end
+    end
+    at = _rrt_region_reads(_rrt_ma(regions, values), ["x" => 9, "y" => 9, "z" => 9], Dict())
+    @test all(CartesianIndices((9, 9, 9))) do c
+        at(Dict("x" => c[1], "y" => c[2], "z" => c[3]))[1] === _rrt_ma_at(regions, values, Tuple(c)...)
+    end
+end
+
+# The same layouts through `lanes`, against the whole domain, bit for bit: values
+# that read the state at a one-cell region's own cell, data at a fixed or a moved
+# cell, `t`, a template, and a sum whose terms move with the region.
+@testset "lanes match the whole domain for many overlapping regions" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    n = 12
+    sets = Dict("x" => n, "y" => 3, "src" => 2n)
+    par(v, sh...) = Dict("type" => "parameter", "units" => "1", "default" => v, "shape" => [sh...])
+    q = [sin(1.3i) for i in 1:2n]
+    wave(a) = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "wave", "bindings" => Dict("a" => a, "s" => "t")
+    )
+    function value(kind, k, lo, hi)
+        lo == hi && kind === :state && return op("*", 0.3k, ix("u", lo, "j"))
+        kind === :state && return op("*", 0.3k, "t")
+        kind === :data && return op("+", op("*", 0.1k, ix("q", lo), "t"), op("/", k, op("^", "t", 3 + k % 2)))
+        kind === :template && return wave(0.25k)
+        kind === :shapes && return foldl((e, b) -> op(b ? "+" : "*", e, ix("q", "i")), digits(Bool, k; base = 2); init = "t")
+        # An array over the region's cells counted from 1, so its reads and the
+        # bounds of its sum move with the region.
+        len = hi - lo + 1
+        rows = Any[1, 1 + k % 3]
+        kind === :moved && return faq(["p", "r"], Dict("p" => Any[1, len], "r" => rows), op("*", ix("q", "p"), "t", "r"))
+        return faq(
+            ["p", "r"], Dict("m" => Any["p", op("+", "p", 2)], "p" => Any[1, len], "r" => rows),
+            op("*", ix("q", "m"), op("+", "t", 0.5k))
+        )
+    end
+    out = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
+    kinds = (:state, :data, :template, :shapes, :moved, :window)
+    for name in keys(_rrt_layouts(n))
+        regions = _rrt_layouts(n)[name]
+        # The regions cover one, two or all three cells of `y`.
+        F(kind) = Dict(
+            "op" => "makearray", "args" => Any[],
+            "regions" => [Any[Any[r[1]...], Any[1, 1 + k % 3]] for (k, r) in enumerate(regions)],
+            "values" => [value(kind, k, r[1]...) for (k, r) in enumerate(regions)]
+        )
+        doc = Dict(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "laneregions"),
+            "index_sets" => Dict(k => Dict("kind" => "interval", "size" => v) for (k, v) in sets),
+            "models" => Dict(
+                "M" => Dict(
+                    "operators" => Dict(
+                        "wave" => Dict("params" => ["a", "s"], "body" => op("+", op("sin", op("*", "a", "s")), "a"))
+                    ),
+                    "variables" => Dict("u" => _rrt_st(["x", "y"]), "q" => par(q, "src")),
+                    "equations" => Any[
+                        Dict(
+                            "lhs" => faq(["i", "j"], out, Dict("op" => "D", "args" => Any[ix("u", "i", "j")], "wrt" => "t")),
+                            "rhs" => faq(["i", "j"], out, op("-", op("+", (ix(F(kind), "i", "j") for kind in kinds)...), ix("u", "i", "j")))
+                        ),
+                    ]
+                )
+            )
+        )
+        path = joinpath(mktempdir(), "laneregions.esm")
+        write(path, EarthSciAST.JSON3.write(doc))
+        prob = esm_problem(path, (0.0, 1.0))
+        for (lk, lsets) in ((:cells, ["x", "y"]), (:columns, ["x"]))
+            lp = lanes(rhs_program(prob), lk, lsets; chunk = 4)
+            @test _rrt_lanes_vs_whole(
+                prob, lp, lsets, Dict("M.u" => ["x", "y"]), sets; tsf = l -> 0.1 + 0.25l
+            ) == (3n, 0)
+        end
+    end
+end
+
+# The tables of a region lookup follow the regions, not the domain, and never
+# hold more than the domain's cells.
+@testset "lanes: a region lookup's tables follow the regions" begin
+    sizes = Tuple{Int, Int}[(400, 300), (4000, 3000)]
+    coords(nx, ny) = [1:nx, 1:ny]
+    few = [[(1, 400), (1, 300)], [(3, 7), (1, 300)], [(5, 5), (9, 11)]]
+    for (nx, ny) in sizes
+        owners, cuts = RRT._lane_region_owners(few, coords(nx, ny))
+        @test length(owners) <= 6 * 5 && length.(cuts) == [size(owners)...]
+    end
+    cells = [[(i, i), (j, j)] for i in 1:20 for j in 1:20]
+    owners, _ = RRT._lane_region_owners(cells, coords(20, 20))
+    @test owners == [20 * (i - 1) + j for i in 1:20, j in 1:20]
+end
+
+@testset "lanes refuse a makearray with a region bound not known at build" begin
+    for bound in (_v("m"), _op("+", _v("m"), _n(1.0)))
+        ma = RRT.OpExpr(
+            "makearray", RRT.ASTExpr[]; regions = [Vector{Any}[Any[1, 6]], Vector{Any}[Any[3, bound]]],
+            values = RRT.ASTExpr[_n(1.0), _n(2.0)]
+        )
+        err = try
+            _rrt_region_reads(ma, ("x" => 6,), Dict{String, Any}())
+        catch e
+            e
+        end
+        @test err isa RRT.EarthSciASTError && err.code == "compiler_refused_rule"
+        @test occursin("a makearray has a symbolic region bound", sprint(showerror, err))
+    end
+end
+
+# A lane raises for a read out of range that its cell takes, and only then, as
+# the whole domain does: under a plain guard, in a region of a makearray however
+# many branches its regions make, and in an arrayed observed, which a consumer's
+# guard does not protect.
+@testset "lanes: a read out of range raises where it is taken ($name)" for (name, branches, write) in (
+        ("no makearray", 0, :guard), ("template argument", 0, :template),
+        ("2 branches", 2, :guard), ("8 branches", 8, :guard), ("9 branches", 9, :guard), ("12 branches", 12, :guard),
+        ("one branch for all regions", 12, :alike), ("arrayed observed, 2 branches", 2, :observed),
+        ("arrayed observed, 12 branches", 12, :observed),
+    )
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    n = 24
+    jr = Dict("j" => Dict("from" => "x"))
+    guard(x) = op("ifelse", op(">", ix("u", "j"), 0), x, 7.0)
+    beyond = ix("q", op("+", "j", 1))
+    body = if branches == 0
+        write === :template ? guard(Dict("op" => "apply_operator", "args" => Any[], "name" => "twice", "bindings" => Dict("x" => beyond))) :
+            guard(beyond)
+    else
+        w = n ÷ branches
+        last_value(m) = write === :alike ? guard(op("*", Float64(m), ix("q", op("+", "j", m == branches ? 1 : 0)))) :
+            m == branches ? guard(beyond) : foldl((e, _) -> op("+", op("*", e, 2.0), "t"), 1:m; init = ix("q", "j"))
+        ix(
+            Dict(
+                "op" => "makearray", "args" => Any[],
+                "regions" => [Any[Any[(m - 1) * w + 1, m == branches ? n : m * w]] for m in 1:branches],
+                "values" => [last_value(m) for m in 1:branches]
+            ), "j"
+        )
+    end
+    vars = Dict{String, Any}(
+        "u" => _rrt_st(["x"]),
+        "q" => Dict("type" => "parameter", "units" => "1", "shape" => ["x"], "default" => [10.0 + i for i in 1:n])
+    )
+    D(e) = Dict(
+        "lhs" => faq(["j"], jr, Dict("op" => "D", "args" => Any[ix("u", "j")], "wrt" => "t")), "rhs" => faq(["j"], jr, e)
+    )
+    eqs = Any[D(body)]
+    if write === :observed
+        vars["F"] = Dict("type" => "unknown", "units" => "1", "shape" => ["x"])
+        eqs = Any[
+            Dict("lhs" => "F", "rhs" => faq(["j"], jr, op("*", "t", body))),
+            D(op("ifelse", op("<", ix("u", "j"), 0), ix("F", "j"), 3.0)),
+        ]
+    end
+    model = Dict{String, Any}("variables" => vars, "equations" => eqs)
+    write === :template && (
+        model["operators"] = Dict("twice" => Dict("params" => ["x"], "body" => op("*", 2.0, "x")))
+    )
+    doc = Dict(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "laneoob", "authors" => ["test"]),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => n)), "models" => Dict("M" => model)
+    )
+    path = joinpath(mktempdir(), "laneoob.esm")
+    Base.write(path, EarthSciAST.JSON3.write(doc))
+    prob = esm_problem(path, (0.0, 1.0))
+    prog = rhs_program(prob)
+    code(f) = try
+        f()
+        ""
+    catch e
+        e isa RRT.TreeWalkError || rethrow()
+        e.code
+    end
+    whole(u) = (du = fill(NaN, n); rhs!(du, prog, rhs_workspace(prog), u, Float64[], prob.p, 0.5, default_forcing_set(prog)); du)
+    on, off = fill(1.0, n), fill(-1.0, n)
+    # Every cell but the last takes the guarded value; the last does not.
+    most = [on[1:(n - 1)]; -1.0]
+    @test code(() -> whole(on)) == "E_TREEWALK_CONSTARRAY_OOB"
+    for C in (1, 4), gathered in (false, true)
+        lp = lanes(prog, :cells, ["x"]; chunk = C)
+        ws, fs = rhs_workspace(lp), default_forcing_set(lp)
+        function lane(u, cs)
+            m = length(cs)
+            du, cells = fill(NaN, m), Int32.(reshape(cs, 1, m))
+            inputs = fs
+            if gathered
+                inputs = lane_inputs(lp, m)
+                gather_lane_inputs!(inputs, lp, prob.p, 0.5, fs, cells, m)
+            end
+            rhs!(du, lp, ws, u[cs], Float64[], prob.p, 0.5, inputs, cells, m)
+            return du
+        end
+        for u in (off, most)
+            @test isequal(lane(u, 1:n), whole(u))
+        end
+        @test isequal(lane(on, 1:(n - 1)), whole(most)[1:(n - 1)])
+        @test code(() -> lane(on, [n])) == "E_TREEWALK_CONSTARRAY_OOB"
+        @test code(() -> lane(on, [1, n, 2])) == "E_TREEWALK_CONSTARRAY_OOB"
+        # The raise leaves the workspace usable.
+        @test isequal(lane(off, 1:n), whole(off))
+    end
+end
+
+# A read that stays in range at the cells of its own region is still gathered
+# ahead of the program, though it would leave its array at the other cells.
+@testset "lanes: a region's in-range read is gathered ahead" begin
+    shifted(k) = _op("index", _v("q"), _op("+", _v("i_x"), RRT.IntExpr(k)))
+    ma(vals) = RRT.OpExpr(
+        "makearray", RRT.ASTExpr[];
+        regions = [Vector{Any}[Any[2, 5]], Vector{Any}[Any[1, 1]], Vector{Any}[Any[6, 6]]], values = RRT.ASTExpr[vals...]
+    )
+    q = Dict{String, Any}("q" => [1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
+    at = _rrt_region_reads(ma((_op("-", shifted(1), shifted(-1)), shifted(1), shifted(-1))), ("x" => 6,), q)
+    @test [at(Dict("x" => i))[1] for i in 1:6] == [2.0, 3.0, 6.0, 12.0, 24.0, 16.0]
+    bounds(e, cells) = RRT._lane_subscript_bounds(e, cells, Dict("m" => 3), Dict("k" => [4, 2, 9]))
+    j = Dict("j" => 2:5)
+    @test bounds(_op("-", _v("m"), _op("*", _v("j"), RRT.IntExpr(-2))), j) == (7, 13)
+    @test bounds(_op("max", _op("min", _v("j"), RRT.IntExpr(4)), RRT.IntExpr(3)), j) == (3, 4)
+    @test bounds(_op("index", _v("k"), _v("j")), j) == (2, 9)
+    half = _op("/", _v("j"), RRT.IntExpr(2))
+    @test bounds(_op("floor", half), j) == (1, 2) && bounds(_op("ceil", half), j) == (1, 3)
+    @test bounds(half, j) === nothing
+end
+
+# A number that counts the arithmetic done on it.
+struct _RRTCounted <: Real
+    v::Float64
+end
+const _RRT_OPS = Ref(0)
+_RRTCounted(x::_RRTCounted) = x
+Base.convert(::Type{_RRTCounted}, x::Real) = _RRTCounted(Float64(x))
+Base.convert(::Type{_RRTCounted}, x::_RRTCounted) = x
+Base.promote_rule(::Type{_RRTCounted}, ::Type{<:Real}) = _RRTCounted
+Base.Float64(x::_RRTCounted) = x.v
+Base.zero(::Type{_RRTCounted}) = _RRTCounted(0.0)
+Base.one(::Type{_RRTCounted}) = _RRTCounted(1.0)
+Base.:(==)(a::_RRTCounted, b::_RRTCounted) = a.v == b.v
+for f in (:+, :-, :*, :/)
+    @eval Base.$f(a::_RRTCounted, b::_RRTCounted) = (_RRT_OPS[] += 1; _RRTCounted($f(a.v, b.v)))
+end
+
+# The work of a call is that of its own cells' terms: stepping one cell of a
+# larger domain costs no more, for a sum of a time, of a state, or of neither
+# (which only a program's first call computes, for the whole domain).
+@testset "lanes: a cell's call does its own terms' work, whatever the domain" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    jr = Dict("j" => Dict("from" => "x"))
+    function ops(n, factor, write)
+        par(v, sh...) = merge(
+            Dict("type" => "parameter", "units" => "1", "default" => v),
+            isempty(sh) ? Dict() : Dict("shape" => [sh...])
+        )
+        arr = Dict("type" => "unknown", "units" => "1", "shape" => ["x"])
+        vars = Dict{String, Any}(
+            "u" => _rrt_st(["x"]), "F" => arr, "k" => par(1.25), "q" => par([1.0 + i for i in 1:2n], "src"),
+            "ks" => par([mod1(i, n) for i in 1:2n], "src"), "kt" => par(collect(1:n), "x")
+        )
+        term = op("*", op("+", factor, "k"), ix("q", "i"))
+        near = Any["p", op("+", "p", 1)]
+        sum = if write === :joined
+            merge(
+                faq(["j"], Dict("i" => Dict("from" => "src"), "j" => Dict("from" => "x")), term),
+                Dict("join" => Any[Dict("on" => Any[Any["ks", "kt"]])])
+            )
+        elseif write === :window
+            faq(["p"], Dict("i" => near, "p" => Dict("from" => "x")), term)
+        elseif write === :literal
+            faq(["j"], jr, ix(faq([1, "p"], Dict("i" => near, "p" => Dict("from" => "x")), term), 1, "j"))
+        elseif write in (:region, :regions, :each, :overrides)
+            each = [i:i for i in 1:n]
+            cuts = (region = [1:n], regions = [1:3, 4:n], each, overrides = [[1:n]; each])[write]
+            Dict(
+                "op" => "makearray", "args" => Any[], "regions" => [Any[Any[first(c), last(c)]] for c in cuts],
+                "values" => [faq(["p"], Dict("i" => near, "p" => Any[first(c), last(c)]), term) for c in cuts]
+            )
+        else
+            faq(["j"], jr, ix(faq(["p"], Dict("i" => near, "p" => Dict("from" => "x")), term), "j"))
+        end
+        prob = _rrt_doc_of(
+            "lanework", Dict("x" => n, "src" => 2n), vars, Any[
+                Dict("lhs" => "F", "rhs" => sum),
+                Dict(
+                    "lhs" => faq(["j"], jr, Dict("op" => "D", "args" => Any[ix("u", "j")], "wrt" => "t")),
+                    "rhs" => faq(["j"], jr, op("-", ix("F", "j"), ix("u", "j")))
+                ),
+            ]
+        )
+        lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 1)
+        # Each is read for every lane at every new cell.
+        @test length(lp.gathers) <= 6
+        ws, fs = rhs_workspace(lp), default_forcing_set(lp)
+        p = _RRTCounted.(collect(Float64, values(prob.p)))
+        du = [_RRTCounted(0.0)]
+        return map(1:4) do l
+            _RRT_OPS[] = 0
+            rhs!(du, lp, ws, [_RRTCounted(1.0)], _RRTCounted[], p, _RRTCounted(0.1l), fs, Int32[l;;], 1)
+            _RRT_OPS[]
+        end
+    end
+    inner = (:window, :region, :regions, :each, :overrides)
+    for write in (:joined, :indexed, :literal, inner...), factor in ("t", ix("u", write in inner ? "p" : "j"))
+        # `u` read inside an indexed sum would name the outer index.
+        write in (:indexed, :literal) && factor != "t" && continue
+        few, many = ops(8, factor, write), ops(512, factor, write)
+        @test 0 < few[1] <= 12 && many == few
+    end
+    few, many = ops(8, 2, :joined), ops(512, 2, :joined)
+    @test many[2:4] == few[2:4] && maximum(many[2:4]) <= 2 && many[1] >= 1024
+end
+
+# A 0-d observed of `t` is one value per lane, held in an array, but it is a
+# scalar wherever the document reads it: bound to a template's parameter, the
+# call passes the lane's value. One with no lane form (it sums an observed of
+# `t` over the cells) stays one value for the whole call.
+@testset "lanes read 0-d observeds of t bound to a template or summed over cells" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 5)
+    xr = Dict("i" => Dict("from" => "x"))
+    unk(sh...) = Dict("type" => "unknown", "units" => "1", "shape" => [sh...])
+    dudt = Dict(
+        "lhs" => faq(["i"], xr, Dict("op" => "D", "args" => Any[ix("u", "i")], "wrt" => "t")),
+        "rhs" => faq(["i"], xr, op("-", ix("F", "i"), ix("u", "i")))
+    )
+    F = Dict("lhs" => "F", "rhs" => faq(["i"], xr, op("*", "m", "i")))
+    scalar = Dict("type" => "unknown", "units" => "1")
+    vars() = Dict{String, Any}("u" => _rrt_st(["x"]), "F" => unk("x"), "m" => scalar)
+    # `m = wave(s: s)`, `s = t + 0.25`.
+    doc = Dict(
+        "esm" => "2.6.0", "metadata" => Dict("name" => "laneclock"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => 5)),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict(
+                    "wave" => Dict("params" => ["s"], "body" => op("+", op("sin", "s"), op("*", "s", "s")))
+                ),
+                "variables" => merge(vars(), Dict("s" => scalar)),
+                "equations" => Any[
+                    Dict("lhs" => "s", "rhs" => op("+", "t", 0.25)),
+                    Dict(
+                        "lhs" => "m", "rhs" => merge(
+                            op("apply_operator"), Dict("name" => "wave", "bindings" => Dict("s" => "s"))
+                        )
+                    ),
+                    F, dudt,
+                ]
+            )
+        )
+    )
+    path = joinpath(mktempdir(), "laneclock.esm")
+    write(path, EarthSciAST.JSON3.write(doc))
+    prob = esm_problem(path, (0.0, 1.0))
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    @test isempty(lp.tshared)
+    @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets)[2] == 0
+    @test _rrt_lanes_vs_whole(
+        prob, lp, ["x"], Dict("M.u" => ["x"]), sets; tsf = l -> 0.3 + 1.7 * l
+    )[2] == 0
+    # `m = Σ_n s[n]`, `s[i] = cos(t + i)`.
+    prob = _rrt_doc_of(
+        "lanetotal", sets, merge(vars(), Dict("s" => unk("x"))), Any[
+            Dict("lhs" => "s", "rhs" => faq(["i"], xr, op("cos", op("+", "t", "i")))),
+            Dict("lhs" => "m", "rhs" => faq([], Dict("n" => Dict("from" => "x")), ix("s", "n"))),
+            F, dudt,
+        ]
+    )
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    @test "M.m" in lp.tshared
+    @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets)[2] == 0
 end
 
 # An observed of `t` declared with no shape and defined whole by an array `faq`

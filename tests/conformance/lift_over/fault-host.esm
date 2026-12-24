@@ -1,0 +1,84 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_fault_host",
+    "description": "Column 1 reads in range everywhere. In column 2 `j` is 7 at level 3, outside `tab`, and the guard on the consumer excludes that level: the lifted equations fault there, and so does the evaluation of that cell."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "fault-column.esm",
+      "lift_over": [
+        "x"
+      ]
+    },
+    "Host": {
+      "variables": {
+        "j": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0,
+              3.0
+            ],
+            [
+              1.0,
+              2.0,
+              7.0
+            ]
+          ]
+        },
+        "u": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              5.0
+            ]
+          ]
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.j",
+      "to": "Col.j",
+      "transform": "param_to_var"
+    },
+    {
+      "type": "variable_map",
+      "from": "Host.u",
+      "to": "Col.u",
+      "transform": "param_to_var"
+    }
+  ]
+}

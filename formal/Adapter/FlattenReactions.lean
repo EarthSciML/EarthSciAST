@@ -109,15 +109,16 @@ private def speciesVariable (entry : String × Json) : Except String (String × 
 private def parameterVariable (entry : String × Json) : Except String (String × Json) := do
   let (name, declaration) := entry
   let .obj _ := declaration | throw s!"reaction parameter '{name}' must have an object declaration"
-  match get declaration "shape" with
-  | none | some .null | some (.arr []) => pure ()
-  | _ => throw s!"unsupported flattening: reaction parameter '{name}' is arrayed"
+  let shaped := match get declaration "shape" with
+    | some (.arr (_ :: _)) => true
+    | _ => false
   match get declaration "default" with
   | none | some .null | some (.num _) => pure ()
-  | _ => throw s!"reaction parameter '{name}' must have a scalar numeric default"
+  | some (.arr _) => unless shaped do throw s!"reaction parameter '{name}' has an array default but no shape"
+  | _ => throw s!"reaction parameter '{name}' must have a numeric default"
   return (name, set declaration "type" (.str "parameter"))
 
-/-- Convert a resolved scalar reaction system into model-style declarations and
+/-- Convert a resolved reaction system into model-style declarations and
 local equation ASTs. Defaults and update bindings remain on their declarations.
 Each non-reservoir with nonzero stoichiometry receives one equation in species
 order. Additional constraint equations follow in their original order. -/

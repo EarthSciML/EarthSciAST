@@ -966,6 +966,18 @@ mutable struct _FaqRun
     loop_preempts_affine::Bool
 end
 
+# Whether the scalar `faq` `o`, read at the loops `idx_names`, has a bound known
+# only at the call.
+function _is_runtime_sum(o::OpExpr, idx_names::Vector{String}, const_arrays)
+    isempty(_output_idx_strings(o)) || return false
+    ranges = _ranges_dict(o)
+    bound = Set{String}(Iterators.flatten((idx_names, keys(ranges))))
+    return any(values(ranges)) do r
+        !_is_const_int_range(r) &&
+            any(b -> b isa ASTExpr && _subscript_is_runtime(b, bound, const_arrays), r)
+    end
+end
+
 # The analysed equation. `label` names a piece of a split equation.
 function _analyse_faq_equation(eq::Equation, sc::_FaqScope, label::Union{Nothing, String})
     lhs_op = eq.lhs::OpExpr
@@ -980,7 +992,12 @@ function _analyse_faq_equation(eq::Equation, sc::_FaqScope, label::Union{Nothing
     rhs_expr = _unwrap_identity_gather(eq.rhs, idx_names, ranges_dict)
     # An array `faq` nested in elementwise position of the body was read at the
     # cell at the build entry (`_read_body_producers_at_cells`).
-    rhs_body = _extract_faq_body(rhs_expr)
+    # A scalar sum with a bound that reads a live buffer (a lane's cell,
+    # src/range/lanes.jl) has no terms to list at build: it stays the body, a
+    # run-time loop (`_resolve_scalar_faq`).
+    contracts = rhs_expr isa OpExpr && _is_faq_op((rhs_expr::OpExpr).op) &&
+        !_is_runtime_sum(rhs_expr, idx_names, sc.cs.const_registry)
+    rhs_body = contracts ? _extract_faq_body(rhs_expr) : rhs_expr
     # Contracted indices are keys in the right-hand side's ranges that are not
     # output indices; the default reduce is "+" (esm-spec). A contracted range's
     # bounds may be constant (expanded once, here) or expression-valued per
@@ -993,7 +1010,7 @@ function _analyse_faq_equation(eq::Equation, sc::_FaqScope, label::Union{Nothing
     zerobar = 0.0
     gates = nothing
     filt = nothing
-    if rhs_expr isa OpExpr && _is_faq_op((rhs_expr::OpExpr).op)
+    if contracts
         rhs_op = rhs_expr::OpExpr
         oplus, zerobar = _aggregate_oplus_identity(rhs_op.semiring, rhs_op.reduce)
         # An array equation's right-hand side is array-valued: a numeric

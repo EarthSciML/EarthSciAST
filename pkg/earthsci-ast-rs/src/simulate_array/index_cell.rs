@@ -33,12 +33,24 @@ impl<'a> ElementwiseCell<'a> {
         variable_shape: &impl Fn(&str) -> Option<DimU>,
         operators: Option<&OperatorRegistry>,
     ) -> Option<Self> {
+        Self::with_leaf_shape(expr, &|expr| {
+            let shape = leaf_shape(expr, variable_shape, operators, &|arg| {
+                Some(ElementwiseCell::operand(arg, variable_shape, operators)?.shape)
+            })?;
+            (!matches!(expr, Expr::Variable(_)) || shape.is_empty()).then_some(shape)
+        })
+    }
+
+    pub(super) fn with_leaf_shape(
+        expr: &'a Expr,
+        shape_of: &impl Fn(&Expr) -> Option<DimU>,
+    ) -> Option<Self> {
         let mut operands = Vec::new();
         let shape = match expr {
             Expr::Operator(node) if is_elementwise_node(node) => {
                 let mut shape = DimU::new();
                 for arg in &node.args {
-                    let operand = Self::operand(arg, variable_shape, operators)?;
+                    let operand = Self::with_leaf_shape(arg, shape_of)?;
                     for (axis, &len) in operand.shape.iter().enumerate() {
                         match shape.get_mut(axis) {
                             Some(current) if *current == 1 => *current = len,
@@ -60,13 +72,7 @@ impl<'a> ElementwiseCell<'a> {
                 }
                 shape
             }
-            _ => {
-                let shape = leaf_shape(expr, variable_shape, operators)?;
-                if matches!(expr, Expr::Variable(_)) && !shape.is_empty() {
-                    return None;
-                }
-                shape
-            }
+            _ => shape_of(expr)?,
         };
         Some(Self {
             expr,
@@ -93,17 +99,13 @@ impl<'a> ElementwiseCell<'a> {
     }
 
     /// Introduce the leaf gathers for a coordinate already checked against
-    /// the result extents by the caller.
+    /// the result extents by the caller. An operand of extent 1 is read at 1
+    /// only where the result repeats it. Elsewhere the coordinate stays as
+    /// written, since a caller may read it as an axis.
     pub(super) fn project(&self, position: &[Expr]) -> Expr {
         if self.shape.is_empty() {
             return self.expr.clone();
         }
-        let local: Vec<_> = self
-            .shape
-            .iter()
-            .zip(position)
-            .map(|(&n, i)| if n == 1 { Expr::Integer(1) } else { i.clone() })
-            .collect();
         if let Expr::Operator(node) = self.expr
             && !self.operands.is_empty()
         {
@@ -111,13 +113,24 @@ impl<'a> ElementwiseCell<'a> {
                 args: self
                     .operands
                     .iter()
-                    .map(|operand| operand.project(&local))
+                    .map(|operand| {
+                        let own: Vec<_> = position
+                            .iter()
+                            .zip(&self.shape)
+                            .zip(&operand.shape)
+                            .map(|((i, &n), &own)| match own {
+                                1 if n != 1 => Expr::Integer(1),
+                                _ => i.clone(),
+                            })
+                            .collect();
+                        operand.project(&own)
+                    })
                     .collect(),
                 ..ExpressionNode::clone(node)
             });
         }
         let mut args = vec![self.expr.clone()];
-        args.extend(local);
+        args.extend_from_slice(position);
         Expr::operator(ExpressionNode {
             op: "index".to_string(),
             args,
@@ -128,10 +141,11 @@ impl<'a> ElementwiseCell<'a> {
 
 /// Metadata for the operators that consume an entire operand. Their scalar
 /// or array shape is enough; projection leaves their operand scopes intact.
-fn leaf_shape(
+pub(super) fn leaf_shape(
     expr: &Expr,
     variable_shape: &impl Fn(&str) -> Option<DimU>,
     operators: Option<&OperatorRegistry>,
+    operand_shape: &impl Fn(&Expr) -> Option<DimU>,
 ) -> Option<DimU> {
     let empty = DimU::new;
     match expr {
@@ -157,7 +171,7 @@ fn leaf_shape(
                 let (base, subscripts) = node.args.split_first()?;
                 let shape = match base {
                     Expr::Variable(name) => variable_shape(name)?,
-                    _ => ElementwiseCell::operand(base, variable_shape, operators)?.shape,
+                    _ => operand_shape(base)?,
                 };
                 // A full gather is a scalar barrier. A trailing slice may
                 // still carry named axes, so leave that case to its own path.
@@ -165,10 +179,7 @@ fn leaf_shape(
                     return None;
                 }
                 for idx in subscripts {
-                    if !ElementwiseCell::operand(idx, variable_shape, operators)?
-                        .shape
-                        .is_empty()
-                    {
+                    if !operand_shape(idx)?.is_empty() {
                         return None;
                     }
                 }

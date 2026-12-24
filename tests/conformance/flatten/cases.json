@@ -4554,12 +4554,12 @@
       "equation_count": 3,
       "equations": [
         {
-          "lhs": {"op": "index", "args": ["EdgeEnumerationAreaEff.edge_exists", "EdgeEnumerationAreaEff.edge"]},
-          "rhs": {"op": "faq", "args": ["EdgeEnumerationAreaEff.faces"], "output_idx": ["edge"], "expr": {"op": "true", "args": []}, "semiring": "bool_and_or", "ranges": {"f": {"from": "faces"}, "a": {"from": "face_vertices", "of": ["f"]}, "b": {"from": "face_vertices", "of": ["f"]}}, "filter": {"op": "<", "args": ["a", "b"]}, "distinct": true, "key": {"op": "ifelse", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": ">=", "args": ["a", 1]}, {"op": "<", "args": ["a", {"op": "+", "args": [1, 4]}]}]}, {"op": ">=", "args": ["b", 1]}]}, {"op": "<", "args": ["b", {"op": "+", "args": [1, 4]}]}]}, {"op": "==", "args": ["a", {"op": "floor", "args": ["a"]}]}]}, {"op": "==", "args": ["b", {"op": "floor", "args": ["b"]}]}]}, {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["a", 1]}, 4]}, {"op": "-", "args": ["b", 1]}]}, {"op": "/", "args": [0, 0]}]}, "id": "edge_set"},
+          "lhs": {"op": "index", "args": ["EdgeEnumerationAreaEff.edge_exists", "edge"]},
+          "rhs": {"op": "faq", "args": ["faces"], "output_idx": ["edge"], "expr": {"op": "true", "args": []}, "semiring": "bool_and_or", "ranges": {"f": {"from": "faces"}, "a": {"from": "face_vertices", "of": ["f"]}, "b": {"from": "face_vertices", "of": ["f"]}}, "filter": {"op": "<", "args": ["a", "b"]}, "distinct": true, "key": {"op": "ifelse", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": ">=", "args": ["a", 1]}, {"op": "<", "args": ["a", {"op": "+", "args": [1, 4]}]}]}, {"op": ">=", "args": ["b", 1]}]}, {"op": "<", "args": ["b", {"op": "+", "args": [1, 4]}]}]}, {"op": "==", "args": ["a", {"op": "floor", "args": ["a"]}]}]}, {"op": "==", "args": ["b", {"op": "floor", "args": ["b"]}]}]}, {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["a", 1]}, 4]}, {"op": "-", "args": ["b", 1]}]}, {"op": "/", "args": [0, 0]}]}, "id": "edge_set"},
           "source_system": "EdgeEnumerationAreaEff",
           "contributions": [
             {
-              "rhs": {"op": "faq", "args": ["EdgeEnumerationAreaEff.faces"], "output_idx": ["edge"], "expr": {"op": "true", "args": []}, "semiring": "bool_and_or", "ranges": {"f": {"from": "faces"}, "a": {"from": "face_vertices", "of": ["f"]}, "b": {"from": "face_vertices", "of": ["f"]}}, "filter": {"op": "<", "args": ["a", "b"]}, "distinct": true, "key": {"op": "ifelse", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": ">=", "args": ["a", 1]}, {"op": "<", "args": ["a", {"op": "+", "args": [1, 4]}]}]}, {"op": ">=", "args": ["b", 1]}]}, {"op": "<", "args": ["b", {"op": "+", "args": [1, 4]}]}]}, {"op": "==", "args": ["a", {"op": "floor", "args": ["a"]}]}]}, {"op": "==", "args": ["b", {"op": "floor", "args": ["b"]}]}]}, {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["a", 1]}, 4]}, {"op": "-", "args": ["b", 1]}]}, {"op": "/", "args": [0, 0]}]}, "id": "edge_set"},
+              "rhs": {"op": "faq", "args": ["faces"], "output_idx": ["edge"], "expr": {"op": "true", "args": []}, "semiring": "bool_and_or", "ranges": {"f": {"from": "faces"}, "a": {"from": "face_vertices", "of": ["f"]}, "b": {"from": "face_vertices", "of": ["f"]}}, "filter": {"op": "<", "args": ["a", "b"]}, "distinct": true, "key": {"op": "ifelse", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": "and", "args": [{"op": ">=", "args": ["a", 1]}, {"op": "<", "args": ["a", {"op": "+", "args": [1, 4]}]}]}, {"op": ">=", "args": ["b", 1]}]}, {"op": "<", "args": ["b", {"op": "+", "args": [1, 4]}]}]}, {"op": "==", "args": ["a", {"op": "floor", "args": ["a"]}]}]}, {"op": "==", "args": ["b", {"op": "floor", "args": ["b"]}]}]}, {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["a", 1]}, 4]}, {"op": "-", "args": ["b", 1]}]}, {"op": "/", "args": [0, 0]}]}, "id": "edge_set"},
               "origins": [
                 {
                   "component": "EdgeEnumerationAreaEff"
@@ -4569,7 +4569,7 @@
           ]
         },
         {
-          "lhs": {"op": "index", "args": ["EdgeEnumerationAreaEff.edge_dense_id", "EdgeEnumerationAreaEff.e"]},
+          "lhs": {"op": "index", "args": ["EdgeEnumerationAreaEff.edge_dense_id", "e"]},
           "rhs": {"op": "faq", "args": [], "output_idx": ["e"], "expr": {"op": "-", "args": ["e", 1]}, "ranges": {"e": {"from": "edges"}}},
           "source_system": "EdgeEnumerationAreaEff",
           "contributions": [
@@ -5008,6 +5008,225 @@
       "template_registry": [
         "argmin"
       ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "definition_symbol_shadows_variable",
+      "tier": "arrayed",
+      "fixture": "scoping/definition_symbol_shadows_variable.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Defs.w",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Defs"
+        },
+        {
+          "name": "Defs.u",
+          "role": "state",
+          "units": null,
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Defs"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Defs.k",
+          "role": "parameter",
+          "units": null,
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Defs"
+        },
+        {
+          "name": "Defs.v",
+          "role": "parameter",
+          "units": null,
+          "default": 1.5,
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Defs"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Defs.w",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Defs"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "index", "args": ["Defs.w", "k"]},
+          "rhs": {"op": "faq", "args": ["Defs.v", "cell"], "output_idx": ["k"], "expr": {"op": "*", "args": ["k", {"op": "index", "args": ["Defs.v", "k"]}]}, "ranges": {"k": {"from": "cell"}}},
+          "source_system": "Defs",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": ["Defs.v", "cell"], "output_idx": ["k"], "expr": {"op": "*", "args": ["k", {"op": "index", "args": ["Defs.v", "k"]}]}, "ranges": {"k": {"from": "cell"}}},
+              "origins": [
+                {
+                  "component": "Defs"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Defs.u"], "wrt": "t"},
+          "rhs": {"op": "*", "args": ["Defs.k", {"op": "index", "args": ["Defs.w", 3]}]},
+          "source_system": "Defs",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Defs.k", {"op": "index", "args": ["Defs.w", 3]}]},
+              "origins": [
+                {
+                  "component": "Defs"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Defs"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cell"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "stencil_loop_symbol_outside_stencil",
+      "tier": "arrayed",
+      "fixture": "scoping/stencil_loop_symbol_outside_stencil.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Op.x",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Op"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Op.A",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            2.0,
+            3.0
+          ],
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Op"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Op.x"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "makearray", "args": [], "regions": [[[1, 2]]], "values": [{"op": "index", "args": ["Op.x", "i"]}]}, {"op": "index", "args": ["Op.A", "i"]}]},
+          "source_system": "Op",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "makearray", "args": [], "regions": [[[1, 2]]], "values": [{"op": "index", "args": ["Op.x", "i"]}]}, {"op": "index", "args": ["Op.A", "i"]}]},
+              "origins": [
+                {
+                  "component": "Op"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Op"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cell"
+      ],
+      "template_registry": [],
       "field_ics": [],
       "loader_fields": [],
       "lifted_shapes": {}
@@ -7916,12 +8135,12 @@
       "equation_count": 3,
       "equations": [
         {
-          "lhs": {"op": "faq", "args": [], "output_idx": ["Advection.i", "Advection.j"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}], "wrt": "t"}, "ranges": {"Advection.i": {"from": "lon"}, "Advection.j": {"from": "lat"}}},
-          "rhs": {"op": "faq", "args": [], "output_idx": ["Advection.i", "Advection.j"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}]}]}, {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "Advection.i", "Advection.j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Advection.i", "Advection.j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Advection.O3_inflow", "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, "Advection.dx"]}]}, "Advection.i", "Advection.j"]}]}]}, "ranges": {"Advection.i": {"from": "lon"}, "Advection.j": {"from": "lat"}}},
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chemistry.O3", "i", "j"]}], "wrt": "t"}, "ranges": {"i": {"from": "lon"}, "j": {"from": "lat"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", "i", "j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "i", "j"]}]}]}, {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "i", "j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i", "j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["i", 1]}, "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Advection.O3_inflow", "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["i", 1]}, "j"]}]}, "Advection.dx"]}]}, "i", "j"]}]}]}, "ranges": {"i": {"from": "lon"}, "j": {"from": "lat"}}},
           "source_system": "Chemistry",
           "contributions": [
             {
-              "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}]}]},
+              "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", "i", "j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "i", "j"]}]}]},
               "origins": [
                 {
                   "component": "Chemistry"
@@ -7929,7 +8148,7 @@
               ]
             },
             {
-              "rhs": {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "Advection.i", "Advection.j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Advection.i", "Advection.j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Advection.O3_inflow", "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, "Advection.dx"]}]}, "Advection.i", "Advection.j"]}]},
+              "rhs": {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "i", "j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i", "j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["i", 1]}, "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Advection.O3_inflow", "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.O3", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", {"op": "-", "args": ["i", 1]}, "j"]}]}, "Advection.dx"]}]}, "i", "j"]}]},
               "origins": [
                 {
                   "component": "Advection"
@@ -7939,12 +8158,12 @@
           ]
         },
         {
-          "lhs": {"op": "faq", "args": [], "output_idx": ["Advection.i", "Advection.j"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}], "wrt": "t"}, "ranges": {"Advection.i": {"from": "lon"}, "Advection.j": {"from": "lat"}}},
-          "rhs": {"op": "faq", "args": [], "output_idx": ["Advection.i", "Advection.j"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}]}]}, {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "Advection.i", "Advection.j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Advection.i", "Advection.j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Advection.NO_inflow", "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, "Advection.dx"]}]}, "Advection.i", "Advection.j"]}]}]}, "ranges": {"Advection.i": {"from": "lon"}, "Advection.j": {"from": "lat"}}},
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chemistry.NO", "i", "j"]}], "wrt": "t"}, "ranges": {"i": {"from": "lon"}, "j": {"from": "lat"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", "i", "j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "i", "j"]}]}]}, {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "i", "j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i", "j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["i", 1]}, "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Advection.NO_inflow", "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["i", 1]}, "j"]}]}, "Advection.dx"]}]}, "i", "j"]}]}]}, "ranges": {"i": {"from": "lon"}, "j": {"from": "lat"}}},
           "source_system": "Chemistry",
           "contributions": [
             {
-              "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}]}]},
+              "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", "i", "j"]}]}]}, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "i", "j"]}]}]},
               "origins": [
                 {
                   "component": "Chemistry"
@@ -7952,7 +8171,7 @@
               ]
             },
             {
-              "rhs": {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "Advection.i", "Advection.j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Advection.i", "Advection.j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Advection.NO_inflow", "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, "Advection.dx"]}]}, "Advection.i", "Advection.j"]}]},
+              "rhs": {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "i", "j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i", "j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["i", 1]}, "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Advection.NO_inflow", "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.NO", {"op": "-", "args": ["i", 1]}, "j"]}]}, "Advection.dx"]}]}, "i", "j"]}]},
               "origins": [
                 {
                   "component": "Advection"
@@ -7962,12 +8181,12 @@
           ]
         },
         {
-          "lhs": {"op": "faq", "args": [], "output_idx": ["Advection.i", "Advection.j"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}], "wrt": "t"}, "ranges": {"Advection.i": {"from": "lon"}, "Advection.j": {"from": "lat"}}},
-          "rhs": {"op": "faq", "args": [], "output_idx": ["Advection.i", "Advection.j"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}]}, {"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}]}]}]}, {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "Advection.i", "Advection.j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Advection.i", "Advection.j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Advection.NO2_inflow", "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, "Advection.dx"]}]}, "Advection.i", "Advection.j"]}]}]}, "ranges": {"Advection.i": {"from": "lon"}, "Advection.j": {"from": "lat"}}},
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chemistry.NO2", "i", "j"]}], "wrt": "t"}, "ranges": {"i": {"from": "lon"}, "j": {"from": "lat"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", "i", "j"]}]}, {"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "i", "j"]}]}]}]}, {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "i", "j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i", "j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["i", 1]}, "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Advection.NO2_inflow", "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", "i", "j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["i", 1]}, "j"]}]}, "Advection.dx"]}]}, "i", "j"]}]}]}, "ranges": {"i": {"from": "lon"}, "j": {"from": "lat"}}},
           "source_system": "Chemistry",
           "contributions": [
             {
-              "rhs": {"op": "+", "args": [{"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.O3", "Advection.i", "Advection.j"]}]}, {"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}]}]}]},
+              "rhs": {"op": "+", "args": [{"op": "*", "args": ["Chemistry.k1", {"op": "index", "args": ["Chemistry.NO", "i", "j"]}, {"op": "index", "args": ["Chemistry.O3", "i", "j"]}]}, {"op": "*", "args": [-1, {"op": "*", "args": ["Chemistry.jNO2", {"op": "index", "args": ["Chemistry.NO2", "i", "j"]}]}]}]},
               "origins": [
                 {
                   "component": "Chemistry"
@@ -7975,7 +8194,7 @@
               ]
             },
             {
-              "rhs": {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "Advection.i", "Advection.j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Advection.i", "Advection.j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["Advection.i", 1]}, "Advection.j"]}, {"op": "index", "args": ["Advection.NO2_inflow", "Advection.j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", "Advection.i", "Advection.j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["Advection.i", 1]}, "Advection.j"]}]}, "Advection.dx"]}]}, "Advection.i", "Advection.j"]}]},
+              "rhs": {"op": "*", "args": [{"op": "-", "args": [{"op": "index", "args": ["Advection.u_wind", "i", "j"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i", "j"], "regions": [[[2, 3], [1, 2]], [[1, 1], [1, 2]], [[4, 4], [1, 2]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["i", 1]}, "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", {"op": "+", "args": ["i", 1]}, "j"]}, {"op": "index", "args": ["Advection.NO2_inflow", "j"]}]}, {"op": "*", "args": [2, "Advection.dx"]}]}, {"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chemistry.NO2", "i", "j"]}, {"op": "index", "args": ["Chemistry.NO2", {"op": "-", "args": ["i", 1]}, "j"]}]}, "Advection.dx"]}]}, "i", "j"]}]},
               "origins": [
                 {
                   "component": "Advection"
@@ -11494,12 +11713,12 @@
       "equation_count": 1,
       "equations": [
         {
-          "lhs": {"op": "faq", "args": [], "output_idx": ["Adv.i"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chem.O3", "Adv.i"]}], "wrt": "t"}, "ranges": {"Adv.i": {"from": "x"}}},
-          "rhs": {"op": "faq", "args": [], "output_idx": ["Adv.i"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, {"op": "index", "args": ["Chem.O3", "Adv.i"]}]}, "Src.e"]}, {"op": "*", "args": [{"op": "-", "args": ["Adv.u"]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Adv.i"], "regions": [[[2, 3]], [[1, 1]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chem.O3", "Adv.i"]}, {"op": "index", "args": ["Chem.O3", {"op": "-", "args": ["Adv.i", 1]}]}]}, "Adv.dx"]}, {"op": "/", "args": [{"op": "index", "args": ["Chem.O3", "Adv.i"]}, "Adv.dx"]}]}, "Adv.i"]}]}]}, "ranges": {"Adv.i": {"from": "x"}}},
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chem.O3", "i"]}], "wrt": "t"}, "ranges": {"i": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, {"op": "index", "args": ["Chem.O3", "i"]}]}, "Src.e"]}, {"op": "*", "args": [{"op": "-", "args": ["Adv.u"]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i"], "regions": [[[2, 3]], [[1, 1]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chem.O3", "i"]}, {"op": "index", "args": ["Chem.O3", {"op": "-", "args": ["i", 1]}]}]}, "Adv.dx"]}, {"op": "/", "args": [{"op": "index", "args": ["Chem.O3", "i"]}, "Adv.dx"]}]}, "i"]}]}]}, "ranges": {"i": {"from": "x"}}},
           "source_system": "Chem",
           "contributions": [
             {
-              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, {"op": "index", "args": ["Chem.O3", "Adv.i"]}]},
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, {"op": "index", "args": ["Chem.O3", "i"]}]},
               "origins": [
                 {
                   "component": "Chem"
@@ -11515,7 +11734,7 @@
               ]
             },
             {
-              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Adv.u"]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["Adv.i"], "regions": [[[2, 3]], [[1, 1]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chem.O3", "Adv.i"]}, {"op": "index", "args": ["Chem.O3", {"op": "-", "args": ["Adv.i", 1]}]}]}, "Adv.dx"]}, {"op": "/", "args": [{"op": "index", "args": ["Chem.O3", "Adv.i"]}, "Adv.dx"]}]}, "Adv.i"]}]},
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Adv.u"]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i"], "regions": [[[2, 3]], [[1, 1]]], "values": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["Chem.O3", "i"]}, {"op": "index", "args": ["Chem.O3", {"op": "-", "args": ["i", 1]}]}]}, "Adv.dx"]}, {"op": "/", "args": [{"op": "index", "args": ["Chem.O3", "i"]}, "Adv.dx"]}]}, "i"]}]},
               "origins": [
                 {
                   "component": "Adv"

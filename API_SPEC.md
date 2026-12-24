@@ -708,6 +708,22 @@ declarations and equations. A consumer can use it to allocate a field that
 inherits its grid through coupling. Scalars, anonymous axes, and shapes that
 require runtime data are omitted.
 
+**Recorded lifts (Rust).** `load_document_recording_lifts` keeps a top-level model
+mounted with `lift_over` as authored and records its axes in
+`EsmFile::lifted_mounts` (esm-spec §4.7, "Evaluation per cell"). `flatten` then
+gives the host's system, and in `FlattenedSystem::lifted` one flattened cell
+(`LiftedCell`) for each ordered list of lift axes, with every reference still a
+reference and every parameter it takes from outside marked as per cell or as
+one value (`CellInput`). `write_lifts` writes the lifts into the equations, as
+the default load does and as `to_json` does before it emits. Every build of a
+document or a system that records a lift is refused with
+`unsupported_construct`, naming the component; build the cell, or the document
+`write_lifts` gives. The recorded form does not yet accept an
+`operator_compose` or `couple` entry between a lifted component and one that is
+not lifted over the same axes: `flatten` refuses it with
+`lift_over_unsupported`, naming the entry
+([EarthSciIntegrator#378](https://github.com/EarthSciML/EarthSciIntegrator/issues/378)).
+
 ### 5.7 Load-time lowering
 
 | Canonical | Julia | TypeScript | Python | Rust | Go |
@@ -1829,7 +1845,7 @@ cell.
 | `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | raises `compiler_unavailable` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | raises `compiler_unavailable` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>` | raises `compiler_unavailable` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them | raises `compiler_unavailable` |
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | raises `compiler_unavailable` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | — |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
@@ -2096,6 +2112,9 @@ keep their global 1-based values.
   is the whole model, every 0-d state and every 0-d observed of a state is
   one value per lane, and `du_L[v, l] == G_k(…)[v]` for lane `l`'s inputs.
   A 0-d state fits these lanes, and a `cells` with any rows is refused.
+  In Rust, `columns` lanes over no index set are the same with every axis
+  whole: each lane is the whole model, its arrays and its 0-d states (one
+  column of a domain of columns).
 - **Carried states.** A state of the program that does not fit the lanes (it
   lacks a lane set, is 0-d beside lane sets, or, for `cells`, is also over another index set)
   is left out of the lane layout — no `LaneBlock`, no per-lane storage — when
@@ -2144,19 +2163,45 @@ keep their global 1-based values.
   the lane's cell, and a range that is not an output index stays a contraction.
   Each output axis must run over exactly what reads it: the whole lane set
   (`from` that set with no `of`, or `[1, n]`), the range of a non-lane loop
-  variable that starts at 1, or a `makearray` region's own bounds. A region
-  value may leave out its region's axes of one cell (esm-spec §4.3.2); it is
+  variable that starts at 1, or a `makearray` region's own bounds. In Rust a
+  region value may start elsewhere than its region, which it fills in order
+  (esm-spec §4.3.2); Julia refuses that one. A region value may leave out its region's axes of one cell (esm-spec §4.3.2); it is
   read only at that cell. An integer
   literal subscript (outside a `makearray` region value) reads that element of
   an output axis that runs from 1 over it, the body with the index bound to the
   literal (an elementwise observed a build inlines, read at one element,
   `index(faq{…}, k, 2)`). A value that
   does not fit, a computed subscript, a nested binder that would capture a
-  renamed index, and an array `faq` carrying a `key`, a `join`, `distinct`, or
+  renamed index, and an array `faq` carrying a `key`, `distinct`, or
   an `args` list holding anything but the names of its operand arrays are
   refused. An `args` list of operand names (esm-spec §4.3.1, the form the
   planner writes for a time-blended data field) carries no meaning of its own
-  and does not stop the lane form.
+  and does not stop the lane form. Rust also refuses indexed joins. Julia
+  evaluates an indexed join with no contracted indices at the requested cell.
+  It returns the term directly on a match and the reducer identity on a miss.
+  Julia also reads per lane an observed defined by a `makearray`, and an array
+  `faq` that writes an axis of one cell as a literal in its `output_idx`.
+- **Terms chosen by the cell.** A lane's loop index is its position in the
+  batch, not its cell. A contraction whose terms the cell chooses (a `join`
+  that matches on an output index along a lane set, or a range whose bounds
+  depend on one) folds the terms of the lane's cell, in the whole-domain order
+  and from the same `0̄`, or is not folded in the lane at all; no binding
+  evaluates it at the lane's position. Julia folds them at each lane's cell:
+  the bounds are read there, and the terms a `join` admits, or those of more
+  than one contracted index, are listed at build, by cell, as constant data.
+  So such a contraction may read a state or `t`, in an observed or in a state's
+  own equation, and a call visits only its own cells' terms. One in an observed
+  of neither a state nor `t` is computed over the whole domain, at most once
+  per parameter vector and forcing set, and gathered. Rust refuses one that
+  reads a state (`compiler_refused_rule` saying "lane"), and so does Julia an
+  out-of-place fragment, a sum whose terms are not known at build, and a
+  reducer that folds no numbers. A Julia lane program never computes an
+  observed of `t` over the whole domain when a sum in its definition has terms
+  the cell chooses, since cells stepped at their own times would each fold
+  every cell's terms: when such an observed is read at another cell, or has no
+  lane form, the build is refused. A sum counts as one when its gates or bounds
+  use an output index along a lane set, a template parameter bound to one, or
+  any output index of an array written inside the definition and read at one.
 - **Operator references.** A reference (esm-spec §9.6.4) in a lane rule is
   read through the body of the instance it names and never expanded. A
   binding that names a lane array (a state, or an observed computed per
@@ -2170,10 +2215,33 @@ keep their global 1-based values.
   to the caller's); a body that reads none keeps its instance. A read of the
   parameter at another cell, or whole, is refused with
   `compiler_refused_rule` saying "lane".
+- **Array definitions (Rust).** An array variable defined whole by a reference
+  whose definition is an array (a `faq`, a `makearray`, or a reference to one)
+  has a lane form: each element is a call of a lane instance of the definition
+  that takes the element's subscripts as parameters, so the definition is
+  neither expanded nor built whole per element. The same holds for a
+  `makearray` region value that is such a reference, and for an array operand
+  written in place of an elementwise operation that defines a variable whole
+  (`x = -f(q)`, `x = ifelse(c, faq{…}, y)`), aligned as esm-spec §4.3.4 says:
+  by index-set name when it names its axes, through references, and by position
+  otherwise. A literal output index of a
+  region value (`output_idx: [1, "s"]`) is its region's one cell on that axis.
+- **Run-time arrays per lane (Rust).** `lanes` shares every forcing slot among
+  the lanes. `lanes_with_arrays(kind, capacity, arrays)` holds the slots named
+  in `arrays` once per lane: in the lane program's own `forcing_slots` each has
+  the lane axis of extent `capacity` first, and `LaneProgram::forcing_set`
+  makes a set of buffers for those slots, which the calls take. What depends on
+  such an array is computed per lane, and what depends on forcing alone once
+  per forcing set, as in the whole-domain program. A name that is no forcing
+  slot of the program is a build error, and an array over a lane set is
+  refused: a lane already reads its own cell of it.
 - **Pre-gathered inputs.** `lane_inputs` returns per-lane buffers for every
   non-state input, `gather_lane_inputs!` fills them for a `cells` list, and the
   pre-gathered evaluation reads them in place of the gathers. Its results are
-  bitwise those of the plain call.
+  bitwise those of the plain call. In Julia a read under a guard (a lazy
+  operand, a join that can reject the cell, a sum that can have no terms) whose
+  subscript has no value at some cell, such as a quotient by zero, is not
+  gathered ahead: it is evaluated only where the guard admits it.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
   and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`
@@ -2187,9 +2255,13 @@ keep their global 1-based values.
   set that is not a lane set, or one that reads other cells of a lane set,
   such as `q[i] = Σ_m s[m]/(i+m)`) does not stop the build: it, and every
   observed of `t` it reads, is computed over the whole domain once per call;
-  the one-time call is unchanged, and a call whose lanes `1..n` have different
-  times is an error naming those observeds (Rust `RhsError::MixedTimes`,
-  Julia `ArgumentError`).
+  a binding may instead compute the reader per lane and only the observed read
+  at other cells (`s`) over the whole domain, as Julia does, and its mixed-times
+  error names both. Julia refuses the build when such an observed sums terms
+  the cell chooses ("Terms chosen by the cell", above). For builds that use a
+  whole-domain time fill, a call whose lanes `1..n` have different times raises
+  an error naming those observeds (Rust `RhsError::MixedTimes`, Julia
+  `ArgumentError`).
 - **Cost.** Lane work is proportional to the active lanes, or to the padded
   chunk widths when a Julia section has fixed bounds.
   Each observed of a state or of `t` that has a lane form is computed per

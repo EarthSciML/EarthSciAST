@@ -252,8 +252,6 @@ enum FrameRange {
 
 fn frame_range(spec: Option<&RangeSpec>, index_sets: &HashMap<String, IndexSet>) -> FrameRange {
     let bounds = match spec {
-        Some(RangeSpec::Interval([lo, hi])) => Some((*lo, *hi)),
-        Some(RangeSpec::Strided([lo, _, hi])) => Some((*lo, *hi)),
         Some(RangeSpec::IndexSetRef { from, of: None }) => {
             index_sets
                 .get(from)
@@ -263,7 +261,10 @@ fn frame_range(spec: Option<&RangeSpec>, index_sets: &HashMap<String, IndexSet>)
                     _ => None,
                 })
         }
-        _ => None,
+        // A stepped range is a frame of its own, never the interval between
+        // its endpoints.
+        Some(other) => other.bounds().map(|[lo, hi]| (lo, hi)),
+        None => None,
     };
     match bounds {
         Some((lo, hi)) => FrameRange::Bounds(lo, hi),
