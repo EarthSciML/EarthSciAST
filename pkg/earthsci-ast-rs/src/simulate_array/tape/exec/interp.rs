@@ -299,8 +299,6 @@ pub(super) fn run_range(
             .get(pc)
             .filter(|&&p| p != crate::precision::active())
             .map(|&p| crate::precision::enter(p));
-        #[cfg(test)]
-        super::super::DISPATCHES.with(|n| n.set(n.get() + 1));
         match &prog.instrs[pc] {
             Instr::LoadForcing { forcing, out } => {
                 let fr = &prog.forcings[*forcing as usize];
