@@ -273,6 +273,24 @@ CASES: list[tuple[str, str, str]] = [
         "array_region_cover_stepped",
         "conformance/array_region_cover/fixtures/cover_stepped_exact.esm",
     ),
+    # The same with a falling range.
+    (
+        "arrayed",
+        "array_region_cover_falling",
+        "conformance/array_region_cover/fixtures/cover_stepped_falling.esm",
+    ),
+    # A subscript of a form the cover check does not read: the gap is not looked for.
+    (
+        "arrayed",
+        "array_region_cover_unanalysable",
+        "conformance/array_region_cover/fixtures/cover_unanalysable.esm",
+    ),
+    # Definitions in regions compose region by region (esm-libraries-spec §4.7.1).
+    (
+        "arrayed",
+        "compose_definitions_regions",
+        "coupling/compose_definitions_regions.esm",
+    ),
     # A loop symbol spelled like a variable of the model that holds it
     # (esm-spec §4.3 "Shadowing", esm-libraries-spec §4.7.5 step 2): the bound
     # `j`/`k` must stay bare while the free `j`/`k` become `Shadow.j`/`Shadow.k`.
@@ -720,8 +738,9 @@ CASES: list[tuple[str, str, str]] = [
 # Documents deliberately NOT in the corpus, with the reason. Each is checked to
 # actually raise, so a refusal cannot quietly become stale when the behavior
 # changes. `error` is the oracle's exception CLASS NAME; an optional `code` is
-# the diagnostic code every binding MUST refuse with; the `reason` is prose and
-# is not asserted by a consuming binding.
+# the diagnostic code every binding MUST refuse with; an optional `names` lists
+# what the message MUST contain; the `reason` is prose and is not asserted by a
+# consuming binding.
 
 # --- a hazard for whoever adds the next translate fixture ----------------------
 # `metadata.coupling_rules` is compared VERBATIM across bindings, and the
@@ -989,6 +1008,8 @@ REFUSALS: list[dict[str, str]] = [
     {
         "fixture": "conformance/array_region_cover/fixtures/cover_gap.esm",
         "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[9]"],
         "reason": (
             "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 8] and "
             "by its two ends, so no equation writes `u[9]`. esm-spec §4.9.4 (Q-149): the "
@@ -999,6 +1020,8 @@ REFUSALS: list[dict[str, str]] = [
     {
         "fixture": "conformance/array_region_cover/fixtures/cover_overlap.esm",
         "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[9]"],
         "reason": (
             "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 9] and "
             "by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec "
@@ -1009,6 +1032,8 @@ REFUSALS: list[dict[str, str]] = [
     {
         "fixture": "conformance/array_region_cover/fixtures/cover_stepped_gap.esm",
         "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[2]"],
         "reason": (
             "`Rod.u` over `x` = [1, 10] is written over the stepped range [1, 2, 9] and at "
             "element 10, so no equation writes `u[2]`. esm-spec §4.9.4: the bounds and step "
@@ -1018,10 +1043,64 @@ REFUSALS: list[dict[str, str]] = [
     {
         "fixture": "conformance/array_region_cover/fixtures/cover_stepped_overlap.esm",
         "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[1]"],
         "reason": (
             "`Rod.u` over `x` = [1, 10] is written over the stepped ranges [1, 2, 9] and "
             "[1, 3, 10], which both reach elements 1 and 7. esm-spec §4.9.4: the overlap is "
             "refused rather than one of the two equations kept."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_crossing.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[5]"],
+        "reason": (
+            "`Rod.u` is written over the stepped ranges [1, 2, 9] and [2, 3, 8], whose "
+            "first elements and steps differ and which both reach element 5. The other "
+            "elements are written once."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_outside.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[11]"],
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written over the stepped range [1, 2, 11], whose "
+            "last element is outside the declared extent."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_undeclared_gap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[2]"],
+        "reason": (
+            "`Rod.u` declares no shape and is written over the stepped range [1, 2, 9]. "
+            "esm-spec §4.9.4: its elements run from the smallest index written to the "
+            "largest, so no equation writes `u[2]`."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_long_gap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[30000]"],
+        "reason": (
+            "Three stepped ranges write all of a long axis but its last element. The cover "
+            "is decided from starts, steps and counts, not by listing the elements."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_long_overlap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[29999]"],
+        "reason": (
+            "Three stepped ranges write a long axis exactly once, and a fourth equation "
+            "writes one of its elements again."
         ),
     },
     {
@@ -1289,13 +1368,17 @@ def _check(case_id: str, rec: dict) -> None:
     # 7. Dual membership is for the ARRAYED observed only. §4.7.5 step 4 says a
     #    scalar observed "is eliminated by substitution and is NOT in
     #    `state_variables`", so a shapeless name in both maps means the oracle
-    #    filed an inlineable observed in the solved-for vector.
+    #    filed an inlineable observed in the solved-for vector. One defined through
+    #    an indexed left-hand side is arrayed whether or not it declares a shape.
     shapes = {v["name"]: v["shape"] for v in rec["state_variables"]}
+    sides = [eq["lhs"] for eq in rec["equations"] if isinstance(eq["lhs"], dict)]
+    bodies = [lhs["expr"] if lhs["op"] == "faq" else lhs for lhs in sides]
+    indexed = {body["args"][0] for body in bodies if body["op"] == "index"}
     for v in rec["observed_variables"]:
-        if v["name"] in shapes and not shapes[v["name"]]:
+        if v["name"] in shapes and not shapes[v["name"]] and v["name"] not in indexed:
             raise AssertionError(
                 f"{case_id}: {v['name']} is in both state_variables and "
-                f"observed_variables but declares no shape; only an ARRAYED "
+                f"observed_variables but is a scalar; only an ARRAYED "
                 f"observed materializes into a buffer (§4.7.5 step 4)"
             )
 
@@ -1383,6 +1466,9 @@ def main() -> int:
                 raise SystemExit(
                     f"{entry['fixture']}: expected code {entry['code']}, got {codes}"
                 ) from exc
+            missing = [name for name in entry.get("names", []) if name not in str(exc)]
+            if missing:
+                raise SystemExit(f"{entry['fixture']}: {exc} does not name {missing}") from exc
         else:
             raise SystemExit(f"{entry['fixture']}: expected the oracle to refuse it")
 
@@ -1425,7 +1511,8 @@ def main() -> int:
             "condition) is as `canonicalize_document` writes it (API_SPEC §5.4) and compares as "
             "a JSON value with every number in its canonical kind (§5.5.3.1). "
             "Entries in `refusals` must be rejected, with the named error type and, "
-            "where an entry names a `code`, with that diagnostic code."
+            "where an entry names a `code`, with that diagnostic code; the message "
+            "contains each of its `names`."
         ),
         "oracle": "earthsci_ast.flatten (pkg/earthsci-ast-py)",
         "spec": "esm-libraries-spec §4.7.5 step 4; esm-spec §6.3.1",

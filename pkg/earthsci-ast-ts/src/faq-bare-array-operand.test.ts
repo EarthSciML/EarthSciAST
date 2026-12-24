@@ -6,14 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
 import { dirname, join } from 'path'
-import {
-  loadPath,
-  loadString,
-  resolveSubsystemRefs,
-  validate,
-  validateText,
-  ERROR_CODES,
-} from './index.js'
+import { loadPath, resolveSubsystemRefs, validate, validateText, ERROR_CODES } from './index.js'
 import type { Expression, Model } from './types.js'
 import { fixturesDir } from './test-helpers.js'
 
@@ -75,21 +68,6 @@ describe('faq_bare_array_operand', () => {
   it('treats an application as opaque in a document already loaded', async () => {
     const file = await loadPath(perCell)
     expect(validate(file).structural_errors).toEqual([])
-    await resolveSubsystemRefs(file, dirname(perCell))
-    expect(validate(file).structural_errors).toEqual([])
-  })
-
-  it('treats an application in a mounted component as opaque', async () => {
-    const host = JSON.stringify({
-      esm: '2.7.0',
-      metadata: { name: 'host' },
-      models: { Host: { variables: {}, equations: [], subsystems: { M: { ref: perCell } } } },
-    })
-    expect(findings(host)).toEqual([])
-    expect(
-      validateText(host, { basePath: dirname(perCell) }).structural_errors.map((e) => e.code),
-    ).toEqual([])
-    const file = loadString(host)
     await resolveSubsystemRefs(file, dirname(perCell))
     expect(validate(file).structural_errors).toEqual([])
   })

@@ -77,10 +77,10 @@ are refused, `unsupported_construct` or `unlowered_operator`, never written.
 
 `.github/workflows/formal.yml` scores the model, through `esm-lean`, on:
 
-- `scripts/run-lean-flatten-conformance.py`: 122 of the 141 shared cases of
-  `tests/conformance/flatten/cases.json` and its 34 refusals, 9 of the 10
+- `scripts/run-lean-flatten-conformance.py`: 125 of the 144 shared cases of
+  `tests/conformance/flatten/cases.json` and its 39 refusals, 9 of the 10
   `tests/conformance/flatten_wire` goldens, the mount, data-source and
-  observed-cycle checks, 52 documents of `tests/invalid` whose expected code
+  observed-cycle checks, 53 documents of `tests/invalid` whose expected code
   the flattener reaches, and focused checks for coupling, region covers, join
   names, index-set diagnostics and scoped initialization. The runner lists each
   case it does not score with its reason and the code Lean refuses it with, and
@@ -320,6 +320,6 @@ variables in the flattener, the cadence partition, the build-time initialization
 | `spec.4.9.1.6.empty-declaration-key` | An empty walked key is `empty_declaration_key` (editorial, Q-152, added in the fix round). | 1 | `Flatten.checkWalkedKeys` refuses an empty key at every walked map, before the dotted-key test. Scored: `check_empty_key_refusals` (subsystem and variable keys) and `check_invalid_documents` (`empty_declaration_key.esm`). |
 | `spec.4.9.1.6.walked-key-nonempty` | A walked key is never empty. | 1 | As `spec.4.9.1.6.empty-declaration-key`. |
 | `spec.4.9.4.flatten-refuses-imbalance` | Flatten refuses an imbalance of the whole flattened system (Q-134 ruling, added in the fix round). | 1 | As `spec.4.9.4.init-equations-separate-balance`. |
-| `spec.4.9.4.array-region-cover` | An arrayed unknown's equations cover its index space exactly once (Q-149 ruling). | 1 | `Esm/Flatten/Regions.lean`, run by `Flatten.checkCover`. Proven exact for whole-variable, element and `faq` regions, stepped ranges included (`P-stepped-region-cover-exact`, `P-stepped-region-is-what-its-equation-writes`, `P-undeclared-index-space-of-stepped-regions-is-the-smallest-box`, `P-stepped-range-is-its-indices`); reading the left-hand side's JSON into a region (`Adapter/FlattenRegions.lean`) is not proved. Scored: `cover_exact.esm` and `cover_stepped_exact.esm`, as shared cases and in `check_region_cover`. |
+| `spec.4.9.4.array-region-cover` | An arrayed unknown's equations cover its index space exactly once (Q-149 ruling). | 1 | `Esm/Flatten/Regions.lean`, run by `Flatten.checkCover`. Proven exact for whole-variable, element and `faq` regions, stepped ranges included (`P-stepped-region-cover-exact`, `P-stepped-region-is-what-its-equation-writes`, `P-undeclared-index-space-of-stepped-regions-is-the-smallest-box`, `P-stepped-range-is-its-indices`); reading the left-hand side's JSON into a region (`Adapter/FlattenRegions.lean`) is not proved. Scored: `cover_exact.esm`, `cover_stepped_exact.esm` and `cover_stepped_falling.esm`, as shared cases. |
 | `spec.4.9.4.flatten-refuses-gap-or-overlap` | A gap or overlap in an arrayed unknown's cover is refused with `equation_count_mismatch`. | 1 | As the row above; `P-region-cover-refusal-names-a-defect`. Scored: `cover_gap.esm` and `cover_overlap.esm` are refused with `equation_count_mismatch` naming `Rod.u[9]`. |
-| `spec.4.9.4.unanalysable-region-not-refused` | A cover the regions' forms leave unanalysable is not refused. | 1 | `P-region-cover-unanalysable-not-refused`. Scored: `check_region_cover` gives the interior equation of `cover_gap.esm` a strided range, and the document then flattens. |
+| `spec.4.9.4.unanalysable-region-not-refused` | A cover the regions' forms leave unanalysable is not refused. | 1 | `P-region-cover-unanalysable-not-refused`. Scored: `cover_unanalysable.esm`, as a shared case. |

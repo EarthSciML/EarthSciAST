@@ -20,7 +20,6 @@ from conftest import CONFORMANCE_DIR
 
 from earthsci_ast import flatten, load_path, validate, validate_path
 from earthsci_ast.error_handling import ERROR_CODE_ALIASES, ERROR_CODES, canonical_error_code
-from earthsci_ast.json_walk import ExpressionTemplateError
 from earthsci_ast.lower_expression_templates import (
     Expand,
     emit_document,
@@ -156,13 +155,6 @@ def test_a_loop_may_not_capture_a_variable_a_called_body_reads():
         assert _code(lambda file=file: flatten(file)) == want["code"], name
     for name in want["valid"]:
         flatten(load_path(_p("captured_free_name", name)))
-
-
-def test_the_capture_refusal_names_the_definition_and_the_variable():
-    with pytest.raises(
-        ExpressionTemplateError, match="definition 'f' reads the variable 'z'.* loop over 'z'"
-    ):
-        load_path(_p("captured_free_name", "by_name.esm"))
 
 
 def test_defines_core_op_names_the_definition_and_the_core_op():

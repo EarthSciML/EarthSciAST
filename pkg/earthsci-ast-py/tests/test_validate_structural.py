@@ -1975,22 +1975,21 @@ def _rod(*lhs_regions, size=10, declared=True):
     """``Rod.u`` over ``x`` (``size``) written by one equation per entry of
     ``lhs_regions``: an int writes that element, a ``(start, stop)`` pair a
     ``faq`` region over ``[start, stop]``, ``(start, stop, c)`` the same
-    region shifted by ``c``, a ``[start, step, stop]`` list that stepped range,
-    and ``None`` the whole variable."""
+    region shifted by ``c``, and ``None`` the whole variable."""
 
     def lhs(region):
         if region is None:
             return {"op": "D", "args": ["u"], "wrt": "t"}
         if isinstance(region, int):
             return {"op": "D", "args": [{"op": "index", "args": ["u", region]}], "wrt": "t"}
-        bounds, shift = (region, []) if isinstance(region, list) else (region[:2], region[2:])
+        start, stop, *shift = region
         sub = {"op": "+", "args": ["i", shift[0]]} if shift else "i"
         return {
             "op": "faq",
             "args": [],
             "output_idx": ["i"],
             "expr": {"op": "D", "args": [{"op": "index", "args": ["u", sub]}], "wrt": "t"},
-            "ranges": {"i": list(bounds)},
+            "ranges": {"i": [start, stop]},
         }
 
     u = {"type": "unknown", "units": "1", "default": 0.0}
@@ -2046,9 +2045,6 @@ class TestArrayRegionCover:
             ((1, 8, 1), 1, 10),  # the stencil spelled u[i + 1], i in [1, 8]
             (None,),
             ((1, 10),),
-            ([1, 2, 9], [2, 2, 10]),
-            ([1, 2, 10], [10, -2, 2]),  # a stop past the last index, a falling range
-            (1, [2, 2, 8], [3, 2, 9], 10),
         ],
     )
     def test_an_exact_cover_flattens_and_validates(self, regions):
@@ -2083,50 +2079,6 @@ class TestArrayRegionCover:
 
         fixture = FIXTURES_ROOT / "fixtures" / "native_probes" / "offset_origin_observed.esm"
         flatten(load_path(fixture), base_path=str(fixture.parent))
-
-    @pytest.mark.parametrize(
-        ("regions", "message"),
-        [
-            ((1, [2, 2, 8], 10), "Rod.u[3]"),
-            (([1, 2, 9], [1, 3, 10], [2, 3, 8]), "Rod.u[1] is written twice"),
-            (([1, 2, 9], [2, 3, 8]), "Rod.u[5] is written twice"),
-            (([1, 2, 11],), "Rod.u[11]"),
-        ],
-    )
-    def test_a_stepped_region_is_checked(self, regions, message):
-        assert message in self._refusal(_rod(*regions))
-
-    def test_an_undeclared_stepped_region_has_gaps(self):
-        assert "Rod.u[2]" in self._refusal(_rod([1, 2, 9], declared=False))
-
-    def test_long_stepped_ranges_are_decided_without_enumeration(self):
-        from earthsci_ast.region_cover import cover_defect
-
-        size = 3 * 10**12
-        thirds = [((k, size - 3 + k, 3),) for k in (1, 2, 3)]
-        space = ((1, size, 1),)
-        assert cover_defect(thirds, space) is None
-        gap = cover_defect([*thirds[:2], ((3, size - 3, 3),)], space)
-        assert (gap.kind, gap.element) == ("gap", (size,))
-        overlap = cover_defect([*thirds, ((size - 1, size - 1, 1),)], space)
-        assert (overlap.kind, overlap.element) == ("overlap", (size - 1,))
-
-    def test_a_ragged_region_is_not_checked(self):
-        """A range with ``of`` is unanalysable: the cover is not checked, and
-        the equations still count as one."""
-        doc = _rod(1, (2, 8), 10)
-        ranges = doc["models"]["Rod"]["equations"][1]["lhs"]["ranges"]
-        assert "gap" in self._refusal(doc)
-        doc["index_sets"]["rows"] = {
-            "kind": "ragged",
-            "of": ["x"],
-            "offsets": "len",
-            "values": "col",
-        }
-        ranges["i"] = {"from": "rows", "of": ["i"]}
-        from earthsci_ast.region_cover import lhs_region
-
-        assert lhs_region(doc["models"]["Rod"]["equations"][1]["lhs"], doc["index_sets"]) is None
 
     def test_a_two_dimensional_gap(self):
         from earthsci_ast.region_cover import cover_defect
@@ -2517,50 +2469,3 @@ class TestTemplateLibraryRoundTrip:
             (e.code, e.path) for e in result.structural_errors + result.schema_errors
         ]
         assert json.loads(to_json(load_string(emitted))) == json.loads(emitted)
-
-
-@pytest.mark.parametrize(
-    "rhs",
-    [
-        {"op": "f", "args": ["s"]},
-        {"op": "apply_operator", "args": [], "name": "f", "bindings": {"p": "s"}},
-    ],
-    ids=["by_name", "by_reference"],
-)
-@pytest.mark.parametrize(("symbol", "codes"), [("k", []), ("m", ["undefined_variable"])])
-def test_shifted_subscript_of_a_called_definition(rhs, symbol, codes):
-    """``w[k+1] ~ f(s)`` takes ``k`` from the ``faq`` in the body of ``f``."""
-    document = {
-        "esm": "2.7.0",
-        "metadata": {"name": "called_definition"},
-        "index_sets": {"cell": {"kind": "interval", "size": 3}},
-        "models": {
-            "M": {
-                "variables": {
-                    "w": {"type": "unknown", "units": "1", "shape": ["cell"]},
-                    "s": {"type": "parameter", "units": "1", "default": 2},
-                },
-                "operators": {
-                    "f": {
-                        "defines": "f",
-                        "params": ["p"],
-                        "body": {
-                            "op": "faq",
-                            "args": [],
-                            "output_idx": [symbol],
-                            "ranges": {symbol: [1, 2]},
-                            "expr": {"op": "*", "args": ["p", symbol]},
-                        },
-                    }
-                },
-                "equations": [
-                    {
-                        "lhs": {"op": "index", "args": ["w", {"op": "+", "args": ["k", 1]}]},
-                        "rhs": rhs,
-                    }
-                ],
-            }
-        },
-    }
-    result = validate_text(json.dumps(document))
-    assert [error.code for error in result.structural_errors] == codes

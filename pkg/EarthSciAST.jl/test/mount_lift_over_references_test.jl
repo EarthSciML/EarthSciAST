@@ -450,28 +450,6 @@ end
         )
         @test _liftref_rates(doc, :native) == [10, 10]
     end
-    @testset "a declared free name is refused at a call inside a loop of its name" begin
-        level(loop) = _liftref_mount(
-            Dict("level" => Dict("params" => [], "body" => _liftref_op("+", "k", _liftref_op("index", "q", 1)))),
-            Dict("q" => q, "k" => Dict("type" => "parameter", "default" => 10.0), "u" => state),
-            [
-                Dict(
-                    "lhs" => rate, "rhs" => merge(
-                        _liftref_faq(_liftref_op("+", _liftref_call("level"), loop)),
-                        Dict("output_idx" => [loop], "ranges" => Dict(loop => Dict("from" => "lev")))
-                    )
-                ),
-            ]
-        )
-        @test _liftref_rates(level("j"), :native) == repeat([21, 22, 23]; inner = 2)
-        err = try
-            level("k")
-        catch e
-            e
-        end
-        @test err isa EarthSciAST.ExpressionTemplateError
-        @test err.code == "operator_free_name_captured"
-    end
     @testset "closing a caller loop preserves a nested reduction index" begin
         reduction = merge(
             _liftref_op("faq"), Dict("output_idx" => [], "ranges" => Dict("k" => [1, 2]), "reduce" => "+", "expr" => "k")

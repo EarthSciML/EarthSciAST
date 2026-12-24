@@ -84,6 +84,7 @@ INVALID_DOCUMENTS = (
     "scoped_ref_local_head_no_fallback.esm",
     "scoped_ref_local_head_no_fallback_nested.esm",
     "undefined_variable_in_subsystem.esm",
+    "unbound_subscript_beside_called_definition.esm",
     "undefined_variable_parent_name_in_subsystem.esm",
     "undefined_names_in_reaction_subsystem.esm",
     "unresolved_scoped_ref_in_reaction_rate.esm",
@@ -969,7 +970,7 @@ def check_shared_corpora(adapter):
             or case.get("code")
             or REFUSAL_CODES[case["error"]]
         )
-        expect_failure(adapter, TESTS / fixture, code)
+        expect_failure(adapter, TESTS / fixture, code, *case.get("names", []))
     print(f"flatten: {len(corpus['refusals'])} refusals match")
 
 
@@ -1088,26 +1089,6 @@ def check_child_fields(adapter):
         for field in ("expr", "filter"):
             rhs = json.loads(json.dumps(fields[field]).replace('"nothere"', json.dumps(element)))
             flatten(adapter, write_document(path, model(rhs)))
-
-
-def check_region_cover(adapter):
-    """§4.9.4: the refusal names the unknown and the element."""
-    fixtures = TESTS / "conformance/array_region_cover/fixtures"
-    flatten(adapter, fixtures / "cover_exact.esm")
-    for name in ("cover_gap.esm", "cover_overlap.esm"):
-        expect_failure(adapter, fixtures / name, "equation_count_mismatch", "Rod.u[9]")
-    flatten(adapter, fixtures / "cover_stepped_exact.esm")
-    for name, element in (("cover_stepped_gap.esm", "2"), ("cover_stepped_overlap.esm", "1")):
-        expect_failure(adapter, fixtures / name, "equation_count_mismatch", f"Rod.u[{element}]")
-    # The gap again, its interior subscript `i + 1` respelled `1 * i + 1`: that
-    # form is not analysed, so the cover is not checked and nothing is refused.
-    document = json.loads((fixtures / "cover_gap.esm").read_bytes())
-    equations = document["models"]["Rod"]["equations"]
-    interior = next(eq for eq in equations if eq["lhs"]["op"] == "faq")
-    subscript = interior["lhs"]["expr"]["args"][0]["args"][1]
-    subscript["args"][0] = {"op": "*", "args": [1, subscript["args"][0]]}
-    with tempfile.TemporaryDirectory() as directory:
-        flatten(adapter, write_document(Path(directory) / "scaled.esm", document))
 
 
 def check_reaction_forms(adapter):
@@ -1264,7 +1245,6 @@ def main():
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)
     check_shared_corpora(args.adapter)
-    check_region_cover(args.adapter)
     check_join_names(args.adapter)
     check_child_fields(args.adapter)
     print("Lean flattening conformance passed")

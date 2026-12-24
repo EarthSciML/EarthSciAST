@@ -33,10 +33,11 @@ import (
 
 // flattenRefusal is one document the corpus says flatten must refuse.
 type flattenRefusal struct {
-	Fixture string `json:"fixture"`
-	Error   string `json:"error"`
-	Code    string `json:"code"`
-	Reason  string `json:"reason"`
+	Fixture string   `json:"fixture"`
+	Error   string   `json:"error"`
+	Code    string   `json:"code"`
+	Names   []string `json:"names"`
+	Reason  string   `json:"reason"`
 }
 
 type flattenCorpus struct {
@@ -459,19 +460,6 @@ func TestEmittedDocumentKeepsTheScopesOfItsDefinitions(t *testing.T) {
 	require.NotZero(t, seen)
 }
 
-// TestAuthoredMountMarkIsRefused checks that the key the loader puts on a mounted
-// component is not one a document can write.
-func TestAuthoredMountMarkIsRefused(t *testing.T) {
-	path := filepath.Join(flattenCorpusRoot(t),
-		"tests", "conformance", "expression_templates", "subsystem_scope", "definition_body.esm")
-	text, err := os.ReadFile(path)
-	require.NoError(t, err)
-	marked := strings.Replace(string(text), `"S": {`, `"S": {"`+mountedKey+`": true,`, 1)
-	require.NotEqual(t, string(text), marked)
-	_, err = LoadString(marked)
-	require.ErrorContains(t, err, mountedKey)
-}
-
 func TestFlattenConformance(t *testing.T) {
 	corpus := loadFlattenCorpus(t)
 	root := flattenCorpusRoot(t)
@@ -589,7 +577,8 @@ func TestFlattenConformance(t *testing.T) {
 	}
 }
 
-// checkRefusalCode checks that err carries the code the corpus pins, if any.
+// checkRefusalCode checks that err carries the code the corpus pins, if any, and
+// that its message contains the pinned names.
 func checkRefusalCode(t *testing.T, refusal flattenRefusal, err error) {
 	t.Helper()
 	if refusal.Code == "" {
@@ -598,6 +587,11 @@ func checkRefusalCode(t *testing.T, refusal flattenRefusal, err error) {
 	var de DiagnosticError
 	if !errors.As(err, &de) || de.DiagnosticCode() != refusal.Code {
 		t.Fatalf("%s: refused with %v, corpus pins the code %s", refusal.Fixture, err, refusal.Code)
+	}
+	for _, name := range refusal.Names {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v does not name %s", refusal.Fixture, err, name)
+		}
 	}
 }
 

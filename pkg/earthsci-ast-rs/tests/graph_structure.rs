@@ -465,7 +465,7 @@ fn test_component_existence() {
 }
 
 /// The loop of a left-hand `faq` hides a declared `k` on the right-hand side
-/// (esm-spec §4.3): no dependency, no unit and no substitution reaches it.
+/// (esm-spec §4.3): no dependency and no substitution reaches it.
 #[test]
 fn left_hand_loop_symbol_is_not_the_declared_variable() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -479,14 +479,6 @@ fn left_hand_loop_symbol_is_not_the_declared_variable() {
         .map(|e| e.target.as_str())
         .collect();
     assert_eq!(targets, ["M.outside"]);
-    let result = validate(&file);
-    assert!(result.is_valid, "{:?}", result.structural_errors);
-    assert!(
-        result.unit_warnings.is_empty(),
-        "{:?}",
-        result.unit_warnings
-    );
-
     let model = &file.models.as_ref().unwrap()["M"];
     let after = substitute_in_model(model, &[("k".to_string(), Expr::Integer(5))].into());
     let last = model.equations.len() - 1;

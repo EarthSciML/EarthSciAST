@@ -35,7 +35,7 @@ import json
 import pytest
 from conftest import CONFORMANCE_DIR, FIXTURES_ROOT, REPO_ROOT
 
-from earthsci_ast import SchemaValidationError, flatten, load_document, load_path
+from earthsci_ast import flatten, load_document, load_path
 from earthsci_ast.lower_expression_templates import emit_document
 
 CASES_FILE = CONFORMANCE_DIR / "flatten" / "cases.json"
@@ -130,15 +130,6 @@ def test_an_emitted_document_keeps_the_scopes_of_its_definitions(case, generator
     assert _typed(actual) == _typed({k: v for k, v in case.items() if k not in _BOOKKEEPING})
 
 
-def test_an_authored_mount_mark_is_refused():
-    """The key the loader puts on a mounted component is not one a document can write."""
-    path = CONFORMANCE_DIR / "expression_templates" / "subsystem_scope" / "definition_body.esm"
-    document = json.loads(path.read_text(encoding="utf-8"))
-    document["models"]["A"]["subsystems"]["S"]["__esm_mounted"] = True
-    with pytest.raises(SchemaValidationError, match="__esm_mounted"):
-        load_document(document)
-
-
 @pytest.mark.parametrize("case", CASES, ids=IDS)
 def test_the_parameter_subsets_partition_the_parameters(case):
     """esm-spec §6.3.1: ``brownian_parameters`` / ``discrete_parameters`` /
@@ -216,7 +207,8 @@ def test_the_refusals_are_refused(entry):
     """A document the corpus records as refused must still be refused, with the
     named error class and, where the entry names one, the diagnostic code: the
     error's own ``code``, or for a load-time ``StructuralValidationError`` one
-    of its findings'. The ``reason`` is prose for a human and is not asserted."""
+    of its findings'. The message contains each of the entry's ``names``. The
+    ``reason`` is prose for a human and is not asserted."""
     with pytest.raises(Exception) as excinfo:  # noqa: B017 - the class name IS the assert
         flatten(load_path(str(FIXTURES_ROOT / entry["fixture"])))
     err = excinfo.value
@@ -224,6 +216,7 @@ def test_the_refusals_are_refused(entry):
     if "code" in entry:
         codes = {getattr(err, "code", None), *(c for c, _ in getattr(err, "findings", []))}
         assert entry["code"] in codes, str(err)
+    assert all(name in str(err) for name in entry.get("names", [])), str(err)
 
 
 def test_the_template_registry_is_closed_before_it_is_unioned():

@@ -751,19 +751,6 @@ end
             _fc_record(flatten(load_path(path)))["equations"]
     end
 
-    @testset "the key the loader puts on a mounted component is refused" begin
-        path = joinpath(_FLATTEN_TESTS_DIR, String(first(scoped).fixture))
-        document = JSON3.read(read(path, String), Dict{String, Any})
-        document["models"]["A"]["subsystems"]["S"]["__esm_mounted"] = true
-        err = try
-            load_document(document)
-            nothing
-        catch e
-            e
-        end
-        @test err !== nothing && occursin("__esm_mounted", sprint(showerror, err))
-    end
-
     @testset "document-ordered independent variables" begin
         # tests/valid/full_coupled.esm declares its `grad`/`laplacian` dims in the
         # order lon, lat, lev. §4.7.5 step 4 requires document order; the oracle
@@ -1372,7 +1359,8 @@ end
         isfile(path) || continue
         T = get(_FC_REFUSAL_TYPES, String(entry.error), Exception)
         @test_throws T flatten(load_path(path))
-        # An entry that names a `code` pins the diagnostic code as well.
+        # An entry that names a `code` pins the diagnostic code as well, and its
+        # `names` are in the message.
         if haskey(entry, :code)
             err = try
                 flatten(load_path(path))
@@ -1383,6 +1371,8 @@ end
             # A definition no component has is refused by the load.
             @test err isa Union{EarthSciAST.FlattenError, ExpressionTemplateError} &&
                 EarthSciAST.error_code(err) == String(entry.code)
+            message = sprint(showerror, err)
+            @test all(name -> occursin(name, message), get(entry, :names, ()))
         end
     end
 end

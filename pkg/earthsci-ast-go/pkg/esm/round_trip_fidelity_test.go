@@ -195,6 +195,7 @@ var transformingFixtures = map[string]string{
 	"mount_rename_two_columns.esm":               "subsystem ref resolution + index_sets merge under a mount-edge index_set_rename",
 	"mount_rename_two_columns_toplevel.esm":      "top-level `models.<k>` {ref} resolution + index_sets merge under a mount-edge index_set_rename",
 	"units_mount_subsystem_consistent.esm":       "subsystem ref resolution",
+	"mounted_operator_application.esm":           "subsystem ref resolution",
 	"units_mount_toplevel_consistent.esm":        "top-level `models.<k>` {ref} resolution",
 	"units_array_mount_index_faq_consistent.esm": "top-level `models.<k>` {ref} resolution + index_sets merge",
 	"version_gate_older_mounts_newer.esm":        "subsystem ref resolution",

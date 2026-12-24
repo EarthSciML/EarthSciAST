@@ -207,20 +207,6 @@ def test_coupling_transform_keeps_references_and_receiver_registry():
     assert list(f.component_templates["models.Src"]) == ["scale_by"]
 
 
-def test_mounted_receiver_resolves_a_transform_as_an_inline_one():
-    """A mounted receiver's transform is the inline one's, its rule included, and
-    the mount keeps only the definitions a reference reaches (§10.4)."""
-    from earthsci_ast import load_path
-
-    dir_ = "coupling_transform_rule_and_import"
-    inline, mounted = (load_path(_conf(dir_, f"{n}.esm")) for n in ("fixture", "mounted"))
-    assert mounted.coupling[0].transform == inline.coupling[0].transform
-    assert mounted.component_templates.keys() == inline.component_templates.keys()
-
-    f = load_path(_conf("coupling_transform_mounted_receiver", "mounted.esm"))
-    assert set(f.component_templates["models.Sink"]) == {"half_rule", "twice"}
-
-
 def test_template_instance_variants_repoint_call_sites():
     """Variants are numbered by canonical bytes and each call site re-pointed."""
     m = _load("template_instance_variants")["models"]["m"]

@@ -2174,40 +2174,6 @@ fn a_region_overlap_is_refused_naming_the_element_written_twice() {
     );
 }
 
-/// The elements of a stepped range are known, so its gaps and overlaps are
-/// refused like a unit-step range's.
-#[test]
-fn a_stepped_cover_is_checked() {
-    flatten(&region_cover_fixture("cover_stepped_exact")).expect("an exact cover");
-    for (name, says) in [
-        ("cover_stepped_gap", "no equation writes Rod.u[2]"),
-        ("cover_stepped_overlap", "Rod.u[1] is written twice"),
-    ] {
-        let err = flatten(&region_cover_fixture(name)).expect_err(name);
-        assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
-        assert!(err.to_string().contains(says), "{err}");
-    }
-}
-
-/// The subscript `2*i` is a form §4.9.4 does not analyse: the unknown still
-/// counts as one, and its cover is not checked even though it leaves a gap.
-#[test]
-fn an_unanalysable_region_is_not_checked() {
-    let mut doc: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            common::repo_tests_dir().join("conformance/array_region_cover/fixtures/cover_gap.esm"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let lhs = &mut doc["models"]["Rod"]["equations"][0]["lhs"];
-    lhs["expr"]["args"][0]["args"][1] = json!({"op": "*", "args": [2, "i"]});
-    lhs["ranges"]["i"] = json!([1, 4]);
-    doc["models"]["Rod"]["equations"][0]["rhs"]["ranges"]["i"] = json!([1, 4]);
-    let file = earthsci_ast::load_string(&doc.to_string()).expect("loads");
-    flatten(&file).expect("an unanalysable region is not checked");
-}
-
 /// A whole-variable equation covers every element, so an element equation
 /// beside it writes that element twice.
 #[test]

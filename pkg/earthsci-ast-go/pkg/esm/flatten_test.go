@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1265,32 +1264,5 @@ func TestOperatorCompose_TranslateIndexesInlineSubsystemOnce(t *testing.T) {
 	}, "/coupling/1", 1)
 	if len(scan.errors) != 0 || encodes != 1 {
 		t.Fatalf("expected one subsystem decode and no errors, got %d decodes and %+v", encodes, scan.errors)
-	}
-}
-
-// Each region takes the equation that writes the same elements (§4.7.1 step 3).
-func TestDefinitionsInRegionsComposeRegionByRegion(t *testing.T) {
-	file, err := LoadPath(filepath.Join(repoTestsDir(t), "coupling", "compose_definitions_regions.esm"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	flat, err := Flatten(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(flat.Equations) != 2 {
-		t.Fatalf("got %d equations, want 2", len(flat.Equations))
-	}
-	element := flat.Equations[1]
-	for _, c := range []struct {
-		got  any
-		want string
-	}{
-		{element.LHS, `{"op":"index","args":["A.w",3]}`},
-		{element.RHS, `{"op":"+","args":[6,30]}`},
-	} {
-		if got := canonExpr(c.got); !reflect.DeepEqual(got, canonExpr(decodeFixture(t, c.want))) {
-			t.Errorf("got %v, want %s", got, c.want)
-		}
 	}
 }

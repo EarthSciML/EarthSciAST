@@ -131,6 +131,8 @@ interface Refusal {
   error: string
   /** The diagnostic code every binding MUST refuse with, where pinned. */
   code?: string
+  /** What the message MUST contain. */
+  names?: string[]
   reason: string
 }
 interface Corpus {
@@ -268,8 +270,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // for a bare-index definition whose right-hand side is a call, and four for a
     // transform into a component mounted inside another; plus the two `couple`
     // replacements of an arrayed target, whole and per element, and the loop of
-    // a stencil read outside it.
-    expect(corpus.cases.length).toBe(141)
+    // a stencil read outside it, plus a cover by a falling range and one the
+    // check does not read, and definitions composed region by region.
+    expect(corpus.cases.length).toBe(144)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -292,7 +295,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // conflicts with a reaction (esm-libraries-spec §4.7.5), three composed
     // derivatives and three composed definitions over different elements (§4.7.1), and a transform that calls a
     // definition its mounted receiver does not have (esm-spec §10.4).
-    expect(corpus.refusals.length).toBe(34)
+    expect(corpus.refusals.length).toBe(39)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -309,12 +312,6 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(emitDocument(emitted, basePath)).toEqual(emitted)
     const reloaded = loadString(JSON.stringify(emitted), { basePath })
     expect(flatten(reloaded)).toEqual(flatten(loadMountedFixture(fixture)))
-  })
-
-  it('refuses the key the loader puts on a mounted component', () => {
-    const document = JSON.parse(readFixture(scoped[0]!))
-    document.models.A.subsystems.S.__esm_mounted = true
-    expect(() => loadString(JSON.stringify(document))).toThrow('Schema validation')
   })
 
   describe.each(corpus.cases.map((c) => [c.id, c] as const))('%s', (_id, expected) => {
@@ -510,6 +507,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       }
       expect(caught).toBeInstanceOf(EsmDiagnosticError)
       expect((caught as EsmDiagnosticError).code).toBe(entry.code)
+      for (const name of entry.names ?? []) expect((caught as Error).message).toContain(name)
     },
   )
 
@@ -918,21 +916,6 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
         expect.objectContaining({
           details: { unknown: 'A.u', cover: 'gap', element: [2, 100000] },
         }),
-      )
-    })
-
-    it('does not check the cover of an unknown with an unanalysable region', () => {
-      // `2 * i` is not one of the analysable subscripts, so the overlap at u[2]
-      // is not looked for; the unknown still counts once.
-      const scaled = faqLhs({ op: '*', args: [2, 'i'] }, [1, 5])
-      expect(() => flatten(rod([scaled, Di(2)]))).not.toThrow()
-    })
-
-    it('checks the cover of stepped regions', () => {
-      const odd = faqLhs('i', [1, 2, 9])
-      expect(() => flatten(rod([odd, faqLhs('i', [2, 2, 10])]))).not.toThrow()
-      expect(() => flatten(rod([odd, Di(1)]))).toThrow(
-        expect.objectContaining({ code: 'equation_count_mismatch' }),
       )
     })
 

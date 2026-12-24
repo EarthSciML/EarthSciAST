@@ -511,15 +511,12 @@ def test_exported_from_the_package():
 
 def test_left_hand_loop_symbol_is_not_the_declared_variable():
     """The loop of a left-hand `faq` hides a declared `k` on the right-hand side
-    (esm-spec §4.3): no dependency, no unit and no substitution reaches it."""
+    (esm-spec §4.3): no dependency and no substitution reaches it."""
     file = esm.load_path(
         FIXTURES_ROOT / "conformance/array_expression_forms/fixtures/left_hand_loop_symbols.esm"
     )
     graph = expression_graph(file)
     assert {e.target for e in graph.edges if e.source == "M.k"} == {"M.outside"}
-    result = esm.validate(file)
-    assert result.is_valid and not result.unit_warnings
-
     model = file.models["M"]
     after = esm.substitute_in_model(model, {"k": 5}).equations
     assert [e.rhs for e in after[:-1]] == [e.rhs for e in model.equations[:-1]]

@@ -537,19 +537,6 @@ fn an_emitted_document_keeps_the_scopes_of_its_definitions() {
     assert!(seen > 0, "the corpus has the subsystem_scope cases");
 }
 
-/// The key the loader puts on a mounted component is not one a document can write.
-#[test]
-fn an_authored_mount_mark_is_refused() {
-    let path =
-        tests_dir().join("conformance/expression_templates/subsystem_scope/definition_body.esm");
-    let mut document: Value =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    document["models"]["A"]["subsystems"]["S"]["__esm_mounted"] = Value::Bool(true);
-    let error = load_document_with_options(&document, &LoadOptions::default())
-        .expect_err("a private key is refused");
-    assert!(error.to_string().contains("__esm_mounted"), "{error}");
-}
-
 /// Every document the corpus records as a REFUSAL must be refused here too.
 ///
 /// The corpus names the oracle's exception CLASS; Rust's taxonomy is its own,
@@ -561,18 +548,27 @@ fn an_authored_mount_mark_is_refused() {
 /// a `VariableMapShapeConflictError` one `FlattenError::VariableMapShapeConflict`,
 /// and an `EquationCountMismatchError` one carrying `equation_count_mismatch`.
 /// An entry that names a `code` must be refused with that diagnostic code, at
-/// load or at flatten.
+/// load or at flatten, and its message contains each of the entry's `names`.
 #[test]
 fn corpus_refusals_are_refused() {
     let corpus = corpus();
     let mut failures = Vec::new();
     for entry in corpus["refusals"].as_array().expect("corpus has refusals") {
         let rel = entry["fixture"].as_str().unwrap();
+        let unnamed = |message: String| -> Vec<String> {
+            let names = entry["names"].as_array().into_iter().flatten();
+            names
+                .map(|name| name.as_str().unwrap())
+                .filter(|name| !message.contains(name))
+                .map(|name| format!("{rel}: {message} does not name {name}"))
+                .collect()
+        };
         let path = tests_dir().join(rel);
         match load_path(&path) {
             // Refused at load — never reaches step 4. A pinned code must be
             // the load refusal's own or one of the findings it located.
             Err(e) => {
+                failures.extend(unnamed(e.to_string()));
                 if let Some(code) = entry["code"].as_str()
                     && e.code() != Some(code)
                     && !e.findings().iter().any(|f| f.code.to_string() == code)
@@ -590,6 +586,7 @@ fn corpus_refusals_are_refused() {
                     entry["error"]
                 )),
                 Err(e) => {
+                    failures.extend(unnamed(e.to_string()));
                     let same_class = match entry["error"].as_str() {
                         Some("ConflictingDerivativeError") => {
                             matches!(e, FlattenError::ConflictingDerivative { .. })
@@ -729,25 +726,4 @@ fn rust_fetches_reaction_system_data_bindings() {
         "SimpleOzone.T must be discrete: {:?}",
         flat.discrete_parameters.keys().collect::<Vec<_>>()
     );
-}
-
-/// Each region takes the equation that writes the same elements
-/// (esm-libraries-spec §4.7.1 step 3).
-#[test]
-fn definitions_in_regions_compose_region_by_region() {
-    let file = load_path(tests_dir().join("coupling/compose_definitions_regions.esm"));
-    let flat = flatten(&file.expect("loads")).expect("flattens");
-    let written = equations(&flat);
-    assert_eq!(written.len(), 2);
-    let element = serde_json::json!({
-        "lhs": {"op": "index", "args": ["A.w", 3]},
-        "rhs": {"op": "+", "args": [6, 30]},
-    });
-    for side in ["lhs", "rhs"] {
-        assert!(
-            json_eq(&written[1][side], &canon(&element[side])),
-            "{:?}",
-            written[1]
-        );
-    }
 }

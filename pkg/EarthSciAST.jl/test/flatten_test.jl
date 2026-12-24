@@ -1645,39 +1645,6 @@ end
         err = _cover_refusal(_cover_doc(overlap; shape = ["x", "y"], sets))
         @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[2, 3]", err.message)
     end
-
-    @testset "an unanalysable region leaves the cover unchecked" begin
-        # The subscript `2 * i`: the cover is not checked, so the two element
-        # equations' overlap is not refused, and `u` is still one unknown.
-        twice = Dict("op" => "*", "args" => [2, "i"])
-        scaled = _cover_doc([_cfaq([twice], Dict("i" => [1, 5])), _cd(_ci(1)), _cd(_ci(1))])
-        @test flatten(scaled) isa FlattenedSystem
-    end
-
-    @testset "stepped ranges" begin
-        stepped(r...) = _cfaq(["i"], Dict("i" => collect(r)))
-        odd = stepped(1, 2, 9)
-        for even in (stepped(2, 2, 10), stepped(10, -2, 1), _cfaq([_cplus("i", 1)], Dict("i" => [1, 2, 9])))
-            @test flatten(_cover_doc([odd, even])) isa FlattenedSystem
-        end
-        refused(lhss; kw...) = begin
-            err = _cover_refusal(_cover_doc(lhss; kw...))
-            @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
-            err.message
-        end
-        message = refused([odd, stepped(2, 3, 8)])
-        @test occursin("Rod.u[5] twice", message) && occursin("Rod.u[1:2:9]", message)
-        @test occursin("by none of them", refused([odd, _cd(_ci(10))]))
-        @test occursin("by none of them", refused([odd]; shape = nothing))
-
-        # Decided from the ranges, whatever their length.
-        n = 3 * 10^12
-        sets = Dict("x" => Dict("kind" => "interval", "size" => n))
-        thirds = [stepped(k, 3, n) for k in 1:3]
-        @test flatten(_cover_doc(thirds; sets)) isa FlattenedSystem
-        @test occursin("Rod.u[$n]", refused([thirds[1:2]; stepped(3, 3, n - 3)]; sets))
-        @test occursin("Rod.u[$(n - 1)] twice", refused([thirds; _cd(_ci(n - 1))]; sets))
-    end
 end
 
 # esm-spec §4.6 one level down: a subsystem's bare reference names its own
@@ -1812,13 +1779,4 @@ end
         @test err isa EarthSciAST.FlattenRefusal && error_code(err) == "unresolved_scoped_ref" &&
             occursin("'$endpoint'", sprint(showerror, err))
     end
-end
-
-@testset "definitions in regions compose region by region (§4.7.1 step 3)" begin
-    path = joinpath(@__DIR__, "..", "..", "..", "tests", "coupling", "compose_definitions_regions.esm")
-    flat = EarthSciAST.flatten(EarthSciAST.load_path(path))
-    @test length(flat.equations) == 2
-    element = flat.equations[2]
-    @test EarthSciAST.serialize_expression(element.lhs) == Dict("op" => "index", "args" => Any["A.w", 3])
-    @test EarthSciAST.serialize_expression(element.rhs) == Dict("op" => "+", "args" => Any[6, 30])
 end

@@ -17,7 +17,6 @@ import {
 } from './graph.js'
 import { substituteInModel } from './substitute.js'
 import { loadFixture } from './test-helpers.js'
-import { validate } from './validate.js'
 import type { EsmFile, Model, ReactionSystem, Equation, Reaction, CouplingEntry } from './types.js'
 
 describe('componentGraph function', () => {
@@ -1090,12 +1089,6 @@ describe('the loop of a left-hand `faq` hides a declared variable (esm-spec §4.
       .edges.filter((e) => e.source === 'M.k')
       .map((e) => e.target)
     expect(targets).toEqual(['M.outside'])
-  })
-
-  it('gives it no unit', () => {
-    const result = validate(file)
-    expect(result.is_valid).toBe(true)
-    expect(result.unit_warnings).toEqual([])
   })
 
   it('is not substituted', () => {

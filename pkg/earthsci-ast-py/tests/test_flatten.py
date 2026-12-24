@@ -840,12 +840,3 @@ def test_pointwise_lift_refuses_an_operand_of_a_whole_array_op():
     with pytest.raises(DimensionPromotionError) as exc:
         _lift_2d(reshaped, {"m": ["x", "y"]})
     assert "'m'" in str(exc.value) and "'reshape'" in str(exc.value)
-
-
-def test_definitions_in_regions_compose_region_by_region():
-    """Each region takes the equation that writes the same elements (§4.7.1 step 3)."""
-    flat = flatten(load_path(FIXTURES_ROOT / "coupling" / "compose_definitions_regions.esm"))
-    assert len(flat.equations) == 2
-    element = flat.equations[1]
-    assert canonical_expr(element.lhs) == canonical_expr({"op": "index", "args": ["A.w", 3]})
-    assert canonical_expr(element.rhs) == canonical_expr({"op": "+", "args": [6, 30]})
