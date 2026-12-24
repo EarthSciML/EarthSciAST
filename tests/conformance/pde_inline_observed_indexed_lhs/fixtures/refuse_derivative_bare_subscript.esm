@@ -2,7 +2,7 @@
   "esm": "1.1.0",
   "metadata": {
     "name": "refuse_derivative_bare_subscript",
-    "description": "A derivative subscripted with no `faq` on its side (`D(u[k]) ~ faq{k}(k)`). Only the bare-index definition `index(V, k) ~ faq{k}(…)` takes its subscripts from the right-hand `output_idx` (esm-spec §6.3.1), so `k` is bound by nothing and the build MUST refuse the document with unbound_index_symbol."
+    "description": "A derivative subscripted with no `faq` on its side (`D(derivative_field[k]) ~ faq{k}(k)`). Only the bare-index definition `index(V, k) ~ faq{k}(…)` takes its subscripts from the right-hand `output_idx` (esm-spec §6.3.1), so `k` is bound by nothing and the build MUST refuse the document with unbound_index_symbol."
   },
   "index_sets": {
     "lev": {
@@ -13,7 +13,7 @@
   "models": {
     "M": {
       "variables": {
-        "u": {
+        "derivative_field": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -29,7 +29,7 @@
               {
                 "op": "index",
                 "args": [
-                  "u",
+                  "derivative_field",
                   "k"
                 ]
               }
@@ -54,7 +54,7 @@
           "lhs": {
             "op": "ic",
             "args": [
-              "u"
+              "derivative_field"
             ]
           },
           "rhs": 0.0
@@ -70,7 +70,7 @@
           },
           "assertions": [
             {
-              "variable": "u",
+              "variable": "derivative_field",
               "time": 1.0,
               "coords": {
                 "lev": 3
@@ -81,7 +81,7 @@
               }
             },
             {
-              "variable": "u",
+              "variable": "derivative_field",
               "time": 1.0,
               "coords": {
                 "lev": 3

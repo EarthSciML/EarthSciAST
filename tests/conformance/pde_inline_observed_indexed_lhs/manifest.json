@@ -341,8 +341,8 @@
       "test_id": "refuse_derivative_bare_subscript",
       "assertion_count": 2,
       "diagnostic": "unbound_index_symbol",
-      "names_variable": "u",
-      "note": "A subscripted derivative with no `faq` on its side (`D(u[k]) ~ faq{k}(k)`). The right-hand output_idx binds the subscripts of a bare-index definition only (esm-spec 6.3.1), so `k` is bound by nothing."
+      "names_variable": "derivative_field",
+      "note": "A subscripted derivative with no `faq` on its side (`D(derivative_field[k]) ~ faq{k}(k)`). The right-hand output_idx binds the subscripts of a bare-index definition only (esm-spec 6.3.1), so `k` is bound by nothing."
     },
     {
       "id": "refuse_index_of_derivative",
@@ -351,8 +351,8 @@
       "test_id": "refuse_index_of_derivative",
       "assertion_count": 2,
       "diagnostic": "unbound_index_symbol",
-      "names_variable": "u",
-      "note": "The RHS FAQ cannot bind k in index(D(u), k) (§6.3.1)."
+      "names_variable": "derivative_field",
+      "note": "The RHS FAQ cannot bind k in index(D(derivative_field), k) (§6.3.1)."
     },
     {
       "id": "refuse_bare_extent_mismatch",

@@ -203,12 +203,25 @@ private def indexedTarget (node : Json) : Except String (String × List String) 
 private def outputSymbols (node : Json) : Except String (List String) := do
   (← (← node.getObjVal? "output_idx").getArr?).toList.mapM (·.getStr?)
 
-/-- The string subscripts of an `index` chain, outermost first. -/
+/-- The names an expression reads that no node inside it binds. -/
+private partial def freeNames (bound : List String) : Json → List String
+  | .str name => if bound.contains name then [] else [name]
+  | node@(.obj _) =>
+    let ranges := ((node.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList)).getD []
+    let bound := (outputSymbols node).toOption.getD [] ++ ranges.map Prod.fst ++
+      (node.getObjValAs? String "int_var").toOption.toList ++ bound
+    let lists := ["args", "values"].flatMap fun key =>
+      ((node.getObjValD key).getArr?.toOption.getD #[]).toList
+    let ranges := ranges.flatMap fun (_, range) => (range.getArr?.toOption.getD #[]).toList
+    let single := ["expr", "filter", "key", "lower", "upper"].map node.getObjValD
+    (lists ++ ranges ++ single).flatMap (freeNames bound)
+  | _ => []
+
+/-- The names free in the subscripts of an `index` chain, outermost first. -/
 private partial def subscriptSymbols (node : Json) : List String :=
   match operation node == "index", (node.getObjValD "args").getArr? with
   | true, .ok args =>
-    let here := args.toList.drop 1 |>.filterMap fun arg => arg.getStr?.toOption
-    here ++ (args[0]?.map subscriptSymbols).getD []
+    (args.toList.drop 1).flatMap (freeNames []) ++ (args[0]?.map subscriptSymbols).getD []
   | _, _ => []
 
 /-- CONFORMANCE §5.36.2: a subscript symbol of a left-hand side that nothing

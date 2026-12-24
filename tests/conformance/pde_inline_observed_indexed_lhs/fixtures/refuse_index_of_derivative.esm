@@ -13,7 +13,7 @@
   "models": {
     "M": {
       "variables": {
-        "u": {
+        "derivative_field": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -29,7 +29,7 @@
               {
                 "op": "D",
                 "args": [
-                  "u"
+                  "derivative_field"
                 ],
                 "wrt": "t"
               },
@@ -54,7 +54,7 @@
           "lhs": {
             "op": "ic",
             "args": [
-              "u"
+              "derivative_field"
             ]
           },
           "rhs": 0.0
@@ -70,7 +70,7 @@
           },
           "assertions": [
             {
-              "variable": "u",
+              "variable": "derivative_field",
               "time": 1.0,
               "coords": {
                 "lev": 3
@@ -81,7 +81,7 @@
               }
             },
             {
-              "variable": "u",
+              "variable": "derivative_field",
               "time": 1.0,
               "coords": {
                 "lev": 3
