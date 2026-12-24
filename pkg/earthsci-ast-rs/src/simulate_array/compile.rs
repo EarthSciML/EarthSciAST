@@ -8685,6 +8685,45 @@ mod same_row_key_column_tests {
     }
 
     #[test]
+    fn cached_operator_gathers_walk_makearray_regions_linearly() {
+        use super::super::eval::REGION_VISITS;
+
+        for n in [4, 32] {
+            let regions: Vec<_> = (1..=n).map(|i| [[i, i]]).collect();
+            let values: Vec<_> = (1..=n).map(|i| i as f64).collect();
+            let doc = json!({
+                "esm": "2.7.0",
+                "metadata": {"name": "operator_regions"},
+                "index_sets": {"cells": {"kind": "interval", "size": n}},
+                "models": {"M": {
+                    "variables": {"u": {"type": "unknown", "shape": ["cells"], "default": 0}},
+                    "operators": {"steps": {"params": [], "body": {
+                        "op": "makearray", "args": [], "regions": regions, "values": values
+                    }}},
+                    "equations": [{
+                        "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                        "rhs": {"op": "apply_operator", "args": [], "name": "steps", "bindings": {}}
+                    }]
+                }}
+            });
+            let flat = crate::flatten(&crate::load_string(&doc.to_string()).unwrap()).unwrap();
+            let compiled = ArrayCompiled::from_flattened_with(
+                &flat,
+                crate::RuntimeArrayParameters::None,
+                crate::Compiler::Interpreter,
+            )
+            .unwrap();
+            let before = REGION_VISITS.get();
+            let cells = super::super::per_cell_cells();
+            let (dy, _) = compiled.debug_eval_rhs(&vec![0.0; n], 0.0, &HashMap::new());
+            assert_eq!(dy, values);
+            assert_eq!(super::super::per_cell_cells() - cells, n as u64);
+            // One cell probe and one whole-array evaluation.
+            assert_eq!(REGION_VISITS.get() - before, 2 * n);
+        }
+    }
+
+    #[test]
     fn guarded_stepped_join_only_walks_when_enabled() {
         for n in [4, 32] {
             let model: Model = serde_json::from_value(json!({

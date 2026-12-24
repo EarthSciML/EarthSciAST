@@ -100,6 +100,8 @@ fn eval_reference_cell(
     }
     let ndim = raw.len();
     crate::types::makearray_extent(regions).ok()?;
+    #[cfg(test)]
+    REGION_VISITS.with(|c| c.set(c.get() + regions.len()));
     let bounds: Vec<Vec<[i64; 2]>> = regions
         .iter()
         .map(|region| region.iter().map(crate::types::region_bounds).collect())
@@ -1836,6 +1838,7 @@ pub(super) fn lookup_array_ref<'a>(name: &str, ctx: &'a EvalCtx) -> Option<&'a A
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static REGION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PER_CELL_CELLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -2391,12 +2394,13 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
             };
             return index_into(&array, &raw, in_bounds, kind);
         }
-        if in_bounds && let Some(v) = eval_reference_cell(rn, &raw, ctx) {
-            return v;
-        }
+        // A cell probe can scan every makearray region, even on a miss.
         let key = std::ptr::from_ref(node) as usize;
         if let Some(Some(arr)) = ctx.invariant_gathers.get(&key) {
             return index_into(arr, &raw, in_bounds, GatherKind::ZeroGhost);
+        }
+        if in_bounds && let Some(v) = eval_reference_cell(rn, &raw, ctx) {
+            return v;
         }
         return match eval(&node.args[0], ctx) {
             Value::Array(arr) => {
@@ -5711,6 +5715,8 @@ fn eval_makearray_regions(
     mut place: impl FnMut(RangeVec, DimU, Value, SmallVec<[bool; 4]>),
 ) -> Option<()> {
     for (region, expr) in node.regions.as_deref()?.iter().zip(node.values.as_deref()?) {
+        #[cfg(test)]
+        REGION_VISITS.with(|c| c.set(c.get() + 1));
         let ranges = region
             .iter()
             .map(|r| crate::types::region_bounds(r).map(|[lo, hi]| (lo, hi)))
