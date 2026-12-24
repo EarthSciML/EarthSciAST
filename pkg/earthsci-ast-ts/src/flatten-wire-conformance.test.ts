@@ -127,3 +127,47 @@ it('preserves shared subtrees when lifting nested applications', () => {
   const { expr } = flat.equations[0]!.rhs as { expr: { args: unknown[] } }
   expect(expr.args[0]).toBe(expr.args[1])
 })
+
+it('lifts a variable_map identity application as an observed equation', () => {
+  const flat = flatten(
+    loadDocument({
+      ...document,
+      models: {
+        A: { variables: { x }, equations: [] },
+        B: {
+          variables: { y: { type: 'parameter', shape: ['lev'] } },
+          equations: [],
+          operators: { id: { params: ['p'], body: 'p' } },
+        },
+      },
+      coupling: [{ type: 'variable_map', from: 'A.x', to: 'B.y', transform: apply('id', 'A.x') }],
+    }),
+  )
+  expect(flat.observedVariables['B.y']).toBeDefined()
+  expect(flat.equations[0]).toMatchObject({ lhs: 'B.y', rhs: lifted(gather('A.x')) })
+})
+
+it('shares nested arguments across sibling reductions binding the same name', () => {
+  const sum = () => ({
+    op: 'faq',
+    args: [],
+    output_idx: [],
+    ranges: { k: { from: 'lev' } },
+    expr: 'p',
+  })
+  const body = { op: '+', args: [sum(), sum()] }
+  const flat = flatten(
+    loadDocument({
+      ...document,
+      models: {
+        M: {
+          variables: { x, y },
+          operators: { twice: { params: ['p'], body } },
+          equations: [{ lhs: 'y', rhs: apply('twice', apply('twice', 'x')) }],
+        },
+      },
+    }),
+  )
+  const { expr } = flat.equations[0]!.rhs as { expr: { args: { expr: unknown }[] } }
+  expect(expr.args[0]!.expr).toBe(expr.args[1]!.expr)
+})

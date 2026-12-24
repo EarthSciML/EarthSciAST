@@ -2405,12 +2405,16 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
         compNamed.get(`models\u0000${receiver}`) ??
         compNamed.get(`reaction_systems\u0000${receiver}`)
       if (!named) continue
+      const applied = entry.transform.op === APPLY_OP
       entry.transform = expandAllNode(
         entry.transform,
         named,
         `coupling[${i}].transform`,
         mark ? qualified : undefined,
       )
+      // The transform becomes the RHS of the receiving variable's equation.
+      if (mark && applied && typeof entry.transform === 'string')
+        markBareApplications(entry, new Set(['rhs']))
     }
   }
 

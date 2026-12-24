@@ -83,7 +83,7 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
-import { carryTemplateOrigin } from './template-origin.js'
+import { bareApplications, carryTemplateOrigin } from './template-origin.js'
 import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
@@ -790,7 +790,8 @@ function namespaceBound(
   locals: ReadonlySet<string> | undefined,
   bound: ReadonlySet<string>,
   renames: Record<string, string> | undefined,
-  memo = new Map<ExpressionNode, ExpressionNode>(),
+  scopes = new Map<string, Map<ExpressionNode, ExpressionNode>>(),
+  scope = bound.size ? JSON.stringify([...bound].sort()) : '[]',
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
@@ -806,6 +807,8 @@ function namespaceBound(
   }
 
   if (isNode(expr)) {
+    let memo = scopes.get(scope)
+    if (!memo) scopes.set(scope, (memo = new Map()))
     const known = memo.get(expr)
     if (known) return known
     // A node's loop symbols — its `output_idx` entries, `ranges` keys and an
@@ -820,7 +823,7 @@ function namespaceBound(
       for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
     }
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
-    const childMemo = childBound === bound ? memo : new Map<ExpressionNode, ExpressionNode>()
+    const childScope = childBound === bound ? scope : JSON.stringify([...childBound].sort())
     let out = mapChildren(expr, (child) =>
       namespaceBound(
         child as Expression,
@@ -830,7 +833,8 @@ function namespaceBound(
         locals,
         childBound,
         renames,
-        childMemo,
+        scopes,
+        childScope,
       ),
     )
     const join = (expr as { join?: unknown }).join
@@ -1027,6 +1031,11 @@ function renameNames(expr: Expression, renames: Record<string, string>): Express
   return renameJoinNames(substitute(expr, renames) as Expression, renames)
 }
 
+// A bare expansion is still an expression, even though its value is a string.
+function isNamedTransform(entry: CouplingEntry, transform: unknown): boolean {
+  return typeof transform === 'string' && !bareApplications(entry)?.has('rhs')
+}
+
 // ---------------------------------------------------------------------------
 // Coupling-rule descriptions
 // ---------------------------------------------------------------------------
@@ -1106,12 +1115,12 @@ function describeCoupling(entry: CouplingEntry): string {
     case 'couple':
       return `couple(${(e.systems as string[]).join(' <-> ')})`
     case 'variable_map': {
-      // A non-string transform is an EXPRESSION (esm-spec §8.6/§10.4). It is
+      // An expression transform (esm-spec §8.6/§10.4) is
       // reported by KIND rather than by body: the oracle renders its own typed
       // node's repr there, which no other binding can reproduce, and the tree
       // itself is already visible in `equations` as the target's definition.
       const transform = e.transform
-      const shown = typeof transform === 'string' ? transform : 'expression'
+      const shown = isNamedTransform(entry, transform) ? transform : 'expression'
       let rule = `variable_map(${String(e.from)} -> ${String(e.to)}, transform=${shown})`
       const factor = e.factor
       if (factor !== undefined && factor !== null) {
@@ -1215,7 +1224,7 @@ function checkVariableMapUnits(file: EsmFile, entries: CouplingEntry[]): void {
   for (const entry of entries) {
     if (entry.type !== 'variable_map') continue
     const e = entry as unknown as Record<string, unknown>
-    if (e.transform !== 'identity') continue
+    if (e.transform !== 'identity' || !isNamedTransform(entry, e.transform)) continue
     const src = lookupVariableUnits(file, String(e.from ?? ''))
     const tgt = lookupVariableUnits(file, String(e.to ?? ''))
     if (src === undefined || tgt === undefined || src === '' || tgt === '' || src === tgt) continue
@@ -1950,10 +1959,10 @@ function retargetPendingEntry(
   }
   if (entry.type === 'variable_map') {
     const out: Record<string, unknown> = { ...e, from: ren(e.from), to: ren(e.to) }
-    if (e.transform !== undefined && typeof e.transform !== 'string') {
+    if (e.transform !== undefined && !isNamedTransform(entry, e.transform)) {
       out.transform = renameNames(e.transform as Expression, renames)
     }
-    return out as unknown as CouplingEntry
+    return carryTemplateOrigin(entry, out) as unknown as CouplingEntry
   }
   return entry
 }
@@ -2669,12 +2678,14 @@ function applyVariableMapExpression(
   if (removed?.ub !== undefined) observed.ub = removed.ub
   targetComp.observed[e.to] = observed
   // The coupling entry authored this definition (§4.7.5 provenance table).
-  targetComp.equations.push({
-    lhs: e.to,
-    rhs: e.transform,
-    sourceSystem: targetComp.name,
-    contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
-  })
+  targetComp.equations.push(
+    carryTemplateOrigin(entry, {
+      lhs: e.to,
+      rhs: e.transform,
+      sourceSystem: targetComp.name,
+      contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
+    }),
+  )
 }
 
 type VariableMapBinding = { source: string; value: Expression }
@@ -2704,7 +2715,7 @@ function applyVariableMap(
   const fromVar = e.from
   const toVar = e.to
   if (fromVar === undefined || toVar === undefined || fromVar === '' || toVar === '') return
-  if (e.transform !== undefined && typeof e.transform !== 'string') {
+  if (e.transform !== undefined && !isNamedTransform(entry, e.transform)) {
     applyVariableMapExpression(components, entry, index, independent)
     return
   }
