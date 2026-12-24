@@ -61,6 +61,12 @@ fn input_var(k: usize) -> String {
 /// its lane's entry.
 const LANE_T: &str = "__lane_t";
 
+/// Whether the lane rewrite made the name `x`: the lane index, or a block with
+/// one value per lane (its time, a cell coordinate, a hoisted read).
+fn is_lane_name(x: &str, lane: &str) -> bool {
+    x == lane || x == LANE_T || x.starts_with("__cell_") || x.starts_with("__lane_input_")
+}
+
 fn lane_index(v: &str, lane: &str) -> Expr {
     Expr::operator(ExpressionNode {
         op: "index".to_string(),
@@ -852,7 +858,8 @@ enum LBound {
     Array(String),
     /// A subscript bound to the lane's own cell along this index set.
     Cell(String),
-    /// A scalar state passed as its lane block, indexed where used.
+    /// A scalar with one value per lane, passed as its lane block and indexed
+    /// where used: a state, or an expression over the lanes.
     LaneScalar,
     Scalar,
 }
@@ -1113,14 +1120,20 @@ impl Rewriter<'_> {
                 }
                 None => {
                     let nb = self.expr(b, sc)?;
+                    let cell = self.own_set(b, sc).map(LBound::Cell);
+                    let scalar = cell.is_none()
+                        && self
+                            .project_operand(b, &[], sc)
+                            .is_some_and(|(axes, _)| axes.is_empty());
+                    if scalar && let Some(block) = self.lane_block(&nb, sc) {
+                        bindings.insert(p.clone(), block);
+                        lane_bindings.push(Some(LBound::LaneScalar));
+                        continue;
+                    }
                     if nb != *b {
                         bindings.insert(p.clone(), nb);
                     }
-                    self.own_set(b, sc).map(LBound::Cell).or_else(|| {
-                        self.project_operand(b, &[], sc)
-                            .filter(|(axes, _)| axes.is_empty())
-                            .map(|_| LBound::Scalar)
-                    })
+                    cell.or_else(|| scalar.then_some(LBound::Scalar))
                 }
             };
             lane_bindings.push(bound);
@@ -1175,6 +1188,43 @@ impl Rewriter<'_> {
         Ok(Expr::operator(n))
     }
 
+    /// A rewritten scalar argument that depends on the lane and on no loop
+    /// symbol, as an array over the lanes. A body that gives a scan a lane
+    /// axis of its own then reads it on that axis, where the expression
+    /// itself would bring in the caller's lane as a second one.
+    fn lane_block(&self, arg: &Expr, sc: &LScope) -> Option<Expr> {
+        if !matches!(arg, Expr::Operator(_)) {
+            return None;
+        }
+        let names = free_names(arg, Binders::SCOPE);
+        let per_loop = |x: &String| {
+            let block = |frame: &HashMap<String, LBound>| {
+                matches!(frame.get(x), Some(LBound::Array(_) | LBound::LaneScalar))
+            };
+            sc.is_loop(x) || !(is_lane_name(x, self.lane) || self.frame.as_ref().is_none_or(block))
+        };
+        if !names.contains(self.lane) || names.iter().any(per_loop) {
+            return None;
+        }
+        let mut binders = names;
+        collect_binders(arg, Binders::SCOPE, &mut binders);
+        let mut own = format!("{}_arg", self.lane);
+        while binders.contains(&own) {
+            own.push('_');
+        }
+        let value = crate::binders::rename_free_names(arg, Binders::SCOPE, &|name| {
+            (name == self.lane).then(|| own.clone())
+        });
+        let range = crate::types::RangeSpec::Interval([1, self.capacity]);
+        Some(Expr::operator(ExpressionNode {
+            op: "faq".to_string(),
+            output_idx: Some(vec![own.clone()]),
+            ranges: Some(std::iter::once((own, range)).collect()),
+            expr: Some(Box::new(value)),
+            ..Default::default()
+        }))
+    }
+
     fn rewrite_reference_body(
         &mut self,
         inst: &CallInstance,
@@ -1201,11 +1251,7 @@ impl Rewriter<'_> {
         extra.sort();
         let name = &inst.definition.name;
         for x in &extra {
-            if x != self.lane
-                && x != LANE_T
-                && !x.starts_with("__cell_")
-                && !x.starts_with("__lane_input_")
-            {
+            if !is_lane_name(x, self.lane) {
                 return self.refuse(format_args!(
                     "reads `{x}` in the body of `{name}`, which is none of its parameters"
                 ));
@@ -4941,8 +4987,9 @@ mod tests {
         crate::rhs_program(&prob).expect("program")
     }
 
-    /// The elements a call of `t` writes: every instruction past the
-    /// sections primed once per parameter vector and forcing epoch.
+    /// The element operations of a call of `t`, a fused loop's each counted:
+    /// every instruction past the sections primed once per parameter vector
+    /// and forcing epoch.
     fn per_call_elements(t: &TapeProgram) -> usize {
         fn count(t: &TapeProgram, funcs: &[Arc<TapeProgram>]) -> usize {
             let start = (t.n_const + t.n_segment) as usize;
@@ -4951,6 +4998,11 @@ mod tests {
             for ins in &t.instrs[start..] {
                 if let Instr::Call { call, .. } = ins {
                     n += count(&funcs[t.tables.calls[*call as usize].func as usize], funcs);
+                }
+                if let Instr::Fused { spec } = ins {
+                    let f = &t.fused[*spec as usize];
+                    n += f.micro.len() * f.shape.iter().product::<usize>();
+                    continue;
                 }
                 ins.for_each_def(&tables, |s| {
                     let d = &t.tables.slots[s as usize];
@@ -5068,7 +5120,9 @@ mod tests {
 
     #[test]
     fn referenced_prefix_scan_keeps_linear_lane_work() {
-        let measure = |n, referenced, scaled, cap: usize| {
+        // `scaled`: nothing, or the scan's factor bound to a scalar state or
+        // to an expression of it.
+        let measure = |n, referenced, scaled: Option<&str>, cap: usize| {
             let mut doc = json!({
                 "esm": "2.6.0", "metadata": {"name": "lane_scan"},
                 "index_sets": {"z": {"kind": "interval", "size": n}},
@@ -5094,14 +5148,17 @@ mod tests {
                 body["expr"]["args"][0] = json!("q");
                 let mut params = vec!["q"];
                 let mut bindings = json!({"q": "u"});
-                if scaled {
+                if let Some(factor) = scaled {
                     model["variables"]["scale"] = json!({"type": "unknown", "default": 1.0});
                     model["equations"].as_array_mut().unwrap().push(json!({
                         "lhs": {"op": "D", "args": ["scale"], "wrt": "t"}, "rhs": 0.0
                     }));
                     body["expr"] = json!({"op": "*", "args": ["factor", body["expr"].take()]});
                     params.push("factor");
-                    bindings["factor"] = json!("scale");
+                    bindings["factor"] = match factor {
+                        "name" => json!("scale"),
+                        _ => json!({"op": "*", "args": [2.0, "scale"]}),
+                    };
                 }
                 model["operators"] = json!({"scan": {"params": params, "body": body}});
                 model["equations"][1]["rhs"] = json!({
@@ -5133,7 +5190,7 @@ mod tests {
             let mut u = vec![0.0; layout.u_len];
             let start = offset("M.u");
             for l in 0..cap {
-                if scaled {
+                if scaled.is_some() {
                     u[offset("M.scale") + l] = (l + 1) as f64;
                 }
                 for k in 0..n {
@@ -5156,7 +5213,11 @@ mod tests {
                 .unwrap();
             for k in 1..=n {
                 for l in 0..cap {
-                    let scale = if scaled { l + 1 } else { 1 };
+                    let scale = match scaled {
+                        None => 1,
+                        Some("name") => l + 1,
+                        Some(_) => 2 * (l + 1),
+                    };
                     let sum = if l == 0 { k } else { k * (k + 1) / 2 };
                     assert_eq!(du[start + cap * (k - 1) + l], (scale * sum) as f64);
                 }
@@ -5175,10 +5236,23 @@ mod tests {
             );
             per_call_elements(tape)
         };
-        for (referenced, scaled) in [(false, false), (true, false), (true, true)] {
-            assert!(measure(64, referenced, scaled, 2) <= 4 * measure(16, referenced, scaled, 2));
+        for (referenced, scaled) in [
+            (false, None),
+            (true, None),
+            (true, Some("name")),
+            (true, Some("expression")),
+        ] {
+            let work = |n, cap| measure(n, referenced, scaled, cap);
+            let base = work(16, 2);
+            assert!(
+                work(64, 2) <= 4 * base && work(16, 8) <= 4 * base && work(16, 32) <= 16 * base,
+                "referenced={referenced}, scaled={scaled:?}: {base} element operations at 16 \
+                 levels and 2 lanes, {} at 64 levels, {} at 8 lanes, {} at 32",
+                work(64, 2),
+                work(16, 8),
+                work(16, 32)
+            );
         }
-        assert!(measure(16, true, true, 8) <= 4 * measure(16, true, true, 2));
     }
 
     /// Whether a contraction is listed depends on the box of one lane, not on
@@ -5272,6 +5346,7 @@ mod tests {
                     .fired
             };
             assert_eq!(measure(1), 1, "referenced: {referenced}");
+            assert_eq!(measure(3), 1, "referenced: {referenced}");
             assert_eq!(measure(8), 1, "referenced: {referenced}");
         }
     }
