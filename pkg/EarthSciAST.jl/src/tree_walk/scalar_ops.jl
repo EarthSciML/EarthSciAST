@@ -132,8 +132,6 @@ end
 
 const _SUBSCRIPT_OP_ARITY = Dict{Symbol, UnitRange{Int}}(Symbol(k) => v for (k, v) in _SUBSCRIPT_OPS)
 
-_subscript_operator(::ASTExpr) = nothing
-_subscript_operator(x::OpExpr) = (Symbol(x.op), x.args)
 _subscript_operator(x::_Node) = x.kind === _NK_OP ? (x.op, x.children) : nothing
 
 """
