@@ -38,6 +38,12 @@ const DOCS: &[(&str, &str, &str, usize)] = &[
         1,
     ),
     (
+        "fixtures/recurrence/19_recurrence_step_of_one.esm",
+        "RecurrenceStepOfOne",
+        "s",
+        1,
+    ),
+    (
         "fixtures/recurrence/02_recurrence_cancellation_ladder.esm",
         "RecurrenceCancellationLadder",
         "s",
