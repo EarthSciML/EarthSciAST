@@ -271,9 +271,12 @@ def _index_symbols(node) -> list[str]:
     return [s for s in symbols if "." not in s]
 
 
-def _free_subscripts(node, bound: frozenset[str], seen: set) -> Iterator[str]:
+def _free_subscripts(
+    node, bound: frozenset[str], seen: set, *, state: str | None = None, in_stencil: bool = False
+) -> Iterator[str]:
     """The bare ``index`` subscripts under ``node`` that no loop symbol between
-    them binds."""
+    them binds. With a state, collect only gathers of that state inside a
+    makearray, whose grid loops bind the pointwise lift."""
     if isinstance(node, dict):
         op, args = node.get("op"), node.get("args")
         children = [child for _, child in iter_child_values(node)]
@@ -281,15 +284,16 @@ def _free_subscripts(node, bound: frozenset[str], seen: set) -> Iterator[str]:
         op, args, children = node.op, node.args, list(iter_children(node))
     else:
         return
-    key = (id(node), bound)
+    in_stencil = in_stencil or op == "makearray"
+    key = (id(node), bound, in_stencil)
     if key in seen:
         return
     seen.add(key)
     bound = bound.union(loop_symbols(node))
-    if op == "index":
+    if op == "index" and (state is None or (in_stencil and args and args[0] == state)):
         yield from (a for a in (args or [])[1:] if isinstance(a, str) and a not in bound)
     for child in children:
-        yield from _free_subscripts(child, bound, seen)
+        yield from _free_subscripts(child, bound, seen, state=state, in_stencil=in_stencil)
 
 
 def unbound_references(expr, bound: Iterable[str] = (), *, seen: set | None = None):
@@ -313,6 +317,14 @@ def _equation_binders(eq: dict[str, Any]) -> dict[str, set[str]]:
             symbols.update(_index_symbols(target))
         if op == "D":
             target = args[0]
+            if isinstance(target, str):
+                # Pointwise lift (§10.5) wraps the entire RHS in the stencil's
+                # grid loops, including contributions outside the makearray.
+                symbols.update(
+                    s
+                    for s in _free_subscripts(eq.get("rhs"), frozenset(), set(), state=target)
+                    if "." not in s
+                )
         elif op == "faq":
             target = target.get("expr")
         else:
