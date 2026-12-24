@@ -112,13 +112,14 @@ end
 # One extended slot space over two buffers: slot `i <= n` is `u[i]`, slot
 # `i > n` is `o[i - n]`, for reads and writes alike. The element type is the
 # observed buffer's, the value type of the call.
-struct _ObsSplitVec{T, U, O} <: AbstractVector{T}
+struct _ObsSplitVec{T, U, O, L} <: AbstractVector{T}
     u::U
     o::O
     n::Int
+    live::L
 end
-_ObsSplitVec(u, o::AbstractVector{T}, n::Int) where {T} =
-    _ObsSplitVec{T, typeof(u), typeof(o)}(u, o, n)
+_ObsSplitVec(u, o::AbstractVector{T}, n::Int, live = nothing) where {T} =
+    _ObsSplitVec{T, typeof(u), typeof(o), typeof(live)}(u, o, n, live)
 Base.size(s::_ObsSplitVec) = (s.n + length(s.o),)
 Base.IndexStyle(::Type{<:_ObsSplitVec}) = IndexLinear()
 @inline function Base.getindex(s::_ObsSplitVec, i::Int)
@@ -132,6 +133,18 @@ end
     @inbounds(i <= n ? (s.u[i] = v) : (s.o[i - n] = v))
     return s
 end
+# Only table reads can address the packed live tail, which stays Float64
+# even when the state and observed slots use another numeric type.
+@inline _table_slot(u, i) = @inbounds u[i]
+@inline function _table_slot(u::_ObsSplitVec, i)
+    live = u.live
+    if live !== nothing
+        last_obs = u.n + length(u.o)
+        i > last_obs && return @inbounds live[i - last_obs]
+    end
+    return @inbounds u[i]
+end
+
 # One half of the view, when slots `lo:hi` all fall in it (scan.jl).
 function _scan_dense(du::_ObsSplitVec, lo::Int, hi::Int)
     lo > du.n && return (du.o, du.n)
@@ -180,6 +193,7 @@ mutable struct _ObsExtVec
     lpalt::Any
     lfalt::UInt64
     llalt::UInt64
+    live_epoch::Union{Nothing, UInt64}
 end
 _ObsExtVec(
     n::Int, epoch::_ForcingEpoch = _new_forcing_epoch(),
@@ -190,7 +204,7 @@ _ObsExtVec(f64::Vector{Float64}, epoch::_ForcingEpoch, lepoch::Union{Nothing, _F
     f64, nothing, _CSE_INVALID, _CSE_INVALID,
     _CSE_INVALID, NaN, UInt64(0), _CSE_INVALID, _CSE_INVALID, UInt64(0),
     epoch, nothing, _CSE_INVALID, UInt64(0), _CSE_INVALID, UInt64(0),
-    lepoch, _CSE_INVALID, UInt64(0), UInt64(0), _CSE_INVALID, UInt64(0), UInt64(0)
+    lepoch, _CSE_INVALID, UInt64(0), UInt64(0), _CSE_INVALID, UInt64(0), UInt64(0), nothing
 )
 # The state part of the call's slot space: `u` itself when it is a `Vector{T}`,
 # else `u` converted into the stash, as the copy into one extended vector did.
@@ -204,11 +218,11 @@ _ObsExtVec(f64::Vector{Float64}, epoch::_ForcingEpoch, lepoch::Union{Nothing, _F
     copyto!(b, u)
     return b::Vector{T}
 end
-@inline _obsext_buf(s::_ObsExtVec, ::Type{Float64}) = s.f64
-@inline function _obsext_buf(s::_ObsExtVec, ::Type{T}) where {T}
+@inline _obsext_buf(s::_ObsExtVec, ::Type{Float64}, n_live::Int) = s.f64
+@inline function _obsext_buf(s::_ObsExtVec, ::Type{T}, n_live::Int) where {T}
     b = s.alt
     b isa Vector{T} && return b
-    nb = zeros(T, length(s.f64))
+    nb = zeros(T, length(s.f64) - n_live)
     s.alt = nb
     s.stampalt = _CSE_INVALID
     s.tpalt = _CSE_INVALID
