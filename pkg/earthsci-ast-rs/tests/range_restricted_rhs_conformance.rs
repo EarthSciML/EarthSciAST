@@ -5,12 +5,13 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use earthsci_ast::{
-    AxisCut, Compiler, Decomposition, LaneKind, ProblemOptions, RhsProgram, RhsSelection,
-    SimulateError, TermOrigin, TileBlock, TileBox, TileLayout, esm_problem, rhs_program,
+    AxisCut, AxisRead, Compiler, Decomposition, ElementReads, ForcingSet, LaneKind, ProblemOptions,
+    ReadAt, ReadKind, RhsProgram, RhsSelection, SimulateError, TermOrigin, TileBlock, TileBox,
+    TileLayout, esm_problem, rhs_program,
 };
 use serde_json::Value;
 
@@ -125,6 +126,10 @@ fn program(c: &Value) -> Result<RhsProgram, SimulateError> {
         for (k, v) in m {
             opts.metaparameters.insert(k.clone(), v.as_i64().unwrap());
         }
+    }
+    // Array parameters as forcing slots, so that a test can change them.
+    if c["kind"] == "element_reads" {
+        opts.runtime_array_parameters = true.into();
     }
     let prob = esm_problem(path.as_path(), (0.0, 1.0), opts)?;
     let prog = rhs_program(&prob)?;
@@ -466,6 +471,371 @@ fn halo_case(c: &Value, expect_ok: bool) -> Result<(), String> {
     }
 }
 
+/// The multi-index of element `k` (0-based, column-major) of the box `b`.
+fn multi_index(mut k: usize, b: &[(i64, i64)]) -> Vec<i64> {
+    b.iter()
+        .map(|&(lo, hi)| {
+            let n = (hi - lo + 1) as usize;
+            let x = lo + (k % n) as i64;
+            k /= n;
+            x
+        })
+        .collect()
+}
+
+/// Whole-domain inputs a test can change one element of.
+#[derive(Clone)]
+struct Inputs {
+    u: Vec<f64>,
+    aux: Vec<f64>,
+    fs: ForcingSet,
+}
+
+impl Inputs {
+    /// The global state of trial `seed` (0: the manifest's).
+    fn new(op: &RhsProgram, seed: u32) -> Inputs {
+        let (mut u, mut aux) = global_state(op);
+        let lay = op.layout();
+        for (blocks, x) in [(&lay.u, &mut u), (&lay.aux, &mut aux)] {
+            for v in blocks {
+                for k in 0..v.len() {
+                    x[v.base + k] = state_value(&v.name, k as u32 + 1 + 1000 * seed);
+                }
+            }
+        }
+        Inputs {
+            u,
+            aux,
+            fs: op.default_forcing(),
+        }
+    }
+
+    /// Set the elements `at` of `name` to what `f` makes of their values.
+    fn change(&mut self, op: &RhsProgram, name: &str, at: &[usize], f: impl Fn(f64) -> f64) {
+        let lay = op.layout();
+        for (blocks, x) in [(&lay.u, &mut self.u), (&lay.aux, &mut self.aux)] {
+            if let Some(v) = blocks.iter().find(|v| v.name == name) {
+                at.iter().for_each(|k| x[v.base + k] = f(x[v.base + k]));
+                return;
+            }
+        }
+        let slot = self.fs.slots().iter().position(|s| s.name == name);
+        let slot = slot.unwrap_or_else(|| panic!("no input `{name}`"));
+        let mut buf = self.fs.buffer(slot).to_vec();
+        at.iter().for_each(|&k| buf[k] = f(buf[k]));
+        self.fs = self.fs.replace(slot, buf.into()).unwrap();
+    }
+
+    fn eval(&self, op: &RhsProgram) -> Vec<f64> {
+        let p = op.parameter_vector(&Default::default()).expect("defaults");
+        let mut du = vec![f64::NAN; op.layout().u_len];
+        let mut ws = op.new_workspace();
+        op.eval_into(&self.u, &self.aux, &p, 0.0, &self.fs, &mut du, &mut ws)
+            .expect("whole-domain evaluation");
+        du
+    }
+}
+
+/// The report's elements at one cell, listed out, with whether each
+/// variable's are exact.
+fn listed(
+    r: &ElementReads,
+    op: &RhsProgram,
+    sets: &[String],
+    cell: &[i32],
+) -> BTreeMap<String, (Vec<usize>, bool)> {
+    r.at_cells(sets, cell)
+        .into_iter()
+        .map(|(name, e)| {
+            let n = input_len(op, &name);
+            let at = e.at.unwrap_or_else(|| (0..n).collect());
+            assert!(at.windows(2).all(|w| w[0] < w[1]) && at.iter().all(|&k| k < n));
+            (name, (at, e.exact))
+        })
+        .collect()
+}
+
+fn input_len(op: &RhsProgram, name: &str) -> usize {
+    op.layout().block(name).map_or_else(
+        || {
+            let s = op.forcing_slots().iter().find(|s| s.name == name);
+            s.unwrap_or_else(|| panic!("no input `{name}`")).len()
+        },
+        TileBlock::len,
+    )
+}
+
+/// Every element of every output of `op`: with every state element and every
+/// array parameter element the report does not list set to NaN, the output
+/// keeps its bits. Returns how many outputs were checked.
+fn unread_elements_do_not_matter(op: &RhsProgram) -> Result<usize, String> {
+    let report = op
+        .element_reads()
+        .map_err(|e| format!("element_reads: {e}"))?;
+    let lay = op.layout().clone();
+    let base = Inputs::new(op, 0);
+    let want = base.eval(op);
+    let mut inputs: Vec<String> = lay
+        .u
+        .iter()
+        .chain(&lay.aux)
+        .map(|b| b.name.clone())
+        .collect();
+    inputs.extend(
+        op.forcing_slots()
+            .iter()
+            .filter(|s| !s.shape.is_empty())
+            .map(|s| s.name.clone()),
+    );
+    let mut checked = 0;
+    for v in &lay.u {
+        let mut own = report.clone();
+        own.reads.retain(|r| r.output == v.name);
+        for k in 0..v.len() {
+            let at = multi_index(k, &v.storage);
+            let cell: Vec<i32> = at.iter().map(|&x| x as i32).collect();
+            let sets = &v.sets[..];
+            let cell = if sets.len() == cell.len() {
+                &cell[..]
+            } else {
+                &[]
+            };
+            let sets = if cell.is_empty() { &[] } else { sets };
+            let read = listed(&own, op, sets, cell);
+            let mut x = base.clone();
+            for name in &inputs {
+                let have = read.get(name).map_or(&[][..], |(at, _)| at);
+                let rest: Vec<usize> = (0..input_len(op, name))
+                    .filter(|k| have.binary_search(k).is_err())
+                    .collect();
+                x.change(op, name, &rest, |_| f64::NAN);
+            }
+            let got = x.eval(op)[v.base + k];
+            if got.to_bits() != want[v.base + k].to_bits() {
+                return Err(format!(
+                    "{}{at:?} reads an element the report does not list: {got} for {}; it lists \
+                     {read:?}",
+                    v.name,
+                    want[v.base + k]
+                ));
+            }
+            checked += 1;
+        }
+    }
+    Ok(checked)
+}
+
+/// How far `r` reaches along each decomposed or face set, as `halo` reports
+/// it: the offsets of the elements read from the output's own index.
+fn reach(
+    r: &ElementReads,
+    op: &RhsProgram,
+    dec: &Decomposition,
+) -> BTreeMap<(String, String), (i64, i64)> {
+    let lay = op.layout();
+    let cell_of = |s: &str| -> Option<String> {
+        let face = dec
+            .faces
+            .iter()
+            .find(|(f, _)| f == s)
+            .map(|(_, c)| c.as_str());
+        let c = face.unwrap_or(s);
+        dec.axes
+            .iter()
+            .any(|a| a.index_set == c)
+            .then(|| c.to_string())
+    };
+    let mut out = BTreeMap::new();
+    for e in r.reads.iter().filter(|e| e.kind == ReadKind::State) {
+        let of = &lay.block(&e.output).unwrap().sets;
+        for (d, s) in lay.block(&e.variable).unwrap().sets.iter().enumerate() {
+            let Some(cell) = cell_of(s) else { continue };
+            let slot = out
+                .entry((e.variable.clone(), s.clone()))
+                .or_insert((0i64, 0i64));
+            let Some(o) = of.iter().position(|x| cell_of(x).as_ref() == Some(&cell)) else {
+                continue;
+            };
+            let mut add = |x: i64, g: i64| {
+                let mut k = g - x;
+                if let Some(p) = period_of(dec, s) {
+                    k = k.rem_euclid(p);
+                    if k > p / 2 {
+                        k -= p;
+                    }
+                }
+                *slot = (slot.0.max(-k), slot.1.max(k));
+            };
+            match &e.axes()[d] {
+                AxisRead::Runs { axis, runs } => {
+                    assert_eq!(*axis, o, "{e:?}");
+                    for r in runs {
+                        for x in r.lo..=r.hi {
+                            match r.at {
+                                ReadAt::Offset(k) => add(x, x + k),
+                                ReadAt::Element(g) => add(x, g),
+                            }
+                        }
+                    }
+                }
+                AxisRead::Fixed(s) => {
+                    for x in e.cells[o].iter().flat_map(|r| r.0..=r.1) {
+                        s.iter().flat_map(|r| r.0..=r.1).for_each(|g| add(x, g));
+                    }
+                }
+                AxisRead::Every => panic!("`halo` bounded {e:?}"),
+            }
+        }
+    }
+    out
+}
+
+/// The report beside `halo` (where it does not refuse) and against the NaN
+/// check, for the program of any case.
+fn reads_of_any_case(c: &Value) -> Result<(usize, bool), String> {
+    let op = program(c).map_err(|e| format!("build: {e}"))?;
+    let checked = unread_elements_do_not_matter(&op)?;
+    let mut compared = false;
+    if c["decomposition"].is_object()
+        && let dec = decomposition(c)
+        && let Ok(h) = op.halo(&dec)
+    {
+        let got = reach(&op.element_reads().unwrap(), &op, &dec);
+        if got != h.reach {
+            return Err(format!(
+                "halo is {:?}, the element reads reach {got:?}: {:#?}",
+                h.reach,
+                op.element_reads().unwrap().reads
+            ));
+        }
+        compared = true;
+    }
+    Ok((checked, compared))
+}
+
+fn element_reads_case(c: &Value) -> Result<(), String> {
+    let op = program(c).map_err(|e| format!("build: {e}"))?;
+    let report = op
+        .element_reads()
+        .map_err(|e| format!("element_reads: {e}"))?;
+    let sets = names(&c["sets"]);
+    let output = c["output"].as_str().unwrap();
+    let mut report = report;
+    report.reads.retain(|r| r.output == output);
+    let v = op.layout().block(output).unwrap();
+    let exact = c["exact"].as_bool().unwrap();
+    let mut all_exact = true;
+    for want in c["cells"].as_array().unwrap() {
+        let cell: Vec<i32> = want["cell"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_i64().unwrap() as i32)
+            .collect();
+        let got = listed(&report, &op, &sets, &cell);
+        let shape = |name: &str| -> Vec<(i64, i64)> {
+            match op.layout().block(name) {
+                Some(b) => b.storage.clone(),
+                None => {
+                    let s = op.forcing_slots().iter().find(|s| s.name == name).unwrap();
+                    s.shape.iter().map(|&n| (1, n as i64)).collect()
+                }
+            }
+        };
+        let expected: BTreeMap<String, Vec<Vec<i64>>> = want["reads"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, at)| {
+                let mut at: Vec<Vec<i64>> = match at.as_array() {
+                    None => (0..input_len(&op, name))
+                        .map(|k| multi_index(k, &shape(name)))
+                        .collect(),
+                    Some(a) => a
+                        .iter()
+                        .map(|g| {
+                            g.as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|x| x.as_i64().unwrap())
+                                .collect()
+                        })
+                        .collect(),
+                };
+                at.sort();
+                (name.clone(), at)
+            })
+            .filter(|(_, at)| !at.is_empty())
+            .collect();
+        let indices: BTreeMap<String, Vec<Vec<i64>>> = got
+            .iter()
+            .map(|(name, (at, _))| {
+                let mut at: Vec<_> = at.iter().map(|&k| multi_index(k, &shape(name))).collect();
+                at.sort();
+                (name.clone(), at)
+            })
+            .collect();
+        if indices != expected {
+            return Err(format!(
+                "cell {cell:?}: reads {indices:?}, expected {expected:?}"
+            ));
+        }
+        // Where the elements are exactly those read, each one matters: a
+        // change of it changes the output in one of a few trial states.
+        let at: Vec<i64> = cell.iter().map(|&x| i64::from(x)).collect();
+        let slot = v.slot(&at).unwrap();
+        for (name, (at, is_exact)) in &got {
+            all_exact &= is_exact;
+            if !is_exact {
+                continue;
+            }
+            for &k in at {
+                let changes = (0..6).any(|seed| {
+                    let x = Inputs::new(&op, seed);
+                    let mut y = x.clone();
+                    y.change(&op, name, &[k], |z| z + 0.3125);
+                    x.eval(&op)[slot].to_bits() != y.eval(&op)[slot].to_bits()
+                });
+                if !changes {
+                    return Err(format!(
+                        "cell {cell:?}: element {k} of `{name}` is reported as exactly read and \
+                         does not change the output"
+                    ));
+                }
+            }
+        }
+    }
+    if all_exact != exact {
+        return Err(format!(
+            "exact is {all_exact}, expected {exact}: {:#?}",
+            report.reads
+        ));
+    }
+    Ok(())
+}
+
+/// The subscript evaluations of the report follow the lengths of the axes,
+/// whatever the number of cells: each grid takes `work` times the first's.
+fn element_reads_cost(c: &Value) -> Result<(), String> {
+    let mut counts = Vec::new();
+    for g in c["grids"].as_array().unwrap() {
+        let mut c = c.clone();
+        c["metaparameters"] = serde_json::json!({"NX": g["NX"], "NY": g["NY"]});
+        let op = program(&c).map_err(|e| format!("build: {e}"))?;
+        let report = op
+            .element_reads()
+            .map_err(|e| format!("element_reads: {e}"))?;
+        counts.push((report.evaluations(), g["work"].as_u64().unwrap()));
+    }
+    let first = counts[0].0;
+    if first == 0 || counts.iter().any(|&(n, work)| n != first * work) {
+        return Err(format!(
+            "(subscript evaluations, expected multiple): {counts:?}"
+        ));
+    }
+    Ok(())
+}
+
 fn names(v: &Value) -> Vec<String> {
     v.as_array()
         .unwrap()
@@ -804,6 +1174,8 @@ fn range_restricted_rhs_manifest() {
             "selection_error" => selection_case(c, false),
             "lanes" => lanes_case(c),
             "lanes_error" => lanes_error(c),
+            "element_reads" => element_reads_case(c),
+            "element_reads_cost" => element_reads_cost(c),
             other => Err(format!("unknown case kind `{other}`")),
         };
         match res {
@@ -814,6 +1186,43 @@ fn range_restricted_rhs_manifest() {
             }
         }
     }
+    assert!(
+        failures.is_empty(),
+        "{} case(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Every document of the suite, whatever its case is about: the element-read
+/// report never refuses, an element it does not list never matters, and it
+/// reaches as far as `halo` says wherever `halo` gives an answer.
+#[test]
+fn element_reads_of_every_case() {
+    let m = manifest();
+    let only = std::env::var("RANGE_RHS_CASE").ok();
+    let (mut failures, mut outputs, mut halos) = (Vec::new(), 0, 0);
+    let mut seen = BTreeSet::new();
+    for c in m["cases"].as_array().unwrap() {
+        let id = c["id"].as_str().unwrap();
+        // A selection the program refuses has no program to report on.
+        if only.as_deref().is_some_and(|o| o != id) || c["kind"] == "selection_error" {
+            continue;
+        }
+        // One check per program and decomposition.
+        let of = ["document", "metaparameters", "selection", "decomposition"];
+        if !seen.insert(of.map(|k| c[k].to_string())) {
+            continue;
+        }
+        match reads_of_any_case(c) {
+            Ok((n, compared)) => {
+                outputs += n;
+                halos += usize::from(compared);
+            }
+            Err(e) => failures.push(format!("{id}: {e}")),
+        }
+    }
+    eprintln!("{outputs} output elements checked, {halos} halo reports compared");
     assert!(
         failures.is_empty(),
         "{} case(s) failed:\n{}",
