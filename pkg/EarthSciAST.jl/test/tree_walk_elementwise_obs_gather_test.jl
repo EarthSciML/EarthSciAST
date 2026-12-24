@@ -353,7 +353,11 @@ end
         "m" => ModelVariable(ParameterVariable; shape = ["lev"]),
     )
     model = ESM_EOG.Model(vars, Equation[])
-    lift(rhs, shape) = ESM_EOG._lift_elementwise_array_def(rhs, shape, model)
+    scope(m) = ESM_EOG._AxisScope(
+        m, Dict{String, ASTExpr}(eq.lhs.name => eq.rhs for eq in m.equations);
+        index_sets = Dict(n => ESM_EOG.IndexSet("interval"; size = k) for (n, k) in ("lev" => 4, "bin" => 3))
+    )
+    lift(rhs, shape, m = model) = ESM_EOG._lift_elementwise_array_def(rhs, shape, scope(m))
     @test lift(O("*", ASTExpr[O("Pre", ASTExpr[V("x")]), V("c")]), ["lev"]) === nothing
     @test lift(O("*", ASTExpr[V("x"), V("c")]), ["lev"]) isa O
     p = lift(O("*", ASTExpr[V("rh"), V("c")]), ["lev", "bin"])
@@ -365,9 +369,8 @@ end
     @test gather(V("k")).args[1] == V("f")                         # partial
     @test gather(O("+", ASTExpr[V("k"), ESM_EOG.IntExpr(1)]), V("b")).args[1] === p
     @test gather(V("m"), V("b")).args[1] == V("f")                 # array subscript
-    # An operand declared without a `shape` that may hold an array (an
-    # unknown whose bare definition reads `rh` whole) is not lifted: its axes
-    # have no names to align by. A scalar one (`s = c * 2`) is.
+    # An operand declared without a `shape` has the axes of its definition
+    # (`h` spans `[lev]`, `s` is a scalar).
     vars["h"] = ModelVariable(UnknownVariable)
     vars["s"] = ModelVariable(UnknownVariable)
     model = ESM_EOG.Model(
@@ -376,8 +379,16 @@ end
             Equation(V("s"), O("*", ASTExpr[V("c"), ESM_EOG.NumExpr(2.0)])),
         ]
     )
-    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("h"), V("x")]), ["lev"], model) === nothing
-    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("s"), V("x")]), ["lev"], model) isa O
+    reads_h = lift(O("+", ASTExpr[V("h"), V("x")]), ["lev", "bin"], model)
+    @test reads_h.expr_body.args[1].args == [V("h"), V(reads_h.output_idx[1])]
+    reads_s = lift(O("+", ASTExpr[V("s"), V("x")]), ["lev"], model)
+    @test reads_s.expr_body.args[1] == V("s")
+    # A literal names no axes: it is read by position, one element repeats.
+    lit(v) = O("const", ASTExpr[]; value = v)
+    at(rhs, shape) = lift(O("+", ASTExpr[rhs, V("c")]), shape, model).expr_body.args[1].args[2:end]
+    @test [x.name for x in at(lit([1.0, 2.0, 3.0, 4.0]), ["lev", "bin"])] == ["__esm_lift_1"]
+    @test at(lit([7.0]), ["lev"]) == [ESM_EOG.IntExpr(1)]
+    @test at(lit([[1.0, 2.0, 3.0]]), ["lev", "bin"]) == [ESM_EOG.IntExpr(1), V("__esm_lift_2")]
 end
 
 # A gather of an elementwise observed `g = F * 2` over `[cell]` whose operand

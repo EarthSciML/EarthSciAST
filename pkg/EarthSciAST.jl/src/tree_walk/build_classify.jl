@@ -43,14 +43,16 @@
 function _prepare_model_equations(
         model::Model; index_sets = nothing, live_array_names = (),
         initial_conditions = Dict{String, Float64}(),
-        derived_extents = _EMPTY_DERIVED_EXTENTS, derived_set_extents = _EMPTY_DERIVED_EXTENTS
+        derived_extents = _EMPTY_DERIVED_EXTENTS, derived_set_extents = _EMPTY_DERIVED_EXTENTS,
+        supplied = Dict{String, Vector{Int}}()
     )
     # esm 1.0.0: an observed unknown's defining right-hand side IS an equation
     # (esm-spec §6.3), so there is no variable-level `expression` left to
     # synthesize an equation from — the list is already complete.
     equations = model.equations
     equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
-        equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents
+        equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents,
+        supplied
     )
     let var_shapes = Dict{String, Vector{String}}()
         for (n, v) in model.variables

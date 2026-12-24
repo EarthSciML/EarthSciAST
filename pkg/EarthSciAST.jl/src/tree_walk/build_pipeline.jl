@@ -32,7 +32,11 @@ function _build_lower_and_classify(
     # WS4 elementwise array-observed fold, whole-array derivative lift)
     equations, folded_array_obs = _prepare_model_equations(
         model; index_sets, live_array_names = keys(param_arrays),
-        initial_conditions, derived_extents, derived_set_extents
+        initial_conditions, derived_extents, derived_set_extents,
+        supplied = Dict{String, Vector{Int}}(
+            String(n) => collect(Int, size(a)) for arrays in (const_arrays, param_arrays)
+                for (n, a) in arrays if a isa AbstractArray
+        )
     )
     # Every reachability question phase 1 asks about the observed definitions.
     graph = _DefGraph(equations)

@@ -604,70 +604,36 @@ end
 
 # The elementwise array definition `rhs` (operators over variables and
 # numbers) of an observed of declared shape `shape`, as the producer it
-# denotes: `faq` over `shape` (one output index per axis) whose term reads
-# each shaped variable at the output indices. An operand over a subset of
-# `shape`'s index sets (`rh` over `[lev]` in an observed over `[lev, bin]`)
-# is read at the output indices of its own index sets, aligned by name, so it
-# repeats along the others (esm-spec §4.3.4 rule 1). A scalar `rhs` (no shaped
-# operand: a number, a scalar variable) is that `faq` with no operands, its
-# value replicated over `shape`. `nothing` when a shaped operand names an index
-# set `shape` does not have, or names one twice, or a node is not an
-# elementwise (scalar) operator: arithmetic, a comparison, a logical operator,
-# `ifelse`, an elementary function. `nothing` too when an operand declares no
-# `shape` but may hold an array all the same (`may_be_array`, see
-# `_undeclared_array_test`): its axes have no names to align by, so the body
-# gather, which reads the build's shapes, keeps it.
-function _lift_elementwise_array_def(
-        rhs::ASTExpr, shape, model::Model;
-        may_be_array = _undeclared_array_test(model, _bare_definitions(model.equations))
-    )
+# denotes: `faq` over `shape` (one output index per axis) whose term reads each
+# array operand at its own subscripts (`_operand_subscripts`, esm-spec §4.3.4):
+# a named axis by its index set, so `rh` over `[lev]` in an observed over
+# `[lev, bin]` repeats along `bin`, and one without a name by position. A scalar
+# is read as it stands, its value replicated over `shape`. `nothing` when an
+# operand cannot be placed, or a node is no elementwise (scalar) operator.
+function _lift_elementwise_array_def(rhs::ASTExpr, shape, w::_AxisScope)
     sh = String[String(x) for x in shape]
     idx = String["__esm_lift_$k" for k in eachindex(sh)]
     reads = String[]
     ok = Ref(true)
     function lift(x)
         ok[] || return x
-        if x isa VarExpr
-            v = get(model.variables, x.name, nothing)
-            v === nothing && return x
-            if !_is_array_shape(v.shape)
-                v.shape === nothing && may_be_array(x.name) && (ok[] = false)
-                return x
-            end
-            at = Int[something(findfirst(==(String(a)), sh), 0) for a in v.shape]
-            if any(==(0), at) || !allunique(at)
-                ok[] = false
-                return x
-            end
-            x.name in reads || push!(reads, x.name)
-            return OpExpr("index", ASTExpr[x, (VarExpr(idx[d]) for d in at)...])
-        end
-        (x isa NumExpr || x isa IntExpr) && return x
-        # A scalar literal written as a `const` (one carrying `units`, say).
-        x isa OpExpr && x.op == "const" && x.value isa Number && return x
-        # A full gather of a declared array at scalar subscripts (`u[1]`,
-        # the surface value): a scalar, broadcast over the cell as it stands.
-        if x isa OpExpr && x.op == "index" && _scalar_gather(x::OpExpr, model, may_be_array)
-            return x
-        end
-        # An array producer over the observed's axes (a folded observed's
-        # `makearray` or `faq`, a reference's view): its element at the cell.
-        # A `faq` whose output ranges name index sets must name `shape`'s, in
-        # order; a `makearray` has no names and is read positionally, as the
-        # gather of the folded body reads it.
-        if _is_array_producer(x)
-            _producer_rank(x::OpExpr) == length(sh) && _producer_axes_match((x::OpExpr), sh) ||
-                (ok[] = false; return x)
-            return OpExpr("index", ASTExpr[x, (VarExpr(i) for i in idx)...])
-        end
-        # `Pre` is a `:control` op but not elementwise (esm-spec §4.3.4): it
-        # reads the value before an event, not a cell.
-        if x isa OpExpr && _is_scalar_op(x.op) && x.op != "Pre" && _constant_array_operand(x) === nothing && _tpl_structless(x) &&
+        # Recurse through the elementwise operators to the operands they
+        # combine. `Pre` is a `:control` op but not elementwise (esm-spec
+        # §4.3.4): it reads the value before an event, not a cell.
+        if x isa OpExpr && _is_scalar_op(x.op) && x.op != "Pre" && x.op != "index" &&
+                _constant_array_operand(x) === nothing && _tpl_structless(x) &&
                 isempty(_bound_symbols(x)) && !_tpl_is_call(x)
             return reconstruct(x; args = ASTExpr[lift(a) for a in x.args])
         end
-        ok[] = false
-        return x
+        axes = _operand_axes(w, x)
+        axes == [] && return x
+        subs = axes === nothing ? nothing : _operand_subscripts(w, axes, sh, idx)
+        if !(subs isa Vector)
+            ok[] = false
+            return x
+        end
+        x isa VarExpr && !(x.name in reads) && push!(reads, x.name)
+        return OpExpr("index", ASTExpr[x, subs...])
     end
     body = lift(rhs)
     ok[] || return nothing
@@ -677,89 +643,6 @@ function _lift_elementwise_array_def(
         ranges = Dict{String, Any}(idx[k] => IndexSetRef(sh[k]) for k in eachindex(sh)),
         expr_body = body
     )
-end
-
-# Whether `g = index(a, s…)` reads one element: `a` a declared array of rank
-# `length(s)` and each subscript scalar (no shaped name read but as the array
-# of a gather, and no name declared without a shape that `may_be_array` says
-# may hold an array at build: a data-fed parameter, say).
-function _scalar_gather(g::OpExpr, model::Model, may_be_array)
-    (length(g.args) >= 2 && g.args[1] isa VarExpr && _tpl_structless(g)) || return false
-    v = get(model.variables, (g.args[1]::VarExpr).name, nothing)
-    (v !== nothing && _is_array_shape(v.shape) && length(v.shape) == length(g.args) - 1) || return false
-    function scalar(x)
-        (x isa NumExpr || x isa IntExpr) && return true
-        if x isa VarExpr
-            n = (x::VarExpr).name
-            w = get(model.variables, n, nothing)
-            w === nothing && return true
-            _is_array_shape(w.shape) && return false
-            return !(w.shape === nothing && may_be_array(n))
-        end
-        x isa OpExpr || return false
-        o = x::OpExpr
-        o.op == "index" && return _scalar_gather(o, model, may_be_array)
-        (_is_scalar_op(o.op) && _tpl_structless(o) && !_tpl_is_call(o)) || return false
-        return all(scalar, o.args)
-    end
-    return all(scalar, @view g.args[2:end])
-end
-
-# Whether `e` holds an array producer (`_is_array_producer`) anywhere, a
-# template call's bindings included.
-_holds_array_producer(e::ASTExpr) = _any_subexpr_once(_is_array_producer, e)
-
-# Whether the output ranges of the producer `p` name the index sets `sh` in
-# order, where they name any (a `makearray`, or a range written as bounds,
-# names none).
-function _producer_axes_match(p::OpExpr, sh::Vector{String})
-    (p.op == "makearray" || p.ranges === nothing || p.output_idx === nothing) && return true
-    # Positions are the output's axes: a non-name entry keeps its place.
-    for (d, o) in enumerate(p.output_idx)
-        o isa AbstractString || continue
-        d <= length(sh) || return false
-        r = get(p.ranges, o, nothing)
-        r === nothing && (r = get(p.ranges, Symbol(o), nothing))
-        r isa IndexSetRef && (isempty(r.of) && r.from == sh[d] || return false)
-    end
-    return true
-end
-
-# A test of whether a name `model` declares with no `shape` may hold an array
-# at build (esm-spec §4.3.4: an undeclared shape is the data's, or the one its
-# definition evaluates to): a data-fed or externally fed parameter, or a name
-# whose bare definition in `defs` reads such a name or a shaped variable as a
-# whole array, or writes a `faq` with output indices. A name `model` does not
-# declare (a loop symbol) and an explicit `shape: []` are scalars. Erring
-# toward "array" only sends a gather back through the body push-down.
-function _undeclared_array_test(model::Model, defs::AbstractDict)
-    memo = Dict{String, Bool}()
-    function is_array(e)
-        if e isa VarExpr
-            n = (e::VarExpr).name
-            v = get(model.variables, n, nothing)
-            v === nothing && return false
-            v.shape === nothing || return _is_array_shape(v.shape)
-            haskey(memo, n) && return memo[n]
-            memo[n] = false  # a cyclic definition is refused elsewhere
-            d = get(defs, n, nothing)
-            r = _is_data_fed(v) || _externally_fed(v) || (d !== nothing && is_array(d))
-            memo[n] = r
-            return r
-        end
-        e isa OpExpr || return false
-        o = e::OpExpr
-        _is_faq_op(o.op) && return !isempty(_output_idx_strings(o))
-        if o.op == "index" && !isempty(o.args) && o.args[1] isa VarExpr
-            v = get(model.variables, (o.args[1]::VarExpr).name, nothing)
-            (v !== nothing && _is_array_shape(v.shape) && length(o.args) - 1 < length(v.shape)) &&
-                return true
-            return any(is_array, @view o.args[2:end])
-        end
-        _constant_array_operand(o) !== nothing && return true
-        return any(is_array, o.args)
-    end
-    return n -> is_array(VarExpr(n))
 end
 
 # Whether `rhs`, the definition of an array observed, is ELEMENTWISE: its
@@ -850,7 +733,7 @@ end
 function _fold_elementwise_array_observeds(
         equations::Vector{Equation}, model::Model; index_sets = nothing, live_array_names = (),
         initial_conditions = Dict{String, Float64}(), derived_extents = _EMPTY_DERIVED_EXTENTS,
-        derived_set_extents = _EMPTY_DERIVED_EXTENTS
+        derived_set_extents = _EMPTY_DERIVED_EXTENTS, supplied = Dict{String, Vector{Int}}()
     )
     observed_here = Set{String}(observed_unknowns(model))
     function is_array_obs(name)
@@ -866,10 +749,12 @@ function _fold_elementwise_array_observeds(
             if model.variables[n].shape === nothing
     )
     sources = Set{String}()
-    for eq in equations
-        lhs, rhs = eq.lhs, eq.rhs
-        lhs isa VarExpr && rhs isa VarExpr && is_array_obs(lhs.name) &&
-            rhs.name in inferred_states && push!(sources, rhs.name)
+    sizes = copy(supplied)
+    if !isempty(inferred_states)
+        for eq in equations
+            eq.lhs isa VarExpr && is_array_obs(eq.lhs.name) &&
+                union!(sources, intersect(free_variables(eq.rhs), inferred_states))
+        end
     end
     if !isempty(sources)
         sets = something(index_sets, OrderedDict{String, IndexSet}())
@@ -882,6 +767,11 @@ function _fold_elementwise_array_observeds(
             push!(source_equations, Equation(lhs, eq.rhs; _comment = eq._comment))
         end
         cells = _discover_array_cells(source_equations, initial_conditions, sources)
+        for (n, cs) in cells
+            isempty(cs) && continue
+            lo, hi = _cellset_bbox(cs)
+            all(==(1), lo) && (sizes[n] = collect(Int, hi))
+        end
         equations = map(equations) do eq
             lhs, rhs = eq.lhs, eq.rhs
             lhs isa VarExpr && rhs isa VarExpr && is_array_obs(lhs.name) &&
@@ -904,7 +794,8 @@ function _fold_elementwise_array_observeds(
             defs[lhs.name] = eq.rhs
         end
     end
-    may_be_array = _undeclared_array_test(model, defs)
+    # What fixes the axes of the definitions' operands.
+    scope = _AxisScope(model, defs; index_sets, derived_extents = derived_set_extents, sizes)
     live_aliases = _live_array_alias_sources(model, defs, observed_here, live_array_names)
     function live_alias_expr(name)
         source = live_aliases[name]
@@ -1044,10 +935,7 @@ function _fold_elementwise_array_observeds(
             end
             rhs = defs[name]
             would_fold(name, rhs, targets) || continue
-            f = _lift_elementwise_array_def(
-                _substitute_shared(rhs, resolved), model.variables[name].shape, model;
-                may_be_array = may_be_array
-            )
+            f = _lift_elementwise_array_def(_substitute_shared(rhs, resolved), model.variables[name].shape, scope)
             f === nothing ? push!(unlifted, name) : (lifted[name] = f)
         end
         isempty(unlifted) && break
@@ -1092,7 +980,7 @@ function _fold_elementwise_array_observeds(
         shape = model.variables[name].shape
         (index_sets !== nothing && all(a -> haskey(index_sets, String(a)), shape)) || continue
         f = haskey(live_aliases, name) ? live_alias_producer(name) :
-            _lift_elementwise_array_def(resolved[name], shape, model; may_be_array = may_be_array)
+            _lift_elementwise_array_def(resolved[name], shape, scope)
         f === nothing || (producers[name] = f)
     end
     out = Equation[]
