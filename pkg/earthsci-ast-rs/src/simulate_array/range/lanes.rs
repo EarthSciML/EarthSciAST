@@ -5207,11 +5207,15 @@ mod tests {
         };
         check(&defs);
         defs["next"] = json!({"params":["i"], "body":{"op":"+","args":["i",1]}});
-        let body = &mut defs["sum"]["body"];
-        *body = json!({"op":"+","args":[body.take(), {"op":"index","args":["q",
-            {"op":"apply_operator","name":"next","args":[],"bindings":{"i":1}}
-        ]}]});
-        check(&defs);
+        // A referenced subscript, then a referenced gather base, beside the broadcast.
+        let next = json!({"op":"apply_operator","name":"next","args":[],"bindings":{"i":1}});
+        let first = json!({"op":"apply_operator","name":"first","args":[],"bindings":{"x":"q"}});
+        let broadcast = defs["sum"]["body"].take();
+        for gather in [json!(["q", next]), json!([first, 1])] {
+            defs["sum"]["body"] =
+                json!({"op":"+", "args":[broadcast, {"op":"index","args":gather}]});
+            check(&defs);
+        }
     }
 
     #[test]
