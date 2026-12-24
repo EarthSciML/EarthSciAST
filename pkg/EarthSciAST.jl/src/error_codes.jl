@@ -290,6 +290,9 @@ const ERROR_CODES = (
     # definitions in scope, none taking its operand count; a definition whose
     # body unit disagrees with its unit expression; an old field spelling.
     OPERATOR_ARITY_MISMATCH = "operator_arity_mismatch",
+    # A loop around a call binds the name of a declared variable that the
+    # definition's body spells (esm-spec §9.6.3 constraint 5).
+    OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured",
     OPERATOR_DEFINES_CORE_OP = "operator_defines_core_op",
     DEFINITION_UNIT_MISMATCH = "definition_unit_mismatch",
     DEPRECATED_FIELD = "deprecated_field",

@@ -19,6 +19,8 @@ import {
 import { emitDocument, resolveTemplateMachinery } from './template-imports.js'
 import { loadPath, rewriteOldSpellings } from './parse.js'
 import { canonicalizeDocument } from './canonicalize.js'
+import { flatten } from './flatten.js'
+import { resolveSubsystemRefsSync } from './ref-loading.js'
 import { validateText } from './validate.js'
 import { canonicalErrorCode } from './errors.js'
 import { evaluateExpression, UnloweredOperatorError } from './codegen.js'
@@ -127,6 +129,36 @@ describe('one operator type (esm 2.4.0, esm-spec §9.6.12)', () => {
       expect(() =>
         loadPath(conf('operator_defines_core_op', 'compound_rule_exempt.esm')),
       ).not.toThrow()
+    })
+  })
+
+  describe('a loop may not capture a variable a called body reads (esm-spec §9.6.3)', () => {
+    const at = (name: string) => conf('captured_free_name', name)
+    const want = JSON.parse(fs.readFileSync(at('expected.json'), 'utf-8')) as {
+      code: string
+      load_refuses: string[]
+      flatten_refuses: string[]
+      valid: string[]
+    }
+    const loadMounted = (name: string) => {
+      const file = loadPath(at(name))
+      resolveSubsystemRefsSync(file, conf('captured_free_name'))
+      return file
+    }
+    it.each(want.load_refuses)('%s is refused at load', (name) => {
+      expect(errorOf(() => loadMounted(name))?.code).toBe(want.code)
+      const report = validateText(fs.readFileSync(at(name), 'utf-8'), {
+        basePath: conf('captured_free_name'),
+      })
+      expect(report.is_valid).toBe(false)
+      expect(JSON.stringify(report)).toContain(want.code)
+    })
+    it.each(want.flatten_refuses)('%s is refused at flatten', (name) => {
+      const file = loadMounted(name)
+      expect(errorOf(() => flatten(file))?.code).toBe(want.code)
+    })
+    it.each(want.valid)('%s is valid', (name) => {
+      expect(() => flatten(loadMounted(name))).not.toThrow()
     })
   })
 

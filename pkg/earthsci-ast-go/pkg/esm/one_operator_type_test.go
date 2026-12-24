@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -155,6 +156,47 @@ func TestOneOperatorType_LoadErrorsByCode(t *testing.T) {
 	// A rule whose match is rooted at a core op defines no callable name.
 	if _, err := LoadPath(oolConf("operator_defines_core_op", "compound_rule_exempt.esm")); err != nil {
 		t.Errorf("compound_rule_exempt.esm: %v", err)
+	}
+}
+
+// A loop may not capture a variable that the body of a called definition reads
+// (esm-spec §9.6.3 constraint 5, "Captured names").
+func TestOneOperatorType_CapturedNames(t *testing.T) {
+	const dir = "captured_free_name"
+	var want struct {
+		Code           string   `json:"code"`
+		LoadRefuses    []string `json:"load_refuses"`
+		FlattenRefuses []string `json:"flatten_refuses"`
+		Valid          []string `json:"valid"`
+	}
+	if err := json.Unmarshal([]byte(mustRead(t, dir, "expected.json")), &want); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range want.LoadRefuses {
+		_, err := LoadPath(oolConf(dir, name))
+		if err == nil || !strings.Contains(err.Error(), "["+want.Code+"]") {
+			t.Errorf("load %s: %v; want %s", name, err, want.Code)
+		}
+		report := ValidateText(mustRead(t, dir, name), WithBasePath(oolConf(dir)))
+		reported := false
+		for _, e := range report.StructuralErrors {
+			// ValidateText resolves no mount: it reports the mount instead.
+			reported = reported || strings.Contains(e.Message, want.Code) || e.Code == CodeUnresolvedSubsystemRef
+		}
+		if report.IsValid || !reported {
+			t.Errorf("validate %s does not report %s: %+v", name, want.Code, report)
+		}
+	}
+	for _, name := range append(want.FlattenRefuses, want.Valid...) {
+		file, err := LoadPath(oolConf(dir, name))
+		if err != nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+		_, err = Flatten(file)
+		refused := slices.Contains(want.FlattenRefuses, name)
+		if refused != (err != nil) || (refused && !strings.Contains(err.Error(), "["+want.Code+"]")) {
+			t.Errorf("flatten %s: %v", name, err)
+		}
 	}
 }
 

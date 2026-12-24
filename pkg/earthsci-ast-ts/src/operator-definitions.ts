@@ -138,20 +138,31 @@ function namesBoundIn(
  */
 export function loopSymbolsInScope(tree: Json, bv?: BodyView): Map<object, LoopSymbols> {
   const scopes = new Map<object, LoopSymbols>()
+  visitInLoops(tree, bv, (n, bound) => {
+    if (bound.size > 0) scopes.set(n, bound)
+  })
+  return scopes
+}
+
+/** Call `f` on each object of `tree` with the loop symbols in scope there. */
+export function visitInLoops(
+  tree: Json,
+  bv: BodyView | undefined,
+  f: (n: Record<string, unknown>, bound: LoopSymbols) => void,
+): void {
   const walk = (x: unknown, bound: LoopSymbols): void => {
     if (Array.isArray(x)) {
       for (const v of x) walk(v, bound)
       return
     }
     if (!isObject(x)) return
-    if (bound.size > 0) scopes.set(x, bound)
+    f(x, bound)
     const inner = namesBoundIn(x, bound, bv)
     for (const [k, v] of Object.entries(x)) {
       walk(v, k === 'rhs' && isObject(x.lhs) ? namesBoundIn(x.lhs, inner, bv) : inner)
     }
   }
   walk(tree, NO_LOOPS)
-  return scopes
 }
 
 /**

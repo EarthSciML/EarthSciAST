@@ -243,7 +243,12 @@ func (file *ESMFile) expandTransformReferences(entry map[string]any, index int) 
 			definitions[n] = block.get(n)
 		}
 	}
-	expanded, err := expandAll(entry["transform"], definitions, fmt.Sprintf("coupling[%d].transform", index))
+	scope := fmt.Sprintf("coupling[%d].transform", index)
+	beside := file.namesDeclaredBeside(entry["to"].(string))
+	if err := newCapturedNames(definitions).check(entry["transform"], beside, scope); err != nil {
+		return err
+	}
+	expanded, err := expandAll(entry["transform"], definitions, scope)
 	if err != nil {
 		return err
 	}

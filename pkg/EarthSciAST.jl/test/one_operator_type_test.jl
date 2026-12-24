@@ -83,6 +83,25 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
         @test load_path(_oot("operator_defines_core_op", "compound_rule_exempt.esm")) isa EsmFile
     end
 
+    # esm-spec §9.6.3 constraint 5, "Captured names".
+    @testset "a loop may not capture a variable a called body reads" begin
+        at(name) = _oot("captured_free_name", name)
+        want = JSON3.read(read(at("expected.json"), String))
+        for name in want.load_refuses
+            @test _oot_code(_oot_err(() -> load_path(at(name)))) == want.code
+            report = validate_path(at(name))
+            @test !report.is_valid
+            @test [e.error_type for e in report.structural_errors] == [want.code]
+        end
+        for name in want.flatten_refuses
+            file = load_path(at(name))
+            @test _oot_code(_oot_err(() -> flatten(file))) == want.code
+        end
+        for name in want.valid
+            @test flatten(load_path(at(name))) isa FlattenedSystem
+        end
+    end
+
     @testset "old spellings warn; new spellings do not" begin
         @test_logs (:warn, r"deprecated_field") (:warn, r"deprecated_op") (:warn, r"deprecated_field") match_mode = :any load_path(_oot("old_names", "fixture.esm"))
         @test_logs min_level = Logging.Warn load_path(_oot("old_names", "new_names.esm"))

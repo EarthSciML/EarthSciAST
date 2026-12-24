@@ -483,7 +483,10 @@ function _expand_edges(edges, bind::AbstractDict, file::EsmFile)::Vector{Couplin
         clone = _to_ordered(edge)   # fresh native copy: the rewrite mutates it
         _rewrite_entry!(clone, rw, _scoped_only(rw))
         for (_, _, tr, owner) in _variable_map_transforms(OrderedDict{String, Any}("coupling" => Any[clone]))
-            _check_surviving_refs(tr, _owned_definitions(file, owner), "$owner coupling transform")
+            definitions, scope = _owned_definitions(file, owner), "$owner coupling transform"
+            _check_surviving_refs(tr, definitions, scope)
+            beside = _names_declared_beside(file, string(clone["to"]))
+            _check_captured_names(_CapturedNames(definitions), tr, beside, scope)
         end
         push!(expanded, coerce_coupling_entry(clone))
     end
@@ -495,6 +498,18 @@ function _owned_definitions(file::EsmFile, name::AbstractString)
     blocks = something(file.component_templates, OrderedDict{String, Any}())
     section = file.models !== nothing && haskey(file.models, name) ? "models" : "reaction_systems"
     return get(OrderedDict{String, Any}, blocks, "$section.$name")
+end
+
+# The names declared by the component of the typed `file`, or the subsystem of
+# one, that owns the scoped reference `to`.
+function _names_declared_beside(file::EsmFile, to::String)
+    owner, path... = split(to, '.')[1:(end - 1)]
+    models = something(file.models, OrderedDict{String, Any}())
+    top = haskey(models, owner) ? models[owner] : get(something(file.reaction_systems, OrderedDict{String, Any}()), owner, nothing)
+    component = top === nothing ? nothing : _subsystem_at(top, path)
+    component isa Model && return Set{String}(keys(component.variables))
+    component isa ReactionSystem || return Set{String}()
+    return Set{String}(x.name for x in Iterators.flatten((component.species, component.parameters)))
 end
 
 """

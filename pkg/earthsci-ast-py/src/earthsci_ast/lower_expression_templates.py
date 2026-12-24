@@ -1242,6 +1242,7 @@ class _Lowering:
         "enums",
         "scope",
         "depth",
+        "declared",
     )
 
     def __init__(
@@ -1284,6 +1285,8 @@ class _Lowering:
         self.enums = enums
         self.scope = scope
         self.depth: dict[int, tuple[Any, int]] = {}
+        # Every name the component or a subsystem below it declares.
+        self.declared: frozenset[str] = frozenset()
 
     def scope_at(self, path: str) -> _Lowering:
         """The state the subsystem path ``path`` is rewritten with: that of the
@@ -1334,14 +1337,28 @@ class _Lowering:
         self.depth[id(node)] = (node, d)
 
 
-def _rule_reference(rule: MatchRule, captured: dict) -> Any:
+def _captures_leaf_body(
+    L: _Lowering, rule: MatchRule, bv: _BodyView | None, bound: frozenset[str]
+) -> bool:
+    """Whether the body of ``rule`` is just the name of a variable, and a loop
+    around the fired node may bind that name (``bound``, where the body ``bv``
+    views may give a loop its name by a parameter)."""
+    name = rule.body
+    if not isinstance(name, str) or name not in L.declared or name in rule.params:
+        return False
+    return name in bound or (bv is not None and not bound.isdisjoint(bv.params))
+
+
+def _rule_reference(rule: MatchRule, captured: dict, keep_leaf: bool = False) -> Any:
     """What a firing of ``rule`` writes in place of the matched node (esm-spec
     §9.6.3 constraint 7): a reference to the rule bound to what the match
     captured, a parameter the match never bound being bound to its own name. A
     rule whose body is a single leaf writes the leaf (for one of its
-    parameters, what that parameter bound): there is no body to share."""
+    parameters, what that parameter bound): there is no body to share.
+    ``keep_leaf`` writes the reference all the same, for the check of captured
+    names (:mod:`earthsci_ast.captured_names`)."""
     body = rule.body
-    if not (_is_object(body) or _is_array(body)):
+    if not (keep_leaf or _is_object(body) or _is_array(body)):
         if isinstance(body, str) and body in rule.params:
             return captured.get(body, body)
         return body
@@ -1434,7 +1451,7 @@ def _rewrite_pass(
     win, binds = _select_definition(L, node, bv, bound)
     if win is not None:
         last[0] = win.name
-        r = _rule_reference(win, binds)
+        r = _rule_reference(win, binds, _captures_leaf_body(L, win, bv, bound))
         if _is_object(r) and r.get("op") == APPLY_OP:
             L.set_depth(r, pass_no)
         memo[key] = (node, r, True)
@@ -1786,6 +1803,30 @@ def _transform_subsystem(entry: dict) -> str:
     return ".".join(entry["to"].split(".")[1:-1])
 
 
+def _subsystem_at(comp: dict, path: str) -> dict:
+    """The subsystem of ``comp`` at the dotted ``path``, or the innermost one on
+    it that is there."""
+    for name in filter(None, path.split(".")):
+        sub = (comp.get("subsystems") or {}).get(name)
+        if not _is_object(sub):
+            break
+        comp = sub
+    return comp
+
+
+def _declared_names(comp: dict) -> set[str]:
+    """The variables, species and parameters the component ``comp`` declares."""
+    blocks = (comp.get(k) for k in ("variables", "species", "parameters"))
+    return {str(n) for block in blocks if _is_object(block) for n in block}
+
+
+def _names_declared_below(comp: dict) -> frozenset[str]:
+    """The names the component ``comp`` and its subsystems at any depth declare."""
+    subs = comp.get("subsystems")
+    below = (s for s in subs.values() if _is_object(s)) if _is_object(subs) else ()
+    return frozenset(_declared_names(comp)).union(*map(_names_declared_below, below))
+
+
 def _variable_map_transforms(out: dict) -> Iterator[tuple[int, dict, str]]:
     """Each ``variable_map`` coupling entry of ``out`` whose ``transform`` is an
     expression object, as ``(index, entry, receiving component name)``: the
@@ -1976,6 +2017,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
 
     Pre-condition: the input has been schema-validated.
     """
+    from .captured_names import CapturedNames
     from .parse import wire_old_spellings
     from .template_instances import apply_rule3
 
@@ -2036,6 +2078,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
                 templates, match_rules, shape_env, enums, cscope, call_rules, arities, mounted_only
             )
             L.own = own or {}
+            L.declared = _names_declared_below(comp)
             _open_subsystem_scopes(L, comp, owned, iset_names)
             for fields, k, at, fscope in scoped_fields(comp, L):
                 fields[k], _ = _rewrite_to_fixpoint(fields[k], at, fscope)
@@ -2084,6 +2127,14 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             _check_call_arity(entry["transform"], Lt, f"{L.scope} coupling transform")
         for r in sorted(instances, key=lambda r: r.name):
             _check_call_arity(r.body, r.at, f"{L.scope}.operators.{r.name}")
+        captures = CapturedNames(L.named)
+        for owner, k, _at, fscope in scoped_fields(comp, L):
+            captures.check(owner[k], _declared_names(owner), fscope)
+        for entry in transforms:
+            owner = _subsystem_at(comp, _transform_subsystem(entry))
+            captures.check(
+                entry["transform"], _declared_names(owner), f"{L.scope} coupling transform"
+            )
         _mark_subsystem_owned(comp, L)
 
     # Validation discharge (esm-spec §9.6.9): makearray-region checks on the

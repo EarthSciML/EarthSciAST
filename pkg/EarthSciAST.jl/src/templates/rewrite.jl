@@ -499,11 +499,20 @@ side too (esm-spec §4.3). A document tree holds each object once.
 """
 function _loop_symbols_in_scope(tree, bv::Union{Nothing, _BodyView})
     scopes = IdDict{Any, Set{String}}()
+    _visit_in_loops(tree, bv) do n, bound
+        isempty(bound) || (scopes[n] = bound)
+    end
+    return scopes
+end
+
+# Call `f(n, bound)` on each object `n` of `tree`, `bound` being the loop symbols
+# in scope there.
+function _visit_in_loops(f, tree, bv::Union{Nothing, _BodyView})
     function walk(x, bound)
         if _is_array(x)
             _may_hold_object(x) && foreach(v -> walk(v, bound), x)
         elseif _is_object(x)
-            isempty(bound) || (scopes[x] = bound)
+            f(x, bound)
             inner = _names_bound_in(x, bound, bv)
             lhs = _raw_get(x, "lhs")
             for (k, v) in pairs(x)
@@ -514,7 +523,7 @@ function _loop_symbols_in_scope(tree, bv::Union{Nothing, _BodyView})
         return nothing
     end
     walk(tree, _NO_LOOPS)
-    return scopes
+    return
 end
 
 """
@@ -810,8 +819,12 @@ struct _Lowering
     # The definitions in scope at each owner path, filled on demand.
     scopes::Dict{String, _Definitions}
     shape_envs::Dict{String, Dict{String, Vector{String}}}
-    # Does any definition carry a `where`? Without one, declarations do not matter.
+    # Does any definition carry a `where`? Without one, shapes do not matter.
     constrained::Bool
+    # The names the component and each of its subsystems declare, by path.
+    declared::Dict{String, Set{String}}
+    # The variables whose bare name is the body of a definition.
+    leaf_bodies::Set{String}
     enums::Any
     scope::String
     depth::IdDict{Any, Int}
@@ -884,10 +897,11 @@ function _definitions_in_scope(L::_Lowering)
     end
 end
 
-# `_loop_symbols_in_scope`, or no scopes where no definition carries a `where` to
-# read them.
+# `_loop_symbols_in_scope`, or no scopes where nothing reads them: no definition
+# carries a `where`, and `leaf_bodies` is empty.
 _loop_scopes(L::_Lowering, tree, bv::Union{Nothing, _BodyView}) =
-    L.constrained ? _loop_symbols_in_scope(tree, bv) : IdDict{Any, Set{String}}()
+    L.constrained || !isempty(L.leaf_bodies) ? _loop_symbols_in_scope(tree, bv) :
+    IdDict{Any, Set{String}}()
 
 # The declarations a `where` reads at `L`'s site (esm-spec §9.6.1).
 _where_shapes(L::_Lowering) = get(L.shape_envs, L.site[].declarations, _EMPTY_SHAPE_ENV)
@@ -903,17 +917,18 @@ end
 _at_site(f, L::_Lowering, path::String) = _at_site(f, L, _site(L, path))
 
 """
-    _rule_reference(rule, captured) -> node
+    _rule_reference(rule, captured, keep_leaf) -> node
 
 What a firing of `rule` writes in place of the matched node (esm-spec §9.6.3
 constraint 7): a reference to the rule bound to what the match captured, a
 parameter the match never bound being bound to its own name. A rule whose body
 is a single leaf writes the leaf (for one of its parameters, what that
-parameter bound): there is no body to share.
+parameter bound): there is no body to share. `keep_leaf` writes the reference all
+the same, for the check of captured names ([`_check_captured_names`](@ref)).
 """
-function _rule_reference(rule::_RewriteRule, captured::Dict{String, Any})
+function _rule_reference(rule::_RewriteRule, captured::Dict{String, Any}, keep_leaf::Bool)
     body = rule.body
-    if !_is_object(body) && !_is_array(body)
+    if !keep_leaf && !_is_object(body) && !_is_array(body)
         body isa AbstractString && String(body) in rule.params &&
             return get(captured, String(body), String(body))
         return body
@@ -927,6 +942,13 @@ function _rule_reference(rule::_RewriteRule, captured::Dict{String, Any})
         "name" => rule.name, "bindings" => b
     )
 end
+
+# Is the body of `rule` just the name of a variable, while a loop around the
+# fired node may bind that name (`bound`, where the body `bv` views may give a
+# loop its name by a parameter)?
+_captures_leaf_body(L::_Lowering, rule::_RewriteRule, bv, bound) =
+    rule.body in L.leaf_bodies && !(rule.body in rule.params) &&
+    any(s -> s == rule.body || (bv !== nothing && s in bv.params), bound)
 
 """
     _rewrite_pass(node, L, pass, last, scopes, bv) -> (new_node, changed)
@@ -968,11 +990,12 @@ function _rewrite_pass(
             d === nothing || (L.depth[nn] = d)
             return nn
         end
-        win, wb = _select_definition(L, n, op_str, bv, get(scopes, n, _NO_LOOPS))
+        bound = get(scopes, n, _NO_LOOPS)
+        win, wb = _select_definition(L, n, op_str, bv, bound)
         if win !== nothing
             last[] = win.name
             changed[] = true
-            r = _rule_reference(win, wb)
+            r = _rule_reference(win, wb, _captures_leaf_body(L, win, bv, bound))
             _is_apply_node(r) && (L.depth[r] = pass)
             return r
         end
@@ -1791,10 +1814,16 @@ function _lower_expression_templates_kept(raw_data)
             end
         end
         cscope = "$compkind.$cname"
+        declared = _declared_names_by_path(comp)
+        leaf_bodies = Set{String}(
+            d.body for d in definitions
+                if d.body isa AbstractString && any(names -> d.body in names, values(declared))
+        )
         L = _Lowering(
             named, definitions, arities, owners, mounted, Ref(_Site("", "")),
             Dict{String, _Definitions}(), _shape_envs(comp),
             any(d -> d.where_clause !== nothing, definitions),
+            declared, leaf_bodies,
             enums, cscope,
             IdDict{Any, Int}()
         )
@@ -1860,6 +1889,18 @@ function _lower_expression_templates_kept(raw_data)
                     _check_call_arity(r.body, L, "$(L.scope).operators.$(r.name)")
                 end
             end
+        end
+        captures = _CapturedNames(L.named)
+        for (holder, k, path) in _component_sites(comp)
+            _check_captured_names(
+                captures, holder[k], L.declared[path], "$(L.scope).$(_site_label(path, k))"
+            )
+        end
+        for entry in transforms
+            declared = get(L.declared, _written_subsystem(entry), _NO_LOOPS)
+            _check_captured_names(
+                captures, entry["transform"], declared, "$(L.scope) coupling transform"
+            )
         end
         _mark_subsystem_owned!(comp, L)
     end

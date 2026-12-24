@@ -331,6 +331,9 @@ pub(super) struct Lowering {
     /// The definitions in scope at each owner path, filled on demand.
     scopes: std::cell::RefCell<std::collections::HashMap<String, Rc<InScope>>>,
     shape_envs: std::collections::HashMap<String, Rc<ShapeEnv>>,
+    declared: DeclaredNames,
+    /// The variables whose bare name is the body of a definition.
+    leaf_bodies: std::collections::HashSet<String>,
     /// Whether positions in different subsystems can resolve differently: a
     /// subsystem owns definitions, or a definition carries a `where`.
     sited: bool,
@@ -505,17 +508,36 @@ impl Lowering {
         }
     }
 
-    /// `f` run at `place`, the previous one restored after.
-    /// The loop symbols in scope at each node of `tree`; none where no
-    /// definition carries a `where` to read them.
+    /// The loop symbols in scope at each node of `tree`; none where nothing
+    /// reads them: no definition carries a `where`, or has the bare name of a
+    /// variable as its body.
     pub(super) fn loop_scopes(&self, tree: &Sv, bv: Option<&BodyView>) -> LoopScopes {
-        if self.definitions.iter().any(|d| d.where_c.is_some()) {
+        let constrained = self.definitions.iter().any(|d| d.where_c.is_some());
+        if constrained || !self.leaf_bodies.is_empty() {
             LoopScopes::of(tree, bv)
         } else {
             LoopScopes::default()
         }
     }
 
+    /// Whether the body of `rule` is just the name of a variable, and a loop
+    /// around the fired node may bind that name (`bound`, where the body `bv`
+    /// views may give a loop its name by a parameter).
+    fn captures_leaf_body(
+        &self,
+        rule: &MatchRule,
+        bv: Option<&BodyView>,
+        bound: &LoopSymbols,
+    ) -> bool {
+        let name = match &*rule.body {
+            SNode::Str(name) if self.leaf_bodies.contains(name) => name,
+            _ => return false,
+        };
+        let may_be_it = |s: &String| s == name || bv.is_some_and(|view| view.params.contains(s));
+        !rule.param_set.contains(name) && bound.iter().any(may_be_it)
+    }
+
+    /// `f` run at `place`, the previous one restored after.
     pub(super) fn with_place<T>(&self, place: Rc<Place>, f: impl FnOnce() -> T) -> T {
         let prev = self.place.replace(place);
         let out = f();
@@ -1362,28 +1384,35 @@ fn check_surviving_refs(
 }
 
 /// Check every definition `node` references against the component registry
-/// `definitions` (esm-spec §9.6.9), naming `scope` in the diagnostic.
+/// `definitions` (esm-spec §9.6.9), and that no loop captures a name of
+/// `declared`, those declared where `node` stands (§9.6.3 constraint 5), naming
+/// `scope` in the diagnostic.
 pub(crate) fn check_definition_references(
     node: &Value,
     definitions: Option<&Value>,
+    declared: &std::collections::HashSet<String>,
     scope: &str,
 ) -> Result<(), ExpressionTemplateError> {
     let named = definitions
         .and_then(Value::as_object)
         .map(build_named)
         .unwrap_or_default();
-    check_surviving_refs(&to_shared(node), &named, scope, &mut PtrSet::default())
+    let node = to_shared(node);
+    check_surviving_refs(&node, &named, scope, &mut PtrSet::default())?;
+    CapturedNames::new(&named).check(&node, declared, scope)
 }
 
 /// What a firing of `rule` writes in place of the matched node (esm-spec §9.6.3
 /// constraint 7): a reference to the rule bound to what the match captured, a
 /// parameter the match never bound being bound to its own name. A rule whose
 /// body is a single leaf writes the leaf (for one of its parameters, what that
-/// parameter bound): there is no body to share. Mirrors the Julia reference
-/// `_rule_reference`.
-fn rule_reference(rule: &MatchRule, captured: &Binds) -> Sv {
+/// parameter bound): there is no body to share. `keep_leaf` writes the
+/// reference all the same, for the check of captured names ([`CapturedNames`]).
+/// Mirrors the Julia reference `_rule_reference`.
+fn rule_reference(rule: &MatchRule, captured: &Binds, keep_leaf: bool) -> Sv {
+    let shared = matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_));
     match &*rule.body {
-        SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_) => {
+        _ if shared || keep_leaf => {
             let bindings: Vec<(String, Sv)> = rule
                 .param_list
                 .iter()
@@ -1511,7 +1540,8 @@ fn rewrite_pass(
             }
             if let Some((rule, binds)) = select_definition(l, node, fields, bv, scopes.at(node)) {
                 *last = rule.name.clone();
-                let res = rule_reference(rule, &binds);
+                let keep_leaf = l.captures_leaf_body(rule, bv, scopes.at(node));
+                let res = rule_reference(rule, &binds, keep_leaf);
                 if matches!(&*res, SNode::Obj(f) if obj_op(f) == Some(APPLY_OP)) {
                     l.set_depth(&res, pass);
                 }
@@ -1896,7 +1926,7 @@ fn comp_slot<'a>(comp: &'a mut Map<String, Value>, field: &SiteField) -> Option<
 
 /// The subsystem path, below the receiving component, of the variable a coupling
 /// entry's `to` names (`""`: the component's own).
-fn written_subsystem(to: &str) -> String {
+pub(crate) fn written_subsystem(to: &str) -> String {
     let segments: Vec<&str> = to.split('.').collect();
     segments[1.min(segments.len())..segments.len().saturating_sub(1)].join(".")
 }
@@ -2025,6 +2055,16 @@ fn lower_components(
                 collect_rules(&templates, &named, &iset_names, &scope_base)?;
             let mut shapes = std::collections::HashMap::new();
             shape_envs(comp, "", &mut shapes);
+            let declared = declared_names(comp);
+            let leaf_bodies = definitions
+                .iter()
+                .filter_map(|d| match &*d.body {
+                    SNode::Str(name) => Some(name),
+                    _ => None,
+                })
+                .filter(|name| declared.values().any(|names| names.contains(*name)))
+                .cloned()
+                .collect();
             let l = Lowering {
                 sited: !owners.paths.is_empty() || definitions.iter().any(|d| d.where_c.is_some()),
                 named,
@@ -2034,6 +2074,8 @@ fn lower_components(
                 place: Default::default(),
                 scopes: Default::default(),
                 shape_envs: shapes,
+                leaf_bodies,
+                declared,
                 enums: enums.clone(),
                 scope: scope_base.clone(),
                 depth: std::cell::RefCell::new(PtrMemo::default()),
@@ -2200,6 +2242,19 @@ fn lower_components(
                 l.with_place(r.place.clone(), || {
                     check_call_arity(&r.body, l, &scope, &mut PtrSet::default())
                 })?;
+            }
+        }
+        let mut captures = CapturedNames::new(&l.named);
+        for s in sites.iter().filter(|s| s.comp == li) {
+            match &s.field {
+                SiteField::Comp { key, .. } | SiteField::Sub { key, .. } => {
+                    captures.check_field(&s.tree, key, &s.subsystem, &l.declared, &s.scope)?;
+                }
+                SiteField::Transform(_) => {
+                    let scope = format!("{} coupling transform", l.scope);
+                    let declared = l.declared.get(&s.subsystem).cloned().unwrap_or_default();
+                    captures.check(&s.tree, &declared, &scope)?;
+                }
             }
         }
         // An entry only subsystems own is no callable definition of the

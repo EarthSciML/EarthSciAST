@@ -113,6 +113,15 @@
       "note": "Substitution never checks field admissibility; validation of the expanded-equivalent form rejects an inadmissible scalar-field value."
     },
     {
+      "id": "spec.9.6.3.free-name-not-captured",
+      "section": "9.6.3",
+      "quote": "A call of a definition whose body spells a free name that the component owning the call declares MUST be refused with `operator_free_name_captured` when a loop around the call binds that name.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "The loops around a call are those of the nodes around it, of a left-hand faq, and those around the calls that lead to it. A free name the component does not declare is the loop index of the caller, which stays legal (Q-181)."
+    },
+    {
       "id": "spec.9.6.3.expansion-no-evaluation",
       "section": "9.6.3",
       "quote": "Expansion MUST NOT depend on argument evaluation.",

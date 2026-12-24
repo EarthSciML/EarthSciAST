@@ -566,6 +566,12 @@ CASES: list[tuple[str, str, str]] = [
             "mounted_transform_target_imported_rule",
         )
     ],
+    # A body reads the loop index of its caller (esm-spec §9.6.3 constraint 5).
+    (
+        "captured_free_name",
+        "captured_free_name_caller_loop",
+        "conformance/expression_templates/captured_free_name/caller_loop.esm",
+    ),
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (

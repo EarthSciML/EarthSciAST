@@ -313,6 +313,23 @@ def check_bound_name_constraint(adapter):
         raise AssertionError(f"expected {expected!r}, got {result!r}")
 
 
+def check_captured_free_names(adapter):
+    """A loop may not capture a variable that a called body reads (esm-spec §9.6.3
+    constraint 5)."""
+    directory = CORPUS / "captured_free_name"
+    want = json.loads((directory / "expected.json").read_bytes())
+    refused = {name: want["code"] for name in want["load_refuses"]}
+    for name in want["load_refuses"] + want["valid"]:
+        actual = run(adapter, "rewrite-templates", "--document", directory / name)
+        code = json.loads(actual.stderr)["code"] if actual.returncode else None
+        if code != refused.get(name):
+            raise AssertionError(f"{name}: expected {refused.get(name)}, got {code}")
+    for name in want["flatten_refuses"]:
+        actual = run(adapter, "flatten", directory / name)
+        if not actual.returncode or json.loads(actual.stderr)["code"] != want["code"]:
+            raise AssertionError(f"{name}: expected {want['code']} at flatten")
+
+
 def check_reaction_mounts(adapter):
     cases = json.loads((REACTION_MOUNTS / "expected.json").read_bytes())
     command = ("rewrite-templates", "--emitted", "--document")
@@ -562,6 +579,7 @@ def main():
     checks = {
         "coupling transform using mounted receiver operators": check_mounted_transform,
         "`where` on a name its node binds": check_bound_name_constraint,
+        "variables a loop captures": check_captured_free_names,
         "top-level reaction mounts": check_reaction_mounts,
         "conflict between forwarded mount axes": check_forwarded_axis_conflict,
         "shared body DAG": check_shared_bodies,

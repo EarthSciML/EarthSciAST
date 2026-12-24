@@ -48,35 +48,60 @@ pub(super) struct LoopScopes {
 impl LoopScopes {
     pub(super) fn of(tree: &Sv, bv: Option<&BodyView>) -> Self {
         let mut scopes = Self::default();
-        let none = scopes.none.clone();
-        scopes.walk(tree, &none, bv);
+        visit_nodes_in_loops(tree, &LoopSymbols::default(), bv, &mut |node, _, bound| {
+            if !bound.is_empty() {
+                scopes.below.insert(node, bound.clone());
+            }
+        });
         scopes
     }
 
     pub(super) fn at(&self, node: &Sv) -> &LoopSymbols {
         self.below.get(node).unwrap_or(&self.none)
     }
+}
 
-    fn walk(&mut self, node: &Sv, bound: &LoopSymbols, bv: Option<&BodyView>) {
-        match &**node {
-            SNode::Arr(items) => items.iter().for_each(|v| self.walk(v, bound, bv)),
-            SNode::Obj(fields) => {
-                if !bound.is_empty() {
-                    self.below.insert(node, bound.clone());
-                }
-                let inner = names_bound_in(fields, bound, bv);
-                for (k, v) in fields {
-                    match obj_get(fields, "lhs").map(|lhs| &**lhs) {
-                        // A `faq` on the left-hand side of an equation binds its
-                        // symbols over the right-hand side too (esm-spec §4.3).
-                        Some(SNode::Obj(lhs)) if k == "rhs" => {
-                            self.walk(v, &names_bound_in(lhs, &inner, bv), bv);
-                        }
-                        _ => self.walk(v, &inner, bv),
+/// Call `f` on the fields of each object of `tree` with the loop symbols in
+/// scope there.
+pub(super) fn visit_in_loops(
+    tree: &Sv,
+    bv: Option<&BodyView>,
+    f: &mut impl FnMut(&[(String, Sv)], &LoopSymbols),
+) {
+    visit_nodes_in_loops(
+        tree,
+        &LoopSymbols::default(),
+        bv,
+        &mut |_, fields, bound| f(fields, bound),
+    );
+}
+
+fn visit_nodes_in_loops(
+    node: &Sv,
+    bound: &LoopSymbols,
+    bv: Option<&BodyView>,
+    f: &mut impl FnMut(&Sv, &[(String, Sv)], &LoopSymbols),
+) {
+    match &**node {
+        SNode::Arr(items) => {
+            for v in items {
+                visit_nodes_in_loops(v, bound, bv, f);
+            }
+        }
+        SNode::Obj(fields) => {
+            f(node, fields, bound);
+            let inner = names_bound_in(fields, bound, bv);
+            for (k, v) in fields {
+                match obj_get(fields, "lhs").map(|lhs| &**lhs) {
+                    // A `faq` on the left-hand side of an equation binds its
+                    // symbols over the right-hand side too (esm-spec §4.3).
+                    Some(SNode::Obj(lhs)) if k == "rhs" => {
+                        visit_nodes_in_loops(v, &names_bound_in(lhs, &inner, bv), bv, f);
                     }
+                    _ => visit_nodes_in_loops(v, &inner, bv, f),
                 }
             }
-            _ => {}
         }
+        _ => {}
     }
 }

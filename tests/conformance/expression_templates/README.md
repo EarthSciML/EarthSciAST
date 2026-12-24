@@ -137,6 +137,31 @@ What a component does not change:
   a coupling transform into a mounted component meets the mounted file's own rules
   (§10.4), at any depth and when that file only imports them.
 
+### `captured_free_name/` (expected.json, `operator_free_name_captured`)
+
+A loop around a call may not bind a variable that the body of the called
+definition reads (esm-spec §9.6.3 constraint 5, "Captured names"): the expansion
+would read the loop index. In these documents a variable `z` is declared where
+the call stands, the body of `f(p)` spells `z`, and a loop over `z` is around
+the call.
+
+- `by_name`, `by_operator`, `rule_fires`: the three ways a call is written.
+  `rule_with_a_name_as_body` is a rule whose whole body is the variable's name.
+- `left_hand_loop`: the loop is that of a `faq` on the left-hand side.
+- `nested`, `loop_in_outer_body`, `loop_named_by_parameter`: the call is in the
+  body of another definition, and the loop is around the call of that
+  definition, in its body, or in its body with its name given by a parameter.
+- `subsystem`, `mounted_component` (mounts `mounted_caller.esm`): the variable is
+  that of the component where the call stands.
+- `transform`, `transform_mounted` (mounts `receiver.esm`), `transform_library`
+  (uses `library.esm`): coupling transforms, read where the entry's `to` is. A
+  library's is refused at flatten.
+- `caller_loop` is valid: no variable has the name of the loop index the body
+  reads, or the call stands beside the loop. A flatten golden pins it.
+
+`expected.json` lists the documents refused at load, refused at flatten, and
+valid.
+
 ### `scalar_field_param/` (expanded.esm)
 
 Scalar-field template-parameter substitution (esm-spec §9.6.1 / §9.6.3

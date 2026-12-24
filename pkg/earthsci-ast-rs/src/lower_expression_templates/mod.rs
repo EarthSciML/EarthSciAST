@@ -42,6 +42,7 @@ pub type ExpressionTemplateError = crate::diagnostic::DiagnosticError;
 
 use crate::diagnostic::{codes, err};
 
+mod captured_names;
 mod emit;
 mod expand;
 mod instances;
@@ -51,6 +52,7 @@ mod mounts;
 mod refaware;
 mod rewrite;
 
+use captured_names::*;
 pub use emit::*;
 pub use expand::*;
 pub(crate) use instances::canonical_compact_value;

@@ -20,6 +20,7 @@ This module is the Python counterpart of ``pkg/earthsci-ast-ts/src/coupling-impo
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from .error_handling import (
@@ -446,20 +447,38 @@ def _expand_one(lib: Any, ref: str, bind: dict[str, str], esm_file: Any) -> list
     return expanded
 
 
+def _names_declared_beside(components: Mapping[str, Any], target: str) -> set[str]:
+    """The names declared by the component, or the subsystem of one, that owns
+    the scoped reference ``target``."""
+    owner: Any = None
+    for name in target.split(".")[:-1]:
+        inner = components.get(name)
+        if inner is None:
+            break
+        owner, components = inner, inner.subsystems
+    if owner is None:
+        return set()
+    if hasattr(owner, "variables"):
+        return set(owner.variables)
+    return {declared.name for declared in (*owner.species, *owner.parameters)}
+
+
 def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any) -> None:
     """Expand the definitions the transform of the bound library edge ``edge``
     references, those of the component that owns its ``to`` (esm-spec §10.4), as
     an authored edge's are at load. In place; ``index`` is its position in the
     expanded coupling."""
+    from .captured_names import CapturedNames
     from .lower_expression_templates import _expand_all, _variable_map_transforms
 
     registries = getattr(esm_file, "component_templates", None) or {}
     for _idx, entry, owner in _variable_map_transforms({"coupling": [edge]}):
         section = "models" if owner in esm_file.models else "reaction_systems"
         definitions = registries.get(f"{section}.{owner}") or {}
-        entry["transform"] = _expand_all(
-            entry["transform"], definitions, f"coupling[{index}].transform"
-        )
+        scope = f"coupling[{index}].transform"
+        declared = _names_declared_beside(getattr(esm_file, section), entry["to"])
+        CapturedNames(definitions).check(entry["transform"], declared, scope)
+        entry["transform"] = _expand_all(entry["transform"], definitions, scope)
 
 
 def expand_coupling_imports(

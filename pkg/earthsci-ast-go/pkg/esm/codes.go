@@ -143,6 +143,11 @@ const (
 	// rewrite while definitions of it are in scope and none takes the call's
 	// operand count (esm-spec §9.6.12 "Arity"). Load error.
 	codeOperatorArityMismatch = "operator_arity_mismatch"
+	// codeOperatorFreeNameCaptured: a loop around a call binds the name of a
+	// declared variable that the definition's body spells (esm-spec §9.6.3
+	// constraint 5). Load error, or a flatten error for the transform of a
+	// coupling library.
+	codeOperatorFreeNameCaptured = "operator_free_name_captured"
 	// codeOperatorDefinesCoreOp: a definition whose `defines`, written or
 	// inferred, is the name of a core operator (esm-spec §9.6.12 "Core names
 	// are reserved"). Load error.

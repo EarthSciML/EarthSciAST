@@ -450,19 +450,27 @@ end
         )
         @test _liftref_rates(doc, :native) == [10, 10]
     end
-    @testset "free name at calls with and without a shadowing loop" begin
-        doc = _liftref_mount(
+    @testset "a declared free name is refused at a call inside a loop of its name" begin
+        level(loop) = _liftref_mount(
             Dict("level" => Dict("params" => [], "body" => _liftref_op("+", "k", _liftref_op("index", "q", 1)))),
-            Dict(
-                "q" => q, "k" => Dict("type" => "parameter", "default" => 10.0),
-                "other" => Dict("type" => "unknown"), "u" => state
-            ),
+            Dict("q" => q, "k" => Dict("type" => "parameter", "default" => 10.0), "u" => state),
             [
-                Dict("lhs" => "other", "rhs" => _liftref_call("level")),
-                Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_op("+", _liftref_call("level"), "other"))),
+                Dict(
+                    "lhs" => rate, "rhs" => merge(
+                        _liftref_faq(_liftref_op("+", _liftref_call("level"), loop)),
+                        Dict("output_idx" => [loop], "ranges" => Dict(loop => Dict("from" => "lev")))
+                    )
+                ),
             ]
         )
-        @test _liftref_rates(doc, :native) == repeat([31, 32, 33]; inner = 2)
+        @test _liftref_rates(level("j"), :native) == repeat([21, 22, 23]; inner = 2)
+        err = try
+            level("k")
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.ExpressionTemplateError
+        @test err.code == "operator_free_name_captured"
     end
     @testset "closing a caller loop preserves a nested reduction index" begin
         reduction = merge(
@@ -470,7 +478,7 @@ end
         )
         doc = _liftref_mount(
             Dict("helper" => Dict("params" => [], "body" => _liftref_op("+", "k", reduction))),
-            Dict("k" => q, "u" => state),
+            Dict("u" => state),
             [Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_call("helper")))]
         )
         @test _liftref_rates(doc, :native) == repeat([4, 5, 6]; inner = 2)
@@ -512,7 +520,7 @@ end
         @test EarthSciAST._unround_bound_subscript(sub, rc) === sub
         @test EarthSciAST._unround_bound_subscript(rounded(EarthSciAST.IntExpr(3)), rc) == EarthSciAST.IntExpr(3)
     end
-    @testset "a column profile reads its caller's shadowing loop" begin
+    @testset "a column profile reads its caller's loop" begin
         profile = _liftref_faq(1)
         profile["output_idx"] = ["j"]
         profile["ranges"] = Dict("j" => Dict("from" => "lev"))
@@ -528,7 +536,7 @@ end
                 "profile" => Dict("params" => ["a"], "body" => profile),
                 "sample" => Dict("params" => ["a"], "body" => reduction),
             ),
-            Dict("q" => q, "k" => Dict("type" => "parameter", "default" => 7.0), "u" => Dict("type" => "unknown", "default" => 0.0)),
+            Dict("q" => q, "u" => Dict("type" => "unknown", "default" => 0.0)),
             [Dict("lhs" => rate, "rhs" => _liftref_call("sample"; a = "q"))]
         )
         @test _liftref_rates(doc, :native) == [23, 23]

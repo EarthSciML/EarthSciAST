@@ -17835,6 +17835,245 @@
       "lifted_shapes": {}
     },
     {
+      "id": "captured_free_name_caller_loop",
+      "tier": "captured_free_name",
+      "fixture": "conformance/expression_templates/captured_free_name/caller_loop.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "M.z",
+          "role": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.s",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.S.b",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M.S"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.direct",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.through",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.bound",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.apart",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.S.w",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M.S"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 5,
+      "equations": [
+        {
+          "lhs": "M.direct",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["kn"], "expr": {"op": "+", "args": [{"op": "index", "args": ["M.a", "kn"]}, "kn"]}, "ranges": {"kn": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["kn"], "expr": {"op": "+", "args": [{"op": "index", "args": ["M.a", "kn"]}, "kn"]}, "ranges": {"kn": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.through",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["kn"], "expr": {"op": "*", "args": [2, {"op": "+", "args": [{"op": "index", "args": ["M.a", "kn"]}, "kn"]}]}, "ranges": {"kn": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["kn"], "expr": {"op": "*", "args": [2, {"op": "+", "args": [{"op": "index", "args": ["M.a", "kn"]}, "kn"]}]}, "ranges": {"kn": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.bound",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["z"], "expr": {"op": "*", "args": [2, "z"]}, "ranges": {"z": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["z"], "expr": {"op": "*", "args": [2, "z"]}, "ranges": {"z": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.apart",
+          "rhs": {"op": "+", "args": [{"op": "+", "args": [{"op": "sin", "args": [{"op": "index", "args": ["M.z", 1]}]}, "M.s"]}, {"op": "faq", "args": [], "output_idx": [], "expr": "z", "ranges": {"z": {"from": "cells"}}}]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "+", "args": [{"op": "sin", "args": [{"op": "index", "args": ["M.z", 1]}]}, "M.s"]}, {"op": "faq", "args": [], "output_idx": [], "expr": "z", "ranges": {"z": {"from": "cells"}}}]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.S.w",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["z"], "expr": {"op": "*", "args": ["M.S.b", "z"]}, "ranges": {"z": {"from": "cells"}}},
+          "source_system": "M.S",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["z"], "expr": {"op": "*", "args": ["M.S.b", "z"]}, "ranges": {"z": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M.S"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "layer",
+        "twice",
+        "double",
+        "f",
+        "level"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "advection_reaction_loaded_ic_bc",
       "tier": "field_ics",
       "fixture": "valid/advection_reaction_loaded_ic_bc.esm",

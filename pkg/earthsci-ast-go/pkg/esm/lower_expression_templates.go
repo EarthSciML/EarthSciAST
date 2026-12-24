@@ -698,7 +698,7 @@ type loopScopes map[uintptr]nameSet
 // loopScopes is loopSymbolsInScope for a component where a `where` can read
 // them, nil for any other.
 func (L *lowering) loopScopes(tree any, bv *bodyView) loopScopes {
-	if !L.constrained {
+	if !L.constrained && len(L.leafBodies) == 0 {
 		return nil
 	}
 	return loopSymbolsInScope(tree, bv)
@@ -710,6 +710,17 @@ func (L *lowering) loopScopes(tree any, bv *bodyView) loopScopes {
 // `_loop_symbols_in_scope`.
 func loopSymbolsInScope(tree any, bv *bodyView) loopScopes {
 	scopes := loopScopes{}
+	visitInLoops(tree, bv, func(n map[string]any, bound nameSet) {
+		if len(bound) > 0 {
+			scopes[mapPtr(n)] = bound
+		}
+	})
+	return scopes
+}
+
+// visitInLoops calls fn on each object of `tree` with the loop symbols in scope
+// there.
+func visitInLoops(tree any, bv *bodyView, fn func(n map[string]any, bound nameSet)) {
 	var walk func(x any, bound nameSet)
 	walk = func(x any, bound nameSet) {
 		switch n := x.(type) {
@@ -718,9 +729,7 @@ func loopSymbolsInScope(tree any, bv *bodyView) loopScopes {
 				walk(c, bound)
 			}
 		case map[string]any:
-			if len(bound) > 0 {
-				scopes[mapPtr(n)] = bound
-			}
+			fn(n, bound)
 			inner := namesBoundIn(n, bound, bv)
 			for k, c := range n {
 				if lhs, ok := n["lhs"].(map[string]any); ok && k == "rhs" {
@@ -732,7 +741,6 @@ func loopSymbolsInScope(tree any, bv *bodyView) loopScopes {
 		}
 	}
 	walk(tree, nil)
-	return scopes
 }
 
 // componentShapeEnv is the static shape environment of one component: every
@@ -1052,6 +1060,8 @@ type lowering struct {
 	// constrained reports whether any definition carries a `where`. Without
 	// one, declarations and the loop symbols that shadow them do not matter.
 	constrained bool
+	// leafBodies are the variables whose bare name is the body of a definition.
+	leafBodies nameSet
 	// at builds the context with the given path and home. It is nil when every
 	// site below the component resolves alike.
 	at    func(path, home string) (*lowering, error)
@@ -1134,13 +1144,17 @@ func (bv *bodyView) isParam(s string) bool {
 // (esm-spec §9.6.3 constraint 7): a reference to the rule bound to what the
 // match captured, a parameter the match never bound being bound to its own
 // name. A rule whose body is a single leaf writes the leaf (for one of its
-// parameters, what that parameter bound): there is no body to share. Mirrors
-// the Julia `_rule_reference`.
-func ruleReference(rule *matchRule, captured map[string]any) any {
+// parameters, what that parameter bound): there is no body to share. `keepLeaf`
+// writes the reference all the same, for the check of captured names
+// (capturedNames). Mirrors the Julia `_rule_reference`.
+func ruleReference(rule *matchRule, captured map[string]any, keepLeaf bool) any {
 	switch body := rule.body.(type) {
 	case map[string]any, []any:
 		_ = body
 	case string:
+		if keepLeaf {
+			break
+		}
 		if _, isParam := rule.params[body]; isParam {
 			if v, ok := captured[body]; ok {
 				return v
@@ -1165,6 +1179,22 @@ func ruleReference(rule *matchRule, captured map[string]any) any {
 		"name":     rule.name,
 		"bindings": b,
 	}
+}
+
+// capturesLeafBody reports whether the body of `rule` is just the name of a
+// variable, and a loop around the fired node may bind that name (`bound`, where
+// the body `bv` views may give a loop its name by a parameter).
+func (L *lowering) capturesLeafBody(rule *matchRule, bv *bodyView, bound nameSet) bool {
+	name, _ := rule.body.(string)
+	if _, isParam := rule.params[name]; isParam || !L.leafBodies[name] {
+		return false
+	}
+	for loop := range bound {
+		if loop == name || bv.isParam(loop) {
+			return true
+		}
+	}
+	return false
 }
 
 // rewriteMemo memoizes one rewritePass over a (possibly structurally shared)
@@ -1253,7 +1283,7 @@ func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, sc
 		}
 		if rule, bindings := selectDefinition(L, n, op, bv, scopes[key]); rule != nil {
 			*last = rule.name
-			r := ruleReference(rule, bindings)
+			r := ruleReference(rule, bindings, L.capturesLeafBody(rule, bv, scopes[key]))
 			if rm, ok := r.(map[string]any); ok && isApplyMap(rm) {
 				L.setDepth(rm, pass)
 			}
@@ -1832,7 +1862,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			if orders != nil {
 				order = orders["/"+kind+"/"+cname+"/operators"]
 			}
-			constrained := anyWhere(tplMap)
+			constrained, leaves := anyWhere(tplMap), leafBodies(tplMap, compObj)
 			byPath := map[[2]string]*lowering{}
 			depth := map[uintptr]depthRec{}
 			var at func(path, home string) (*lowering, error)
@@ -1849,6 +1879,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 				// references a firing wrote.
 				Lp.enums, Lp.scope, Lp.depth = enums, cscope, depth
 				Lp.mounted, Lp.path, Lp.at, Lp.constrained = mounted, path, at, constrained
+				Lp.leafBodies = leaves
 				Lp.shapeEnv = componentShapeEnv(subsystemAt(compObj, path))
 				byPath[key] = Lp
 				return Lp, nil
@@ -1942,6 +1973,16 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 		// transforms it receives, and in the bodies its references reach.
 		if err := checkComponentArity(cl.comp, cl.L, cl.transforms, instances); err != nil {
 			return err
+		}
+		captures := newCapturedNames(cl.L.named)
+		if err := captures.checkComponent(cl.comp, cl.L.scope); err != nil {
+			return err
+		}
+		for _, entry := range cl.transforms {
+			declared := declaredNames(subsystemAt(cl.comp, transformSubsystem(entry)))
+			if err := captures.check(entry["transform"], declared, cl.L.scope+" coupling transform"); err != nil {
+				return err
+			}
 		}
 		markSubsystemOwned(cl.comp, cl.L)
 	}

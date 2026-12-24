@@ -101,6 +101,7 @@ import {
   substituteBindings,
   withDefines,
 } from './operator-definitions.js'
+import { CapturedNames, declaredNames, namesDeclaredBelow } from './captured-names.js'
 import {
   JSON_DESCEND,
   canonicalCompact,
@@ -964,10 +965,28 @@ interface Lowering {
   scope: string
   depth: Map<object, number>
   /**
-   * {@link loopSymbolsInScope}, or no scopes where no definition carries a
-   * `where` to read them.
+   * {@link loopSymbolsInScope}, or no scopes where nothing reads them: no
+   * definition carries a `where`, and `leafBodies` is empty.
    */
   loopScopes: typeof loopSymbolsInScope
+  /** The variables whose bare name is the body of a definition. */
+  leafBodies: ReadonlySet<string>
+}
+
+/**
+ * Whether the body of `rule` is just the name of a variable, and a loop around
+ * the fired node may bind that name (`bound`, where the body `bv` views may give
+ * a loop its name by a parameter).
+ */
+function capturesLeafBody(
+  L: Lowering,
+  rule: MatchRule,
+  bv: BodyView | undefined,
+  bound: LoopSymbols,
+): boolean {
+  const name = rule.body
+  if (typeof name !== 'string' || !L.leafBodies.has(name) || rule.params.has(name)) return false
+  return [...bound].some((loop) => loop === name || bv?.params.has(loop) === true)
 }
 
 /**
@@ -975,12 +994,13 @@ interface Lowering {
  * constraint 7): a reference to the rule bound to what the match captured, a
  * parameter the match never bound being bound to its own name. A rule whose
  * body is a single leaf writes the leaf (for one of its parameters, what that
- * parameter bound): there is no body to share.
+ * parameter bound): there is no body to share. `keepLeaf` writes the reference
+ * all the same, for the check of captured names ({@link CapturedNames}).
  */
-function ruleReference(rule: MatchRule, captured: Record<string, Json>): Json {
+function ruleReference(rule: MatchRule, captured: Record<string, Json>, keepLeaf: boolean): Json {
   const body = rule.body
   const has = (p: string): boolean => Object.prototype.hasOwnProperty.call(captured, p)
-  if (!isObject(body) && !Array.isArray(body)) {
+  if (!keepLeaf && !isObject(body) && !Array.isArray(body)) {
     if (typeof body === 'string' && rule.params.has(body)) return has(body) ? captured[body] : body
     return body
   }
@@ -1028,7 +1048,8 @@ function rewritePass(
     if (win !== null) {
       last.name = win.rule.name
       changed = true
-      const r = ruleReference(win.rule, win.bindings)
+      const keepLeaf = capturesLeafBody(L, win.rule, bv, scopes.get(n) ?? NO_LOOPS)
+      const r = ruleReference(win.rule, win.bindings, keepLeaf)
       if (isApplyNode(r)) L.depth.set(r, pass)
       return r
     }
@@ -1915,7 +1936,7 @@ function bodyLowering(L: Lowering, name: string): { at: Lowering; owner: string 
 }
 
 /** The subsystem of `comp` at the dotted `path` (`''` = `comp`). */
-function subsystemAt(
+export function subsystemAt(
   comp: Record<string, unknown>,
   path: string,
 ): Record<string, unknown> | undefined {
@@ -1928,7 +1949,7 @@ function subsystemAt(
 }
 
 /** The subsystem path, below the receiving component, of the variable a coupling entry writes. */
-function writtenSubsystem(to: string): string {
+export function writtenSubsystem(to: string): string {
   return to.split('.').slice(1, -1).join('.')
 }
 
@@ -2305,6 +2326,12 @@ export function lowerExpressionTemplates<T extends object>(
     const constrained = [...ctx.matchRules, ...[...ctx.callRules.values()].flat()].some(
       (rule) => rule.whereConstraint !== null,
     )
+    const declared = namesDeclaredBelow(comp)
+    const leafBodies = new Set(
+      Object.values(ctx.templates)
+        .map(({ body }) => body)
+        .filter((body): body is string => typeof body === 'string' && declared.has(body)),
+    )
     const L: Lowering = {
       named: ctx.templates,
       matchRules: [],
@@ -2328,7 +2355,8 @@ export function lowerExpressionTemplates<T extends object>(
       enums,
       scope: cscope,
       depth: new Map(),
-      loopScopes: constrained ? loopSymbolsInScope : () => new Map(),
+      loopScopes: constrained || leafBodies.size > 0 ? loopSymbolsInScope : () => new Map(),
+      leafBodies,
     }
     Object.assign(L, loweringAt(L, ''))
     L.scoped.at.set('\x1f', L)
@@ -2398,6 +2426,15 @@ export function lowerExpressionTemplates<T extends object>(
       for (const r of instances.sort((a, b) => compareUtf8(a.name, b.name))) {
         checkCallArity(r.body, r.at, `${L.scope}.operators.${r.name}`)
       }
+    }
+    const captures = new CapturedNames(L.named)
+    mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
+      captures.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)
+      return node
+    })
+    for (const { entry, at } of transforms) {
+      const declared = declaredNames(subsystemAt(comp, at))
+      captures.check(entry.transform, declared, `${L.scope} coupling transform`)
     }
     markSubsystemOwned(comp, L)
   }

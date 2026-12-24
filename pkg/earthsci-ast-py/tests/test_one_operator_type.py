@@ -18,7 +18,7 @@ import warnings
 import pytest
 from conftest import CONFORMANCE_DIR
 
-from earthsci_ast import load_path, validate
+from earthsci_ast import flatten, load_path, validate, validate_path
 from earthsci_ast.error_handling import ERROR_CODE_ALIASES, ERROR_CODES, canonical_error_code
 from earthsci_ast.lower_expression_templates import (
     Expand,
@@ -138,6 +138,28 @@ def test_load_errors_by_code(case, fixture, error):
     with open(_p(case, error), encoding="utf-8") as f:
         want = json.load(f)["code"]
     assert _code(lambda: load_path(_p(case, fixture))) == want
+
+
+def test_a_loop_may_not_capture_a_variable_a_called_body_reads():
+    """esm-spec §9.6.3 constraint 5, "Captured names"."""
+    with open(_p("captured_free_name", "expected.json"), encoding="utf-8") as f:
+        want = json.load(f)
+    for name in want["load_refuses"]:
+        path = _p("captured_free_name", name)
+        assert _code(lambda path=path: load_path(path)) == want["code"], name
+        report = validate_path(path)
+        assert not report.is_valid, name
+        assert any(want["code"] in e.message for e in report.schema_errors), name
+    for name in want["flatten_refuses"]:
+        file = load_path(_p("captured_free_name", name))
+        assert _code(lambda file=file: flatten(file)) == want["code"], name
+    for name in want["valid"]:
+        flatten(load_path(_p("captured_free_name", name)))
+
+
+def test_the_capture_refusal_names_the_definition_and_the_variable():
+    with pytest.raises(ValueError, match="definition 'f' reads the variable 'z'.* loop over 'z'"):
+        load_path(_p("captured_free_name", "by_name.esm"))
 
 
 def test_defines_core_op_names_the_definition_and_the_core_op():

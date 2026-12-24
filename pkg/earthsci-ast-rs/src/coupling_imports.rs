@@ -19,7 +19,7 @@
 //! stable §10.11 codes so they are machine-checkable across bindings.
 
 use crate::diagnostic::{DiagnosticError, codes, err};
-use crate::types::{CouplingEntry, EsmFile, ExpressionNode};
+use crate::types::{CouplingEntry, EsmFile, ExpressionNode, HasSubsystems};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -635,7 +635,7 @@ fn expand_one(
 fn check_transform_definitions(edge: &Value, file: &EsmFile) -> Result<(), DiagnosticError> {
     let coupling =
         serde_json::Map::from_iter([("coupling".to_string(), Value::Array(vec![edge.clone()]))]);
-    for (_, owner, _, transform) in
+    for (_, owner, to, transform) in
         crate::lower_expression_templates::variable_map_transforms(&coupling)
     {
         let section = match &file.models {
@@ -649,10 +649,31 @@ fn check_transform_definitions(edge: &Value, file: &EsmFile) -> Result<(), Diagn
         crate::lower_expression_templates::check_definition_references(
             transform,
             definitions,
+            &names_declared_beside(file, owner, to),
             &format!("{owner} coupling transform"),
         )?;
     }
     Ok(())
+}
+
+/// The names declared by the subsystem of the component `owner` of `file`, or the
+/// component itself, that owns the scoped reference `to`.
+fn names_declared_beside(file: &EsmFile, owner: &str, to: &str) -> HashSet<String> {
+    let subsystem = crate::lower_expression_templates::written_subsystem(to);
+    let path: Vec<&str> = subsystem.split('.').filter(|s| !s.is_empty()).collect();
+    if let Some(model) = file.models.as_ref().and_then(|m| m.get(owner)) {
+        let model = model.inline_subsystem_at(&path);
+        return model.map_or_else(HashSet::new, |m| m.variables.keys().cloned().collect());
+    }
+    let system = file.reaction_systems.as_ref().and_then(|m| m.get(owner));
+    let system = system.and_then(|s| s.inline_subsystem_at(&path));
+    system.map_or_else(HashSet::new, |s| {
+        s.species
+            .keys()
+            .chain(s.parameters.keys())
+            .cloned()
+            .collect()
+    })
 }
 
 /// Resolve a `bind` value as a component path (esm-spec §10.10.1) — a system or

@@ -79,6 +79,8 @@ private structure Scope where
   rules : List Rule
   arities : DefinitionArities
   shapes : ShapeEnv
+  /-- The variables, species and parameters of the component. -/
+  declared : List String := []
   independent : String
   enums : Json
   rewriteMatches : Bool := true
@@ -137,13 +139,84 @@ private def bindingShape (scope : Scope) (arguments : Arguments) (shadowed : Lis
 private def Arguments.params (arguments : Arguments) : List String :=
   arguments.instanceArgs.map Prod.fst
 
-/-- `tree` rewritten to its fixpoint, with the symbols `shadowed` bound around it. -/
-private def lowerTree (scope : Scope) (arguments : Arguments) (shadowed : List String)
+/-- The key columns and envelope factors one `join` clause names. -/
+private def joinNames (clause : Json) : List String :=
+  let names := fun value => ((value.bind strings).getD [])
+  let columns := match field clause "on" with
+    | some (.arr pairs) => pairs.flatMap fun pair => names (some pair)
+    | _ => []
+  let overlap := (field clause "overlap").getD .null
+  columns ++ names (field overlap "src_env") ++ names (field overlap "tgt_env")
+
+/-- The names an expression reads and does not bind itself. A binding value of a
+nested reference is a read. -/
+private partial def freeNames : Json → List String
+  | .str name => [name]
+  | tree@(.obj entries) =>
+    if (field tree "op").isNone then [] else
+      let read := entries.flatMap fun (key, value) => match key, value with
+        | "args", .arr items | "values", .arr items => items.flatMap freeNames
+        | "bindings", .obj items => items.flatMap (freeNames ·.2)
+        | "ranges", .obj items => items.flatMap fun
+          | (_, .arr bounds) => bounds.flatMap freeNames
+          | _ => []
+        | "join", .arr clauses => clauses.flatMap joinNames
+        | _, _ => if ["expr", "filter", "key", "lower", "upper", "values"].contains key then freeNames value else []
+      let bound := loopNames entries
+      read.filter (!bound.contains ·)
+  | _ => []
+
+/-- Refuse a use of `rule` when a symbol of `loops`, those bound around the use,
+is a declared variable that `body` spells (§9.6.3 constraint 5). -/
+private def checkCapturedNames (scope : Scope) (loops : List String) (rule : Rule) (body : Json) :
+    Except Failure Unit := do
+  let captured := loops.filter scope.declared.contains
+  if captured.isEmpty then return
+  if let some name := (freeNames body).find? fun name => captured.contains name && !rule.params.contains name then
+    throw ⟨"operator_free_name_captured",
+      s!"the body of definition '{rule.name}' reads the variable '{name}', and a loop over '{name}' is around the call"⟩
+
+/-- The symbols of `loops`, bound by nodes of a body, as they read where the body
+is used: a parameter names the loop its argument spells. -/
+private def Arguments.loops (arguments : Arguments) (loops : List String) : List String :=
+  loops.map fun symbol => match (arguments.instanceArgs.lookup symbol).bind (·.literal) with
+    | some (.str name) => name
+    | _ => symbol
+
+/-- `checkCapturedNames` for the rules whose body is just a variable name. A
+firing writes that name, not a reference, so `tree` is rewritten once more with
+bodies that leave a reference. -/
+private partial def checkNamedBodies (scope : Scope) (arguments : Arguments) (shadowed around : List String)
+    (tree : Json) (depth : Nat) : Except Failure Unit := do
+  let isNamed (rule : Rule) := match rule.body with
+    | .str name => scope.declared.contains name && !rule.params.contains name
+    | _ => false
+  if !scope.rules.any isNamed then return
+  let rules := scope.rules.map fun rule => if isNamed rule then { rule with body := .arr [rule.body] } else rule
+  let .ok lowered := rewriteTrackedAt ⟨arguments.params, shadowed⟩ rules
+      (eligibleWithTime scope.independent scope.shapes arguments.instanceArgs) tree depth
+    | return
+  visit isNamed shadowed lowered.tree
+where
+  visit (isNamed : Rule → Bool) (shadowed : List String) : Json → Except Failure Unit
+    | .arr items => items.forM (visit isNamed shadowed)
+    | .obj entries => do
+      if let (some (.str "apply_operator"), some (.str name)) := (entries.lookup "op", entries.lookup "name") then
+        if let some rule := scope.rules.find? fun rule => rule.name == name && isNamed rule then
+          checkCapturedNames scope (arguments.loops shadowed ++ around) rule rule.body
+      let shadowed := loopNames entries arguments.params ++ shadowed
+      entries.forM fun (_, value) => visit isNamed shadowed value
+    | _ => pure ()
+
+/-- `tree` rewritten to its fixpoint, with the symbols `shadowed` bound around it,
+and `around` around the use of the body it is. -/
+private def lowerTree (scope : Scope) (arguments : Arguments) (shadowed around : List String)
     (tree : Json) (depth : Nat) (owner : String) : Except Failure RewriteResult := do
   unless scope.rewriteMatches do return ⟨tree, [], 0⟩
   let lowered ← (rewriteTrackedAt ⟨arguments.params, shadowed⟩ scope.rules
     (eligibleWithTime scope.independent scope.shapes arguments.instanceArgs) tree depth)
     |>.mapError fun error => ⟨"rewrite_rule_nonterminating", s!"{owner}: {error.rule} at {error.path}"⟩
+  checkNamedBodies scope arguments shadowed around tree depth
   (checkCallArities scope.arities lowered.tree).mapError fun error => ⟨error.code, error.detail⟩
   return lowered
 
@@ -195,6 +268,8 @@ private structure VisitKey where
   bindings : String
   depth : Nat
   remaining : Nat
+  /-- The variables whose names loops around the use bind. -/
+  loops : List String
   deriving BEq, Hashable
 
 private inductive Projection where
@@ -276,9 +351,11 @@ private partial def valueNames : Json → List String
 
 /-- Only the expanded and applied views substitute trees. The emitted view
 records the instance named by each reference for placement after every root is
-lowered. The applied view keeps with each expansion what §9.6.11 decides on. -/
+lowered. The applied view keeps with each expansion what §9.6.11 decides on.
+`shadowed` holds the loop symbols bound in `tree`'s own body, `around` those bound
+around the use of that body. -/
 private partial def expandTree (mode : Projection) (scope : Scope) (arguments : Arguments)
-    (origins : List Origin) (depth remaining : Nat) (shadowed path : List String) (tree : Json) :
+    (origins : List Origin) (depth remaining : Nat) (shadowed around path : List String) (tree : Json) :
     Expansion TreeView := do
   let materialize := mode == .expanded || mode == .applied
   let track := mode == .emitted
@@ -286,7 +363,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
   | .str name => return ⟨if materialize then (arguments.expanded.lookup name).getD tree else tree, []⟩
   | .arr xs =>
     let items ← xs.zipIdx.mapM fun (item, index) =>
-      expandTree mode scope arguments origins depth remaining shadowed (path ++ [toString index]) item
+      expandTree mode scope arguments origins depth remaining shadowed around (path ++ [toString index]) item
     return ⟨if materialize then .arr (items.map (·.tree)) else tree, items.flatMap (·.targets)⟩
   | .obj entries =>
     if let some (.str "apply_operator") := entries.lookup "op" then
@@ -304,7 +381,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
           { literal := bindingLiteral arguments value, shape := bindingShape scope arguments shadowed value }
         (param, argument)
       let views ← bindings.mapM fun (param, value) => do
-        return (param, ← expandTree mode scope arguments origins depth remaining shadowed
+        return (param, ← expandTree mode scope arguments origins depth remaining shadowed around
           (path ++ ["bindings", param]) value)
       let passed : Arguments := {
         instanceArgs, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
@@ -314,8 +391,10 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let active := (← get).active
       if active.contains currentInstance then
         throw ⟨"rewrite_rule_nonterminating", s!"{name}: rewriting needs the same definition instance"⟩
+      let loops := (arguments.loops shadowed ++ around).filter scope.declared.contains
+        |>.eraseDups.mergeSort fun a b => decide (a ≤ b)
       let key : Option VisitKey := if materialize then none else
-        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining⟩
+        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining, loops⟩
       if let some key := key then
         if (← get).completed.contains key then return ⟨tree, targets⟩
       let symbols := instanceArgs.filterMap fun (param, arg) =>
@@ -323,11 +402,12 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let body ← (LibraryEnums.lowerBody scope.enums rule.params symbols rule.body).mapError fun error =>
         (⟨error.code, s!"{name}: {error.detail}"⟩ : Failure)
       let within ← scope.within rule
-      let lowered ← lowerTree within passed [] body depth name
+      let lowered ← lowerTree within passed [] loops body depth name
+      checkCapturedNames scope loops rule lowered.tree
       let remaining + 1 := remaining
         | throw ⟨"operator_body_expansion_too_deep", name⟩
       modify fun state => { state with active := currentInstance :: active }
-      let view ← expandTree mode within passed lowered.origins depth remaining [] [] lowered.tree
+      let view ← expandTree mode within passed lowered.origins depth remaining [] loops [] lowered.tree
       modify fun state =>
         let completed := match key with
           | some key => state.completed.insert key
@@ -360,7 +440,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let children ← entries.mapM fun (key, value) => do
         if key == "attrs" then
           return (key, (⟨if materialize then substitute arguments.expanded value else value, []⟩ : TreeView))
-        return (key, ← expandTree mode scope arguments origins depth remaining shadowed (path ++ [key]) value)
+        return (key, ← expandTree mode scope arguments origins depth remaining shadowed around (path ++ [key]) value)
       return ⟨if materialize then .obj (children.map (fun (key, view) => (key, view.tree))) else tree,
         children.flatMap (·.2.targets)⟩
   | _ => return ⟨tree, []⟩
@@ -369,8 +449,8 @@ private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json)
     (shadowed : List String := []) : Expansion TreeView := do
   (references tree).forM fun ref => do
     let _ ← validateReference scope scope.mounts ref
-  let lowered ← lowerTree scope {} shadowed tree 0 "expression"
-  expandTree mode scope {} lowered.origins 0 maxRewritePasses shadowed [] lowered.tree
+  let lowered ← lowerTree scope {} shadowed [] tree 0 "expression"
+  expandTree mode scope {} lowered.origins 0 maxRewritePasses shadowed [] [] lowered.tree
 
 /-- The loop symbols the `faq` on an equation's left-hand side binds over the
 right-hand side (§4.3). -/
@@ -395,10 +475,12 @@ private def projectItems (scope : Scope) (component : Json) (mode : Projection)
       children.flatMap (·.2.targets)⟩ : TreeView)
   return (collection, ⟨.arr (views.map (·.tree)), views.flatMap (·.targets)⟩)
 
+private def declarations (component : Json) : Values :=
+  ["variables", "species", "parameters"].flatMap fun key => fields ((field component key).getD .null)
+
 private def shapes (component : Json) : ShapeEnv :=
-  (["variables", "species", "parameters"].flatMap fun key => fields ((field component key).getD .null))
-    |>.filterMap fun (name, declaration) =>
-      ((field declaration "shape").bind strings).map fun dims => (name, dims)
+  (declarations component).filterMap fun (name, declaration) =>
+    ((field declaration "shape").bind strings).map fun dims => (name, dims)
 
 private abbrev InstanceNames := Std.HashMap InstanceKey String
 private abbrev InstanceGroups := Std.HashMap String (List InstanceKey)
@@ -607,6 +689,7 @@ private def projectScope (document component : Json) (authored : Option Json)
   let rules ← readRules document component
   let scope ← Scope.withRules {
     rules := [], arities := {}, shapes := shapes component
+    declared := (declarations component).map Prod.fst
     independent := (Doc.docIndependentVariable document).getD "t"
     enums := (field document "enums").getD .null } rules
   LibraryEnums.checkBlock (".".intercalate path) scope.enums
