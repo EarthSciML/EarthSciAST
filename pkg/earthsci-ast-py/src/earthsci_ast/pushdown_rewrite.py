@@ -1513,7 +1513,7 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
 
 
 def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
-    from .structural_checks import _walk_expression_strings
+    from .expr_walk import iter_free_names
 
     if not isinstance(component, dict):
         return False
@@ -1525,10 +1525,7 @@ def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
         if "/tests[" in path:
             continue
         expanded = _pd_expand_for_detection(expr, templates)
-        refs = (
-            [expanded] if isinstance(expanded, str) else _walk_expression_strings(expanded, set())
-        )
-        if not compact.isdisjoint(refs):
+        if not compact.isdisjoint(iter_free_names(expanded, seen=set())):
             return True
     return any(
         _pd_scoped_read(sub, sites, compact) for sub in (component.get("subsystems") or {}).values()

@@ -1,13 +1,13 @@
-"""Regression tests for diagnostic name pins."""
+"""Regression tests for diagnostic name and reference pins."""
 
 import runpy
 import unittest
 from pathlib import Path
 
 
-check_pinned_names = runpy.run_path(
-    str(Path(__file__).with_name("compare-conformance-outputs.py"))
-)["_check_pinned_names"]
+_script = runpy.run_path(str(Path(__file__).with_name("compare-conformance-outputs.py")))
+check_pinned_names = _script["_check_pinned_names"]
+check_pinned_references = _script["_check_pinned_references"]
 
 
 class PinnedNameTests(unittest.TestCase):
@@ -26,6 +26,22 @@ class PinnedNameTests(unittest.TestCase):
                     ]
                 }
                 failures = check_pinned_names("test", "bound", pin, record)
+                self.assertEqual(len(failures), expected_failures)
+
+
+class PinnedReferenceTests(unittest.TestCase):
+    def test_details_carry_the_pinned_key_and_value(self):
+        finding = {"code": "unresolved_scoped_ref", "path": "/models/A/equations/0/rhs"}
+        pin = {"structural_errors": [{**finding, "details": {"variable": "B.k"}}]}
+        for details, expected_failures in [
+            ({"variable": "B.k", "equation_index": 0}, 0),
+            ({"reference": "B.k"}, 1),
+            ({"variable": "k"}, 1),
+            ({}, 1),
+        ]:
+            with self.subTest(details=details):
+                record = {"structural_errors": [{**finding, "details": details}]}
+                failures = check_pinned_references("test", "scoped", pin, record)
                 self.assertEqual(len(failures), expected_failures)
 
 

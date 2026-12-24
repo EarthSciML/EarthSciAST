@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1107,
+    "symbols": 1108,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 396,
       "typescript": 244,
       "python": 284,
       "rust": 468,
-      "go": 487
+      "go": 488
     },
     "by_tier": {
-      "extension": 778,
+      "extension": 779,
       "stable": 329
     }
   },
@@ -1393,6 +1393,14 @@
       "tier": "extension",
       "bindings": {
         "go": "CodeICSystemUnsolved"
+      }
+    },
+    {
+      "name": "code_index_set_size_negative",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeIndexSetSizeNegative"
       }
     },
     {

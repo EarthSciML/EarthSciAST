@@ -1,0 +1,165 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "UnitsNestedSubsystem",
+    "description": "Unit defects two subsystems below a clean top-level model, and one below a clean reaction system. Each is reported at the pointer of its own node, through every enclosing component (esm-spec §4.8.4)."
+  },
+  "models": {
+    "Outer": {
+      "variables": {
+        "length": {
+          "type": "parameter",
+          "units": "kg",
+          "default": 1,
+          "description": "same name as the nested length, in other units"
+        }
+      },
+      "equations": [],
+      "subsystems": {
+        "Middle": {
+          "variables": {},
+          "equations": [],
+          "subsystems": {
+            "Inner": {
+              "variables": {
+                "p_atm": {
+                  "type": "parameter",
+                  "units": "atm",
+                  "default": 1,
+                  "description": "pressure"
+                },
+                "p_pa": {
+                  "type": "unknown",
+                  "units": "Pa",
+                  "description": "p_atm in pascals, converted with the wrong factor (101325 is right)"
+                },
+                "R": {
+                  "type": "parameter",
+                  "units": "kcal/mol",
+                  "default": 8.314,
+                  "description": "gas constant whose units lack the temperature"
+                },
+                "T0": {
+                  "type": "parameter",
+                  "units": "K",
+                  "default": 25,
+                  "default_units": "degC",
+                  "description": "default in another unit than the declared one"
+                },
+                "length": {
+                  "type": "parameter",
+                  "units": "m",
+                  "default": 1,
+                  "description": "a length"
+                },
+                "mass": {
+                  "type": "unknown",
+                  "units": "kg",
+                  "description": "declared a mass, defined as a length"
+                }
+              },
+              "equations": [
+                {
+                  "lhs": "p_pa",
+                  "rhs": {
+                    "op": "*",
+                    "args": [
+                      50000,
+                      "p_atm"
+                    ]
+                  }
+                },
+                {
+                  "lhs": "mass",
+                  "rhs": "length"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "A": {
+          "units": "mol/m^3",
+          "default": 1,
+          "description": "reactant"
+        },
+        "B": {
+          "units": "mol/m^3",
+          "default": 1,
+          "description": "product"
+        }
+      },
+      "parameters": {
+        "k": {
+          "units": "1/s",
+          "default": 1,
+          "description": "rate constant"
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "A",
+              "stoichiometry": 1
+            }
+          ],
+          "products": [
+            {
+              "species": "B",
+              "stoichiometry": 1
+            }
+          ],
+          "rate": "k"
+        }
+      ],
+      "subsystems": {
+        "Slow": {
+          "species": {
+            "A": {
+              "units": "mol/m^3",
+              "default": 1,
+              "description": "reactant"
+            },
+            "B": {
+              "units": "mol/m^3",
+              "default": 1,
+              "description": "product"
+            }
+          },
+          "parameters": {
+            "k": {
+              "units": "m",
+              "default": 1,
+              "description": "rate constant"
+            }
+          },
+          "reactions": [
+            {
+              "id": "R1",
+              "substrates": [
+                {
+                  "species": "A",
+                  "stoichiometry": 1
+                }
+              ],
+              "products": [
+                {
+                  "species": "B",
+                  "stoichiometry": 1
+                }
+              ],
+              "rate": "k"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

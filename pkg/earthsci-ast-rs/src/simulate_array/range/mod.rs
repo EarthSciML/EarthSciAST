@@ -1150,7 +1150,7 @@ impl RhsProgram {
             .iter()
             .map(|(name, vs)| {
                 let v = blocks.var(name).expect("every state is in the layout");
-                let len = vs.shape.iter().product::<usize>().max(1);
+                let len = vs.shape.iter().product::<usize>();
                 (v.input, v.base, vs.flat_offset, len)
             })
             .collect();
@@ -1416,7 +1416,7 @@ impl RhsProgram {
                 TileInput::U => &mut u,
                 TileInput::Aux => &mut aux,
             };
-            let len = vs.shape.iter().product::<usize>().max(1);
+            let len = vs.shape.iter().product::<usize>();
             match default {
                 super::StateDefault::Scalar(Some(x)) => dst[v.base..v.base + len].fill(*x),
                 super::StateDefault::Scalar(None) => {}

@@ -297,7 +297,7 @@ impl StrippedConstructs {
     pub fn n_z(&self) -> usize {
         self.z_layout
             .iter()
-            .map(|b| b.shape.iter().product::<usize>().max(1))
+            .map(|b| b.shape.iter().product::<usize>())
             .sum()
     }
 
@@ -1033,7 +1033,7 @@ fn collect_algebraic(
             .and_then(|v| v.shape.clone())
             .unwrap_or_default();
         let shape = set_sizes(&sets, flat);
-        let len = shape.iter().product::<usize>().max(1);
+        let len = shape.iter().product::<usize>();
         out.z_layout.push(ZBlock {
             name,
             offset,
@@ -1156,7 +1156,7 @@ pub(crate) fn z_starting_values(
         .collect();
     let mut out = Vec::new();
     for b in z {
-        let len = b.shape.iter().product::<usize>().max(1);
+        let len = b.shape.iter().product::<usize>();
         let ic = flat
             .field_ics
             .iter()

@@ -71,6 +71,8 @@ fn pool() -> &'static Pool {
 }
 
 fn worker(pool: &'static Pool, share: usize, mut seen: u64) {
+    #[cfg(test)]
+    IN_TEST_POOL.set(TEST_POOL.get().is_some_and(|t| std::ptr::eq(t, pool)));
     loop {
         let mut spins = 0u32;
         let word = loop {
@@ -189,6 +191,13 @@ static TEST_POOL: OnceLock<Pool> = OnceLock::new();
 std::thread_local! {
     static USE_TEST_POOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DISPATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IN_TEST_POOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is a worker of the test pool ([`with_test_pool`]).
+#[cfg(test)]
+pub(super) fn in_test_pool() -> bool {
+    IN_TEST_POOL.get()
 }
 
 #[cfg(test)]

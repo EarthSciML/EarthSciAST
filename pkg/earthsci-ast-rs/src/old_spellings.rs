@@ -20,7 +20,7 @@
 use serde_json::{Map, Value};
 
 use crate::diagnostic::{DiagnosticError, codes, err};
-use crate::json_visit::JsonPath;
+use crate::json_visit::{JsonPath, pointer_token};
 
 /// Old field spelling → new.
 const DEPRECATED_FIELDS: [(&str, &str); 2] = [
@@ -116,10 +116,6 @@ impl OldSpellings {
         }
         out
     }
-}
-
-fn pointer_token(k: &str) -> String {
-    k.replace('~', "~0").replace('/', "~1")
 }
 
 /// Rename the key `old` of `node` to `new`, keeping its position. Both

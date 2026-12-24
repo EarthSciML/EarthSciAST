@@ -4602,7 +4602,9 @@ inspection's setup arrays and the trajectory replay above) fall back to a unique
 `.<name>` suffix match over the FLATTENED build, which spans every sibling
 component. So a binding MUST first require that the asserted component itself
 declares the name as an observed of its own — Rust's `observed_field` checks
-`model.variables` plus `Classification::is_observed`, Julia's `_observed_field`
+`model.variables` plus `Classification::is_observed`, or the coupled system's
+observeds under the component's own name (a `couple` `replacement` defines an
+unknown its component leaves open), Julia's `_observed_field`
 checks `observed_unknowns(model)`, and Python's assertion path now gates both of
 its sources the same way. Without that gate a model asserting a name it does not
 declare reads whichever sibling happens to declare it: a document where only
@@ -4620,7 +4622,8 @@ the new path still has to keep the build-materialized path right. The
 right-hand side is a per-cell CONSTANT, so `u(t) = i² + i·t` is integrated
 exactly by every pinned solver family and the goldens are integrator-independent
 to machine precision — a divergence in this category is a semantics divergence,
-never an integrator one.
+never an integrator one. A second fixture asserts array observeds that a `couple`
+`replacement` defines, one state-dependent and one state-free.
 
 Per-binding runners drive it and gate every assertion against BOTH the golden
 actual and the fixture's own declared `expected`: **Julia** —
@@ -5855,10 +5858,15 @@ per-binding runners:
   `faq` were the whole of `w_nested`) while Julia refused it with
   `E_TREEWALK_UNSUPPORTED_SHAPE` — a divergence window in the same class this
   section closes.
+* `fixtures/refuse_derivative_bare_subscript.esm` — `D(u[k]) ~ faq{k}(k)`. A
+  derivative is not a bare-index definition, so the right-hand `output_idx`
+  binds nothing on its left: `unbound_index_symbol`.
+* `fixtures/refuse_index_of_derivative.esm` — `index(D(u), k) ~ faq{k}(k)` likewise requires
+  `unbound_index_symbol`.
 
-The three refusal fixtures are listed under the manifest's `refusals` key, with
-the required `diagnostic` and the variable the message must name. All assert
-`5.0`, which an inventing binding could plausibly produce, so only the outcome
+These refusal fixtures are listed under the manifest's `refusals` key, with
+the required `diagnostic` and the variable the message must name. Each asserts
+a value an inventing binding could plausibly produce, so only the outcome
 separates a refusal from a wrong number.
 
 Measured before this section: **Julia** refused all three fixtures, the runnable
@@ -7129,7 +7137,8 @@ binding that got better is the one way a ratchet can run backwards.
 
 The optional Lean interpreter can score the scalar part of a fixture through
 `lean_assertion_exclusions`. This manifest field maps assertion variable names
-to reasons for excluding them from the Lean interpreter's coverage. The runner
+to reasons for excluding them from the Lean interpreter's coverage; the bare
+name of an array covers every assertion on one of its elements. The runner
 reports every such assertion by test ID and index. The complete fixture still
 runs through the ordinary binding adapters with the same golden.
 
@@ -8501,7 +8510,7 @@ A binding MUST NOT "fix" a rejection by editing the fixture.
 | f | The canonical subsystem-ref codes are **`unresolved_subsystem_ref`** and **`ambiguous_subsystem_ref`**. The older `ref_not_found` / `ref_ambiguous_system` spellings are RETIRED. `ref_*` was ambiguous across three distinct reference mechanisms (§4.7 subsystem refs, §9.7 definition imports, §10 coupling-library role edges); the chosen pair parallels the already-canonical `unresolved_scoped_ref`. | §4.7, §7.1 | `tests/invalid/subsystem_ref_not_found.esm`, `tests/invalid/subsystem_ref_ambiguous.esm` |
 | g | **Reference integrity applies to EVERY expression-bearing field**, not only `equations`. THIRTEEN fields carry an Expression and ELEVEN were unchecked in every binding: an undefined name in a parameter `update`'s `when` / `expression`, in `guesses`, in an `initialization_equations` RHS, in an event condition / trigger / affect RHS, in an assertion `reference`, in an `update.from`'s `unit_conversion`, or in a coupling connector `expression` / `transform` was INVISIBLE to all five. Within an Expression the walk must also descend `expr`/`filter`/`key`/`lower`/`upper`/`values`/`axes`/`bindings`, not just `args`. | §4.9.5 | `tests/invalid/undefined_variable_in_*.esm` (18), `tests/invalid/unresolved_scoped_ref_in_*.esm` (2) |
 | h | **A VALID fixture MUST be asserted `is_valid == true`, not merely round-tripped — and a valid fixture can NEVER, on its own, prove a checker checks anything.** Mutation-testing `tests/valid/units_registry_grammar.esm` (corrupt each observed variable in turn; every corruption still passed) exposed two distinct vacuities. In **Python**, nothing compared a variable's DECLARED units against the dimension its EXPRESSION computes, so the assertion was empty. In **TypeScript**, the valid-corpus conformance test only calls `load`/`emit` — `it.each(validFiles)('should round-trip …')` — and **never calls `validate()`**, so "it validates clean" meant "it was never validated". A valid fixture can only ever prove a checker does not FALSELY REJECT; proving it actually CHECKS requires an INVALID fixture whose sole defect is a violation of the rule. Every discriminator rule therefore needs BOTH halves. This is §9 ("Tests that assert nothing") reappearing inside the conformance harness itself. | §4.8, §9 | `tests/valid/units_registry_grammar.esm` (positive half), `tests/invalid/units_discriminator_*.esm` (9, negative half) |
-| i | **`details.variable` is the ONE spelling** for the offending name in a structural error's `details` object — NOT `variable_name`. Two spellings for one thing is the drift this audit exists to kill. `variable` is the incumbent (34 pins) and is what TS already emits. | §7.1 | `tests/invalid/expected_errors.json` |
+| i | **`details.variable` is the ONE spelling** for the offending name in a structural error's `details` object — NOT `variable_name`. Two spellings for one thing is the drift this audit exists to kill. `variable` is the incumbent (34 pins). This holds for a scoped reference inside any expression, `transform` and connector expressions included. The one exception is a coupling ENDPOINT (`from`, `to`, a `translate` entry, or an edge a `coupling_import` produces), which is `details.reference`: it is not a name in an expression. `scripts/compare-conformance-outputs.py` compares both keys against the pins of `undefined_variable` and `unresolved_scoped_ref`. | §7.1 | `tests/invalid/expected_errors.json` |
 | j | **Reference integrity needs the COMPLETE set of declaration sites, or (g) turns into false REJECTS.** Two sites are easy to miss, and the (g) sweep hit both. (1) **`coupling[i].config.callback_variables[j].name` IS a declaration site** — a callback injects those names into the target system, and `tests/coupling/callback_examples.esm` legitimately references them from `equations`; a checker that consults only `models[M].variables` falsely rejects it. (2) There are **NO bare/undeclared names**: a forcing delivered by the host at runtime MUST still be declared (`type: "discrete"` is the established spelling, §5.10.1). An undeclared forcing name is indistinguishable from a TYPO, which is precisely the false-negative (g) closes — so the escape hatch cannot survive (g) and had to go. `discrete_materialize_contraction.esm` used to carry `src` as a deliberately bare name; it now declares it, with no change to its cadence semantics. | §4.9.5, §5.10.1 | `tests/coupling/callback_examples.esm`, `tests/conformance/discrete_materialize/fixtures/discrete_materialize_contraction.esm` |
 
 ### 7.2 Error Message Format

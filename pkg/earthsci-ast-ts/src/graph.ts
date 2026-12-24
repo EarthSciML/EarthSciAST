@@ -614,7 +614,7 @@ export function graphVariableReferences(expr: Expr): Set<string> {
  * Index symbols BOUND by this node for its own body: a `faq` /
  * `faq`'s `ranges` keys and `output_idx` entries, and an `integral`'s `var`.
  *
- * Narrower than the validator's `collectIndexSymbols`, which also treats every
+ * Narrower than the validator's `indexSymbolsAt`, which also treats every
  * bare name in an `index(A, i, j)` position as bound. Those positions are
  * exactly where an aggregate's binders appear, and subtracting them HERE rather
  * than at the binding node would hide a real reference to a declared variable

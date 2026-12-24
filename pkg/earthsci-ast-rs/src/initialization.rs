@@ -362,7 +362,7 @@ pub(crate) fn document_over_determination(
             return None;
         }
         let ext = extents(name)?;
-        let n = ext.iter().product::<usize>().max(1);
+        let n = ext.iter().product::<usize>();
         let mut covered = vec![false; n];
         for eq in &model.equations {
             if let Some((u, rhs)) = explicit_form(eq)
@@ -625,7 +625,7 @@ impl InitSystem {
             let Some(ext) = state_extents(flat, target) else {
                 continue;
             };
-            let n: usize = ext.iter().product::<usize>().max(1);
+            let n: usize = ext.iter().product::<usize>();
             let mask = sys.explicit.entry(target.clone()).or_insert(vec![false; n]);
             mark_coverage(rhs, &ext, &size, mask);
             sys.extents.insert(target.clone(), ext);
@@ -665,7 +665,7 @@ impl InitSystem {
                 Some((u, _)) => faq_box(raw_value(u), &size).cells().unwrap_or_else(|| {
                     sys.extents
                         .get(u)
-                        .map_or(1, |e| e.iter().product::<usize>().max(1))
+                        .map_or(1, |e| e.iter().product::<usize>())
                 }),
                 None => faq_box(&eq.lhs, &size)
                     .cells()
@@ -734,7 +734,7 @@ impl InitSystem {
     fn extent(&self, w: &str) -> usize {
         self.extents
             .get(w)
-            .map_or(1, |e| e.iter().product::<usize>().max(1))
+            .map_or(1, |e| e.iter().product::<usize>())
     }
 
     /// The system under the supplied values (`supplied`: per state, the
@@ -1134,7 +1134,6 @@ fn union_size(flat: &FlattenedSystem, sides: &[&Expr]) -> usize {
     sets.iter()
         .map(|s| set_size(flat, s).unwrap_or(1))
         .product::<usize>()
-        .max(1)
 }
 
 #[cfg(test)]

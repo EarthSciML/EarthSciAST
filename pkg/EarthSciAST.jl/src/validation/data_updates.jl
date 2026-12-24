@@ -270,7 +270,7 @@ function _check_record_axes!(errors::Vector{StructuralError}, file::EsmFile)
         (iset.size === nothing || iset.size == 2) && continue
         _report!(
             errors, ERROR_CODES.RECORD_AXIS_INVALID,
-            "/index_sets/$name",
+            _pointer("", "index_sets", name),
             "Index set '$name' is a record axis (\"records\": true), so its " *
                 "size must be 2 (the record at or before the query time and the " *
                 "next); it is $(iset.size)",
@@ -391,7 +391,7 @@ function deprecated_records_per_sample_sites(file::EsmFile)::Vector{String}
         for (sname, src) in file.data_sources
             t = src.temporal
             (t !== nothing && t.records_per_sample !== nothing) || continue
-            push!(sites, "/data_sources/$sname/temporal/records_per_sample")
+            push!(sites, _pointer("", "data_sources", sname, "temporal", "records_per_sample"))
         end
     end
     _for_each_data_param(file) do _scope, name, var, declpath
@@ -400,7 +400,7 @@ function deprecated_records_per_sample_sites(file::EsmFile)::Vector{String}
         for (ri, rule) in enumerate(rules)
             (rule.from !== nothing && rule.from.records_per_sample !== nothing) || continue
             push!(
-                sites, _update_rule_path("$declpath/$name", rules, ri) *
+                sites, _update_rule_path(_pointer(declpath, name), rules, ri) *
                     "/from/records_per_sample"
             )
         end
