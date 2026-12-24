@@ -747,7 +747,7 @@ function _build_compile_evaluator(
         _range_lanes_memoized(_range_spec_now()) do
             _build_discrete_materializer!(
                 materialize_out, cls.discrete_vars, parts.discrete_defs, split.resolved,
-                state_scope, p, n_states
+                state_scope, layout.p, n_states
             )
     end
 

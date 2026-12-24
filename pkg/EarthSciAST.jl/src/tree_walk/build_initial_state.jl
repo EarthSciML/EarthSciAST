@@ -733,7 +733,7 @@ end
 # the equations set: each now has a starting value (esm-spec §11.4).
 function _seed_faq_init_u0!(
         u0::Vector{Float64}, init_equations::Vector{Equation},
-        initial_conditions::AbstractDict, state_cs::_CompileScope, p::Union{Nothing, NamedTuple};
+        initial_conditions::AbstractDict, state_cs::_CompileScope, @nospecialize(p::Union{Nothing, NamedTuple});
         skip_slots::Set{Int} = Set{Int}(), t0::Float64 = 0.0,
         ic_seeds::Base.IdSet{Equation} = Base.IdSet{Equation}(),
         ic_scope::_CompileScope = state_cs
