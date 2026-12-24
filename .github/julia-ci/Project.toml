@@ -4,11 +4,13 @@
 # `Pkg.test` copies the merged preferences into its sandbox. Nothing outside CI
 # reads this file.
 #
-# EarthSciAST's precompile workload shortens a user's first model build and
+# EarthSciAST's precompile workload shortens a process's first model build and
 # lengthens the package's precompile. CI precompiles the package in every Julia
-# job, so the workload is off here. The `julia-checks` job of
-# conformance-testing.yml leaves this directory off its load path and keeps the
-# workload on.
+# job, so a job whose Julia work is one long process runs with the workload off.
+# Two jobs of conformance-testing.yml leave this directory off their load path
+# and keep the workload on: `julia-checks`, which measures the package as a user
+# builds it, and `standard-conformance-testing`, which starts many short Julia
+# processes.
 [extras]
 EarthSciAST = "c7bf5e87-b31b-4281-bdce-ffb8a46ec87c"
 

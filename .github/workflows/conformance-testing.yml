@@ -1031,6 +1031,11 @@ jobs:
     timeout-minutes: 90
     env:
       JULIA_CPU_TARGET: generic
+      # Julia's default load path, spelled out: without .github/julia-ci the
+      # package's precompile workload is on. This job starts a fresh Julia
+      # process per producer stage, and each one would otherwise compile the
+      # build pipeline the workload provides.
+      JULIA_LOAD_PATH: '@:@v#.#:@stdlib'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The standard Julia producers share one solver and binding resolution.
       ESM_JULIA_CONFORMANCE_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/scripts/compiler_agreement_env
