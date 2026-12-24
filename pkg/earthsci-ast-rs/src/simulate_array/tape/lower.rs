@@ -1229,6 +1229,8 @@ pub(crate) struct TapeBuilder<'m> {
     /// The tile walker clips indexed FAQ ranges in global coordinates. This
     /// also applies inside called operators that have no tile source argument.
     faq_subscripts_are_global: bool,
+    /// [`TileLowering::lane`], in this build and the functions it calls.
+    lane: Option<String>,
     /// The observed slots a tile build materialized over their need box, with
     /// each axis's global extent: a read inside the extent but outside the
     /// slot is a build error, never the zero ghost.
@@ -1385,6 +1387,9 @@ pub(crate) struct TileLowering {
     /// it is not the state's own: a called function's array argument is the
     /// caller's array (`tape/lower/calls.rs`). Empty in a tile's own build.
     pub(crate) names: Vec<String>,
+    /// The loop symbol of a lane build's lanes: each lane repeats the
+    /// document's own box, so a decision about that box leaves the lanes out.
+    pub(crate) lane: Option<String>,
 }
 
 /// An array observed of a tile build, materialized over its need: a slot
@@ -1598,6 +1603,7 @@ impl<'m> TapeBuilder<'m> {
             sub_box_memo: IndexMap::default(),
             tile: None,
             faq_subscripts_are_global: false,
+            lane: None,
             tile_slots: FxHashMap::default(),
             tile_pending: None,
             tile_read_ok: false,
@@ -4555,6 +4561,7 @@ pub(super) fn build_tape_program(
     b.observed_rules = observed_rules;
     b.tile = tile;
     b.faq_subscripts_are_global = tile.is_some_and(|tile| tile.faq_subscripts_are_global);
+    b.lane = tile.and_then(|tile| tile.lane.clone());
     b.baked_params = baked_join_key_params(compiled);
     b.passes = passes;
     b.ops = Some(&*compiled.operators);
