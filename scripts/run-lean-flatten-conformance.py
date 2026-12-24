@@ -857,7 +857,7 @@ REFUSAL_CODES = {
 # Refused by Lean too, but at an earlier step than the binding names.
 REFUSAL_CODES_BY_FIXTURE = {
     "coupling/coupling_resolution_edge_cases.esm": "operator_compose_no_merge",
-    "valid/template_import_lib.esm": "metaparameter_unbound",
+    "valid/template_import_lib.esm": "invalid_document",
     "conformance/expression_templates/nonterminating_rewrite/fixture.esm": "rewrite_rule_nonterminating",
 }
 
