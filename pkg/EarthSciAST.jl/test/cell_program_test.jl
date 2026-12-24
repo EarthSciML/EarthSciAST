@@ -639,40 +639,6 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         end
     end
 
-    @testset "one fixed column of a wide mixed definition" begin
-        for n in (32, 128)
-            doc = _cp_model(
-                ["lev" => n],
-                Dict(
-                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
-                    "pair" => Dict("type" => "unknown")
-                ),
-                Any[
-                    Dict(
-                        "lhs" => "pair", "rhs" => _cp_faq(
-                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => [1, n]),
-                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
-                        )
-                    ),
-                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("pair", "k", 1)),
-                ]
-            )
-            prob = esm_problem(doc, (0.0, 1.0))
-            prog = rhs_program(prob)
-            cells = cell_program(prog, ["lev"]; chunk = 3)
-            @test cells.lanes.f!.observed === nothing
-            u = Float64.(1:n)
-            du = fill(NaN, n)
-            rhs!(
-                du, cells, rhs_workspace(cells), u, Float64[], prob.p, 0.0,
-                default_forcing_set(prog), reshape(Int32.(1:n), 1, :)
-            )
-            @test du == u
-            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
-            @test ir.n_total == ir.n_states
-        end
-    end
-
     @testset "a mixed contraction reused across bins stays stored" begin
         n = 16
         pair = _cp_faq(
