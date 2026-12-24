@@ -8688,9 +8688,10 @@ mod same_row_key_column_tests {
     fn cached_operator_gathers_walk_makearray_regions_linearly() {
         use super::super::eval::REGION_VISITS;
 
-        for n in [4, 32] {
-            let regions: Vec<_> = (1..=n).map(|i| [[i, i]]).collect();
-            let values: Vec<_> = (1..=n).map(|i| i as f64).collect();
+        for (n, uncovered) in [(4, 0), (32, 0), (4, 2), (32, 16)] {
+            let covered = uncovered + 1..=n;
+            let regions: Vec<_> = covered.clone().map(|i| [[i, i]]).collect();
+            let values: Vec<_> = covered.map(|i| i as f64).collect();
             let doc = json!({
                 "esm": "2.7.0",
                 "metadata": {"name": "operator_regions"},
@@ -8716,10 +8717,12 @@ mod same_row_key_column_tests {
             let before = REGION_VISITS.get();
             let cells = super::super::per_cell_cells();
             let (dy, _) = compiled.debug_eval_rhs(&vec![0.0; n], 0.0, &HashMap::new());
-            assert_eq!(dy, values);
+            let mut expected = vec![0.0; uncovered];
+            expected.extend(values);
+            assert_eq!(dy, expected);
             assert_eq!(super::super::per_cell_cells() - cells, n as u64);
-            // One cell probe and one whole-array evaluation.
-            assert_eq!(REGION_VISITS.get() - before, 2 * n);
+            // One whole-array evaluation, including when the first cell is fill.
+            assert_eq!(REGION_VISITS.get() - before, n - uncovered);
         }
     }
 

@@ -2396,10 +2396,12 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         }
         // A cell probe can scan every makearray region, even on a miss.
         let key = std::ptr::from_ref(node) as usize;
-        if let Some(Some(arr)) = ctx.invariant_gathers.get(&key) {
-            return index_into(arr, &raw, in_bounds, GatherKind::ZeroGhost);
-        }
-        if in_bounds && let Some(v) = eval_reference_cell(rn, &raw, ctx) {
+        if let Some(slot) = ctx.invariant_gathers.get(&key) {
+            // Populate a planned gather on its first access, even for a fill cell.
+            if let Some(arr) = slot {
+                return index_into(arr, &raw, in_bounds, GatherKind::ZeroGhost);
+            }
+        } else if in_bounds && let Some(v) = eval_reference_cell(rn, &raw, ctx) {
             return v;
         }
         return match eval(&node.args[0], ctx) {
