@@ -1,0 +1,114 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "DefinitionSymbolShadowsVariable",
+    "description": "The left-hand and `args` edges of the loop-symbol and index-set rule of esm-libraries-spec §4.7.5 step 2. Model Defs declares a parameter `k` and defines the arrayed observed `w` by a bare-index equation whose subscript is also `k`: the right-hand side's `output_idx` binds it (esm-spec §6.3.1), so the subscript stays `k` in the flattened left-hand side while the free `k` of the second equation becomes `Defs.k`. The same faq lists the index set `cell` and the variable `v` in `args`: `cell` stays as written and `v` becomes `Defs.v`.",
+    "authors": [
+      "ESM Test Suite"
+    ],
+    "tags": [
+      "scoping",
+      "index-symbols",
+      "index-sets",
+      "shadowing"
+    ]
+  },
+  "index_sets": {
+    "cell": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Defs": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "default": 2.0,
+          "description": "Parameter spelled like the definition's loop symbol"
+        },
+        "v": {
+          "type": "parameter",
+          "shape": [
+            "cell"
+          ],
+          "default": 1.5,
+          "description": "Arrayed operand"
+        },
+        "w": {
+          "type": "unknown",
+          "shape": [
+            "cell"
+          ],
+          "description": "Arrayed observed defined by a bare-index equation"
+        },
+        "u": {
+          "type": "unknown",
+          "default": 1.0,
+          "description": "State driven by the parameter and one cell of the observed"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              "k"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [
+              "v",
+              "cell"
+            ],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "cell"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              {
+                "op": "index",
+                "args": [
+                  "w",
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

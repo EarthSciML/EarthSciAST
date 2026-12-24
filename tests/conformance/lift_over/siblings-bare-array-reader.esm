@@ -1,0 +1,70 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_siblings_bare_array_reader",
+    "description": "Reads a whole array of a component that is not lifted (`Shared.prof`) by its bare name."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Reader": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "r": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "r",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "a",
+                  "Shared.prof"
+                ]
+              },
+              "Shared.c"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "r"
+        }
+      ]
+    }
+  }
+}

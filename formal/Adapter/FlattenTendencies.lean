@@ -1,7 +1,7 @@
 import Adapter.Doc
 import Esm.Rewrite.Imports
 
-/-! Resolve scalar structural time derivatives after coupling (esm-spec §4.2). -/
+/-! Resolve structural time derivatives after coupling (esm-spec §4.2). -/
 
 namespace Adapter.Flatten.Tendencies
 
@@ -12,6 +12,9 @@ structure System where
   tendencies : Entries
   definitions : Entries
   parameters : Std.HashSet String
+  /-- The arrayed unknowns. One written element by element has no whole tendency
+  or definition to read. -/
+  arrayed : String → Bool
 
 private def op (name : String) (args : List Json) : Json :=
   .obj [("op", .str name), ("args", .arr args)]
@@ -78,6 +81,8 @@ private partial def derive (system : System) (active : List String) (expr : Json
     else if let some rhs := system.definitions.lookup name then
       derive system (name :: active) rhs
     else if system.parameters.contains name then return zero
+    else if system.arrayed name then
+      throw ⟨"unsupported_construct", s!"time derivative of {name}, which is written element by element"⟩
     else throw (unresolved expr)
   | _ =>
     let d := derive system active
@@ -97,10 +102,26 @@ private partial def derive (system : System) (active : List String) (expr : Json
       if isZero db then return quotient da b
       let numerator := difference (product [da, b]) (product [a, db])
       return quotient numerator (product [b, b])
+    | some op, _ =>
+      if ["index", "faq", "makearray", "reshape", "transpose", "concat", "broadcast"].contains op then
+        throw ⟨"unsupported_construct", s!"time derivative of {op}"⟩
+      else throw (unresolved expr)
     | _, _ => throw (unresolved expr)
 
 end
 
-def resolve (system : System) (expr : Json) : Except Failure Json := substitute system [] expr
+/-- Whether a time derivative is left anywhere in a tree. -/
+private partial def holdsDerivative : Json → Bool
+  | .arr items => items.any holdsDerivative
+  | node@(.obj fields) => isTimeDerivative node || fields.any (holdsDerivative ·.2)
+  | _ => false
+
+/-- Resolve the derivatives reached through operands. One inside a `faq` or
+`makearray` body is per cell, which is not modelled. -/
+def resolve (system : System) (expr : Json) : Except Failure Json := do
+  let resolved ← substitute system [] expr
+  if holdsDerivative resolved then
+    throw ⟨"unsupported_construct", "time derivative inside an array node"⟩
+  return resolved
 
 end Adapter.Flatten.Tendencies

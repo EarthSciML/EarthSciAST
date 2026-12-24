@@ -1,0 +1,109 @@
+{
+  "fixture": "stepped_reductions",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "lands",
+      "actual": 9.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "overshoots",
+      "actual": 9.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "wide",
+      "actual": 12.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "offset",
+      "actual": 21.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "unit_step",
+      "actual": 9.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "single",
+      "actual": 3.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "negative_start",
+      "actual": -3.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "descending",
+      "actual": 15.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "no_terms",
+      "actual": 0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 10,
+      "variable": "product",
+      "actual": 80.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 11,
+      "variable": "largest",
+      "actual": 20.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 12,
+      "variable": "gather",
+      "actual": 10101.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 13,
+      "variable": "shifted_gather",
+      "actual": 1010.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 14,
+      "variable": "filtered",
+      "actual": 15.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 15,
+      "variable": "two_symbols",
+      "actual": 60.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 16,
+      "variable": "rebound",
+      "actual": 921.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 17,
+      "variable": "nested",
+      "actual": 124.0
+    }
+  ]
+}

@@ -526,6 +526,8 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let .str ref := ref | throw (readError s!"{name}: ref must be a string")
     if (get node "url_substitutions").isSome then
       throw (readError s!"{name}: url_substitutions are unavailable in the rewrite adapter")
+    if ((get node "lift_over").map Imports.strings).any (!·.isEmpty) then
+      liftResult (.error ⟨"unsupported_construct", s!"{name}: lift_over at a mount"⟩)
     let source ← resolveRef env.source ref
     if env.stack.contains source.identity then
       throw (readError (" → ".intercalate (env.stack.reverse ++ [source.identity])))

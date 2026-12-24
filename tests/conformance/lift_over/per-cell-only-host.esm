@@ -1,0 +1,58 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_per_cell_only_host",
+    "description": "A binding that evaluates per cell may load this document. A binding that rewrites refuses it with lift_over_unsupported, and emitting it is refused with the same code everywhere."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "per-cell-only-column.esm",
+      "lift_over": [
+        "x"
+      ]
+    },
+    "Host": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0,
+              3.0
+            ],
+            [
+              4.0,
+              5.0,
+              7.0
+            ]
+          ]
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.F",
+      "to": "Col.a",
+      "transform": "param_to_var"
+    }
+  ]
+}

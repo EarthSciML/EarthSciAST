@@ -1526,7 +1526,23 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false)
+        lanes::build(self, &kind, capacity, false, &[])
+    }
+
+    /// [`Self::lanes`] with the forcing slots `arrays` held per lane instead of
+    /// shared by all of them: run-time arrays that differ between the columns
+    /// of a domain. Each has the lane axis first in the lane program's own
+    /// [`LaneProgram::forcing_slots`], which [`LaneProgram::forcing_set`] fills.
+    pub fn lanes_with_arrays(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+        arrays: &[String],
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, arrays)
     }
 
     /// The program's column tiling, decided once ([`column_tiles`]).
@@ -1637,7 +1653,7 @@ impl RhsProgram {
         let inner = &*self.inner;
         check_lengths(&inner.blocks, u, aux, du, p, inner.params.len())?;
         check_owner(ws, inner.id)?;
-        check_forcing(forcing, &inner.default_set)?;
+        check_forcing(forcing, inner.default_set.signature())?;
         let _precision = inner.model.precision.enter();
         if T::PRECISION.is_f32() {
             if let Some(block) = inner.state_layout.iter().find(|b| {
@@ -2028,9 +2044,9 @@ fn fill_forcing_map(map: &mut HashMap<String, ArrayD<f64>>, set: &ForcingSet) {
     }
 }
 
-fn check_forcing(set: &ForcingSet, defaults: &ForcingSet) -> Result<(), RhsError> {
-    if !set.fits(defaults) {
-        return Err(set.mismatch(defaults));
+fn check_forcing(set: &ForcingSet, signature: &forcing::ForcingSignature) -> Result<(), RhsError> {
+    if !set.fits(signature) {
+        return Err(set.mismatch(signature));
     }
     Ok(())
 }

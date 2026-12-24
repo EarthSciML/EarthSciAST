@@ -225,12 +225,12 @@
    "theorem": "Esm.Coupling.Couple.replacement_refused_iff_implicit"
   },
   {
-   "id": "P-couple-implicit-mention-adapter",
+   "id": "P-couple-implicit-mention-adapter-every-field",
    "clauses": [
     "spec.10.3.replacement-not-algebraic"
    ],
-   "statement": "The adapter's implicit-equation test accepts an equation for a name x exactly when its left side is not a bare name, the left side's op is not D, ic, index or faq, and x is referenced on the left side or in a contribution of the right side.",
-   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (equation : Esm.Coupling.Couple.Equation Adapter.Flatten.Head Adapter.Flatten.Contribution) (x : String), (Adapter.Flatten.coupleOps decls).implicitMention equation x = true ↔ ((∀ name, equation.head.2.2 ≠ .str name) ∧ (Adapter.Flatten.opName equation.head.2.2).getD \"\" ∉ [\"D\", \"ic\", \"index\", \"faq\"]) ∧ (Adapter.Flatten.ScalarOccurs x equation.head.2.2 ∨ ∃ t ∈ equation.terms, Adapter.Flatten.ScalarOccurs x t.1)",
+   "statement": "The adapter's implicit-equation test accepts an equation for a name x exactly when its left side is not a bare name, the left side's op is not D, ic, index or faq, and x occurs free on the left side or in a contribution of the right side: as a reference no enclosing node binds, reached through any field that holds expressions (`args`, `values`, `expr`, `filter`, `key`, `lower`, `upper` and the bounds in `ranges`), or as a join name its own node does not bind.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (equation : Esm.Coupling.Couple.Equation Adapter.Flatten.Head Adapter.Flatten.Contribution) (x : String), (Adapter.Flatten.coupleOps decls).implicitMention equation x = true ↔ ((∀ name, equation.head.2.2 ≠ .str name) ∧ (Adapter.Flatten.opName equation.head.2.2).getD \"\" ∉ [\"D\", \"ic\", \"index\", \"faq\"]) ∧ (Adapter.Flatten.Occurs x [] equation.head.2.2 ∨ ∃ t ∈ equation.terms, Adapter.Flatten.Occurs x [] t.1)",
    "status": "proven",
    "theorem": "Adapter.Flatten.coupleOps_implicitMention"
   },
@@ -341,6 +341,20 @@
    "superseded_by": "P-translate-bare-endpoint-means-scoped-exact-placeholder",
    "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
    "previous_status": "proven"
+  },
+  {
+   "id": "P-couple-implicit-mention-adapter",
+   "clauses": [
+    "spec.10.3.replacement-not-algebraic"
+   ],
+   "statement": "The adapter's implicit-equation test accepts an equation for a name x exactly when its left side is not a bare name, the left side's op is not D, ic, index or faq, and x is referenced on the left side or in a contribution of the right side.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (equation : Esm.Coupling.Couple.Equation Adapter.Flatten.Head Adapter.Flatten.Contribution) (x : String), (Adapter.Flatten.coupleOps decls).implicitMention equation x = true ↔ ((∀ name, equation.head.2.2 ≠ .str name) ∧ (Adapter.Flatten.opName equation.head.2.2).getD \"\" ∉ [\"D\", \"ic\", \"index\", \"faq\"]) ∧ (Adapter.Flatten.ScalarOccurs x equation.head.2.2 ∨ ∃ t ∈ equation.terms, Adapter.Flatten.ScalarOccurs x t.1)",
+   "previous_status": "proven",
+   "previous_theorem": "Adapter.Flatten.coupleOps_implicitMention",
+   "superseded_by": [
+    "P-couple-implicit-mention-adapter-every-field"
+   ],
+   "reason": "The adapter now walks array nodes. A mention was a name leaf reached through `args` (`ScalarOccurs`); it is now a free occurrence in any field that holds expressions, or a join name, under no node that binds it (`Occurs`), so the statement changed (issue #573)."
   }
  ]
 }

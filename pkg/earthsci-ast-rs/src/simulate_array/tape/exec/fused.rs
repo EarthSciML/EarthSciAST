@@ -3414,6 +3414,16 @@ unsafe fn fused_frames_avx512(w: &FramesWork, regs: &mut [f64], win: &FramesWind
     unsafe { fused_frames(w, regs, win) }
 }
 
+/// How many frames [`fused_frames`] holds side by side when its longest run
+/// has `longest` elements: as many as leave each frame's part of a chunk the
+/// whole run, up to a whole chunk. Side by side, the frames share a
+/// micro-op's dispatch, which pays while a frame has few elements; past
+/// that, more frames only cut each one's elements into more, shorter kernel
+/// calls.
+fn frames_per_pass(longest: usize) -> usize {
+    FCHUNK / longest.clamp(1, FCHUNK)
+}
+
 /// The chunk loop of [`exec_fused_frames`], over window `win`. Each run of
 /// the schedule is cut into chunks of at most [`FCHUNK`] elements; each
 /// micro-op is dispatched once per chunk and applied to every frame's part
@@ -3435,7 +3445,8 @@ unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
     let cs = FCHUNK;
     let rp = regs.as_mut_ptr();
     // Frames per pass: a register holds one chunk of every frame of a pass.
-    let per = (nk - f0.min(nk)).min(cs);
+    let longest = runs.iter().map(|r| r.len as usize).max().unwrap_or(1);
+    let per = (nk - f0.min(nk)).min(frames_per_pass(longest));
     let mut g0 = f0;
     while g0 < nk {
         let fk = (nk - g0).min(per);
@@ -3452,6 +3463,11 @@ unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
             let mut done = win.elems.start.max(first) - first;
             while done < len {
                 let cc = (len - done).min(cw);
+                #[cfg(test)]
+                FRAME_COUNTS.with(|c| {
+                    let (pieces, dispatches) = c.get();
+                    c.set((pieces + fk, dispatches + 1));
+                });
                 let at = run.out_off as usize + done;
                 // A strided input is pre-loaded into its own register, frame
                 // by frame.
@@ -3624,6 +3640,17 @@ unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
         }
         g0 += fk;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FRAME_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Frame pieces and chunk dispatches for batched fused groups on this thread.
+#[cfg(test)]
+pub(in crate::simulate_array::tape) fn frame_counts() -> (usize, usize) {
+    FRAME_COUNTS.with(std::cell::Cell::get)
 }
 
 /// Copy `n` values: a short copy inline, a long one through `memcpy`.

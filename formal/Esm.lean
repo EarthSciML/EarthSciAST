@@ -38,6 +38,8 @@ import Esm.Reactions.LoweringProofs
 import Esm.Reactions.LoweringBinary64
 import Esm.Scoping.Paths
 import Esm.Flatten.Namespacing
+import Esm.Flatten.Lift
+import Esm.Flatten.Regions
 import Esm.Coupling.Couple
 import Esm.Coupling.Compose
 import Esm.Coupling.Import
