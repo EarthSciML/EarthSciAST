@@ -3373,11 +3373,13 @@ function _lane_region_tree(bounds, branches, subs, axes, ids)
             any(i -> bounds[i][d][1] < cut <= bounds[i][d][2], ids) && continue
             left = [i for i in ids if bounds[i][d][2] < cut]
             right = [i for i in ids if bounds[i][d][1] >= cut]
-            return OpExpr("ifelse", ASTExpr[
-                OpExpr("<", ASTExpr[subs[d], IntExpr(cut)]),
-                _lane_region_tree(bounds, branches, subs, axes, left),
-                _lane_region_tree(bounds, branches, subs, axes, right),
-            ])
+            return OpExpr(
+                "ifelse", ASTExpr[
+                    OpExpr("<", ASTExpr[subs[d], IntExpr(cut)]),
+                    _lane_region_tree(bounds, branches, subs, axes, left),
+                    _lane_region_tree(bounds, branches, subs, axes, right),
+                ]
+            )
         end
     end
     out = NumExpr(0.0)

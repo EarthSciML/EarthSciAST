@@ -2376,7 +2376,7 @@ end
     literal = _rrt_faq(["j"], jr, ix(windowed(1, 5; outs = [1, "p"]), 1, "j"))
     function shaped(def; offcell = false)
         # The reverse fold keeps the final unit after cancellation.
-        q = def === downward ? [1.5, 2.25, 3.125, 4.0, 1.0, -1e16, 1e16] :
+        q = def === downward ? [1.5, 2.25, 3.125, 4.0, 1.0, -1.0e16, 1.0e16] :
             [1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75]
         vars = Dict{String, Any}(
             "u" => _rrt_st(["x"]), "F" => unk("x"),
