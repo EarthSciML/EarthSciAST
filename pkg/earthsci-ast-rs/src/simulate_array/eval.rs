@@ -1838,6 +1838,9 @@ pub(super) fn lookup_array_ref<'a>(name: &str, ctx: &'a EvalCtx) -> Option<&'a A
 
 #[cfg(test)]
 thread_local! {
+    static OWNER_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OWNER_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OWNER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OWNER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static REGION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PER_CELL_CELLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -5775,54 +5778,139 @@ pub(super) struct Assembly {
     parts: Option<(RegionParts, RegionOwners)>,
 }
 
-/// The last region that holds each position, over the boxes the region bounds
-/// cut the array into. Built once per cached array, by writing the regions in
-/// order, so it takes no more writes than assembling the array would, and has
-/// no more entries, however far apart the regions are.
+/// Use the typical box width as a grid spacing. A uniform partition then
+/// needs at most two candidate boxes per bucket, even when offset. Leave
+/// long spans compressed and search the cuts for irregular buckets.
+struct OwnerAxis {
+    cuts: Vec<i64>,
+    width: i64,
+    first: HashMap<i64, usize, FxBuildHasher>,
+}
+
+impl OwnerAxis {
+    fn new(parts: &RegionParts, d: usize) -> Self {
+        let mut cuts: Vec<_> = parts
+            .iter()
+            .flat_map(|(bounds, _, _)| [bounds[d].0, bounds[d].1 + 1])
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut widths: Vec<_> = cuts.windows(2).map(|w| w[1] - w[0]).collect();
+        let mid = widths.len() / 2;
+        let width = *widths.select_nth_unstable(mid).1;
+        let mut first = HashMap::default();
+        for (i, w) in cuts.windows(2).enumerate() {
+            let start = w[0] / width;
+            let end = (w[1] - 1) / width;
+            // Bound storage per interval, including gaps between regions.
+            if end - start <= 16 {
+                for bucket in start..=end {
+                    first.entry(bucket).or_insert(i);
+                }
+            }
+        }
+        Self { cuts, width, first }
+    }
+
+    fn at(&self, x: i64) -> Option<usize> {
+        #[cfg(test)]
+        OWNER_PROBES.with(|c| c.set(c.get() + 1));
+        if let Some(&i) = self.first.get(&(x / self.width)) {
+            let j = i + usize::from(x >= self.cuts[i + 1]);
+            if self.cuts[j] <= x && self.cuts.get(j + 1).is_none_or(|&end| x < end) {
+                return Some(j);
+            }
+        }
+        self.cuts
+            .partition_point(|&cut| {
+                #[cfg(test)]
+                OWNER_PROBES.with(|c| c.set(c.get() + 1));
+                cut <= x
+            })
+            .checked_sub(1)
+    }
+}
+
+/// Only occupied boxes have owners. The second field skips assigned boxes
+/// along the axis with the most cuts during construction.
 struct RegionOwners {
-    /// Along each axis, the sorted positions where some region starts, or ends
-    /// just before. A box runs from one of them to the next.
-    cuts: SmallVec<[Vec<i64>; 4]>,
-    /// The region of each box, from 1; 0 where none holds it.
-    owner: ArrayD<u32>,
+    axes: SmallVec<[OwnerAxis; 4]>,
+    owner: HashMap<DimU, (usize, usize), FxBuildHasher>,
 }
 
 impl RegionOwners {
     fn new(parts: &RegionParts) -> Self {
         let rank = parts.first().map_or(0, |(bounds, _, _)| bounds.len());
-        let cuts: SmallVec<[Vec<i64>; 4]> = (0..rank)
-            .map(|d| {
-                let mut cuts: Vec<i64> = (parts.iter())
-                    .flat_map(|(bounds, _, _)| [bounds[d].0, bounds[d].1 + 1])
-                    .collect();
-                cuts.sort_unstable();
-                cuts.dedup();
-                cuts
+        let axes: SmallVec<[_; 4]> = (0..rank).map(|d| OwnerAxis::new(parts, d)).collect();
+        let skip = axes
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, a)| a.cuts.len())
+            .map(|(d, _)| d);
+        let indices: SmallVec<[_; 4]> = axes
+            .iter()
+            .map(|axis| {
+                axis.cuts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| (x, i))
+                    .collect::<HashMap<_, _, FxBuildHasher>>()
             })
             .collect();
-        // Nothing reaches the last cut of an axis, which ends its last box.
-        let shape: DimU = cuts.iter().map(|c| c.len().saturating_sub(1)).collect();
-        let mut owner = ArrayD::<u32>::zeros(IxDyn(&shape));
-        for (i, (bounds, _, _)) in parts.iter().enumerate() {
-            let mut boxes = owner.slice_each_axis_mut(|ax| {
-                let d = ax.axis.index();
-                let at = |x: i64| cuts[d].partition_point(|&c| c < x);
-                ndarray::Slice::from(at(bounds[d].0)..at(bounds[d].1 + 1))
-            });
-            #[cfg(test)]
-            OWNER_WRITES.with(|c| c.set(c.get() + boxes.len()));
-            boxes.fill(i as u32 + 1);
+        let mut owner = HashMap::<DimU, (usize, usize), FxBuildHasher>::default();
+        for (i, (bounds, _, _)) in parts.iter().enumerate().rev() {
+            let mut pos: DimU = indices.iter().zip(bounds).map(|(a, b)| a[&b.0]).collect();
+            let ends: DimU = indices
+                .iter()
+                .zip(bounds)
+                .map(|(a, b)| a[&(b.1 + 1)])
+                .collect();
+            let Some(skip) = skip else {
+                owner.entry(pos).or_insert((i, 0));
+                break;
+            };
+            let starts = pos.clone();
+            loop {
+                // Later regions already own their boxes. Jump across their
+                // runs and shorten the path for subsequent overlapping rows.
+                while pos[skip] < ends[skip] {
+                    #[cfg(test)]
+                    OWNER_STEPS.with(|c| c.set(c.get() + 1));
+                    let end = ends[skip];
+                    if let Some((_, jump)) = owner.get_mut(&pos) {
+                        let next = *jump;
+                        *jump = next.max(end);
+                        pos[skip] = next;
+                    } else {
+                        #[cfg(test)]
+                        OWNER_WRITES.with(|c| c.set(c.get() + 1));
+                        owner.insert(pos.clone(), (i, end));
+                        pos[skip] += 1;
+                    }
+                }
+                let Some(d) = (0..rank).rev().find(|&d| d != skip && pos[d] + 1 < ends[d]) else {
+                    break;
+                };
+                pos[skip] = starts[skip];
+                pos[d] += 1;
+                pos[d + 1..].copy_from_slice(&starts[d + 1..]);
+            }
         }
-        RegionOwners { cuts, owner }
+        #[cfg(test)]
+        OWNER_ENTRIES.with(|c| c.set(c.get() + owner.capacity()));
+        Self { axes, owner }
     }
 
-    /// The last region that holds the position `at`: one search along each axis.
     fn at(&self, at: &[i64]) -> Option<usize> {
-        let boxes: DimU = (self.cuts.iter().zip(at))
-            .map(|(cuts, &x)| cuts.partition_point(|&c| c <= x).checked_sub(1))
+        let boxes: DimU = self
+            .axes
+            .iter()
+            .zip(at)
+            .map(|(axis, &x)| axis.at(x))
             .collect::<Option<_>>()?;
-        let &region = self.owner.get(IxDyn(&boxes))?;
-        (region as usize).checked_sub(1)
+        #[cfg(test)]
+        OWNER_PROBES.with(|c| c.set(c.get() + 1));
+        self.owner.get(&boxes).map(|&(i, _)| i)
     }
 }
 
@@ -7313,8 +7401,10 @@ mod makearray_extent_tests {
         };
         for n in [8i64, 512] {
             let layouts = [
+                ("prefixes", (1..=n).map(|i| [1, i]).collect()),
                 ("singletons", widths(n, 1, &|_| 1)),
                 ("pairs", widths(n, 1, &|_| 2)),
+                ("wide", widths(n, 1, &|_| 32)),
                 ("shifted pairs", widths(n, 2, &|_| 2)),
                 ("doubling widths", widths(n, 1, &|lo| lo)),
                 ("gaps", (1..=n / 4).map(|k| [4 * k - 1, 4 * k]).collect()),
@@ -7331,8 +7421,14 @@ mod makearray_extent_tests {
                     let far = 1i64 << 40;
                     regions.push([[1, 1], [far, far]]);
                     let got = {
+                        let probes = OWNER_PROBES.get();
                         let before = OWNER_WRITES.get();
                         let got = gather(&regions, n + 2);
+                        let probes = OWNER_PROBES.get() - probes;
+                        assert!(
+                            probes <= 12 * (n as usize + 2),
+                            "{name}, {n}: {probes} probes"
+                        );
                         let writes = OWNER_WRITES.get() - before;
                         assert!(writes <= 5 * n as usize, "{name}, {n}: {writes} writes");
                         got
@@ -7355,8 +7451,52 @@ mod makearray_extent_tests {
         }
     }
 
+    #[test]
+    fn overlapping_prefixes_skip_assigned_rows() {
+        let n = 512;
+        let regions: Vec<_> = (1..=n).map(|i| [[1, i], [1, 2]]).collect();
+        let before = OWNER_STEPS.get();
+        let got = gather_expr(json!({
+            "op":"faq","args":[],"output_idx":["i","j"],"ranges":{"i":[1,n],"j":[1,2]},
+            "expr":{"op":"index","args":[
+                {"op":"makearray","args":[],"regions":regions,"values":(1..=n).collect::<Vec<_>>()},
+                "i","j"]}
+        }));
+        assert!(OWNER_STEPS.get() - before <= 2 * n);
+        assert!(got.iter().all(|&x| x == n as f64));
+    }
+
+    #[test]
+    fn diagonal_gather_stores_only_occupied_boxes() {
+        let n = 128;
+        let regions: Vec<_> = (1..=n).map(|i| [[i, i]; 3]).collect();
+        let before = OWNER_ENTRIES.get();
+        let got = gather_expr(json!({
+            "op":"faq","args":[],"output_idx":["i"],"ranges":{"i":[1,n]},
+            "expr":{"op":"index","args":[
+                {"op":"makearray","args":[],"regions":regions,"values":(1..=n).collect::<Vec<_>>()},
+                "i","i","i"]}
+        }));
+        assert!(OWNER_ENTRIES.get() - before <= 4 * n);
+        for i in 0..n {
+            assert_eq!(got[[i]], (i + 1) as f64);
+        }
+    }
+
     /// `makearray(regions, 1..)` read at every `(c, x)` of `2 × nx`.
     fn gather(regions: &[[[i64; 2]; 2]], nx: i64) -> ArrayD<f64> {
+        let values: Vec<usize> = (1..=regions.len()).collect();
+        gather_expr(json!({
+            "op": "faq", "args": [], "output_idx": ["c", "x"],
+            "ranges": {"c": [1, 2], "x": [1, nx]},
+            "expr": {"op": "index", "args": [
+                {"op": "makearray", "args": [], "regions": regions, "values": values},
+                "c", "x"]}
+        }))
+    }
+
+    fn gather_expr(expr: serde_json::Value) -> ArrayD<f64> {
+        let expr: Expr = serde_json::from_value(expr).unwrap();
         let inputs = ArrMap::default();
         let scope = StandaloneScope {
             inputs: &inputs,
@@ -7367,15 +7507,6 @@ mod makearray_extent_tests {
             const_arrays: ConstArrayScope::empty(),
             ops: Instances::empty(),
         };
-        let values: Vec<usize> = (1..=regions.len()).collect();
-        let expr: Expr = serde_json::from_value(json!({
-            "op": "faq", "args": [], "output_idx": ["c", "x"],
-            "ranges": {"c": [1, 2], "x": [1, nx]},
-            "expr": {"op": "index", "args": [
-                {"op": "makearray", "args": [], "regions": regions, "values": values},
-                "c", "x"]}
-        }))
-        .unwrap();
         array(
             scope
                 .eval_walking(&expr, &mut CellWalks::default())
