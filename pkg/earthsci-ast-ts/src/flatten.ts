@@ -83,7 +83,7 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
-import { bareApplications, carryTemplateOrigin } from './template-origin.js'
+import { bareApplication, carryTemplateOrigin, markBareApplication } from './template-origin.js'
 import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
@@ -140,6 +140,8 @@ import {
 } from './validate/coupling-checks.js'
 import {
   contributionsOf,
+  scaleContributions,
+  withExpr,
   equationFrom,
   foldContributions,
   mapContributions,
@@ -1033,7 +1035,7 @@ function renameNames(expr: Expression, renames: Record<string, string>): Express
 
 // A bare expansion is still an expression, even though its value is a string.
 function isNamedTransform(entry: CouplingEntry, transform: unknown): boolean {
-  return typeof transform === 'string' && !bareApplications(entry)?.has('rhs')
+  return typeof transform === 'string' && !bareApplication(entry, 'transform')
 }
 
 // ---------------------------------------------------------------------------
@@ -1374,7 +1376,13 @@ function namespaceEquations(
         // §4.7.5 steps 1-2: one contribution, authored by this component (a
         // reaction system's derived ODEs included). `prefix` is the full dotted
         // path, so it is both the slot owner and the origin.
-        contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
+        contributions: [
+          markBareApplication(
+            { expr: rhs, origins: [{ component: prefix }] },
+            'expr',
+            bareApplication(eq, 'rhs'),
+          ),
+        ],
       }),
     )
   }
@@ -2060,18 +2068,10 @@ function applyOperatorCompose(
       // contribution; when B already carries several, they collapse into ONE
       // `factor * (b1 + b2 + ...)` whose origins are the union: indivisible,
       // because distributing the factor would change the arithmetic.
-      let bContribs: Contribution[] = contributionsOf(bEq).map((c) => ({
-        expr: substitute(c.expr, { [bDep]: targetDep }) as Expression,
-        origins: c.origins,
-      }))
-      if (factor !== 1) {
-        bContribs = [
-          {
-            expr: { op: '*', args: [factor, foldContributions(bContribs)] },
-            origins: unionOrigins(bContribs),
-          },
-        ]
-      }
+      let bContribs = contributionsOf(bEq).map((c) =>
+        withExpr(c, substitute(c.expr, { [bDep]: targetDep }) as Expression),
+      )
+      if (factor !== 1) bContribs = [scaleContributions(factor, bContribs)]
       a.equations[i] = equationFrom(aEq, [...contributionsOf(aEq), ...bContribs])
       mergedPositions.add(i)
       if (targetDep !== bDep) {
@@ -2678,14 +2678,15 @@ function applyVariableMapExpression(
   if (removed?.ub !== undefined) observed.ub = removed.ub
   targetComp.observed[e.to] = observed
   // The coupling entry authored this definition (§4.7.5 provenance table).
-  targetComp.equations.push(
-    carryTemplateOrigin(entry, {
-      lhs: e.to,
-      rhs: e.transform,
-      sourceSystem: targetComp.name,
-      contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
-    }),
-  )
+  const origin = bareApplication(entry, 'transform')
+  const authored: Contribution = { expr: e.transform, origins: [{ coupling: index }] }
+  const definition: FlattenedEquation = {
+    lhs: e.to,
+    rhs: e.transform,
+    sourceSystem: targetComp.name,
+    contributions: [markBareApplication(authored, 'expr', origin)],
+  }
+  targetComp.equations.push(markBareApplication(definition, 'rhs', origin))
 }
 
 type VariableMapBinding = { source: string; value: Expression }
@@ -3386,9 +3387,12 @@ function collectFieldIcs(flat: FlattenedSystem): void {
       continue
     }
     const explicit = explicitInitialCondition(eq.lhs, eq.rhs)
-    if (explicit !== null)
-      ics.push(carryTemplateOrigin(eq, { state: explicit.target, expr: explicit.value }))
-    else system.push(eq)
+    if (explicit !== null) {
+      // The value is the side that is not `ic(x)`.
+      const side = explicit.value === eq.rhs ? 'rhs' : 'lhs'
+      const ic = { state: explicit.target, expr: explicit.value }
+      ics.push(markBareApplication(ic, 'expr', bareApplication(eq, side)))
+    } else system.push(eq)
   }
   // One initial condition per state (esm-libraries-spec §4.7.5 step 4
   // `field_ics`). Two -- an authored `ic(x)` and an operator's `ic(_var)`

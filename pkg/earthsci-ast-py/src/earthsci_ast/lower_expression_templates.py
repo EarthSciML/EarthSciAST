@@ -72,6 +72,7 @@ from .error_handling import (
 # is imported at module level (see :func:`_component_registry`): the former lazy
 # back-import is gone now that the shared primitives are in a common leaf, so
 # there is no longer a module cycle to dodge.
+from .esm_types import AppliedName
 from .json_walk import (  # noqa: F401 — re-exported for the historical import path
     APPLY_OP,
     ExpressionTemplateError,
@@ -1094,13 +1095,18 @@ def _expand(
                         # to the identity (esm-spec §4.2); the serializer
                         # writes the leaf back.
                         expanded = {"op": "+", "args": [expanded]}
-                    if isinstance(expanded, dict):
+                    dead = _dead_shapes(templates.get(newnode["name"]), newnode.get("bindings"))
+                    if isinstance(expanded, str):
+                        if isinstance(expanded, AppliedName):
+                            dead = [*(expanded.template_dead_shapes or ()), *dead]
+                        expanded = AppliedName.mark(expanded, newnode["name"], dead or None)
+                    elif isinstance(expanded, dict):
                         extra = {TEMPLATE_ORIGIN_KEY: newnode["name"]}
                         if call is not None:
                             extra[TEMPLATE_CALL_KEY] = call
-                        dead = _dead_shapes(templates.get(newnode["name"]), newnode.get("bindings"))
                         if dead:
-                            extra[TEMPLATE_DEAD_SHAPES_KEY] = dead
+                            inner = expanded.get(TEMPLATE_DEAD_SHAPES_KEY) or ()
+                            extra[TEMPLATE_DEAD_SHAPES_KEY] = [*inner, *dead]
                         expanded = {**expanded, **extra}
                 return expanded
             return newnode
@@ -1987,6 +1993,7 @@ def expand_document(loaded: Any) -> Any:
                     named[str(n)] = d
             comp_named[(compkind, cname)] = named
 
+    qualified: dict[str, list[Any]] = {}
     for compkind in ("models", "reaction_systems"):
         comps = root.get(compkind)
         if not _is_object(comps):
@@ -1996,7 +2003,9 @@ def expand_document(loaded: Any) -> Any:
                 continue
             named = comp_named[(compkind, cname)]
             scope = f"{compkind}.{cname}"
-            shapes = _COMPONENT_SHAPES.set(_component_shapes(comp))
+            comp_shapes = _component_shapes(comp)
+            qualified.update((f"{cname}.{n}", shape) for n, shape in comp_shapes.items())
+            shapes = _COMPONENT_SHAPES.set(comp_shapes)
             try:
                 for k in list(comp.keys()):
                     if k in ("operators", "operator_imports"):
@@ -2006,22 +2015,21 @@ def expand_document(loaded: Any) -> Any:
                 _COMPONENT_SHAPES.reset(shapes)
             comp.pop("operators", None)
 
-    coupling = root.get("coupling")
-    # A coupling transform is not a component expression: its expansions are
-    # not marked (the Julia reference expands them at load the same way).
-    unmark = _MARK_TEMPLATE_ORIGINS.set(False)
-    try:
-        _expand_coupling_transforms(coupling, comp_named)
-    finally:
-        _MARK_TEMPLATE_ORIGINS.reset(unmark)
-
+    expand_coupling_transforms(root.get("coupling"), comp_named, qualified)
     return root
 
 
-def _expand_coupling_transforms(coupling: Any, comp_named: dict) -> None:
+def expand_coupling_transforms(
+    coupling: Any, comp_named: dict, shapes: dict[str, list[Any]]
+) -> None:
     """Expand every ``variable_map`` transform reference of ``coupling`` against
-    the receiving component's registry, in place."""
-    if _is_array(coupling):
+    the receiving component's registry, in place. ``comp_named`` holds each
+    top-level component's registry by ``(section, name)``, and ``shapes`` the
+    declared shape of each shaped variable by its scoped name."""
+    if not _is_array(coupling):
+        return
+    token = _COMPONENT_SHAPES.set(shapes)
+    try:
         for i, entry in enumerate(coupling):
             if not _is_object(entry) or entry.get("type") != "variable_map":
                 continue
@@ -2038,6 +2046,8 @@ def _expand_coupling_transforms(coupling: Any, comp_named: dict) -> None:
             if named is None:
                 continue
             entry["transform"] = _expand_all(tr, named, f"coupling[{i}].transform")
+    finally:
+        _COMPONENT_SHAPES.reset(token)
 
 
 #: Public alias for :func:`expand_document` using the spec's spelling

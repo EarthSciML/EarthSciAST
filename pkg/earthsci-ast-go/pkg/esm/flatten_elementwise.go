@@ -131,19 +131,28 @@ func visitValuePositions(expr Expression, bound map[string]bool, depth int, onRe
 			onAnonymous(node.Op)
 		}
 	case isElementwiseNode(node):
-		for _, a := range node.Args {
-			visitValuePositions(a, bound, depth, onRead, onAnonymous)
+		for i, a := range node.Args {
+			at := depth
+			if at == 0 && node.applied.operand(i) != nil {
+				at = 1
+			}
+			visitValuePositions(a, bound, at, onRead, onAnonymous)
 		}
 	}
 }
 
 // readsOf is every operand of a right-hand side in a value position. An
 // application that reads an anonymous array there is refused: it has no index
-// sets, so nothing says which element each cell reads.
-func readsOf(rhs Expression) ([]valueRead, error) {
+// sets, so nothing says which element each cell reads. applied is not nil when
+// rhs itself is a bare name an application expanded to.
+func readsOf(rhs Expression, applied *templateOrigin) ([]valueRead, error) {
 	var reads []valueRead
 	var err error
-	visitValuePositions(rhs, nil, 0, func(r valueRead) { reads = append(reads, r) }, func(op string) {
+	depth := 0
+	if applied != nil {
+		depth = 1
+	}
+	visitValuePositions(rhs, nil, depth, func(r valueRead) { reads = append(reads, r) }, func(op string) {
 		err = fmt.Errorf("an application reads an anonymous array (`%s`)", op)
 	})
 	return reads, err
@@ -233,13 +242,17 @@ type cellLift struct {
 }
 
 // liftOver is rhs lifted over axes: a `faq` over them of rhs read at the cell.
-func liftOver(rhs Expression, axes []string, shapes map[string][]string) (Expression, error) {
+// applied is as for readsOf.
+func liftOver(rhs Expression, applied *templateOrigin, axes []string, shapes map[string][]string) (Expression, error) {
 	for d, axis := range axes {
 		if slices.Contains(axes[:d], axis) {
 			return nil, fmt.Errorf("the result names index set %q twice", axis)
 		}
 	}
 	l := cellLift{axes: axes, loops: freshLoops([]Expression{rhs}, len(axes)), shapes: shapes}
+	if err := l.checkDead(applied); err != nil {
+		return nil, err
+	}
 	body, err := l.read(rhs, nil, false)
 	if err != nil {
 		return nil, err
@@ -265,6 +278,22 @@ func (l cellLift) loopsOf(shape []string) ([]any, error) {
 	return out, nil
 }
 
+// checkDead refuses an application whose unread parameter binds an array the
+// lift cannot read at the cell: the expansion dropped that binding, but it is
+// read there like every scalar-role one, so its index sets must be among the
+// result's.
+func (l cellLift) checkDead(origin *templateOrigin) error {
+	if origin == nil {
+		return nil
+	}
+	for _, shape := range origin.Dead {
+		if _, err := l.loopsOf(shape); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (l cellLift) gather(array Expression, shape []string) (Expression, error) {
 	loops, err := l.loopsOf(shape)
 	if err != nil {
@@ -286,17 +315,11 @@ func (l cellLift) read(expr Expression, bound map[string]bool, inside bool) (Exp
 	if !ok {
 		return expr, nil
 	}
-	if node.origin != nil {
-		inside = true
-		// An unread parameter's dropped binding is read at the cell like every
-		// scalar-role one, so its index sets must be among the result's.
-		for _, shape := range node.origin.Dead {
-			if _, err := l.loopsOf(shape); err != nil {
-				return nil, err
-			}
-		}
+	inside = inside || node.origin != nil
+	err := l.checkDead(node.origin)
+	if err != nil {
+		return nil, err
 	}
-	var err error
 	readAll := func(args []any, inside bool) []any {
 		out := make([]any, len(args))
 		for i, a := range args {
@@ -324,7 +347,12 @@ func (l cellLift) read(expr Expression, bound map[string]bool, inside bool) (Exp
 			node.Filter, err = l.read(node.Filter, inner, true)
 		}
 	case isElementwiseNode(node):
-		node.Args = readAll(node.Args, inside)
+		for _, origin := range node.applied {
+			if err := l.checkDead(origin); err != nil {
+				return nil, err
+			}
+		}
+		node.Args, node.applied = readAll(node.Args, inside), nil
 	default:
 		return expr, nil
 	}
@@ -399,7 +427,7 @@ func elementwiseLifts(flat *FlattenedSystem, declared, shapes map[string][]strin
 	defs := map[string][]valueRead{}
 	var order []string
 	for i, eq := range flat.Equations {
-		if reads[i], err = readsOf(eq.RHS); err != nil {
+		if reads[i], err = readsOf(eq.RHS, eq.applied["rhs"]); err != nil {
 			return nil, nil, err
 		}
 		name, bare := eq.LHS.(string)
@@ -411,7 +439,7 @@ func elementwiseLifts(flat *FlattenedSystem, declared, shapes map[string][]strin
 	}
 	icReads := make([][]valueRead, len(flat.FieldICs))
 	for i, ic := range flat.FieldICs {
-		if icReads[i], err = readsOf(ic.Expr); err != nil {
+		if icReads[i], err = readsOf(ic.Expr, ic.applied); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -430,7 +458,7 @@ func elementwiseLifts(flat *FlattenedSystem, declared, shapes map[string][]strin
 		if len(axes) == 0 {
 			continue
 		}
-		if equations[i], err = liftOver(eq.RHS, axes, shapes); err != nil {
+		if equations[i], err = liftOver(eq.RHS, eq.applied["rhs"], axes, shapes); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -440,7 +468,7 @@ func elementwiseLifts(flat *FlattenedSystem, declared, shapes map[string][]strin
 		if len(axes) == 0 || !isElementwiseApplication(icReads[i], shapes) {
 			continue
 		}
-		if ics[i], err = liftOver(ic.Expr, axes, shapes); err != nil {
+		if ics[i], err = liftOver(ic.Expr, ic.applied, axes, shapes); err != nil {
 			return nil, nil, err
 		}
 	}

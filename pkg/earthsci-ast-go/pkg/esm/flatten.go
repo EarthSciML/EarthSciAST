@@ -566,6 +566,10 @@ type LoaderField struct {
 type FieldIC struct {
 	State string
 	Expr  Expression
+
+	// applied is load provenance: set when Expr is a bare name an application
+	// expanded to. See template_origin.go.
+	applied *templateOrigin
 }
 
 // FlattenedIndexSet is one entry of the flattened system's document-scoped
@@ -615,6 +619,9 @@ type FlattenedEquation struct {
 	SourceSystem  string
 	Contributions []Contribution
 	Lifted        bool
+
+	// applied is load provenance, as Equation's is.
+	applied appliedNames
 }
 
 // LHSString shows the equation's left-hand side as Typst math under its own
@@ -1504,7 +1511,10 @@ func (c *componentSystem) namespaceEquations(equations []Equation, prefix string
 			// §4.7.5 steps 1-2: one contribution, authored by this component (a
 			// reaction system's derived ODEs included). prefix is the full dotted
 			// path, so it is both the slot owner and the origin.
-			Contributions: []Contribution{{Expr: rhs, Origins: []TermOrigin{componentOrigin(prefix)}}},
+			Contributions: []Contribution{{
+				Expr: rhs, Origins: []TermOrigin{componentOrigin(prefix)}, applied: eq.applied["rhs"],
+			}},
+			applied: eq.applied,
 		})
 	}
 }
@@ -2369,13 +2379,11 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		bIn := bEq.contributionList()
 		bContribs := make([]Contribution, len(bIn))
 		for k, c := range bIn {
-			bContribs[k] = Contribution{Expr: substituteExpr(c.Expr, rename), Origins: c.Origins}
+			c.Expr = substituteExpr(c.Expr, rename)
+			bContribs[k] = c
 		}
 		if factor != 1.0 {
-			bContribs = []Contribution{{
-				Expr:    ExprNode{Op: "*", Args: []any{factor, foldContributions(bContribs)}},
-				Origins: unionOrigins(bContribs),
-			}}
+			bContribs = []Contribution{scaleContributions(factor, bContribs)}
 		}
 		merged := append(append([]Contribution(nil), aEq.contributionList()...), bContribs...)
 		a.equations[i] = equationFrom(aEq, merged, aEq.LHS)
@@ -3300,10 +3308,13 @@ func applyVariableMapExpression(components map[string]*componentSystem, order []
 	targetComp.observed.set(observed)
 	// The coupling entry authored this definition (§4.7.5 provenance table).
 	targetComp.equations = append(targetComp.equations, FlattenedEquation{
-		LHS:           entry.To,
-		RHS:           entry.Transform,
-		SourceSystem:  targetComp.name,
-		Contributions: []Contribution{{Expr: entry.Transform, Origins: []TermOrigin{couplingOrigin(index)}}},
+		LHS:          entry.To,
+		RHS:          entry.Transform,
+		SourceSystem: targetComp.name,
+		Contributions: []Contribution{{
+			Expr: entry.Transform, Origins: []TermOrigin{couplingOrigin(index)}, applied: entry.applied,
+		}},
+		applied: appliedSides(nil, entry.applied),
 	})
 	return nil
 }
@@ -4198,7 +4209,11 @@ func collectFieldICs(flat *FlattenedSystem) error {
 			continue
 		}
 		if target, value, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
-			ics = append(ics, FieldIC{State: target, Expr: value})
+			side := "rhs"
+			if u, isIC := icTarget(eq.RHS); isIC && u == target {
+				side = "lhs"
+			}
+			ics = append(ics, FieldIC{State: target, Expr: value, applied: eq.applied[side]})
 		} else {
 			system = append(system, eq)
 		}

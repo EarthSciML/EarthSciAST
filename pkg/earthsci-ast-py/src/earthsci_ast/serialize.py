@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .esm_types import (
+    AppliedName,
     EXPR_WIRE_SPEC,
     Analysis,
     Assertion,
@@ -228,6 +229,8 @@ def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:
     ``expr``/``filter``/``key``; ``args``/``values``). ``op``/``args`` are always emitted; every other field is
     omitted when None so nodes round-trip byte-identically.
     """
+    if isinstance(expr, AppliedName):
+        return str(expr)
     if isinstance(expr, (int, float, str)):
         return _canonical_number(expr)
     if isinstance(expr, ExprNode):

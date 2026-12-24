@@ -23,7 +23,7 @@ import { deepClone, isObject } from './object-utils.js'
 import { decodeDocument, expandRefEnv, isRemoteRef, joinPath } from './path-utils.js'
 import { classifyStdRef, readStdRef } from './stdlib.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
-import { EsmMachineryError } from './lower-expression-templates.js'
+import { EsmMachineryError, expandImportedTransforms } from './lower-expression-templates.js'
 import { prepareDocumentOps } from './parse.js'
 
 /**
@@ -628,7 +628,7 @@ export function expandCouplingImports(
         `coupling_import ref '${ref}' failed to load: ${e instanceof Error ? e.message : String(e)}`,
       )
     }
-    for (const expandedEdge of expandOne(lib, ref, bind, file)) out.push(expandedEdge)
+    out.push(...expandImportedTransforms(file, expandOne(lib, ref, bind, file)))
   }
   return out
 }

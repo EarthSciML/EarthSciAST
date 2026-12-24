@@ -420,6 +420,27 @@ def _expand_one(lib: Any, ref: str, bind: dict[str, str], esm_file: Any) -> list
     return expanded
 
 
+def _expand_transforms(edges: list[dict[str, Any]], esm_file: Any) -> None:
+    """Expand the definition references in the edges' ``variable_map`` transforms
+    against the receiving component's registry, in place, as the load does for an
+    edge the document wrote itself (esm-spec §10.4, §10.10.3). A receiver that
+    declares no definitions leaves its transform unexpanded."""
+    from .lower_expression_templates import expand_coupling_transforms, marking_template_origins
+
+    registries = getattr(esm_file, "component_templates", None) or {}
+    named: dict[tuple[str, str], Any] = {}
+    shapes: dict[str, list[Any]] = {}
+    for section in ("models", "reaction_systems"):
+        for cname, comp in (getattr(esm_file, section, None) or {}).items():
+            if registry := registries.get(f"{section}.{cname}"):
+                named[(section, cname)] = registry
+            declared = {**getattr(comp, "variables", {})}
+            declared.update((p.name, p) for p in getattr(comp, "parameters", None) or ())
+            shapes.update((f"{cname}.{n}", list(v.shape)) for n, v in declared.items() if v.shape)
+    with marking_template_origins():
+        expand_coupling_transforms(edges, named, shapes)
+
+
 def expand_coupling_imports(
     esm_file: Any,
     base_path: str = ".",
@@ -466,6 +487,7 @@ def expand_coupling_imports(
                 COUPLING_IMPORT_UNRESOLVED,
                 f"coupling_import ref '{ref}' failed to load: {e}",
             ) from e
-        for raw_edge in _expand_one(lib, ref, bind, esm_file):
-            out.append(_parse_coupling_entry(raw_edge))
+        edges = _expand_one(lib, ref, bind, esm_file)
+        _expand_transforms(edges, esm_file)
+        out.extend(_parse_coupling_entry(raw_edge) for raw_edge in edges)
     return out

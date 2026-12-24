@@ -1383,13 +1383,13 @@ def _validate_coupling_units(esm_file: EsmFile, structural_errors: list[Validati
     explicitly), an expression transform is not ``"identity"``, and matching or
     absent units are legal.
     """
-    from .esm_types import VariableMapCoupling
+    from .esm_types import VariableMapCoupling, is_named_transform
     from .flatten import _lookup_variable_units
 
     for i, entry in enumerate(esm_file.coupling):
         if not isinstance(entry, VariableMapCoupling):
             continue
-        if entry.transform != "identity":
+        if entry.transform != "identity" or not is_named_transform(entry.transform):
             continue
         src_units = _lookup_variable_units(esm_file, entry.from_var or "")
         tgt_units = _lookup_variable_units(esm_file, entry.to_var or "")

@@ -85,13 +85,14 @@ import { wireOldSpellings } from './old-spellings.js'
 import { isCoreOp } from './op-registry.js'
 import { shapedReads } from './elementwise-lift.js'
 import {
+  bareApplication,
   carryTemplateOrigin,
-  markBareApplications,
+  markBareApplication,
   markTemplateOrigin,
   type TemplateOrigin,
 } from './template-origin.js'
 import { unreadParams } from './validate/operator-param-checks.js'
-import type { Expression } from './types.js'
+import type { CouplingEntry, EsmFile, Expression } from './types.js'
 import {
   type BodyView,
   deepEqual,
@@ -801,8 +802,20 @@ function expandAllNode(
       }
       const body = expandApply(newnode, templates, scope)
       res = expandAllNode(body, templates, scope, shapeEnv, memo)
-      if (shapeEnv !== undefined && isObject(res)) {
-        res = markTemplateOrigin(res, originOf(newnode, templates, shapeEnv))
+      if (shapeEnv !== undefined) {
+        const origin = originOf(newnode, templates, shapeEnv)
+        if (isObject(res)) res = markTemplateOrigin(res, origin)
+        else if (typeof res === 'string') {
+          // Kept on the reference until its holder records the position. The name
+          // may be the expansion of the body, or of an argument it returns.
+          const args = Object.entries(isObject(b) ? b : {}).filter(
+            ([k]) => (newnode.bindings as Record<string, unknown>)[k] === res,
+          )
+          const inner = [body, ...args.map(([, arg]) => arg)].flatMap((e) =>
+            isObject(e) ? (bareApplication(e, 'expr')?.dead ?? []) : [],
+          )
+          markBareApplication(node, 'expr', { dead: [...inner, ...origin.dead] })
+        }
       }
     } else {
       let changed = false
@@ -812,19 +825,18 @@ function expandAllNode(
         if (rv !== node[k]) changed = true
         out[k] = rv
       }
-      if (changed && shapeEnv !== undefined) {
-        const positions = new Set<number | 'rhs'>()
-        if (isObject(node.rhs) && node.rhs.op === APPLY_OP && typeof out.rhs === 'string')
-          positions.add('rhs')
-        const args = out.args
-        if (Array.isArray(node.args) && Array.isArray(args)) {
-          node.args.forEach((a, i) => {
-            if (isObject(a) && a.op === APPLY_OP && typeof args[i] === 'string') positions.add(i)
-          })
-        }
-        if (positions.size) markBareApplications(out, positions)
-      }
       res = changed ? carryTemplateOrigin(node, out) : node
+      if (changed && shapeEnv !== undefined) {
+        const mark = (position: number | 'lhs' | 'rhs' | 'transform', from: Json, to: Json) => {
+          if (typeof to === 'string' && isObject(from) && from.op === APPLY_OP)
+            markBareApplication(out, position, bareApplication(from, 'expr'))
+        }
+        for (const side of ['lhs', 'rhs', 'transform'] as const) mark(side, node[side], out[side])
+        if (Array.isArray(node.args) && Array.isArray(out.args)) {
+          const { args } = out
+          node.args.forEach((a, i) => mark(i, a, args[i]))
+        }
+      }
     }
     memo.set(node, res)
     return res
@@ -2392,33 +2404,61 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
     }
   }
 
-  const coupling = root.coupling
-  if (Array.isArray(coupling)) {
-    for (let i = 0; i < coupling.length; i++) {
-      const entry = coupling[i]
-      if (!isObject(entry) || entry.type !== 'variable_map') continue
-      if (!isObject(entry.transform)) continue
-      const to = entry.to
-      if (typeof to !== 'string') continue
-      const receiver = to.split('.')[0] ?? ''
-      const named =
+  if (Array.isArray(root.coupling)) {
+    root.coupling = expandCouplingTransforms(
+      root.coupling,
+      (receiver) =>
         compNamed.get(`models\u0000${receiver}`) ??
-        compNamed.get(`reaction_systems\u0000${receiver}`)
-      if (!named) continue
-      const applied = entry.transform.op === APPLY_OP
-      entry.transform = expandAllNode(
-        entry.transform,
-        named,
-        `coupling[${i}].transform`,
-        mark ? qualified : undefined,
-      )
-      // The transform becomes the RHS of the receiving variable's equation.
-      if (mark && applied && typeof entry.transform === 'string')
-        markBareApplications(entry, new Set(['rhs']))
-    }
+        compNamed.get(`reaction_systems\u0000${receiver}`),
+      mark ? qualified : undefined,
+    )
   }
 
   return root as T
+}
+
+/**
+ * Expand the references in each `variable_map` transform of `coupling` against
+ * the registry `namedOf` gives for the receiving component. `shapeEnv` is as for
+ * {@link expandAllNode}, by scoped name.
+ */
+function expandCouplingTransforms(
+  coupling: Json[],
+  namedOf: (receiver: string) => Templates | undefined,
+  shapeEnv: ShapeEnv | undefined,
+): Json[] {
+  return coupling.map((entry, i) => {
+    if (!isObject(entry) || entry.type !== 'variable_map') return entry
+    if (!isObject(entry.transform) || typeof entry.to !== 'string') return entry
+    const named = namedOf(entry.to.split('.')[0] ?? '')
+    if (!named) return entry
+    return expandAllNode(entry, named, `coupling[${i}].transform`, shapeEnv)
+  })
+}
+
+/**
+ * Expand the references in the transforms of the edges a `coupling_import`
+ * brought into `file` (esm-spec §10.10.3), as {@link expandLoadedDocument} does
+ * for the transforms the document wrote. A receiver that declares no definitions
+ * leaves its transform unexpanded.
+ */
+export function expandImportedTransforms(file: EsmFile, edges: CouplingEntry[]): CouplingEntry[] {
+  const qualified: ShapeEnv = {}
+  const registries = new Map<string, Templates>()
+  // Models last: a receiver's model is read before a reaction system of its name.
+  for (const kind of ['reaction_systems', 'models'] as const) {
+    for (const [cname, comp] of Object.entries(file[kind] ?? {})) {
+      const registry = file.componentTemplates?.[`${kind}.${cname}`]
+      if (registry !== undefined) registries.set(cname, registry as Templates)
+      const shapes = componentShapeEnv(comp as unknown as Record<string, unknown>)
+      for (const [name, shape] of Object.entries(shapes)) qualified[`${cname}.${name}`] = shape
+    }
+  }
+  return expandCouplingTransforms(
+    edges,
+    (receiver) => registries.get(receiver),
+    qualified,
+  ) as CouplingEntry[]
 }
 
 /** Public alias for {@link expandDocument} using the spec's spelling (§9.6.4 rule 2). */

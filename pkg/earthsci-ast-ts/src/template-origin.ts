@@ -4,8 +4,9 @@
  * `elementwise-lift.ts`) applies only to what came from one, so the load marks
  * the root of each expansion. The marks are kept beside the nodes, not in them, so
  * a loaded document is plain data; a walk that rebuilds a node carries its mark
- * with {@link carryTemplateOrigin}. A bare name has no identity, so its
- * containing equation or operator records the applied position instead.
+ * with {@link carryTemplateOrigin}. A bare name has no identity, so what holds
+ * it (an operator node, an equation, a contribution, a coupling entry) records
+ * the position instead ({@link markBareApplication}).
  */
 
 export interface TemplateOrigin {
@@ -17,14 +18,24 @@ export interface TemplateOrigin {
   dead: string[][]
 }
 
-const bare = new WeakMap<object, ReadonlySet<number | 'rhs'>>()
+/** Where an owner holds an expression: an operand's index, or a member's name. */
+type Position = number | 'lhs' | 'rhs' | 'expr' | 'transform'
 
-export function markBareApplications(node: object, positions: Set<number | 'rhs'>): void {
-  bare.set(node, positions)
+const bare = new WeakMap<object, ReadonlyMap<Position, TemplateOrigin>>()
+
+/** `owner`, with the bare name it holds at `position` marked as an expansion of `origin`. */
+export function markBareApplication<T extends object>(
+  owner: T,
+  position: Position,
+  origin: TemplateOrigin | undefined,
+): T {
+  if (origin !== undefined) bare.set(owner, new Map(bare.get(owner)).set(position, origin))
+  return owner
 }
 
-export function bareApplications(node: object): ReadonlySet<number | 'rhs'> | undefined {
-  return bare.get(node)
+/** The origin of the bare name `owner` holds at `position`, if an application expanded to it. */
+export function bareApplication(owner: object, position: Position): TemplateOrigin | undefined {
+  return bare.get(owner)?.get(position)
 }
 
 const origins = new WeakMap<object, TemplateOrigin>()
@@ -44,7 +55,9 @@ export function templateOrigin(node: object): TemplateOrigin | undefined {
 export function markTemplateOrigin(root: object, origin: TemplateOrigin): object {
   const known = copies.get(root)
   if (known !== undefined && origin.dead.length === 0) return known
-  const copy = { ...root }
+  const copy = carryTemplateOrigin(root, { ...root })
+  const inner = origins.get(root)
+  if (inner !== undefined) origin = { dead: [...inner.dead, ...origin.dead] }
   origins.set(copy, origin)
   if (origin.dead.length === 0) copies.set(root, copy)
   return copy

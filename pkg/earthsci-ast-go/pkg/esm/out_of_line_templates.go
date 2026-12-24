@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,6 +199,8 @@ type expandMemoEntry struct {
 	in      map[string]any
 	out     any
 	changed bool
+	// origin is set on the entry of a reference whose expansion is a bare name.
+	origin *templateOrigin
 }
 
 // ---------------------------------------------------------------------------
@@ -284,13 +287,38 @@ func (e *expander) expand(node any) (any, bool, error) {
 			if err != nil {
 				return nil, false, err
 			}
-			if root, ok := res.(map[string]any); ok && e.shapeEnv != nil {
-				marked := cloneMapAny(root)
-				marked[templateOriginKey] = originOf(newnode, e.named, e.shapeEnv)
-				res = marked
+			entry := expandMemoEntry{in: n, out: res, changed: true}
+			if e.shapeEnv != nil {
+				origin := originOf(newnode, e.named, e.shapeEnv)
+				switch root := res.(type) {
+				case map[string]any:
+					marked := cloneMapAny(root)
+					if inner, ok := root[templateOriginKey].(templateOrigin); ok {
+						origin.Dead = append(slices.Clone(inner.Dead), origin.Dead...)
+					}
+					marked[templateOriginKey] = origin
+					entry.out = marked
+				case string:
+					// The name may be the expansion of the body, or of an argument
+					// it returns.
+					inner := []any{body}
+					args, _ := n["bindings"].(map[string]any)
+					expanded, _ := newnode["bindings"].(map[string]any)
+					for _, param := range sortedKeys(args) {
+						if expanded[param] == root {
+							inner = append(inner, args[param])
+						}
+					}
+					for _, ref := range inner {
+						if from := e.bareOrigin(ref); from != nil {
+							origin.Dead = append(origin.Dead, from.Dead...)
+						}
+					}
+					entry.origin = &origin
+				}
 			}
-			e.memo[key] = expandMemoEntry{in: n, out: res, changed: true}
-			return res, true, nil
+			e.memo[key] = entry
+			return entry.out, true, nil
 		}
 		var out map[string]any
 		for _, k := range sortedKeys(n) {
@@ -309,10 +337,44 @@ func (e *expander) expand(node any) (any, bool, error) {
 			e.memo[key] = expandMemoEntry{in: n, out: n, changed: false}
 			return n, false, nil
 		}
+		if applied := e.appliedNamesOf(n); applied != nil {
+			out[appliedNamesKey] = applied
+		}
 		e.memo[key] = expandMemoEntry{in: n, out: out, changed: true}
 		return out, true, nil
 	}
 	return node, false, nil
+}
+
+// bareOrigin is the origin of the bare name the reference `node` expanded to,
+// nil for any other value.
+func (e *expander) bareOrigin(node any) *templateOrigin {
+	ref, ok := node.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return e.memo[reflect.ValueOf(ref).Pointer()].origin
+}
+
+// appliedNamesOf is the appliedNames of the expanded copy of `holder`.
+func (e *expander) appliedNamesOf(holder map[string]any) appliedNames {
+	var out appliedNames
+	record := func(position string, child any) {
+		if origin := e.bareOrigin(child); origin != nil {
+			if out == nil {
+				out = appliedNames{}
+			}
+			out[position] = origin
+		}
+	}
+	for _, member := range []string{"lhs", "rhs", "transform"} {
+		record(member, holder[member])
+	}
+	args, _ := holder["args"].([]any)
+	for i, arg := range args {
+		record(strconv.Itoa(i), arg)
+	}
+	return out
 }
 
 // expandDocument fully expands every surviving `apply_operator`
@@ -326,8 +388,7 @@ func expandDocument(view map[string]any) map[string]any {
 
 // expandLoadedDocument is expandDocument for the typed load, whose Flatten needs
 // to know what came from an application (esm-spec §9.6.11): the root of each
-// expansion is marked with its templateOrigin. A coupling `transform` is not a
-// component expression, and its expansions are not marked.
+// expansion is marked with its templateOrigin.
 func expandLoadedDocument(view map[string]any) map[string]any {
 	return expandComponents(view, true)
 }
@@ -354,6 +415,11 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 			compNamed[[2]string{kind, cname}] = named
 		}
 	}
+	// The shapes a coupling transform reads, by scoped name.
+	var scopedShapes map[string][]string
+	if mark {
+		scopedShapes = map[string][]string{}
+	}
 	for _, kind := range templateComponentKinds {
 		comps, _ := view[kind].(map[string]any)
 		for cname, compRaw := range comps {
@@ -366,6 +432,9 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 			var shapeEnv map[string][]string
 			if mark {
 				shapeEnv = componentShapeEnv(comp)
+				for name, shape := range shapeEnv {
+					scopedShapes[cname+"."+name] = shape
+				}
 			}
 			for _, k := range sortedKeys(comp) {
 				if k == "operators" || k == "operator_imports" {
@@ -381,35 +450,37 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 	}
 	if coupling, ok := view["coupling"].([]any); ok {
 		for idx, entryRaw := range coupling {
-			entry, ok := entryRaw.(map[string]any)
-			if !ok {
+			entry, _ := entryRaw.(map[string]any)
+			named := transformRegistry(entry, compNamed)
+			if named == nil {
 				continue
 			}
-			if t, _ := entry["type"].(string); t != "variable_map" {
-				continue
-			}
-			tr, ok := entry["transform"].(map[string]any)
-			if !ok {
-				continue
-			}
-			to, _ := entry["to"].(string)
-			recv := to
-			if i := strings.Index(to, "."); i >= 0 {
-				recv = to[:i]
-			}
-			named, ok := compNamed[[2]string{"models", recv}]
-			if !ok {
-				named, ok = compNamed[[2]string{"reaction_systems", recv}]
-			}
-			if !ok || named == nil {
-				continue
-			}
-			if res, err := expandAll(tr, named, fmt.Sprintf("coupling[%d].transform", idx)); err == nil {
-				entry["transform"] = res
+			res, err := expandAllMarked(entry, named, fmt.Sprintf("coupling[%d].transform", idx), scopedShapes)
+			if err == nil {
+				coupling[idx] = res
 			}
 		}
 	}
 	return view
+}
+
+// transformRegistry is the registry the Expression transform of a raw coupling
+// entry expands against, the receiving component's; nil when it has none.
+func transformRegistry(entry map[string]any, compNamed map[[2]string]map[string]any) map[string]any {
+	if kind, _ := entry["type"].(string); kind != "variable_map" {
+		return nil
+	}
+	if _, ok := entry["transform"].(map[string]any); !ok {
+		return nil
+	}
+	to, _ := entry["to"].(string)
+	receiver, _, _ := strings.Cut(to, ".")
+	for _, kind := range templateComponentKinds {
+		if named, ok := compNamed[[2]string{kind, receiver}]; ok {
+			return named
+		}
+	}
+	return nil
 }
 
 // Expand fully expands every surviving `apply_operator` reference in

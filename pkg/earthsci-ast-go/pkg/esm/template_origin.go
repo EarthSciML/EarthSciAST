@@ -3,6 +3,7 @@ package esm
 import (
 	"maps"
 	"reflect"
+	"strconv"
 )
 
 // Load provenance of a template expansion. The load expands every
@@ -10,15 +11,32 @@ import (
 // flatten_elementwise.go) applies only to what came from one, so the load marks
 // the root of each expansion. While the document is JSON the mark is a member
 // under a private key. In a loaded file it is outside the document: in
-// ExprNode.origin for a typed node, and in ESMFile.templateOrigins for a node of
+// ExprNode.origin and the `applied` members for a typed node, and in ESMFile.templateOrigins for a node of
 // an inline subsystem, which stays a raw map.
 
 // templateOriginKey is the private key a mark has in the JSON a load works on.
 const templateOriginKey = "__esm_template_origin"
 
-// templateOrigin says that a node is the root of a definition's expansion. An
-// expansion that is a bare name or a number has no node to mark; it holds
-// nothing to lift.
+// appliedNamesKey is the private key under which a JSON object that holds bare
+// names an application expanded to keeps their appliedNames.
+const appliedNamesKey = "__esm_applied_names"
+
+// appliedNames is the origin of each bare name an application expanded to, by
+// the position its holder has it at: an operand's index in an operator node, or
+// the member's name in an equation or a coupling entry. A bare name has no
+// place for a mark of its own.
+type appliedNames map[string]*templateOrigin
+
+// operand is the origin of the i-th operand, nil when no application expanded to it.
+func (a appliedNames) operand(i int) *templateOrigin {
+	if a == nil {
+		return nil
+	}
+	return a[strconv.Itoa(i)]
+}
+
+// templateOrigin says that a node is the root of a definition's expansion, or
+// that a bare name is one (appliedNames).
 type templateOrigin struct {
 	Name string `json:"name"`
 	// Dead holds the declared shape of each shaped variable that the dropped
@@ -48,8 +66,8 @@ func originOf(node, named map[string]any, shapeEnv map[string][]string) template
 type markedMaps map[uintptr]markedMap
 
 type markedMap struct {
-	node   map[string]any
-	origin any
+	node  map[string]any
+	marks map[string]any
 }
 
 // takeTemplateOrigins moves the marks in the inline subsystems of file from the
@@ -63,12 +81,18 @@ func (file *ESMFile) takeTemplateOrigins() {
 				take(e)
 			}
 		case map[string]any:
-			if origin, ok := x[templateOriginKey]; ok {
-				delete(x, templateOriginKey)
+			marks := map[string]any{}
+			for _, key := range []string{templateOriginKey, appliedNamesKey} {
+				if mark, ok := x[key]; ok {
+					marks[key] = mark
+					delete(x, key)
+				}
+			}
+			if len(marks) > 0 {
 				if file.templateOrigins == nil {
 					file.templateOrigins = markedMaps{}
 				}
-				file.templateOrigins[reflect.ValueOf(x).Pointer()] = markedMap{node: x, origin: origin}
+				file.templateOrigins[reflect.ValueOf(x).Pointer()] = markedMap{node: x, marks: marks}
 			}
 			for _, e := range x {
 				take(e)
@@ -103,9 +127,7 @@ func (file *ESMFile) withTemplateOrigins() *ESMFile {
 			for k, e := range x {
 				out[k] = mark(e)
 			}
-			if m, ok := file.templateOrigins[reflect.ValueOf(x).Pointer()]; ok {
-				out[templateOriginKey] = m.origin
-			}
+			maps.Copy(out, file.templateOrigins[reflect.ValueOf(x).Pointer()].marks)
 			return out
 		}
 		return v

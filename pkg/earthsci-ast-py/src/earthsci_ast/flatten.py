@@ -43,6 +43,7 @@ from .error_handling import (
 )
 from .errors import EarthSciAstError
 from .esm_types import (
+    AppliedName,
     ARRAY_OPS,
     AffectEquation,
     CallbackCoupling,
@@ -64,6 +65,7 @@ from .esm_types import (
     ReactionSystem,
     VariableMapCoupling,
     is_aggregate_op,
+    is_named_transform,
 )
 from .expr_walk import (
     any_child,
@@ -1301,13 +1303,15 @@ def _namespace_bound(
         if expr in leave_alone or expr in bound:
             return expr
         if renames is not None:
-            return renames.get(expr, expr)
-        if "." in expr:
+            renamed = renames.get(expr, expr)
+        elif "." in expr:
             head = expr.split(".", 1)[0]
-            if head not in leave_alone and subsystem_keys and head in subsystem_keys:
-                return f"{prefix}.{expr}"  # subsystem-local reference -> qualify
-            return expr  # already fully namespaced -> leave alone
-        return f"{prefix}.{expr}"
+            if head in leave_alone or not subsystem_keys or head not in subsystem_keys:
+                return expr  # already fully namespaced -> leave alone
+            renamed = f"{prefix}.{expr}"  # subsystem-local reference -> qualify
+        else:
+            renamed = f"{prefix}.{expr}"
+        return expr.carry_to(renamed) if isinstance(expr, AppliedName) else renamed
     if isinstance(expr, ExprNode):
         # A node's loop symbols — its ``output_idx`` entries, ``ranges`` keys
         # and an ``integral``'s ``var``, whatever its ``op`` (``faq``,
@@ -1504,7 +1508,7 @@ def _describe_coupling(entry: CouplingEntry) -> str:
         # other binding can reproduce and which changes whenever the dataclass
         # gains a field. Julia, TypeScript and Go all render the word
         # `expression` here; match them.
-        transform = entry.transform if isinstance(entry.transform, str) else "expression"
+        transform = entry.transform if is_named_transform(entry.transform) else "expression"
         rule = f"variable_map({entry.from_var} -> {entry.to_var}, transform={transform})"
         if entry.factor is not None:
             rule += f" [factor={entry.factor}]"
@@ -1596,7 +1600,7 @@ def _check_variable_map_units(esm_file: EsmFile, coupling_entries: list[Coupling
     for entry in coupling_entries:
         if not isinstance(entry, VariableMapCoupling):
             continue
-        if entry.transform != "identity":
+        if entry.transform != "identity" or not is_named_transform(entry.transform):
             continue
         src_units = _lookup_variable_units(esm_file, entry.from_var or "")
         tgt_units = _lookup_variable_units(esm_file, entry.to_var or "")
@@ -2398,7 +2402,7 @@ def _retarget_pending_entry(entry: CouplingEntry, renames: dict[str, str]) -> Co
         return replace(entry, connector=Connector(equations=eqs))
     if isinstance(entry, VariableMapCoupling):
         transform = entry.transform
-        if not isinstance(transform, str) and transform is not None:
+        if transform is not None and not is_named_transform(transform):
             transform = rename_names(transform, renames)
         return replace(
             entry,
@@ -3159,7 +3163,7 @@ def _apply_variable_map(
     """
     if not entry.from_var or not entry.to_var:
         return
-    if isinstance(entry.transform, ExprNode):
+    if isinstance(entry.transform, (ExprNode, AppliedName)):
         _apply_variable_map_expression(components, entry, index, independent_variable)
         return
     factor = entry.factor if entry.factor is not None else 1.0
