@@ -3104,18 +3104,27 @@ fn element_plan<'a>(
             }
             let inst = ops.instance_of_node(n).ok()?;
             let call = reference_node(n)?;
+            // Once per parameter: a body may read one any number of times.
+            let bound = std::cell::RefCell::new(HashMap::<String, Option<DimU>>::new());
+            let param_shape = |param: &str| {
+                if let Some(shape) = bound.borrow().get(param) {
+                    return shape.clone();
+                }
+                let shape = call
+                    .binding(param)
+                    .and_then(|b| element_plan(sizes, ops, b, depth, shape_of))
+                    .map(|plan| plan.extents().into());
+                bound.borrow_mut().insert(param.to_string(), shape.clone());
+                shape
+            };
             let plan = element_plan(sizes, ops, &inst.body, depth + 1, &|operand| {
-                crate::simulate_array::index_cell::leaf_shape(
-                    operand,
-                    &|param| {
-                        let bound =
-                            element_plan(sizes, ops, call.binding(param)?, depth, shape_of)?;
-                        Some(bound.extents().into())
-                    },
-                    None,
-                )
-            })?;
-            return Some(plan.extents().into());
+                crate::simulate_array::index_cell::leaf_shape(operand, &param_shape, None)
+            });
+            // An operand whose shape is not known here leaves the extents to
+            // the arrays written in place, below.
+            if let Some(plan) = plan {
+                return Some(plan.extents().into());
+            }
         }
         if array_in_place(leaf, ops) {
             return array_axes(leaf, None, sizes, ops)?
@@ -5179,6 +5188,32 @@ mod tests {
         })
         .unwrap();
         assert_eq!(plan.extents(), &[5]);
+    }
+
+    #[test]
+    fn nested_references_infer_each_binding_once() {
+        let defs = json!({"half": {"params":["x"], "body":{"op":"+", "args":[
+            {"op":"*","args":[0.5,"x"]}, {"op":"*","args":[0.5,"x"]}]}}});
+        let ops = Instances::new(crate::operator_refs::OperatorRegistry::from_json(
+            defs.as_object().unwrap(),
+        ));
+        let mut e = json!("u");
+        for _ in 0..20 {
+            e = json!({"op":"apply_operator","name":"half","args":[],"bindings":{"x":e}});
+        }
+        let base: Expr = serde_json::from_value(json!({"op":"*", "args":[2, e]})).unwrap();
+        let reads = std::cell::Cell::new(0);
+        let plan = element_plan(&HashMap::new(), &ops, &base, 0, &|e| match e {
+            Expr::Variable(v) if v == "u" => {
+                reads.set(reads.get() + 1);
+                Some(DimU::from_slice(&[5]))
+            }
+            Expr::Integer(_) | Expr::Number(_) => Some(DimU::new()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(plan.extents(), &[5]);
+        assert_eq!(reads.get(), 1, "one binding chain reads `u` once");
     }
 
     #[test]

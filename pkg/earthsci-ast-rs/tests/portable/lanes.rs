@@ -374,7 +374,24 @@ pub fn check_forms_beyond_a_column() {
         body["filter"] = op("==", json!(["k", 3]));
         referenced(body, json!("b"))
     };
+    // `2 * shifted(q)`: the definition adds to a whole array an element whose
+    // subscript is a reference to a scalar definition.
+    let shifted = {
+        let whole = faq(
+            json!(["k", "g"]),
+            json!({"k": {"from": "lev"}, "g": {"from": "sp"}}),
+            ix(json!("c"), &[json!("k"), json!("g")]),
+        );
+        let one = ix(json!("c"), &[call("next", json!({"i": 1})), json!(1)]);
+        let read = op("*", json!([2, call("shifted", json!({"c": "q"}))]));
+        let mut doc = rate(ix(read, &[json!("k"), json!("s")]));
+        let operators = &mut doc["models"]["M"]["operators"];
+        operators["next"] = json!({"params": ["i"], "body": op("+", json!(["i", 1]))});
+        operators["shifted"] = json!({"params": ["c"], "body": op("+", json!([whole, one]))});
+        doc
+    };
     for (label, doc) in [
+        ("a subscript that is a reference", shifted),
         (
             "a repeated element, read at a literal",
             rate(op(
