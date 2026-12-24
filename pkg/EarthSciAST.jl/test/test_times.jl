@@ -34,11 +34,17 @@ const COLUMNS = (
 
 _seconds(x) = string(round(x; digits = 1))
 
+# Only wall time spans the child process. The parent's counters and its
+# process-success assertion say nothing about the checks inside the child.
+_in_process(t::FileTime) = t.group !== :threaded
+
+function _metrics(t::FileTime, counts)
+    _in_process(t) || return ntuple(_ -> "N/A", 3 + length(counts))
+    return (_seconds(t.compile), _seconds(t.recompile), _seconds(t.gc), counts...)
+end
+
 _row(t::FileTime) = join(
-    (
-        t.group, t.file, t.class, _seconds(t.wall), _seconds(t.compile),
-        _seconds(t.recompile), _seconds(t.gc), t.counts...,
-    ), '\t'
+    (t.group, t.file, t.class, _seconds(t.wall), _metrics(t, t.counts)...), '\t'
 )
 
 """
@@ -107,24 +113,26 @@ function ceiling_report(times::Vector{FileTime}, allowed)
 end
 
 function _summary(io::IO, times::Vector{FileTime}, ceiling)
-    wall, compile, gc = (sum(getfield.(times, f); init = 0.0) for f in (:wall, :compile, :gc))
+    measured = filter(_in_process, times)
+    wall = sum(t -> t.wall, times; init = 0.0)
+    measured_wall, compile, gc = (
+        sum(getfield.(measured, f); init = 0.0) for f in (:wall, :compile, :gc)
+    )
     println(io, "### Julia test times (Julia $VERSION)\n")
     println(
         io, length(times), " files, ", round(wall / 60; digits = 1), " min: ",
-        round(Int, 100 * compile / max(wall, eps())), "% compiling, ",
-        round(Int, 100 * gc / max(wall, eps())), "% collecting garbage.\n"
+        round(Int, 100 * compile / max(measured_wall, eps())), "% compiling, ",
+        round(Int, 100 * gc / max(measured_wall, eps())), "% collecting garbage.\n"
     )
+    length(measured) == length(times) ||
+        println(io, "Percentages exclude threaded child checks (wall time only).\n")
     println(io, "| File | Group | Class | Wall (s) | Compile (s) | Recompile (s) | GC (s) | Tests |")
     println(io, "|---|---|---|---:|---:|---:|---:|---:|")
     for t in first(sort(times; by = t -> -t.wall), SLOWEST_SHOWN)
         println(
             io, "| `", t.file, "` | ",
-            join(
-                (
-                    t.group, t.class, _seconds(t.wall), _seconds(t.compile),
-                    _seconds(t.recompile), _seconds(t.gc), sum(t.counts),
-                ), " | "
-            ), " |"
+            join((t.group, t.class, _seconds(t.wall), _metrics(t, (sum(t.counts),))...), " | "),
+            " |"
         )
     end
     isempty(ceiling) || println(io, "\n**Ceiling of $CEILING_SECONDS s per file** (report only)\n")

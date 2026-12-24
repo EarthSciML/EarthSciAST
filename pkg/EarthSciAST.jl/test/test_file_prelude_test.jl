@@ -440,3 +440,21 @@ end
     slow = [strip(first(split(l, '#'))) for l in eachline(joinpath(_PRELUDE_TEST_DIR, "slow_files.txt"))]
     @test setdiff(filter(!isempty, slow), listed, ["threaded_checks.jl"]) == []
 end
+
+@testset "SnoopCompileCore belongs to the invalidation suite" begin
+    @test !occursin("SnoopCompileCore", read(joinpath(_PRELUDE_PKG_DIR, "Project.toml"), String))
+    packages = Set{Symbol}()
+    _declared_packages!(packages, joinpath(_PRELUDE_TEST_DIR, "invalidations", "Project.toml"))
+    @test :SnoopCompileCore in packages
+end
+
+include("test_times.jl")
+
+@testset "threaded checks contribute only wall time" begin
+    local_file = TestTimes.FileTime(:build, "local.jl", :private, 10, 5, 1, 2, (4, 0, 0, 0))
+    child = TestTimes.FileTime(:threaded, "threaded_checks.jl", :private, 50, 1, 0, 1, (1, 0, 0, 0))
+    @test split(TestTimes._row(child), '\t')[4:end] == ["50.0"; fill("N/A", 7)]
+    summary = sprint(TestTimes._summary, [local_file, child], String[])
+    @test occursin("1.0 min: 50% compiling, 20% collecting garbage", summary)
+    @test occursin("50.0 | N/A | N/A | N/A | N/A |", summary)
+end

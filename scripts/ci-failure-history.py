@@ -65,7 +65,9 @@ def failed_jobs(run_id, suite):
     listing = gh(
         "api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100", "--jq", query
     )
-    jobs = (line.split("\t") for line in (listing or "").splitlines())
+    if listing is None:
+        sys.exit(f"could not list jobs for run {run_id}")
+    jobs = (line.split("\t") for line in listing.splitlines())
     return [(job_id, name) for job_id, name in jobs if suite.job.search(name)]
 
 
