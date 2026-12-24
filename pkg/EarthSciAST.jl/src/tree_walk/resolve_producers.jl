@@ -590,7 +590,7 @@ function _exact_int_value(e::ASTExpr, names, seen = nothing)::Bool
     end
     e isa OpExpr || return false
     o = e::OpExpr
-    _tpl_is_call(o) && return _is_exact_int_call(o, names)
+    _tpl_is_call(o) && return _is_exact_int_call(o, names, seen)
     # A sum of such subscripts over a reduction. Not a minimum or maximum: over
     # an empty or fully filtered range it is the reduction's identity, an
     # infinity. (A run-time subscript needs no exactness, `rounded` above, so
@@ -621,7 +621,7 @@ function _exact_int_values(operands, names, seen)::Bool
     end
     return true
 end
-function _is_exact_int_call(o::OpExpr, names)::Bool
+function _is_exact_int_call(o::OpExpr, names, seen)::Bool
     _tpl_is_elem(o) && return false
     ct = _call_table()
     ct === nothing && return false
@@ -637,10 +637,11 @@ function _is_exact_int_call(o::OpExpr, names)::Bool
     # A binding read as a value must be exact too; one read only in a
     # condition or a filter need not be.
     b = o.bindings === nothing ? Dict{String, ASTExpr}() : o.bindings
+    seen = _seen_below(seen, values(b))
     for (k, v) in b
         s = startswith(k, _TPL_FREE) ? k : _TPL_ARG * k
         s in params || continue
-        _exact_int_value(v, names) || return false
+        _seen_before!(seen, v) || _exact_int_value(v, names, seen) || return false
     end
     return true
 end

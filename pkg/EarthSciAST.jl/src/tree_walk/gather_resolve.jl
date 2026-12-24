@@ -51,12 +51,14 @@ function _subscript_is_runtime(
         _seen_before!(seen, a) && continue
         _subscript_is_runtime(a, inner, const_arrays, seen) && return true
     end
-    o.expr_body === nothing ||
-        (_subscript_is_runtime(o.expr_body, inner, const_arrays, seen) && return true)
-    o.filter === nothing ||
-        (_subscript_is_runtime(o.filter, inner, const_arrays, seen) && return true)
+    for child in (o.expr_body, o.filter)
+        child === nothing && continue
+        _seen_before!(seen, child) && continue
+        _subscript_is_runtime(child, inner, const_arrays, seen) && return true
+    end
     if o.values !== nothing
         for v in o.values
+            _seen_before!(seen, v) && continue
             _subscript_is_runtime(v, inner, const_arrays, seen) && return true
         end
     end

@@ -193,6 +193,21 @@ _ifo_build_bytes(doc) = @allocated ESM_IFO.Internal.build(doc; compiler = :inter
         met = String[]
         @test ESM_IFO._exact_int_value(shared, met)
         @test met == ["i", "i"]
+        build = ESM_IFO._new_build_ctx(ESM_IFO._compiler_plan(:interpreter), nothing)
+        build.state.calls = ESM_IFO._CallTable(Dict(
+            "add" => Dict("params" => ["x", "y"], "body" => _ifo_op("+", "x", "y"))
+        ))
+        ESM_IFO._with_build_ctx(build) do
+            calls = foldl(1:depth; init = ESM_IFO.VarExpr("i")) do s, _
+                ESM_IFO.OpExpr(
+                    "apply_operator", ESM_IFO.ASTExpr[]; name = "add",
+                    bindings = Dict{String, ESM_IFO.ASTExpr}("x" => s, "y" => s)
+                )
+            end
+            empty!(met)
+            @test ESM_IFO._exact_int_value(calls, met)
+            @test met == ["i", "i"]
+        end
         visits = Ref(0)
         @test !ESM_IFO._args_any(_ -> (visits[] += 1; false), shared)
         # The seed twice, the literal and the two operations of each link.
@@ -204,6 +219,11 @@ _ifo_build_bytes(doc) = @allocated ESM_IFO.Internal.build(doc; compiler = :inter
         @test !ESM_IFO._subscript_is_runtime(shared, bound)
         @test ESM_IFO._subscript_is_runtime(shared, Set(["j"]))
         @test runtime_bytes(shared, bound) <= 4 * runtime_bytes(chain(10), bound)
+        reductions(n) = foldl(1:n; init = ESM_IFO.VarExpr("i")) do s, _
+            ESM_IFO.OpExpr("faq", ESM_IFO.ASTExpr[]; reduce = "+", expr_body = s, filter = s)
+        end
+        @test !ESM_IFO._subscript_is_runtime(reductions(depth), bound)
+        @test runtime_bytes(reductions(depth), bound) <= 4 * runtime_bytes(reductions(10), bound)
         # Every path is still searched for a name that is there.
         @test ESM_IFO._ast_reads(shared, "i")
         inexact = ESM_IFO.OpExpr("+", ESM_IFO.ASTExpr[shared, ESM_IFO.OpExpr("/", ESM_IFO.ASTExpr[shared, ESM_IFO.IntExpr(2)])])
