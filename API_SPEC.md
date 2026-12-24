@@ -2152,11 +2152,36 @@ keep their global 1-based values.
   literal (an elementwise observed a build inlines, read at one element,
   `index(faq{…}, k, 2)`). A value that
   does not fit, a computed subscript, a nested binder that would capture a
-  renamed index, and an array `faq` carrying a `key`, a `join`, `distinct`, or
+  renamed index, and an array `faq` carrying a `key`, `distinct`, or
   an `args` list holding anything but the names of its operand arrays are
   refused. An `args` list of operand names (esm-spec §4.3.1, the form the
   planner writes for a time-blended data field) carries no meaning of its own
-  and does not stop the lane form.
+  and does not stop the lane form. Rust also refuses indexed joins. Julia
+  evaluates an indexed join with no contracted indices at the requested cell.
+  It returns the term directly on a match and the reducer identity on a miss.
+  Julia also reads per lane an observed defined by a `makearray`, and an array
+  `faq` that writes an axis of one cell as a literal in its `output_idx`.
+- **Terms chosen by the cell.** A lane's loop index is its position in the
+  batch, not its cell. A contraction whose terms the cell chooses (a `join`
+  that matches on an output index along a lane set, or a range whose bounds
+  depend on one) folds the terms of the lane's cell, in the whole-domain order
+  and from the same `0̄`, or is not folded in the lane at all; no binding
+  evaluates it at the lane's position. Julia folds them at each lane's cell:
+  the bounds are read there, and the terms a `join` admits, or those of more
+  than one contracted index, are listed at build, by cell, as constant data.
+  So such a contraction may read a state or `t`, in an observed or in a state's
+  own equation, and a call visits only its own cells' terms. One in an observed
+  of neither a state nor `t` is computed over the whole domain, at most once
+  per parameter vector and forcing set, and gathered. Rust refuses one that
+  reads a state (`compiler_refused_rule` saying "lane"), and so does Julia an
+  out-of-place fragment, a sum whose terms are not known at build, and a
+  reducer that folds no numbers. A Julia lane program never computes an
+  observed of `t` over the whole domain when a sum in its definition has terms
+  the cell chooses, since cells stepped at their own times would each fold
+  every cell's terms: when such an observed is read at another cell, or has no
+  lane form, the build is refused. A sum counts as one when its gates or bounds
+  use an output index along a lane set, a template parameter bound to one, or
+  any output index of an array written inside the definition and read at one.
 - **Operator references.** A reference (esm-spec §9.6.4) in a lane rule is
   read through the body of the instance it names and never expanded. A
   binding that names a lane array (a state, or an observed computed per
@@ -2173,7 +2198,10 @@ keep their global 1-based values.
 - **Pre-gathered inputs.** `lane_inputs` returns per-lane buffers for every
   non-state input, `gather_lane_inputs!` fills them for a `cells` list, and the
   pre-gathered evaluation reads them in place of the gathers. Its results are
-  bitwise those of the plain call.
+  bitwise those of the plain call. In Julia a read under a guard (a lazy
+  operand, a join that can reject the cell, a sum that can have no terms) whose
+  subscript has no value at some cell, such as a quotient by zero, is not
+  gathered ahead: it is evaluated only where the guard admits it.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
   and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`
@@ -2187,9 +2215,13 @@ keep their global 1-based values.
   set that is not a lane set, or one that reads other cells of a lane set,
   such as `q[i] = Σ_m s[m]/(i+m)`) does not stop the build: it, and every
   observed of `t` it reads, is computed over the whole domain once per call;
-  the one-time call is unchanged, and a call whose lanes `1..n` have different
-  times is an error naming those observeds (Rust `RhsError::MixedTimes`,
-  Julia `ArgumentError`).
+  a binding may instead compute the reader per lane and only the observed read
+  at other cells (`s`) over the whole domain, as Julia does, and its mixed-times
+  error names both. Julia refuses the build when such an observed sums terms
+  the cell chooses ("Terms chosen by the cell", above). For builds that use a
+  whole-domain time fill, a call whose lanes `1..n` have different times raises
+  an error naming those observeds (Rust `RhsError::MixedTimes`, Julia
+  `ArgumentError`).
 - **Cost.** Lane work is proportional to the active lanes, or to the padded
   chunk widths when a Julia section has fixed bounds.
   Each observed of a state or of `t` that has a lane form is computed per
