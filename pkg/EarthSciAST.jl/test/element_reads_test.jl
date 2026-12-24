@@ -62,3 +62,45 @@ using EarthSciAST
         @test isnan(sums(u)) == (k in (n == "M.u" ? (6:8) : (1:5)))
     end
 end
+
+# The operations on runs and ranges against their definition, index by index, on
+# small lists that overlap, touch and leave gaps (Rust: the unit tests of
+# simulate_array/range/reads.rs).
+@testset "runs and ranges against their definition" begin
+    A = EarthSciAST
+    seed = Ref(UInt64(7))
+    function next(n)
+        seed[] = seed[] * 0x5851f42d4c957f2d + 0x14057b7ef767814f
+        return Int((seed[] >> 33) % UInt64(n))
+    end
+    pairs_of(runs) = Set((x, r.kind === :offset ? x + r.at : r.at) for r in runs for x in r.lo:r.hi)
+    spans(m) = A._rd_union(
+        [
+            let lo = 1 + next(20)
+                lo:(lo + next(4))
+            end for _ in 1:next(m)
+        ]
+    )
+    function runs(m)
+        return A.ReadRun[
+            let lo = 1 + next(20), hi = lo + next(3)
+                next(2) == 0 ? A.ReadRun(lo, hi, :offset, next(3) - 1) :
+                    A.ReadRun(lo, hi, :element, 1 + next(20))
+            end for _ in 1:next(m)
+        ]
+    end
+    pts(s) = Int[x for r in s.ivs for x in r]
+    ok = true
+    for _ in 1:2000
+        a, b = spans(8), spans(8)
+        ok &= pts(A._rd_meet(a, b)) == filter(in(pts(b)), pts(a))
+        ok &= all(x -> A._rd_holds(a.ivs, x) == (x in pts(a)), 0:25)
+        o, i = runs(12), A._rd_tidy(runs(12))
+        t = A._rd_tidy(o)
+        ok &= pairs_of(t) == pairs_of(o)
+        ok &= pairs_of(A._rd_runs_at(o, a)) == Set(p for p in pairs_of(o) if p[1] in pts(a))
+        ok &= pairs_of(A._rd_through(t, i)) ==
+            Set((x, g) for (x, m) in pairs_of(o) for (y, g) in pairs_of(i) if y == m)
+    end
+    @test ok
+end

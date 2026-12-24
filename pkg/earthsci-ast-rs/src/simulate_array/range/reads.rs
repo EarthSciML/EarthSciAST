@@ -87,17 +87,25 @@ pub enum AxisRead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElementRead {
     pub output: String,
-    /// Per axis of `output`, the indices this read applies at.
+    /// Per axis of `output`, the indices this read applies at: ranges, sorted
+    /// and disjoint.
     pub cells: Vec<Vec<(i64, i64)>>,
     pub variable: String,
     pub kind: ReadKind,
-    /// One entry per axis of `variable` (none for a 0-d state).
-    pub axes: Vec<AxisRead>,
+    axes: Vec<AxisRead>,
     /// Whether these are exactly the elements the definition names. When
     /// `false` some of them may not be read; none that is read is missing.
     pub exact: bool,
-    // Keep indexes with the read so filtering a report preserves them.
+    /// One index per entry of `axes`, built with it: a request for a few cells
+    /// walks no list of runs.
     indexes: Vec<Vec<i64>>,
+}
+
+impl ElementRead {
+    /// One entry per axis of `variable` (none for a 0-d state).
+    pub fn axes(&self) -> &[AxisRead] {
+        &self.axes
+    }
 }
 
 fn run_indexes(axes: &[AxisRead]) -> Vec<Vec<i64>> {
@@ -291,7 +299,7 @@ impl ElementReads {
             stride *= (hi - lo + 1) as usize;
         }
         #[cfg(test)]
-        WORK.set(WORK.get() + offsets.len());
+        work::add(work::OFFSETS, offsets.len());
         at.extend(offsets);
     }
 }
@@ -312,11 +320,18 @@ fn union(mut s: Vec<Span>) -> Vec<Span> {
     out
 }
 
+/// What two lists as [`union`] leaves them share, in one walk of both.
 fn meet(a: &[Span], b: &[Span]) -> Vec<Span> {
+    let (mut i, mut j) = (0, 0);
     let mut out = Vec::new();
-    for x in a {
-        for y in b {
-            out.push((x.0.max(y.0), x.1.min(y.1)));
+    while i < a.len() && j < b.len() {
+        #[cfg(test)]
+        work::add(work::MEET, 1);
+        out.push((a[i].0.max(b[j].0), a[i].1.min(b[j].1)));
+        if a[i].1 < b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
         }
     }
     union(out)
@@ -330,14 +345,17 @@ fn size(s: &[Span]) -> i64 {
     s.iter().map(|(lo, hi)| hi - lo + 1).sum()
 }
 
-fn holds(s: &[Span], x: i64) -> bool {
-    // Domain intervals are sorted and disjoint.
-    let i = s.partition_point(|&(_, hi)| {
+/// The first range of `s`, sorted and disjoint, that ends at `x` or later.
+fn first_reaching(s: &[Span], x: i64) -> usize {
+    s.partition_point(|&(_, hi)| {
         #[cfg(test)]
-        WORK.set(WORK.get() + 1);
+        work::add(work::DOMAIN, 1);
         hi < x
-    });
-    i < s.len() && s[i].0 <= x
+    })
+}
+
+fn holds(s: &[Span], x: i64) -> bool {
+    s.get(first_reaching(s, x)).is_some_and(|&(lo, _)| lo <= x)
 }
 
 fn run_image(r: &ReadRun) -> Span {
@@ -351,8 +369,9 @@ fn image(runs: &[ReadRun]) -> Vec<Span> {
     union(runs.iter().map(run_image).collect())
 }
 
-/// `runs` sorted, each index and element listed once, and joined where one
-/// run continues another. One index alone reads a fixed element.
+/// `runs` sorted, without repeats and joined where one run continues another.
+/// One index alone reads a fixed element. An index and element can still be in
+/// both a run of an offset and a longer one of a fixed element.
 fn tidy(runs: Vec<ReadRun>) -> Vec<ReadRun> {
     let mut offsets: BTreeMap<i64, Vec<Span>> = BTreeMap::new();
     let mut elements: BTreeMap<i64, Vec<Span>> = BTreeMap::new();
@@ -366,24 +385,44 @@ fn tidy(runs: Vec<ReadRun>) -> Vec<ReadRun> {
     for s in offsets.values_mut().chain(elements.values_mut()) {
         *s = union(std::mem::take(s));
     }
-    // A lone index next to (or inside) a run of its offset belongs to it.
-    let lone: Vec<(i64, i64)> = elements
-        .iter()
-        .flat_map(|(&g, s)| s.iter().filter(|s| s.0 == s.1).map(move |s| (s.0, g)))
-        .collect();
-    let mut out = Vec::new();
-    for (x, g) in lone {
-        if let Some(s) = offsets.get_mut(&(g - x))
-            && s.iter().any(|&(lo, hi)| lo - 1 <= x && x <= hi + 1)
-        {
-            s.push((x, x));
-            *s = union(std::mem::take(s));
-            elements
-                .get_mut(&g)
-                .expect("its own entry")
-                .retain(|&e| e != (x, x));
+    // A lone index next to (or inside) a run of its offset belongs to it. The
+    // lone indices of an offset are walked in order beside its runs, and one
+    // that joined takes the next with it.
+    let mut lone: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for (&g, s) in &elements {
+        for &(x, _) in s.iter().filter(|s| s.0 == s.1) {
+            if offsets.contains_key(&(g - x)) {
+                lone.entry(g - x).or_default().push(x);
+            }
         }
     }
+    let mut joined: HashSet<(i64, i64)> = HashSet::new();
+    for (k, xs) in lone {
+        let s = offsets.get_mut(&k).expect("an offset with runs");
+        let mut i = 0;
+        let mut last = None;
+        let mut add = Vec::new();
+        for x in xs {
+            while i < s.len() && s[i].1 + 1 < x {
+                i += 1;
+                #[cfg(test)]
+                work::add(work::TIDY, 1);
+            }
+            #[cfg(test)]
+            work::add(work::TIDY, 1);
+            if last == Some(x - 1) || s.get(i).is_some_and(|&(lo, _)| lo - 1 <= x) {
+                last = Some(x);
+                add.push((x, x));
+                joined.insert((x, x + k));
+            }
+        }
+        s.extend(add);
+        *s = union(std::mem::take(s));
+    }
+    for (&g, s) in &mut elements {
+        s.retain(|&(lo, hi)| lo != hi || !joined.contains(&(lo, g)));
+    }
+    let mut out = Vec::new();
     for (k, s) in offsets {
         out.extend(s.into_iter().map(|(lo, hi)| ReadRun {
             lo,
@@ -402,8 +441,30 @@ fn tidy(runs: Vec<ReadRun>) -> Vec<ReadRun> {
     out
 }
 
+/// What the scaling test counts, each kind of work apart from the others.
 #[cfg(test)]
-thread_local! { static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+mod work {
+    use std::cell::Cell;
+
+    pub const BUILD: usize = 0; // runs put into an index
+    pub const LOOKUP: usize = 1; // index nodes visited
+    pub const DOMAIN: usize = 2; // ranges of a domain probed
+    pub const OFFSETS: usize = 3; // elements listed
+    pub const MEET: usize = 4;
+    pub const TIDY: usize = 5;
+
+    thread_local! { static COUNTS: Cell<[usize; 6]> = const { Cell::new([0; 6]) }; }
+
+    pub fn add(kind: usize, n: usize) {
+        let mut c = COUNTS.get();
+        c[kind] += n;
+        COUNTS.set(c);
+    }
+
+    pub fn take() -> [usize; 6] {
+        COUNTS.replace([0; 6])
+    }
+}
 
 /// Runs are sorted by start. Store each subtree's maximum end at its midpoint
 /// so even a long run overlapping many short ones cannot force a full scan.
@@ -420,7 +481,7 @@ fn run_index(runs: &[ReadRun]) -> Vec<i64> {
         ends[m]
     }
     #[cfg(test)]
-    WORK.set(WORK.get() + runs.len());
+    work::add(work::BUILD, runs.len());
     let mut ends = vec![0; runs.len()];
     build(runs, &mut ends);
     ends
@@ -431,7 +492,7 @@ fn intersecting(runs: &[ReadRun], ends: &[i64], span: Span, visit: &mut impl FnM
         return;
     }
     #[cfg(test)]
-    WORK.set(WORK.get() + 1);
+    work::add(work::LOOKUP, 1);
     let m = runs.len() / 2;
     if ends[m] < span.0 || runs[0].lo > span.1 {
         return;
@@ -487,10 +548,13 @@ fn runs_into(runs: &[ReadRun], to: &[Span]) -> Vec<ReadRun> {
 fn runs_at(runs: &[ReadRun], at: &[Span]) -> Vec<ReadRun> {
     let mut out = Vec::new();
     for r in runs {
-        for s in meet(&[(r.lo, r.hi)], at) {
+        for &(lo, hi) in at[first_reaching(at, r.lo)..]
+            .iter()
+            .take_while(|s| s.0 <= r.hi)
+        {
             out.push(ReadRun {
-                lo: s.0,
-                hi: s.1,
+                lo: lo.max(r.lo),
+                hi: hi.min(r.hi),
                 at: r.at,
             });
         }
@@ -2012,72 +2076,189 @@ pub(super) fn element_reads(prog: &RhsProgram) -> ElementReads {
 mod element_reads_cost {
     use super::*;
 
-    fn work(n: i64) -> [usize; 4] {
-        let runs: Vec<_> = (1..=n)
+    fn read(cells: Vec<Span>, a: AxisRead) -> ElementRead {
+        let axes = vec![a];
+        ElementRead {
+            output: "v".into(),
+            cells: vec![cells],
+            variable: "u".into(),
+            kind: ReadKind::State,
+            exact: true,
+            indexes: run_indexes(&axes),
+            axes,
+        }
+    }
+
+    fn report(n: i64, r: ElementRead) -> ElementReads {
+        ElementReads {
+            reads: vec![r],
+            output_sets: HashMap::from([("v".into(), vec!["x".into()])]),
+            output_extent: HashMap::from([("v".into(), vec![(1, n)])]),
+            extent: HashMap::from([("u".into(), vec![(1, n)])]),
+            evaluations: 0,
+        }
+    }
+
+    /// A permutation without a pattern, one run per index.
+    fn permutation(n: i64) -> Vec<ReadRun> {
+        (1..=n)
             .map(|x| ReadRun {
                 lo: x,
                 hi: x,
                 at: ReadAt::Element(1 + (x * 37) % n),
             })
-            .collect();
-        WORK.set(0);
-        let composed = through(&runs, &runs);
-        assert_eq!(composed.len(), n as usize);
-        let composition = WORK.replace(0);
+            .collect()
+    }
 
-        let axes = vec![AxisRead::Runs { axis: 0, runs }];
-        let mut report = ElementReads {
-            reads: vec![ElementRead {
-                output: "v".into(),
-                cells: vec![vec![(1, n)]],
-                variable: "u".into(),
-                kind: ReadKind::State,
-                exact: true,
-                indexes: run_indexes(&axes),
-                axes,
-            }],
-            output_sets: HashMap::from([("v".into(), vec!["x".into()])]),
-            output_extent: HashMap::from([("v".into(), vec![(1, n)])]),
-            extent: HashMap::from([("u".into(), vec![(1, n)])]),
-            evaluations: 0,
+    /// The work of each operation on an axis of `n`, by kind.
+    fn costs(n: i64) -> Vec<(&'static str, usize, [usize; 6])> {
+        let sets = ["x".to_string()];
+        let cells: Vec<i32> = (1..=n as i32).collect();
+        let odd: Vec<Span> = (1..=n).step_by(2).map(|x| (x, x)).collect();
+        let mut out = Vec::new();
+
+        work::take();
+        assert_eq!(through(&permutation(n), &permutation(n)).len(), n as usize);
+        out.push(("composition", work::LOOKUP, work::take()));
+
+        let runs = AxisRead::Runs {
+            axis: 0,
+            runs: permutation(n),
         };
-        let cells: Vec<_> = (1..=n as i32).collect();
-        let query = |r: &ElementReads| r.at_cells(&["x".into()], &cells)["u"].at.clone().unwrap();
-        assert_eq!(query(&report), (0..n as usize).collect::<Vec<_>>());
-        let gather = WORK.replace(0);
+        let r = report(n, read(vec![(1, n)], runs.clone()));
+        let all = r.at_cells(&sets, &cells)["u"].at.clone().unwrap();
+        assert_eq!(all, (0..n as usize).collect::<Vec<_>>());
+        out.push(("one request of every cell", work::LOOKUP, work::take()));
 
-        // A permutation alternating between two regions leaves one region
-        // covering only odd cells. Query each cell separately on one report.
-        report.reads[0].cells = vec![(1..=n).step_by(2).map(|x| (x, x)).collect()];
-        let sets = ["x".into()];
+        // One request per cell of one report, as a runtime makes them for its
+        // groups. The read covers the odd cells only.
+        let r = report(n, read(odd.clone(), runs));
+        out.push(("the report's index", work::BUILD, work::take()));
         for &x in &cells {
-            let got = report.at_cells(&sets, &[x]);
+            let got = r.at_cells(&sets, &[x]);
             if x % 2 == 1 {
                 assert_eq!(got["u"].at, Some(vec![(x * 37 % n as i32) as usize]));
             } else {
                 assert!(got.is_empty());
             }
         }
-        let tiled = WORK.replace(0);
+        let c = work::take();
+        assert_eq!(c[work::BUILD], 0, "a request builds no index");
+        out.push(("a request per cell", work::LOOKUP, c));
+        out.push(("a request per cell, its domain", work::DOMAIN, c));
 
-        report.reads[0].cells = vec![vec![(2, n)]];
-        report.reads[0].axes = vec![AxisRead::Fixed(vec![(1, n / 2)])];
-        report.reads[0].indexes = run_indexes(&report.reads[0].axes);
-        assert_eq!(query(&report), (0..n as usize / 2).collect::<Vec<_>>());
-        [composition, gather, tiled, WORK.replace(0)]
+        // The same half of `u` at every cell but the first is listed once.
+        let half = AxisRead::Fixed(vec![(1, n / 2)]);
+        let got = report(n, read(vec![(2, n)], half)).at_cells(&sets, &cells);
+        assert_eq!(got["u"].at, Some((0..n as usize / 2).collect()));
+        out.push(("a partial sum", work::OFFSETS, work::take()));
+
+        assert_eq!(meet(&odd, &odd), odd);
+        out.push(("two fragmented domains", work::MEET, work::take()));
+
+        assert_eq!(runs_at(&permutation(n), &odd).len(), odd.len());
+        out.push(("runs at a fragmented domain", work::DOMAIN, work::take()));
+
+        // Pairs and lone indices of one offset: no lone index touches a pair.
+        let mixed: Vec<ReadRun> = (0..n / 8)
+            .flat_map(|k| [(8 * k + 1, 8 * k + 2), (8 * k + 5, 8 * k + 5)])
+            .map(|(lo, hi)| ReadRun {
+                lo,
+                hi,
+                at: ReadAt::Offset(3),
+            })
+            .collect();
+        assert_eq!(tidy(mixed.clone()).len(), mixed.len());
+        out.push(("lone indices beside runs", work::TIDY, work::take()));
+        out
     }
 
     #[test]
-    fn irregular_gathers_and_broadcast_reduction() {
-        // Count index builds, interval probes and offsets inserted. Quadrupling
-        // the axis should cost at most 6x for the gathers and 4x for the sum.
-        let small = work(256);
-        let large = work(1024);
-        for (i, factor) in [6, 6, 6, 4].into_iter().enumerate() {
+    fn work_grows_with_the_axis_and_not_with_its_square() {
+        for ((name, kind, small), (_, _, large)) in costs(256).into_iter().zip(costs(1024)) {
+            // Four times the axis: 4x, and up to 6x with a tree's depth. The
+            // square would be 16x. No work at all means that the operation no
+            // longer goes through what is counted.
             assert!(
-                small[i] > 0 && large[i] <= factor * small[i],
-                "{small:?} -> {large:?}"
+                small[kind] > 0 && large[kind] <= 6 * small[kind],
+                "{name}: {} -> {}",
+                small[kind],
+                large[kind]
             );
+        }
+    }
+
+    /// The operations on runs and ranges against their definition, index by
+    /// index, on small lists that overlap, touch and leave gaps.
+    #[test]
+    fn runs_and_ranges_against_their_definition() {
+        let mut state = 7u64;
+        let mut next = |n: i64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as i64 % n
+        };
+        let pairs = |runs: &[ReadRun]| -> BTreeSet<(i64, i64)> {
+            runs.iter()
+                .flat_map(|r| {
+                    (r.lo..=r.hi).map(|x| match r.at {
+                        ReadAt::Offset(k) => (x, x + k),
+                        ReadAt::Element(g) => (x, g),
+                    })
+                })
+                .collect()
+        };
+        for _ in 0..2000 {
+            let mut spans = |m: i64| {
+                union(
+                    (0..next(m))
+                        .map(|_| {
+                            let lo = 1 + next(20);
+                            (lo, lo + next(4))
+                        })
+                        .collect(),
+                )
+            };
+            let (a, b) = (spans(8), spans(8));
+            let both: Vec<i64> = points(&a).filter(|x| points(&b).any(|y| y == *x)).collect();
+            assert_eq!(points(&meet(&a, &b)).collect::<Vec<_>>(), both);
+            for x in 0..26 {
+                assert_eq!(holds(&a, x), points(&a).any(|y| y == x));
+            }
+            let mut runs = |m: i64| -> Vec<ReadRun> {
+                (0..next(m))
+                    .map(|_| {
+                        let lo = 1 + next(20);
+                        let hi = lo + next(3);
+                        let at = if next(2) == 0 {
+                            ReadAt::Offset(next(3) - 1)
+                        } else {
+                            ReadAt::Element(1 + next(20))
+                        };
+                        ReadRun { lo, hi, at }
+                    })
+                    .collect()
+            };
+            let (o, i) = (runs(12), runs(12));
+            let t = tidy(o.clone());
+            assert_eq!(pairs(&t), pairs(&o));
+            let at: BTreeSet<_> = pairs(&o)
+                .into_iter()
+                .filter(|(x, _)| holds(&a, *x))
+                .collect();
+            assert_eq!(pairs(&runs_at(&o, &a)), at);
+            let i = tidy(i);
+            let composed: BTreeSet<_> = pairs(&o)
+                .into_iter()
+                .flat_map(|(x, m)| {
+                    pairs(&i)
+                        .into_iter()
+                        .filter(move |(y, _)| *y == m)
+                        .map(move |(_, g)| (x, g))
+                })
+                .collect();
+            assert_eq!(pairs(&through(&t, &i)), composed);
         }
     }
 }

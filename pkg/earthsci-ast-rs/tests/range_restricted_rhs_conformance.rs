@@ -666,7 +666,7 @@ fn reach(
                 }
                 *slot = (slot.0.max(-k), slot.1.max(k));
             };
-            match &e.axes[d] {
+            match &e.axes()[d] {
                 AxisRead::Runs { axis, runs } => {
                     assert_eq!(*axis, o, "{e:?}");
                     for r in runs {

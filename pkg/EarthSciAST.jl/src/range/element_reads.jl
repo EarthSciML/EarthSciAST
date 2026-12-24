@@ -61,7 +61,9 @@ One read (API_SPEC §5.8, "Element reads"): the elements `output` reads of
 reads the product of what `axes`, one [`AxisRead`](@ref) per axis of
 `variable`, give at its indices. `exact` says whether these are exactly the
 elements the definition names; when `false` some of them may not be read, and
-none that is read is missing.
+none that is read is missing. A read is a value: do not change the vectors it
+holds, because [`reads_at_cells`](@ref) looks runs up in an index built with
+it. A report's own `reads` may be filtered.
 """
 struct ElementRead
     output::String
@@ -128,8 +130,9 @@ end
 _rd_image(runs::Vector{ReadRun}) = _rd_union(_rd_image(r) for r in runs)
 _rd_covered(runs::Vector{ReadRun}) = _rd_union(r.lo:r.hi for r in runs)
 
-# `runs` sorted, each index and element listed once, and joined where one run
-# continues another. One index alone reads a fixed element.
+# `runs` sorted, without repeats and joined where one run continues another. One
+# index alone reads a fixed element. An index and element can still be in both a
+# run of an offset and a longer one of a fixed element.
 function _rd_tidy(runs)
     offsets = Dict{Int, _ISet}()
     elements = Dict{Int, _ISet}()
@@ -143,13 +146,32 @@ function _rd_tidy(runs)
     for ((el, at), rs) in groups
         (el ? elements : offsets)[at] = _rd_union(rs)
     end
-    # A lone index next to (or inside) a run of its offset belongs to it.
-    lone = sort!([(first(r), g) for (g, s) in elements for r in s.ivs if length(r) == 1])
-    for (x, g) in lone
-        s = get(offsets, g - x, nothing)
-        (s !== nothing && any(r -> first(r) - 1 <= x <= last(r) + 1, s.ivs)) || continue
-        offsets[g - x] = _iset_union(s, _ISet(x:x))
-        elements[g] = _ISet(filter(!=(x:x), elements[g].ivs))
+    # A lone index next to (or inside) a run of its offset belongs to it. The
+    # lone indices of an offset are walked in order beside its runs, and one
+    # that joined takes the next with it.
+    lone = Dict{Int, Vector{Int}}()
+    for (g, s) in elements, r in s.ivs
+        length(r) == 1 && haskey(offsets, g - first(r)) &&
+            push!(get!(() -> Int[], lone, g - first(r)), first(r))
+    end
+    joined = Set{Tuple{Int, Int}}()
+    for (k, xs) in lone
+        ivs = offsets[k].ivs
+        i = 1
+        add = UnitRange{Int}[]
+        for x in sort!(xs)
+            while i <= length(ivs) && last(ivs[i]) + 1 < x
+                i += 1
+            end
+            if (!isempty(add) && last(add[end]) == x - 1) || (i <= length(ivs) && first(ivs[i]) - 1 <= x)
+                push!(add, x:x)
+                push!(joined, (x, x + k))
+            end
+        end
+        isempty(add) || (offsets[k] = _rd_union(Iterators.flatten((ivs, add))))
+    end
+    for (g, s) in elements
+        elements[g] = _ISet(filter(r -> length(r) != 1 || !((first(r), g) in joined), s.ivs))
     end
     out = ReadRun[]
     for (k, s) in offsets, r in s.ivs
@@ -209,12 +231,39 @@ end
 # `at` only.
 _rd_runs_into(runs, to::_ISet) =
     _rd_through(runs, ReadRun[ReadRun(first(r), last(r), :offset, 0) for r in to.ivs])
-_rd_runs_at(runs, at::_ISet) = _rd_tidy(
-    [
-        ReadRun(max(r.lo, first(s)), min(r.hi, last(s)), r.kind, r.at)
-            for r in runs for s in at.ivs
-    ]
-)
+function _rd_runs_at(runs, at::_ISet)
+    out = ReadRun[]
+    for r in runs
+        j = _rd_first_reaching(at.ivs, r.lo)
+        while j <= length(at.ivs) && first(at.ivs[j]) <= r.hi
+            s = at.ivs[j]
+            push!(out, ReadRun(max(r.lo, first(s)), min(r.hi, last(s)), r.kind, r.at))
+            j += 1
+        end
+    end
+    return _rd_tidy(out)
+end
+
+# The first range of a set that ends at `x` or later: the ranges are sorted and
+# disjoint.
+_rd_first_reaching(ivs, x) = searchsortedfirst(ivs, x:x; by = last)
+
+function _rd_holds(ivs, x)
+    i = _rd_first_reaching(ivs, x)
+    return i <= length(ivs) && x in ivs[i]
+end
+
+# What two sets share, in one walk of both.
+function _rd_meet(a::_ISet, b::_ISet)
+    out = UnitRange{Int}[]
+    i = j = 1
+    while i <= length(a.ivs) && j <= length(b.ivs)
+        x, y = a.ivs[i], b.ivs[j]
+        push!(out, max(first(x), first(y)):min(last(x), last(y)))
+        last(x) < last(y) ? (i += 1) : (j += 1)
+    end
+    return _rd_union(out)
+end
 
 # Whether some output index reads more than one element along the axis.
 function _rd_several(a::AxisRead)
@@ -232,11 +281,11 @@ _rd_followers(axes, d) = count(a -> a.kind === :runs && a.axis == d, axes)
 function _rd_restrict!(dom::Vector{_ISet}, a::AxisRead, to::_ISet)
     a.kind === :every && return a
     if a.kind === :fixed
-        s = _iset_intersect(_ISet(a.ranges), to)
+        s = _rd_meet(_ISet(a.ranges), to)
         return isempty(s) ? nothing : _rd_fixed(s)
     end
     runs = _rd_runs_into(a.runs, to)
-    dom[a.axis] = _iset_intersect(dom[a.axis], _rd_covered(runs))
+    dom[a.axis] = _rd_meet(dom[a.axis], _rd_covered(runs))
     return isempty(dom[a.axis]) ? nothing : _rd_runs(a.axis, runs)
 end
 
@@ -1049,7 +1098,7 @@ function _rd_equation!(rp::_RdReport, eq::Equation, v::String)
     for (axis, a) in enumerate(args)
         at = _rd_subscript(w, a, env).at
         at.kind === :fixed || continue
-        env.dom[axis] = _iset_intersect(env.dom[axis], _ISet(at.ranges))
+        env.dom[axis] = _rd_meet(env.dom[axis], _ISet(at.ranges))
         a isa VarExpr && (env.symbols[a.name] = _rd_identity(axis, _ISet(at.ranges)))
     end
     # A symbol that is no bare subscript of the left-hand side stands for all
@@ -1113,12 +1162,6 @@ function element_reads(op::RhsProgram)
         reads, done.report.evaluations[], sets,
         Dict{String, Vector{UnitRange{Int}}}(o => arrays[o].extent for (o, _) in done.lists), extents
     )
-end
-
-# Domain intervals are sorted and disjoint.
-function _rd_holds(domain, x)
-    i = searchsortedlast(domain, x:x; by = first)
-    return i > 0 && x in domain[i]
 end
 
 """

@@ -2006,15 +2006,18 @@ the union over the reads of its output.
    reduction index, an `ifelse` is decided by the indices alone, or reads were
    merged to bound the length of the report.
 7. **Cost.** The report evaluates each resolved subscript once per value of
-   the walked symbol and combination above. It follows the lengths of the axes and not the number of
-   cells. The number of evaluations is reported.
+   the walked symbol and combination above, and the rest of the work follows
+   the number of runs. Both follow the lengths of the axes and not the number
+   of cells. The number of evaluations is reported.
 
 `reads_at_cells(reads, sets, cells)` (Rust `ElementReads::at_cells`) lists the
 elements the outputs at a list of cells read, per variable: positions within the
 variable, column-major (0-based in Rust, 1-based in Julia), or every element,
 and whether each read they come from is exact. `cells` is the cell list
 `cell_program` takes. An output that lacks one of `sets`, or has one element
-along it, lies on every cell. The cost follows the cells listed.
+along it, lies on every cell. The cost follows the cells listed and the
+elements found; each cell's runs are looked up, not searched for, so asking for
+one cell of a report costs no more when a table of neighbours has no pattern.
 
 Python raises `compiler_unavailable` from both.
 
