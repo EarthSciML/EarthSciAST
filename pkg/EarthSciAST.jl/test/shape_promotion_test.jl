@@ -122,13 +122,13 @@ end
     end
 end
 
-@testset "the build folds elementwise array observeds" begin
+@testset "the build stores elementwise array observeds" begin
     # A spatial state psi[c] fed by a chain of ELEMENTWISE array observeds
     # (a = psi + 1, b = a * 2, both shape [c]) with D(psi,t) = -b. This is the
     # readable PDE-leaf decomposition the level-set uses (`grad_safe`, `U_n`,
     # `S_n`, …). Without `_fold_elementwise_array_observeds`, the build
-    # rejects a, b as E_TREEWALK_UNSUPPORTED_SHAPE; the fold inlines them so the
-    # state RHS carries `-((psi+1)*2)` and evaluates per cell.
+    # rejects a, b as E_TREEWALK_UNSUPPORTED_SHAPE; it writes each as the `faq`
+    # over [c] it denotes.
     d = Dict{String, Any}(
         "esm" => "2.0.0", "metadata" => Dict("name" => "P"),
         "index_sets" => Dict{String, Any}("c" => Dict{String, Any}("kind" => "interval", "size" => 3)),
@@ -154,7 +154,7 @@ end
         d;
         initial_conditions = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
     )
-    # The elementwise array observeds are gone from the ODE partition (folded).
+    # The elementwise array observeds take no slot of the ODE partition.
     @test !any(k -> occursin(r"^M\.[ab]\[", k), keys(vmap))
     du = similar(u0); f!(du, u0, p, 0.0)
     for (i, expect) in zip(1:3, (-4.0, -6.0, -8.0))   # -b = -((psi+1)*2)

@@ -335,10 +335,10 @@ end
     end
 end
 
-# The producer a gather of a folded observed reads (`_lift_elementwise_array_def`)
+# The producer an elementwise definition denotes (`_lift_elementwise_array_def`)
 # is written only for an elementwise definition: `Pre` is a `:control` op but
 # reads the value before an event, not a cell (esm-spec §4.3.4), so
-# `y = Pre(x) * c` is not lifted. And only a full gather, one scalar subscript
+# `y = Pre(x) * c` is refused. And only a full gather, one scalar subscript
 # per axis, reads the producer: a partial gather `index(f, k)` of `f` over
 # `[lev, bin]` keeps the gather of the body, or it would index a two-axis
 # `faq` with one subscript.
@@ -357,8 +357,14 @@ end
         m, Dict{String, ASTExpr}(eq.lhs.name => eq.rhs for eq in m.equations);
         index_sets = Dict(n => ESM_EOG.IndexSet("interval"; size = k) for (n, k) in ("lev" => 4, "bin" => 3))
     )
-    lift(rhs, shape, m = model) = ESM_EOG._lift_elementwise_array_def(rhs, shape, scope(m))
-    @test lift(O("*", ASTExpr[O("Pre", ASTExpr[V("x")]), V("c")]), ["lev"]) === nothing
+    lift(rhs, shape, m = model) = ESM_EOG._lift_elementwise_array_def("y", rhs, shape, scope(m))
+    code(f) = try
+        f()
+        nothing
+    catch e
+        e.code
+    end
+    @test code(() -> lift(O("*", ASTExpr[O("Pre", ASTExpr[V("x")]), V("c")]), ["lev"])) == "E_TREEWALK_UNSUPPORTED_SHAPE"
     @test lift(O("*", ASTExpr[V("x"), V("c")]), ["lev"]) isa O
     p = lift(O("*", ASTExpr[V("rh"), V("c")]), ["lev", "bin"])
     @test p isa O
@@ -389,6 +395,16 @@ end
     @test [x.name for x in at(lit([1.0, 2.0, 3.0, 4.0]), ["lev", "bin"])] == ["__esm_lift_1"]
     @test at(lit([7.0]), ["lev"]) == [ESM_EOG.IntExpr(1)]
     @test at(lit([[1.0, 2.0, 3.0]]), ["lev", "bin"]) == [ESM_EOG.IntExpr(1), V("__esm_lift_2")]
+    # What does not fit is refused, and so is a gather that is no element.
+    for (operand, shape) in (
+            (lit([1.0, 2.0, 3.0]), ["lev"]), (lit([1.0, 2.0, 3.0, 4.0, 5.0]), ["lev"]),
+            (lit([[1.0], [2.0], [3.0], [4.0]]), ["lev"]), (V("f"), ["lev"]),
+        )
+        @test code(() -> lift(O("*", ASTExpr[V("c"), operand]), shape)) == "array_shape_mismatch"
+    end
+    for operand in (O("index", ASTExpr[V("f"), ESM_EOG.IntExpr(1)]), O("index", ASTExpr[V("x"), V("m")]))
+        @test code(() -> lift(O("*", ASTExpr[V("c"), operand]), ["lev"])) == "E_TREEWALK_UNSUPPORTED_SHAPE"
+    end
 end
 
 # A gather of an elementwise observed `g = F * 2` over `[cell]` whose operand
