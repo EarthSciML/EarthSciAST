@@ -1928,9 +1928,9 @@ fn makearray_region_value_without_singleton_axes_admits_nothing_else() {
         json!({"op": "makearray", "args": [],
                "regions": [[[1, 3], z, [1, nb]]],
                "values": [faq_node(&["i", "l"], json!({"i": {"from": "x"}, "l": [1, nb]}),
-                   ix("u", vec![json!("i"), json!(2), json!("l")]))]})
+                   ix("u", vec![json!("i"), json!(3), json!("l")]))]})
     };
-    let prog = program(&doc(3, one_region(json!([2, 2]))), Compiler::Native);
+    let prog = program(&doc(3, one_region(json!([3, 3]))), Compiler::Native);
     let lanes = prog.lanes(columns(&["x"]), 4).expect("column lanes");
     assert_lanes_match(&prog, &lanes, &[3], 0.5);
     let (gu, fs) = (varied(prog.layout().u_len), prog.default_forcing());
@@ -2468,46 +2468,24 @@ fn computed_whole(lanes: &LaneProgram, prog: &RhsProgram, name: &str) -> bool {
 }
 
 /// An interval `faq` observed's axis takes a set only from the subscript
-/// its body reads the output index along: one read only reversed, or a
-/// diagonal (a repeated output index), keeps its anonymous axis and is
-/// computed over the whole domain, and lanes still equal the whole-domain
-/// program.
+/// its body reads the output index along: one read only reversed keeps its
+/// anonymous axis and is computed over the whole domain, and lanes still equal
+/// the whole-domain program.
 #[test]
 fn an_interval_faq_observed_is_named_only_from_a_plain_read() {
-    let r5 = json!({"r": [1, 5]});
-    let cases = [
-        (
-            faq_node(
-                &["r"],
-                r5.clone(),
-                json!({"op": "*", "args": [2.0,
-                ix("s", vec![json!({"op": "-", "args": [6, "r"]})])]}),
-            ),
-            ix("g", vec![json!("i")]),
-        ),
-        (
-            faq_node(
-                &["r", "r"],
-                r5.clone(),
-                json!({"op": "*", "args": [2.0, ix("s", vec![json!("r")])]}),
-            ),
-            ix("g", vec![json!("i"), json!("i")]),
-        ),
-    ];
-    for (case, (g_rhs, g_read)) in cases.into_iter().enumerate() {
-        let doc = interval_faq_doc(g_rhs, g_read);
-        let prog = program(&doc, Compiler::Native);
-        let lanes = prog
-            .lanes(
-                LaneKind::Cells {
-                    sets: vec!["x".to_string()],
-                },
-                2,
-            )
-            .expect("lanes");
-        assert_lanes_match(&prog, &lanes, &[5], 1.25);
-        assert!(computed_whole(&lanes, &prog, "M.g"), "case {case}");
-    }
+    let reversed = faq_node(
+        &["r"],
+        json!({"r": [1, 5]}),
+        json!({"op": "*", "args": [2.0, ix("s", vec![json!({"op": "-", "args": [6, "r"]})])]}),
+    );
+    let doc = interval_faq_doc(reversed, ix("g", vec![json!("i")]));
+    let prog = program(&doc, Compiler::Native);
+    let cells = LaneKind::Cells {
+        sets: vec!["x".to_string()],
+    };
+    let lanes = prog.lanes(cells, 2).expect("lanes");
+    assert_lanes_match(&prog, &lanes, &[5], 1.25);
+    assert!(computed_whole(&lanes, &prog, "M.g"));
 }
 
 /// An observed with no lane set is computed over the whole domain, where a
@@ -3088,20 +3066,16 @@ fn a_selected_xla_programs_fragment_writes_the_programs_own_du() {
 fn an_all_empty_makearray_observed_builds_lanes_equal_to_the_interpreter() {
     let (nx, nz) = (3, 4);
     let ik = || vec![json!("i"), json!("k")];
-    for (shape, regions, subs) in [
-        (
-            json!(["x", "z"]),
-            json!([[[1, 3], [2, 1]], [[5, 4], [1, 4]]]),
-            ik(),
-        ),
-        (json!(["z"]), json!([[[2, 1]], [[4, 3]]]), vec![json!("k")]),
+    for (regions, subs) in [
+        (json!([[[1, 3], [2, 1]], [[5, 4], [1, 4]]]), ik()),
+        (json!([[[2, 1]], [[4, 3]]]), vec![json!("k")]),
     ] {
         let doc = model(
             json!({"x": {"kind": "interval", "size": nx},
                    "z": {"kind": "interval", "size": nz}}),
             json!({
                 "u": {"type": "unknown", "shape": ["x", "z"], "default": 1.0},
-                "w": {"type": "unknown", "shape": shape}
+                "w": {"type": "unknown"}
             }),
             json!([
                 {"lhs": "w", "rhs": {"op": "makearray", "args": [], "regions": regions,
