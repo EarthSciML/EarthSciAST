@@ -571,8 +571,12 @@ fn body_reads(
         return;
     }
     let depth = bound.len();
-    node.for_each_binder(Binders::SCOPE.with(Binders::GRID_INDICES), |n| {
-        bound.push(n.to_string())
+    node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
+    // A param in a subscript is replaced by its binding, so it is no grid index.
+    node.for_each_binder(Binders::GRID_INDICES, |n| {
+        if !params.contains(n) {
+            bound.push(n.to_string());
+        }
     });
     if node.op == "index" {
         node.for_each_child_keyed(&mut |key, c| {
@@ -1922,6 +1926,30 @@ mod tests {
         }));
         let reads = r.get("stencil").unwrap().reads(&r);
         assert_eq!(reads.value_reads.iter().collect::<Vec<_>>(), ["u"]);
+    }
+
+    #[test]
+    fn a_param_in_a_subscript_is_no_grid_index() {
+        let r = reg(json!({
+            "at": {"params": ["p"], "body": {"op": "makearray", "args": [],
+                "regions": [[[1, 3]]], "values": [
+                    {"op": "index", "args": ["u", {"op": "+", "args": ["i", "p"]}]},
+                    {"op": "index", "args": ["u", "p"]},
+                    {"op": "index", "args": ["u", "i"]}
+                ]}}
+        }));
+        let reads = r.get("at").unwrap().reads(&r);
+        assert_eq!(reads.params.iter().collect::<Vec<_>>(), ["p"]);
+        assert_eq!(reads.value_reads.iter().collect::<Vec<_>>(), ["u"]);
+        let call: Expr = serde_json::from_value(json!({
+            "op": "apply_operator", "args": [], "name": "at",
+            "bindings": {"p": {"op": "+", "args": ["k", 1]}}
+        }))
+        .unwrap();
+        assert_eq!(
+            crate::structural::referenced_names(&call, &r),
+            HashSet::from(["k".to_string(), "u".to_string()])
+        );
     }
 
     #[test]

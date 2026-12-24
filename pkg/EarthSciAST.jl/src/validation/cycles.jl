@@ -321,23 +321,33 @@ end
 # body's own binders, which the expansion puts around a parameter's binding,
 # bind there like any other (`_tpl_scope_binders`).
 #
-# Accumulate into one set. A shared subtree needs another visit only when
-# the names bound around it differ. Scope sets are never mutated.
+# The free set of a subtree is intrinsic to it, so a SHARED node's is computed
+# once and kept, whatever is bound around each of its uses. A node with one use
+# writes straight into the set of the shared node (or the root) above it: a
+# long sum keeps one set, not one per prefix.
 function _observed_dependency_names(rhs::ASTExpr; templates = nothing)::Set{String}
-    out = Set{String}()
-    seen = Dict{Set{String}, IdDict{OpExpr, Nothing}}()
-    extend(bound, names) = isempty(names) ? bound : union(bound, names)
-    function walk(e::VarExpr, bound)
-        e.name in bound || push!(out, e.name)
+    shared = _shared_nodes(rhs)
+    memo = IdDict{OpExpr, Set{String}}()
+    extend(bound, more) = isempty(more) ? bound : union(bound, more)
+    function free(e::OpExpr)
+        return get!(memo, e) do
+            names = Set{String}()
+            read_children(e, Set{String}(), names)
+            names
+        end
+    end
+    walk(::ASTExpr, bound, out) = nothing
+    walk(e::VarExpr, bound, out) = (e.name in bound || push!(out, e.name); nothing)
+    function walk(e::OpExpr, bound, out)
+        e in shared || return read_children(e, bound, out)
+        for name in free(e)
+            name in bound || push!(out, name)
+        end
         return nothing
     end
-    walk(::ASTExpr, bound) = nothing
-    function walk(e::OpExpr, bound)
-        visited = get!(IdDict{OpExpr, Nothing}, seen, bound)
-        haskey(visited, e) && return
-        visited[e] = nothing
+    function read_children(e::OpExpr, bound, out)
         if templates !== nothing && _tpl_is_call(e)
-            foreach(a -> walk(a, bound), e.args)
+            foreach(a -> walk(a, bound, out), e.args)
             for (k, b) in something(e.bindings, ())
                 _tpl_reads_binding(templates, e, k) || continue
                 scope = bound
@@ -350,16 +360,31 @@ function _observed_dependency_names(rhs::ASTExpr; templates = nothing)::Set{Stri
                         err isa ExpressionTemplateError || rethrow()
                     end
                 end
-                walk(b, scope)
+                walk(b, scope, out)
             end
         else
             inner = extend(bound, _bound_index_symbols(e))
-            foreach_child(c -> walk(c, inner), e)
+            foreach_child(c -> walk(c, inner, out), e)
         end
         return nothing
     end
-    walk(rhs, Set{String}())
+    out = Set{String}()
+    walk(rhs, Set{String}(), out)
     return out
+end
+
+# The operator nodes of `root` that more than one place in it uses.
+function _shared_nodes(root::ASTExpr)
+    seen, shared = Base.IdSet{OpExpr}(), Base.IdSet{OpExpr}()
+    visit(::ASTExpr) = nothing
+    function visit(e::OpExpr)
+        e in seen && (push!(shared, e); return nothing)
+        push!(seen, e)
+        foreach_child(visit, e)
+        return nothing
+    end
+    visit(root)
+    return shared
 end
 
 # The first cycle among the observed definitions `adj`, by `_find_cycle`

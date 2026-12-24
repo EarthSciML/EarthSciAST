@@ -341,3 +341,18 @@ end
     small = sum_dependencies(256)
     @test sum_dependencies(1024) < 8 * small
 end
+
+@testset "Dependency collection visits a shared subtree once" begin
+    # Each level uses the one below under two sets of loop symbols, so its leaf
+    # stands under 2^40 distinct ones. Every one of them binds `c`.
+    over(k, body) = ESM_OC.OpExpr(
+        "faq", ESM_OC.ASTExpr[];
+        output_idx = Any[], ranges = Dict{String, Any}(k => [1, 2], "c" => [1, 2]), expr_body = body
+    )
+    rhs = _op("+", _v("a"), _v("c"))
+    for n in 1:40
+        rhs = _op("+", over("a$n", rhs), over("b$n", rhs))
+    end
+    @test ESM_OC._observed_dependency_names(rhs) == Set(["a"])
+    @test ESM_OC._observed_dependency_names(_op("+", rhs, _v("c"))) == Set(["a", "c"])
+end
