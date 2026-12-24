@@ -438,6 +438,7 @@ function _ws_invalidate!(x::_WsCache)
         x.fpalt = _CSE_INVALID
         x.lp64 = _CSE_INVALID
         x.lpalt = _CSE_INVALID
+        x.live_epoch = nothing
     end
     return nothing
 end

@@ -30,10 +30,10 @@ The two axes the consumers genuinely differ on are parameters, not code paths:
 * how an index symbol's integer bounds are resolved (``symbol_bounds``) — the
   validator resolves ``{"from": NAME}`` against the document registry, the
   evaluator against the already-resolved ranges in scope;
-* whether the recurrence axis must be a static unit-step ascending interval
-  (``require_static_axis``) — the evaluator needs one to sweep at all; the
-  validator does not enforce it, mirroring the Rust validator, which leaves that
-  rejection to the runtime.
+* whether every frame axis must be a static unit-step ascending interval
+  (``require_static_axis``) — the evaluator needs one to sweep at all. The
+  validator only refuses an axis with no declared range and a recurrence axis
+  known to start anywhere but 1, and leaves the rest to the evaluator.
 """
 
 from __future__ import annotations
@@ -187,7 +187,8 @@ def _affine_in_sym(
     is never defensible.
 
     The procedure is the normative coefficient walk of esm-spec §4.3.1.1, run
-    over the index argument's canonical form.
+    over the index argument's canonical form. Python integers do not overflow,
+    so every partial result is checked against the signed 64-bit range here.
     """
     canonical = _canonical_index(node)
     if canonical is None:
@@ -229,15 +230,19 @@ def _walk_affine(node: Any, sym: str, env: dict[str, tuple[int, int]]) -> _Affin
         coef, konst = parts[0]
         return _checked(-coef, (-konst[1], -konst[0]) if konst is not None else None)
     if op in ("+", "-"):
-        coef, konst = parts[0]
+        acc: _Affine | None = parts[0]
         for c, k in parts[1:]:
+            coef, konst = acc
             if op == "+":
                 coef += c
                 konst = (konst[0] + k[0], konst[1] + k[1]) if konst and k else None
             else:
                 coef -= c
                 konst = (konst[0] - k[1], konst[1] - k[0]) if konst and k else None
-        return _checked(coef, konst)
+            acc = _checked(coef, konst)
+            if acc is None:
+                return None
+        return acc
     # `*`: every operand but at most one must be PINNED (coefficient 0, one
     # value); the result is the remaining operand scaled by their product.
     # Otherwise the coefficient, the half that must be provable, is unknown.
@@ -246,6 +251,8 @@ def _walk_affine(node: Any, sym: str, env: dict[str, tuple[int, int]]) -> _Affin
     for c, k in parts:
         if c == 0 and k is not None and k[0] == k[1]:
             scale *= k[0]
+            if not _in_i64(scale):
+                return None
         elif rest is None:
             rest = (c, k)
         else:
@@ -566,6 +573,34 @@ def _frame_node(var: str, lhs: Any, rhs: Any) -> Any:
     return None
 
 
+def _axis_range_defect(
+    spec: Any,
+    symbol_bounds: Callable[[Any], tuple[int, int] | None],
+    index_sets: dict[str, Any],
+) -> str | None:
+    """Why ``spec`` cannot be the range of a recurrence axis, or ``None``.
+
+    The axis is a unit-step ascending interval that starts at 1 (esm-spec
+    §4.3.1.1). What the document leaves open — a name no index set declares, a
+    bound or step that is not an integer yet — is not judged.
+    """
+    if isinstance(spec, (list, tuple)):
+        step = _int_literal(spec[1]) if len(spec) == 3 else None
+        if step is not None and step != 1:
+            return f"has step {step}, not 1"
+    elif isinstance(spec, dict):
+        entry = index_sets.get(str(spec.get("from")))
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if kind == "ragged" or (kind is not None and spec.get("of")):
+            return "has a ragged range, whose length depends on another index"
+        if kind == "derived":
+            return "has a derived range, whose members come from data"
+    bounds = symbol_bounds(spec)
+    if bounds is not None and bounds[0] != 1:
+        return f"starts at {bounds[0]}, not 1"
+    return None
+
+
 def analyze_recurrence(
     var: str,
     lhs: Any,
@@ -573,6 +608,7 @@ def analyze_recurrence(
     *,
     symbol_bounds: Callable[[Any], tuple[int, int] | None],
     require_static_axis: bool = False,
+    index_sets: dict[str, Any] | None = None,
     peers: Iterable[str] = (),
     qualify: Callable[[str], str] = str,
 ) -> Recurrence | None:
@@ -587,7 +623,9 @@ def analyze_recurrence(
     ``symbol_bounds`` resolves one ``ranges`` spec to ``(lo, hi)`` or ``None``.
     ``require_static_axis`` additionally demands that every frame axis be a
     static unit-step ascending interval — what an executor needs to sweep, and
-    what a ragged / derived / strided axis cannot supply.
+    what a ragged / derived / strided axis cannot supply. Without it only the
+    recurrence axis is judged, by :func:`_axis_range_defect`, whose ``index_sets``
+    is the document's registry.
 
     ``peers`` names the other members of ``var``'s recurrence group (esm-spec
     §4.3.1.2): their ``index`` reads count as causal reads too, under one extra
@@ -755,6 +793,24 @@ def analyze_recurrence(
     # Every read set the axis or raised, except a group member whose every
     # causal read is a same-cell peer read, which folds along no axis itself.
     assert axis is not None or (peer_set and same_cell)
+    for name in idx_names:
+        if frame_ranges.get(name) is None:
+            raise _not_wellfounded(
+                f"axis '{name}' of the recurrence definition of '{named}' has no declared "
+                f"range. The sweep's order is read off the frame's ranges, so a recurrence "
+                f"declares one for every output index (esm-spec §4.3.1.1)."
+            )
+    if axis is not None:
+        defect = _axis_range_defect(
+            frame_ranges.get(idx_names[axis]), symbol_bounds, index_sets or {}
+        )
+        if defect is not None:
+            raise _not_wellfounded(
+                f"the recurrence axis '{idx_names[axis]}' of the definition of '{named}' "
+                f"{defect}. A self-read `index({named}, …)` names a position of the array, "
+                f"counted from 1, so a recurrence folds along a range that takes 1, 2, 3, … "
+                f"in order (esm-spec §4.3.1.1)."
+            )
     return Recurrence(
         var=var,
         idx_names=idx_names,
@@ -764,6 +820,29 @@ def analyze_recurrence(
         lag_proven=lag_proven,
         same_cell=same_cell,
     )
+
+
+def peers_read_at_cell(
+    rhs: Any,
+    peers: list[str],
+    idx_names: list[str],
+    frame_ranges: dict[str, Any],
+    symbol_bounds: Callable[[Any], tuple[int, int] | None],
+) -> set[str]:
+    """The ``peers`` that ``rhs`` reads at exactly the cell being written: a lag
+    of exactly 0 on every axis by the coefficient walk, however the index is
+    spelled (esm-spec §4.3.1.2 rule 1)."""
+    frame_env = {n: b for n in idx_names if (b := symbol_bounds(frame_ranges.get(n))) is not None}
+    reads, _ = find_self_reads(rhs, peers, symbol_bounds)
+    return {
+        read.target
+        for read in reads
+        if len(read.args) == len(idx_names)
+        and all(
+            _classify_self_index(arg, sym, {**frame_env, **read.env})[0] == _IDENTITY
+            for arg, sym in zip(read.args, idx_names)
+        )
+    }
 
 
 def cell_restricted_body(node: Any, idx_names: list[str], make_node: Callable[[dict], Any]) -> Any:

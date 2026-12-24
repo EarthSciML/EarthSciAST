@@ -1,7 +1,6 @@
 import Lean.Data.Json
 import Adapter.Decimal
-import Adapter.JsonString
-import Esm.Expr.Canonical.Typed
+import Esm.Expr.Canonical.Json
 
 /-! The discretization RFC §5.4 `canonical_json` expression format. Its typed
 float tokens, signed zeros and algebraic rewrites are specific to this API.
@@ -85,7 +84,7 @@ private partial def readWire : Parser Wire := do
   ws
   return value
 
-/-! ### AST and rendering -/
+/-! ### Expression reader -/
 
 private def fieldPath (path key : String) : String :=
   path ++ "/" ++ ((key.replace "~" "~0").replace "/" "~1")
@@ -98,51 +97,6 @@ private partial def decodePayload (path : String) : Wire → Except Failure Payl
   | .null => .ok .null
   | .array xs => .array <$> xs.zipIdx.mapM (fun (x, i) => decodePayload (fieldPath path (toString i)) x)
   | .object _ => .error (invalid path "canonical value payloads must be literal data")
-
-private def printFloat (negative : Bool) (m : Nat) (k : Int) : String :=
-  let sign := if negative then "-" else ""
-  if m == 0 then sign ++ "0.0"
-  else
-    let (digits, scientific) := Doc.shortest m k
-    let digits := digits.map Esm.digitChar
-    let spelling :=
-      if scientific < -6 || scientific ≥ 21 then
-        let mantissa := String.ofList <| match digits with
-          | d :: t@(_ :: _) => d :: '.' :: t
-          | ds => ds
-        mantissa ++ "e" ++ toString scientific
-      else if scientific < 0 then
-        "0." ++ String.ofList (List.replicate (-scientific - 1).toNat '0' ++ digits)
-      else
-        let pos := (scientific + 1).toNat
-        let (whole, fraction) := digits.splitAt pos
-        String.ofList (whole ++ List.replicate (pos - whole.length) '0') ++ "." ++
-          (if fraction.isEmpty then "0" else String.ofList fraction)
-    sign ++ spelling
-
-private def Literal.render : Literal → String
-  | .int n => toString n
-  | .float sign m k => printFloat sign m k
-
-private abbrev quote := JsonString.quote
-
-private def renderArray (items : List String) : String := "[" ++ ",".intercalate items ++ "]"
-
-private partial def Payload.render : Payload → String
-  | .number n => Literal.render n
-  | .string s => quote s
-  | .bool b => if b then "true" else "false"
-  | .null => "null"
-  | .array xs => renderArray (xs.map Payload.render)
-
-private partial def Expression.render : Expression → String
-  | .number n => Literal.render n
-  | .reference s => quote s
-  | .node op args fields =>
-    let mandatory := [("args", renderArray (args.map Expression.render)), ("op", quote op)]
-    let fields := mandatory ++ fields.map fun (key, value) => (key, Payload.render value)
-    let fields := fields.mergeSort fun a b => a.1 ≤ b.1
-    "{" ++ ",".intercalate (fields.map fun (key, value) => quote key ++ ":" ++ value) ++ "}"
 
 private partial def decode (path : String) : Wire → Except Failure Expression
   | .number (some n) => .ok (.number n)

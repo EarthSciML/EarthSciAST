@@ -202,6 +202,7 @@ def errorString : ApplyError → String
   | .eval .shapeMismatch => "array_shape_mismatch"
   | .eval .outOfRange => "E_TREEWALK_CONSTARRAY_OOB"
   | .eval .nonIntegral => "index not integral"
+  | .eval .recurUnavailable => "E_TREEWALK_RECUR_UNAVAILABLE"
 
 /-- Every index tuple of the given extents, 1-based, in row-major order. -/
 def tuples : List Nat → List (List Nat)
