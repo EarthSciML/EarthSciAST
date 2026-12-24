@@ -188,8 +188,6 @@ const ONE_EQ_VARIANTS = Ref(0)
             "proxy27.esm"
         )
         file = ESM.load_path(P27)
-        build(compiler) = ESM.Internal.build(file; compiler = compiler)
-        _xeq_oracle(build)
 
         # The value of every box, computed from the scheme the fixture's
         # description states. The cells' sum cannot replace this: it is the
@@ -205,8 +203,9 @@ const ONE_EQ_VARIANTS = Ref(0)
             max(u(i, j, k), 0.0) * mass(i - 1, j, k) + min(u(i, j, k), 0.0) * mass(i, j, k)
         tendency(i, j, k) = flux_lev(i, j, k) - flux_lev(i, j, k + 1) +
             flux_lon(i, j, k) - flux_lon(i + 1, j, k) - 0.001 * mass(i, j, k)
-        for compiler in (:native, :interpreter)
-            f, u0, p, _, vmap, _ = build(compiler)
+        _xeq_oracle() do compiler
+            built = ESM.Internal.build(file; compiler = compiler)
+            f, u0, p, _, vmap, _ = built
             du = similar(u0)
             f(du, u0, p, 0.0)
             @test length(vmap) == 27
@@ -215,6 +214,7 @@ const ONE_EQ_VARIANTS = Ref(0)
                 @test u0[at] ≈ mass(i, j, k) rtol = 1.0e-14
                 @test du[at] ≈ tendency(i, j, k) atol = 1.0e-14
             end
+            return built
         end
     end
 end

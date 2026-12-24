@@ -86,6 +86,9 @@ re-baseline after an intentional change:
 julia --project=pkg/EarthSciAST.jl scripts/bench/run_bench.jl --full --json=scripts/bench/baseline.json
 ```
 
+If no metrics can be compared (for example, with `--only=proxy27 --compare`),
+the command reports that comparison is unavailable and exits nonzero.
+
 `--compare` checks, per fixture present in both files:
 `build_s`, `build_warm_s`, `rhs_f64_s`, `rhs_dual_s`, `rhs_*_allocs`,
 `body_variants`, `compile_calls`, `sweep_s`, `rhs_equiv_s` — failing on any
