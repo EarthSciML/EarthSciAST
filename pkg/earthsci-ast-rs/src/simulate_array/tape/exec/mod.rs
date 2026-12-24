@@ -1561,6 +1561,14 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     run_continuous(&env, prime_end..end, exec, dy);
 }
 
+#[cfg(test)]
+fn note_segment_probes(count: usize) {
+    if let Some(m) = frame_measurement() {
+        m.segment_probes
+            .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Plans in output-to-source order. Trace only the requested elements
 /// through intermediate boxes, which may be much larger than either end.
 pub(super) fn gather_values(plans: &[&GatherPlan], src: &[f64]) -> Vec<f64> {
@@ -1576,30 +1584,63 @@ pub(super) fn gather_values(plans: &[&GatherPlan], src: &[f64]) -> Vec<f64> {
     if plans.len() > 1 {
         let steps: Vec<_> = plans
             .iter()
-            .map(|p| kernels::gather_strides(p, &resolve::rm_strides(&p.src_shape)))
+            .map(|p| {
+                let (base, strides) =
+                    kernels::gather_strides(p, &resolve::rm_strides(&p.src_shape));
+                // Index fragmented axes once, never the Cartesian product.
+                // For sparse reads, keep searching if all searches together
+                // cost at most one pass over the axis.
+                let axes: Vec<_> = p
+                    .segs
+                    .iter()
+                    .zip(&p.shape)
+                    .map(|(segs, &n)| {
+                        if segs.len() <= 2 || size <= n / segs.len().ilog2() as usize {
+                            return None;
+                        }
+                        let mut coords = vec![usize::MAX; n];
+                        #[cfg(test)]
+                        note_segment_probes(n);
+                        for &(o, len, s) in segs {
+                            #[cfg(test)]
+                            note_segment_probes(1 + len);
+                            for (j, coord) in coords[o..o + len].iter_mut().enumerate() {
+                                *coord = s + j;
+                            }
+                        }
+                        Some(coords)
+                    })
+                    .collect();
+                (base, strides, axes)
+            })
             .collect();
         return (0..size)
             .map(|mut index| {
-                for (p, (base, strides)) in plans.iter().zip(&steps) {
+                for (p, (base, strides, axes)) in plans.iter().zip(&steps) {
                     let mut offset = *base;
                     for d in (0..p.shape.len()).rev() {
                         let i = index % p.shape[d];
                         index /= p.shape[d];
-                        // Segments are disjoint in output order. A short
-                        // period can give us one segment per few cells.
-                        let segs = &p.segs[d];
-                        let at = segs.partition_point(|&(o, len, _)| {
+                        let coord = if let Some(coords) = &axes[d] {
                             #[cfg(test)]
-                            if let Some(m) = frame_measurement() {
-                                m.segment_probes
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            note_segment_probes(1);
+                            if coords[i] == usize::MAX {
+                                return 0.0; // uncovered ghost
                             }
-                            o + len <= i
-                        });
-                        let Some(&(o, _, s)) = segs.get(at).filter(|&&(o, _, _)| o <= i) else {
-                            return 0.0; // uncovered ghost
+                            coords[i]
+                        } else {
+                            let segs = &p.segs[d];
+                            let at = segs.partition_point(|&(o, len, _)| {
+                                #[cfg(test)]
+                                note_segment_probes(1);
+                                o + len <= i
+                            });
+                            let Some(&(o, _, s)) = segs.get(at).filter(|&&(o, _, _)| o <= i) else {
+                                return 0.0; // uncovered ghost
+                            };
+                            s + (i - o)
                         };
-                        offset += (s + (i - o)) as i64 * strides[d];
+                        offset += coord as i64 * strides[d];
                     }
                     index = offset as usize;
                 }

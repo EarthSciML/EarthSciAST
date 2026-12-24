@@ -295,8 +295,5 @@ fn narrowing_a_periodic_broadcast_avoids_rescanning_segments() {
         super::exec::measure_frames(|| super::exec::gather_values(&[&narrow, &broadcast], &table));
     assert_eq!(values, [3.0, 5.0].repeat(n / 2));
     assert!(stats.segment_probes > 0, "{stats:?}");
-    assert!(
-        stats.segment_probes <= n * (n.ilog2() as usize + 3),
-        "{stats:?}"
-    );
+    assert!(stats.segment_probes <= 6 * n, "{stats:?}");
 }
