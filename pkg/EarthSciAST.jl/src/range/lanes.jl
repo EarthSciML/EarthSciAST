@@ -162,11 +162,11 @@ struct LaneProgram{F}
     Base.@nospecializeinfer function LaneProgram(
             @nospecialize(op::RhsProgram), sets, C, @nospecialize(f!), internal, layout,
             index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, acopy,
-            params, shared, tbuf, tshared, scalar, passes, geo, pad_lanes
+            params, shared, tbuf, tshared, treaders, scalar, passes, geo, pad_lanes
         )
         return new{typeof(f!)}(
             op, sets, C, f!, internal, layout, index_bufs, gathers, gather_slots, gplans,
-            ggroups, gflat, exts, ucopy, acopy, params, shared, tbuf, tshared, scalar, passes,
+            ggroups, gflat, exts, ucopy, acopy, params, shared, tbuf, tshared, treaders, scalar, passes,
             geo, pad_lanes
         )
     end

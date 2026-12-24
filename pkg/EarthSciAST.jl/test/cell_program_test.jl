@@ -126,16 +126,18 @@ _cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
     # that constructs the program should have only a shared specialization.
     body = Base.bodyfunction(which(cell_program, (typeof(column), Vector{String})))
     method = only(methods(body))
-    for prog in (column, pointwise)
+    kernels = map((column, pointwise)) do prog
         cp = _cp_build_columns(prog)
         @test fieldtype(typeof(cp.lanes), :f!) === typeof(cp.lanes.f!)
+        typeof(cp.lanes.f!)
     end
+    @test kernels[1] !== kernels[2]
     program_args = [mi.specTypes.parameters[end - 1] for mi in Base.specializations(method)]
     @test EarthSciAST.RhsProgram in program_args
     @test all(T -> T === EarthSciAST.RhsProgram, program_args)
 
     # The helpers the build calls with the program share theirs as well.
-    built = map(typeof, (column, pointwise))
+    built = (typeof(column), typeof(pointwise), kernels...)
     for helper in (:_lanes, :_lane_instance, :_lane_carried, :_array_shapes, :_program_sets, :LaneProgram)
         instances = [mi for m in methods(getfield(EarthSciAST, helper)) for mi in Base.specializations(m)]
         @test !any(mi -> any(in(built), Base.unwrap_unionall(mi.specTypes).parameters), instances)
