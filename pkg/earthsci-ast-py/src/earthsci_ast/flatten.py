@@ -655,7 +655,8 @@ def _check_shape_covers(flat: FlattenedSystem) -> None:
     written: list[tuple[str, Expr, str]] = []
     for eq in [*flat.equations, *flat.initialization_equations]:
         for side in (eq.lhs, eq.rhs):
-            refuse_repeated(f"the equation of {show_expr(eq.lhs)}", side)
+            target = _lhs_dependent_var(eq.lhs) or show_expr(eq.lhs)
+            refuse_repeated(f"the equation of {target}", side)
     for name, value in flat.field_ics:
         refuse_repeated(f"the initial condition of {name}", value)
     for eq in flat.equations:

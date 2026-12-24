@@ -1378,8 +1378,12 @@ fn check_shape_cover(flat: &FlattenedSystem) -> Result<(), FlattenError> {
         )),
     };
     for eq in flat.equations.iter().chain(&flat.initialization_equations) {
+        let site = || match crate::region_cover::lhs_target(&eq.lhs) {
+            Some((name, _)) => format!("the equation of {name}"),
+            None => format!("the equation of {}", eq.lhs),
+        };
         for e in [&eq.lhs, &eq.rhs] {
-            repeated(&|| format!("the equation of {}", eq.lhs), e)?;
+            repeated(&site, e)?;
         }
     }
     for (name, e) in &flat.field_ics {
