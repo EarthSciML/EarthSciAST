@@ -379,6 +379,10 @@ jobs:
       ESM_COMPILED_RHS_REACTANT_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/test/reactant
       # Share package images across hosted runners with different CPUs.
       JULIA_CPU_TARGET: generic
+      # Most host methods run only a few times. Keep Julia code generation
+      # cheap across precompile, tests (including the RK4 child) and adapter.
+      # Reactant still compiles the emitted StableHLO with XLA as usual.
+      JULIA_XLA_OPT_LEVEL: '-O0'
     steps:
       - uses: actions/checkout@v7
 
@@ -433,7 +437,7 @@ jobs:
           if [[ "$REFRESH_REACTANT_MANIFEST" == true || "$REACTANT_CACHE_KEY" != "$REACTANT_PROJECT_PREFIX"* ]]; then
             rm -f "$project/Manifest.toml"
           fi
-          julia --project="$project" -e '
+          julia --project="$project" "$JULIA_XLA_OPT_LEVEL" -e '
             using Pkg
             # A restored manifest points to this checkout via ../..
             if !isfile(joinpath(dirname(Base.active_project()), "Manifest.toml"))
@@ -453,14 +457,14 @@ jobs:
           ESM_TEST_REACTANT_REPRO: '1'
           JULIA_NUM_THREADS: '2'
           XLA_FLAGS: --xla_cpu_prefer_vector_width=128
-        run: julia --project=pkg/EarthSciAST.jl/test/reactant pkg/EarthSciAST.jl/test/reactant/runtests.jl
+        run: julia "$JULIA_XLA_OPT_LEVEL" --project=pkg/EarthSciAST.jl/test/reactant pkg/EarthSciAST.jl/test/reactant/runtests.jl
       - name: compiled_rhs harness self-test
         run: python3 scripts/run-compiled-rhs-conformance.py --self-test
 
       - name: compiled_rhs tier — Julia compiled producer
         id: producer
         env:
-          EARTHSCI_COMPILED_RHS_ADAPTER_JULIA: julia pkg/EarthSciAST.jl/scripts/compiled_rhs_adapter.jl --compiler native
+          EARTHSCI_COMPILED_RHS_ADAPTER_JULIA: julia ${{ env.JULIA_XLA_OPT_LEVEL }} pkg/EarthSciAST.jl/scripts/compiled_rhs_adapter.jl --compiler native
           # Setup already precompiled this project. The adapter still checks
           # that its packages and artifacts are installed.
           JULIA_PKG_PRECOMPILE_AUTO: '0'
