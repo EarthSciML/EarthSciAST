@@ -1,0 +1,1269 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "InitialConditionCovers",
+    "description": "Initial conditions that cover the declared shape, aligned as an equation's right-hand side is (§11.4.3). Each spelling covers the declared [lat, lev] shape: the whole box over index sets, over inline intervals and over one of each; an aggregation over [lat] or [lev] alone, which repeats along the axis it leaves out, and one over [lev, lat], which is put on the axes its index sets name (esm-spec §4.3.4 rule 1); a singleton output index `1`, which repeats along its axis (§4.3.1); one under a scalar operator; and one inside a referenced definition. The extents, 4 and 3, differ, so a reading by position leaves cells unset or reads out of range.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "InitialConditionCovers": {
+      "operators": {
+        "across": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              },
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "u_full": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_inline": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_mixed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_lat_only": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_lev_only": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_exchanged": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_lat_one": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_one_lev": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_inline_one": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_negated": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_reference": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_full"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_full"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "k"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              },
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_inline"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_inline"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "k"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ],
+              "k": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_mixed"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_mixed"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "k"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ],
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_lat_only"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_lat_only"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_lev_only"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_lev_only"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_exchanged"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_exchanged"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              },
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_lat_one"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_lat_one"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              1
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_one_lev"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_one_lev"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              1,
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_inline_one"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_inline_one"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              1
+            ],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_negated"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_negated"
+            ]
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "k",
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lat"
+                  },
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        10,
+                        "i"
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_reference"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_reference"
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "across",
+            "bindings": {}
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "u_full[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_full[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_full[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_full[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_full[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_full[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_full[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_full[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_full[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_full[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_full[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_full[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "u_inline[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_inline[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_inline[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_inline[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_inline[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_inline[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_inline[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_inline[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_inline[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_inline[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_inline[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_inline[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "u_mixed[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_mixed[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_mixed[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_mixed[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_mixed[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_mixed[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_mixed[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_mixed[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_mixed[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_mixed[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_mixed[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_mixed[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "u_lat_only[1,1]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_only[1,2]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_only[1,3]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_only[2,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_only[2,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_only[2,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_only[3,1]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_only[3,2]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_only[3,3]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_only[4,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_only[4,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_only[4,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lev_only[1,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[1,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[1,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_lev_only[2,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[2,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[2,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_lev_only[3,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[3,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[3,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_lev_only[4,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[4,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[4,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_exchanged[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_exchanged[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_exchanged[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_exchanged[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_exchanged[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_exchanged[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_exchanged[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_exchanged[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_exchanged[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_exchanged[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_exchanged[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_exchanged[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "u_lat_one[1,1]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_one[1,2]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_one[1,3]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_one[2,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_one[2,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_one[2,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_one[3,1]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_one[3,2]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_one[3,3]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_one[4,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_one[4,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_one[4,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_one_lev[1,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_one_lev[1,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_one_lev[1,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_one_lev[2,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_one_lev[2,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_one_lev[2,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_one_lev[3,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_one_lev[3,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_one_lev[3,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_one_lev[4,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_one_lev[4,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_one_lev[4,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_inline_one[1,1]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_inline_one[1,2]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_inline_one[1,3]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_inline_one[2,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_inline_one[2,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_inline_one[2,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_inline_one[3,1]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_inline_one[3,2]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_inline_one[3,3]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_inline_one[4,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_inline_one[4,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_inline_one[4,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_negated[1,1]",
+              "time": 0.0,
+              "expected": -11.0
+            },
+            {
+              "variable": "u_negated[1,2]",
+              "time": 0.0,
+              "expected": -12.0
+            },
+            {
+              "variable": "u_negated[1,3]",
+              "time": 0.0,
+              "expected": -13.0
+            },
+            {
+              "variable": "u_negated[2,1]",
+              "time": 0.0,
+              "expected": -21.0
+            },
+            {
+              "variable": "u_negated[2,2]",
+              "time": 0.0,
+              "expected": -22.0
+            },
+            {
+              "variable": "u_negated[2,3]",
+              "time": 0.0,
+              "expected": -23.0
+            },
+            {
+              "variable": "u_negated[3,1]",
+              "time": 0.0,
+              "expected": -31.0
+            },
+            {
+              "variable": "u_negated[3,2]",
+              "time": 0.0,
+              "expected": -32.0
+            },
+            {
+              "variable": "u_negated[3,3]",
+              "time": 0.0,
+              "expected": -33.0
+            },
+            {
+              "variable": "u_negated[4,1]",
+              "time": 0.0,
+              "expected": -41.0
+            },
+            {
+              "variable": "u_negated[4,2]",
+              "time": 0.0,
+              "expected": -42.0
+            },
+            {
+              "variable": "u_negated[4,3]",
+              "time": 0.0,
+              "expected": -43.0
+            },
+            {
+              "variable": "u_reference[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_reference[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_reference[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_reference[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_reference[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_reference[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_reference[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_reference[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_reference[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_reference[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_reference[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_reference[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

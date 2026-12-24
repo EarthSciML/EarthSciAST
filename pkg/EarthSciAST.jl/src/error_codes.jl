@@ -174,6 +174,8 @@ const ERROR_CODES = (
     # A `faq` `expr`/`filter` reads a variable declared with a non-empty `shape`
     # by BARE name in an elementwise position (esm-spec §4.3.1, issue #441).
     FAQ_BARE_ARRAY_OPERAND = "faq_bare_array_operand",
+    # A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1).
+    REPEATED_OUTPUT_INDEX = "repeated_output_index",
     # An output name -- an `observed` request handed to `derive_output_plan` --
     # that matches no variable exactly and whose last dotted segment is shared
     # by more than one variable (CONFORMANCE_SPEC §5.17.4). A last-segment match

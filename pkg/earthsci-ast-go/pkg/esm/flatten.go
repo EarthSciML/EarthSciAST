@@ -4005,8 +4005,23 @@ func collectFieldICs(flat *FlattenedSystem) error {
 			continue
 		}
 		if target, value, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
+			value, err := placeInitialValue(flat, target, value)
+			if err != nil {
+				return err
+			}
 			ics = append(ics, FieldIC{State: target, Expr: value})
 		} else {
+			// The other side of a solved form (`ic(u) ~ e`, `e` reading starting
+			// values) is put in `u`'s frame too.
+			var err error
+			if u, solved := icTarget(eq.LHS); solved {
+				eq.RHS, err = placeInitialValue(flat, u, eq.RHS)
+			} else if u, solved := icTarget(eq.RHS); solved {
+				eq.LHS, err = placeInitialValue(flat, u, eq.LHS)
+			}
+			if err != nil {
+				return err
+			}
 			system = append(system, eq)
 		}
 	}

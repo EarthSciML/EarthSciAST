@@ -1,5 +1,5 @@
 /**
- * The two structural rules that govern an ARRAY-LEVEL expression (esm-spec
+ * The structural rules that govern an ARRAY-LEVEL expression (esm-spec
  * §4.3.4), both decidable from the document alone:
  *
  *   - {@link validateBroadcastFns} — `invalid_broadcast_fn`. A `broadcast`
@@ -8,6 +8,8 @@
  *   - {@link validateArrayBroadcastShapes} — `array_shape_mismatch`. An
  *     operand of an array-level expression must be alignable to the result by
  *     index-set NAME.
+ *   - {@link validateDeclaredShapeCover} — `array_shape_mismatch` again. A
+ *     right-hand side covers its unknown's declared shape.
  *
  * They live together because they share one keystone: {@link isElementwiseNode}
  * / {@link isScalarOperator} from the op registry. The first asks the NAME
@@ -30,6 +32,15 @@ import type { Model, ReactionSystem, Expression, ExpressionNode } from '../types
 import type { Expr } from '../expression.js'
 import type { StructuralError } from './types.js'
 import { forEachExpressionScope } from '../traverse.js'
+import { explicitInitialCondition } from '../initialization.js'
+import {
+  mismatchDetails,
+  mismatchMessage,
+  repeatedMessage,
+  repeatedOutputIndices,
+  shapeMismatch,
+} from '../shape-cover.js'
+import type { CoverTarget } from '../shape-cover.js'
 
 // ---------------------------------------------------------------------------
 // Rule 1 — `invalid_broadcast_fn` (esm-spec §4.3.4)
@@ -260,6 +271,62 @@ export function validateArrayBroadcastShapes(model: Model, modelPath: string): S
   // its operand axes are already checked there. Before 1.0.0 the definition sat
   // on the variable and needed this second pass.
 
+  return errors
+}
+
+/**
+ * Reject a definition, a `D(u)` right-hand side or an explicit initial
+ * condition that does not cover the unknown's declared shape
+ * ({@link shapeMismatch}). An axis without a load-time extent (`extents`) is
+ * skipped here and checked at flatten.
+ */
+export function validateDeclaredShapeCover(
+  model: Model,
+  modelPath: string,
+  extents: ReadonlyMap<string, number>,
+): StructuralError[] {
+  const errors: StructuralError[] = []
+  for (const [index, { lhs, rhs }] of (model.equations ?? []).entries()) {
+    const explicit = explicitInitialCondition(lhs, rhs)
+    const name = explicit?.target ?? wholeArrayLhsTarget(lhs)
+    const value = explicit?.value ?? rhs
+    const shape = name === undefined ? undefined : model.variables?.[name]?.shape
+    if (name === undefined || value === undefined || !Array.isArray(shape)) continue
+    const target: CoverTarget = explicit === null ? 'whole' : 'initial'
+    const found = shapeMismatch(value, shape, target, extents)
+    if (found === undefined) continue
+    const path = `${modelPath}/equations/${index}/${value === rhs ? 'rhs' : 'lhs'}`
+    errors.push({
+      path,
+      code: ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+      message: mismatchMessage(found, qualifiedName(path, name), shape, target),
+      details: mismatchDetails(found, name, shape),
+    })
+  }
+  return errors
+}
+
+/**
+ * Reject an `output_idx` that names one symbol more than once: a symbol names
+ * one loop, so two output axes would share one index (esm-spec §4.3.1).
+ */
+export function validateOutputIndices(
+  component: Model | ReactionSystem,
+  componentPath: string,
+): StructuralError[] {
+  const errors: StructuralError[] = []
+  forEachExpressionScope(component, componentPath, (scope) => {
+    for (const { expr, path } of scope) {
+      for (const { outputs, symbol } of repeatedOutputIndices(expr)) {
+        errors.push({
+          path,
+          code: ERROR_CODES.REPEATED_OUTPUT_INDEX,
+          message: repeatedMessage(outputs, symbol),
+          details: { output_idx: outputs, symbol },
+        })
+      }
+    }
+  })
   return errors
 }
 

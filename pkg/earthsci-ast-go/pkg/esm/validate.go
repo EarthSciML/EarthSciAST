@@ -1092,6 +1092,10 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	// so the finding is static. See validate_array_shapes.go.
 	s.validateArrayBroadcastShapes(modelName, model, basePath)
 
+	// esm-spec §6.3 `shape`: a whole-variable equation's right-hand side covers
+	// the declared shape. See shape_cover.go.
+	s.validateDeclaredShapeCover(modelName, model, basePath)
+
 	// esm-spec §4.3.1.1 "Causal self-reference (recurrence) along one axis": an
 	// equation defining an array-shaped unknown may read that same array at a
 	// strictly earlier position along one axis, and a self-read that is NOT well

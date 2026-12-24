@@ -608,6 +608,9 @@ diagnostic_code_registry! {
     /// "Ragged ranges"): the range binds the POSITION k in 1..offsets[parent],
     /// so the body reads positions where the author meant members.
     RAGGED_VALUES_NOT_GATHERED = "ragged_values_not_gathered" => RaggedValuesNotGathered;
+    /// A `faq`'s `output_idx` names one symbol more than once (esm-spec
+    /// §4.3.1): a symbol names one loop, so two axes would share one index.
+    REPEATED_OUTPUT_INDEX = "repeated_output_index" => RepeatedOutputIndex;
     /// A tile's owned or storage box is malformed: an unknown index set, a
     /// face set not declared against a decomposed axis, a box outside
     /// `1..N`, or an owned box not inside its storage box (API_SPEC §5.8).
@@ -1069,6 +1072,7 @@ mod error_code_tests {
             "reference_mentions_time",
             "relational_node_in_continuous",
             "removed_op",
+            "repeated_output_index",
             "reserved_index_symbol",
             "reserved_variable_name",
             "rewrite_rule_nonterminating",

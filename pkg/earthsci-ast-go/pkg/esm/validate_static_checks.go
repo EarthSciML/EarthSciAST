@@ -69,6 +69,10 @@ const (
 	// The node names its axes by its range symbols, so the read must say which
 	// ones: `index(v, i, …)` (esm-spec §4.3.1, issue #441).
 	CodeFAQBareArrayOperand = "faq_bare_array_operand"
+	// CodeRepeatedOutputIndex: a `faq`'s `output_idx` names one symbol more than
+	// once. A symbol names one loop, so two output axes would share one index
+	// (esm-spec §4.3.1).
+	CodeRepeatedOutputIndex = "repeated_output_index"
 	// CodeUndefinedIndexSet: an aggregate `ranges` entry `{from: NAME}` names an
 	// index set that is not a key of the document `index_sets` registry. No
 	// implicit interval is inferred for an undeclared name (RFC §5.2).
@@ -80,7 +84,7 @@ const opAggregate = "faq"
 
 // validateModelStaticAggregateChecks runs the per-model aggregate checks
 // (join_key_invalid_type, relational_node_in_continuous, undefined_index_set,
-// ragged_values_not_gathered, faq_bare_array_operand) over every equation of a
+// ragged_values_not_gathered, repeated_output_index, faq_bare_array_operand) over every equation of a
 // model and, recursively, of each of its inline subsystems. Each aggregate node
 // reachable in an equation's LHS / RHS tree is inspected; a finding is reported
 // at the CONTAINING field (`.../equations/i/lhs` or `.../rhs`), never at the
@@ -132,6 +136,14 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 		walkOperatorNodes(expr, func(node ExprNode) {
 			if node.Op != opAggregate {
 				return
+			}
+			if sym, repeated := firstRepeatedIndex(node.OutputIdx); repeated {
+				s.addErr(StructuralError{
+					Path:    fieldPath,
+					Code:    CodeRepeatedOutputIndex,
+					Message: repeatedIndexMessage(node.OutputIdx, sym),
+					Details: map[string]any{"output_idx": node.OutputIdx, "symbol": sym},
+				})
 			}
 			s.checkAggregateJoinKeys(node, fieldPath, modelName, seen)
 			s.checkAggregateJoinSides(node, varShapes, fieldPath, modelName, seen)

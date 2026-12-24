@@ -4164,7 +4164,7 @@ fn lift_by_name(
     let plan = build_gather_plan(rhs, array_axes, target, Some(axes), false)?;
     let mut used: HashSet<String> = HashSet::new();
     match rhs {
-        Expr::Operator(node) => names_bound_or_read(node, &mut used),
+        Expr::Operator(node) => crate::shape_cover::names_bound_or_read(node, &mut used),
         Expr::Variable(name) => {
             used.insert(name.clone());
         }
@@ -6001,7 +6001,8 @@ pub(super) fn inline_region_aggregates(node: &ExpressionNode, loops: &[String]) 
 /// by their names), which reads positionally once range resolution has made
 /// every range an interval. A producer that names an index set the target lacks
 /// is [`CompileError::UnalignableArrayShape`], as a declared operand is; one
-/// that names an index set twice keeps its own frame.
+/// that names an index set twice keeps its own frame. A singleton output index
+/// repeats along the target's axis ([`crate::shape_cover::place_in_frame`]).
 fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), CompileError> {
     for eq in &mut model.equations {
         let target = match &eq.lhs {
@@ -6015,128 +6016,19 @@ fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), C
         let Some(axes) = shapes.axes(target).filter(|a| !a.is_empty()) else {
             continue;
         };
-        if (1..axes.len()).any(|d| axes[..d].contains(&axes[d])) {
-            continue;
-        }
-        let frame = Frame { target, axes };
-        let placed = match &eq.rhs {
-            Expr::Operator(node) if is_array_producer(node) => {
-                producer_in_frame(node, &frame)?.map(Expr::operator)
+        let placed = crate::shape_cover::place_in_frame(&eq.rhs, axes).map_err(|foreign| {
+            CompileError::UnalignableArrayShape {
+                operand: format!("faq over [{}]", foreign.sets.join(", ")),
+                axis: foreign.set,
+                result: target.to_string(),
+                result_axes: axes.to_vec(),
             }
-            rhs => producers_in_frame(rhs, &frame)?,
-        };
+        })?;
         if let Some(rhs) = placed {
             eq.rhs = rhs;
         }
     }
     Ok(())
-}
-
-/// The target a producer is placed for: its name, for a refusal, and its
-/// index sets.
-struct Frame<'a> {
-    target: &'a str,
-    axes: &'a [String],
-}
-
-/// `expr` with each producer [`place_named_producers`] places put in the
-/// target's frame, or `None` when none is.
-fn producers_in_frame(expr: &Expr, frame: &Frame) -> Result<Option<Expr>, CompileError> {
-    let Expr::Operator(node) = expr else {
-        return Ok(None);
-    };
-    if !crate::op_registry::is_elementwise_node(node) {
-        return Ok(None);
-    }
-    let mut args: Option<Vec<Expr>> = None;
-    for (k, arg) in node.args.iter().enumerate() {
-        let placed = match arg {
-            Expr::Operator(child) if is_array_producer(child) => {
-                producer_in_frame(child, frame)?.map(Expr::operator)
-            }
-            _ => producers_in_frame(arg, frame)?,
-        };
-        if let Some(placed) = placed {
-            args.get_or_insert_with(|| node.args.clone())[k] = placed;
-        }
-    }
-    let Some(args) = args else {
-        return Ok(None);
-    };
-    let mut out = ExpressionNode::clone(node);
-    out.args = args;
-    Ok(Some(Expr::operator(out)))
-}
-
-/// The `faq` `node` over its target's index sets (see
-/// [`place_named_producers`]), or `None` when it already is, or names no index
-/// sets to place it by.
-fn producer_in_frame(
-    node: &ExpressionNode,
-    frame: &Frame,
-) -> Result<Option<ExpressionNode>, CompileError> {
-    let axes = frame.axes;
-    if !is_faq_op(&node.op) {
-        return Ok(None);
-    }
-    let Some(sets) = crate::structural::producer_index_sets(node) else {
-        return Ok(None);
-    };
-    let Some(syms) = node.output_idx.as_ref() else {
-        return Ok(None);
-    };
-    if sets.as_slice() == axes || (1..sets.len()).any(|d| sets[..d].contains(&sets[d])) {
-        return Ok(None);
-    }
-    if let Some(foreign) = sets.iter().find(|s| !axes.contains(s)) {
-        return Err(CompileError::UnalignableArrayShape {
-            operand: format!("faq over [{}]", sets.join(", ")),
-            axis: foreign.clone(),
-            result: frame.target.to_string(),
-            result_axes: axes.to_vec(),
-        });
-    }
-    let mut used: HashSet<String> = HashSet::new();
-    names_bound_or_read(node, &mut used);
-    let mut out = node.clone();
-    let mut ranges = node.ranges.clone().unwrap_or_default();
-    let mut output_idx = Vec::with_capacity(axes.len());
-    for axis in axes {
-        if let Some(d) = sets.iter().position(|s| s == axis) {
-            output_idx.push(syms[d].clone());
-            continue;
-        }
-        let mut sym = format!("_{axis}");
-        while used.contains(&sym) {
-            sym.insert(0, '_');
-        }
-        used.insert(sym.clone());
-        ranges.insert(
-            sym.clone(),
-            crate::types::RangeSpec::IndexSetRef {
-                from: axis.clone(),
-                of: None,
-            },
-        );
-        output_idx.push(sym);
-    }
-    out.output_idx = Some(output_idx);
-    out.ranges = Some(ranges);
-    Ok(Some(out))
-}
-
-/// Every variable name `node` reads and every symbol a node in it binds
-/// (`output_idx`, `ranges` keys).
-fn names_bound_or_read(node: &ExpressionNode, out: &mut HashSet<String>) {
-    out.extend(node.output_idx.iter().flatten().cloned());
-    out.extend(node.ranges.iter().flat_map(|r| r.keys().cloned()));
-    node.for_each_child(&mut |c| match c {
-        Expr::Variable(name) => {
-            out.insert(name.clone());
-        }
-        Expr::Operator(child) => names_bound_or_read(child, out),
-        _ => {}
-    });
 }
 
 /// Declared index-set axis NAMES of every array-shaped variable — the ordered

@@ -247,3 +247,7 @@ above and the transitive closure of the grid, rule and stencil files they
 import, with the repository's relative layout kept (`problems/` beside
 `grids/`), so every relative `ref` resolves. Only the metaparameters bound in
 the manifest differ from the problems' defaults.
+The four wall concentrations of `latlon3d_transport_cwc_regional_inflow.esm`
+were corrected there afterwards, each output axis with its own symbol, and are
+taken from commit
+`3c7960b120f76afcfdb7a01600cc7ff0885b500e`.

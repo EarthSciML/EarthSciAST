@@ -132,6 +132,10 @@ export const ERROR_CODES = {
   //   The node names its axes by its range symbols, so the read must say which
   //   ones: `index(v, i, …)` (esm-spec §4.3.1, issue #441).
   FAQ_BARE_ARRAY_OPERAND: 'faq_bare_array_operand',
+  // `repeated_output_index` — a `faq`'s `output_idx` names one symbol more than
+  //   once. A symbol names one loop, so two output axes would share one index
+  //   (esm-spec §4.3.1).
+  REPEATED_OUTPUT_INDEX: 'repeated_output_index',
   // `invalid_broadcast_fn` — a `broadcast` node's `fn` is absent, does not name
   //   a SCALAR operator, or is applied to an argument count that operator's
   //   §4.2 arity does not admit (esm-spec §4.3.4 / §9.6.6). `broadcast` is the

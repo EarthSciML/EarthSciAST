@@ -27,6 +27,7 @@ from .classification import (
     _op,
     cells_set,
     explicit_initial_condition,
+    ic_target,
     index_set_extent,
     indexed_observed_extent_mismatch,
     inlined_unknowns,
@@ -36,7 +37,9 @@ from .classification import (
     ode_states,
 )
 from .error_handling import (
+    ARRAY_SHAPE_MISMATCH,
     CONFLICTING_DERIVATIVE,
+    REPEATED_OUTPUT_INDEX,
     VARIABLE_MAP_TRANSFORM_MISSING_FROM,
     ErrorCode,
 )
@@ -562,6 +565,7 @@ def _check_flat_balance(flat: FlattenedSystem) -> None:
             },
         )
     _check_region_covers(flat, unknowns, sorted(arrayed), targeting, equations)
+    _check_shape_covers(flat)
 
 
 def _check_region_covers(
@@ -606,6 +610,74 @@ def _check_region_covers(
             cover=f"The regions written for the arrayed unknown {name} must cover it "
             f"exactly once: {message}",
         )
+
+
+class ShapeCoverError(FlattenError):
+    """An ``output_idx`` names a symbol twice (``repeated_output_index``,
+    esm-spec §4.3.1), or an array gives an arrayed unknown its value without
+    covering its declared shape (``array_shape_mismatch``, §6.3, §11.4.3)."""
+
+    def __init__(self, code: str, detail: str, details: dict[str, Any]) -> None:
+        super().__init__(f"[{code}] {detail}")
+        self.code = code
+        self.detail = detail
+        self.details = details
+
+
+def _check_shape_covers(flat: FlattenedSystem) -> None:
+    """Refuse an ``output_idx`` that names a symbol twice, and a definition, a
+    ``D(u)`` right-hand side or an explicit initial condition that does not
+    cover the declared shape (:mod:`.shape_cover`). Raises
+    :class:`ShapeCoverError`."""
+    from . import shape_cover
+    from ._show import show_expr
+
+    def refuse_repeated(site: str, expr: Expr) -> None:
+        found = shape_cover.repeated_output_index(expr)
+        if found is not None:
+            outputs, sym = found
+            raise ShapeCoverError(
+                REPEATED_OUTPUT_INDEX,
+                f"{site}: {shape_cover.repeated_message(outputs, sym)}",
+                {"output_idx": outputs, "symbol": sym},
+            )
+
+    written: list[tuple[str, Expr, str]] = []
+    for eq in [*flat.equations, *flat.initialization_equations]:
+        for side in (eq.lhs, eq.rhs):
+            refuse_repeated(f"the equation of {show_expr(eq.lhs)}", side)
+    for name, value in flat.field_ics:
+        refuse_repeated(f"the initial condition of {name}", value)
+    for eq in flat.equations:
+        lhs = eq.lhs
+        if isinstance(lhs, ExprNode) and lhs.op == "D" and len(lhs.args) == 1:
+            lhs = lhs.args[0]
+        if isinstance(lhs, str):
+            written.append((lhs, eq.rhs, shape_cover.WHOLE))
+    written.extend((name, value, shape_cover.INITIAL) for name, value in flat.field_ics)
+    # An equation of the initialization system in solved form gives its unknown's
+    # starting value too.
+    for eq in flat.initialization_equations:
+        for side, value in ((eq.lhs, eq.rhs), (eq.rhs, eq.lhs)):
+            name = ic_target(side)
+            if name is not None:
+                written.append((name, value, shape_cover.INITIAL))
+                break
+    unknowns = {**flat.observed_variables, **flat.state_variables}
+    extents = {
+        name: extent
+        for name, entry in (flat.index_sets or {}).items()
+        if (extent := index_set_extent(entry)) is not None
+    }
+    for name, value, target in written:
+        shape = unknowns[name].shape if name in unknowns else None
+        found = shape_cover.mismatch(value, shape, target, extents)
+        if found is not None:
+            raise ShapeCoverError(
+                ARRAY_SHAPE_MISMATCH,
+                found.message(name, list(shape or []), target),
+                found.details(name, list(shape or [])),
+            )
 
 
 class RecordsPerSampleInvalidError(RecordAxisError):
@@ -3859,13 +3931,49 @@ def _collect_field_ics(flat: FlattenedSystem) -> None:
             continue
         explicit = explicit_initial_condition(eq.lhs, eq.rhs, not_observed)
         if explicit is not None:
-            ics.append(explicit)
+            ics.append((explicit[0], _place_initial_value(flat, *explicit)))
         else:
-            system.append(eq)
+            system.append(_place_solved_form(flat, eq))
     _refuse_conflicting_initial_conditions(flat, ics)
     flat.field_ics = ics
     flat.initialization_equations = system
     flat.equations = remaining
+
+
+def _place_initial_value(flat: FlattenedSystem, name: str, value: Expr) -> Expr:
+    """The value of an initial condition of ``name`` with its aggregations in
+    ``name``'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
+    sets name, and repeated along the others and along singletons, as in an
+    equation's right-hand side. Done here, so that every reader of the
+    flattened system sees one box per axis."""
+    from .shape_cover import ForeignSetError, place_in_frame
+
+    var = flat.state_variables.get(name) or flat.observed_variables.get(name)
+    shape = list(getattr(var, "shape", None) or [])
+    if not shape or not all(isinstance(axis, str) for axis in shape):
+        return value
+    try:
+        return place_in_frame(value, shape)
+    except ForeignSetError as e:
+        raise ShapeCoverError(
+            ARRAY_SHAPE_MISMATCH,
+            f"the initial condition of '{name}' holds an aggregation over "
+            f"[{', '.join(e.sets)}], and '{name}', declared over [{', '.join(shape)}], has no "
+            f"index set '{e.foreign}' (esm-spec §4.3.4)",
+            {"variable": name, "result_shape": shape, "missing_index_set": e.foreign},
+        ) from None
+
+
+def _place_solved_form(flat: FlattenedSystem, eq: FlattenedEquation) -> FlattenedEquation:
+    """An equation of the initialization system, the other side of a solved
+    form (``ic(u) ~ e``, ``e`` reading starting values) in ``u``'s frame too."""
+    for side, other in (("rhs", eq.lhs), ("lhs", eq.rhs)):
+        name = ic_target(other)
+        if name is not None:
+            value = getattr(eq, side)
+            placed = _place_initial_value(flat, name, value)
+            return eq if placed is value else replace(eq, **{side: placed})
+    return eq
 
 
 def _refuse_conflicting_initial_conditions(

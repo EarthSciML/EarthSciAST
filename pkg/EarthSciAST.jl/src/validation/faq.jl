@@ -301,6 +301,7 @@ function _walk_aggregates!(
     isa(expr, OpExpr) || return errors
     if expr.op == "faq"
         _check_undefined_index_set!(errors, expr, anchor, registry)
+        _check_repeated_output_index!(errors, expr, anchor)
         _check_ragged_values_gathered!(errors, file, expr, anchor; scope = ragged_scope)
         _check_join_key_type!(errors, file, expr, anchor)
         _check_join_sides!(errors, expr, anchor, var_shapes)
@@ -311,6 +312,18 @@ function _walk_aggregates!(
         _walk_aggregates!(errors, file, c, anchor, state_vars, registry, var_shapes, ragged_scope)
     end
     return errors
+end
+
+# `repeated_output_index`: a symbol names one loop, so no two output axes share
+# one (esm-spec §4.3.1).
+function _check_repeated_output_index!(errors::Vector{StructuralError}, expr::OpExpr, anchor::String)
+    expr.output_idx === nothing && return errors
+    sym = _first_repeated_index(expr.output_idx)
+    sym === nothing && return errors
+    return _report!(
+        errors, ERROR_CODES.REPEATED_OUTPUT_INDEX, anchor, _repeated_index_text(expr.output_idx, sym),
+        Dict{String, Any}("output_idx" => collect(Any, expr.output_idx), "symbol" => sym)
+    )
 end
 
 function _ragged_read_scope(file::EsmFile, model::Model, path::String)

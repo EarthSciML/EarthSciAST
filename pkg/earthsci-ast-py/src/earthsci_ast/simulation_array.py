@@ -73,6 +73,7 @@ from .recurrence import RecurrenceError
 from .recurrence_group import stack_recurrence_groups, stacked_element_types
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
 from .serialize import _serialize_expression
+from .shape_cover import place_in_frame
 from .simulation_common import (
     DENSE_OUTPUT_MIN_POINTS,
     ReturnCode,
@@ -3061,6 +3062,9 @@ def _align_named_operands(
 
     for name, rhs in ordered_observed:
         _refuse_unalignable_operand(name, rhs, var_axes)
+    ordered_observed = [
+        (name, _repeat_singletons(rhs, var_axes.get(name))) for name, rhs in ordered_observed
+    ]
     aligned_observed = [
         (name, align_expression(rhs, var_axes.get(name), var_axes, sizes))
         for name, rhs in ordered_observed
@@ -3078,9 +3082,17 @@ def _align_named_operands(
         ):
             target = var_axes.get(lhs.args[0])
             _refuse_unalignable_operand(lhs.args[0], eq.rhs, var_axes)
-        new_rhs = align_expression(eq.rhs, target, var_axes, sizes) if target else eq.rhs
+        new_rhs = eq.rhs
+        if target:
+            new_rhs = align_expression(_repeat_singletons(eq.rhs, target), target, var_axes, sizes)
         aligned_equations.append(eq if new_rhs is eq.rhs else replace(eq, rhs=new_rhs))
     return aligned_equations, aligned_observed
+
+
+def _repeat_singletons(rhs: Expr, axes: tuple[str, ...] | None) -> Expr:
+    """``rhs`` with each singleton output index of an aggregation on its value
+    path repeated along the result's axis (esm-spec §4.3.1)."""
+    return place_in_frame(rhs, list(axes), by_name=False) if axes else rhs
 
 
 def _refuse_unalignable_operand(

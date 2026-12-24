@@ -26,7 +26,8 @@ import (
 // one, or that some equation writes element-wise — counts as one unknown, and
 // all the equations writing it as one equation. When the count balances, the
 // regions those equations write must cover each arrayed unknown's index space
-// exactly once (checkRegionCover).
+// exactly once (checkRegionCover), and the right-hand side of a whole-variable
+// one its declared shape (checkShapeCovers).
 func checkFlattenedBalance(flat *FlattenedSystem) error {
 	arrayed := map[string]bool{}
 	for _, group := range [][]FlattenedVariable{flat.StateVariables, flat.ObservedVariables} {
@@ -133,7 +134,7 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 			}
 		}
 	}
-	return nil
+	return checkShapeCovers(flat)
 }
 
 // writesElements reports whether a left-hand side writes an array element

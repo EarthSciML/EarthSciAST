@@ -503,6 +503,10 @@ RAGGED_VALUES_NOT_GATHERED = "ragged_values_not_gathered"
 #: which ones: ``index(v, i, …)``.
 FAQ_BARE_ARRAY_OPERAND = "faq_bare_array_operand"
 
+#: A ``faq``'s ``output_idx`` names one symbol more than once (esm-spec §4.3.1): a
+#: symbol names one loop, so two axes would share one index.
+REPEATED_OUTPUT_INDEX = "repeated_output_index"
+
 
 # ===========================================================================
 # Evaluator refusal (esm-spec §9.6.6), raised as

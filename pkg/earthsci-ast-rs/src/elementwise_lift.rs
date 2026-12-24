@@ -1484,8 +1484,18 @@ pub(crate) fn place_misaligned_references(
     index_sets: &HashMap<String, crate::types::IndexSet>,
     registry: &mut IndexMap<String, Value>,
 ) -> Result<(), String> {
-    if !model
-        .equations
+    place_references_from(0, model, index_sets, registry)
+}
+
+/// [`place_misaligned_references`] for the equations of `model` from the
+/// `first` on; the ones before it only give the variables their shapes.
+pub(crate) fn place_references_from(
+    first: usize,
+    model: &mut Model,
+    index_sets: &HashMap<String, crate::types::IndexSet>,
+    registry: &mut IndexMap<String, Value>,
+) -> Result<(), String> {
+    if !model.equations[first..]
         .iter()
         .any(|e| crate::operator_refs::has_reference(&e.rhs))
     {
@@ -1494,7 +1504,7 @@ pub(crate) fn place_misaligned_references(
     let shapes = crate::structural::promoted_var_shapes(model);
     let mut ctx = EwContext::new(registry);
     ctx.reads_computed = true;
-    for eq in &mut model.equations {
+    for eq in &mut model.equations[first..] {
         let target = match &eq.lhs {
             Expr::Variable(name) => name.clone(),
             Expr::Operator(d) if d.op == "D" && d.args.len() == 1 => match &d.args[0] {
