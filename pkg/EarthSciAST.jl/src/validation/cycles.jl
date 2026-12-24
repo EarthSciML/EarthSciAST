@@ -328,6 +328,9 @@ end
 function _observed_dependency_names(rhs::ASTExpr; templates = nothing)::Set{String}
     shared = _shared_nodes(rhs)
     memo = IdDict{OpExpr, Set{String}}()
+    # Each destination accumulates names monotonically. Compare node and
+    # destination by identity, but immutable-in-use binder sets by contents.
+    merged = IdDict{Tuple{OpExpr, Set{String}}, Set{Set{String}}}()
     extend(bound, more) = isempty(more) ? bound : union(bound, more)
     function free(e::OpExpr)
         return get!(memo, e) do
@@ -340,6 +343,9 @@ function _observed_dependency_names(rhs::ASTExpr; templates = nothing)::Set{Stri
     walk(e::VarExpr, bound, out) = (e.name in bound || push!(out, e.name); nothing)
     function walk(e::OpExpr, bound, out)
         e in shared || return read_children(e, bound, out)
+        scopes = get!(Set{Set{String}}, merged, (e, out))
+        bound in scopes && return nothing
+        push!(scopes, bound)
         for name in free(e)
             name in bound || push!(out, name)
         end

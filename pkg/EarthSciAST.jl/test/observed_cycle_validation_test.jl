@@ -356,3 +356,15 @@ end
     @test ESM_OC._observed_dependency_names(rhs) == Set(["a"])
     @test ESM_OC._observed_dependency_names(_op("+", rhs, _v("c"))) == Set(["a", "c"])
 end
+
+@testset "Repeated references to a wide sum merge its names once" begin
+    names = ["x$i" for i in 1:2048]
+    wide = ESM_OC.OpExpr("+", ESM_OC.ASTExpr[_v(n) for n in names])
+    repeated(n) = ESM_OC.OpExpr("+", fill!(Vector{ESM_OC.ASTExpr}(undef, n), wide))
+    few, many = repeated(8), repeated(1024)
+    deps = ESM_OC._observed_dependency_names
+    @test deps(few) == deps(many) == Set(names)
+    # With fixed width, 128 times as many edges should only add cheap visits.
+    fastest(expr) = minimum((@elapsed deps(expr)) for _ in 1:5)
+    @test fastest(many) < 10 * fastest(few)
+end
