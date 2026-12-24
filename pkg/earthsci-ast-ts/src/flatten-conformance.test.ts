@@ -37,8 +37,16 @@ import {
   type FlattenedVariableMap,
   VariableMapShapeConflictError,
 } from './flatten.js'
+import * as path from 'node:path'
 import { updateRules } from './classification.js'
-import { canonicalJson, loadFixture, numberKinds, readFixture } from './test-helpers.js'
+import { resolveSubsystemRefsSync } from './ref-loading.js'
+import {
+  canonicalJson,
+  fixturesDir,
+  loadFixture,
+  numberKinds,
+  readFixture,
+} from './test-helpers.js'
 import type {
   AffectEquation,
   ContinuousEvent,
@@ -131,9 +139,11 @@ interface Corpus {
 
 const corpus: Corpus = JSON.parse(readFixture('conformance', 'flatten', 'cases.json')) as Corpus
 
-/** Load a corpus fixture by its `tests/`-relative path. */
+/** Load a corpus fixture by its `tests/`-relative path, its mounts resolved. */
 function load(relative: string) {
-  return loadFixture(...relative.split('/'))
+  const file = loadFixture(...relative.split('/'))
+  resolveSubsystemRefsSync(file, path.dirname(fixturesDir(...relative.split('/'))))
+  return file
 }
 
 // --- the TS side of the record, in the corpus's language-neutral form --------
@@ -252,7 +262,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // the loop symbols of a per-cell definition and of a `makearray`, and the
     // conflict check's exemption, plus the two `couple` replacements of an
     // arrayed target, whole and per element.
-    expect(corpus.cases.length).toBe(81)
+    expect(corpus.cases.length).toBe(83)
     // 25 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

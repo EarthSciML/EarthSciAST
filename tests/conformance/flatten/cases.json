@@ -13978,6 +13978,256 @@
       "field_ics": [],
       "loader_fields": [],
       "lifted_shapes": {}
+    },
+    {
+      "id": "rename_reaches_nested_mount",
+      "tier": "mount_rename",
+      "fixture": "fixtures/mount_edge_rename_nested_scope/rename_scope_shared_axis.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Root.z",
+          "role": "state",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Root"
+        },
+        {
+          "name": "Root.L.u",
+          "role": "state",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "soil_lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Root.L"
+        },
+        {
+          "name": "Root.L.gc.w",
+          "role": "state",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "soil_lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Root.L.gc"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Root.z"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "Root",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "Root"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Root.L.u"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "Root.L",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "Root.L"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Root.L.gc.w"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "Root.L.gc",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "Root.L.gc"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Root"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "soil_lev"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "rename_reaches_nested_mount_toplevel",
+      "tier": "mount_rename",
+      "fixture": "fixtures/mount_edge_rename_nested_scope/rename_scope_shared_axis_toplevel.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "L.u",
+          "role": "state",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "soil_lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "L"
+        },
+        {
+          "name": "L.gc.w",
+          "role": "state",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "soil_lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "L.gc"
+        },
+        {
+          "name": "Root.z",
+          "role": "state",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Root"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["L.u"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "L",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "L"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["L.gc.w"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "L.gc",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "L.gc"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Root.z"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "Root",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "Root"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "L",
+          "Root"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "soil_lev"
+      ],
+      "template_registry": [],
+      "field_ics": [
+        {
+          "state": "Root.z",
+          "expr": 1
+        }
+      ],
+      "loader_fields": [],
+      "lifted_shapes": {}
     }
   ],
   "refusals": [
@@ -14116,10 +14366,5 @@
       "reason": "`Loss` and `Chem` are named by two different `operator_compose` entries, so no entry names both and none exempts the pair (esm-libraries-spec §4.7.5)."
     }
   ],
-  "uncovered_tiers": [
-    {
-      "tier": "conflicting_derivative",
-      "reason": "ConflictingDerivativeError (step 4's pre-flight over-determination check) has no fixture FILE in tests/: every binding builds the conflicting document inline in its own suite. A shared fixture would be worth adding, and this corpus would then pin the refusal."
-    }
-  ]
+  "uncovered_tiers": []
 }
