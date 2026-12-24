@@ -548,6 +548,247 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         _cp_check_levels(doc)
     end
 
+    # An unshaped observed whose output indices range over an index set and
+    # over an inline interval (a planner's derivative of a level's value in
+    # each of `[1, 4]`) has the axes of both, so it is computed per lane as
+    # one whose ranges are of one kind.
+    @testset "an unshaped observed over an index set and an inline interval" begin
+        levels, columns = Dict("from" => "lev"), Any[1, 4]
+        inplace = Dict("op" => "*", "args" => Any["e", _cp_ix("x", "k")])
+        referenced = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "scaled",
+            "bindings" => Dict("a" => _cp_ix("x", "k"), "c" => "e")
+        )
+        for (k, e, shape) in (
+                    (levels, columns, nothing), (levels, Any[1, 1, 4], nothing),
+                    (Any[1, _CP_NLEV], columns, nothing), (levels, columns, ["lev", "col"]),
+                    (levels, Dict("from" => "col"), nothing), (levels, Dict("from" => "col"), ["lev", "col"]),
+                ), body in (inplace, referenced)
+            jac = Dict{String, Any}("type" => "unknown")
+            shape === nothing || (jac["shape"] = shape)
+            doc = _cp_model(
+                ["lev" => _CP_NLEV, "col" => 4],
+                Dict("x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0), "jac" => jac),
+                Any[
+                    Dict("lhs" => "jac", "rhs" => _cp_faq(["k", "e"], Dict("k" => k, "e" => e), body)),
+                    _cp_deq(
+                        "x", ["k"], from("k" => "lev"),
+                        merge(_cp_faq([], Dict("e" => columns), _cp_ix("jac", "k", "e")), Dict("reduce" => "+"))
+                    ),
+                ]
+            )
+            doc["models"]["M"]["operators"] = Dict(
+                "scaled" => Dict("params" => Any["a", "c"], "body" => Dict("op" => "*", "args" => Any["a", "c"]))
+            )
+            _cp_check_levels(doc)
+            if shape !== nothing && e == columns && body === inplace
+                doc["models"]["M"]["equations"][1]["rhs"]["ranges"]["e"] = Any[1, 3]
+                @test_throws "array_shape_mismatch" esm_problem(doc, (0.0, 1.0))
+            end
+        end
+    end
+
+    @testset "definitions that read one over mixed ranges have its axes" begin
+        pair = Dict(
+            "lhs" => "pair", "rhs" => _cp_faq(
+                ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => Any[1, 4]),
+                Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
+            )
+        )
+        times(a, b) = Dict("op" => "*", "args" => Any[a, b])
+        for (chain, scale) in (
+                (["scaled" => times(2, "pair")], 2), (["scaled" => times(2, "pair"), "twice" => times("scaled", 3)], 6),
+            )
+            vars = Dict{String, Any}("x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0))
+            foreach(n -> vars[n] = Dict("type" => "unknown"), ["pair"; first.(chain)])
+            doc = _cp_model(
+                ["lev" => _CP_NLEV], vars, Any[
+                    pair, (Dict("lhs" => n, "rhs" => e) for (n, e) in chain)...,
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix(first(last(chain)), "k", 3)),
+                ]
+            )
+            whole = _cp_check_levels(doc)
+            u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(_CP_NLEV - 1)]
+            @test whole ≈ 3 * scale .* u
+        end
+    end
+
+    @testset "mixed operands align their inline columns by position" begin
+        # The inline loops of the two operands: under two free names, and under
+        # the name of an index set of the same extent on either side or both.
+        for (first_loop, second_loop) in (("e", "j"), ("col", "j"), ("e", "col"), ("col", "bin"))
+            vars = Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                (n => Dict("type" => "unknown") for n in ("a", "b", "total", "scaled"))...
+            )
+            operand(name, col, op) = Dict(
+                "lhs" => name, "rhs" => _cp_faq(
+                    ["k", col], Dict("k" => Dict("from" => "lev"), col => Any[1, 4]),
+                    Dict("op" => op, "args" => Any[_cp_ix("x", "k"), col])
+                )
+            )
+            doc = _cp_model(
+                ["lev" => _CP_NLEV, "col" => 4, "bin" => 4], vars, Any[
+                    operand("a", first_loop, "*"), operand("b", second_loop, "+"),
+                    Dict("lhs" => "total", "rhs" => Dict("op" => "+", "args" => ["a", "b"])),
+                    Dict("lhs" => "scaled", "rhs" => Dict("op" => "*", "args" => Any[2, "total"])),
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("scaled", "k", 3)),
+                ]
+            )
+            _cp_check_levels(doc)
+        end
+    end
+
+    @testset "fixed columns of a wide mixed definition" begin
+        for n in (32, 128), mode in (:single, :two, :chain, :sqrt)
+            read = _cp_ix(mode == :chain ? "scaled" : "pair", "k", 1)
+            if mode == :two
+                read = Dict("op" => "+", "args" => Any[read, _cp_ix("pair", "k", 2)])
+            end
+            doc = _cp_model(
+                ["lev" => n],
+                Dict(
+                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                    "pair" => Dict("type" => "unknown")
+                ),
+                Any[
+                    Dict(
+                        "lhs" => "pair", "rhs" => _cp_faq(
+                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => [1, n]),
+                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
+                        )
+                    ),
+                    _cp_deq("x", ["k"], from("k" => "lev"), read),
+                ]
+            )
+            model = doc["models"]["M"]
+            if mode == :sqrt
+                # A domain-sensitive operation must still run at unread columns.
+                pair = model["equations"][1]["rhs"]
+                pair["expr"] = Dict("op" => "sqrt", "args" => Any[pair["expr"]])
+            elseif mode == :chain
+                model["variables"]["scaled"] = Dict("type" => "unknown")
+                push!(model["equations"], Dict("lhs" => "scaled", "rhs" => Dict("op" => "*", "args" => Any[2, "pair"])))
+            end
+            prob = esm_problem(doc, (0.0, 1.0))
+            prog = rhs_program(prob)
+            cells = cell_program(prog, ["lev"]; chunk = 3)
+            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
+            if mode == :sqrt
+                @test length(cells.lanes.f!.observed.ext.f64) == 3 * n
+                @test ir.n_total - ir.n_states == 3 * n
+                continue
+            end
+            @test cells.lanes.f!.observed === nothing
+            u = Float64.(1:n)
+            du = fill(NaN, n)
+            rhs!(
+                du, cells, rhs_workspace(cells), u, Float64[], prob.p, 0.0,
+                default_forcing_set(prog), reshape(Int32.(1:n), 1, :)
+            )
+            @test du == (mode == :chain ? 2 : mode == :two ? 3 : 1) .* u
+            @test ir.n_total == ir.n_states
+        end
+    end
+
+    @testset "a mixed contraction reused across bins stays stored" begin
+        n = 16
+        pair = _cp_faq(
+            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => [1, n], "j" => Dict("from" => "bin")),
+            Dict("op" => "*", "args" => Any[_cp_ix("x", "k", "j"), "e"])
+        )
+        pair["semiring"] = "sum_product"
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => 32],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "pair" => Dict("type" => "unknown")
+            ),
+            Any[
+                Dict("lhs" => "pair", "rhs" => pair),
+                _cp_deq("x", ["k", "b"], from("k" => "lev", "b" => "bin"), _cp_ix("pair", "k", 1)),
+            ]
+        )
+        _cp_check_levels(doc)
+        prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
+        cells = cell_program(prog, ["lev"]; chunk = 3)
+        @test length(cells.lanes.f!.observed.ext.f64) == 3 * n
+    end
+
+    @testset "inline axis alignment scales with the chain length" begin
+        function align_chain(n)
+            spec = EarthSciAST._LaneSpec(
+                :cells, ["lev"], 4, Dict("x" => ["lev"]), Dict("lev" => zeros(4)),
+                EarthSciAST._LaneGather[], Set{String}(), Dict{String, Vector{String}}(),
+                Dict{String, Int}(), Dict("lev" => 5), false, nothing, Set{String}(),
+                String[], Set{String}()
+            )
+            shapes = Dict("0" => ["lev", "col"])
+            inline = Dict("0" => Set([2]))
+            for i in 1:n
+                ref = string(i - 1)
+                aligned = EarthSciAST._range_align_inline_axes(spec, [ref], shapes, inline, _ -> 16)
+                shapes[string(i)] = aligned[ref]
+                inline[string(i)] = inline[ref]
+            end
+            return shapes
+        end
+        align_chain(2)
+        small = @allocated align_chain(256)
+        @test (@allocated align_chain(1024)) < 6 * small
+    end
+
+    @testset "a definition over mixed ranges is stored like a declared one" begin
+        n = 5
+        for declared in (false, true)
+            pair = Dict{String, Any}("type" => "unknown")
+            declared && (pair["shape"] = ["lev", "col"])
+            doc = _cp_model(
+                ["lev" => _CP_NLEV, "col" => n],
+                Dict(
+                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                    "pair" => pair
+                ),
+                Any[
+                    Dict(
+                        "lhs" => "pair", "rhs" => _cp_faq(
+                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => declared ? Dict("from" => "col") : Any[1, 1, n]),
+                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
+                        )
+                    ),
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("pair", "k", 2)),
+                ]
+            )
+            _cp_check_levels(doc)
+            # `n` elements of each lane of a chunk, in the build for cells and
+            # in the one a compiled backend takes, whatever the reader reads.
+            prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
+            cells = cell_program(prog, ["lev"]; chunk = 3)
+            @test length(cells.lanes.f!.observed.ext.f64) == 3 * n
+            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
+            @test ir.n_total - ir.n_states == 3 * n
+        end
+    end
+
+    @testset "an inline loop named like the level set remains independent" begin
+        for column in 1:_CP_NLEV
+            doc = _cp_model(
+                ["lev" => _CP_NLEV],
+                Dict("x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0), "jac" => Dict("type" => "unknown")),
+                Any[
+                    Dict(
+                        "lhs" => "jac", "rhs" => _cp_faq(
+                            ["k", "lev"], Dict("k" => Dict("from" => "lev"), "lev" => Any[1, _CP_NLEV]),
+                            Dict("op" => "*", "args" => Any["lev", _cp_ix("x", "k")])
+                        )
+                    ),
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("jac", "k", column)),
+                ]
+            )
+            _cp_check_levels(doc)
+        end
+    end
+
     # A template reads an array passed whole at the lane's row, inside a
     # reduction whose `args` name its operand (as EqWeFiC's
     # `bracket_index_in_row` reads a cell's section volumes): the operand

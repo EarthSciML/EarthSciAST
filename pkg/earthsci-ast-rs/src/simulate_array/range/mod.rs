@@ -7,6 +7,8 @@
 //!   `aux` input. It is a rewrite of the flattened system, recompiled.
 //! * [`RhsProgram::halo`] reports how far each owned cell reaches into each
 //!   state along each decomposed or face index set.
+//! * [`RhsProgram::element_reads`] reports which elements of each state and
+//!   array parameter an element of the right-hand side reads.
 //! * [`RhsProgram::tile`] restricts a `native` program to an owned box that
 //!   reads a storage box (RFC U3 §4): a re-lowering of the tape over the need
 //!   boxes, with global index space, so boundary regions apply exactly where
@@ -25,6 +27,7 @@ mod forcing;
 mod kernels;
 mod lanes;
 mod model;
+mod reads;
 mod select;
 pub(crate) use select::derivative_target;
 mod tile;
@@ -42,6 +45,7 @@ pub use kernels::{
 };
 pub use lanes::{LaneInputs, LaneProgram};
 use model::ProgramModel;
+pub use reads::{AxisRead, CellElements, ElementRead, ElementReads, ReadAt, ReadKind, ReadRun};
 pub use tile::TileProgram;
 
 use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, ZeroDy, run_tape_inputs};
@@ -1493,6 +1497,19 @@ impl RhsProgram {
             return Err(native_only(self.inner.compiler, "halo"));
         }
         analysis::halo(self, dec)
+    }
+
+    /// Which elements of each state and of each array parameter an element of
+    /// the right-hand side reads (API_SPEC §5.8, "Element reads"), as rules in
+    /// the output's own indices. Never refuses a rule: a subscript that is not
+    /// resolved when the program is built reads every element of its axis.
+    /// The cost is that of evaluating each subscript along one axis, whatever
+    /// the number of cells. `native` only.
+    pub fn element_reads(&self) -> Result<ElementReads, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "element_reads"));
+        }
+        Ok(reads::element_reads(self))
     }
 
     /// This program restricted to one tile of `dec` (RFC U3 §4). `native` only.
