@@ -915,7 +915,7 @@ type lowering struct {
 	// arities: the operand counts the definitions of each defined operator
 	// take (esm-spec §9.6.12 "Arity").
 	arities map[string]map[int]bool
-	// owners records which subsystem blocks contributed each merged entry
+	// owners records which blocks contributed each merged entry
 	// (nil when nothing is mounted), mounted the owner paths a mount left. That
 	// component's own file has applied its definitions already (esm-spec §4.7).
 	owners  definitionOwners
@@ -1548,6 +1548,10 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 		if !visible {
 			continue
 		}
+		declIdx, merged := owners[name][owner]
+		if !merged {
+			declIdx = idx
+		}
 		if !hasMatch && !refOnly && !isCoreOp(defines) && defines != applyExpressionTemplateOp {
 			args := make([]any, len(plist))
 			for i, p := range plist {
@@ -1560,7 +1564,7 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 				params:    pset,
 				body:      decl["body"],
 				priority:  rulePriority(decl),
-				declIdx:   idx,
+				declIdx:   declIdx,
 				owner:     owner,
 				whereC:    whereC,
 				exact:     true,
@@ -1576,7 +1580,7 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 			params:    pset,
 			body:      decl["body"],
 			priority:  rulePriority(decl),
-			declIdx:   idx,
+			declIdx:   declIdx,
 			owner:     owner,
 			whereC:    whereC,
 		})

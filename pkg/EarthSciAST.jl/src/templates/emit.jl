@@ -164,7 +164,7 @@ end
 
 The set of template names that MUST be owner-path renamed by the flatten-time
 registry merge (esm-spec §9.6.4 rule 7 / §10.7). `byname` maps a template name
-to its per-component occurrences `[(path, decl), …]`.
+to its occurrence in each component that carries it, `path => decl`.
 
 A name collides directly when its occurrences are not all deep-equal. The set is
 then closed under the reference DAG: **if a declaration references a colliding
@@ -189,14 +189,14 @@ function _registry_collision_names(byname::AbstractDict, rule_names)::Set{String
     refs = OrderedDict{String, Vector{String}}()
     for (name, occ) in byname
         s = String[]
-        for (_, decl) in occ
+        for decl in values(occ)
             _collect_apply_names!(s, decl)
         end
         refs[name] = unique!(s)
     end
     flags = _flagged(_TemplateGraph(refs)) do name
-        occ = byname[name]
-        name in rule_names || !all(o -> _json_equal(occ[1][2], o[2]), occ)
+        decls = collect(values(byname[name]))
+        name in rule_names || !all(d -> _json_equal(decls[1], d), decls)
     end
     return Set{String}(n for (n, f) in flags if f)
 end

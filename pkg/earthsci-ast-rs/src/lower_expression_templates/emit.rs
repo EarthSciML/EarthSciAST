@@ -500,7 +500,7 @@ pub(crate) type RegistryRenames =
 /// declares them); deep-equal same-name entries kept once, at first occurrence;
 /// for a colliding name ([`registry_collision_names`]: not deep-equal, or
 /// reaching one that is) the owners whose entries are deep-equal once their
-/// nested references are renamed to their own entries share ONE entry, named
+/// nested references are renamed share ONE entry, named
 /// `<first such owner's path>.<name>`. So a definition two owners carry
 /// identically (a leaf mounted twice) stays one definition, and each owner's
 /// references are renamed to its entry.
@@ -513,15 +513,18 @@ pub(crate) type RegistryRenames =
 pub(crate) fn merge_flat_registry(
     blocks: &[(String, Map<String, Value>)],
 ) -> (Map<String, Value>, RegistryRenames) {
-    merge_registry(blocks, &std::collections::HashSet::new())
+    merge_registry(blocks, &std::collections::HashSet::new(), None)
 }
 
 /// A mounting component's active rules keep their keys. Seed the collision
 /// closure with those keys, then settle their mounted entries alongside the
-/// ordinary collisions.
+/// ordinary collisions. A nested reference names the entry of the nearest owner
+/// that has one: the body's own, then the subsystems around it, then `around`,
+/// the owner of the component all the others are subsystems of.
 pub(crate) fn merge_registry(
     blocks: &[(String, Map<String, Value>)],
     rule_names: &std::collections::HashSet<String>,
+    around: Option<&str>,
 ) -> (Map<String, Value>, RegistryRenames) {
     let mut byname: Vec<(String, Vec<(String, Value)>)> = Vec::new();
     let mut slot: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -537,64 +540,88 @@ pub(crate) fn merge_registry(
     let collide = registry_collision_names(&byname, rule_names);
 
     /// A colliding name's entries, callees first: each owner's entry with its
-    /// nested references renamed to that owner's entries, grouped by deep
-    /// equality; a group is one entry, named after its first owner.
+    /// nested references renamed, grouped by deep equality; a group is one
+    /// entry, named after its first owner.
     struct Settle<'a> {
         byname: &'a [(String, Vec<(String, Value)>)],
         slot: &'a std::collections::HashMap<String, usize>,
         collide: &'a std::collections::HashSet<String>,
+        around: Option<&'a str>,
         groups: std::collections::HashMap<String, Vec<(String, Value)>>,
-        visiting: std::collections::HashSet<String>,
+        started: std::collections::HashSet<(&'a str, &'a str)>,
         rename: RegistryRenames,
         used_names: std::collections::HashSet<String>,
     }
-    impl Settle<'_> {
-        fn settle(&mut self, name: &str) {
-            if self.groups.contains_key(name) || !self.visiting.insert(name.to_string()) {
-                return;
+    impl<'a> Settle<'a> {
+        fn occurrences(&self, name: &str) -> &'a (String, Vec<(String, Value)>) {
+            &self.byname[self.slot[name]]
+        }
+
+        /// The owner of the entry a reference to `name` names in a body of
+        /// `path`.
+        fn owner_of(&self, path: &str, name: &str) -> Option<&'a str> {
+            let (_, occ) = self.occurrences(name);
+            let at = |at: &str| occ.iter().find(|o| o.0 == at).map(|o| o.0.as_str());
+            let enclosing =
+                std::iter::successors(Some(path), |p| p.rsplit_once('.').map(|(outer, _)| outer));
+            enclosing.chain(self.around).find_map(at)
+        }
+
+        /// Name the entries of `name`, in document order, up to that of the
+        /// owner `up_to`.
+        fn settle(&mut self, name: &str, up_to: Option<&str>) {
+            let (name, occ) = self.occurrences(name);
+            for (path, decl) in occ {
+                if self.started.insert((path, name)) {
+                    self.settle_entry(name, path, decl);
+                }
+                if up_to == Some(path) {
+                    return;
+                }
             }
-            let byname = self.byname;
-            let mut gs: Vec<(String, Value)> = Vec::new();
-            for (path, decl) in &byname[self.slot[name]].1 {
-                let mut callees = Vec::new();
-                collect_apply_names(decl, &mut callees);
-                callees.sort_unstable();
-                let mut rn: std::collections::HashMap<String, String> =
-                    std::collections::HashMap::new();
-                for c in callees {
-                    if c == name || !self.collide.contains(&c) {
-                        continue;
-                    }
-                    self.settle(&c);
-                    if let Some(new) = self.rename.get(path).and_then(|m| m.get(&c)) {
-                        rn.insert(c, new.clone());
-                    }
+        }
+
+        fn settle_entry(&mut self, name: &str, path: &str, decl: &Value) {
+            let mut callees = Vec::new();
+            collect_apply_names(decl, &mut callees);
+            callees.sort_unstable();
+            let mut rn: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for c in callees {
+                if !self.collide.contains(&c) {
+                    continue;
                 }
-                let mut d = decl.clone();
-                if !rn.is_empty() {
-                    rename_apply_refs(&mut d, &rn);
-                }
-                let i = match gs.iter().position(|g| g.1 == d) {
-                    Some(i) => i,
-                    None => {
-                        let owner = path.strip_prefix('\0').unwrap_or(path);
-                        let base = format!("{owner}.{name}");
-                        let mut key = base.clone();
-                        let mut suffix = 2;
-                        while !self.used_names.insert(key.clone()) {
-                            key = format!("{base}_{suffix}");
-                            suffix += 1;
-                        }
-                        gs.push((key, d));
-                        gs.len() - 1
-                    }
+                let Some(owner) = self.owner_of(path, &c) else {
+                    continue;
                 };
-                self.rename
-                    .entry(path.clone())
-                    .or_default()
-                    .insert(name.to_string(), gs[i].0.clone());
+                self.settle(&c, Some(owner));
+                // An entry still being settled is one this body recurses into;
+                // its first name keeps the cycle for the check of the merged
+                // block.
+                let new = self.rename.get(owner).and_then(|m| m.get(&c)).cloned();
+                let new = new.unwrap_or_else(|| format!("{}.{c}", shown_owner(owner)));
+                rn.insert(c, new);
             }
-            self.groups.insert(name.to_string(), gs);
+            let mut d = decl.clone();
+            if !rn.is_empty() {
+                rename_apply_refs(&mut d, &rn);
+            }
+            let gs = self.groups.entry(name.to_string()).or_default();
+            let i = gs.iter().position(|g| g.1 == d).unwrap_or_else(|| {
+                let base = format!("{}.{name}", shown_owner(path));
+                let mut key = base.clone();
+                let mut suffix = 2;
+                while !self.used_names.insert(key.clone()) {
+                    key = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+                gs.push((key, d));
+                gs.len() - 1
+            });
+            self.rename
+                .entry(path.to_string())
+                .or_default()
+                .insert(name.to_string(), gs[i].0.clone());
         }
     }
 
@@ -602,8 +629,9 @@ pub(crate) fn merge_registry(
         byname: &byname,
         slot: &slot,
         collide: &collide,
+        around,
         groups: std::collections::HashMap::new(),
-        visiting: std::collections::HashSet::new(),
+        started: std::collections::HashSet::new(),
         rename: RegistryRenames::new(),
         used_names: rule_names
             .iter()
@@ -618,7 +646,7 @@ pub(crate) fn merge_registry(
     };
     for (name, _) in &byname {
         if collide.contains(name) {
-            st.settle(name);
+            st.settle(name, None);
         }
     }
     let Settle {
@@ -635,6 +663,12 @@ pub(crate) fn merge_registry(
         }
     }
     (merged, rename)
+}
+
+/// An owner path as a name shows it ([`hoist_mounted_templates`] marks the
+/// component's own with a NUL).
+fn shown_owner(path: &str) -> &str {
+    path.strip_prefix('\0').unwrap_or(path)
 }
 
 /// The flatten-time template-registry merge (esm-spec §9.6.4 rule 7, §10.7;

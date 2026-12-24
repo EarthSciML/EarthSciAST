@@ -1073,8 +1073,8 @@ func sameRef(a, b any) bool {
 
 // registryCollisionNames returns the set of template names the flatten-time
 // registry merge MUST owner-path rename (esm-spec §9.6.4 rule 7 / §10.7).
-// `byname` maps a template name to its per-component occurrences
-// `[[path, decl], …]`.
+// `byname` maps a template name to its occurrence in each component that carries
+// it, by owner path.
 //
 // A name collides directly when its occurrences are not all deep-equal. The set
 // is then closed under the reference DAG: **if a declaration references a
@@ -1101,12 +1101,11 @@ func registryCollisionNames(byname *orderedMap, ruleNames map[string]bool) map[s
 		if ruleNames[name] {
 			collide[name] = true
 		}
-		occ, _ := byname.get(name).([]any)
-		first := occ[0].([2]any)[1]
+		occ, _ := byname.get(name).(*orderedMap)
 		seen := map[string]bool{}
-		for _, o := range occ {
-			decl := o.([2]any)[1]
-			if !jsonEqual(first, decl) {
+		for _, path := range occ.keys {
+			decl := occ.get(path)
+			if !jsonEqual(occ.get(occ.keys[0]), decl) {
 				collide[name] = true
 			}
 			var names []string

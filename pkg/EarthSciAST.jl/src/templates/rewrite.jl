@@ -586,10 +586,10 @@ end
     _RewriteRule
 
 One registered auto-applied `match` rewrite rule (esm-spec §9.6.3), as consumed
-by [`_rewrite_pass`](@ref). `priority` and `decl_index` (1-based declaration
-position) carry the deterministic selection order — highest `priority` first,
-ties broken by earliest declaration. `where_clause` is the normalized static
-constraint map produced by [`_registered_where`](@ref) (`nothing` when the
+by [`_rewrite_pass`](@ref). `priority` and `decl_index` (1-based position in the
+registry, its declaration order unless an owner's block records another) carry the
+deterministic selection order ([`_selection_key`](@ref)). `where_clause` is the
+normalized static constraint map produced by [`_registered_where`](@ref) (`nothing` when the
 rule is unconstrained). `param_list` is `params` in declared order: the keys
 of the reference a firing writes (esm-spec §9.6.3 constraint 7).
 """
@@ -612,9 +612,9 @@ end
 # The §9.6.3 selection key of `r`, a definition owned at the path `owner` below
 # the component: highest `priority`, then the nearest owner (of those around one
 # site, the longest path), then a definition carrying a `where` before one
-# without (esm 2.4.0), then declaration order.
-_selection_key(r::_RewriteRule, owner::String) =
-    (-r.priority, -length(owner), r.where_clause === nothing ? 1 : 0, r.decl_index)
+# without (esm 2.4.0), then declaration order: its `place` in the owner's block.
+_selection_key(r::_RewriteRule, owner::String, place::Int) =
+    (-r.priority, -length(owner), r.where_clause === nothing ? 1 : 0, place)
 
 """
     _is_core_op(op) -> Bool
@@ -706,6 +706,11 @@ struct _Definitions
     arities::Dict{String, Set{Int}}
 end
 
+# Per entry of a merged registry, the paths of its owners below the component
+# ("" for the component itself), each with the entry's place in that owner's
+# block, its declaration order there.
+const _DefinitionOwners = Dict{String, Dict{String, Int}}
+
 """
     _Lowering
 
@@ -729,13 +734,12 @@ struct _Lowering
     # Operand counts, each `(operator, count, registry entry)` (esm-spec §9.6.12
     # "Arity").
     arities::Vector{Tuple{String, Int, String}}
-    # The owners of each registry entry a subsystem's block brought (merged from
-    # a mounted or an authored one, `_hoist_mounted_templates!`), as paths below
-    # the component; "" when the component has it too. Such an entry resolves a
-    # call, fires as a `match` rule, and counts for an arity, only at a site within
-    # one of its owners (esm-spec §9.6.3 constraint 4); every other entry is the
-    # component's own.
-    owners::Dict{String, Vector{String}}
+    # The owners of each registry entry, when a subsystem's block was merged into
+    # the registry (`_hoist_mounted_templates!`). An entry resolves a call, fires
+    # as a `match` rule, and counts for an arity, only at a site within one of its
+    # owners (esm-spec §9.6.3 constraint 4); one with no record is the component's
+    # own.
+    owners::_DefinitionOwners
     # The owner paths a mount left. That component's own file has applied its
     # definitions already (esm-spec §4.7).
     mounted::Set{String}
@@ -761,14 +765,13 @@ function _innermost(paths, site::String)
     return isempty(around) ? nothing : argmax(length, around)
 end
 
-# The owners of the registry entry `name`.
-_owners(L::_Lowering, name::String) = get(L.owners, name, _OWNED_BY_COMPONENT)
-const _OWNED_BY_COMPONENT = [""]
+# The owner paths of the registry entry `name`.
+_owners(L::_Lowering, name::String) = haskey(L.owners, name) ? collect(keys(L.owners[name])) : [""]
 
 # The site of an expression in the subsystem at `path` ("" for the component's own).
 _site(L::_Lowering, path::String) = _Site(L.constrained ? path : "", _innermost_owner(L, path))
 _innermost_owner(L::_Lowering, path::String) =
-    something(_innermost(Iterators.flatten(values(L.owners)), path), "")
+    something(_innermost(Iterators.flatten(keys.(values(L.owners))), path), "")
 
 """
     _body_site(L, name) -> (site, owner)
@@ -799,7 +802,11 @@ function _definitions_in_scope(L::_Lowering)
     path = L.site[].definitions
     return get!(L.scopes, path) do
         owner_of(name) = _innermost(_owners(L, name), path)
-        visible = [(_selection_key(d, o), d) for d in L.definitions for o in (owner_of(d.name),) if o !== nothing]
+        place(d, owner) = haskey(L.owners, d.name) ? L.owners[d.name][owner] : d.decl_index
+        visible = [
+            (_selection_key(d, o, place(d, o)), d)
+                for d in L.definitions for o in (owner_of(d.name),) if o !== nothing
+        ]
         sort!(visible, by = first)
         arities = Dict{String, Set{Int}}()
         for (op, count, name) in L.arities
@@ -1330,8 +1337,8 @@ function _mark_subsystem_owned!(comp, L::_Lowering)
     isempty(L.owners) && return comp
     block = _raw_get(comp, "operators")
     _is_object(block) || return comp
-    for (n, paths) in L.owners
-        "" in paths && continue
+    for (n, places) in L.owners
+        haskey(places, "") && continue
         d = _raw_get(block, n)
         (_is_object(d) && !_is_reference_only(d)) || continue
         if _raw_get(d, "match") !== nothing
@@ -1368,19 +1375,18 @@ at its call site (esm-spec §9.6.4 rule 1). So a leaf mounted twice brings two
 identical blocks, which keep one definition. References follow the renames of
 the owner they name (`_rename_subsystem_refs!`).
 
-Returns the merged entries subsystems own, each with its owner paths ("" when
-`comp` owns it too), the renames in force at each subsystem path, and the paths of
+Returns the owners of each entry of the new block, the renames in force at each subsystem path, and the paths of
 the subsystems whose block a mount left. Definitions are component-local
-(esm-spec §9.6.3 constraint 4): such an entry resolves a call, fires as a
-`match` rule, and counts for an arity (§9.6.12), only at a site within one of
-its owners, never at `comp`'s own sites.
+(esm-spec §9.6.3 constraint 4): an entry resolves a call, fires as a `match`
+rule, and counts for an arity (§9.6.12), only at a site within one of its
+owners, so one only subsystems own never does at `comp`'s own sites.
 """
 function _hoist_mounted_templates!(comp::AbstractDict, cname::String)
     mounts = Tuple{String, Any}[]          # (subsystem path, subsystem)
     delete!(comp, _MOUNTED_KEY)
     _collect_mounted_blocks!(mounts, comp, "")
     mounted = Set{String}(path for (path, sub) in mounts if haskey(sub, _MOUNTED_KEY))
-    isempty(mounts) && return Dict{String, Vector{String}}(), _RegistryRenames(), mounted
+    isempty(mounts) && return _DefinitionOwners(), _RegistryRenames(), mounted
     newblock, renames, owners = _merge_mounted_blocks(_raw_get(comp, "operators"), cname, mounts)
     rn = renames[""]
     _rename_fields!(comp, rn)
@@ -1428,17 +1434,6 @@ function _rename_subsystem_refs!(
     return
 end
 
-"""
-    _merge_mounted_blocks(own, cname, mounts) -> (block, renames, owners)
-
-The merge `_hoist_mounted_templates!` describes, shared with the typed mount
-path (`resolve_subsystem_refs!`): the component `cname`'s registry `own` (raw,
-or `nothing`) and that of each raw subsystem of `mounts` (`(path, subsystem)`,
-still carrying its `operators`) merged by flatten's rule. The caller applies
-`renames` to the references. `own`'s `match` rules are kept, ahead of the merged
-entries. `owners` maps each merged entry a subsystem brought to the paths of those
-that did, after "" when an entry of `own` became it too.
-"""
 # `decl` carrying its `defines` (inferred under `name` when absent).
 function _with_defines(name::String, decl)
     (_is_object(decl) && _raw_get(decl, "defines") === nothing) || return decl
@@ -1447,6 +1442,26 @@ function _with_defines(name::String, decl)
     return nd
 end
 
+# Record in `owners` the entries of `block`, in declaration order, as the owner
+# `path`'s, each under the name the merge gave it (`renames`).
+function _record_owner!(owners::_DefinitionOwners, path::String, block, renames)
+    for (place, n) in enumerate(string.(keys(block)))
+        merged = renames === nothing ? n : get(renames, n, n)
+        get!(owners, merged, Dict{String, Int}())[path] = place
+    end
+    return owners
+end
+
+"""
+    _merge_mounted_blocks(own, cname, mounts) -> (block, renames, owners)
+
+The merge `_hoist_mounted_templates!` describes, shared with the typed mount
+path (`resolve_subsystem_refs!`): the component `cname`'s registry `own` (raw,
+or `nothing`) and that of each raw subsystem of `mounts` (`(path, subsystem)`,
+still carrying its `operators`) merged by flatten's rule. The caller applies
+`renames` to the references. `own`'s `match` rules are kept, ahead of the merged
+entries. `owners` gives the owners of each entry of the block.
+"""
 function _merge_mounted_blocks(own, cname::String, mounts)
     blocks = OrderedDict{String, Any}()
     # Each entry records the defined operator it defines under the key it was
@@ -1468,22 +1483,12 @@ function _merge_mounted_blocks(own, cname::String, mounts)
         string(n) for (n, d) in pairs(_is_object(own) ? own : Dict{String, Any}())
             if _raw_get(d, "match") !== nothing
     )
-    merged, rename = _merge_flat_registry(blocks; rule_names)
+    merged, rename = _merge_flat_registry(blocks; rule_names, around = own_path)
     rn = get(rename, own_path, nothing)
-    own_names = Set{String}()
-    if _is_object(own)
-        for (n, _) in pairs(own)
-            push!(own_names, rn === nothing ? string(n) : get(rn, string(n), string(n)))
-        end
-    end
-    owners = Dict{String, Vector{String}}()
+    owners = _DefinitionOwners()
+    _is_object(own) && _record_owner!(owners, "", own, rn)
     for (path, sub) in mounts
-        rm = get(rename, path, nothing)
-        for (n, _) in pairs(_raw_get(sub, "operators"))
-            nn = rm === nothing ? string(n) : get(rm, string(n), string(n))
-            ps = get!(() -> nn in own_names ? [""] : String[], owners, nn)
-            path in ps || push!(ps, path)
-        end
+        _record_owner!(owners, path, _raw_get(sub, "operators"), get(rename, path, nothing))
     end
     newblock = OrderedDict{String, Any}()
     if _is_object(own)

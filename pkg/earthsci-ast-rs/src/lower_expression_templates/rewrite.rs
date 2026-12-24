@@ -192,8 +192,8 @@ struct MatchRule {
     /// required shape (ordered index-set names). `None` when the rule carries
     /// no `where` block. Checked as part of match eligibility.
     where_c: Option<ShapeEnv>,
-    /// The definition's position in its block (1-based), the last component
-    /// of the §9.6.3 selection key.
+    /// The definition's position in the registry: its declaration order, unless
+    /// an owner's block records another ([`Owners`]).
     decl_index: usize,
     /// The defined operator a match-less definition is callable by: `pattern`
     /// is `{op: calls, args: params}`, and the call may carry no other field.
@@ -205,14 +205,15 @@ impl MatchRule {
     /// The §9.6.3 selection key of a definition owned at `owner`: highest
     /// `priority` first, then the nearest owner (of those around one place, the
     /// longest path), then a definition carrying a `where` before one without
-    /// (esm 2.4.0), then declaration order. Mirrors the Julia reference
-    /// `_selection_key`.
-    fn selection_key(&self, owner: &str) -> impl Ord + use<> {
+    /// (esm 2.4.0), then declaration order in the owner's block. Mirrors the
+    /// Julia reference `_selection_key`.
+    fn selection_key(&self, owner: &str, owners: &Owners) -> impl Ord + use<> {
+        let place = owners.paths.get(&self.name).and_then(|o| o.get(owner));
         (
             std::cmp::Reverse(self.priority),
             std::cmp::Reverse(owner.len()),
             u8::from(self.where_c.is_none()),
-            self.decl_index,
+            place.copied().unwrap_or(self.decl_index),
         )
     }
 }
@@ -427,7 +428,10 @@ impl Lowering {
             .definitions
             .iter()
             .enumerate()
-            .filter_map(|(i, d)| Some((d.selection_key(self.owner_around(&d.name, path)?), i)))
+            .filter_map(|(i, d)| {
+                let owner = self.owner_around(&d.name, path)?;
+                Some((d.selection_key(owner, &self.owners), i))
+            })
             .collect();
         visible.sort_unstable();
         let mut scope = InScope::default();
@@ -461,13 +465,13 @@ impl Lowering {
     fn owner_around(&self, name: &str, path: &str) -> Option<&str> {
         match self.owners.paths.get(name) {
             None => Some(""),
-            Some(owners) => innermost(owners, path),
+            Some(owners) => innermost(owners.keys(), path),
         }
     }
 
     /// The innermost subsystem on `path` that owns definitions, or `""`.
     fn innermost_owner(&self, path: &str) -> &str {
-        innermost(self.owners.paths.values().flatten(), path).unwrap_or("")
+        innermost(self.owners.paths.values().flat_map(|o| o.keys()), path).unwrap_or("")
     }
 
     /// Where the body of the entry `name` is rewritten when it is used at the
@@ -480,8 +484,8 @@ impl Lowering {
         let place = self.place();
         let Some(owner) = self.owner_around(name, &place.definitions) else {
             let below = self.owners.paths[name]
-                .iter()
-                .min()
+                .keys()
+                .next()
                 .expect("an entry a subsystem owns");
             return (self.place_at(below), below);
         };
@@ -704,7 +708,6 @@ fn collect_rules(
     let mut definitions = Vec::new();
     let mut arities = Vec::new();
     for (decl_index, (name, decl)) in templates.iter().enumerate() {
-        let decl_index = decl_index + 1;
         let Some(obj) = decl.as_object() else {
             continue;
         };
@@ -2165,7 +2168,7 @@ fn lower_components(
             .owners
             .paths
             .iter()
-            .filter(|(_, os)| !os.iter().any(String::is_empty))
+            .filter(|(_, os)| !os.contains_key(""))
             .map(|(n, _)| n)
             .collect();
         if !sub_owned.is_empty()

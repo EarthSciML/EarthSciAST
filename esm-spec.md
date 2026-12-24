@@ -6186,6 +6186,9 @@ special-case older versions to recover Option A matching. Motivation and measure
    declaration's colliding callees first in UTF-8 order. If a key is already taken, append
    the first available suffix `_2`, `_3`, and so on. Collisions propagate along the reference
    DAG to every declaration that reaches a colliding name. References are rewritten in lockstep,
+   a nested one with the entry it names (§9.6.3 constraint 4), which can be that of a component
+   around the body's owner. Declaration order (§9.6.3 constraint 2) stays that of each owner's
+   own block, wherever the merge puts its entries. The rewriting covers every reference,
    including a coupling transform's references with those of its receiving component (§10.4). A binding that expands every reference at
    load carries no registry into flatten and has nothing to close (§10.7, "Applicability
    across bindings").

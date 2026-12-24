@@ -1750,8 +1750,8 @@ function _merge_typed_mounted_templates!(file::EsmFile, name::String, model::Mod
     block, renames, owners = _merge_mounted_blocks(own, name, Tuple{String, Any}[(p, m[3]) for (p, m) in mounted])
     # An entry only the mounted models own is no callable definition of the
     # host (esm-spec §9.6.3 constraint 4, §9.6.1 `reference_only`).
-    for (n, paths) in owners
-        "" in paths && continue
+    for (n, places) in owners
+        haskey(places, "") && continue
         d = get(block, n, nothing)
         (_is_object(d) && !_is_reference_only(d)) || continue
         nd = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(d))

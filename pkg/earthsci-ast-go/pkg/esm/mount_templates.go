@@ -3,6 +3,7 @@ package esm
 import (
 	"crypto/rand"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,125 +34,136 @@ type registryBlock struct {
 // A name whose occurrences are all deep-equal (and reference no colliding
 // name, registryCollisionNames) is kept once under its bare name. For a
 // colliding name, callees first, each owner's entry with its nested references
-// renamed to that owner's entries is grouped by deep equality: a group is ONE
-// entry named `<first owner's path>.<name>`, so a definition two owners carry
-// identically (a leaf mounted twice) stays one definition. Returns the merged
-// registry and each owner's rename map (path => old name => new name), which
-// the caller applies to that owner's reference sites. Mirrors the Julia
-// `_merge_flat_registry`.
+// renamed is grouped by deep equality: a group is ONE entry named `<first
+// owner's path>.<name>`, so a definition two owners carry identically (a leaf
+// mounted twice) stays one definition. Returns the merged registry and each
+// owner's rename map (path => old name => new name), which the caller applies
+// to that owner's reference sites. Mirrors the Julia `_merge_flat_registry`.
 func mergeFlatRegistry(blocks []registryBlock) (*orderedMap, map[string]map[string]string) {
-	return mergeRegistry(blocks, nil)
+	return mergeRegistry(blocks, nil, "")
 }
 
-func mergeRegistry(blocks []registryBlock, ruleNames map[string]bool) (*orderedMap, map[string]map[string]string) {
-	merged := newOrderedMap()
-	rename := map[string]map[string]string{}
-	type occurrence struct {
-		path string
-		decl any
+// mergeRegistry is mergeFlatRegistry with names no merged entry may take
+// (ruleNames). A nested reference names the entry of the nearest owner that has
+// one: the body's own, then the subsystems around it, then `around`, the owner
+// of the component all the others are subsystems of ("" when there is none).
+func mergeRegistry(blocks []registryBlock, ruleNames map[string]bool, around string) (*orderedMap, map[string]map[string]string) {
+	// Each name's entries by owner path, both in document order.
+	byname := newOrderedMap()
+	entriesOf := func(name string) *orderedMap {
+		occ, _ := byname.get(name).(*orderedMap)
+		return occ
 	}
-	byname := map[string][]occurrence{}
-	var order []string
 	for _, b := range blocks {
 		if b.block == nil {
 			continue
 		}
 		for _, name := range b.block.keys {
-			if _, seen := byname[name]; !seen {
-				order = append(order, name)
+			if !byname.has(name) {
+				byname.set(name, newOrderedMap())
 			}
-			byname[name] = append(byname[name], occurrence{path: b.path, decl: b.block.get(name)})
+			entriesOf(name).set(b.path, b.block.get(name))
 		}
 	}
-	grouped := newOrderedMap()
-	for _, name := range order {
-		occ := make([]any, 0, len(byname[name]))
-		for _, o := range byname[name] {
-			occ = append(occ, [2]any{o.path, o.decl})
-		}
-		grouped.set(name, occ)
-	}
-	collide := registryCollisionNames(grouped, ruleNames)
-	usedNames := make(map[string]bool, len(ruleNames)+len(order))
-	for name := range ruleNames {
-		usedNames[name] = true
-	}
-	for _, name := range order {
+	collide := registryCollisionNames(byname, ruleNames)
+	usedNames := make(map[string]bool, len(ruleNames)+byname.len())
+	maps.Copy(usedNames, ruleNames)
+	for _, name := range byname.keys {
 		if !collide[name] {
 			usedNames[name] = true
 		}
 	}
+	ownerOf := func(path, name string) (string, bool) {
+		occ := entriesOf(name)
+		for at := path; at != ""; at = parentPath(at) {
+			if occ.has(at) {
+				return at, true
+			}
+		}
+		return around, occ.has(around)
+	}
 
-	type group struct {
-		name string
-		decl any
-	}
-	groups := map[string][]group{}
-	settled := map[string]bool{}
-	var settle func(name string)
-	settle = func(name string) {
-		if settled[name] {
-			return
-		}
-		settled[name] = true
-		var gs []group
-		for _, o := range byname[name] {
-			rn := map[string]string{}
-			var callees []string
-			collectApplyNames(&callees, o.decl)
-			sort.Strings(callees)
-			for _, c := range callees {
-				if !collide[c] || c == name {
-					continue
-				}
-				settle(c)
-				if nn, ok := rename[o.path][c]; ok {
-					rn[c] = nn
-				}
+	rename := map[string]map[string]string{}
+	groups := map[string]*orderedMap{}
+	started := map[[2]string]bool{}
+	var settleEntry func(name, path string)
+	// settle names the entries of `name`, in document order, up to that of the
+	// owner upTo.
+	settle := func(name, upTo string) {
+		for _, path := range entriesOf(name).keys {
+			if entry := [2]string{path, name}; !started[entry] {
+				started[entry] = true
+				settleEntry(name, path)
 			}
-			d := o.decl
-			if len(rn) > 0 {
-				d = renameApplyRefs(d, rn)
+			if path == upTo {
+				return
 			}
-			idx := -1
-			for i, g := range gs {
-				if jsonEqual(g.decl, d) {
-					idx = i
-					break
-				}
-			}
-			if idx < 0 {
-				base := strings.TrimPrefix(o.path, "\x00") + "." + name
-				key := base
-				for suffix := 2; usedNames[key]; suffix++ {
-					key = base + "_" + strconv.Itoa(suffix)
-				}
-				usedNames[key] = true
-				gs = append(gs, group{name: key, decl: d})
-				idx = len(gs) - 1
-			}
-			if rename[o.path] == nil {
-				rename[o.path] = map[string]string{}
-			}
-			rename[o.path][name] = gs[idx].name
-		}
-		groups[name] = gs
-	}
-	for _, name := range order {
-		if collide[name] {
-			settle(name)
 		}
 	}
-	for _, name := range order {
-		if collide[name] {
-			for _, g := range groups[name] {
-				merged.set(g.name, g.decl)
+	settleEntry = func(name, path string) {
+		decl := entriesOf(name).get(path)
+		var callees []string
+		collectApplyNames(&callees, decl)
+		sort.Strings(callees)
+		rn := map[string]string{}
+		for _, c := range callees {
+			if !collide[c] {
+				continue
 			}
+			owner, ok := ownerOf(path, c)
+			if !ok {
+				continue
+			}
+			settle(c, owner)
+			// An entry still being settled is one this body recurses into; its
+			// first name keeps the cycle for the check of the merged block.
+			rn[c] = shownOwner(owner) + "." + c
+			if nn, ok := rename[owner][c]; ok {
+				rn[c] = nn
+			}
+		}
+		if len(rn) > 0 {
+			decl = renameApplyRefs(decl, rn)
+		}
+		if groups[name] == nil {
+			groups[name] = newOrderedMap()
+		}
+		gs := groups[name]
+		idx := slices.IndexFunc(gs.keys, func(k string) bool { return jsonEqual(gs.get(k), decl) })
+		if idx < 0 {
+			base := shownOwner(path) + "." + name
+			key := base
+			for suffix := 2; usedNames[key]; suffix++ {
+				key = base + "_" + strconv.Itoa(suffix)
+			}
+			usedNames[key] = true
+			idx = gs.len()
+			gs.set(key, decl)
+		}
+		if rename[path] == nil {
+			rename[path] = map[string]string{}
+		}
+		rename[path][name] = gs.keys[idx]
+	}
+	merged := newOrderedMap()
+	for _, name := range byname.keys {
+		if !collide[name] {
+			occ := entriesOf(name)
+			merged.set(name, occ.get(occ.keys[0]))
 			continue
 		}
-		merged.set(name, byname[name][0].decl)
+		settle(name, "")
+		for _, k := range groups[name].keys {
+			merged.set(k, groups[name].get(k))
+		}
 	}
 	return merged, rename
+}
+
+// shownOwner is an owner path as a name shows it (mergeMountedBlocks marks the
+// component's own with a NUL).
+func shownOwner(path string) string {
+	return strings.TrimPrefix(path, "\x00")
 }
 
 // matchlessBlock is a raw `operators` block's match-less entries, in
@@ -328,8 +340,8 @@ func renameSubsystemRefs(node map[string]any, renames, inForce registryRenames, 
 // declaration order ownOrder) with each mounted block, by mergeFlatRegistry.
 // own's `match` rules are kept, ahead of the merged entries. Also returns the
 // renames per owner path, which the caller applies to the references
-// (renameSubsystemRefs), and, for each merged entry, the owner paths that
-// contributed it (empty for the mounting component). Mirrors the Julia
+// (renameSubsystemRefs), and who owns each entry of the new block. Mirrors the
+// Julia
 // `_merge_mounted_blocks`.
 func mergeMountedBlocks(own map[string]any, ownOrder []string, cname string, mounts []mountedBlock, orders map[string][]string) (*orderedMap, registryRenames, definitionOwners) {
 	// A subsystem can have the component's name. NUL distinguishes their
@@ -346,25 +358,11 @@ func mergeMountedBlocks(own map[string]any, ownOrder []string, cname string, mou
 			ruleNames[n] = true
 		}
 	}
-	merged, rename := mergeRegistry(blocks, ruleNames)
+	merged, rename := mergeRegistry(blocks, ruleNames, ownPath)
 	owners := definitionOwners{}
-	for _, b := range blocks {
-		if b.block == nil {
-			continue
-		}
-		owner := b.path
-		if owner == ownPath {
-			owner = ""
-		}
-		for _, n := range b.block.keys {
-			if nn, ok := rename[b.path][n]; ok {
-				n = nn
-			}
-			if owners[n] == nil {
-				owners[n] = map[string]bool{}
-			}
-			owners[n][owner] = true
-		}
+	owners.add("", orderedTemplateNames(own, ownOrder), rename[ownPath])
+	for _, b := range blocks[1:] {
+		owners.add(b.path, b.block.keys, rename[b.path])
 	}
 	rn := rename[ownPath]
 	newblock := newOrderedMap()
@@ -398,9 +396,8 @@ func mergeMountedBlocks(own map[string]any, ownOrder []string, cname string, mou
 // nil) supplies declaration order and receives the merged block's. Mirrors the
 // Julia `_hoist_mounted_templates!`.
 //
-// Returns, for each merged entry a subsystem block contributed, its owner
-// paths: "" for comp itself, else the subsystem path below comp (nil when
-// nothing is mounted); the renames in force at each subsystem path; and the
+// Returns who owns each entry of the new block (nil when nothing is mounted);
+// the renames in force at each subsystem path; and the
 // subsystem paths whose block a mount left.
 // Definitions are component-local (esm-spec §9.6.3 constraint 4): a call
 // resolves to, a `match` rule fires on, and an arity counts, only what comp owns
@@ -446,9 +443,30 @@ func hoistMountedTemplates(comp map[string]any, cname, ptr string, orders map[st
 }
 
 // definitionOwners maps a merged registry entry to the owner paths that
-// contributed it: "" for the mounting component, else a subsystem path below it
-// (`Sub`, `Sub.Inner`). An entry absent from it is the component's own.
-type definitionOwners map[string]map[string]bool
+// contributed it, "" for the mounting component, else a subsystem path below it
+// (`Sub`, `Sub.Inner`), each with the entry's place in that owner's block, its
+// declaration order there. An entry absent from it is the component's own.
+type definitionOwners map[string]map[string]int
+
+// add records the entries `names` of the owner `path`, in declaration order,
+// each under the name the merge gave it (renames).
+func (o definitionOwners) add(path string, names []string, renames map[string]string) {
+	for place, n := range names {
+		if nn, ok := renames[n]; ok {
+			n = nn
+		}
+		if o[n] == nil {
+			o[n] = map[string]int{}
+		}
+		o[n][path] = place
+	}
+}
+
+// has reports whether the owner `path` contributed the entry `name`.
+func (o definitionOwners) has(name, path string) bool {
+	_, ok := o[name][path]
+	return ok
+}
 
 // markSubsystemOwned writes every merged entry of comp's block that only
 // subsystems own (no "" owner) with `reference_only: true`: such an entry is
@@ -466,7 +484,7 @@ func markSubsystemOwned(comp map[string]any, L *lowering) {
 		return
 	}
 	for _, n := range sortedKeys(L.owners) {
-		if L.owners[n][""] {
+		if L.owners.has(n, "") {
 			continue
 		}
 		d, ok := block[n].(map[string]any)
@@ -489,13 +507,12 @@ func markSubsystemOwned(comp map[string]any, L *lowering) {
 // ownerOf is the innermost owner of the entry `name` around the site at
 // subsystem path `path`; false when only subsystems elsewhere own it.
 func (o definitionOwners) ownerOf(name, path string) (string, bool) {
-	owners, merged := o[name]
-	if !merged {
+	if _, merged := o[name]; !merged {
 		return "", true
 	}
 	for p := path; ; p = parentPath(p) {
-		if owners[p] || p == "" {
-			return p, owners[p]
+		if o.has(name, p) || p == "" {
+			return p, o.has(name, p)
 		}
 	}
 }
@@ -503,8 +520,8 @@ func (o definitionOwners) ownerOf(name, path string) (string, bool) {
 // innermost is the innermost subsystem on `path` that owns definitions, or "".
 func (o definitionOwners) innermost(path string) string {
 	for p := path; p != ""; p = parentPath(p) {
-		for _, owners := range o {
-			if owners[p] {
+		for name := range o {
+			if o.has(name, p) {
 				return p
 			}
 		}
@@ -843,7 +860,7 @@ func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map
 	// An entry only subsystems own is reference-only on the component's block
 	// (markSubsystemOwned), as the load writes it.
 	for _, n := range block.keys {
-		if ps, ok := byOwner[n]; !ok || ps[""] {
+		if byOwner.has(n, "") {
 			continue
 		}
 		if d, ok := block.get(n).(map[string]any); ok && !isReferenceOnly(d) {

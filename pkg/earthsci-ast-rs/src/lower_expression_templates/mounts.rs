@@ -1,6 +1,6 @@
 use super::*;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ===========================================================================
 // Template definitions across a §4.7 mount edge (esm-spec §9.6.4 rule 1)
@@ -181,14 +181,32 @@ pub(super) fn join_path(prefix: &str, name: &str) -> String {
 /// Who owns the registry entries a merge brought from subsystems.
 #[derive(Default)]
 pub(super) struct Owners {
-    /// Per merged registry entry, the owner paths that carry it: `""` for the
-    /// mounting component itself, `Sub` or `Sub.Inner` for a subsystem below it.
-    /// An entry with no record (no subsystem block was merged) is the
+    /// Per merged registry entry, the owner paths that carry it, `""` for the
+    /// mounting component itself, `Sub` or `Sub.Inner` for a subsystem below it,
+    /// each with the entry's place in that owner's block, its declaration order
+    /// there. An entry with no record (no subsystem block was merged) is the
     /// component's own.
-    pub(super) paths: HashMap<String, Vec<String>>,
+    pub(super) paths: HashMap<String, BTreeMap<String, usize>>,
     /// The owner paths a mount left. That component's own file has applied its
     /// definitions already (esm-spec §4.7).
     pub(super) mounted: Vec<String>,
+}
+
+impl Owners {
+    /// Record the entries `names` of the owner `path`, in declaration order, each
+    /// under the name the merge gave it (`renames`).
+    fn add<'a>(
+        &mut self,
+        path: &str,
+        names: impl Iterator<Item = &'a String>,
+        renames: Option<&HashMap<String, String>>,
+    ) {
+        for (place, name) in names.enumerate() {
+            let merged = renames.and_then(|m| m.get(name)).unwrap_or(name);
+            let owners = self.paths.entry(merged.clone()).or_default();
+            owners.insert(path.to_string(), place);
+        }
+    }
 }
 
 /// Merge into the component `comp`'s `operators` block the definitions its
@@ -261,20 +279,11 @@ pub(super) fn hoist_mounted_templates(
         .filter(|(_, d)| d.get("match").is_some())
         .map(|(name, _)| name.clone())
         .collect();
-    let (merged, rename) = merge_registry(&blocks, &rule_names);
-    // The owners of each merged entry, under its merged name: `""` for
-    // `comp` itself, the subsystem path below `comp` for a mounted block.
+    let (merged, rename) = merge_registry(&blocks, &rule_names, Some(&own_path));
     let mut owners = Owners::default();
-    for (path, block) in &blocks {
-        let rm = rename.get(path);
-        let owner = if path == &own_path { "" } else { path.as_str() };
-        for n in block.keys() {
-            let key = rm.and_then(|m| m.get(n)).unwrap_or(n);
-            let os = owners.paths.entry(key.clone()).or_default();
-            if !os.iter().any(|o| o == owner) {
-                os.push(owner.to_string());
-            }
-        }
+    owners.add("", own.keys(), rename.get(&own_path));
+    for (path, block) in &blocks[1..] {
+        owners.add(path, block.keys(), rename.get(path));
     }
     let rn = rename.get(&own_path);
     let mut newblock = Map::new();

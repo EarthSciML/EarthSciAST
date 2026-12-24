@@ -410,7 +410,7 @@ def _registered_where(
 # ``attrs.<key>``, ...) binds to the matched literal. The same ``_match``
 # recursion handles both positions. ``priority`` (integer, default 0) is the
 # selection precedence when several rules match one node; ``decl_index`` is the
-# 0-based declaration order used to break priority ties (earliest wins).
+# 0-based declaration order within the owner, used to break ties (earliest wins).
 
 
 class MatchRule:
@@ -631,7 +631,7 @@ def _build_match_rules(
     scope: str,
     iset_names: set,
     mounted_only: frozenset[str] = frozenset(),
-    owners: list[frozenset[str]] | None = None,
+    owners: list[dict[str, int]] | None = None,
 ) -> tuple[list, dict[str, list], dict[str, set[int]]]:
     """Register one component's definitions (esm-spec §9.6.3, §9.6.12), in
     DECLARATION order, as:
@@ -646,9 +646,10 @@ def _build_match_rules(
 
     Each list is sorted into §9.6.3 selection order (:func:`_selection_key`):
     highest ``priority``, the nearest owner, a definition with a ``where`` before
-    one without, declaration order. ``owners`` gives, for a subsystem, the names
-    it and each component around it own, nearest first; a name in none is the
-    top-level component's. Each definition's ``where`` block is normalized and its
+    one without, declaration order. ``owners`` gives the entries the component
+    and each one around it own, nearest first, each with its place in its
+    owner's block, which is its declaration order; without it the component owns
+    every entry. Each definition's ``where`` block is normalized and its
     index-set names resolved against the consuming document's merged registry
     (``iset_names``; ``operator_constraint_unknown_index_set``). Nontermination
     is NOT checked here — the bounded fixpoint (``MAX_REWRITE_PASSES``) is the
@@ -661,11 +662,12 @@ def _build_match_rules(
     rules: list = []
     call_rules: dict[str, list] = {}
     arities: dict[str, set[int]] = {}
-    owners = owners or []
-    for decl_index, (name, decl) in enumerate(templates.items()):
+    if owners is None:
+        owners = [{name: i for i, name in enumerate(templates)}]
+    for name, decl in templates.items():
         if name in mounted_only:
             continue
-        distance = next((i for i, own in enumerate(owners) if name in own), len(owners))
+        distance, decl_index = next((i, own[name]) for i, own in enumerate(owners) if name in own)
         params = list(decl["params"])
         defines = _definition_defines(name, decl)
         if "match" not in decl:
@@ -1211,12 +1213,13 @@ class _Lowering:
         # Per subsystem of this component with a state of its own (its path below
         # the component), the state its expressions are rewritten with.
         self.subsystems: dict[str, _Lowering] = {}
-        # For such a subsystem's state: the state around it, its path, the
-        # entries it owns, and whether it was mounted from a file, where its own
-        # definitions have already been applied (esm-spec §4.7).
+        # The entries the component owns, each with its declaration order. For a
+        # subsystem's state: the state around it, its path, and whether it was
+        # mounted from a file, where its own definitions have already been
+        # applied (esm-spec §4.7).
+        self.own: dict[str, int] = {}
         self.around: _Lowering | None = None
         self.path = ""
-        self.own: frozenset[str] = frozenset()
         self.mounted = False
         # The path of the innermost owner of definitions among those in scope.
         self.home = ""
@@ -1664,7 +1667,11 @@ def _mark_subsystem_owned(comp: dict, L: _Lowering) -> dict:
 
 
 def _component_registry(
-    comp: dict, scope: str, iset_names: set, mounted_only: frozenset[str] = frozenset()
+    comp: dict,
+    scope: str,
+    iset_names: set,
+    mounted_only: frozenset[str] = frozenset(),
+    own: dict[str, int] | None = None,
 ) -> tuple[dict, list, dict, dict[str, list], dict[str, set[int]]]:
     """Build one component's rewrite registry from its ``operators`` block: the
     validated + body-CHECKED named-definition dict, the pre-sorted
@@ -1702,7 +1709,7 @@ def _component_registry(
                 templates[tname] = decl
                 tplraw[tname] = decl
         match_rules, call_rules, arities = _build_match_rules(
-            templates, scope, iset_names, mounted_only
+            templates, scope, iset_names, mounted_only, None if own is None else [own]
         )
     return templates, match_rules, shape_env, call_rules, arities
 
@@ -1951,17 +1958,18 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             # A subsystem carrying its own block (a mounted leaf's, or an
             # authored one) joins this component's registry here (esm-spec
             # §9.6.4 rule 1), bodies unchanged.
-            mounted_only, owned, renames = _hoist_mounted_templates(comp, str(cname))
+            mounted_only, own, owned, renames = _hoist_mounted_templates(comp, str(cname))
             for _idx, entry, receiver in _variable_map_transforms(out):
                 rn = renames.get(_transform_subsystem(entry)) if receiver == cname else None
                 if rn and cname not in by_name:
                     entry["transform"] = _rename_apply_refs(entry["transform"], rn)
             templates, match_rules, shape_env, call_rules, arities = _component_registry(
-                comp, cscope, iset_names, mounted_only
+                comp, cscope, iset_names, mounted_only, own
             )
             L = _Lowering(
                 templates, match_rules, shape_env, enums, cscope, call_rules, arities, mounted_only
             )
+            L.own = own or {}
             _open_subsystem_scopes(L, comp, owned, iset_names)
             for fields, k, at, fscope in scoped_fields(comp, L):
                 fields[k], _ = _rewrite_to_fixpoint(fields[k], at, fscope)
@@ -2394,11 +2402,11 @@ def _rename_apply_refs(node: Any, rename: dict[str, str]) -> Any:
 
 
 def _registry_collision_names(
-    byname: dict[str, list[tuple[str, Any]]], rule_names: frozenset[str]
+    byname: dict[str, dict[str, Any]], rule_names: frozenset[str]
 ) -> set[str]:
     """The set of template names the flatten-time registry merge MUST owner-path
     rename (esm-spec §9.6.4 rule 7 / §10.7). ``byname`` maps a template name to
-    its per-component occurrences ``[(path, decl), …]``.
+    its per-component occurrences ``{path: decl, …}``.
 
     A name collides directly when its occurrences are not all deep-equal. The set
     is then closed under the reference DAG: **if a declaration references a
@@ -2422,10 +2430,11 @@ def _registry_collision_names(
     collide: set[str] = set()
     refs: dict[str, set[str]] = {}
     for name, occ in byname.items():
-        if name in rule_names or not all(_json_equal(occ[0][1], o[1]) for o in occ):
+        first, *rest = occ.values()
+        if name in rule_names or not all(_json_equal(first, o) for o in rest):
             collide.add(name)
         seen: set[str] = set()
-        for _path, decl in occ:
+        for decl in occ.values():
             seen.update(_collect_apply_names([], decl))
         refs[name] = seen
     # Close under the reference edges (monotone; ≤ len(byname) rounds).
@@ -2444,6 +2453,7 @@ def _registry_collision_names(
 def _merge_flat_registry(
     blocks: list[tuple[str, Any]],
     rule_names: frozenset[str] = frozenset(),
+    around: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
     """Merge per-owner template blocks into one registry (esm-spec §9.6.4 rule 7,
     §10.7; esm-libraries-spec §4.7.5 step 4), the rule every registry merge
@@ -2455,67 +2465,87 @@ def _merge_flat_registry(
     is built in that (document) order, entries in block order. Deep-equal
     same-name entries dedupe at first occurrence. For a colliding name (see
     :func:`_registry_collision_names`) the owners whose entries are deep-equal
-    once their nested references are renamed to that owner's entries share ONE
-    entry, named ``<first such owner's path>.<name>``; colliding names are
-    settled callees first. So a definition two owners carry identically (a leaf
-    mounted twice) stays one definition.
+    once their nested references are renamed share ONE entry, named
+    ``<first such owner's path>.<name>``; colliding names are settled callees
+    first. So a definition two owners carry identically (a leaf mounted twice)
+    stays one definition.
+
+    A nested reference names the entry of the nearest owner that has one: the
+    body's own, then the subsystems around it, then ``around``, the owner of the
+    component all the others are subsystems of.
 
     Returns the merged registry and the per-owner rename map
     (``path -> {old name: new name}``), which the caller applies to each owner's
     reference sites. Mirrors the Julia ``_merge_flat_registry``."""
-    byname: dict[str, list[tuple[str, Any]]] = {}
+    byname: dict[str, dict[str, Any]] = {}
     for path, block in blocks:
         if not _is_object(block):
             continue
         for name, decl in block.items():
-            byname.setdefault(str(name), []).append((path, decl))
+            byname.setdefault(str(name), {})[path] = decl
     collide = _registry_collision_names(byname, rule_names)
-    used_names = rule_names | (byname.keys() - collide)
-    used_names = set(used_names)
+    used_names = set(rule_names | (byname.keys() - collide))
     rename: dict[str, dict[str, str]] = {}
-    groups: dict[str, list[tuple[str, Any]]] = {}
+    groups: dict[str, list[tuple[str, Any]]] = {name: [] for name in byname if name in collide}
+    started: set[tuple[str, str]] = set()
 
-    def settle(name: str) -> list[tuple[str, Any]]:
-        if name in groups:
-            return groups[name]
-        gs: list[tuple[str, Any]] = []
-        for path, decl in byname[name]:
-            rn: dict[str, str] = {}
-            for c in sorted(_collect_apply_names([], decl)):
-                if c not in collide or c == name:
-                    continue
-                settle(c)
-                new = rename.get(path, {}).get(c)
-                if new is not None:
-                    rn[c] = new
-            d = _rename_apply_refs(decl, rn) if rn else decl
-            idx = next((i for i, g in enumerate(gs) if _json_equal(g[1], d)), None)
-            if idx is None:
-                owner = path.removeprefix("\0")
-                base = f"{owner}.{name}"
-                key = base
-                suffix = 2
-                while key in used_names:
-                    key = f"{base}_{suffix}"
-                    suffix += 1
-                used_names.add(key)
-                gs.append((key, d))
-                idx = len(gs) - 1
-            rename.setdefault(path, {})[name] = gs[idx][0]
-        groups[name] = gs
-        return gs
+    def owner_of(path: str, name: str) -> str | None:
+        while path not in byname[name]:
+            if path == around:
+                return None
+            path = path.rpartition(".")[0] or around
+            if path is None:
+                return None
+        return path
 
-    for name in byname:
-        if name in collide:
-            settle(name)
+    def settle(name: str, upto: str | None = None) -> None:
+        """Name the entries of ``name``, in document order, up to that of the
+        owner ``upto``."""
+        for path, decl in byname[name].items():
+            if (path, name) not in started:
+                started.add((path, name))
+                settle_entry(name, path, decl)
+            if path == upto:
+                return
+
+    def settle_entry(name: str, path: str, decl: Any) -> None:
+        rn: dict[str, str] = {}
+        for c in sorted(_collect_apply_names([], decl)):
+            owner = owner_of(path, c) if c in collide else None
+            if owner is None:
+                continue
+            settle(c, owner)
+            # An entry still being settled is one this body recurses into; its
+            # first name keeps the cycle for the check of the merged block.
+            rn[c] = rename.get(owner, {}).get(c) or f"{_shown_owner(owner)}.{c}"
+        d = _rename_apply_refs(decl, rn) if rn else decl
+        gs = groups[name]
+        key = next((k for k, g in gs if _json_equal(g, d)), None)
+        if key is None:
+            key = base = f"{_shown_owner(path)}.{name}"
+            suffix = 2
+            while key in used_names:
+                key = f"{base}_{suffix}"
+                suffix += 1
+            used_names.add(key)
+            gs.append((key, d))
+        rename.setdefault(path, {})[name] = key
+
+    for name in groups:
+        settle(name)
     merged: dict[str, Any] = {}
     for name, occ in byname.items():
         if name in collide:
-            for newname, decl in groups[name]:
-                merged[newname] = decl
+            merged.update(groups[name])
         else:
-            merged[name] = occ[0][1]
+            merged[name] = next(iter(occ.values()))
     return merged, rename
+
+
+def _shown_owner(path: str) -> str:
+    """An owner path as a name shows it (:func:`_merge_mounted_blocks` marks the
+    component's own with a NUL)."""
+    return path.removeprefix("\0")
 
 
 def _matchless(block: Any) -> dict[str, Any]:
@@ -2593,14 +2623,15 @@ def _rename_subsystem_refs(
 
 def _merge_mounted_blocks(
     own: Any, cname: str, mounts: list[_SubsystemBlock]
-) -> tuple[dict[str, Any], dict[str, dict[str, str]], dict[str, frozenset[str]]]:
+) -> tuple[dict[str, Any], dict[str, dict[str, str]], dict[str, dict[str, int]]]:
     """The merge :func:`_hoist_mounted_templates` describes: the component
     ``cname``'s own block ``own`` (match-less entries, owner path ``""``) and
-    each subsystem block of ``mounts`` (owner path its ``path``) merged by :func:`_merge_flat_registry`, bodies unchanged. Returns
-    the new block (``own``'s ``match`` rules first, renamed by the component's
-    renames, then the merged entries), the renames per owner path, and, per
-    subsystem path, the merged names of that subsystem's own entries. Mirrors
-    the Julia ``_merge_mounted_blocks``."""
+    each subsystem block of ``mounts`` (owner path its ``path``) merged by
+    :func:`_merge_flat_registry`, bodies unchanged. Returns the new block
+    (``own``'s ``match`` rules first, renamed by the component's renames, then
+    the merged entries), the renames per owner path, and, per owner path, the
+    merged name of each of that owner's entries with its place in the owner's
+    block. Mirrors the Julia ``_merge_mounted_blocks``."""
 
     # Each entry records the defined operator it defines under the key it was
     # declared with, before a collision rename (esm-spec §9.6.12 "Provenance").
@@ -2615,16 +2646,19 @@ def _merge_mounted_blocks(
     rule_names = (
         frozenset(str(n) for n in own if n not in blocks[0][1]) if _is_object(own) else frozenset()
     )
-    merged, rename = _merge_flat_registry(blocks, rule_names)
-    owned = {path: frozenset(rename.get(path, {}).get(n, n) for n in blk) for path, blk in blocks}
+    merged, rename = _merge_flat_registry(blocks, rule_names, around=own_path)
     rename[""] = rename.pop(own_path, {})
+    declared = {"": own if _is_object(own) else {}, **{m.path: m.block for m in mounts}}
+    owned = {
+        path: {rename.get(path, {}).get(str(n), str(n)): i for i, n in enumerate(blk)}
+        for path, blk in declared.items()
+    }
     newblock: dict[str, Any] = {}
     if _is_object(own):
         for n, d in own.items():
             if _is_object(d) and d.get("match") is not None:
                 newblock[str(n)] = _rename_apply_refs(d, rename[""]) if rename[""] else d
     newblock.update(merged)
-    owned[""] = owned.pop(own_path)
     return newblock, rename, owned
 
 
@@ -2649,13 +2683,13 @@ def _open_subsystem_scopes(
             around = L.scope_at(path)
             Ls = copy.copy(around)
             Ls.shape_env, Ls.path, Ls.around, Ls.views = _component_shape_env(sub), path, around, {}
-            Ls.own, Ls.mounted = frozenset(), False
+            Ls.own, Ls.mounted = {}, False
             if mine is not None:
                 Ls.own, Ls.mounted, Ls.home = mine.names, mine.mounted, path
-                Ls.mounted_only = around.mounted_only - mine.names
+                Ls.mounted_only = around.mounted_only - mine.names.keys()
                 owners = [mine.names]
                 s = around
-                while s.around is not None:
+                while s is not None:
                     owners.append(s.own)
                     s = s.around
                 Ls.match_rules, Ls.call_rules, Ls.arities = _build_match_rules(
@@ -2682,18 +2716,24 @@ def scoped_fields(
 
 
 class _OwnedDefinitions:
-    """The registry entries one subsystem owns, and whether a mount left them."""
+    """The registry entries one subsystem owns, each with its place in the
+    subsystem's block, and whether a mount left them."""
 
     __slots__ = ("names", "mounted")
 
-    def __init__(self, names: frozenset[str], mounted: bool) -> None:
+    def __init__(self, names: dict[str, int], mounted: bool) -> None:
         self.names = names
         self.mounted = mounted
 
 
 def _hoist_mounted_templates(
     comp: dict, cname: str
-) -> tuple[frozenset[str], dict[str, _OwnedDefinitions], dict[str, dict[str, str]]]:
+) -> tuple[
+    frozenset[str],
+    dict[str, int] | None,
+    dict[str, _OwnedDefinitions],
+    dict[str, dict[str, str]],
+]:
     """Merge into the top-level component ``comp``'s ``expression_templates``
     block the definitions its subsystems carry on their own blocks (esm-spec
     §9.6.4 rule 1): a model mounted as a subsystem (esm-spec §4.7) keeps its
@@ -2710,9 +2750,10 @@ def _hoist_mounted_templates(
     name (:func:`_rename_subsystem_refs`). The subsystem blocks are removed. In
     place.
 
-    Returns ``(mounted_only, owned, renames)``: the names of the merged entries
-    only subsystem blocks contributed; the entries each subsystem with a block
-    owns, by path; and the renames in force at each subsystem path.
+    Returns ``(mounted_only, own, owned, renames)``: the names of the merged
+    entries only subsystem blocks contributed; the entries ``comp`` owns, each
+    with its place in ``comp``'s block (``None`` when nothing was merged into
+    it); those each subsystem with a block owns, by path; and the renames in force at each subsystem path.
     Definitions are component-local (esm-spec §9.6.3 constraint 4): a call
     resolves to, a ``match`` rule fires on, and an arity counts, only the
     subtree of an owner, so a subsystem's entries are no definitions of their
@@ -2722,7 +2763,7 @@ def _hoist_mounted_templates(
     comp.pop(MOUNTED_KEY, None)
     _collect_mounted_blocks(mounts, comp, "")
     if not mounts:
-        return frozenset(), {}, {}
+        return frozenset(), None, {}, {}
     newblock, rename, names = _merge_mounted_blocks(comp.get("operators"), cname, mounts)
     rn = rename[""]
     if rn:
@@ -2731,9 +2772,9 @@ def _hoist_mounted_templates(
                 comp[k] = _rename_apply_refs(comp[k], rn)
     renames = {"": rn, **_rename_subsystem_refs(comp, rename, rn)}
     comp["operators"] = newblock
-    mounted_only = frozenset().union(*names.values()) - names[""]
+    mounted_only = frozenset().union(*names.values()) - names[""].keys()
     owned = {m.path: _OwnedDefinitions(names[m.path], m.mounted) for m in mounts}
-    return mounted_only, owned, renames
+    return mounted_only, names[""], owned, renames
 
 
 def mounted_registries(doc: Any, received: Iterable[Any] = (), keep_all: bool = False) -> Any:
