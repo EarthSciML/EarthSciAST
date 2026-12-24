@@ -438,6 +438,8 @@ pub(crate) struct SystemEquation {
     /// The right-hand side the build evaluates for the solved form: expanded,
     /// with every `ic(w)` read as `w`.
     eval_rhs: Option<Expr>,
+    /// The cells of `target` the solved form sets, column-major.
+    covers: Vec<usize>,
     /// The states whose starting values the expanded equation mentions.
     mentions: BTreeSet<String>,
     /// How many scalar equations it is.
@@ -672,6 +674,12 @@ impl InitSystem {
                     .or_else(|| faq_box(&eq.rhs, &size).cells())
                     .unwrap_or_else(|| union_size(flat, &[&eq.lhs, &eq.rhs])),
             };
+            let covers = solved.map_or_else(Vec::new, |(u, _)| {
+                let ext = sys.extents.get(u).cloned().unwrap_or_default();
+                let mut mask = vec![false; ext.iter().product::<usize>()];
+                mark_coverage(raw_value(u), &ext, &size, &mut mask);
+                (0..mask.len()).filter(|&i| mask[i]).collect()
+            });
             sys.equations.push(SystemEquation {
                 equation: eq.clone(),
                 origin: flat.initialization_origins.get(k).cloned().unwrap_or(
@@ -681,6 +689,7 @@ impl InitSystem {
                 ),
                 eval_rhs: solved.map(|(_, value)| read_ic_as_value(value)),
                 target: solved.map(|(u, _)| u.to_string()),
+                covers,
                 mentions,
                 n_scalar,
             });
@@ -785,25 +794,35 @@ impl InitSystem {
             }
             known.insert(w, mask);
         }
-        // A solved-form equation is explicit in its target only while no cell
-        // of the target is known already (esm-spec §11.4.3).
+        // A solved-form equation is explicit in the cells it covers only while
+        // none of them is known already (esm-spec §11.4.3).
         let target_of = |k: usize| {
-            self.equations[k]
-                .target
+            let e = &self.equations[k];
+            e.target
                 .as_deref()
-                .filter(|t| known.get(t).is_none_or(|m| m.iter().all(|&b| !b)))
+                .filter(|t| known.get(t).is_none_or(|m| e.covers.iter().all(|&i| !m[i])))
         };
-        let targets: HashSet<&str> = (0..self.equations.len()).filter_map(target_of).collect();
+        let mut solved: HashMap<&str, HashSet<usize>> = HashMap::new();
+        for (k, e) in self.equations.iter().enumerate() {
+            if let Some(t) = target_of(k) {
+                solved.entry(t).or_default().extend(&e.covers);
+            }
+        }
         let held = |w: &str| algebraic_stripped && self.algebraic.contains(w);
         // The cells of each mentioned state that are unknowns of the system.
         let unknown_cells: HashMap<&str, Vec<usize>> = vars
             .iter()
             .map(|&w| {
-                let default_known = self.defaulted.contains(w) && !targets.contains(w);
-                let cells = if held(w) || default_known {
+                // A default yields cell by cell, to the equation that covers it.
+                let from_default = |i: &usize| {
+                    self.defaulted.contains(w) && !solved.get(w).is_some_and(|c| c.contains(i))
+                };
+                let cells = if held(w) {
                     Vec::new()
                 } else {
-                    (0..self.extent(w)).filter(|&i| !known[w][i]).collect()
+                    (0..self.extent(w))
+                        .filter(|i| !known[w][*i] && !from_default(i))
+                        .collect()
                 };
                 (w, cells)
             })
@@ -811,24 +830,31 @@ impl InitSystem {
         self.balance(&vars, &unknown_cells, &known_by_supply)?;
 
         // Order the effective solved equations by dependency.
-        let mut done: HashSet<&str> = HashSet::new();
+        let mut done: HashMap<&str, HashSet<usize>> = HashMap::new();
+        let left = |done: &HashMap<&str, HashSet<usize>>, w: &str| -> Vec<usize> {
+            let set = done.get(w);
+            let open = |i: &&usize| !set.is_some_and(|d| d.contains(*i));
+            unknown_cells[w].iter().filter(open).copied().collect()
+        };
         let mut placed = vec![false; self.equations.len()];
         let mut order = Vec::new();
         loop {
             let mut progressed = false;
             for (k, (e, is_placed)) in self.equations.iter().zip(placed.iter_mut()).enumerate() {
                 let Some(me) = target_of(k) else { continue };
-                if *is_placed || done.contains(me) {
+                let taken = |i: &usize| done.get(me).is_some_and(|d| d.contains(i));
+                if *is_placed || e.covers.iter().any(taken) {
                     continue;
                 }
                 let ready = e.mentions.iter().all(|w| {
                     let w = w.as_str();
-                    w == me || done.contains(w) || (!held(w) && unknown_cells[w].is_empty())
+                    let all = || done.get(w).is_some_and(|d| d.len() == self.extent(w));
+                    w == me || (left(&done, w).is_empty() && (!held(w) || all()))
                 });
                 if ready {
                     *is_placed = true;
                     order.push(k);
-                    done.insert(me);
+                    done.entry(me).or_default().extend(&e.covers);
                     progressed = true;
                 }
             }
@@ -840,9 +866,9 @@ impl InitSystem {
         let mut unknowns: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for &k in &removed {
             for w in &self.equations[k].mentions {
-                let cells = &unknown_cells[w.as_str()];
-                if !done.contains(w.as_str()) && !cells.is_empty() {
-                    unknowns.insert(w.clone(), cells.clone());
+                let cells = left(&done, w);
+                if !cells.is_empty() {
+                    unknowns.insert(w.clone(), cells);
                 }
             }
         }

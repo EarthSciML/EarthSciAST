@@ -389,10 +389,10 @@ def plan_initialization(
     edges: list[set[str]] = []
     for e in eqs:
         mine: set[str] = set()
-        for v, c in ([(e.target, set(e.cells))] if e.target else []) + [
-            (w, cells_of(w)) for w in e.reads
-        ]:
-            free = c - known
+        # Every cell of the target, also one the equation does not cover: nothing
+        # may give that one a value.
+        for v in ([e.target] if e.target else []) + sorted(e.reads):
+            free = cells_of(v) - known
             if free:
                 unknown_cells.setdefault(v, set()).update(free)
                 mine.add(v)
