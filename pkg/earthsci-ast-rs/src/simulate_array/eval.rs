@@ -1838,6 +1838,7 @@ pub(super) fn lookup_array_ref<'a>(name: &str, ctx: &'a EvalCtx) -> Option<&'a A
 
 #[cfg(test)]
 thread_local! {
+    static BUCKET_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REGION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static REGION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PER_CELL_CELLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -5775,31 +5776,41 @@ pub(super) struct Assembly {
     lookup: RegionLookup,
 }
 
-/// Group by the common binary prefix length of each axis's endpoints,
-/// then by the prefixes themselves. On zero-based coordinates this puts
-/// each aligned power-of-two block in one exact bucket. Unaligned ranges
-/// sharing a bucket cross its midpoint, so disjoint regions cannot collide.
-type RegionLookup = HashMap<DimI, HashMap<DimI, SmallVec<[usize; 1]>>>;
+/// Each axis uses a power-of-two bucket and a grid offset. Group regions
+/// by grid so a gather needs one bucket lookup per distinct grid.
+type RegionGrid = SmallVec<[(i64, i64); 4]>;
+type RegionLookup = HashMap<RegionGrid, HashMap<DimI, SmallVec<[usize; 1]>>>;
+
+fn region_bucket(x: i64, &(mask, offset): &(i64, i64)) -> i64 {
+    x.wrapping_sub(1).wrapping_sub(offset) & mask
+}
 
 impl Assembly {
     fn store(&mut self, parts: RegionParts) {
         if parts.len() > 1 {
             for (i, (bounds, _, _)) in parts.iter().enumerate() {
-                let masks: DimI = bounds
+                let grid: RegionGrid = bounds
                     .iter()
                     .map(|&(lo, hi)| {
-                        let differing = lo.wrapping_sub(1) ^ hi.wrapping_sub(1);
-                        let bits = i64::BITS - differing.leading_zeros();
-                        (-1i64).checked_shl(bits).unwrap_or(0)
+                        let bits = i64::BITS - lo.abs_diff(hi).leading_zeros();
+                        let mask = (-1i64).checked_shl(bits).unwrap_or(0);
+                        let start = lo.wrapping_sub(1) & mask;
+                        if start == hi.wrapping_sub(1) & mask {
+                            (mask, 0)
+                        } else {
+                            // Join the two adjacent buckets, shifting the doubled
+                            // grid by one bucket if the first bucket is odd.
+                            (mask << 1, start & mask.wrapping_neg())
+                        }
                     })
                     .collect();
                 let key: DimI = bounds
                     .iter()
-                    .zip(&masks)
-                    .map(|(&(lo, _), &mask)| lo.wrapping_sub(1) & mask)
+                    .zip(&grid)
+                    .map(|(&(lo, _), axis)| region_bucket(lo, axis))
                     .collect();
                 self.lookup
-                    .entry(masks)
+                    .entry(grid)
                     .or_default()
                     .entry(key)
                     .or_default()
@@ -5864,15 +5875,17 @@ fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut 
             .all(|(&(lo, hi), &x)| lo <= x && x <= hi)
     };
     let winner = if let Some(entry) = cached.filter(|entry| !entry.lookup.is_empty()) {
-        // The last matching region wins, even across different prefix lengths.
+        // The last matching region wins, even across different grids.
         entry
             .lookup
             .iter()
-            .filter_map(|(masks, buckets)| {
+            .filter_map(|(grid, buckets)| {
+                #[cfg(test)]
+                BUCKET_LOOKUPS.with(|c| c.set(c.get() + 1));
                 let key: DimI = raw
                     .iter()
-                    .zip(masks)
-                    .map(|(&x, &mask)| x.wrapping_sub(1) & mask)
+                    .zip(grid)
+                    .map(|(&x, axis)| region_bucket(x, axis))
                     .collect();
                 buckets.get(&key)?.iter().rev().copied().find(contains)
             })
@@ -7301,7 +7314,13 @@ mod makearray_extent_tests {
 
     #[test]
     fn lifted_region_gathers_probe_linear_regions() {
-        for (n, width) in [(8usize, 1), (512, 1), (8, 2), (512, 2)] {
+        for (n, width, shift) in [
+            (8usize, 1, 0),
+            (512, 1, 0),
+            (8, 2, 0),
+            (512, 2, 0),
+            (512, 2, 1),
+        ] {
             let inputs = ArrMap::default();
             let scope = StandaloneScope {
                 inputs: &inputs,
@@ -7313,7 +7332,11 @@ mod makearray_extent_tests {
                 ops: Instances::empty(),
             };
             let mut regions = vec![[[1, 2], [1, n + 1]]];
-            regions.extend((1..=n).step_by(width).map(|i| [[1, 2], [i, i + width - 1]]));
+            regions.extend(
+                (1 + shift..=n + shift)
+                    .step_by(width)
+                    .map(|i| [[1, 2], [i, i + width - 1]]),
+            );
             let expr: Expr = serde_json::from_value(json!({
                 "op":"faq","args":[],"output_idx":["c","x"],"ranges":{"c":[1,2],"x":[1,n+2]},
                 "expr":{"op":"index","args":[
@@ -7321,22 +7344,27 @@ mod makearray_extent_tests {
                     "c","x"]}
             })).unwrap();
             let before = REGION_PROBES.get();
+            let lookups = BUCKET_LOOKUPS.get();
             let result = array(
                 scope
                     .eval_walking(&expr, &mut CellWalks::default())
                     .unwrap(),
             );
             let probes = REGION_PROBES.get() - before;
+            let lookups = BUCKET_LOOKUPS.get() - lookups;
+            // One background grid plus one aligned or two shifted grids.
+            let limit = (2 + shift) * result.len();
+            assert!(lookups > 0 && lookups <= limit, "{lookups} bucket lookups");
             for c in 0..2 {
                 for x in 0..n {
-                    assert_eq!(result[[c, x]], (x / width + 2) as f64);
+                    assert_eq!(result[[c, x + shift]], (x / width + 2) as f64);
                 }
-                assert_eq!(result[[c, n]], 1.0);
+                assert_eq!(result[[c, if shift == 0 { n } else { 0 }]], 1.0);
                 assert_eq!(result[[c, n + 1]], 0.0);
             }
             assert!(
-                probes > 0 && probes <= 2 * result.len(),
-                "{probes} probes for {n} cells with width {width}"
+                probes > 0 && probes <= limit,
+                "{probes} probes for {n} cells with width {width} and shift {shift}"
             );
         }
     }
