@@ -444,6 +444,31 @@ def test_lifted_contribution_uses_the_wrappers_loop_scope():
     assert np.array_equal(evaluate(0.0, state), state + [2, 3])
 
 
+@pytest.mark.parametrize(
+    ("gathers", "shape", "outside", "undeclared"),
+    [
+        (["i"], None, "i", None),
+        (["i"], None, "k", "k"),
+        # The lift takes its loops from the first complete gather only.
+        (["i", "j"], None, "j", "j"),
+        # A state with a shape is not lifted, so nothing binds the outer name.
+        (["i"], ["cell"], "i", "i"),
+    ],
+)
+def test_validation_binds_only_the_loops_of_the_pointwise_lift(gathers, shape, outside, undeclared):
+    total = _op("+", *(_op("index", "x", symbol) for symbol in gathers))
+    stencil = _op("makearray", regions=[[[1, 2]]], values=[total])
+    doc = _regression_document(_op("+", stencil, outside))
+    doc["index_sets"] = {"cell": {"kind": "interval", "size": 2}}
+    if shape:
+        doc["models"]["op"]["variables"]["x"]["shape"] = shape
+    if undeclared is None:
+        esm.load_string(json.dumps(doc))
+        return
+    with pytest.raises(Exception, match=f"Variable 'op.{undeclared}' referenced in equation"):
+        esm.load_string(json.dumps(doc))
+
+
 def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
     depth = 10
 

@@ -20,14 +20,23 @@ variable names decide how to treat bound symbols.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import replace
 from typing import Any, Callable
 
 from .esm_types import EXPR_CHILD_SPEC, Expr, ExprNode
 from .json_walk import iter_child_values
 
-__all__ = ["iter_children", "iter_free_names", "loop_symbols", "any_child", "map_children", "walk"]
+__all__ = [
+    "any_child",
+    "index_arg_loop",
+    "iter_children",
+    "iter_free_names",
+    "lift_loops",
+    "loop_symbols",
+    "map_children",
+    "walk",
+]
 
 # The child-bearing ExprNode fields and their codec kinds, in canonical visit
 # order — read from the SINGLE ExprNode field declaration (``EXPR_CHILD_SPEC`` in
@@ -65,6 +74,60 @@ def loop_symbols(node: ExprNode | dict[str, Any]) -> list[str]:
     else:
         output_idx, ranges, var = node.output_idx, node.ranges, node.var
     return [b for b in (*(output_idx or []), *(ranges or {}), var) if isinstance(b, str)]
+
+
+def _op_args(node: Any) -> tuple[str | None, list]:
+    if isinstance(node, dict):
+        return node.get("op"), node.get("args") or []
+    return (node.op, node.args or []) if isinstance(node, ExprNode) else (None, [])
+
+
+def _operator_nodes(expr: Any, seen: set[int]) -> Iterator[Any]:
+    """The operator nodes of a raw or parsed tree in pre-order, a shared one once."""
+    if not isinstance(expr, (dict, ExprNode)) or id(expr) in seen:
+        return
+    seen.add(id(expr))
+    yield expr
+    if isinstance(expr, dict):
+        children = [c for name, c in iter_child_values(expr) if name != "regions"]
+    else:
+        children = list(iter_children(expr))
+    for child in children:
+        yield from _operator_nodes(child, seen)
+
+
+def index_arg_loop(expr: Any) -> str | None:
+    """The first bare name in a subscript expression (its loop symbol), or
+    ``None`` for a constant position."""
+    if isinstance(expr, str):
+        return expr
+    return next((v for a in _op_args(expr)[1] if (v := index_arg_loop(a)) is not None), None)
+
+
+def lift_loops(rhs: Any, lifted: Container[str]) -> list[str] | None:
+    """The loops the pointwise lift (esm-spec §10.5) puts around the whole
+    right-hand side ``rhs``, one per grid dimension, or ``None`` if it has none
+    to put. They are the subscripts of the first gather of a ``lifted`` state,
+    inside an operator ``makearray``, that has a loop symbol in every dimension
+    of the first ``makearray``'s regions. ``rhs`` is a raw or a parsed tree."""
+    stencils = [n for n in _operator_nodes(rhs, set()) if _op_args(n)[0] == "makearray"]
+    if not stencils:
+        return None
+    first = stencils[0]
+    regions = first.get("regions") if isinstance(first, dict) else first.regions
+    if not regions:
+        return None
+    seen: set[int] = set()
+    for stencil in stencils:
+        for node in _operator_nodes(stencil, seen):
+            op, args = _op_args(node)
+            if op != "index" or len(args) - 1 != len(regions[0]):
+                continue
+            if isinstance(args[0], str) and args[0] in lifted:
+                loops = [index_arg_loop(a) for a in args[1:]]
+                if None not in loops:
+                    return loops
+    return None
 
 
 def iter_free_names(

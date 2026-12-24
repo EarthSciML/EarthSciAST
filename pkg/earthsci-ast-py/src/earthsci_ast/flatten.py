@@ -66,8 +66,10 @@ from .esm_types import (
 )
 from .expr_walk import (
     any_child,
+    index_arg_loop,
     iter_children,
     iter_free_names,
+    lift_loops,
     map_children,
     walk,
 )
@@ -4721,46 +4723,6 @@ def _collect_makearrays(expr: Expr, acc: list[ExprNode]) -> list[ExprNode]:
     return acc
 
 
-def _index_arg_loop(expr: Expr) -> str | None:
-    """First bare-name leaf in an index-position expression (its loop variable),
-    or ``None`` for a constant position."""
-    if isinstance(expr, str):
-        return expr
-    if isinstance(expr, ExprNode):
-        for a in expr.args:
-            v = _index_arg_loop(a)
-            if v is not None:
-                return v
-    return None
-
-
-def _detect_lift_loops(ma: ExprNode, lifted: set[str], rank: int) -> list[str] | None:
-    """Ordered spatial loop variables of a lowered operator makearray, read from
-    an ``index(<lifted species>, a1, …, aRank)`` gather whose every position
-    carries a loop variable (the interior stencil). Returns the loop names in
-    index-position order, or ``None`` if none is found."""
-    for e in walk(ma):
-        if (
-            isinstance(e, ExprNode)
-            and e.op == "index"
-            and e.args
-            and isinstance(e.args[0], str)
-            and e.args[0] in lifted
-            and len(e.args) - 1 == rank
-        ):
-            loops: list[str] = []
-            ok = True
-            for k in range(1, len(e.args)):
-                lv = _index_arg_loop(e.args[k])
-                if lv is None:
-                    ok = False
-                    break
-                loops.append(lv)
-            if ok:
-                return loops
-    return None
-
-
 def _makearray_extents(ma: ExprNode) -> list[int]:
     """Per-dimension grid extent of a lowered operator makearray (esm-spec
     §4.3.2: ``1 … max stop`` over the non-empty regions)."""
@@ -4803,7 +4765,7 @@ def _lift_axis_names(
             if shape is None or len(shape) != len(e.args) - 1:
                 continue
             for p, axis in enumerate(shape):
-                loop = _index_arg_loop(e.args[p + 1])
+                loop = index_arg_loop(e.args[p + 1])
                 d = dim_of.get(loop) if loop is not None else None
                 if d is None:
                     continue
@@ -5211,12 +5173,7 @@ def _apply_pointwise_lift(flat: FlattenedSystem, coupling: list[CouplingEntry]) 
         mas = _collect_makearrays(eq.rhs, [])
         if not mas[0].regions:
             continue
-        rank = len(mas[0].regions[0])
-        loops: list[str] | None = None
-        for ma in mas:
-            loops = _detect_lift_loops(ma, operator_route, rank)
-            if loops is not None:
-                break
+        loops = lift_loops(eq.rhs, operator_route)
         if loops is None:
             raise DimensionPromotionError(
                 f"pointwise lift: could not determine the spatial loop variables "

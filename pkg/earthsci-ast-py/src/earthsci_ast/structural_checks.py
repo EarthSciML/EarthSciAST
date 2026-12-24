@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from functools import partial
 from typing import Any
 
@@ -86,7 +86,7 @@ from .index_alignment import (
     faq_bare_exempt_names,
 )
 from .esm_types import ExprNode
-from .expr_walk import iter_children, iter_free_names, loop_symbols
+from .expr_walk import iter_children, iter_free_names, lift_loops, loop_symbols
 from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
@@ -271,12 +271,9 @@ def _index_symbols(node) -> list[str]:
     return [s for s in symbols if "." not in s]
 
 
-def _free_subscripts(
-    node, bound: frozenset[str], seen: set, *, state: str | None = None, in_stencil: bool = False
-) -> Iterator[str]:
+def _free_subscripts(node, bound: frozenset[str], seen: set) -> Iterator[str]:
     """The bare ``index`` subscripts under ``node`` that no loop symbol between
-    them binds. With a state, collect only gathers of that state inside a
-    makearray, whose grid loops bind the pointwise lift."""
+    them binds."""
     if isinstance(node, dict):
         op, args = node.get("op"), node.get("args")
         children = [child for _, child in iter_child_values(node)]
@@ -284,16 +281,15 @@ def _free_subscripts(
         op, args, children = node.op, node.args, list(iter_children(node))
     else:
         return
-    in_stencil = in_stencil or op == "makearray"
-    key = (id(node), bound, in_stencil)
+    key = (id(node), bound)
     if key in seen:
         return
     seen.add(key)
     bound = bound.union(loop_symbols(node))
-    if op == "index" and (state is None or (in_stencil and args and args[0] == state)):
+    if op == "index":
         yield from (a for a in (args or [])[1:] if isinstance(a, str) and a not in bound)
     for child in children:
-        yield from _free_subscripts(child, bound, seen, state=state, in_stencil=in_stencil)
+        yield from _free_subscripts(child, bound, seen)
 
 
 def unbound_references(expr, bound: Iterable[str] = (), *, seen: set | None = None):
@@ -304,12 +300,29 @@ def unbound_references(expr, bound: Iterable[str] = (), *, seen: set | None = No
     return iter_free_names(expr, bound, binders=_index_symbols, seen=seen)
 
 
-def _equation_binders(eq: dict[str, Any]) -> dict[str, set[str]]:
+def _lifted_states(m: dict[str, Any]) -> set[str]:
+    """The unknowns of ``m`` the pointwise lift (esm-spec §10.5) can give a grid
+    from an operator ``makearray`` in their own equation: scalar ones, and the
+    ``_var`` placeholder, which stands for the unknowns of another component."""
+    variables = m.get("variables") or {}
+    scalars = {
+        name
+        for name, v in variables.items()
+        if isinstance(v, dict) and v.get("type") == "unknown" and not v.get("shape")
+    }
+    return scalars if "_var" in variables else {*scalars, "_var"}
+
+
+def _equation_binders(
+    eq: dict[str, Any], lifted: Container[str] = frozenset()
+) -> dict[str, set[str]]:
     """The symbols in scope on each side of ``eq`` before its own nodes bind any.
     The right-hand side sees the symbols the left-hand side binds around the
     variable it defines or differentiates (``faq{i}(y[i])``, ``index(y, i)``,
-    under a ``D`` or not); a bare-index definition's left-hand side sees the
-    right-hand side's ``output_idx`` (esm-spec §6.3.1)."""
+    under a ``D`` or not). When it differentiates a ``lifted`` state whole, it
+    also sees the loops the pointwise lift puts around it (esm-spec §10.5). A
+    bare-index definition's left-hand side sees the right-hand side's
+    ``output_idx`` (esm-spec §6.3.1)."""
     target, symbols = eq.get("lhs"), set()
     while isinstance(target, dict):
         op, args = target.get("op"), target.get("args") or [None]
@@ -317,14 +330,8 @@ def _equation_binders(eq: dict[str, Any]) -> dict[str, set[str]]:
             symbols.update(_index_symbols(target))
         if op == "D":
             target = args[0]
-            if isinstance(target, str):
-                # Pointwise lift (§10.5) wraps the entire RHS in the stencil's
-                # grid loops, including contributions outside the makearray.
-                symbols.update(
-                    s
-                    for s in _free_subscripts(eq.get("rhs"), frozenset(), set(), state=target)
-                    if "." not in s
-                )
+            if isinstance(target, str) and target in lifted:
+                symbols.update(lift_loops(eq.get("rhs"), lifted) or ())
         elif op == "faq":
             target = target.get("expr")
         else:
@@ -2578,8 +2585,9 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
     ``phrase`` names the site in the emitted message (``None`` for an equation,
     which keeps its established finding shape).
     """
+    lifted = _lifted_states(m)
     for i, eq in enumerate(m.get("equations", []) or []):
-        binders = _equation_binders(eq)
+        binders = _equation_binders(eq, lifted)
         if is_initial_condition(eq):
             # An initialization equation (esm 2.5.0, esm-spec §11.4.3; a
             # deprecated `initialization_equations` entry is rewritten into one
