@@ -234,9 +234,18 @@ pub(crate) struct BuiltVariables {
     /// [`crate::flatten::FlattenMetadata::bound_inputs`]: `to → (from,
     /// factor)`. Empty for a build that applied no coupling.
     pub(crate) bound_inputs: indexmap::IndexMap<String, (String, Option<f64>)>,
+    /// The flattened system's observeds: the authored ones, and the variables a
+    /// coupling defines. Empty for a build that applied no coupling.
+    pub(crate) observeds: std::collections::HashSet<String>,
 }
 
 impl BuiltVariables {
+    /// Record what the couplings `flat` applied decided.
+    pub(crate) fn set_coupled(&mut self, flat: &crate::flatten::FlattenedSystem) {
+        self.bound_inputs = flat.metadata.bound_inputs.clone();
+        self.observeds = flat.observed_variables.keys().cloned().collect();
+    }
+
     /// `name`'s non-empty axes: the table's, else, for an input a coupling
     /// bound (`Box.T` bound to `Col.T`), those of the variable at the end of
     /// its chain of bindings, so a reader that names the input finds the
@@ -453,6 +462,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+            ..Default::default()
         };
         let cell = ["cell".to_string()];
         assert_eq!(built.axes("Box.T"), Some(&cell[..]));

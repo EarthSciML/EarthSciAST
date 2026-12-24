@@ -2960,6 +2960,29 @@ fn esm_problem_refuses_an_equation_defining_a_parameter() {
     }
 }
 
+#[test]
+fn esm_problem_recognizes_a_metaparameter_subscript_on_an_implicit_equation() {
+    let raw = serde_json::json!({
+        "esm": SCHEMA_VERSION,
+        "metadata": {"name": "bound_lhs", "authors": ["t"]},
+        "metaparameters": {"k": {"type": "integer", "default": 1}},
+        "index_sets": {"cells": {"kind": "interval", "size": 4}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "units": "1", "shape": ["cells"], "default": 1.0}
+            },
+            "equations": [{
+                "lhs": {"op": "index", "args": [{"op": "D", "args": ["u"], "wrt": "t"}, "k"]},
+                "rhs": 0.0
+            }]
+        }}
+    });
+    let Err(err) = esm_problem(&raw, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("an implicit equation must be refused");
+    };
+    assert_eq!(err.code(), Some("unsupported_construct"), "{err}");
+}
+
 /// `esm_problem` refuses a left-hand-side subscript no `faq` binds with the
 /// code `code()` returns, not only in its message.
 #[test]

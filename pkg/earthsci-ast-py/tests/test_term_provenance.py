@@ -192,8 +192,9 @@ def _check_invariant(flat, eq: FlattenedEquation) -> tuple[bool, bool]:
 def test_body_is_the_left_fold_of_the_contributions(fixture):
     flat = _flatten(TP_DIR / fixture)
     results = [_check_invariant(flat, eq) for eq in flat.equations]
-    # Only `grad` without a discretization is out of this interpreter's reach.
-    if fixture != "placeholder_expansion.esm":
+    # Out of this interpreter's reach: `grad` without a discretization, and an
+    # equation over whole arrays.
+    if fixture not in ("placeholder_expansion.esm", "couple_replacement_indexed.esm"):
         assert all(ok for ok, _ in results), f"{fixture}: some equations could not be evaluated"
     # With three or more contributions the check must be able to see the order.
     for eq, (ok, discriminating) in zip(flat.equations, results):

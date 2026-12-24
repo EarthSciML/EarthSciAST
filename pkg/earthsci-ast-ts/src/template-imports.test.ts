@@ -441,7 +441,8 @@ describe('template-library imports + metaparameters (esm-spec §9.7)', () => {
     // re-loaded. The declarations SURVIVE.
     const lib = loadPath(path.join(validDir, 'template_import_lib.esm')) as any
     expect(lib.models).toBeUndefined()
-    expect(lib.index_sets.cells.size).toBe(8) // size "N" folded by default
+    // A generic load keeps the authored size (esm-spec §9.6.4 rule 5).
+    expect(lib.index_sets.cells.size).toBe('N')
     expect(lib.operators).toBeDefined()
     expect(lib.metaparameters).toBeDefined()
     // Loader-API binding overrides the default on the library itself.

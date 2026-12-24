@@ -832,7 +832,7 @@ describe('couple transforms require the right kind of target (§10.3)', () => {
     expect(Object.keys(flat.stateVariables)).not.toContain('Atm.mix')
   })
 
-  it('keeps an arrayed unknown a state too when replacement defines it', () => {
+  it('makes an arrayed unknown an observed alone when replacement defines it', () => {
     const file = coupled('B.z', 'replacement') as unknown as {
       index_sets?: unknown
       models: { B: { variables: Record<string, unknown> } }
@@ -841,7 +841,7 @@ describe('couple transforms require the right kind of target (§10.3)', () => {
     file.index_sets = { i: { kind: 'interval', size: 3 } }
     const flat = flatten(file as unknown as EsmFile)
     expect(Object.keys(flat.observedVariables)).toContain('B.z')
-    expect(Object.keys(flat.stateVariables)).toContain('B.z')
+    expect(Object.keys(flat.stateVariables)).not.toContain('B.z')
   })
 
   it('makes a replacement definition visible to the next connector equation', () => {

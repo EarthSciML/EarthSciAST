@@ -33,6 +33,38 @@ end
 
 @testset "factored array observeds" begin
 
+    @testset "mixed ranges keep sparse gathers demand-driven" begin
+        vars = Dict(
+            "x" => ESM_AOM.ModelVariable(ESM_AOM.UnknownVariable; shape = ["lev"], default = 1.0),
+            "pair" => ESM_AOM.ModelVariable(ESM_AOM.UnknownVariable),
+        )
+        levels = Dict{String, Any}("k" => ESM_AOM.IndexSetRef("lev"))
+        faq(out, ranges, body) = ESM_AOM.OpExpr(
+            "faq", ESM_AOM.ASTExpr[]; output_idx = Any[out...], ranges = ranges, expr_body = body
+        )
+        k, e = _v("k"), _v("e")
+        for n in (4, 16)
+            eqs = [
+                ESM_AOM.Equation(
+                    _v("pair"), faq(
+                        ["k", "e"], merge(levels, Dict("e" => [1, n])),
+                        _op("abs", _op("-", _idx("x", k), _idx("x", e)))
+                    )
+                ),
+                ESM_AOM.Equation(
+                    faq(["k"], levels, _Didx("x", k)),
+                    faq(["k"], levels, _idx("pair", k, _i(1)))
+                ),
+            ]
+            index_sets = Dict("lev" => ESM_AOM.IndexSet("interval"; size = n))
+            u = Float64.(1:n)
+            for built in _aom_build_both(ESM_AOM.Model(vars, eqs); index_sets)
+                @test built[6].n_mat_array_cells == 0
+                @test _aom_du(built, u) == u .- 1
+            end
+        end
+    end
+
     # ---- A chain of array observeds feeding an array state equation ----
     # g[i] = 2·u[i]                       (level 1)
     # h[i] = g[i] + g[i+1]                (level 2; g[N+1] is a ghost)

@@ -1635,6 +1635,8 @@ class TestReferencesInsideAComponent:
             "scoped_ref_local_head_no_fallback_nested.esm",
             "undefined_variable_in_subsystem.esm",
             "undefined_variable_parent_name_in_subsystem.esm",
+            "undefined_names_in_reaction_subsystem.esm",
+            "unresolved_scoped_ref_in_reaction_rate.esm",
         ],
     )
     def test_a_subsystem_equation_is_read_in_its_own_scope(self, fixture):

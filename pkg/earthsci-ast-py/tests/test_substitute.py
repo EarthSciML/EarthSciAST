@@ -47,31 +47,24 @@ class TestSubstitutionFixtures:
                     f"For input {input_expr} with bindings {bindings}: got {result}, expected {expected}"
                 )
 
-    def test_simple_variable_replacement(self, fixtures_dir):
-        """Test simple variable replacement using fixture."""
-        fixture_file = fixtures_dir / "simple_var_replace.json"
-        if not fixture_file.exists():
-            pytest.skip("simple_var_replace.json fixture not found")
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "simple_var_replace",
+            "scoped_reference",
+            "nested_substitution",
+            "cyclic_bindings",
+            "loop_binder_shadowing",
+            "template_operands",
+        ],
+    )
+    def test_shared_fixture(self, fixtures_dir, name):
+        """The shared corpus (CONFORMANCE §2.2.3), on the dict form and on the
+        typed form."""
+        fixture_file = fixtures_dir / f"{name}.json"
         self._run_fixture_cases(fixture_file)
-
-    def test_scoped_reference_substitution(self, fixtures_dir):
-        """Test scoped reference substitution using fixture."""
-        fixture_file = fixtures_dir / "scoped_reference.json"
-        if not fixture_file.exists():
-            pytest.skip("scoped_reference.json fixture not found")
-        self._run_fixture_cases(fixture_file)
-
-    def test_nested_substitution(self, fixtures_dir):
-        """Test nested substitution using fixture."""
-        fixture_file = fixtures_dir / "nested_substitution.json"
-        if not fixture_file.exists():
-            pytest.skip("nested_substitution.json fixture not found")
-        self._run_fixture_cases(fixture_file)
-
-    def test_loop_binder_shadowing(self, fixtures_dir):
-        """CONFORMANCE §2.2.3 rule 8, on the dict form and on the typed form."""
-        fixture_file = fixtures_dir / "loop_binder_shadowing.json"
-        self._run_fixture_cases(fixture_file)
+        if name == "template_operands":
+            return  # load expands template calls, so the typed form holds none
         with open(fixture_file) as f:
             cases = json.load(f)
         for case in cases:

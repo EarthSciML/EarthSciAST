@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 
 import earthsci_ast as esm
-from earthsci_ast import simplify_expressions
+from earthsci_ast import simplification, simplify_expressions
 from earthsci_ast.parse import _parse_expression
 from earthsci_ast.problem import _rhs_of
 
@@ -356,3 +356,169 @@ def test_build_preserves_conditional_and_gather_semantics(rhs, expected):
         evaluate, state, _ = _rhs_of(problem)
         with np.errstate(divide="ignore"):
             assert _same(evaluate(0.0, state)[0], expected)
+
+
+def _subscript_document(subscript):
+    cell = lambda c: {"op": "index", "args": ["u", "k", c]}  # noqa: E731
+    read = {
+        "op": "index",
+        "args": [
+            {
+                "op": "makearray",
+                "args": [],
+                "regions": [[[1, 1]], [[2, 2]]],
+                "values": [cell(1), cell(2)],
+            },
+            subscript,
+        ],
+    }
+
+    def faq(expr):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["k", "i"],
+            "ranges": {"k": {"from": "lev"}, "i": {"from": "comp"}},
+            "expr": expr,
+        }
+
+    lhs = faq({"op": "D", "args": [{"op": "index", "args": ["u", "k", "i"]}], "wrt": "t"})
+    return {
+        "esm": "2.6.0",
+        "metadata": {"name": "ScalarSubscript"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": 3},
+            "comp": {"kind": "interval", "size": 2},
+        },
+        "models": {
+            "P": {
+                "variables": {"u": {"type": "unknown", "shape": ["lev", "comp"], "default": 1.0}},
+                "equations": [{"lhs": lhs, "rhs": faq({"op": "*", "args": [-0.5, read]})}],
+            }
+        },
+    }
+
+
+def test_scalar_subscript_conditional_is_decided():
+    # A gather's subscript is not a scalar FAQ position, but a conditional
+    # over loop symbols and literals is one number whatever it keeps.
+    true = {"op": "true", "args": []}
+    doc = _subscript_document({"op": "ifelse", "args": [true, "i", 1]})
+    out, fired = simplify_expressions(doc)
+    rhs = out["models"]["P"]["equations"][0]["rhs"]
+    assert fired == 1
+    assert rhs["expr"]["args"][1]["args"][1] == "i"
+    # A name no enclosing node binds may be an array: kept.
+    kept = _subscript_document({"op": "ifelse", "args": [true, "i", "w"]})
+    assert simplify_expressions(kept) == (kept, 0)
+    # Outside the faq, i is not a loop symbol.
+    loose = {"op": "index", "args": ["A", {"op": "ifelse", "args": [true, "i", 1]}]}
+    assert simplify_expressions(loose) == (loose, 0)
+    # The build decides it too and gives the same derivatives.
+    results = []
+    for passes in ("simplification=off", "simplification=on"):
+        problem = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter", passes=passes)
+        record = next(r for r in problem.compiler_report.passes if r.name == "simplification")
+        assert (record.fired > 0) == (passes == "simplification=on")
+        evaluate, state, _ = _rhs_of(problem)
+        state[:] = np.arange(1.0, 1.0 + len(state))
+        results.append(evaluate(0.0, state))
+    assert np.array_equal(results[0], results[1])
+    assert np.array_equal(results[1], -0.5 * state)
+
+
+def test_lifted_contribution_uses_the_wrappers_loop_scope():
+    stencil = _op("makearray", regions=[[[1, 2]]], values=[_op("index", "x", "i")])
+    read = _op("index", "A", _op("ifelse", 1, "i", 1))
+    doc = _regression_document(_op("+", stencil, read))
+    doc["index_sets"] = {"cell": {"kind": "interval", "size": 2}}
+    doc["models"]["op"]["variables"]["A"] = {
+        "type": "parameter",
+        "shape": ["cell"],
+        "default": [2, 3],
+    }
+    problem = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter")
+    record = next(r for r in problem.compiler_report.passes if r.name == "simplification")
+    assert record.fired == 1
+    evaluate, state, _ = _rhs_of(problem)
+    assert np.array_equal(evaluate(0.0, state), state + [2, 3])
+
+
+@pytest.mark.parametrize(
+    ("gathers", "shape", "outside", "undeclared"),
+    [
+        (["i"], None, "i", None),
+        (["i"], None, "k", "k"),
+        # The lift takes its loops from the first complete gather only.
+        (["i", "j"], None, "j", "j"),
+        # A state with a shape is not lifted, so nothing binds the outer name.
+        (["i"], ["cell"], "i", "i"),
+    ],
+)
+def test_validation_binds_only_the_loops_of_the_pointwise_lift(gathers, shape, outside, undeclared):
+    total = _op("+", *(_op("index", "x", symbol) for symbol in gathers))
+    stencil = _op("makearray", regions=[[[1, 2]]], values=[total])
+    doc = _regression_document(_op("+", stencil, outside))
+    doc["index_sets"] = {"cell": {"kind": "interval", "size": 2}}
+    if shape:
+        doc["models"]["op"]["variables"]["x"]["shape"] = shape
+    if undeclared is None:
+        esm.load_string(json.dumps(doc))
+        return
+    with pytest.raises(Exception, match=f"Variable 'op.{undeclared}' referenced in equation"):
+        esm.load_string(json.dumps(doc))
+
+
+def test_lift_keeps_qualified_subscripts_visible_to_validation():
+    gather = _op("index", "x", "missing.i")
+    doc = _regression_document(_op("makearray", regions=[[[1, 2]]], values=[gather]))
+    result = esm.validate_text(json.dumps(doc))
+    assert "unresolved_scoped_ref" in {e.code for e in result.structural_errors}
+
+
+@pytest.mark.parametrize("outside", ["i", "j"])
+def test_lift_skips_gathers_of_states_without_stencils(outside):
+    total = _op("+", _op("index", "y", "j"), _op("index", "x", "i"))
+    stencil = _op("makearray", regions=[[[1, 2]]], values=[total])
+    doc = _regression_document(_op("+", stencil, outside))
+    model = doc["models"]["op"]
+    model["variables"]["y"] = {"type": "unknown", "default": 1.0}
+    model["equations"].append({"lhs": _op("D", "y", wrt="t"), "rhs": "y"})
+    if outside == "i":
+        esm.load_string(json.dumps(doc))
+    else:
+        with pytest.raises(Exception, match="Variable 'op.j' referenced in equation"):
+            esm.load_string(json.dumps(doc))
+
+
+def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
+    depth = 10
+
+    def squared_branch():
+        expr = "p"
+        for _ in range(depth):
+            expr = _op("^", expr, 2)
+        return expr
+
+    stencil = _op("makearray", regions=[[[1, 2]]], values=[_op("index", "x", "i")])
+    conditional = _op("ifelse", _op(">", "p", 0), squared_branch(), squared_branch())
+    doc = _regression_document(_op("+", stencil, conditional))
+    doc["models"]["op"]["variables"]["p"] = {"type": "parameter", "default": 1.0}
+
+    # Count field walks in typed equality so the regression is independent of timing.
+    fields = simplification.fields
+    comparisons = 0
+
+    def count_fields(node):
+        nonlocal comparisons
+        comparisons += 1
+        return fields(node)
+
+    monkeypatch.setattr(simplification, "fields", count_fields)
+    problem = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter")
+    counts = {r.name: r.fired for r in problem.compiler_report.passes}
+    assert counts["power_lowering"] == 2 * depth
+    assert counts["simplification"] == 1
+    assert comparisons == depth
+    evaluate, state, _ = _rhs_of(problem)
+    assert np.array_equal(evaluate(0.0, state), state + 1)

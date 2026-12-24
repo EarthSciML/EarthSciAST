@@ -166,7 +166,8 @@ end
 # the spellings of `k` they are; a canonical form that is refused (a non-finite
 # literal, `0/0`) is not affine. The walk then reads n-ary `+`, unary and n-ary
 # `-`, and `*` with every factor but one pinned to a single integer, in checked
-# Int64 arithmetic: an overflow is not affine.
+# Int64 arithmetic, operand by operand: an overflow of any partial sum or product
+# is not affine.
 #
 # The two halves carry different obligations, and the asymmetry is normative
 # (esm-spec §4.3.1.1 "Admitted lag"). The COEFFICIENT must be provable: without
@@ -205,6 +206,9 @@ const _AffineBounds = Union{Nothing, Tuple{Int, Int}}
 _aff_add(a::_AffineBounds, b::_AffineBounds) =
     (a === nothing || b === nothing) ? nothing :
     (Base.checked_add(a[1], b[1]), Base.checked_add(a[2], b[2]))
+_aff_sub(a::_AffineBounds, b::_AffineBounds) =
+    (a === nothing || b === nothing) ? nothing :
+    (Base.checked_sub(a[1], b[2]), Base.checked_sub(a[2], b[1]))
 _aff_neg(a::_AffineBounds) =
     a === nothing ? nothing : (Base.checked_neg(a[2]), Base.checked_neg(a[1]))
 function _aff_scale(a::_AffineBounds, k::Int)
@@ -255,7 +259,7 @@ function _recurrence_affine_walk(
         length(parts) == 1 && return (Base.checked_neg(co), _aff_neg(ko))
         for (c, k) in @view parts[2:end]
             co = Base.checked_sub(co, c)
-            ko = _aff_add(ko, _aff_neg(k))
+            ko = _aff_sub(ko, k)
         end
         return (co, ko)
     end
@@ -576,7 +580,11 @@ end
 #                          written;
 #   `:peer_unproven`     — a read of a group peer not provably strictly earlier
 #                          on frame axis `axis`;
-#   `:axes_disagree`     — two reads fold along the frame axes `axis` and `axis2`.
+#   `:axes_disagree`     — two reads fold along the frame axes `axis` and `axis2`;
+#   `:no_range`          — frame axis `axis` has no declared range;
+#   `:axis_start`, `:axis_step`, `:axis_ragged`, `:axis_derived`
+#                        — the range of the recurrence axis `axis` is not a
+#                          unit-step interval that starts at 1.
 # `target` is the variable the offending read names, `idx_names` the frame.
 struct _RecurrenceProblem
     kind::Symbol
@@ -661,6 +669,37 @@ function _recurrence_reads_verdict(
         )
     end
     return _RecurrenceAxis(axis, max_lag, lag_proven, sort!(unique(same_cell)))
+end
+
+# What is wrong with the declared `ranges` of a definition that folds along frame
+# axis `axis` (`nothing` or 0 when it folds along none), or `nothing`: every
+# output index declares a range, and the recurrence axis is a unit-step
+# ascending interval that starts at 1. What is not known here — a name no index
+# set declares, a bound or step that is not an integer yet — is not judged.
+function _recurrence_range_problem(
+        idx_names::Vector{String}, ranges, axis::Union{Nothing, Int}, index_sets::AbstractDict
+    )::Union{Nothing, _RecurrenceProblem}
+    spec(d) = ranges === nothing ? nothing : get(ranges, idx_names[d], nothing)
+    missing_range = findfirst(d -> spec(d) === nothing, eachindex(idx_names))
+    missing_range === nothing ||
+        return _RecurrenceProblem(:no_range; axis = missing_range, idx_names = idx_names)
+    (axis === nothing || axis == 0) && return nothing
+    defect = _recurrence_axis_defect(spec(axis), index_sets)
+    defect === nothing && return nothing
+    return _RecurrenceProblem(defect; axis = axis, idx_names = idx_names)
+end
+
+function _recurrence_axis_defect(spec, index_sets::AbstractDict)::Union{Nothing, Symbol}
+    if spec isa IndexSetRef
+        iset = get(index_sets, spec.from, nothing)
+        iset === nothing && return nothing
+        (iset.kind == "ragged" || !isempty(spec.of)) && return :axis_ragged
+        iset.kind == "derived" && return :axis_derived
+    elseif spec isa AbstractVector && length(spec) == 3 && spec[2] isa Integer && spec[2] != 1
+        return :axis_step
+    end
+    b = _recurrence_symbol_bounds(spec, index_sets)
+    return (b === nothing || b[1] == 1) ? nothing : :axis_start
 end
 
 # ── A group member's frame, shared by the validator and the build ───────────
@@ -795,12 +834,21 @@ function _recurrence_equation_frame(
     v isa _RecurrenceProblem && return v
     # The ranges are the frame-declaring `faq`'s: the indexed-`faq` LHS's own
     # when the LHS is that form, else the RHS aggregate's.
+    bad_range = _recurrence_range_problem(idx_names, frame_agg.ranges, v.axis, index_sets)
+    bad_range === nothing || return bad_range
     return _RecurrenceFrame(
         String(var), i, idx_names,
         _recurrence_frame_sig(idx_names, frame_agg.ranges, index_sets),
         v.axis == 0 ? nothing : v.axis, v.same_cell
     )
 end
+
+const _RECURRENCE_AXIS_DEFECTS = Dict(
+    :axis_start => "does not start at 1",
+    :axis_step => "has a step other than 1",
+    :axis_ragged => "has a ragged range, whose length depends on another index",
+    :axis_derived => "has a derived range, whose members come from data",
+)
 
 # The validator's message for problem `p` in the definition of `var`, and the
 # `recurrence_axis` detail it reports. `named` spells a variable in the prose; a
@@ -848,6 +896,17 @@ function _recurrence_problem_message(
             "values simply have not been published, a same-position read of another " *
             "variable would make the result depend on which member is evaluated first.",
             ax
+    elseif k === :no_range
+        ax = idx_names[p.axis]
+        return "axis '$ax' of the recurrence definition of '$var' has no declared range. The " *
+            "sweep's order is read off the frame's ranges, so a recurrence declares one " *
+            "for every output index (esm-spec §4.3.1.1).", ax
+    elseif haskey(_RECURRENCE_AXIS_DEFECTS, k)
+        ax = idx_names[p.axis]
+        return "the recurrence axis '$ax' of the definition of '$var' " *
+            "$(_RECURRENCE_AXIS_DEFECTS[k]). A self-read `index($written, …)` names a " *
+            "position of the array, counted from 1, so a recurrence folds along a range " *
+            "that takes 1, 2, 3, … in order (esm-spec §4.3.1.1).", ax
     end
     return "the causal self-reads of '$var' disagree on the recurrence axis: one " *
         "folds along '$(idx_names[p.axis])' and another along '$(idx_names[p.axis2])'. " *

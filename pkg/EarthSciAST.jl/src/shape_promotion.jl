@@ -237,7 +237,7 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     # intervals takes its shape from those ranges (esm-spec §6.3): each axis is
     # named by the index set of that extent the output symbol names, or else by
     # an anonymous interval index set registered here. A declared shape must
-    # agree with the ranges' extents.
+    # agree with the ranges' extents, including for mixed ranges.
     index_sets = flat.index_sets
     added = false
     for (name, rhs) in defs
@@ -250,6 +250,9 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
             _check_declared_producer_extents(name, cur, axes, index_sets)
             continue
         end
+        # Infer mixed shapes during lane lowering. Whole-domain gathers of
+        # these producers previously evaluated only the requested elements.
+        any(((_, n),) -> n isa String, axes) && continue
         names = String[]
         for (sym, n) in axes
             is = get(index_sets, sym, nothing)
@@ -336,7 +339,10 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
         target = _equation_target(eq.lhs)
         if target !== nothing && !_is_lifted(eq, flat.lifted_shapes)
             out, out_cs = _rewrite_contributions(
-                e -> _place_named_producers(e, target, get(shapes, target, String[])),
+                e -> _place_misaligned_references(
+                    _place_named_producers(e, target, get(shapes, target, String[])),
+                    target, get(shapes, target, String[]), shapes, index_sets, ew
+                ),
                 out, out_cs, false
             )
         end
@@ -438,6 +444,133 @@ function _producer_in_frame(e::OpExpr, target::String, shape::Vector{String})::O
     return reconstruct(e; output_idx = output_idx, ranges = ranges)
 end
 
+# `rhs` with each template reference it is, or holds in elementwise position,
+# put in the frame of its target `target` over `shape` when an array the
+# reference computes or reads per element does not have the index sets of
+# `shape` in that order. A reference is computed whole and then read by
+# position, so its arrays must be in the target's order already. One that is not
+# becomes a `faq` over `shape` whose body is the reference read at the cell
+# (`_reference_over`), transposed where the order differs and replicated along a
+# set the array lacks (esm-spec §4.3.4). So does one that binds an array it
+# computes to a parameter its definition reads per element. The reference stays a
+# reference. Any other whose arrays all have `shape`, and one with an array over
+# an axis that is no index set, which has no name to align by, is left as it is.
+function _place_misaligned_references(
+        rhs::ASTExpr, target::String, shape::Vector{String},
+        shapes::Dict{String, Vector{String}}, index_sets, ctx
+    )::ASTExpr
+    (isempty(shape) || !allunique(shape)) && return rhs
+    rhs isa OpExpr || return rhs
+    if rhs.op == "apply_operator"
+        spans = _computed_axes!(Vector{String}[], rhs, ctx, Dict{String, Vector{Vector{String}}}())
+        append!(spans, (shapes[n] for (n, _) in _ew_reads(rhs, shapes, ctx)))
+        filter!(!isempty, spans)
+        named(s) = allunique(s) && all(a -> haskey(index_sets, a), s)
+        (all(named, spans) && (any(!=(shape), spans) || _binds_computed_array(rhs, ctx))) ||
+            return rhs
+        for s in spans, a in s
+            a in shape || throw(
+                TreeWalkError(
+                    ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+                    "`$(rhs.name)` in the definition of '$(target)' is over index set '$(a)' " *
+                        "(index sets $(s)), which '$(target)' (shape $(shape)) is not shaped " *
+                        "over (esm-spec §4.3.4)"
+                )
+            )
+        end
+        return _reference_over(rhs, target, shape, shapes, ctx)
+    end
+    _is_elementwise_node(rhs) || return rhs
+    args = ASTExpr[
+        _place_misaligned_references(a, target, shape, shapes, index_sets, ctx) for a in rhs.args
+    ]
+    all(i -> args[i] === rhs.args[i], eachindex(args)) && return rhs
+    return reconstruct(rhs; args = args)
+end
+
+# Whether the reference `e` binds an expression that computes an array to a
+# parameter its definition reads per element.
+_binds_computed_array(e::OpExpr, ctx) = !isempty(_computed_bindings(e, ctx))
+
+function _computed_bindings(e::OpExpr, ctx)::Vector{ASTExpr}
+    r = _ew_roles(ctx, e.name)
+    (r === nothing || e.bindings === nothing) && return ASTExpr[]
+    memo = Dict{String, Vector{Vector{String}}}()
+    return ASTExpr[
+        e.bindings[k] for k in sort!(collect(keys(e.bindings))) if
+            get(r.role, k, :none) in (:value, :mixed) &&
+            !isempty(_computed_axes!(Vector{String}[], e.bindings[k], ctx, memo))
+    ]
+end
+
+# The reference `e` as a `faq` over `shape`: its body is `e` read at the cell.
+# A shaped binding is gathered there, a binding that computes an array is put over
+# `shape` and gathered there, and the build reads each array the definition
+# computes at the cell by its index sets (`_cell_read_producers`).
+function _reference_over(
+        e::OpExpr, target::String, shape::Vector{String},
+        shapes::Dict{String, Vector{String}}, ctx
+    )::OpExpr
+    placed = IdDict{ASTExpr, OpExpr}(
+        v => _computed_over(v, target, shape, shapes, ctx) for v in _computed_bindings(e, ctx)
+    )
+    loops = _fresh_loops(ASTExpr[e, values(placed)...], length(shape); ctx = ctx)
+    align = _AxisAlign(shape, shapes)
+    none = Set{String}()
+    at_cell(v) = haskey(placed, v) ?
+        OpExpr("index", ASTExpr[placed[v], (VarExpr(l) for l in loops)...]) :
+        _ew_at_cell(v, shapes, ctx, loops, align, _throw_array_shape_mismatch, none, true)
+    body = _ew_ref_at_cell(e, shapes, ctx, at_cell, none; computed = v -> haskey(placed, v))
+    return _cell_faq(body, loops, _cell_ranges(loops, shape))
+end
+
+# An expression that computes an array, as a `faq` over `shape`.
+function _computed_over(v::OpExpr, target, shape, shapes, ctx)::OpExpr
+    v.op == "apply_operator" && return _reference_over(v, target, shape, shapes, ctx)
+    over(x) = x isa OpExpr && x.op == "apply_operator" ? _reference_over(x, target, shape, shapes, ctx) :
+        x isa OpExpr && _is_elementwise_node(x) ?
+        reconstruct(x; args = ASTExpr[over(a) for a in x.args]) : x
+    return _lift_elementwise_application(over(v), shape, shapes, ctx, target)
+end
+
+# The index sets of every `faq` over named index sets that `e` computes in
+# elementwise position, through template references and their bindings, pushed to
+# `out`, each in the order the array has them. `memo` holds each template's, as
+# its body names them: a parameter that names an index set is read as the name
+# bound to it.
+function _computed_axes!(
+        out::Vector{Vector{String}}, e, ctx, memo::Dict{String, Vector{Vector{String}}}
+    )
+    e isa OpExpr || return out
+    sets = _producer_index_sets(e)
+    if sets !== nothing
+        sets in out || push!(out, sets)
+    elseif e.op == "apply_operator"
+        r = _ew_roles(ctx, e.name)
+        r === nothing && return out
+        bindings = e.bindings === nothing ? Dict{String, ASTExpr}() : e.bindings
+        inner = get(memo, String(e.name), nothing)
+        if inner === nothing
+            inner = _computed_axes!(
+                Vector{String}[], last(_ew_template(ctx, e.name)), ctx, memo
+            )
+            memo[String(e.name)] = inner
+        end
+        bound(a) = (b = get(bindings, a, nothing); b isa VarExpr ? b.name : a)
+        for s in inner
+            axes = String[bound(a) for a in s]
+            axes in out || push!(out, axes)
+        end
+        for k in sort!(collect(keys(bindings)))
+            get(r.role, k, :none) in (:value, :mixed) &&
+                _computed_axes!(out, bindings[k], ctx, memo)
+        end
+    elseif _is_elementwise_node(e)
+        foreach(a -> _computed_axes!(out, a, ctx, memo), e.args)
+    end
+    return out
+end
+
 # Whether `rhs` is already the array `shape` names: a `faq` whose output
 # indices range over exactly those index sets, in order. Its definition is the
 # promoted variable as it stands; wrapping it in a per-cell `faq` that gathers it
@@ -445,40 +578,69 @@ end
 _produces_shape(rhs::ASTExpr, shape::Vector{String}) =
     rhs isa OpExpr && _producer_index_sets(rhs) == shape
 
-# `[(output symbol, extent)…]` of a `faq` producer every one of whose output
-# indices ranges over an inline dense interval starting at 1, or `nothing`.
+# The extent of a dense one-based inline interval in either spelling.
+function _inline_axis_extent(r)
+    r isa AbstractVector && _is_const_int_range(r) || return nothing
+    (length(r) == 2 || (length(r) == 3 && r[2] == 1)) || return nothing
+    return r[1] == 1 && r[end] >= 1 ? Int(r[end]) : nothing
+end
+
+# `[(output symbol, axis)…]` of a `faq` producer with an output index over an
+# inline dense interval starting at 1, or `nothing`. The axis is that
+# interval's extent, or the name of the index set the output index ranges over.
+# A producer over index sets alone has the shape `_producer_index_sets` gives.
 function _inline_producer_axes(rhs::ASTExpr)
     (rhs isa OpExpr && (rhs::OpExpr).op in _ARRAY_PRODUCER_OPS) || return nothing
     o = rhs::OpExpr
     (o.output_idx === nothing || isempty(o.output_idx) || o.ranges === nothing) &&
         return nothing
-    axes = Tuple{String, Int}[]
+    axes = Tuple{String, Union{Int, String}}[]
+    explicit_step = false
     for x in o.output_idx
         x isa AbstractString || return nothing
         r = get(o.ranges, String(x), nothing)
-        (r isa AbstractVector && length(r) == 2 && all(v -> v isa Integer, r)) || return nothing
-        (r[1] == 1 && r[2] >= 1) || return nothing
-        push!(axes, (String(x), Int(r[2])))
+        if r isa IndexSetRef && isempty(r.of)
+            push!(axes, (String(x), r.from))
+            continue
+        end
+        n = _inline_axis_extent(r)
+        n === nothing && return nothing
+        explicit_step |= length(r) == 3
+        push!(axes, (String(x), n))
     end
-    return axes
+    # Keep existing whole-domain inference for producers over inline ranges alone.
+    explicit_step && all(((_, n),) -> n isa Int, axes) && return nothing
+    return any(((_, n),) -> n isa Int, axes) ? axes : nothing
 end
 
-# A declared shape against the inline extents of the `faq` defining it.
+# A declared shape against the static extents of the `faq` defining it.
 function _check_declared_producer_extents(
         name::String, declared::Vector{String},
-        axes::Vector{Tuple{String, Int}}, index_sets
+        axes, index_sets
     )
-    ext = Int[]
-    for d in declared
-        is = get(index_sets, d, nothing)
-        (is isa IndexSet && is.kind == "interval" && is.size !== nothing) || return nothing
-        push!(ext, is.size)
+    # A purely inline producer already checks against statically sized
+    # interval axes. Mixed producers can also name categorical axes.
+    mixed = any(((_, n),) -> n isa String, axes)
+    if !mixed && !all(s -> haskey(index_sets, s) && index_sets[s].kind == "interval", declared)
+        return nothing
     end
-    ext == Int[n for (_, n) in axes] && return nothing
+    ext = _declared_shape_extents(declared, index_sets, _EMPTY_DERIVED_EXTENTS)
+    ext === nothing && return nothing
+    produced = Int[]
+    for (_, axis) in axes
+        if axis isa String
+            resolved = _declared_shape_extents((axis,), index_sets, _EMPTY_DERIVED_EXTENTS)
+            resolved === nothing && return nothing
+            push!(produced, only(resolved))
+        else
+            push!(produced, axis)
+        end
+    end
+    ext == produced && return nothing
     throw(
         DimensionPromotionError(
             "array_shape_mismatch: '$(name)' declares shape $(declared) with extents $(ext), " *
-                "but the faq defining it ranges over extents $([n for (_, n) in axes]) " *
+                "but the faq defining it ranges over extents $(produced) " *
                 "(esm-spec §6.3: a variable defined over inline ranges takes its shape from " *
                 "them, and a declared shape must agree)"
         )

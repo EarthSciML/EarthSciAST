@@ -562,6 +562,10 @@ fn run_program(
             Instr::FaultScan { spec } => {
                 let scan = &prog.tables.fault_scans[*spec as usize];
                 let first = scan.first(&prog.tables.faults, |op, at| match (op, at) {
+                    (Operand::Const(d), Some((shape, cell))) => {
+                        prog.tables.const_data[*d as usize].values
+                            [super::ir::slab_flat(shape, cell, prog.col_major)]
+                    }
                     (Operand::Slot(s), Some((shape, cell))) => {
                         let Some(RefVal::Arr(a)) = &slots[*s as usize] else {
                             panic!("an array condition reads an array slot");
@@ -998,7 +1002,15 @@ fn resolve(
                 RefVal::Arr(a.clone())
             }
         }
+        Operand::Const(d) => RefVal::Arr(const_array(prog, *d)),
     }
+}
+
+/// Constant payload `d` as an owned array over its box.
+fn const_array(prog: &TapeProgram, d: u32) -> ArrayD<f64> {
+    let d = &prog.tables.const_data[d as usize];
+    ArrayD::from_shape_vec(IxDyn(&d.shape[..]), d.values.to_vec())
+        .expect("a constant payload matches its shape")
 }
 
 /// Resolve a gather source to an owned array.
@@ -1014,6 +1026,7 @@ fn resolve_src(
             other => panic!("gather source slot {s} is {other:?}"),
         },
         SrcRef::State(ix) => state_arrays[&prog.state_vars[*ix as usize].name].clone(),
+        SrcRef::Const(d) => const_array(prog, *d),
     }
 }
 

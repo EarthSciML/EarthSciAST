@@ -16,17 +16,13 @@ use super::lines::{decode_text, first_crlf};
 use super::skeleton::{Comp, Kind, MC, MR, Mx, decl_field, of_doc};
 use crate::document::json::Json;
 use crate::document::math::Sym;
+use crate::json_visit::pointer_token;
 
 /// A document read with its constructs: their JSON pointers and byte ranges.
 pub type Sourced = (Json, Vec<(String, Range<usize>)>);
 
 /// A document lexer with each construct's range (`lex_doc_spanned`).
 pub type LexDoc = fn(&[char]) -> Option<(Kvs, Vec<Spanned>)>;
-
-/// A JSON pointer reference token.
-fn token(s: &str) -> String {
-    s.replace('~', "~0").replace('/', "~1")
-}
 
 /// The text as the readers see it (`decodeText`), and the byte offset in
 /// `text` of each of its characters, with `text.len()` after the last.
@@ -64,7 +60,7 @@ fn entry_pointers(base: &str, math: &[MC]) -> Vec<String> {
     let mut seen: Vec<(&str, usize)> = Vec::new();
     math.iter()
         .map(|m| match m {
-            Mx::Tm(t) => format!("{base}/operators/{}", token(&t.name)),
+            Mx::Tm(t) => format!("{base}/operators/{}", pointer_token(&t.name)),
             _ => {
                 let f = m.field();
                 let i = match seen.iter_mut().find(|(g, _)| *g == f) {
@@ -117,7 +113,7 @@ pub fn read_sourced(
     let bases: Vec<String> = doc
         .comps
         .iter()
-        .map(|c: &Comp<MC>| format!("/{}/{}", comp_field(c.kind), token(&c.name)))
+        .map(|c: &Comp<MC>| format!("/{}/{}", comp_field(c.kind), pointer_token(&c.name)))
         .collect();
     let comp_ptrs: Vec<Vec<String>> = doc
         .comps
@@ -150,9 +146,9 @@ pub fn read_sourced(
                 let base = &bases[ci];
                 match it {
                     RItem::Desc(_) => vec![format!("{base}/description")],
-                    RItem::Block(k, _) => vec![format!("{base}/{}", token(k))],
+                    RItem::Block(k, _) => vec![format!("{base}/{}", pointer_token(k))],
                     RItem::Decl(d) => decl_field(doc.comps[ci].kind, d.kind)
-                        .map(|f| format!("{base}/{f}/{}", token(&d.name)))
+                        .map(|f| format!("{base}/{f}/{}", pointer_token(&d.name)))
                         .into_iter()
                         .collect(),
                     _ if math_text => {
@@ -164,7 +160,7 @@ pub fn read_sourced(
             }
             None => match it {
                 RItem::Desc(_) => vec!["/metadata/description".to_string()],
-                RItem::Block(k, _) => vec![format!("/{}", token(k))],
+                RItem::Block(k, _) => vec![format!("/{}", pointer_token(k))],
                 RItem::Tm(_) => {
                     top_texts += 1;
                     of_text(&top_ptrs, &top, top_texts - 1)

@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"math"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -185,6 +186,33 @@ func TestRecurrenceAdmittedShapes(t *testing.T) {
 					selfRead(ExprNode{Op: "-", Args: []any{"k", int64(2)}}),
 				}},
 			))),
+		},
+		{
+			// Only the running difference is bounded, not the negated operand: 2^63
+			// is no int64, while -1 - (-2^63) is. The lag is 1.
+			name: "subtraction of -2^63",
+			file: recurrenceTestFile(4, stepsAggregate(guarded(selfRead(ExprNode{Op: "-", Args: []any{
+				ExprNode{Op: "-", Args: []any{"k", int64(1)}},
+				int64(math.MinInt64), int64(1 << 62), int64(1 << 62),
+			}})))),
+		},
+		{
+			// Only the recurrence axis has to start at 1.
+			name: "an axis the recurrence does not fold along starts at 2",
+			file: recurrenceTestFileWithSets(
+				map[string]IndexSet{"steps": {Kind: "interval", Size: intPtr(4)}},
+				map[string]ModelVariable{
+					"s": {Type: VarTypeUnknown, Units: strPtr("1"), Shape: dims("steps", "steps")},
+				},
+				[]Equation{{LHS: "s", RHS: ExprNode{
+					Op: opAggregate, Args: []any{}, OutputIdx: []any{"k", "j"},
+					Ranges: map[string]any{
+						"k": []any{int64(1), int64(4)},
+						"j": []any{int64(2), int64(3)},
+					},
+					Expr: guarded(selfRead(ExprNode{Op: "-", Args: []any{"k", int64(1)}}, "j")),
+				}}},
+			),
 		},
 		{
 			// The STRADDLING row of esm-spec §4.3.1.1: `a` runs from 0, so lag = a

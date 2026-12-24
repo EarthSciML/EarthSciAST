@@ -40,7 +40,7 @@
 
 use crate::lower_expression_templates::{
     ExpressionTemplateError, collect_apply_names as compose_collect_apply_names,
-    validate_template_body_references, validate_templates,
+    reject_negative_index_set_size, validate_template_body_references, validate_templates,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
@@ -3191,6 +3191,21 @@ fn resolve_machinery_owned(
 
     // --- §9.7.6 name-collision check: no shadowing of visible names ---
     check_metaparam_collisions(&root, &top_templates, &doc_meta, &doc_isets)?;
+
+    if is_library {
+        // Without loader-API bindings the load is generic: the library's
+        // metaparameters stay open (§9.7.6), and a size that names one is not
+        // checked until it folds at a binding site.
+        let open = BTreeMap::new();
+        let env = if metaparameters.is_empty() {
+            &open
+        } else {
+            &values
+        };
+        for (name, decl) in &doc_isets {
+            reject_negative_index_set_size(name, &fold_mount_contribution(decl, env))?;
+        }
+    }
 
     // --- expression-position substitution of the closed values ---
     //

@@ -91,7 +91,7 @@ impl PayloadHashes {
     }
 }
 
-fn same_bits(a: &[f64], b: &[f64]) -> bool {
+pub(super) fn same_bits(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
@@ -130,6 +130,7 @@ impl Pool {
                 }
             }
         }
+        held.retain(|w| w.strong_count() > 0);
         held.push(Arc::downgrade(values));
         self.inserted();
         Arc::clone(values)
@@ -137,6 +138,7 @@ impl Pool {
 
     fn remember_transpose(&mut self, key: TransposeKey, source: &Payload, output: &Payload) {
         let held = self.transposed.entry(key).or_default();
+        held.retain(|t| t.output.strong_count() > 0);
         let source = Arc::downgrade(source);
         let output = Arc::downgrade(output);
         if let Some(entry) = held.iter_mut().find(|t| t.output.ptr_eq(&output)) {
@@ -203,21 +205,22 @@ pub(super) fn transposed<I: Iterator<Item = usize>>(
     }
     let key = (hashes.of(values), shape.to_vec());
     let candidates: SmallVec<[WeakPayload; 1]> = {
-        let g = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        let held = g
-            .as_ref()
-            .and_then(|pool| pool.transposed.get(&key))
-            .map_or(&[][..], Vec::as_slice);
-        if let Some(out) = held.iter().find_map(|t| {
-            t.sources
-                .iter()
-                .any(|src| std::ptr::eq(src.as_ptr(), Arc::as_ptr(values)))
-                .then(|| t.output.upgrade())
-                .flatten()
-        }) {
-            return out;
+        let mut g = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut candidates = SmallVec::new();
+        if let Some(held) = g.as_mut().and_then(|pool| pool.transposed.get_mut(&key)) {
+            held.retain(|t| t.output.strong_count() > 0);
+            if let Some(out) = held.iter().find_map(|t| {
+                t.sources
+                    .iter()
+                    .any(|src| std::ptr::eq(src.as_ptr(), Arc::as_ptr(values)))
+                    .then(|| t.output.upgrade())
+                    .flatten()
+            }) {
+                return out;
+            }
+            candidates.extend(held.iter().map(|t| t.output.clone()));
         }
-        held.iter().map(|t| t.output.clone()).collect()
+        candidates
     };
     // Compare in reversed coordinates to resolve hash collisions even if
     // the original source is gone. The lookup needs no second array copy.
@@ -324,5 +327,19 @@ mod tests {
         }
         assert_eq!(pool.since_sweep, 0);
         assert!(!pool.by_content.contains_key(&0));
+    }
+
+    #[test]
+    fn rebuilding_a_payload_replaces_dead_entries_in_both_buckets() {
+        let mut pool = Pool::default();
+        let key = (7, vec![1, 2]);
+        let source = Arc::new(vec![1.0, 2.0]);
+        for _ in 0..8 {
+            let output = pool.intern(&Arc::new(vec![1.0, 2.0]), key.0);
+            pool.remember_transpose(key.clone(), &source, &output);
+            assert_eq!(pool.by_content[&key.0].len(), 1);
+            assert_eq!(pool.transposed[&key].len(), 1);
+        }
+        assert!(pool.since_sweep < MIN_SWEEP_INTERVAL);
     }
 }

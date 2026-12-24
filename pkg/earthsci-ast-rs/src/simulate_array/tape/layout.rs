@@ -145,6 +145,7 @@ fn src_shape<'a>(prog: &'a TapeProgram, src: &SrcRef) -> &'a [usize] {
     match src {
         SrcRef::Slot(s) => &prog.tables.slots[*s as usize].shape,
         SrcRef::State(ix) => &prog.state_vars[*ix as usize].shape,
+        SrcRef::Const(d) => &prog.tables.const_data[*d as usize].shape,
     }
 }
 

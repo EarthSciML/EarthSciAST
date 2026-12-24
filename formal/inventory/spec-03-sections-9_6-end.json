@@ -622,6 +622,24 @@
       "concern": "'exact 64-bit integer arithmetic' does not say signed or unsigned, which fixes where overflow occurs; unary minus suggests signed int64 but it is not stated. Fixed editorially 2026-12-16 (Q-55)."
     },
     {
+      "id": "spec.9.7.6.index-set-size-not-negative",
+      "section": "9.7.6",
+      "quote": "The `size` of an `interval` index set, written or folded, MUST NOT be negative: a negative integer is rejected at load with `index_set_size_negative`",
+      "class": "semantic",
+      "phase": 4,
+      "area": "rewrite",
+      "note": "A concrete negative interval size is refused with index_set_size_negative in every registry a load builds; 0 is legal."
+    },
+    {
+      "id": "spec.9.7.6.index-set-size-open-not-checked",
+      "section": "9.7.6",
+      "quote": "MUST NOT be refused before it folds at a binding site",
+      "class": "semantic",
+      "phase": 4,
+      "area": "rewrite",
+      "note": "A size that still carries an open metaparameter (generic load of a library, or a mounted leaf's axis its mounting document closes) is not refused until it folds."
+    },
+    {
       "id": "spec.9.7.6.structural-field-verbatim",
       "section": "9.7.6",
       "quote": "a structural string field of an Expression node holds a *name*, not a reference to a value, and MUST be copied verbatim even when a bound metaparameter spells it exactly",

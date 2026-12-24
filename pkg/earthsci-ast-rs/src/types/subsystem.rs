@@ -2,6 +2,7 @@
 //! component and the subsystems it holds at every depth.
 
 use super::{Model, ReactionSystem};
+use crate::json_visit::pointer_token;
 use indexmap::IndexMap;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -223,7 +224,7 @@ fn push_subsystems<'a, C: HasSubsystems>(
         } else {
             format!("{scope}.{key}")
         };
-        let pointer = format!("{pointer}/subsystems/{key}");
+        let pointer = format!("{pointer}/subsystems/{}", pointer_token(key));
         out.push(ComponentVisit {
             path: path.clone(),
             pointer: pointer.clone(),
