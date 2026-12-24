@@ -15,6 +15,19 @@ open Adapter.Flatten
   unless coverBoxes [(0, 19999), (0, 99999)] strips == .exact do
     throw (IO.userError "adjacent strips should cover the rectangle")
 
+-- A full first axis and shuffled unit intervals on the second. The pinned
+-- Lean interpreter uses ~17 heartbeats per strip with buckets, 28–31 with search.
+#eval show IO Unit from do
+  for n in [2000, 20000] do
+    let cols := (List.range n).map fun k =>
+      let i := Int.ofNat ((k * 7919) % n) - 10000
+      [(-50000, 50000), (i, i)]
+    let start ← IO.getNumHeartbeats
+    unless coverBoxes [(-50000, 50000), (-10000, Int.ofNat n - 10001)] cols == .exact do
+      throw (IO.userError "shuffled columns should cover the rectangle")
+    if (← IO.getNumHeartbeats) - start > 24 * n then
+      throw (IO.userError "unit strip coverage exceeded its allocation budget")
+
 private def liftStates (states : List Lift.State) : IO Lift.Result := do
   let system : Shapes.System := {
     shapes := Std.HashMap.ofList [("a", some ["lon", "lat"]), ("b", some ["lat", "lon"])]
