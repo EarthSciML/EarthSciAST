@@ -571,7 +571,9 @@ fn body_reads(
         return;
     }
     let depth = bound.len();
-    node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
+    node.for_each_binder(Binders::SCOPE.with(Binders::GRID_INDICES), |n| {
+        bound.push(n.to_string())
+    });
     if node.op == "index" {
         node.for_each_child_keyed(&mut |key, c| {
             let subscript = key.starts_with("args/") && key != "args/0";
@@ -1907,6 +1909,19 @@ mod tests {
             crate::structural::referenced_names(&call, &r),
             HashSet::from(["A".to_string(), "k".to_string()])
         );
+    }
+
+    #[test]
+    fn makearray_binds_grid_indices_across_regions() {
+        let r = reg(json!({
+            "stencil": {"params": [], "body": {"op": "makearray", "args": [],
+                "regions": [[[1, 1]], [[2, 3]]], "values": [
+                    {"op": "index", "args": ["u", "i"]},
+                    {"op": "index", "args": ["u", {"op": "+", "args": ["i", 1]}]}
+                ]}}
+        }));
+        let reads = r.get("stencil").unwrap().reads(&r);
+        assert_eq!(reads.value_reads.iter().collect::<Vec<_>>(), ["u"]);
     }
 
     #[test]
