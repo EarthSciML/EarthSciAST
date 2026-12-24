@@ -199,7 +199,7 @@ func modelExpressionSites(model Model, prefix string) []modelExpressionSite {
 
 	for i, eq := range model.Equations {
 		visit(eq.LHS, fmt.Sprintf("equation %d", i))
-		visit(eq.RHS, fmt.Sprintf("equation %d", i))
+		visit(inLeftHandFrame(eq.LHS, eq.RHS), fmt.Sprintf("equation %d", i))
 	}
 	for _, name := range sortedKeys(model.Variables) {
 		v := model.Variables[name]
@@ -242,16 +242,18 @@ func modelExpressionSites(model Model, prefix string) []modelExpressionSite {
 
 // referencesVariable reports whether an expression reads `name`.
 //
-// Recursion is delegated to FreeVariables, which routes through the shared
-// field-preserving walker, so EVERY expression-bearing field is covered —
-// aggregate `expr`/`filter`, integral bounds, `makearray` values, and the
-// rest — not just `args`.
+// Recursion is delegated to collectUnboundNames, so EVERY expression-bearing
+// field is covered — aggregate `expr`/`filter`, integral bounds, `makearray`
+// values, and the rest — not just `args`, and a loop symbol is no read of the
+// variable it hides (esm-spec §4.3).
 //
 // A SCOPED reference like "Model.Sub.var" references the variable when one of
 // its dot-separated segments matches exactly; substring matching would falsely
 // match "x" against "prefix.xy".
 func referencesVariable(expr Expression, name string) bool {
-	for free := range FreeVariables(expr) {
+	names := map[string]bool{}
+	collectUnboundNames(expr, nil, names)
+	for free := range names {
 		if free == name {
 			return true
 		}
