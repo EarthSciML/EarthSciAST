@@ -2637,7 +2637,8 @@ function _rrt_region_reads(ma, sets, arrays; subs = ["i_" * s for (s, _) in sets
                 k = findfirst(s -> n == "__lane_" * s, S)
                 k === nothing || return Float64(cell[S[k]])
                 startswith(n, "__lane_in_") && return gathered[parse(Int, n[11:end])]
-                return get1(known[n], subs)
+                # Not gathered ahead, so a read out of range raises.
+                return Float64(known[n][subs...])
             end
             e.op == "ifelse" && return ev(e.args[1]) != 0 ? ev(e.args[2]) : ev(e.args[3])
             e.op == "and" && return Float64(all(a -> ev(a) != 0, e.args))
@@ -2827,6 +2828,137 @@ end
     cells = [[(i, i), (j, j)] for i in 1:20 for j in 1:20]
     owners, _ = RRT._lane_region_owners(cells, coords(20, 20))
     @test owners == [20 * (i - 1) + j for i in 1:20, j in 1:20]
+end
+
+@testset "lanes refuse a makearray with a region bound not known at build" begin
+    for bound in (_v("m"), _op("+", _v("m"), _n(1.0)))
+        ma = RRT.OpExpr(
+            "makearray", RRT.ASTExpr[]; regions = [Vector{Any}[Any[1, 6]], Vector{Any}[Any[3, bound]]],
+            values = RRT.ASTExpr[_n(1.0), _n(2.0)]
+        )
+        err = try
+            _rrt_region_reads(ma, ("x" => 6,), Dict{String, Any}())
+        catch e
+            e
+        end
+        @test err isa RRT.EarthSciASTError && err.code == "compiler_refused_rule"
+        @test occursin("a makearray has a symbolic region bound", sprint(showerror, err))
+    end
+end
+
+# A lane raises for a read out of range that its cell takes, and only then, as
+# the whole domain does: under a plain guard, in a region of a makearray however
+# many branches its regions make, and in an arrayed observed, which a consumer's
+# guard does not protect.
+@testset "lanes: a read out of range raises where it is taken ($name)" for (name, branches, write) in (
+        ("no makearray", 0, :guard), ("template argument", 0, :template),
+        ("2 branches", 2, :guard), ("8 branches", 8, :guard), ("9 branches", 9, :guard), ("12 branches", 12, :guard),
+        ("one branch for all regions", 12, :alike), ("arrayed observed, 2 branches", 2, :observed),
+        ("arrayed observed, 12 branches", 12, :observed),
+    )
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    n = 24
+    jr = Dict("j" => Dict("from" => "x"))
+    guard(x) = op("ifelse", op(">", ix("u", "j"), 0), x, 7.0)
+    beyond = ix("q", op("+", "j", 1))
+    body = if branches == 0
+        write === :template ? guard(Dict("op" => "apply_operator", "args" => Any[], "name" => "twice", "bindings" => Dict("x" => beyond))) :
+            guard(beyond)
+    else
+        w = n ÷ branches
+        last_value(m) = write === :alike ? guard(op("*", Float64(m), ix("q", op("+", "j", m == branches ? 1 : 0)))) :
+            m == branches ? guard(beyond) : foldl((e, _) -> op("+", op("*", e, 2.0), "t"), 1:m; init = ix("q", "j"))
+        ix(
+            Dict(
+                "op" => "makearray", "args" => Any[],
+                "regions" => [Any[Any[(m - 1) * w + 1, m == branches ? n : m * w]] for m in 1:branches],
+                "values" => [last_value(m) for m in 1:branches]
+            ), "j"
+        )
+    end
+    vars = Dict{String, Any}(
+        "u" => _rrt_st(["x"]),
+        "q" => Dict("type" => "parameter", "units" => "1", "shape" => ["x"], "default" => [10.0 + i for i in 1:n])
+    )
+    D(e) = Dict(
+        "lhs" => faq(["j"], jr, Dict("op" => "D", "args" => Any[ix("u", "j")], "wrt" => "t")), "rhs" => faq(["j"], jr, e)
+    )
+    eqs = Any[D(body)]
+    if write === :observed
+        vars["F"] = Dict("type" => "unknown", "units" => "1", "shape" => ["x"])
+        eqs = Any[
+            Dict("lhs" => "F", "rhs" => faq(["j"], jr, op("*", "t", body))),
+            D(op("ifelse", op("<", ix("u", "j"), 0), ix("F", "j"), 3.0)),
+        ]
+    end
+    model = Dict{String, Any}("variables" => vars, "equations" => eqs)
+    write === :template && (
+        model["operators"] = Dict("twice" => Dict("params" => ["x"], "body" => op("*", 2.0, "x")))
+    )
+    doc = Dict(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "laneoob", "authors" => ["test"]),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => n)), "models" => Dict("M" => model)
+    )
+    path = joinpath(mktempdir(), "laneoob.esm")
+    Base.write(path, EarthSciAST.JSON3.write(doc))
+    prob = esm_problem(path, (0.0, 1.0))
+    prog = rhs_program(prob)
+    code(f) = try
+        f()
+        ""
+    catch e
+        e isa RRT.TreeWalkError || rethrow()
+        e.code
+    end
+    whole(u) = (du = fill(NaN, n); rhs!(du, prog, rhs_workspace(prog), u, Float64[], prob.p, 0.5, default_forcing_set(prog)); du)
+    on, off = fill(1.0, n), fill(-1.0, n)
+    # Every cell but the last takes the guarded value; the last does not.
+    most = [on[1:(n - 1)]; -1.0]
+    @test code(() -> whole(on)) == "E_TREEWALK_CONSTARRAY_OOB"
+    for C in (1, 4), gathered in (false, true)
+        lp = lanes(prog, :cells, ["x"]; chunk = C)
+        ws, fs = rhs_workspace(lp), default_forcing_set(lp)
+        function lane(u, cs)
+            m = length(cs)
+            du, cells = fill(NaN, m), Int32.(reshape(cs, 1, m))
+            inputs = fs
+            if gathered
+                inputs = lane_inputs(lp, m)
+                gather_lane_inputs!(inputs, lp, prob.p, 0.5, fs, cells, m)
+            end
+            rhs!(du, lp, ws, u[cs], Float64[], prob.p, 0.5, inputs, cells, m)
+            return du
+        end
+        for u in (off, most)
+            @test isequal(lane(u, 1:n), whole(u))
+        end
+        @test isequal(lane(on, 1:(n - 1)), whole(most)[1:(n - 1)])
+        @test code(() -> lane(on, [n])) == "E_TREEWALK_CONSTARRAY_OOB"
+        @test code(() -> lane(on, [1, n, 2])) == "E_TREEWALK_CONSTARRAY_OOB"
+        # The raise leaves the workspace usable.
+        @test isequal(lane(off, 1:n), whole(off))
+    end
+end
+
+# A read that stays in range at the cells of its own region is still gathered
+# ahead of the program, though it would leave its array at the other cells.
+@testset "lanes: a region's in-range read is gathered ahead" begin
+    shifted(k) = _op("index", _v("q"), _op("+", _v("i_x"), RRT.IntExpr(k)))
+    ma(vals) = RRT.OpExpr(
+        "makearray", RRT.ASTExpr[];
+        regions = [Vector{Any}[Any[2, 5]], Vector{Any}[Any[1, 1]], Vector{Any}[Any[6, 6]]], values = RRT.ASTExpr[vals...]
+    )
+    q = Dict{String, Any}("q" => [1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
+    at = _rrt_region_reads(ma((_op("-", shifted(1), shifted(-1)), shifted(1), shifted(-1))), ("x" => 6,), q)
+    @test [at(Dict("x" => i))[1] for i in 1:6] == [2.0, 3.0, 6.0, 12.0, 24.0, 16.0]
+    bounds(e, cells) = RRT._lane_subscript_bounds(e, cells, Dict("m" => 3), Dict("k" => [4, 2, 9]))
+    j = Dict("j" => 2:5)
+    @test bounds(_op("-", _v("m"), _op("*", _v("j"), RRT.IntExpr(-2))), j) == (7, 13)
+    @test bounds(_op("max", _op("min", _v("j"), RRT.IntExpr(4)), RRT.IntExpr(3)), j) == (3, 4)
+    @test bounds(_op("index", _v("k"), _v("j")), j) == (2, 9)
+    half = _op("/", _v("j"), RRT.IntExpr(2))
+    @test bounds(_op("floor", half), j) == (1, 2) && bounds(_op("ceil", half), j) == (1, 3)
+    @test bounds(half, j) === nothing
 end
 
 # A number that counts the arithmetic done on it.
