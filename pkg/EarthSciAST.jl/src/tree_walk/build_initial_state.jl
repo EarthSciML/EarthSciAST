@@ -143,7 +143,6 @@ function _ic_plan(
                 )
                 if eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in observed
         ]
-        eqs = _resolve_index_set_ranges(eqs, index_sets, derived_extents, factor_scope)
         d = Dict{String, ASTExpr}()
         for eq in eqs
             n = (eq.lhs::VarExpr).name
@@ -190,8 +189,6 @@ function _ic_plan(
     for (_, r) in rhss
         union!(reads, _referenced_var_names(r))
     end
-    arrayvars = nothing    # built on first need, with `var_shapes`
-    var_shapes = nothing
     elementwise = Set{String}()    # the array observeds lifted below
     scope = _AxisScope(model, isempty(order) ? Dict{String, ASTExpr}() : defs(); index_sets, derived_extents)
     for n in order
@@ -225,18 +222,11 @@ function _ic_plan(
             end
             if _is_elementwise_array_def(def, model.variables, elementwise_source, scope)
                 push!(elementwise, n)
-                if arrayvars === nothing
-                    arrayvars = Set{String}(m for (m, w) in model.variables if _is_array_shape(w.shape))
-                    var_shapes = Dict{String, Vector{String}}(
-                        m => String[String(s) for s in w.shape]
-                            for (m, w) in model.variables if w.shape !== nothing
-                    )
-                end
-                def = _lift_to_faq(
-                    def, String[String(s) for s in v.shape], arrayvars, var_shapes; bounds = exts
-                )
+                def = _lift_elementwise_array_def(n, def, v.shape, scope)
             end
         end
+        # Keep named axes until the lift has aligned the operands.
+        def = _resolve_isr(def, index_sets, derived_extents, factor_scope)
         push!(steps, (n, _ic_bind_start_time(def), exts))
     end
     arrays = Dict{String, Any}(k => base_arrays[k] for k in reads if haskey(base_arrays, k))

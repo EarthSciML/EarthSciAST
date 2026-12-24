@@ -17,16 +17,17 @@ struct _AxisScope
     index_sets::AbstractDict
     derived_extents::AbstractDict
     sizes::Dict{String, Vector{Int}}
+    lower_bounds::Dict{String, Vector{Int}}
     anonymous::Set{String}
     memo::Dict{String, Union{Nothing, Vector{_Axis}}}
 end
 
 _AxisScope(
     model, defs; index_sets = nothing, derived_extents = _EMPTY_DERIVED_EXTENTS,
-    sizes = Dict{String, Vector{Int}}()
+    sizes = Dict{String, Vector{Int}}(), lower_bounds = Dict{String, Vector{Int}}()
 ) = _AxisScope(
     model, defs, something(index_sets, OrderedDict{String, IndexSet}()), derived_extents, sizes,
-    _anonymous_axis_sets(model), Dict{String, Union{Nothing, Vector{_Axis}}}()
+    lower_bounds, _anonymous_axis_sets(model), Dict{String, Union{Nothing, Vector{_Axis}}}()
 )
 
 # The index sets registered for the axes of a definition over inline intervals

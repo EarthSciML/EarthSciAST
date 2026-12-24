@@ -612,7 +612,15 @@ function _lift_elementwise_array_def(name::String, rhs::ASTExpr, shape, w::_Axis
         )
         subs = _operand_subscripts(w, axes, sh, idx)
         subs isa String && _refuse_operand(ERROR_CODES.ARRAY_SHAPE_MISMATCH, name, sh, x, subs)
-        x isa VarExpr && !(x.name in reads) && push!(reads, x.name)
+        if x isa VarExpr
+            x.name in reads || push!(reads, x.name)
+            lo = get(w.lower_bounds, x.name, nothing)
+            if lo !== nothing
+                for d in eachindex(subs)
+                    subs[d] = _shift_index_position(subs[d], lo[d] - 1)
+                end
+            end
+        end
         return OpExpr("index", ASTExpr[x, subs...])
     end
     body = lift(rhs)
@@ -738,6 +746,7 @@ function _fold_elementwise_array_observeds(
     )
     sources = Set{String}()
     sizes = copy(supplied)
+    lower_bounds = Dict{String, Vector{Int}}()
     if !isempty(inferred_states)
         for eq in equations
             eq.lhs isa VarExpr && is_array_obs(eq.lhs.name) &&
@@ -758,7 +767,8 @@ function _fold_elementwise_array_observeds(
         for (n, cs) in cells
             isempty(cs) && continue
             lo, hi = _cellset_bbox(cs)
-            all(==(1), lo) && (sizes[n] = collect(Int, hi))
+            sizes[n] = hi .- lo .+ 1
+            lower_bounds[n] = lo
         end
         equations = map(equations) do eq
             lhs, rhs = eq.lhs, eq.rhs
@@ -783,7 +793,7 @@ function _fold_elementwise_array_observeds(
         end
     end
     # What fixes the axes of the definitions' operands.
-    scope = _AxisScope(model, defs; index_sets, derived_extents = derived_set_extents, sizes)
+    scope = _AxisScope(model, defs; index_sets, derived_extents = derived_set_extents, sizes, lower_bounds)
     live_aliases = _live_array_alias_sources(model, defs, observed_here, live_array_names)
     function live_alias_expr(name)
         source = live_aliases[name]

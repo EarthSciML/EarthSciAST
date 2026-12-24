@@ -82,6 +82,28 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         rate = [Dict("lhs" => jfaq(jD(jidx("w", "i")), ["i"], ranges), "rhs" => jfaq(jop("*", 0.0, jidx("q", "i")), ["i"], ranges))]
         @test du("w", N; vars = state, eqs = rate) == fill(3.0, 4)
     end
+    @testset "offset state positions" begin
+        ranges = Dict("i" => [5, 8])
+        rate = Dict("lhs" => jfaq(jD(jidx("w", "i")), ["i"], ranges),
+            "rhs" => jfaq(jop("*", 0.0, "i"), ["i"], ranges))
+        state = Dict("w" => Dict("type" => "unknown", "default" => 1.0))
+        b = EarthSciAST.Internal.build(_eoa_doc("w", N; vars = state, eqs = [rate]); compiler)
+        for i in 5:8
+            b.u0[b.var_map["M.w[$i]"]] = i
+        end
+        out = similar(b.u0)
+        b.f!(out, b.u0, b.p, 0.0)
+        @test [out[b.var_map["M.u[$k]"]] for k in 1:4] == 2 .* (5:8)
+    end
+    @testset "initial conditions use the same operand positions" begin
+        ic = Dict("lhs" => jop("ic", "u"), "rhs" => "a")
+        over = jfaq("p", ["p"], Dict("p" => [1, 4]))
+        lev = jfaq("j", ["j"], Dict("j" => _EOA_IS["j"]))
+        operand = jop("+", _eoa_lit([7.0]), over, lev)
+        b = EarthSciAST.Internal.build(_eoa_doc(operand, NL; eqs = [ic]); compiler)
+        @test [b.u0[b.var_map["M.u[$i,$j]"]] for i in 1:4, j in 1:3] ==
+            [2 * (7 + i + j) for i in 1:4, j in 1:3]
+    end
     @testset "named axes" begin
         @test du("q", NL) == repeat(col, 1, 3)
         @test du(jfaq(jidx("s", "k", "j"), ["j", "k"], _EOA_IS), NL) == [2 * (10.0 * i + j) for i in 1:4, j in 1:3]
@@ -154,5 +176,29 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
             end
             @test err !== nothing && occursin(code, err)
         end
+    end
+end
+
+@testset "one state reduction per broadcast" begin
+    has_exp(node) = node.op === :exp || any(has_exp, node.children)
+    for n in (8, 32)
+        nodes = Dict("i" => Dict("from" => "nodes"))
+        total = jfaq(jop("exp", jidx("u", "i")), [], nodes)
+        vars = Dict(
+            "u" => Dict("type" => "unknown", "shape" => ["nodes"], "default" => 0.5),
+            "a" => Dict("type" => "unknown", "shape" => ["nodes"])
+        )
+        eqs = [
+            Dict("lhs" => "a", "rhs" => total),
+            Dict("lhs" => jfaq(jD(jidx("u", "i")), ["i"], nodes),
+                "rhs" => jfaq(jidx("a", "i"), ["i"], nodes)),
+        ]
+        doc = jdoc(vars, eqs; index_sets = Dict("nodes" => Dict("kind" => "interval", "size" => n)))
+        b = EarthSciAST.Internal.build(doc; compiler = :interpreter)
+        du = similar(b.u0)
+        b.f!(du, b.u0, b.p, 0.0)
+        @test du ≈ fill(n * exp(0.5), n)
+        fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
+        @test count(has_exp, fills) == 1
     end
 end
