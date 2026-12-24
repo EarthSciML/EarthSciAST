@@ -629,7 +629,7 @@ function _ws_factory(
 end
 
 # The forcing slot buffers of `pa` (a build's buffer registry), in slot order.
-_slot_buffers(slots::Vector{ForcingSlot}, pa) = Array{Float64}[pa[s.name] for s in slots]
+_slot_buffers(slots::Vector{ForcingSlot}, pa) = Array{Float64}[_as_type(Array{Float64}, pa[s.name]) for s in slots]
 
 struct _InstCtx
     threads::Int     # the workspace's thread budget, at most `Threads.nthreads()`

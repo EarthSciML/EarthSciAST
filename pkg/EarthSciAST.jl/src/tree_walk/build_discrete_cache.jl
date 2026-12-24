@@ -245,7 +245,7 @@ function _build_discrete_materializer!(
             )
         end
         dims = isempty(rngs) ? Int[1] : Int[length(r) for r in rngs]
-        cache = zeros(Float64, dims...)
+        cache = zeros(Float64, dims...)::Array{Float64}
         caches[name] = cache
         flat = vec(cache)
         cs.pgather[name] = _PGatherArray(flat, collect(size(cache)), true)

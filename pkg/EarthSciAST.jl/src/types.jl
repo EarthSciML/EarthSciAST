@@ -1538,23 +1538,20 @@ struct SubsystemRef <: SubsystemNode
     url_substitutions::Any
     lift_over::Union{Nothing, Vector{String}}
 end
+_def_new_typed(SubsystemRef)
 
 SubsystemRef(
     ref::AbstractString, bindings::AbstractDict, injected::AbstractVector,
     index_set_rename::Union{Nothing, AbstractDict}, url_substitutions = nothing
-) = SubsystemRef(
-    String(ref), Dict{String, Int}(string(k) => Int(v) for (k, v) in bindings),
+) = _new_typed(
+    SubsystemRef, String(ref), Dict{String, Int}(string(k) => Int(v) for (k, v) in bindings),
     Any[e for e in injected],
     index_set_rename === nothing ? nothing : OrderedDict{String, String}(index_set_rename),
     url_substitutions, nothing
 )
 
 SubsystemRef(ref::AbstractString, bindings::AbstractDict, injected::AbstractVector) =
-    SubsystemRef(
-    String(ref),
-    Dict{String, Int}(string(k) => Int(v) for (k, v) in bindings),
-    Any[e for e in injected], nothing, nothing
-)
+    SubsystemRef(ref, bindings, injected, nothing)
 SubsystemRef(ref::AbstractString, bindings::AbstractDict) =
     SubsystemRef(
     String(ref),

@@ -747,7 +747,7 @@ _callback_set(cbs) = throw(
 )
 
 _compose_callbacks(cbs::AbstractVector) =
-    isempty(cbs) ? nothing : length(cbs) == 1 ? cbs[1] : _callback_set(cbs)
+    isempty(cbs) ? nothing : length(cbs) == 1 ? cbs[1] : _dynamic(_callback_set, cbs)
 
 # --------------------------------------------------------------------------- #
 # The compiler-built backend seam (API_SPEC §5.8).
@@ -956,6 +956,8 @@ struct EsmProblem
     stripped::Any
 end
 
+_def_new_typed(EsmProblem)
+
 # The keyword constructor every construction site uses, so a field added to
 # the struct is an error at each site rather than a shifted argument.
 EsmProblem(;
@@ -964,8 +966,8 @@ EsmProblem(;
     n_equations, buffer_time, dirty = Ref(false), output_meta, run_file,
     param_classes, build, callback, tstops, save_everystep, sinks, lifecycle_sinks,
     symcache = Ref{Any}(nothing), merged_renames, ic_restart = nothing, stripped = nothing
-) = EsmProblem(
-    f!, u0, tspan, p, var_map, param_buffers, discrete_providers, dm, n_equations,
+) = _new_typed(
+    EsmProblem, f!, u0, tspan, p, var_map, param_buffers, discrete_providers, dm, n_equations,
     buffer_time, dirty, output_meta, run_file, param_classes, build, callback, tstops,
     save_everystep, sinks, lifecycle_sinks, symcache, merged_renames, ic_restart, stripped
 )

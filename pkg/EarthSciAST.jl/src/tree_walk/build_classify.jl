@@ -821,7 +821,7 @@ function _collect_const_obs_arrays(
             defn !== nothing && _is_array_shape(v.shape) &&
                 _is_const_op(defn)
         ) || continue
-        const_obs_arrays[name] = _constant_array_values(_constant_operand(defn)::OpExpr)
+        const_obs_arrays[name] = _as_type(Array{Float64}, _constant_array_values(_constant_operand(defn)::OpExpr))
         push!(const_obs_vars, name)
     end
     if register_coord_buffers
@@ -832,7 +832,7 @@ function _collect_const_obs_arrays(
                     haskey(const_arrays, name) && !(name in const_obs_vars) &&
                     !_is_const_op(defn)
             ) || continue
-            const_obs_arrays[name] = Array{Float64}(const_arrays[name])
+            const_obs_arrays[name] = _float64_array(const_arrays[name])
             push!(const_obs_vars, name)
         end
     end
@@ -877,7 +877,7 @@ function _register_bare_alias_arrays!(
             if haskey(const_obs_arrays, tgt)
                 return const_obs_arrays[tgt], declared(tgt)
             elseif haskey(const_arrays, tgt)
-                return Array{Float64}(const_arrays[tgt]), declared(tgt)
+                return _float64_array(const_arrays[tgt]), declared(tgt)
             elseif get(obs_defs, tgt, nothing) !== nothing && _is_const_op(obs_defs[tgt])
                 return _constant_array_values(_constant_operand(obs_defs[tgt])::OpExpr), declared(tgt)
             end
@@ -915,7 +915,7 @@ function _register_bare_alias_arrays!(
         ) || continue
         r = resolve(rhs, 0)
         r === nothing && continue
-        const_obs_arrays[name] = _alias_in_own_axes(r[1], v.shape, r[2])
+        const_obs_arrays[name] = _as_type(Array{Float64}, _alias_in_own_axes(r[1], v.shape, r[2]))
         push!(const_obs_vars, name)
         # A folded transpose is already available to every reader as a const array.
         delete!(array_inline_vars, name)
@@ -929,12 +929,12 @@ end
 # immaterial). Anything that is not one permutation of the same named axes
 # keeps its layout.
 function _alias_in_own_axes(arr::AbstractArray, own, src)
-    (own === nothing || src === nothing) && return Array{Float64}(arr)
+    (own === nothing || src === nothing) && return _float64_array(arr)
     own_axes, src_axes = String[string(a) for a in own], String[string(a) for a in src]
     (
         own_axes != src_axes && length(own_axes) == ndims(arr) && allunique(own_axes) &&
             sort(own_axes) == sort(src_axes)
-    ) || return Array{Float64}(arr)
+    ) || return _float64_array(arr)
     return permutedims(arr, [findfirst(==(a), src_axes) for a in own_axes])
 end
 

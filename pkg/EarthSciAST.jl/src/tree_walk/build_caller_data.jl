@@ -306,7 +306,7 @@ function _expand_inline_array_ics(
             )
         )
         _check_inline_shape(name, v, var.shape, index_sets, "initial_conditions")
-        vals = Array{Float64}(undef, size(v))
+        vals = Array{Float64}(undef, size(v))::Array{Float64}
         for I in CartesianIndices(v)
             vals[I] = Float64(v[I])
         end

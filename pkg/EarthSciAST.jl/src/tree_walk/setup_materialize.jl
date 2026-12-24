@@ -364,7 +364,7 @@ function _setup_env_split(env::AbstractDict)
         if v isa AbstractArray{Float64}
             ca[ks] = v
         elseif v isa AbstractArray && eltype(v) <: Real
-            ca[ks] = Array{Float64}(v)
+            ca[ks] = _float64_array(v)
         elseif v isa Real
             params[ks] = Float64(v)
         end
@@ -411,7 +411,7 @@ function _materialize_setup_wholearray(
                 "reshape source has $(length(src)) elements but target shape needs $(prod(exts))"
             )
         )
-        return reshape(Array{Float64}(src), exts...)   # column-major, numpy-parity
+        return reshape(_float64_array(src), exts...)   # column-major, numpy-parity
     end
     ca, params = _setup_env_split(env)
     # The compiled form: the stencil filled through the right-hand-side cascade

@@ -329,7 +329,7 @@ function _join_key_positions(
                 )
                 lengths = _constant_array_values(literal)
             end
-            return collect(1:round(Int, maximum(lengths; init = 0)))
+            return collect(1:(_dynamic(a -> round(Int, maximum(a; init = 0)), lengths)::Int))
         else
             throw(
                 TreeWalkError(
@@ -759,7 +759,12 @@ function _resolve_join_gates_for(
                     rkey, ranges, index_sets,
                     sym_to_set, vi_maps, const_arrays, var_shapes, obs_defs, pick_r, order, derived_extents
                 )
-                push!(resolved, (sym_l, sym_r, pos_l, pos_r, vals_l, vals_r))
+                push!(
+                    resolved, (
+                        sym_l, sym_r, _as_type(Vector{Int}, pos_l), _as_type(Vector{Int}, pos_r),
+                        _as_type(Vector{Any}, vals_l), _as_type(Vector{Any}, vals_r),
+                    )
+                )
             end
             indexed = Set{Tuple{String, String}}()
             coded = [_encode_join_keys(r[5], r[6]) for r in resolved]

@@ -862,7 +862,7 @@ function _publish_build_time!(
     )
     for (k, arr) in parts.geom_setup_arrays
         # Published by reference, as the const arrays are.
-        products.setup_arrays[String(k)] = arr isa Array{Float64} ? arr : Array{Float64}(arr)
+        products.setup_arrays[String(k)] = arr isa Array{Float64} ? arr : _float64_array(arr)
     end
     for (k, arr) in const_registry
         products.const_arrays[String(k)] = arr
