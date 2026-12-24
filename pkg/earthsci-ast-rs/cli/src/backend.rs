@@ -113,10 +113,13 @@ pub fn choose(
         },
     };
     if !available().contains(&name) {
-        return Err(format!(
-            "backend {name:?} is not in this build of `esm`: rebuild with \
-             `--features {name}`"
-        ));
+        return Err(if name == "integrator" {
+            "the `integrator` backend is unavailable in this release of `esm`".into()
+        } else {
+            format!(
+                "backend {name:?} is not in this build of `esm`: rebuild with `--features {name}`"
+            )
+        });
     }
     if name == "diffsol" && !integrator.is_empty() {
         return Err(
@@ -141,7 +144,7 @@ pub fn select(
         None => Err(
             "this document has differential equations to integrate, and \
                      this build of `esm` has no time integrator: rebuild with \
-                     `--features diffsol` or `--features integrator`"
+                     `--features diffsol`"
                 .into(),
         ),
         #[cfg(feature = "diffsol")]

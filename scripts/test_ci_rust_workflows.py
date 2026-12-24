@@ -282,6 +282,16 @@ class RustWorkflows(unittest.TestCase):
         self.assertIn("wasm", features.get("default", []))
         self.assertIn("earthsci-ast/wasm", features["wasm"])
 
+    def test_cli_release_omits_the_integrator_feature(self):
+        manifest = ROOT / "pkg/earthsci-ast-rs/cli/Cargo.toml"
+        metadata = subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]
+        )
+        cli = next(p for p in json.loads(metadata)["packages"] if p["name"] == "earthsci-ast-cli")
+        self.assertNotIn("integrator", cli["features"])
+        lint = yaml.safe_load((WORKFLOWS / "lint.yml").read_text())["jobs"]["lint"]
+        self.assertNotIn("--features integrator", lint["with"]["rust-clippy"])
+
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
         suite = self.step(steps, "Run WASM test suite")
