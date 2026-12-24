@@ -693,6 +693,34 @@ impl Zero {
     }
 }
 
+/// Source base offset and strides in output axis order.
+#[inline]
+pub(super) fn gather_strides(plan: &GatherPlan, strides: &[i64]) -> (i64, DimI) {
+    // 1. Reduce fixed axes: advance the base pointer, keep the rest ascending
+    //    (fixed_desc is sorted descending, but we rebuild by skipping).
+    let mut base = 0;
+    let mut fixed_mask = [false; 16];
+    for &(d, i0) in &plan.fixed_desc {
+        fixed_mask[d] = true;
+        base += strides[d] * i0 as i64;
+    }
+    let reduced: DimI = (0..strides.len())
+        .filter(|d| !fixed_mask[*d])
+        .map(|d| strides[d])
+        .collect();
+    // 2. Permute the mapped source axes into output order; broadcast axes get
+    //    stride 0 (`insert_axis` + `broadcast`).
+    let mut eff = DimI::from_elem(0, plan.shape.len());
+    let mut mpos = 0usize;
+    for a in 0..plan.shape.len() {
+        if plan.mapped[a] {
+            eff[a] = reduced[plan.perm[mpos]];
+            mpos += 1;
+        }
+    }
+    (base, eff)
+}
+
 /// [`exec_gather`] with each segment block moved by `copy(dst, dst
 /// strides, src, src strides, block shape)`, after zeroing as `zero` says.
 ///
@@ -713,28 +741,8 @@ pub(super) unsafe fn gather_with(
         "gather source shape mismatch"
     );
     let out_ndim = plan.shape.len();
-    // 1. Reduce fixed axes: advance the base pointer, keep the rest ascending
-    //    (fixed_desc is sorted descending, but we rebuild by skipping).
-    let mut base = src.ptr;
-    let mut fixed_mask = [false; 16];
-    for &(d, i0) in &plan.fixed_desc {
-        fixed_mask[d] = true;
-        base = unsafe { base.offset((src.strides[d] * i0 as i64) as isize) };
-    }
-    let reduced: DimI = (0..src.shape.len())
-        .filter(|d| !fixed_mask[*d])
-        .map(|d| src.strides[d])
-        .collect();
-    // 2. Permute the mapped source axes into output order; broadcast axes get
-    //    stride 0 (`insert_axis` + `broadcast`).
-    let mut eff = DimI::from_elem(0, out_ndim);
-    let mut mpos = 0usize;
-    for a in 0..out_ndim {
-        if plan.mapped[a] {
-            eff[a] = reduced[plan.perm[mpos]];
-            mpos += 1;
-        }
-    }
+    let (offset, eff) = gather_strides(plan, src.strides);
+    let base = unsafe { src.ptr.offset(offset as isize) };
     // 3. Ghost fill: `+0.0` (ArrayD::zeros semantics) on every element the
     //    segment schedule leaves uncovered — skipped when it provably
     //    overwrites every element.

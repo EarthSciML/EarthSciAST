@@ -613,7 +613,6 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
     let prog = env.prog;
     while exec.peers.len() + 1 < plan.ways {
         exec.peers.push(Scratch {
-            fregs: vec![0.0; exec.scratch.fregs.len()],
             fscratch: super::fused::FusedScratch::for_peer(prog),
             asm_parts: Vec::new(),
             funcs: Vec::new(),
