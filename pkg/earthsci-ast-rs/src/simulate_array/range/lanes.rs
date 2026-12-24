@@ -837,6 +837,8 @@ struct Rewriter<'a> {
     /// Reads the gather program makes only to raise where the whole domain
     /// does ([`Rewriter::read_ahead`]).
     checks: Reads,
+    /// Guarded reads that can fault and must stay in the lane expression.
+    guarded_faults: usize,
     /// The cells the values of the makearray being read may still be evaluated
     /// at to prove their reads in range.
     region_cells: std::cell::Cell<usize>,
@@ -2932,6 +2934,7 @@ fn rewrite(
         references: HashMap::new(),
         const_scope: &compiled.const_scope,
         checks: Reads::default(),
+        guarded_faults: 0,
         region_cells: std::cell::Cell::new(regions::REGION_CELLS_MAX),
         lookups: 0,
         input_ranges: Vec::new(),

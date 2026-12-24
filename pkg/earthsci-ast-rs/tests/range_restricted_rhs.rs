@@ -3446,6 +3446,28 @@ fn a_lane_raises_where_the_whole_domain_does() {
             true,
         ),
         (
+            "guarded and overwritten whole by many".into(),
+            split(
+                std::iter::once((
+                    1,
+                    24,
+                    op(
+                        "ifelse",
+                        vec![
+                            op(">", vec![ix("u", vec![json!("p")]), json!(0)]),
+                            far(1),
+                            json!(0),
+                        ],
+                    ),
+                ))
+                .chain((1..=24).map(|k| (k, k, json!(k as f64))))
+                .collect(),
+            ),
+            false,
+            true,
+            false,
+        ),
+        (
             "overwritten whole by many".into(),
             split(
                 std::iter::once((20, 24, far(1)))
@@ -3574,7 +3596,7 @@ fn a_lane_raises_where_the_whole_domain_does() {
                 assert_eq!(r.is_err(), raises, "{name}, u = {value}: {r:?}");
             }
             let want = whole(&prog);
-            for capacity in [1, 4] {
+            for capacity in [1, 4, 64] {
                 let kind = LaneKind::Cells {
                     sets: vec!["x".to_string()],
                 };

@@ -146,6 +146,21 @@ fn all_of(mut tests: Vec<Expr>) -> Expr {
     }
 }
 
+/// Evaluate a potentially faulting value on the region's cells even when
+/// another region supplies the result. Both outcomes pass, including NaN.
+fn guarded_check(member: Expr, value: Expr) -> Expr {
+    let check = op_node("ifelse", vec![member, value, Expr::Integer(0)]);
+    op_node("ifelse", vec![check, Expr::Integer(1), Expr::Integer(1)])
+}
+
+fn checked_value(checks: Vec<Expr>, value: Expr) -> Expr {
+    if checks.is_empty() {
+        value
+    } else {
+        op_node("ifelse", vec![all_of(checks), value, Expr::Integer(0)])
+    }
+}
+
 /// The names the subscripts mention: a binder of one of them in a region value
 /// would capture the subscript once it is substituted in.
 fn subscript_names(subs: &[Expr]) -> HashSet<String> {
@@ -324,6 +339,51 @@ struct Owners {
     covered: Vec<bool>,
 }
 
+/// Nested intervals in outer-to-inner order already give both sorted lists
+/// of endpoints. Enter them in order and leave them in reverse order.
+fn nested_owners(regions: &[Bounded], first: i64, last: i64) -> Option<Owners> {
+    let mut cuts = vec![first];
+    let mut owner = vec![0];
+    let mut covered = vec![false; regions.len()];
+    let mut enter = |x, r| {
+        count_steps(1);
+        if cuts.last() == Some(&x) {
+            *owner.last_mut().unwrap() = r;
+        } else {
+            cuts.push(x);
+            owner.push(r);
+        }
+    };
+    let mut outer = [i64::MIN, i64::MAX];
+    let mut depth = 0;
+    for (r, (b, _)) in regions.iter().enumerate() {
+        count_steps(2);
+        let [lo, hi] = b[0];
+        if lo < outer[0] || hi > outer[1] {
+            return None;
+        }
+        outer = b[0];
+        if lo <= last && hi >= first {
+            if r > 0 {
+                covered[r - 1] = true;
+            }
+            enter(lo.max(first), r as u32 + 1);
+            depth += 1;
+        }
+    }
+    for (r, (b, _)) in regions[..depth].iter().enumerate().rev() {
+        count_steps(1);
+        if b[0][1] < last {
+            enter(b[0][1] + 1, r as u32);
+        }
+    }
+    Some(Owners {
+        cuts: vec![cuts],
+        owner,
+        covered,
+    })
+}
+
 /// The owners of the boxes that `regions` cut the cells `coords` into.
 ///
 /// Each axis of `K` intervals has a binary tree over them: node `i` holds the
@@ -337,6 +397,11 @@ struct Owners {
 /// [`covered`](Owners::covered) one more look at each entry. `N` is at most the
 /// number of cells the lookup stands for.
 fn region_owners(regions: &[Bounded], coords: &[(i64, i64)]) -> Owners {
+    if let &[(first, last)] = coords
+        && let Some(owners) = nested_owners(regions, first, last)
+    {
+        return owners;
+    }
     let cuts: Vec<Vec<i64>> = coords
         .iter()
         .enumerate()
@@ -462,8 +527,15 @@ fn read_at(base: Expr, subs: Vec<Expr>) -> Expr {
 fn lookup(numbers: &[f64], cuts: &[Vec<i64>], axes: &[Axis]) -> Expr {
     let kept: Vec<usize> = (0..cuts.len()).filter(|&d| cuts[d].len() > 1).collect();
     let at = |d: usize| axes[d].at.clone().expect("a cut axis has a subscript");
-    let intervals =
-        |d: usize| (axes[d].coords.0..=axes[d].coords.1).map(move |x| interval(&cuts[d], x));
+    let intervals = |d: usize| {
+        let mut k = 0;
+        (axes[d].coords.0..=axes[d].coords.1).map(move |x| {
+            if cuts[d].get(k + 1) == Some(&x) {
+                k += 1;
+            }
+            k
+        })
+    };
     if let [d] = kept[..] {
         let values = intervals(d).map(|k| numbers[k]).collect();
         return read_at(table(&[axes[d].len()], values), vec![at(d)]);
@@ -773,6 +845,7 @@ impl Rewriter<'_> {
         subs: &[Expr],
         sc: &LScope,
     ) -> RResult<Expr> {
+        let mut checks = Vec::new();
         let mut parts = Vec::with_capacity(regions.len());
         for (((bounds, _), read), b) in regions.iter().zip(reads).zip(boxes).rev() {
             let cond = self.expr(&all_of(member_tests(subs, bounds)), sc)?;
@@ -783,14 +856,31 @@ impl Rewriter<'_> {
                 ..b.clone()
             };
             let inside = self.in_regions(sc, vec![b]);
-            parts.push((cond, self.expr(read, &inside)?));
+            let before = self.guarded_faults;
+            let value = self.expr(read, &inside)?;
+            if self.guarded_faults != before
+                && regions[regions.len() - parts.len()..]
+                    .iter()
+                    .any(|(later, _)| {
+                        bounds
+                            .iter()
+                            .zip(later)
+                            .all(|(a, b)| a[0] <= b[1] && b[0] <= a[1])
+                    })
+            {
+                checks.push(guarded_check(cond.clone(), value.clone()));
+            }
+            parts.push((cond, value));
         }
-        Ok(parts
-            .into_iter()
-            .rev()
-            .fold(Expr::Number(0.0), |out, (cond, read)| {
-                op_node("ifelse", vec![cond, read, out])
-            }))
+        Ok(checked_value(
+            checks,
+            parts
+                .into_iter()
+                .rev()
+                .fold(Expr::Number(0.0), |out, (cond, read)| {
+                    op_node("ifelse", vec![cond, read, out])
+                }),
+        ))
     }
 
     fn region_lookup(
@@ -816,21 +906,27 @@ impl Rewriter<'_> {
         for &r in &owner {
             taken[r as usize] = true;
         }
-        // A region no cell takes its value from is still evaluated over the
-        // whole domain, so a read of it that leaves its array raises.
+        let mut checks = Vec::new();
         for r in (0..regions.len()).filter(|&r| !taken[r + 1]) {
             let mut inside = self.in_regions(sc, vec![boxes[r].clone()]);
             inside.in_place = true;
-            // Its value is not used, so neither is a refusal of it.
-            let _ = self.expr(&reads[r], &inside);
+            let before = self.guarded_faults;
+            // A state-dependent guard cannot run in the gather program.
+            // Evaluate the discarded value only on its original cells.
+            if let Ok(value) = self.expr(&reads[r], &inside)
+                && self.guarded_faults != before
+            {
+                let member = self.expr(&all_of(member_tests(subs, &regions[r].0)), sc)?;
+                checks.push(guarded_check(member, value));
+            }
         }
         let mut used: Vec<usize> = (0..=regions.len()).filter(|&r| taken[r]).collect();
         if let [r] = used[..] {
             if r == 0 {
-                return Ok(Expr::Number(0.0));
+                return Ok(checked_value(checks, Expr::Number(0.0)));
             }
             let inside = self.in_regions(sc, vec![boxes[r - 1].clone()]);
-            return self.expr(&reads[r - 1], &inside);
+            return Ok(checked_value(checks, self.expr(&reads[r - 1], &inside)?));
         }
         // The value where no region holds the cell comes last, so a literal 0
         // does not split the regions of one form.
@@ -883,13 +979,16 @@ impl Rewriter<'_> {
         } else {
             None
         };
-        Ok(select_branch(
-            &region,
-            &firsts,
-            &mut branches,
-            0,
-            forms.len(),
-            any.as_ref(),
+        Ok(checked_value(
+            checks,
+            select_branch(
+                &region,
+                &firsts,
+                &mut branches,
+                0,
+                forms.len(),
+                any.as_ref(),
+            ),
         ))
     }
 
@@ -1162,6 +1261,7 @@ impl Rewriter<'_> {
                 continue;
             }
             if sc.guarded {
+                self.guarded_faults += 1;
                 return Ok(Ahead::Never);
             }
             if !b.covered {
@@ -1806,6 +1906,19 @@ mod tests {
                     assert!(painting > limit, "{at}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn nested_endpoint_work_grows_linearly() {
+        let value = Expr::Integer(0);
+        for n in [64, 512, 4096] {
+            let regions: Vec<_> = (1..=n).rev().map(|i| (vec![[1, i]], &value)).collect();
+            STEPS.set(0);
+            let o = region_owners(&regions, &[(1, n)]);
+            let steps = STEPS.take();
+            assert_eq!(o.owner, (1..=n as u32).rev().collect::<Vec<_>>());
+            assert!(steps <= 5 * n as usize, "{n}: {steps}");
         }
     }
 
