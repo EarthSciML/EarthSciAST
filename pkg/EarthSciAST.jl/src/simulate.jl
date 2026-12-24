@@ -538,21 +538,13 @@ end
 function _seed_expression_compile(expr::ASTExpr, dims::Vector{String})
     any(==("t"), dims) && return nothing
     allunique(dims) || return nothing
-    psyms = Symbol[Symbol(d) for d in dims]
-    node = try
-        _compile(expr, Dict{String, Int}(), Set{Symbol}(psyms))
+    return try
+        _named_value_evaluator(expr, dims)
     catch err
         err isa EarthSciASTError || rethrow()
-        return nothing
+        nothing
     end
-    return _CoordEval{Tuple(psyms), length(dims)}(node)
 end
-
-struct _CoordEval{syms, N}
-    node::_Node
-end
-@inline (ce::_CoordEval{syms, N})(vals::AbstractVector{Float64}) where {syms, N} =
-    _eval_node(ce.node, _NO_STATE_U, NamedTuple{syms}(ntuple(d -> @inbounds(vals[d]), Val(N))), 0.0)
 
 # --------------------------------------------------------------------------- #
 # Provider keys → the names the build reads (esm-spec §6.6.2).
