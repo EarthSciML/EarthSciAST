@@ -57,7 +57,8 @@ that crashes, times out or answers ``unavailable`` fails the run), and its
 per-fixture refusals are ledgered under ``named_exclusions`` like any other. A
 manifest cannot list it in ``bindings_required`` or in a fixture's ``required``
 ledger, and it never mints a golden. The Lean interpreter can cover part of a
-fixture via ``lean_assertion_exclusions``, a variable-to-reason map. The report
+fixture via ``lean_assertion_exclusions``, a variable-to-reason map in which a
+bare array name covers all its elements. The report
 names the excluded assertions and every other assertion must have a result.
 
 Usage:
@@ -507,13 +508,20 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
         )
     scope = fx.get("lean_assertion_exclusions", {})
     variables = {a["variable"] for a in out}
-    unknown = scope.keys() - variables
-    if unknown or variables <= scope.keys():
+    used = {v: exclusion_key(scope, v) for v in variables}
+    unknown = scope.keys() - set(used.values())
+    if unknown or None not in used.values():
         raise ManifestError(
             f"fixture {fx['id']}: lean_assertion_exclusions leaves no assertions "
             f"or names unknown variables {sorted(unknown)}"
         )
     return out
+
+
+def exclusion_key(scope: dict[str, str], variable: str) -> str | None:
+    """The key of ``scope`` that covers ``variable``: its own spelling, or the bare
+    name of the array it is an element of."""
+    return next((k for k in (variable, variable.partition("[")[0]) if k in scope), None)
 
 
 def lean_assertion_exclusions(fx: dict, binding: str, compiler: str) -> dict[str, str]:
@@ -686,12 +694,12 @@ def compare_fixture(
             "test_id": a["test_id"],
             "assertion_idx": a["assertion_idx"],
             "variable": a["variable"],
-            "reason": scope[a["variable"]],
+            "reason": scope[exclusion_key(scope, a["variable"])],
         }
         for a in authored
-        if a["variable"] in scope
+        if exclusion_key(scope, a["variable"])
     ]
-    authored_by_key = {_key(a): a for a in authored if a["variable"] not in scope}
+    authored_by_key = {_key(a): a for a in authored if exclusion_key(scope, a["variable"]) is None}
 
     checked = 0
     for key, want in authored_by_key.items():

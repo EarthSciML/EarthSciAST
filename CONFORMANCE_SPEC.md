@@ -7137,7 +7137,8 @@ binding that got better is the one way a ratchet can run backwards.
 
 The optional Lean interpreter can score the scalar part of a fixture through
 `lean_assertion_exclusions`. This manifest field maps assertion variable names
-to reasons for excluding them from the Lean interpreter's coverage. The runner
+to reasons for excluding them from the Lean interpreter's coverage; the bare
+name of an array covers every assertion on one of its elements. The runner
 reports every such assertion by test ID and index. The complete fixture still
 runs through the ordinary binding adapters with the same golden.
 
