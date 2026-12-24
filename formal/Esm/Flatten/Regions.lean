@@ -116,17 +116,30 @@ theorem writes_cons (i : Int) (cell : List Int) : ∀ boxes : List Box,
         · exact .inl (.inl low)
       simp [here, this]
 
+private theorem mem_runs (i : Int) (xs : List Int) : i ∈ xs.eraseReps ↔ i ∈ xs := by
+  have loop (a : Int) (rest acc : List Int) :
+      i ∈ List.eraseRepsBy.loop (· == ·) a rest acc ↔ i ∈ acc ∨ i = a ∨ i ∈ rest := by
+    induction rest generalizing a acc with
+    | nil => simp [List.eraseRepsBy.loop, or_comm]
+    | cons b rest ih =>
+      by_cases h : a = b
+      · subst b
+        simp [List.eraseRepsBy.loop, ih]
+      · simp only [List.eraseRepsBy.loop, beq_eq_false_iff_ne.mpr h, ih, List.mem_cons]
+        grind
+  cases xs <;> simp [List.eraseReps, List.eraseRepsBy, loop]
+
 /-- The indices of `[lo, hi]` where the set of boxes over an index can change:
 `lo`, each box's start and the index after each box's stop. -/
 def representatives (lo hi : Int) (boxes : List Box) : List Int :=
   ((lo :: boxes.flatMap fun
     | (start, stop) :: _ => [start, stop + 1]
-    | [] => []).filter fun i => decide (lo ≤ i) && decide (i ≤ hi)).mergeSort.dedup
+    | [] => []).filter fun i => decide (lo ≤ i) && decide (i ≤ hi)).mergeSort.eraseReps
 
 theorem mem_representatives {lo hi i : Int} {boxes : List Box} :
     i ∈ representatives lo hi boxes ↔ (lo ≤ i ∧ i ≤ hi) ∧
       (i = lo ∨ ∃ start stop box, (start, stop) :: box ∈ boxes ∧ (i = start ∨ i = stop + 1)) := by
-  simp only [representatives, List.mem_dedup]
+  simp only [representatives, mem_runs]
   rw [(List.mergeSort_perm _ _).mem_iff]
   simp only [List.mem_filter, List.mem_cons, List.mem_flatMap, Bool.and_eq_true, decide_eq_true_eq]
   rw [and_comm]
@@ -188,13 +201,79 @@ theorem exists_representative {lo hi x : Int} (boxes : List Box) (low : lo ≤ x
       ⟨fun h => ⟨by omega, stopAbove h.2⟩, fun h => ⟨startBelow h.1, by omega⟩⟩
     simp only [same]
 
+private def intersecting (indices : List Int) (boxes : List Box) : List Box :=
+  if h : indices ≠ [] then
+    let lo := indices.min h
+    let hi := indices.max h
+    boxes.filter fun
+      | (start, stop) :: _ => decide (start ≤ hi ∧ lo ≤ stop)
+      | [] => false
+  else []
+
+private theorem slice_intersecting {i : Int} {indices : List Int} (mem : i ∈ indices)
+    (boxes : List Box) : slice i (intersecting indices boxes) = slice i boxes := by
+  have low := List.min_le_of_mem mem
+  have high := List.le_max_of_mem mem
+  rw [intersecting, dite_eq_left (List.ne_nil_of_mem mem)]
+  simp only [slice, List.filterMap_filter]
+  congr 1
+  funext box
+  match box with
+  | [] => rfl
+  | (start, stop) :: rest =>
+    by_cases hit : start ≤ i ∧ i ≤ stop
+    · have bounds : start ≤ indices.max (List.ne_nil_of_mem mem) ∧
+          indices.min (List.ne_nil_of_mem mem) ≤ stop := by omega
+      simp [bounds]
+    · simp [hit]
+
+/-- Divide the sorted boundaries in half, keeping only boxes that can contribute
+to each half. For disjoint strips each level visits only O(number of strips) boxes. -/
+private def search (visit : Int → List Box → Option (List Int)) :
+    Nat → List Int → List Box → Option (List Int)
+  | 0, indices, boxes => indices.findSome? fun i => visit i (slice i boxes)
+  | _ + 1, [], _ => none
+  | _ + 1, [i], boxes => visit i (slice i boxes)
+  | n + 1, indices@(_ :: _ :: _), boxes =>
+    let mid := indices.length / 2
+    let left := indices.take mid
+    let right := indices.drop mid
+    search visit n left (intersecting left boxes) <|>
+      search visit n right (intersecting right boxes)
+
+private theorem search_eq (visit : Int → List Box → Option (List Int)) (n : Nat)
+    (indices : List Int) (boxes : List Box) :
+    search visit n indices boxes = indices.findSome? fun i => visit i (slice i boxes) := by
+  have prune (xs : List Int) (boxes : List Box) :
+      (xs.findSome? fun i => visit i (slice i (intersecting xs boxes))) =
+      xs.findSome? fun i => visit i (slice i boxes) := by
+    generalize h : intersecting xs boxes = smaller
+    have same : ∀ i ∈ xs, slice i smaller = slice i boxes := by
+      subst smaller
+      exact fun _ mem => slice_intersecting mem boxes
+    clear h
+    induction xs with
+    | nil => rfl
+    | cons i rest ih =>
+      simp only [List.findSome?_cons, same i (by simp), ih (fun j hj => same j (by simp [hj]))]
+  induction n generalizing indices boxes with
+  | zero => rfl
+  | succ n ih =>
+    match indices with
+    | [] => rfl
+    | [i] => simp [search]
+    | a :: b :: rest =>
+      rw [search]
+      rw [ih, ih, prune, prune]
+      simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, ← List.findSome?_append, List.take_append_drop]
+
 /-- The first cell of the space, axis by axis over the representatives, that is
 not written exactly once. -/
 def findDefect : Box → List Box → Option (List Int)
   | [], boxes => if writes boxes [] = 1 then none else some []
   | (lo, hi) :: space, boxes =>
-    (representatives lo hi boxes).findSome? fun i =>
-      (findDefect space (slice i boxes)).map (i :: ·)
+    let indices := representatives lo hi boxes
+    search (fun i active => (findDefect space active).map (i :: ·)) indices.length indices boxes
 
 /-- A cell `findDefect` names is in the space and is not written exactly once. -/
 theorem findDefect_sound : ∀ (space : Box) (boxes : List Box) (cell : List Int),
@@ -208,7 +287,7 @@ theorem findDefect_sound : ∀ (space : Box) (boxes : List Box) (cell : List Int
       cases found
       exact ⟨rfl, wrong⟩
   | (lo, hi) :: space, boxes, cell, found => by
-    rw [findDefect] at found
+    rw [findDefect, search_eq] at found
     obtain ⟨i, inReps, inner⟩ := List.exists_of_findSome?_eq_some found
     simp only [Option.map_eq_some_iff] at inner
     obtain ⟨rest, restFound, rfl⟩ := inner
@@ -230,7 +309,7 @@ theorem findDefect_complete : ∀ (space : Box) (boxes : List Box),
     | i :: rest, inside =>
       simp only [Box.contains, Bool.and_eq_true, decide_eq_true_eq] at inside
       obtain ⟨r, inReps, same⟩ := exists_representative boxes inside.1.1 inside.1.2
-      rw [findDefect, List.findSome?_eq_none_iff] at clean
+      rw [findDefect, search_eq, List.findSome?_eq_none_iff] at clean
       have inner := clean r inReps
       rw [Option.map_eq_none_iff, same] at inner
       rw [writes_cons]
