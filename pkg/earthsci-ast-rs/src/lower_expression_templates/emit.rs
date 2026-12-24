@@ -161,6 +161,15 @@ pub(crate) fn materialize_component_block(
     (emit_block, !refnames.is_empty(), carried)
 }
 
+/// Definitions needed solely by transforms on a receiver's external maps.
+pub(crate) fn transform_operator_block(block: &Value, received: &[String]) -> Map<String, Value> {
+    if received.is_empty() {
+        return Map::new();
+    }
+    let component = Map::from_iter([("operators".into(), block.clone())]);
+    materialize_component_block(&component, &[], received).0
+}
+
 /// Produce the reference-preserving, self-contained emitted document (esm-spec
 /// §9.6.4 rule 5, RFC out-of-line-expression-templates §7.5) from a source
 /// document `raw_source` (a fixture, or an already-emitted document for the

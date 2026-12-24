@@ -2009,9 +2009,9 @@ fn lanes_read_a_whole_makearray_observed_with_an_omitted_singleton_axis() {
 }
 
 /// A `makearray` whose region values are array `faq`s that are filtered or
-/// contract, each over exactly its region: a band of the vertical (non-lane)
-/// axis that starts above 1, and a single level. A value over other bounds
-/// than its region's is refused.
+/// contract, each of its region's extent: a band of the vertical (non-lane)
+/// axis that starts above 1, and a single level, the level also by a value
+/// whose own range starts elsewhere.
 #[test]
 fn makearray_faq_region_values_build_lanes() {
     let (nx, ny, nz) = (3, 2, 4);
@@ -2063,14 +2063,13 @@ fn makearray_faq_region_values_build_lanes() {
         .lanes(columns(&["x", "y"]), 4)
         .expect("a makearray of filtered and contracted faq values builds column lanes");
     assert_lanes_match(&prog, &lanes, &[nx, ny], 0.5);
-    // A value over other bounds than its region's is refused.
-    let err = program(&doc(json!([1, 1])), Compiler::Native)
+    // A value whose own range starts elsewhere fills the region in order
+    // (esm-spec §4.3.2): here `k` is 1 at level 4.
+    let prog = program(&doc(json!([1, 1])), Compiler::Native);
+    let lanes = prog
         .lanes(columns(&["x", "y"]), 4)
-        .expect_err("a value that does not fit its region exactly has no lane form");
-    assert!(
-        err.to_string().contains("does not run over its region"),
-        "{err}"
-    );
+        .expect("a value of the region's extent builds column lanes");
+    assert_lanes_match(&prog, &lanes, &[nx, ny], 0.5);
 }
 
 #[test]

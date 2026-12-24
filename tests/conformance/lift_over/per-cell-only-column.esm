@@ -1,0 +1,66 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_per_cell_only_column",
+    "description": "A `reshape` of a component variable, which the lifted equations cannot express (esm-spec 4.7, Constructs only an evaluation per cell accepts)."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "reshape",
+            "args": [
+              "a"
+            ],
+            "shape": [
+              3
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "b"
+        }
+      ]
+    }
+  }
+}

@@ -376,8 +376,46 @@ include("testutils.jl")
         end
     end
 
+    @testset "$name, which the lifted equations cannot express, is refused" for name in
+        ("per-cell-only", "const", "siblings", "siblings-refused-axes", "siblings-bare-array", "siblings-nested", "siblings-subsystem")
+        failure = validate_path(joinpath(dirname(host_path), "$name-host.esm"))
+        @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
+    end
+
+    @testset "shared operator operands read a scalar sibling" begin
+        call = "Shared.c"
+        for _ in 1:30
+            call = Dict("op" => "apply_operator", "name" => "dup", "args" => [], "bindings" => Dict("p" => call))
+        end
+        models = Dict(
+            "Reader" => Dict(
+                "operators" => Dict("dup" => Dict("params" => ["p"], "body" => Dict("op" => "+", "args" => ["p", "p"]))),
+                "variables" => Dict("y" => Dict("type" => "unknown", "shape" => ["x"])),
+                "equations" => [Dict("lhs" => "y", "rhs" => call)],
+            ),
+            "Shared" => Dict("variables" => Dict("c" => Dict("type" => "parameter", "default" => 1))),
+        )
+        @test EarthSciAST._refuse_sibling_reads(models, Set(["Reader"])) === nothing
+    end
+
+    @testset "a sibling that is not lifted is read by name ($compiler)" for compiler in
+        (:native, :interpreter)
+        unlifted = load_path(joinpath(dirname(host_path), "siblings-unlifted-host.esm"))
+        prob = esm_problem(unlifted, (0.0, 1.0); compiler)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        # F[x,k] prof[k] + c, by hand.
+        @test [du[prob.var_map["Reader.y[$x,$k]"]] for x in 1:2, k in 1:3] ==
+            [1.5 20.5 300.5; 4.5 50.5 700.5]
+    end
+
     @testset "a nested makearray of another rank is still refused" begin
         failure = validate_path(joinpath(dirname(host_path), "index-forms-refused-nested-rank-host.esm"))
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
     end
+end
+
+@testset "dotted location on a lifted sibling" begin
+    directory = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "lift_over")
+    @test load_path(joinpath(directory, "siblings-location-host.esm")) isa EsmFile
 end
