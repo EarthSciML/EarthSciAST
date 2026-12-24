@@ -226,9 +226,6 @@ end
         )
         f!, u0, p, _t, _vm, _d = build(:native)
         fr!, _, _, _, _, _ = build(:interpreter)
-        jac(g) = ForwardDiff.jacobian(
-            uu -> (d = similar(uu, eltype(uu)); fill!(d, 0); g(d, uu, p, 0.0); d), u0
-        )
-        @test jac(f!) == jac(fr!)
+        @test rhs_jacobian(f!, u0, p, 0.0) == rhs_jacobian(fr!, u0, p, 0.0)
     end
 end
