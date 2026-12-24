@@ -220,6 +220,8 @@ mutable struct _LaneSpec <: _RangeSpec
     frame::Union{Nothing, _LaneFrame}
     # Variables declared without a shape, before the program's shape promotion.
     unshaped::Set{String}
+    # Safe to inline at the few columns read per lane.
+    sparse_observed::Set{String}
     # The active lanes of a call (`_lane_geometry!`): the slot layouts of the
     # sections being emitted that run on every call, innermost last (empty
     # outside them, where nothing follows the active lanes); the lane of each
@@ -253,7 +255,7 @@ end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
-    args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
+    args..., Set{String}(), Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch(),
     Set{String}(), Set{String}(), false, false, String[]
 )
@@ -3020,7 +3022,7 @@ end
 # ---------------------------------------------------------------------------
 # A time per lane (U19): 0-d observeds of `t` computed per lane.
 
-_range_promote_model(spec, model, index_sets = nothing) = model
+_range_promote_model(spec, model, index_sets) = (model, index_sets)
 
 """
     _range_name_faq_axes(spec::_LaneSpec, model, index_sets) -> model
@@ -3041,6 +3043,10 @@ planner's Jacobian column index), or along two, keeps its anonymous set, as
 in Rust, without keeping the other axes from their names; an observed none of
 whose axes has a name is left as it is, and so is every axis of an observed
 with two definitions, which the validator reports.
+
+A shapeless producer over mixed ranges gets its shape here as well. Its named
+ranges supply their own axes, and an inline range cannot reuse one of those
+axes. Any synthetic axes are added to the lane build's index-set registry.
 """
 function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     named(s) = haskey(spec.ext, s)
@@ -3081,16 +3087,48 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         return
     end
     foreach(visit, sort!(collect(names)))
+    shapes = Dict{String, Vector{String}}(
+        k => String[v.shape...] for (k, v) in model.variables if _is_array_shape(v.shape)
+    )
+    arrayvars = Set{String}(keys(shapes))
+    # Anonymous axes align positionally across elementwise operands.
+    anonymous = Dict{Tuple{Int, Int}, String}()
+    # The positions of a shaped observed's axes that come from inline ranges.
+    # Their index-set names are the pass's choice, not the document's.
+    inline = Dict{String, Set{Int}}()
     for n in order
         haskey(axes, n) && continue
         r = _range_faq_output_sets(
-            spec, model.equations[defs[n]].rhs, axes, extent, model.variables[n].shape
+            spec, model.equations[defs[n]].rhs, axes, extent, model.variables[n].shape,
+            n, index_sets, anonymous
         )
-        r === nothing && continue
-        axes[n] = r[1]
+        if r === nothing
+            model.variables[n].shape === nothing || continue
+            rhs = model.equations[defs[n]].rhs
+            refs = _referenced_var_names(rhs)
+            any(r -> haskey(found, r), refs) || continue
+            aligned = _range_align_inline_axes(spec, refs, shapes, inline, extent)
+            r = _range_lift_downstream(rhs, aligned, arrayvars)
+            r === nothing && continue
+            inline[n] = Set{Int}(
+                d for (d, s) in enumerate(r[1]) if !(s in spec.sets) && all(refs) do ref
+                        sh = get(aligned, ref, nothing)
+                        sh === nothing || length(sh) != length(r[1]) || d in get(inline, ref, ())
+                end
+            )
+        else
+            rd = _ranges_dict(model.equations[defs[n]].rhs)
+            inline[n] = Set{Int}(
+                d for (d, o) in enumerate(_output_idx_strings(r[2]))
+                    if _lane_range_set(rd[o]) === nothing && !(r[1][d] in spec.sets)
+            )
+        end
+        axes[n] = shapes[n] = r[1]
+        push!(arrayvars, n)
         found[n] = r
     end
     isempty(found) && return model
+    _lane_sparse_gathers!(spec, model, found, inline, extent, order)
     vars = copy(model.variables)
     eqs = copy(model.equations)
     for (n, (sh, F)) in found
@@ -3101,14 +3139,126 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     return reconstruct(model; variables = vars, equations = eqs)
 end
 
+# Only skip unused columns when evaluating them cannot throw (§4.3.3).
+# Admit arithmetic on output indices, same-lane states and already proven
+# elementwise producers. In particular, keep contractions and indirect reads.
+function _lane_sparse_gathers!(spec, model, found, inline, extent, order)
+    widths = Dict{String, Int}()
+    for n in order
+        haskey(found, n) || continue
+        sh, F = found[n]
+        length(sh) == 2 && sh[1] in spec.sets && 2 in inline[n] || continue
+        width = something(extent(sh[2]), 0)
+        width > 8 || continue
+        length(_ranges_dict(F)) == 2 && isempty(F.args) && F.filter === nothing &&
+            _lane_faq_fields_ok(F) || continue
+        outs = _output_idx_strings(F)
+        function safe(e)
+            e isa Union{IntExpr, NumExpr} && return true
+            e isa VarExpr && return e.name in outs
+            e isa OpExpr || return false
+            e.op in ("+", "-", "*") && return all(safe, e.args)
+            e.op == "index" && length(e.args) in (2, 3) && e.args[1] isa VarExpr || return false
+            src = e.args[1].name
+            e.args[2] isa VarExpr && e.args[2].name == outs[1] || return false
+            length(e.args) == 2 && return get(spec.shapes, src, nothing) == sh[1:1]
+            return get(widths, src, 0) == width && found[src][1] == sh &&
+                e.args[3] isa VarExpr && e.args[3].name == outs[2]
+        end
+        safe(F.expr_body) && (widths[n] = width)
+    end
+    isempty(widths) && return
+
+    # Count every reference in the lifted equations. A bare use or a dynamic
+    # column leaves an unmatched reference and forces storage. Propagate the
+    # bounded read count backwards through same-position elementwise reads.
+    uses = Dict(n => 0 for n in keys(widths))
+    demand = copy(uses)
+    for eq in model.equations
+        name = eq.lhs isa VarExpr ? eq.lhs.name : nothing
+        rhs = haskey(found, name) ? found[name][2] : eq.rhs
+        for expr in (eq.lhs, rhs)
+            expr === eq.lhs && expr isa VarExpr && continue
+            # A fixed column inside a contraction or another output loop
+            # can still be read many times per lane.
+            once = expr isa OpExpr && _is_faq_op(expr.op) &&
+                length(_ranges_dict(expr)) == 1 && expr.expr_body !== nothing &&
+                !_any_subexpr_once(e -> e isa OpExpr && (_is_faq_op(e.op) || e.op == "call"), expr.expr_body)
+            foreach_subexpr_once(expr) do e
+                if e isa VarExpr && haskey(uses, e.name)
+                    uses[e.name] += 1
+                elseif once && e isa OpExpr && e.op == "index" && length(e.args) == 3 &&
+                        e.args[1] isa VarExpr && e.args[2] isa VarExpr && e.args[3] isa IntExpr
+                    src = e.args[1].name
+                    1 <= e.args[3].value <= get(widths, src, 0) || return
+                    r = get(expr.ranges, e.args[2].name, nothing)
+                    _lane_range_set(r) == found[src][1][1] || return
+                    uses[src] -= 1
+                    demand[src] += 1
+                end
+            end
+        end
+    end
+    for n in Iterators.reverse(order)
+        haskey(uses, n) && uses[n] == 0 && 0 < demand[n] <= 8 || continue
+        push!(spec.sparse_observed, n)
+        foreach_subexpr_once(found[n][2].expr_body) do e
+            if e isa OpExpr && e.op == "index" && length(e.args) == 3
+                src = e.args[1].name
+                uses[src] -= 1
+                demand[src] += demand[n]
+            end
+        end
+    end
+    return
+end
+
+# `shapes` with the inline axes of the operands `refs` named alike: elementwise
+# operands align by position, so an inline axis takes the name another operand
+# has there for the same extent, that of a declared axis first. Never a lane
+# set's name, nor one the operand already has: either would tie the axis to
+# another one.
+function _range_align_inline_axes(spec::_LaneSpec, refs, shapes, inline, extent)
+    names = sort!(String[r for r in refs if haskey(shapes, r)])
+    any(r -> !isempty(get(inline, r, ())), names) || return shapes
+    chosen = Dict{Tuple{Int, Int, Int}, String}()
+    for fixed in (true, false), r in names, (d, s) in enumerate(shapes[r])
+        fixed == (d in get(inline, r, ())) && continue
+        s in spec.sets && continue
+        n = extent(s)
+        n === nothing || get!(chosen, (length(shapes[r]), d, n), s)
+    end
+    # Inference and lifting only look up operands of this expression.
+    out = Dict(r => shapes[r] for r in names)
+    for r in names, d in get(inline, r, ())
+        s = get(chosen, (length(out[r]), d, extent(out[r][d])), out[r][d])
+        s in out[r] && continue
+        out[r] = copy(out[r])
+        out[r][d] = s
+    end
+    return out
+end
+
+# The shape and lifted definition of the unshaped observed `n` whose
+# elementwise definition `rhs` reads an observed the pass has just shaped
+# (`found`), or `nothing`. Shape promotion saw that observed without a shape,
+# so it could neither shape nor lift what reads it.
+function _range_lift_downstream(rhs, shapes, arrayvars)
+    _contains_template_reference(rhs) && return nothing
+    shape = _infer_expr_shape(rhs, shapes)
+    isempty(shape) && return nothing
+    lifted = _lift_to_faq(rhs, shape, arrayvars, shapes)
+    return shape, lifted
+end
+
 # The index set of each output axis of the array `faq` `body` and the `faq`
 # ranging over them, or `nothing` when `body` is no array `faq`, repeats an
 # output index (a diagonal, not an array of that rank), or no axis has such a
 # set (`_range_name_faq_axes`). An axis with none keeps its anonymous set of
 # the promoted shape `promoted` (`x__r`) and its range, as Rust's
 # `faq_output_sets` leaves it anonymous without obscuring the named axes; with
-# no promoted shape, any such axis gives `nothing`.
-function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = nothing)
+# no promoted shape, mixed ranges can supply a new anonymous axis.
+function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted, name, index_sets, anonymous)
     (body isa OpExpr && _is_faq_op((body::OpExpr).op)) || return nothing
     F = body::OpExpr
     outs = _output_idx_strings(F)
@@ -3116,15 +3266,23 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = 
         return nothing
     F.expr_body === nothing && return nothing
     rd = _ranges_dict(F)
+    inline_axes = promoted === nothing ? _inline_producer_axes(F) : nothing
+    named_axes = Set{String}()
+    if inline_axes !== nothing
+        union!(named_axes, (s for (_, s) in inline_axes if s isa String))
+    end
+    mixed = !isempty(named_axes)
     sets = String[]
     newr = Dict{String, Any}(rd)
     for (d, o) in enumerate(outs)
         r = get(rd, o, nothing)
         r === nothing && return nothing
         set = _lane_range_set(r)
-        set !== nothing && haskey(spec.ext, set) && (push!(sets, set); continue)
+        set !== nothing && (mixed || haskey(spec.ext, set)) && (push!(sets, set); continue)
         hi = if set !== nothing
             extent(set)
+        elseif mixed
+            _inline_axis_extent(r)
         elseif r isa AbstractVector && length(r) == 2 && _lane_int(r[1]) == 1
             _lane_int(r[2])
         else
@@ -3132,17 +3290,36 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = 
         end
         hi === nothing && return nothing
         axis = promoted !== nothing && length(promoted) == length(outs) ? promoted[d] : nothing
+        if mixed && !(o in named_axes)
+            is = get(index_sets, o, nothing)
+            is isa IndexSet && is.kind == "interval" && is.size == hi && (axis = o)
+        end
         if axis !== nothing && get(spec.ext, axis, nothing) == hi
             push!(sets, axis)
             newr[o] = IndexSetRef(axis)
             continue
         end
-        read = filter!(s -> extent(s) == hi, _range_subscript_sets!(Set{String}(), F.expr_body, o, axes))
+        read = filter!(
+            s -> !(o in named_axes) && !(s in named_axes) && extent(s) == hi,
+            _range_subscript_sets!(Set{String}(), F.expr_body, o, axes)
+        )
         if length(read) == 1
             push!(sets, only(read))
             newr[o] = IndexSetRef(only(read))
         elseif axis !== nothing
             push!(sets, axis)
+            mixed && (newr[o] = Any[1, hi])
+        elseif mixed
+            anon = get!(anonymous, (d, hi)) do
+                key = string(name, "__", o)
+                while haskey(index_sets, key)
+                    key *= "_"
+                end
+                index_sets[key] = IndexSet("interval"; size = hi)
+                key
+            end
+            push!(sets, anon)
+            newr[o] = Any[1, hi]
         else
             return nothing
         end
@@ -3199,7 +3376,7 @@ function _range_subscript_sets!(out::Set{String}, e, o::String, axes)
 end
 
 """
-    _range_promote_model(spec::_LaneSpec, model, index_sets) -> model
+    _range_promote_model(spec::_LaneSpec, model, index_sets) -> (model, index_sets)
 
 Before a lane build classifies its variables, in every lane build (an
 out-of-place fragment's, and for observeds free of `t`, too, since one that
@@ -3220,9 +3397,10 @@ It, and every array observed with no lane set that depends on `t`, is
 evaluated once per call at one time; they are recorded in `spec.tshared`
 (those the state equations read), and a call at mixed times refuses them.
 """
-function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, IndexSet}())
+function _range_promote_model(spec::_LaneSpec, model, index_sets)
+    index_sets = copy(index_sets)
     model = _range_name_faq_axes(spec, model, index_sets)
-    spec.tbuf === nothing && return model
+    spec.tbuf === nothing && return model, index_sets
     defs = Dict{String, ASTExpr}()
     for eq in model.equations
         eq.lhs isa VarExpr && (defs[(eq.lhs::VarExpr).name] = eq.rhs)
@@ -3283,7 +3461,7 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
         ]
     )
     spec.tnames = union!(Set{String}(["t"]), tdep)
-    isempty(P) && isempty(init_only) && return model
+    isempty(P) && isempty(init_only) && return model, index_sets
     spec.promoted = P
     L1 = spec.sets[1]
     vars = copy(model.variables)
@@ -3320,7 +3498,7 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
             push!(eqs, eq)
         end
     end
-    return reconstruct(model; variables = vars, equations = eqs, initialization_equations = Equation[])
+    return reconstruct(model; variables = vars, equations = eqs, initialization_equations = Equation[]), index_sets
 end
 
 # The loop variable of a promoted observed's definition.

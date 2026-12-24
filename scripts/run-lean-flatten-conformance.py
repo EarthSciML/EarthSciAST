@@ -83,6 +83,8 @@ INVALID_DOCUMENTS = (
     "scoped_ref_local_head_no_fallback_nested.esm",
     "undefined_variable_in_subsystem.esm",
     "undefined_variable_parent_name_in_subsystem.esm",
+    "undefined_names_in_reaction_subsystem.esm",
+    "unresolved_scoped_ref_in_reaction_rate.esm",
     "unresolved_scoped_ref.esm",
     "unresolved_scoped_ref_in_variable_map_transform.esm",
     "unresolved_scoped_ref_missing_system.esm",

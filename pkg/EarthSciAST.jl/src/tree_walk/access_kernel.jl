@@ -225,7 +225,7 @@ end
         return @inbounds _dcache_vec(a.arr, p, T)[_acc_boxaddr(a, midx)]
     elseif k === _AK_STATE_TBL_BOX
         s = @inbounds a.conn[_acc_boxaddr(a, midx)]
-        return s == 0 ? 0.0 : @inbounds u[s]     # 0 ⇒ ghost literal, as per cell
+        return s == 0 ? 0.0 : _table_slot(u, s)  # 0 ⇒ ghost literal, as per cell
     elseif k === _AK_ARR_TBL_BOX
         return @inbounds _dcache_vec(a.arr, p, T)[a.conn[_acc_boxaddr(a, midx)]]
     end

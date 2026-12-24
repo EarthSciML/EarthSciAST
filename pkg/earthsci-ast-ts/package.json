@@ -22,7 +22,7 @@
     "build:pkg-markers": "node -e \"require('fs').writeFileSync('dist/cjs/package.json', JSON.stringify({type:'commonjs'})+'\\n'); require('fs').writeFileSync('dist/esm/package.json', JSON.stringify({type:'module'})+'\\n')\"",
     "test": "vitest",
     "test:watch": "vitest --watch",
-    "test:ci": "npm run test -- --run",
+    "test:ci": "npm ls rollup && npm run test -- --run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src",
     "format": "prettier --write src *.json *.js *.ts",

@@ -246,7 +246,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // plus `operator_compose_translate_target_without_equation`, a translation
     // whose A-side endpoint has no equation and so leaves B's variable
     // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1).
-    expect(corpus.cases.length).toBe(72)
+    expect(corpus.cases.length).toBe(74)
     // 23 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -571,7 +571,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(doc)).toThrow(
       expect.objectContaining({
         code: 'unresolved_scoped_ref',
-        details: { reference: 'B.k', component: 'A', equation_index: 0 },
+        details: { variable: 'B.k', component: 'A', equation_index: 0 },
       }),
     )
   })
@@ -604,9 +604,29 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(doc)).toThrow(
       expect.objectContaining({
         code: 'unresolved_scoped_ref',
-        details: { reference: 'B.k', component: 'A.S', equation_index: 0 },
+        details: { variable: 'B.k', component: 'A.S', equation_index: 0 },
       }),
     )
+  })
+
+  it('reads a reaction system as a model, at every depth (esm-spec §4.6, §4.9.5)', () => {
+    expect(flatten(load('valid/reaction_rate_reads_subsystem.esm')).equations).toHaveLength(4)
+    for (const [fixture, code, path] of [
+      [
+        'undefined_names_in_reaction_subsystem',
+        'undefined_parameter',
+        '/reaction_systems/Chem/subsystems/Slow/reactions/0/rate',
+      ],
+      [
+        'unresolved_scoped_ref_in_reaction_rate',
+        'unresolved_scoped_ref',
+        '/reaction_systems/Chem/reactions/0/rate',
+      ],
+    ] as const) {
+      expect(() => flatten(load(`invalid/${fixture}.esm`))).toThrow(
+        expect.objectContaining({ code, message: expect.stringContaining(path) }),
+      )
+    }
   })
 
   it('refuses an undeclared bare name in a top-level model too', () => {

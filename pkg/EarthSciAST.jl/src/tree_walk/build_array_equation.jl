@@ -1203,11 +1203,13 @@ function _offer(::_ScatterTier, a::_FaqEq, sc::_FaqScope, st::_FaqRun)
         a.gates, a.filter, a.oplus
     )
     spec === nothing && return nothing
-    pieces = _scatter_shift_pieces(
-        spec, a.eq, a.rhs_expr::OpExpr, a.lhs_body, a.idx_names, a.range_iters,
-        a.contract_names, a.contract_ranges, a.contract_const, a.rhs_body,
-        a.oplus, a.zerobar
-    )
+    # The shift form substitutes the pinned contracted index away, which a
+    # gate on it reads; a gated node takes the table (scatter.jl).
+    pieces = a.gates !== nothing ? nothing : _scatter_shift_pieces(
+            spec, a.eq, a.rhs_expr::OpExpr, a.lhs_body, a.idx_names, a.range_iters,
+            a.contract_names, a.contract_ranges, a.contract_const, a.rhs_body,
+            a.oplus, a.zerobar
+        )
     if pieces !== nothing
         _tally_cascade!(:equality_scatter_shift)
         return _SplitProduct(
@@ -1482,17 +1484,20 @@ function _compile_fill_once!(::_PerCellLicense, a::_FaqEq, sc::_FaqScope)
     body = isempty(resolved_obs) ? a.rhs_body :
         _sub_preserving(a.rhs_body, resolved_obs, _SubMemo())
     cs = sc.cs
+    # The body is a graph: a sub-expression reached from several parents is
+    # resolved once and compiled once, as in the per-cell build.
+    memo = _BuildMemo()
     cell_state = _build_state()
     cell_state.array_cell_depth += 1
     got = try
-        _resolve_array_contraction_term(body, a.idx_names, String[], _resolve_ctx(cs))
+        _resolve_array_contraction_term(body, a.idx_names, String[], _resolve_ctx(cs); memo = memo)
     finally
         cell_state.array_cell_depth -= 1
     end
     got isa _Decline && return got
     refs, _, resolved = got
     node = try
-        _compile_in(cs, resolved)
+        _compile_in(cs, resolved, memo)
     catch err
         # Only a document-level refusal is a decline (see resolve_loops.jl).
         err isa EarthSciASTError || rethrow()

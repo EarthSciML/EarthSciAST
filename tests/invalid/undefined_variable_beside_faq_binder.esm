@@ -1,0 +1,68 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UndefinedVariableBesideFaqBinder",
+    "description": "`D(x) ~ k + faq{k}(A[k])`: a faq binds its index symbols inside itself only (esm-spec \u00a74.3.1), so the first `k` names an undeclared variable."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "A": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 1.0,
+          "shape": [
+            "c"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              "k",
+              {
+                "op": "faq",
+                "args": [
+                  "A"
+                ],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "c"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "A",
+                    "k"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

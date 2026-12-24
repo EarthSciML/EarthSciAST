@@ -1135,8 +1135,7 @@ end
 # inside a subscript of an `index` (its operands after the array), directly or
 # through a nested reference that reads its own parameter only there. Where the
 # expansion substitutes such a binding, every name in it is a loop index of
-# that `index` (the reference check's subscript-position rule,
-# validation/references.jl `_bound_index_symbols`), so the binding binds the
+# that `index` (`_collect_index_names!`, validation/references.jl), so the binding binds the
 # caller to no name of its scope.
 function _tpl_index_reads(tt::_TplTable, name)
     memo = _tpl_memo(tt, nothing, :index_reads, () -> Dict{String, Set{String}}())

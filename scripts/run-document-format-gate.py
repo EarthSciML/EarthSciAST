@@ -31,6 +31,11 @@ Subcommands (from the repository root):
 A prints or parses directory is named after its participant (`.../prints/rust`), or after
 the CI artifact it came from (`prints-rust`, `parses-rust`).
 
+For the Julia participant, set `ESM_GATE_JULIA_PROJECT` to a project containing
+the local EarthSciAST package and JSON.jl 1.x. From the repository root, use
+`Pkg.develop(path="pkg/EarthSciAST.jl")` and `Pkg.add(Pkg.PackageSpec(name="JSON", version="1"))`
+in that project, as the CI setup does.
+
 Each binding has a batch driver that takes `print MANIFEST OUT` or `parse MANIFEST OUT`
 (see `DRIVERS`). A print manifest is a JSON array of `{"id", "path"}`; the driver
 writes `<id>.canon.json`, `<id>.md` and `<id>.typ`, or `<id>.<step>.error` (step

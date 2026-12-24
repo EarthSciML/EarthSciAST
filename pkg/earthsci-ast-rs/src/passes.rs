@@ -112,6 +112,7 @@ pub(crate) enum Pass {
     StateLayout,
     Reroll,
     Narrow,
+    SharedConstants,
     Prune,
     Fuse,
     TakenBranch,
@@ -122,7 +123,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 18] = [
+    pub(crate) const ALL: [Pass; 19] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -135,6 +136,7 @@ impl Pass {
         Pass::StateLayout,
         Pass::Reroll,
         Pass::Narrow,
+        Pass::SharedConstants,
         Pass::Prune,
         Pass::Fuse,
         Pass::TakenBranch,
@@ -165,7 +167,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 18] = [
+pub const PASSES: [PassInfo; 19] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -277,6 +279,15 @@ pub const PASSES: [PassInfo; 18] = [
         may_change: PassEffect::Nothing,
         summary: "a build-time value that varies along only some axes of its box is kept at \
                   its natural size and read with stride 0 along the rest",
+    },
+    PassInfo {
+        name: "shared_constants",
+        level: PassLevel::Backend,
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "a constant table is read where the program holds it, shared by every \
+                  execution context, instead of copied into each context's storage",
     },
     PassInfo {
         name: "prune",

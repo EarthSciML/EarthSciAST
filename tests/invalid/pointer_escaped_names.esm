@@ -1,0 +1,108 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "PointerEscapedNames",
+    "description": "INVALID: every name on the way to a defect holds a '/' or a '~', which its JSON pointer writes as '~1' and '~0' (RFC 6901), and the messages and details write as authored. Model A/B and its subsystem S~T each read an undeclared name in an equation; the lower bound of A/B's variable x/y reads another; reaction system C~D reads one in a rate and its subsystem U/V one in a rate and one in a constraint equation."
+  },
+  "models": {
+    "A/B": {
+      "variables": {
+        "x/y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1,
+          "lb": "nowhere_bound"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x/y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "nowhere"
+        }
+      ],
+      "subsystems": {
+        "S~T": {
+          "variables": {
+            "z/w": {
+              "type": "unknown",
+              "units": "1",
+              "default": 1
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "z/w"
+                ],
+                "wrt": "t"
+              },
+              "rhs": "nowhere_below"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "reaction_systems": {
+    "C~D": {
+      "species": {
+        "a/b": {
+          "units": "1",
+          "default": 1
+        }
+      },
+      "parameters": {},
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "a/b",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": "k_nowhere"
+        }
+      ],
+      "subsystems": {
+        "U/V": {
+          "species": {
+            "c~d": {
+              "units": "1",
+              "default": 1
+            }
+          },
+          "parameters": {},
+          "reactions": [
+            {
+              "id": "R1",
+              "substrates": [
+                {
+                  "species": "c~d",
+                  "stoichiometry": 1
+                }
+              ],
+              "products": null,
+              "rate": "k_nowhere_below"
+            }
+          ],
+          "constraint_equations": [
+            {
+              "lhs": "c~d",
+              "rhs": "c_nowhere"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

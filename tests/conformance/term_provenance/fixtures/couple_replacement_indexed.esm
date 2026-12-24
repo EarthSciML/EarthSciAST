@@ -1,0 +1,218 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "TermProvenanceCoupleReplacementIndexed",
+    "description": "A couple connector with transform `replacement` whose targets are defined element by element: `profile[i] ~ i * scale` over the levels and `field[i,j] ~ i + j` over levels and columns. Each is the definition of the whole array (esm-spec \u00a76.3.1), so each becomes `target ~ expression` with the coupling as its only origin, and the authored definition is gone (esm-spec \u00a710.3)."
+  },
+  "index_sets": {
+    "levels": {
+      "kind": "interval",
+      "size": 3
+    },
+    "columns": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Column": {
+      "variables": {
+        "profile": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "levels"
+          ],
+          "description": "one axis, written element by element"
+        },
+        "field": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "levels",
+            "columns"
+          ],
+          "description": "two axes, written element by element"
+        },
+        "scale": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2,
+          "description": "read only by the replaced definition"
+        },
+        "load": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0,
+          "description": "integrates one element of the profile"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "levels"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "profile",
+                "i"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "levels"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "i",
+                "scale"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "levels"
+              },
+              "j": {
+                "from": "columns"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "field",
+                "i",
+                "j"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "levels"
+              },
+              "j": {
+                "from": "columns"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "load"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "index",
+            "args": [
+              "profile",
+              2
+            ]
+          }
+        }
+      ]
+    },
+    "Obs": {
+      "variables": {
+        "p": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "levels"
+          ],
+          "default": [
+            1,
+            2,
+            3
+          ],
+          "description": "measured profile"
+        },
+        "f": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "levels",
+            "columns"
+          ],
+          "default": 4,
+          "description": "measured field"
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "Column",
+        "Obs"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "Obs.p",
+            "to": "Column.profile",
+            "transform": "replacement",
+            "expression": {
+              "op": "*",
+              "args": [
+                3,
+                "Obs.p"
+              ]
+            }
+          },
+          {
+            "from": "Obs.f",
+            "to": "Column.field",
+            "transform": "replacement",
+            "expression": "Obs.f"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -11,20 +11,16 @@
 #   * its du is BIT-identical to the un-split build — the same build with the
 #     cap left at its default, which the kernel fits inside — at Float64 and
 #     under ForwardDiff (the split is value-exact, order-preserving).
-# The split has TWO transports, and this pins both, on every Julia. Which one a
-# build takes is `_cg_carry_by_value`:
+# The split has TWO transports, and this pins both:
 #
-#   * inner `@noinline` definitions inside the generated body, called by name —
-#     one generated function, kept on Julia >= 1.12 (where RGF's rewrite of an
-#     inner definition into an opaque closure is typed) while the generated
-#     function is at most `_CG_BY_VALUE_MIN_NODES` emitted nodes;
 #   * BY VALUE — each sub-function compiled on its own (a `_CGSubFn`)
 #     and handed to the body in a tuple (behind one reference, `_CGFns`)
-#     appended to `tabs`, called as `_cgfns.fns[k](...)` at a literal index. Julia < 1.12 always takes this one (an
-#     inner definition is an UNTYPED opaque closure there: it boxes per cell and
-#     segfaults when nested), 1.12+ takes it above the size threshold, and
-#     `ESS_CODEGEN_SPLIT_TRANSPORT=value` / `=definition` forces one or the
-#     other, which is how both are testable on a small body.
+#     appended to `tabs`, called as `_cgfns.fns[k](...)` at a literal index.
+#     Every build takes this one.
+#   * inner `@noinline` definitions inside the generated body, called by name —
+#     what `ESS_CODEGEN_SPLIT_TRANSPORT=definition` keeps on Julia >= 1.12
+#     (an inner definition is an UNTYPED opaque closure before that: it boxes
+#     per cell and segfaults when nested).
 #
 # Both run the SAME partitioned expression, so this pins that the split
 # codegens and is bit-identical under EITHER transport -- there is no Julia on
@@ -109,9 +105,8 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
     fs, v0, ps, st = _bs_build(model, ics; fncap = 40)
     @test get(st, :codegen_kernel, 0) >= 1    # STILL codegen'd (split, not declined)
     @test _decl(st) == 0                      # the split never falls back to the interpreter
-    # This body is far under the by-value threshold, so 1.12+ keeps the inner
-    # definitions; older Julia carries the sub-functions by value regardless.
-    @test (get(st, :cg_split_by_value, 0) >= 1) == !ESM._cg_split_supported()
+    # Its sub-functions are carried by value, however small the body.
+    @test get(st, :cg_split_by_value, 0) >= 1
 
     @test u0 == v0
 
@@ -147,8 +142,7 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
     T = ForwardDiff.Dual{Nothing, Float64, 2}
     @test _bs_alloc(fv, T.(u0), pv) == 0
 
-    # The INNER-DEFINITION transport, forced: what 1.12+ takes under the
-    # threshold, pinned here too so the override itself is exercised.
+    # The INNER-DEFINITION transport, forced, so the override is exercised.
     if ESM._cg_split_supported()
         fd, y0, pd, dt = _bs_build(model, ics; fncap = 40, transport = "definition")
         @test get(dt, :codegen_kernel, 0) >= 1
@@ -159,37 +153,6 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
             @test _bs_same(_bs_du(fd, u, pd, t), want)
         end
         @test _bs_same(_bs_jacobian(fd, u0, pd), Jr)
-    end
-
-    # A by-value build that does NOT split is unchanged by the transport: no
-    # sub-function is minted, so nothing is appended to `tabs`.
-    fn, x0, pn, nt = _bs_build(model, ics; transport = "value")
-    @test get(nt, :codegen_kernel, 0) >= 1
-    @test _decl(nt) == 0
-    @test get(nt, :cg_split_by_value, 0) == 0
-    @test u0 == x0
-    u, t, want = probes[1][2]
-    @test _bs_same(_bs_du(fn, u, pn, t), want)
-
-    # The SIZE-based choice, end to end, with no override: a threshold under
-    # this body's size takes the by-value transport on every Julia, and one far
-    # over it keeps the inner definitions on 1.12+.
-    lim0 = ESM._CG_BY_VALUE_MIN_NODES[]
-    try
-        ESM._CG_BY_VALUE_MIN_NODES[] = 1
-        fz, z0, pz, zt = _bs_build(model, ics; fncap = 40)
-        @test get(zt, :codegen_kernel, 0) >= 1
-        @test _decl(zt) == 0
-        @test get(zt, :cg_split_by_value, 0) >= 1
-        @test u0 == z0
-        for k in 1:3, (u, t, want) in @view probes[k][1:2]
-            @test _bs_same(_bs_du(fz, u, pz, t), want)
-        end
-        ESM._CG_BY_VALUE_MIN_NODES[] = typemax(Int)
-        _, _, _, ht = _bs_build(model, ics; fncap = 40)
-        @test (get(ht, :cg_split_by_value, 0) >= 1) == !ESM._cg_split_supported()
-    finally
-        ESM._CG_BY_VALUE_MIN_NODES[] = lim0
     end
 end
 
@@ -272,18 +235,11 @@ _bs_registered_id(k) = typeof(only(ESM._cg_subfns(Expr[_bs_lin(k)]))).parameters
 end
 
 @testset "split transport choice" begin
-    lim = ESM._CG_BY_VALUE_MIN_NODES[]
     withenv("ESS_CODEGEN_SPLIT_TRANSPORT" => nothing) do
-        # By size: inner definitions up to the threshold, by value above it
-        # (always by value where inner definitions are unsupported).
-        @test ESM._cg_carry_by_value(lim) == !ESM._cg_split_supported()
-        @test ESM._cg_carry_by_value(lim + 1)
-    end
-    withenv("ESS_CODEGEN_SPLIT_TRANSPORT" => "value") do
-        @test ESM._cg_carry_by_value(1)
+        @test ESM._cg_carry_by_value()
     end
     withenv("ESS_CODEGEN_SPLIT_TRANSPORT" => "definition") do
-        @test ESM._cg_carry_by_value(typemax(Int)) == !ESM._cg_split_supported()
+        @test ESM._cg_carry_by_value() == !ESM._cg_split_supported()
     end
 
     # The rewrite to by-value form: every call of an inner definition — from
@@ -506,6 +462,8 @@ end
     @test ESM._cg_slot_read(v, tb, 1, 1) === 20.0
     @test ESM._cg_slot_read(v, tb, -1, 2) === 0.0
     @test ESM._cg_slot_read(v, tb, -1, 3) === 10.0
+    @test ESM._cg_ghost_slot_read(v, tb, 2) === 0.0
+    @test ESM._cg_ghost_slot_read(v, tb, 3) === 10.0
 end
 
 # Geometry locals (`_cg_geo!`) read their tab without a bounds check, even
@@ -622,4 +580,90 @@ end
     geo = [3, 0, -1, 5, 2]
     @test ESM._cg_all_runs(geo, [1, 2, 4, 5])
     @test !ESM._cg_all_runs(geo, [1, 3])
+end
+
+# Two documents that share an equation share its compiled loop nest: the nest
+# is a function identified by its content, whatever else its section holds and
+# wherever its tables and geometry sit there.
+@testset "a loop nest is one function in every section that holds it" begin
+    # The value of an assignment is read, not bound: a nest that stores an
+    # invariant of its section takes it as an argument.
+    @test ESM._cg_collect_bound!(
+        Set{Symbol}(), :(
+            for i in 1:n
+                local o = i; du[o] = v
+            end
+        )
+    ) == Set([:i, :o])
+    @test ESM._cg_collect_bound!(
+        Set{Symbol}(), :(
+            try
+                f()
+            catch err
+                g(err, v)
+            end
+        )
+    ) == Set([:err])
+    ids() = Set(k for (k, w) in ESM._CG_SUBFN_TABLE.defs if w.value !== nothing)
+    # `u` as in `_bs_model`, and before it an equation of its own shape for `a`.
+    function two(N)
+        m = _bs_model(N)
+        vars = merge(m.variables, Dict("a" => ESM.ModelVariable(ESM.UnknownVariable; shape = ["i"])))
+        faq(e) = ESM.OpExpr(
+            "faq", ESM.ASTExpr[]; output_idx = Any["i"], expr_body = e, ranges = Dict("i" => [1, N])
+        )
+        a(k) = _idx("a", _op("+", _v("i"), _i(k)))
+        s = _op("+", (_op("*", a(k % 2), _op("+", a(0), _op("*", _n(0.25 * k), a(1)))) for k in 1:9)...)
+        eq = ESM.Equation(faq(_Didx("a", _v("i"))), faq(s))
+        return ESM.Model(vars, ESM.Equation[eq; m.equations])
+    end
+    before = ids()
+    f1, u1, p1, t1 = _bs_build(_bs_model(6), Dict("M.u" => 1.0))
+    one = setdiff(ids(), before)
+    @test 1 <= get(t1, :cg_shared_nest, 0) <= get(t1, :codegen_kernel, 0)
+    f2, u2, p2, t2 = _bs_build(two(6), Dict("M.u" => 1.0, "M.a" => 1.0))
+    @test get(t2, :cg_shared_nest, 0) > get(t1, :cg_shared_nest, 0)
+    # The second build defines `a`'s nests and none of `u`'s again.
+    @test 1 <= length(setdiff(ids(), before, one)) <= t2[:cg_shared_nest] - t1[:cg_shared_nest]
+    # Another grid size is the same code too.
+    known = ids()
+    f3, _, _, t3 = _bs_build(_bs_model(9), Dict("M.u" => 1.0))
+    @test t3[:cg_shared_nest] == t1[:cg_shared_nest]
+    @test isempty(setdiff(ids(), known))
+    # Making an instance compiles nothing for its type, which is a digest: no
+    # collection of instances is typed by what it holds.
+    compiled = [Base.unwrap_unionall(x.specTypes) for m in methods(Base.collect_to_with_first!) for x in Base.specializations(m)]
+    @test !any(c -> any(T -> T isa Type && T <: ESM._CGSubFnH, c.parameters), compiled)
+    GC.@preserve f1 f2 f3 begin
+        # The interpreter is independent of nest extraction on every Julia version.
+        fd, _, pd, _, _, report = ESM.Internal.build(
+            two(6); initial_conditions = Dict("M.u" => 1.0, "M.a" => 1.0), compiler = :interpreter
+        )
+        @test get(report.counts, :cg_shared_nest, 0) == 0
+        for k in 1:3
+            u = _bs_probe(length(u2), k)
+            @test _bs_same(_bs_du(f2, u, p2, 0.7), _bs_du(fd, u, pd, 0.7))
+        end
+        @test _bs_same(_bs_jacobian(f2, u2, p2), _bs_jacobian(fd, u2, pd))
+        @test _bs_alloc(f2, copy(u2), p2) == 0
+    end
+end
+
+@testset "packing embedded callees reuses their registration" begin
+    ex = :(
+        function (x, tabs)
+            @noinline function _cghtc1(x)
+                return x + 1
+            end
+            @noinline function _cghtc2(x)
+                return x + 2
+            end
+            return _cghtc1(x) + _cghtc2(x)
+        end
+    )
+    _, fns = ESM._cg_split_transport(Base.remove_linenums!(ex), 0; by_value = true)
+    snapshot = ESM._CG_SUBFN_TABLE.defs
+    tabs = ESM._cg_pack_fns((), fns)
+    @test ESM._CG_SUBFN_TABLE.defs === snapshot
+    @test length(only(tabs).fns) == 2
 end

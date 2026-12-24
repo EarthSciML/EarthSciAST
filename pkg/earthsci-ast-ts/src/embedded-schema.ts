@@ -4362,7 +4362,7 @@ export const schema: AnySchemaObject = {
           "description": "interval: marks this axis as a RECORD AXIS (esm-spec §8.5.1). A data-fed parameter whose record shape (its declared `shape`, or for a shapeless parameter the declared `shape` of each `param_to_var` target) begins with a record axis receives two records per query time — the record at or before t and its successor, stacked along this axis — and otherwise one. `size` MUST be 2 (`record_axis_invalid`). A record axis must be the FIRST entry of any data-fed record shape it appears in (`record_axis_misplaced`), and a parameter whose record shape begins with one must draw from a source with a `temporal.start` (`record_axis_time_invariant_source`). Otherwise a record axis is an ordinary interval of size 2. Legal only when kind is \"interval\". false is the same declaration as absent everywhere (they merge at a mount, esm-spec §4.7); true against either is subsystem_index_set_conflict."
         },
         "size": {
-          "description": "interval: number of members in the dense interval (the grid-axis length). Required when kind is \"interval\". MAY be a metaparameter expression folded to a concrete integer at load (esm-spec §9.7.6).",
+          "description": "interval: number of members in the dense interval (the grid-axis length). Required when kind is \"interval\". MAY be a metaparameter expression folded to a concrete integer at load (esm-spec §9.7.6). 0 is legal (an empty set); a negative size is refused at load with index_set_size_negative.",
           "$ref": "#/$defs/MetaparameterExpression"
         },
         "members": {
