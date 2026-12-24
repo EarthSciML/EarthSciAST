@@ -1,9 +1,10 @@
 # Regression tests for issue #175 — an ELEMENTWISE-defined array observed that is
 # reached ONLY through an `index(…)` gather inside a `faq` body.
 #
-# `_fold_elementwise_array_observeds` (tree_walk/build_helpers.jl) inlines an
-# array observed whose body is elementwise (`f = 1 + cos(pi*zc)`) into every
-# reader, by NAME substitution. A reader that gathers it therefore becomes
+# `_fold_elementwise_array_observeds` stores an observed whose body is
+# elementwise (`f = 1 + cos(pi*zc)`) as the `faq` over its declared shape it
+# denotes, each array leaf read at the output indices. A gather of an
+# elementwise expression can still be written directly,
 #
 #     index(1 + cos(pi*zc), j)
 #
@@ -19,7 +20,7 @@
 # The two spellings the issue reports as already working — the same body written
 # as an explicit `aggregate(i from lev; … index(zc, i) …)` gather, and the same
 # elementwise body consumed directly in a state RHS rather than through a gather
-# — are pinned here alongside, and must agree with the folded form value-for-value.
+# — are pinned here alongside, and must agree with it value-for-value.
 
 using Test
 using EarthSciAST
@@ -137,7 +138,8 @@ const ESM_EOG = EarthSciAST
             ]
         )
         model = _column_model(body)
-        f!, u0, p, _, vmap = EarthSciAST.Internal.build(model)
+        index_sets = Dict("lev" => ESM_EOG.IndexSet("interval"; size = 4))
+        f!, u0, p, _, vmap = EarthSciAST.Internal.build(model; index_sets)
         du = similar(u0); f!(du, u0, p, 0.0)
         @test du[vmap["M.s"]] ≈ sum(fvals)
     end

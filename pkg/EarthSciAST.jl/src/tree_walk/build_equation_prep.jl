@@ -977,8 +977,20 @@ function _fold_elementwise_array_observeds(
     end
     function would_fold(name, rhs, targets)
         haskey(live_aliases, name) && return true
-        eligible(n) = !haskey(live_aliases, n) && (haskey(targets, n) || aliases_array(name, rhs, n))
+        eligible(n) = !haskey(live_aliases, n) && (haskey(targets, n) || aliases_array(name, rhs, n) || is_stored(n))
         return _is_elementwise_array_def(rhs, model.variables, eligible)
+    end
+    # Whether `name` is an elementwise definition, followed through bare
+    # aliases: an alias of one (`chain = lit`, `lit = 1.5`) is one too.
+    stored = Dict{String, Bool}()
+    function is_stored(name)
+        haskey(stored, name) && return stored[name]
+        stored[name] = false  # a cyclic definition is refused elsewhere
+        (is_array_obs(name) && haskey(defs, name) && !haskey(live_aliases, name)) || return false
+        rhs = defs[name]
+        return stored[name] = _is_elementwise_array_def(
+            rhs, model.variables, n -> !haskey(live_aliases, n) && (aliases_array(name, rhs, n) || is_stored(n))
+        )
     end
     # Dependency order among the targets (the chain is feed-forward; a cycle is
     # a genuine authoring error), and each target's fully-resolved body. Only
@@ -1010,26 +1022,19 @@ function _fold_elementwise_array_observeds(
         end
         return resolved
     end
+    # Every elementwise definition is stored: lifted to the producer it denotes
+    # and evaluated over its whole range (esm-spec §4.3.3), however it is
+    # written and whatever it reads. Only an alias of a live array is replaced
+    # by its source, unless a template reference binds it by name. One the lift
+    # cannot write (`dropped`) still folds.
     bound = _names_bound_to_references(equations)
-    kept = Set{String}(n for n in bound if is_array_obs(n) && haskey(defs, n))
-    # A definition whose body (its targets substituted) holds an array
-    # producer (a `makearray`, a `faq` over output indices, a reference's
-    # view) is kept too: folded, every reader would splice the producer and
-    # read it cell by cell, a reduction once per reader cell and a gather at a
-    # run-time subscript as a run-time choice among its regions. Kept, it is
-    # lifted to the producer it denotes and filled once. One whose lift fails
-    # folds as before (`dropped`).
+    kept = Set{String}(n for n in keys(defs) if is_array_obs(n) && (n in bound || !haskey(live_aliases, n)))
     dropped = Set{String}()
     local targets, resolved
     lifted = Dict{String, ASTExpr}()
     while true
         targets = select_targets(kept)
         resolved = resolve_targets(targets)
-        heavy = String[n for (n, rhs) in resolved if !(n in dropped) && _holds_array_producer(rhs)]
-        if !isempty(heavy)
-            union!(kept, heavy)
-            continue
-        end
         empty!(lifted)
         unlifted = String[]
         for name in kept
