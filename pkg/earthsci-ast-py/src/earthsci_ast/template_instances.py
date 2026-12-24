@@ -228,7 +228,7 @@ def _ref_instance(
         if lit is not _NO_LIT:
             lits[p] = lit
     at, owner = site.body_scope(name)
-    if at.home != owner.path:
+    if at.home != owner.home:
         st.away.add(name)
     return _instance(st, at, name, decl, params, entries, lits)
 
