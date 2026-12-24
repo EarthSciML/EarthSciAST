@@ -211,6 +211,28 @@ _gi_both(doc) = (
     ESM.Internal.build(doc; compiler = :interpreter).f!,
 )
 
+# `f!` and its `p`, built once per document. The reaction-diffusion model is
+# used at one size for every derivative: ForwardDiff's chunk is part of the
+# value type `f!` is compiled for, and the generated code does not depend on N.
+const _GI_N = 8
+function _gi_built(doc)
+    f!, fo! = _gi_both(doc)
+    _, u0, p, _, _ = ESM.Internal.build(doc)
+    return (; f!, fo!, u0, p)
+end
+
+# The state Jacobian of `f!`. One function, so that every testset
+# differentiating a build does so with one dual-number tag.
+_gi_ad_state_jac(f!, u, p) =
+    ForwardDiff.jacobian((d, uu) -> (fill!(d, 0); f!(d, uu, p, 0.0)), zeros(length(u)), u)
+
+# A right-hand side behind an untyped field: a solver compiles once for every
+# build it is handed.
+struct _GiAnyRhs
+    f!::Any
+end
+(w::_GiAnyRhs)(du, u, p, t) = (w.f!(du, u, p, t); nothing)
+
 # Central-difference Jacobian of the TRUSTED Float64 `f!` w.r.t. the state.
 function _gi_fd_state_jac(f!, u, p, t; h = 1.0e-6)
     n = length(u)
@@ -224,6 +246,9 @@ function _gi_fd_state_jac(f!, u, p, t; h = 1.0e-6)
 end
 
 @testset "in-place RHS: eltype-generic AND still zero-alloc at Float64" begin
+    rd = _gi_built(_gi_rd(_GI_N))
+    zerod = _gi_built(_gi_zerod())
+    interp = _gi_built(_gi_interp())
 
     # ---- 1. Nothing moved at Float64 ----------------------------------------
 
@@ -236,14 +261,13 @@ end
         cases = [
             "reaction-diffusion N=16" => _gi_rd(16),
             "reaction-diffusion N=129" => _gi_rd(129),
-            "0-D with a CSE prelude" => _gi_zerod(),
             "time-varying + ifelse/trig" => _gi_tv(64),
-            "linear template on a state" => _gi_interp(),
         ]
-        for (name, doc) in cases
+        builds = Any[name => _gi_built(doc) for (name, doc) in cases]
+        push!(builds, "0-D with a CSE prelude" => zerod, "linear template on a state" => interp)
+        for (name, b) in builds
             @testset "$name" begin
-                fi, fo = _gi_both(doc)
-                _, u0, p, _, _ = ESM.Internal.build(doc)
+                fi, fo, u0, p = b
                 u = length(u0) == 1 ? [1.5] : _gi_seed(length(u0))
                 for t in (0.0, 0.37, 1.9)
                     @test rhs_du(fi, u, p, t) == rhs_du(fo, u, p, t)
@@ -258,8 +282,7 @@ end
         # path allocates nothing. (tree_walk_allocation_test.jl pins this across a
         # wider model battery; here it is re-pinned on models that ALSO go Dual below,
         # so the two properties are asserted of the same evaluator object.)
-        for doc in (_gi_rd(64), _gi_zerod(), _gi_tv(64), _gi_interp())
-            f!, u0, p, _, _ = ESM.Internal.build(doc)
+        for (f!, _, u0, p) in (rd, zerod, _gi_built(_gi_tv(64)), interp)
             u = length(u0) == 1 ? [1.5] : _gi_seed(length(u0))
             du = zero(u)
             @test rhs_alloc_bytes(f!, du, u, p, 0.0) == 0
@@ -271,15 +294,13 @@ end
         # therefore leave no trace on the Float64 path — not in its values, and not in
         # its allocation count (a `Union`-typed buffer or a devirtualization failure
         # would show up as bytes here).
-        doc = _gi_rd(32)
-        fi, fo = _gi_both(doc)
-        _, u0, p, _, _ = ESM.Internal.build(doc)
+        fi, fo, u0, p = rd
         u = _gi_seed(length(u0))
         want = rhs_du(fo, u, p, 0.0)
 
         du = zero(u)
         @test rhs_alloc_bytes(fi, du, u, p, 0.0) == 0
-        ForwardDiff.jacobian(uu -> (d = similar(uu); fill!(d, 0); fi(d, uu, p, 0.0); d), u)
+        _gi_ad_state_jac(fi, u, p)
         @test rhs_du(fi, u, p, 0.0) == want          # same bits after the Dual run
         @test rhs_alloc_bytes(fi, du, u, p, 0.0) == 0  # and still no allocations
     end
@@ -287,12 +308,11 @@ end
     # ---- 2. ForwardDiff, both axes ------------------------------------------
 
     @testset "ForwardDiff: Jacobian w.r.t. the STATE" begin
-        doc = _gi_rd(24)
-        f!, u0, p, _, _ = ESM.Internal.build(doc)
+        f!, fr!, u0, p = rd
         u = _gi_seed(length(u0))
         @test any(<(0), u)                              # the `^` trap is armed
 
-        J = ForwardDiff.jacobian((d, uu) -> f!(d, uu, p, 0.0), zeros(length(u)), u)
+        J = _gi_ad_state_jac(f!, u, p)
         Jfd = _gi_fd_state_jac(f!, u, p, 0.0)
         @test maximum(abs, J .- Jfd) < 1.0e-6 * max(1.0, maximum(abs, Jfd))
 
@@ -303,25 +323,19 @@ end
 
         # And it must agree bit for bit with the per-cell reference's Jacobian:
         # the two walk the same IR, so a divergence means one of them is lying.
-        fr! = ESM.Internal.build(doc; compiler = :interpreter).f!
-        @test J == ForwardDiff.jacobian(
-            uu -> (d = similar(uu, eltype(uu)); fill!(d, 0); fr!(d, uu, p, 0.0); d), u
-        )
+        @test J == _gi_ad_state_jac(fr!, u, p)
     end
 
     @testset "ForwardDiff: Jacobian w.r.t. the STATE, through the CSE prelude" begin
         # `_NK_CACHED` reads the CSE scratch, the second of the two eltype-hardwired
         # buffers. A model with an empty prelude cannot exercise it.
-        doc = _gi_zerod()
-        f!, u0, p, _, _ = ESM.Internal.build(doc)
+        f!, fr!, u0, p = zerod
         # The prelude is real: the interpreter build walks the same one (the
         # native build compiles it, so its right-hand side holds no walked prelude).
-        @test !isempty(
-            ESM.Internal.build(doc; compiler = :interpreter).f!.state.scalars.cse_prelude
-        )
+        @test !isempty(fr!.state.scalars.cse_prelude)
         u = [0.7, -0.4]
 
-        J = ForwardDiff.jacobian((d, uu) -> f!(d, uu, p, 0.0), zeros(2), u)
+        J = _gi_ad_state_jac(f!, u, p)
         @test maximum(abs, J .- _gi_fd_state_jac(f!, u, p, 0.0)) < 1.0e-6
     end
 
@@ -329,8 +343,7 @@ end
         # A SEPARATE failure mode, not a variation on the state axis: `u` stays
         # `Vector{Float64}` and only the parameter values go Dual, so any buffer sized
         # from `eltype(u)` alone compiles and then throws `Float64(::Dual)` on store.
-        for doc in (_gi_rd(24), _gi_zerod())
-            f!, u0, p, _, _ = ESM.Internal.build(doc)
+        for (f!, _, u0, p) in (rd, zerod)
             u = length(u0) == 2 ? [0.7, -0.4] : _gi_seed(length(u0))
             syms = keys(p)
             pv = collect(Float64, values(p))
@@ -360,8 +373,7 @@ end
         # ForwardDiff's own buffer plumbing: hand `f!` a Float64 `u` and a Dual `du`,
         # with only the parameter NamedTuple carrying Duals. Every internal buffer must
         # be sized from the PROMOTED type or this throws.
-        doc = _gi_rd(16)
-        f!, u0, p, _, _ = ESM.Internal.build(doc)
+        f!, _, u0, p = rd
         u = _gi_seed(length(u0))
         D = ForwardDiff.Dual{Nothing, Float64, 1}
         pd = NamedTuple{keys(p)}(
@@ -386,15 +398,11 @@ end
         # partials are all zero — so log(negative) makes the entire gradient NaN while
         # the primal values still look perfect. Assert on the DERIVATIVE, and assert
         # the trap is armed, or this testset silently tests nothing.
-        for N in (16, 33)
-            doc = _gi_rd(N)
-            f!, u0, p, _, _ = ESM.Internal.build(doc)
-            u = _gi_seed(length(u0))
-            @test any(<(0), u)                          # the trap is ARMED
-            J = ForwardDiff.jacobian((d, uu) -> f!(d, uu, p, 0.0), zeros(length(u)), u)
-            @test all(isfinite, J)
-            @test !any(isnan, J)
-        end
+        u = _gi_seed(length(rd.u0))
+        @test any(<(0), u)                              # the trap is ARMED
+        J = _gi_ad_state_jac(rd.f!, u, rd.p)
+        @test all(isfinite, J)
+        @test !any(isnan, J)
 
         # The same hazard on the SCALAR (`_Node`) path, which has its own `^` arm.
         doc = _gi_doc(
@@ -415,7 +423,7 @@ end
 
     @testset "interp tables differentiate, and clamp to zero slope outside" begin
         # The table/axis are `Vector{Float64}` DATA and stay so; only the QUERY is Dual.
-        f!, _, p, _, _ = ESM.Internal.build(_gi_interp())
+        f!, _, _, p = interp
         for (y, want) in (
                 (1.5, 2 * 3.0),    # between knots (1,1) and (2,4): slope 3
                 (2.5, 2 * 5.0),    # between knots (2,4) and (3,9): slope 5
@@ -434,10 +442,9 @@ end
         # ∂f/∂u every step. `autodiff = AutoForwardDiff()` (SciML's default) drives
         # the SAME `f!` with Dual state, which must not throw
         # `MethodError: Float64(::Dual)` or force a finite-difference fallback.
-        doc = _gi_rd(24)
-        f!, u0, p, _, _ = ESM.Internal.build(doc)
+        f!, fr!, u0, p = rd
         u = _gi_seed(length(u0))
-        prob = ODEProblem(f!, u, (0.0, 2.0), p)
+        prob = ODEProblem(_GiAnyRhs(f!), u, (0.0, 2.0), p)
 
         sol = OrdinaryDiffEqRosenbrock.solve(
             prob, OrdinaryDiffEqRosenbrock.Rosenbrock23();
@@ -448,9 +455,8 @@ end
 
         # Against the same problem solved through the per-cell reference build
         # (a different lowering, same IR): the two trajectories must agree.
-        fr! = ESM.Internal.build(doc; compiler = :interpreter).f!
         solr = OrdinaryDiffEqRosenbrock.solve(
-            ODEProblem(fr!, u, (0.0, 2.0), p), OrdinaryDiffEqRosenbrock.Rosenbrock23();
+            ODEProblem(_GiAnyRhs(fr!), u, (0.0, 2.0), p), OrdinaryDiffEqRosenbrock.Rosenbrock23();
             abstol = 1.0e-10, reltol = 1.0e-10
         )
         @test maximum(abs, sol.u[end] .- solr.u[end]) < 1.0e-6
@@ -476,8 +482,7 @@ end
         # Every literal/const in the compiled RHS is Float64, so Float32 state
         # would silently compute in Float64 anyway — slower than Float64 state.
         # The runner refuses it with a loud TreeWalkError instead (both forms).
-        doc = _gi_rd(8)
-        f!, u0, p, _, _ = ESM.Internal.build(doc)
+        f!, _, u0, p = rd
         u32 = Float32.(_gi_seed(length(u0)))
         du32 = similar(u32)
         err = try
