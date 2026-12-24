@@ -133,6 +133,13 @@ _cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
     program_args = [mi.specTypes.parameters[end - 1] for mi in Base.specializations(method)]
     @test EarthSciAST.RhsProgram in program_args
     @test all(T -> T === EarthSciAST.RhsProgram, program_args)
+
+    # The helpers the build calls with the program share theirs as well.
+    built = map(typeof, (column, pointwise))
+    for helper in (:_lanes, :_lane_instance, :_lane_carried, :_array_shapes, :_program_sets, :LaneProgram)
+        instances = [mi for m in methods(getfield(EarthSciAST, helper)) for mi in Base.specializations(m)]
+        @test !any(mi -> any(in(built), Base.unwrap_unionall(mi.specTypes).parameters), instances)
+    end
 end
 
 # The slots of the whole-domain layout on `cell` of each state that carries
