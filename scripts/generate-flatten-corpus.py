@@ -731,6 +731,18 @@ CASES: list[tuple[str, str, str]] = [
     ("variable_bounds", "variable_bounds", "valid/variable_bounds.esm"),
     ("variable_bounds", "variable_bounds_coupled", "valid/variable_bounds_coupled.esm"),
     ("variable_bounds", "variable_bounds_renames", "valid/variable_bounds_renames.esm"),
+    # --- an edge rename and the components the mounted document mounts --------
+    # The leaf and a component it mounts declare one `lev`; the rename reaches both.
+    (
+        "mount_rename",
+        "rename_reaches_nested_mount",
+        "fixtures/mount_edge_rename_nested_scope/rename_scope_shared_axis.esm",
+    ),
+    (
+        "mount_rename",
+        "rename_reaches_nested_mount_toplevel",
+        "fixtures/mount_edge_rename_nested_scope/rename_scope_shared_axis_toplevel.esm",
+    ),
 ]
 
 # --- explicit refusals -------------------------------------------------------
@@ -1153,17 +1165,7 @@ REFUSALS: list[dict[str, str]] = [
 
 # Tiers requested for this corpus that no fixture in the shared tree supports.
 # Named rather than silently dropped.
-UNCOVERED_TIERS: list[dict[str, str]] = [
-    {
-        "tier": "conflicting_derivative",
-        "reason": (
-            "ConflictingDerivativeError (step 4's pre-flight over-determination "
-            "check) has no fixture FILE in tests/: every binding builds the "
-            "conflicting document inline in its own suite. A shared fixture "
-            "would be worth adding, and this corpus would then pin the refusal."
-        ),
-    },
-]
+UNCOVERED_TIERS: list[dict[str, str]] = []
 
 
 # --- recording ---------------------------------------------------------------

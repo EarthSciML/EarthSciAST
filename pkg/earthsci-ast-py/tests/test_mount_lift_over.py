@@ -8,9 +8,18 @@ from itertools import product
 import pytest
 from conftest import CONFORMANCE_DIR, load_fixture
 
-from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, mount_lift, to_json
+from earthsci_ast import (
+    evaluate_rhs,
+    load_document,
+    load_path,
+    load_string,
+    mount_lift,
+    resolve_model_refs,
+    resolve_subsystem_refs,
+    to_json,
+)
 from earthsci_ast.inline_tests import run_inline_tests
-from earthsci_ast.parse import SubsystemRefError
+from earthsci_ast.parse import SubsystemRefError, _parse_esm_data
 
 FIXTURES = CONFORMANCE_DIR / "lift_over"
 
@@ -517,6 +526,79 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
     assert refused.value.code == "lift_over_unsupported"
 
 
+def test_public_resolvers_refuse_a_lifted_subsystem_reading_a_lifted_sibling():
+    doc = _parse_esm_data(load_fixture(FIXTURES / "siblings-subsystem-host.esm"))
+    base_path = str(FIXTURES)
+    resolve_model_refs(doc, base_path)
+
+    with pytest.raises(SubsystemRefError, match="lifted sibling") as refused:
+        resolve_subsystem_refs(doc, base_path)
+    assert refused.value.code == "lift_over_unsupported"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "per-cell-only",
+        "const",
+        "siblings",
+        "siblings-refused-axes",
+        "siblings-bare-array",
+        "siblings-nested",
+        "siblings-subsystem",
+    ],
+)
+def test_a_construct_the_lifted_equations_cannot_express_is_refused(document):
+    with pytest.raises(SubsystemRefError) as refused:
+        load_path(FIXTURES / f"{document}-host.esm")
+    assert refused.value.code == "lift_over_unsupported"
+    if document.startswith("siblings"):
+        where = "Host/subsystems/Reader" if document == "siblings-subsystem" else "Reader"
+        assert refused.value.path == f"/models/{where}"
+
+
+@pytest.mark.parametrize("name", ["siblings", "siblings-bare-array"])
+def test_public_model_ref_resolver_refuses_sibling_reads(name):
+    document = _parse_esm_data(json.loads((FIXTURES / f"{name}-host.esm").read_text()))
+    with pytest.raises(SubsystemRefError) as refused:
+        resolve_model_refs(document, str(FIXTURES))
+    assert refused.value.code == "lift_over_unsupported"
+    assert refused.value.path == "/models/Reader"
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_a_sibling_that_is_not_lifted_is_read_by_name(compiler):
+    host = load_path(FIXTURES / "siblings-unlifted-host.esm")
+    state = {f"Reader.y[{x},{k}]": 0.0 for x in (1, 2) for k in (1, 2, 3)}
+    rates = evaluate_rhs(host, state, compiler=compiler)
+    # F[x,k] prof[k] + c, by hand.
+    want = [[1.5, 20.5, 300.5], [4.5, 50.5, 700.5]]
+    assert [[rates[f"Reader.y[{x},{k}]"] for k in (1, 2, 3)] for x in (1, 2)] == want
+
+
+def test_an_indexed_array_constant_is_read_at_the_cell(tmp_path):
+    column = json.loads((FIXTURES / "const-column.esm").read_text())
+    equation = column["models"]["Col"]["equations"][0]
+    table = equation["rhs"]["args"][0]
+    equation["rhs"] = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["k"],
+        "ranges": {"k": {"from": "lev"}},
+        "expr": {
+            "op": "*",
+            "args": [{"op": "index", "args": [table, "k"]}, {"op": "index", "args": ["a", "k"]}],
+        },
+    }
+    (tmp_path / "const-column.esm").write_text(json.dumps(column))
+    host = tmp_path / "const-host.esm"
+    host.write_text((FIXTURES / "const-host.esm").read_text())
+    state = {f"Col.y[{x},{k}]": 0.0 for x in (1, 2) for k in (1, 2, 3)}
+    rates = evaluate_rhs(load_path(host), state, compiler="native")
+    want = [[1.0, 4.0, 9.0], [4.0, 10.0, 21.0]]
+    assert [[rates[f"Col.y[{x},{k}]"] for k in (1, 2, 3)] for x in (1, 2)] == want
+
+
 def test_lifted_shifted_computed_gather_keeps_its_zero_ghost():
     alone = load_path(FIXTURES / "index-shift-column.esm")
     lifted = load_path(FIXTURES / "index-shift-host.esm")
@@ -627,3 +709,25 @@ def test_lift_leaves_mismatched_named_axis_orders_to_broadcast(tmp_path):
     gather = equation["rhs"]["expr"]
     assert gather["op"] == "index"
     assert gather["args"][0]["op"] == "+"
+
+
+def test_top_level_mounts_share_the_lifted_names(monkeypatch):
+    from earthsci_ast import parse
+
+    doc = _parse_esm_data(load_fixture(FIXTURES / "siblings-host.esm"))
+    seen = []
+    original = parse._resolve_toplevel_mount
+
+    def resolve(*args, lifted_siblings, **kwargs):
+        seen.append(lifted_siblings)
+        return original(*args, lifted_siblings=lifted_siblings, **kwargs)
+
+    monkeypatch.setattr(parse, "_resolve_toplevel_mount", resolve)
+    with pytest.raises(SubsystemRefError, match="lifted sibling"):
+        resolve_model_refs(doc, str(FIXTURES))
+    assert seen[0] is seen[1]
+    assert seen[0] == {"Source", "Reader"}
+
+
+def test_a_dotted_location_is_not_a_sibling_read():
+    load_path(FIXTURES / "siblings-location-host.esm")

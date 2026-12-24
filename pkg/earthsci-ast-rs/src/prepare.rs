@@ -1783,6 +1783,8 @@ impl<'o> BuildState<'o> {
                 let (flat, index_sets) = Self::whole_document(&file, index_sets)?;
                 crate::compile_error::refuse_reserved_lifting(&flat)
                     .map_err(SimulateError::Compile)?;
+                crate::compile_error::refuse_recorded_lifts(&flat)
+                    .map_err(SimulateError::Compile)?;
                 let normalized = crate::simulate_array::normalize(
                     BuildInput::Flattened {
                         flat: &flat,

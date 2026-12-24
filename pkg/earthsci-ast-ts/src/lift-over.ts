@@ -2,10 +2,11 @@
 
 import { ERROR_CODES } from './errors.js'
 import { boundLoopSymbols, forEachChild, mapChildren } from './expression.js'
-import type { Expr, ExpressionNode } from './types.js'
+import { forEachExpressionScope } from './traverse.js'
+import type { Expr, ExpressionNode, Model } from './types.js'
 import { EsmMachineryError, expandDocument } from './lower-expression-templates.js'
 import { deepClone, isObject, setOwn } from './object-utils.js'
-import { isElementwiseNode } from './op-registry.js'
+import { isElementwiseNode, isScalarOperator } from './op-registry.js'
 import { isIntLit, numericValue } from './numeric-literal.js'
 import { foldMountContribution } from './template-imports.js'
 
@@ -71,6 +72,146 @@ export function checkLiftOverEdges(document: unknown): void {
   const root = record(document)
   walk(root.models, 'models', 'variables')
   walk(root.reaction_systems, 'reaction_systems', 'species')
+}
+
+/** The top-level models that are mount edges carrying `lift_over`. */
+export function liftedModels(models: unknown): Set<string> {
+  return new Set(
+    Object.entries(record(models))
+      .filter(
+        ([, edge]) =>
+          isObject(edge) && typeof edge.ref === 'string' && Object.hasOwn(edge, 'lift_over'),
+      )
+      .map(([name]) => name),
+  )
+}
+
+/**
+ * Refuse a lifted component that reads another lifted one by name (esm-spec
+ * §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
+ * read on the subscripts of one column, which name no element of the lifted
+ * variable.
+ */
+function refuseLiftedReads(
+  component: JsonObject,
+  lifted: ReadonlySet<string>,
+  location: string,
+  selfName?: string,
+): void {
+  if (lifted.size === 0) return
+  const visit = (system: JsonObject): void => {
+    const own = record(system.subsystems)
+    const walk = (value: unknown): void => {
+      if (typeof value === 'string') {
+        const dot = value.indexOf('.')
+        if (dot < 0 || /\s/.test(value)) return
+        const other = value.slice(0, dot)
+        if (other !== selfName && lifted.has(other) && !Object.hasOwn(own, other)) {
+          throw new EsmMachineryError(
+            ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+            `${location}: lift_over cannot read '${value}' of the lifted sibling '${other}' by name; map it to a parameter with a variable_map`,
+          )
+        }
+      } else if (isObject(value) && typeof value.op === 'string') {
+        forEachChild(value as unknown as ExpressionNode, walk)
+        for (const join of array(value.join).map(record)) {
+          for (const pair of array(join.on)) array(pair).forEach(walk)
+          const gate = record(join.overlap)
+          array(gate.src_env).forEach(walk)
+          array(gate.tgt_env).forEach(walk)
+        }
+      }
+    }
+    forEachExpressionScope(system as unknown as Model, '', (scope) => {
+      for (const { expr, path } of scope) if (!path.startsWith('/tests/')) walk(expr)
+    })
+    for (const raw of Object.values(record(system.variables))) {
+      const variable = record(raw)
+      walk(variable.lb)
+      walk(variable.ub)
+      for (const update of Array.isArray(variable.update) ? variable.update : [variable.update]) {
+        const rule = record(update)
+        walk(rule.when)
+        walk(rule.expression)
+        const handler = record(rule.handler)
+        array(handler.read_vars).forEach(walk)
+        array(handler.read_params).forEach(walk)
+        const conversion = record(rule.from).unit_conversion
+        if (isObject(conversion)) walk(conversion)
+      }
+    }
+    for (const reaction of array(system.reactions).map(record)) walk(reaction.rate)
+    for (const child of Object.values(own)) visit(record(child))
+  }
+  visit(component)
+}
+
+/**
+ * Refuse a lifted component that reads the bare array of a component that is
+ * not lifted (esm-spec §4.7 "Sibling reads"): it would stand whole in an
+ * equation for one element. `applyMountLiftOver` refuses a read of a lifted one.
+ */
+export function refuseSiblingReads(modelBlock: unknown, lifted: ReadonlySet<string>): void {
+  const models = record(modelBlock)
+  const shapes = new Map<string, ComponentShapes>()
+  for (const name of lifted) {
+    const component = record(models[name])
+    const own = record(component.subsystems)
+    const split = (read: string): [string, string] | undefined => {
+      const dot = read.indexOf('.')
+      const other = read.slice(0, dot)
+      if (dot < 0 || /\s/.test(read) || other === name || Object.hasOwn(own, other))
+        return undefined
+      return [other, read.slice(dot + 1)]
+    }
+    const fail = (message: string): never => {
+      throw new EsmMachineryError(
+        ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+        `models.${name}: lift_over cannot read ${message}`,
+      )
+    }
+    for (const { equation } of new ComponentShapes(component, {}).equations) {
+      for (const read of bareReads(equation.rhs, false)) {
+        const [other, variable] = split(read) ?? []
+        if (other === undefined || variable === undefined || !isObject(models[other])) continue
+        let table = shapes.get(other)
+        if (table === undefined) {
+          table = new ComponentShapes(models[other], {})
+          shapes.set(other, table)
+        }
+        if (table.shapes.get(variable)?.length) {
+          fail(
+            `the whole array '${read}' by its bare name; read it through index, or map it to a parameter with a variable_map`,
+          )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The names an equation for one element reads without a subscript. `whole` says
+ * that the operator around `value` reads it as an array.
+ */
+function* bareReads(value: unknown, whole: boolean): Generator<string> {
+  if (typeof value === 'string') {
+    if (!whole) yield value
+  } else if (isObject(value) && typeof value.op === 'string') {
+    if (value.op === 'faq') {
+      for (const field of faqBodyFields) yield* bareReads(value[field], false)
+    } else if (value.op === 'makearray') {
+      for (const item of array(value.values)) yield* bareReads(item, whole)
+    } else {
+      const elementwise = value.op === 'broadcast' || isScalarOperator(value.op)
+      for (const [position, arg] of array(value.args).entries()) {
+        yield* bareReads(arg, value.op === 'index' ? position === 0 : whole || !elementwise)
+      }
+    }
+  }
+}
+
+function isConstArray(value: unknown): boolean {
+  return isObject(value) && value.op === 'const' && Array.isArray(value.value)
 }
 
 function variableKey(path: readonly string[], name: string): string {
@@ -474,8 +615,23 @@ class Cell {
         ? { ...value, args: [read.name, ...this.lift, ...rewritten] }
         : { ...value, args: [read, ...rewritten] }
     }
+    if (isConstArray(value)) {
+      this.fail(
+        'cannot read an array constant in a value position per cell: the lifted equation computes one element and nothing says which',
+      )
+    }
     const symbols = boundLoopSymbols(value)
     const inner = symbols.length > 0 ? new Set([...bound, ...symbols]) : bound
+    // An elementwise operator reads its operand at the cell; any other
+    // operator says itself how it reads an array.
+    const op = String(value.op)
+    if (op !== 'broadcast' && !isScalarOperator(op) && Array.isArray(value.args)) {
+      const fields = expressionFields.filter((field) => field !== 'args')
+      return {
+        ...this.rewriteFields(value, fields, inner),
+        args: value.args.map((arg) => (isConstArray(arg) ? arg : this.rewrite(arg, inner))),
+      }
+    }
     return this.rewriteFields(value, expressionFields, inner)
   }
 
@@ -673,6 +829,7 @@ class Cell {
 
   /** An operand of an array read at the cell: an array one read as an array, a scalar one at the cell. */
   private arrayOperand(value: unknown, bound: ReadonlySet<string>): unknown {
+    if (isConstArray(value)) return value
     return this.arrayRank(value, bound) === undefined
       ? this.rewrite(value, bound)
       : this.arrayValue(value, bound)
@@ -1043,6 +1200,8 @@ export function applyMountLiftOver(
   hostIndexSets: unknown,
   hostEnv: Readonly<Record<string, number>>,
   location: string,
+  liftedSiblings: ReadonlySet<string> = new Set(),
+  selfName?: string,
 ): void {
   const axes = readAxes(edge, location)
   if (axes === undefined || !isObject(component)) return
@@ -1067,6 +1226,7 @@ export function applyMountLiftOver(
   const wrapper = { [section]: { mounted: component } }
   const expanded = expandDocument(wrapper)[section].mounted
   const table = new ComponentShapes(expanded, leaf)
+  refuseLiftedReads(expanded, liftedSiblings, location, selfName)
   liftSystem(expanded, [], table, axes, liftSizes, location)
   for (const equation of table.equations) liftEquation(equation, table, axes, liftSizes, location)
 

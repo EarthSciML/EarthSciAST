@@ -38,10 +38,10 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use indexmap::{IndexMap, IndexSet};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::binders::Binders;
-use crate::types::{Expr, ExpressionNode};
+use crate::types::{Expr, ExpressionNode, RangeSpec};
 
 /// The `op` of a reference (esm-spec §9.6.2).
 pub const APPLY_OP: &str = "apply_operator";
@@ -76,6 +76,7 @@ pub struct Definition {
     pub fixed_units: Option<Expr>,
     facts: OnceLock<BodyFacts>,
     reads: OnceLock<DefinitionReads>,
+    join_params: OnceLock<HashSet<String>>,
     literals: OnceLock<HashSet<String>>,
 }
 
@@ -112,6 +113,46 @@ pub struct DefinitionReads {
     /// [`Self::index_bases`] restricted to the reads with a subscript that is
     /// not a bare name: a read that may be offset along an axis.
     pub offset_index_bases: BTreeSet<String>,
+}
+
+// Only names forwarded to join keys and their ranges can affect whether
+// a key reads a variable. Resolve them before descending into a callee.
+pub(crate) type DependencyMemo = InstanceMemo<InstanceLiterals, DefinitionReads>;
+
+#[derive(Clone, Copy)]
+struct JoinContext<'a> {
+    memo: &'a DependencyMemo,
+    names: &'a InstanceLiterals,
+}
+
+impl JoinContext<'_> {
+    fn reads(
+        &self,
+        def: &Definition,
+        r: &Reference<'_>,
+        registry: &OperatorRegistry,
+        outer_params: &HashSet<&str>,
+    ) -> Rc<DefinitionReads> {
+        let mut names = InstanceLiterals::new();
+        for param in def.join_params(registry) {
+            // A forwarded expression has no literal name. Leave its parameter
+            // as a read so the caller visits the expression's operands.
+            if let Some(Expr::Variable(n)) = r.binding(param)
+                && (!outer_params.contains(n.as_str()) || self.names.contains_key(n))
+            {
+                names.insert(param.clone(), self.names.get(n).unwrap_or(n).clone());
+            }
+        }
+        self.memo.get_or_compute(&def.name, &names, || {
+            def.collect_reads(
+                registry,
+                Some(JoinContext {
+                    names: &names,
+                    memo: self.memo,
+                }),
+            )
+        })
+    }
 }
 
 /// What a body says about its parameters and the names it binds, computed
@@ -167,6 +208,7 @@ impl Definition {
             raw: raw.clone(),
             facts: OnceLock::new(),
             reads: OnceLock::new(),
+            join_params: OnceLock::new(),
             literals: OnceLock::new(),
         }
     }
@@ -206,26 +248,63 @@ impl Definition {
     /// ([`DefinitionReads`]); `registry` is the one this definition is in,
     /// where its callees resolve. Computed once.
     pub fn reads(&self, registry: &OperatorRegistry) -> &DefinitionReads {
-        self.reads.get_or_init(|| {
-            let reads = DefinitionReads {
-                binders: self.body_binders().iter().cloned().collect(),
-                ..Default::default()
-            };
-            let mut out = (reads, ParamBinders::new());
-            if let Some(body) = &self.body {
-                let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
-                body_reads(
-                    body,
-                    &params,
-                    registry,
-                    None,
-                    &mut Vec::new(),
-                    &mut out,
-                    false,
-                );
+        self.reads
+            .get_or_init(|| self.collect_reads(registry, None))
+    }
+
+    fn join_params(&self, registry: &OperatorRegistry) -> &HashSet<String> {
+        fn visit(e: &Expr, registry: &OperatorRegistry, out: &mut HashSet<String>) {
+            let Expr::Operator(node) = e else { return };
+            if node.join.is_some() {
+                out.extend(join_axes(node).chain(join_keys(node)).cloned());
             }
-            out.0
+            if let Some(r) = reference_node(node)
+                && let Some(callee) = registry.resolve(&r)
+            {
+                for p in callee.join_params(registry) {
+                    if let Some(Expr::Variable(n)) = r.binding(p) {
+                        out.insert(n.clone());
+                    }
+                }
+            }
+            node.for_each_child(&mut |child| visit(child, registry, out));
+        }
+        self.join_params.get_or_init(|| {
+            let mut names = HashSet::new();
+            if let Some(body) = &self.body {
+                visit(body, registry, &mut names);
+            }
+            names.retain(|name| self.params.contains(name));
+            names
         })
+    }
+
+    fn collect_reads(
+        &self,
+        registry: &OperatorRegistry,
+        joins: Option<JoinContext<'_>>,
+    ) -> DefinitionReads {
+        let reads = DefinitionReads {
+            binders: self.body_binders().iter().cloned().collect(),
+            ..Default::default()
+        };
+        let mut out = (reads, ParamBinders::new());
+        if let Some(body) = &self.body {
+            let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
+            body_reads(
+                body,
+                BodyReadContext {
+                    params: &params,
+                    registry,
+                    instances: None,
+                    joins,
+                },
+                &mut Vec::new(),
+                &mut out,
+                false,
+            );
+        }
+        out.0
     }
 
     /// The literals a reference binds to this definition's literal params
@@ -314,6 +393,14 @@ impl Definition {
     pub fn is_literal_param(&self, p: &str) -> bool {
         self.param_roles().get(p).is_some_and(|r| r.literal)
     }
+}
+
+#[derive(Clone, Copy)]
+struct BodyReadContext<'a> {
+    params: &'a HashSet<&'a str>,
+    registry: &'a OperatorRegistry,
+    instances: Option<&'a Instances>,
+    joins: Option<JoinContext<'a>>,
 }
 
 /// Walk a body for [`BodyFacts`]. `bound` holds the loop symbols in scope.
@@ -453,37 +540,45 @@ pub(crate) type ParamBinders = HashMap<String, BTreeSet<String>>;
 /// scope (the body's own, and those of the bodies a binding is read in).
 fn body_reads(
     e: &Expr,
-    params: &HashSet<&str>,
-    registry: &OperatorRegistry,
-    instances: Option<&Instances>,
+    ctx: BodyReadContext<'_>,
     bound: &mut Vec<String>,
     result: &mut (DefinitionReads, ParamBinders),
     subscript: bool,
 ) {
-    let (out, param_binders) = result;
-    let node = match e {
-        Expr::Variable(n) => {
-            if !bound.iter().any(|b| b == n) {
-                if params.contains(n.as_str()) {
-                    out.params.insert(n.clone());
-                    if instances.is_some() {
-                        param_binders
-                            .entry(n.clone())
-                            .and_modify(|captured| captured.retain(|b| bound.contains(b)))
-                            .or_insert_with(|| bound.iter().cloned().collect());
-                    }
-                } else if !n.starts_with('\0') {
-                    out.free.insert(n.clone());
-                    if !subscript {
-                        out.value_reads.insert(n.clone());
-                    }
+    let BodyReadContext {
+        params,
+        registry,
+        instances,
+        joins,
+    } = ctx;
+    let read_name = |n: &str, bound: &[String], result: &mut (DefinitionReads, ParamBinders)| {
+        let (out, param_binders) = result;
+        if !bound.iter().any(|b| b == n) {
+            if params.contains(n) {
+                out.params.insert(n.to_string());
+                if instances.is_some() {
+                    param_binders
+                        .entry(n.to_string())
+                        .and_modify(|captured| captured.retain(|b| bound.contains(b)))
+                        .or_insert_with(|| bound.iter().cloned().collect());
+                }
+            } else if !n.starts_with('\0') {
+                out.free.insert(n.to_string());
+                if !subscript {
+                    out.value_reads.insert(n.to_string());
                 }
             }
+        }
+    };
+    let node = match e {
+        Expr::Variable(n) => {
+            read_name(n, bound, result);
             return;
         }
         Expr::Operator(node) => node,
         _ => return,
     };
+    let (out, _) = result;
     if node.op == "index" {
         out.index_subscripts
             .extend(node.args.iter().skip(1).filter_map(|a| match a {
@@ -506,12 +601,21 @@ fn body_reads(
         match registry.resolve(&r) {
             Some(callee) => {
                 let instance = instances.and_then(|ops| ops.instance_of_node(node).ok());
+                let dependencies;
                 let (cr, captures) = match (instance.as_deref(), instances) {
                     (Some(instance), Some(ops)) => {
                         let (reads, captures) = instance.reads_with_captures(ops);
                         (reads, Some(captures))
                     }
-                    _ => (callee.reads(registry), None),
+                    _ => {
+                        dependencies = joins.map(|ctx| ctx.reads(callee, &r, registry, params));
+                        (
+                            dependencies
+                                .as_deref()
+                                .unwrap_or_else(|| callee.reads(registry)),
+                            None,
+                        )
+                    }
                 };
                 for n in &cr.free {
                     if !bound.iter().any(|b| b == n) {
@@ -559,15 +663,7 @@ fn body_reads(
                         .and_then(|by_param| by_param.get(k))
                         .unwrap_or(&cr.binders);
                     bound.extend(captured.iter().cloned());
-                    body_reads(
-                        &r.bindings[k],
-                        params,
-                        registry,
-                        instances,
-                        bound,
-                        result,
-                        false,
-                    );
+                    body_reads(&r.bindings[k], ctx, bound, result, false);
                     bound.truncate(depth);
                 }
             }
@@ -576,12 +672,31 @@ fn body_reads(
             None => r
                 .bindings
                 .values()
-                .for_each(|b| body_reads(b, params, registry, instances, bound, result, false)),
+                .for_each(|b| body_reads(b, ctx, bound, result, false)),
         }
         return;
     }
     let depth = bound.len();
     node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
+    if let Some(ctx) = joins
+        && node.join.is_some()
+    {
+        for key in join_keys(node) {
+            let name = ctx.names.get(key).unwrap_or(key);
+            if join_axes(node).any(|a| ctx.names.get(a).unwrap_or(a) == name) {
+                continue;
+            }
+            if ctx.names.contains_key(key) {
+                if !bound.contains(name) {
+                    result.0.free.insert(name.clone());
+                    result.0.value_reads.insert(name.clone());
+                }
+            } else {
+                read_name(key, bound, result);
+            }
+        }
+        for_each_overlap_read(node, &mut |n| read_name(n, bound, result));
+    }
     // A param in a subscript is replaced by its binding, so it is no grid index.
     node.for_each_binder(Binders::GRID_INDICES, |n| {
         if !params.contains(n) {
@@ -591,14 +706,40 @@ fn body_reads(
     if node.op == "index" {
         node.for_each_child_keyed(&mut |key, c| {
             let subscript = key.starts_with("args/") && key != "args/0";
-            body_reads(c, params, registry, instances, bound, result, subscript);
+            body_reads(c, ctx, bound, result, subscript);
         });
     } else {
-        node.for_each_child(&mut |c| {
-            body_reads(c, params, registry, instances, bound, result, false)
-        });
+        node.for_each_child(&mut |c| body_reads(c, ctx, bound, result, false));
     }
     bound.truncate(depth);
+}
+
+fn join_axes(node: &ExpressionNode) -> impl Iterator<Item = &String> {
+    node.ranges
+        .iter()
+        .flat_map(|ranges| ranges.values())
+        .filter_map(|range| match range {
+            RangeSpec::IndexSetRef { from, .. } => Some(from),
+            _ => None,
+        })
+}
+
+fn join_keys(node: &ExpressionNode) -> impl Iterator<Item = &String> {
+    node.join
+        .iter()
+        .flatten()
+        .flat_map(|join| join.on.iter().flatten())
+}
+
+/// Overlap envelope factors are always variable reads.
+fn for_each_overlap_read(node: &ExpressionNode, f: &mut impl FnMut(&str)) {
+    for join in node.join.iter().flatten() {
+        if let Some(gate) = &join.overlap {
+            for factor in gate.src_env.iter().chain(&gate.tgt_env) {
+                f(factor);
+            }
+        }
+    }
 }
 
 /// [`Definition::instance_body`]'s walk. `bound` holds the loop symbols in
@@ -962,7 +1103,27 @@ pub fn for_each_reference<'a>(e: &'a Expr, f: &mut impl FnMut(Reference<'a>)) {
 /// system, whose bodies are closed, that is exactly what it reads. A name is
 /// visited once per occurrence, in walk order.
 pub fn for_each_site_read(e: &Expr, registry: &OperatorRegistry, f: &mut impl FnMut(&str)) {
-    site_reads_walk(e, registry, &mut Vec::new(), f);
+    site_reads_walk(e, registry, None, &mut Vec::new(), f);
+}
+
+/// Include join columns and overlap factors when finding a site's dependencies
+/// before the build resolves joins into indexed reads.
+pub(crate) fn for_each_site_dependency(
+    memo: &DependencyMemo,
+    e: &Expr,
+    registry: &OperatorRegistry,
+    f: &mut impl FnMut(&str),
+) {
+    site_reads_walk(
+        e,
+        registry,
+        Some(JoinContext {
+            memo,
+            names: &InstanceLiterals::new(),
+        }),
+        &mut Vec::new(),
+        f,
+    );
 }
 
 /// The names `e` reads at its site ([`for_each_site_read`]), sorted.
@@ -979,6 +1140,7 @@ pub fn site_reads(e: &Expr, registry: &OperatorRegistry) -> BTreeSet<String> {
 fn site_reads_walk(
     e: &Expr,
     registry: &OperatorRegistry,
+    joins: Option<JoinContext<'_>>,
     bound: &mut Vec<String>,
     f: &mut impl FnMut(&str),
 ) {
@@ -995,7 +1157,10 @@ fn site_reads_walk(
     if let Some(r) = reference_node(node)
         && let Some(def) = registry.resolve(&r)
     {
-        let reads = def.reads(registry);
+        let dependencies = joins.map(|ctx| ctx.reads(def, &r, registry, &HashSet::new()));
+        let reads = dependencies
+            .as_deref()
+            .unwrap_or_else(|| def.reads(registry));
         for n in &reads.free {
             if !bound.iter().any(|b| b == n) {
                 f(n);
@@ -1006,14 +1171,26 @@ fn site_reads_walk(
         let mut keys: Vec<&String> = r.bindings.keys().collect();
         keys.sort();
         for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
-            site_reads_walk(&r.bindings[k], registry, bound, f);
+            site_reads_walk(&r.bindings[k], registry, joins, bound, f);
         }
         bound.truncate(depth);
         return;
     }
     let depth = bound.len();
     node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
-    node.for_each_child(&mut |c| site_reads_walk(c, registry, bound, f));
+    if joins.is_some() && node.join.is_some() {
+        for key in join_keys(node) {
+            if !bound.contains(key) && !join_axes(node).any(|a| a == key) {
+                f(key);
+            }
+        }
+        for_each_overlap_read(node, &mut |n| {
+            if !bound.iter().any(|b| b == n) {
+                f(n);
+            }
+        });
+    }
+    node.for_each_child(&mut |c| site_reads_walk(c, registry, joins, bound, f));
     bound.truncate(depth);
 }
 
@@ -1095,7 +1272,7 @@ fn wire_roles(body: &Value, params: &HashSet<&str>) -> WireRoles {
             Value::Object(m) => {
                 let apply = m.get("op").and_then(Value::as_str) == Some(APPLY_OP);
                 for (k, x) in m {
-                    if !(apply && k == "name") && k != "op" {
+                    if k != "op" && !(apply && k == "name") {
                         names(x, params, out);
                     }
                 }
@@ -1117,7 +1294,8 @@ fn wire_roles(body: &Value, params: &HashSet<&str>) -> WireRoles {
                 }
                 for (k, x) in m {
                     match k.as_str() {
-                        "op" | "value" => {}
+                        "op" => {}
+                        "value" => {}
                         "name" if op == Some(APPLY_OP) => {}
                         "args" => walk(x, op != Some("enum"), params, r),
                         "values" | "lower" | "upper" | "expr" | "filter" | "key" => {
@@ -1150,6 +1328,80 @@ fn wire_roles(body: &Value, params: &HashSet<&str>) -> WireRoles {
     r
 }
 
+/// Names consulted by the lift shape query. A FAQ only reads its output
+/// symbols and the axes they select. Its body and contracted ranges do not
+/// contribute to the result shape.
+fn shape_wire_roles(body: &Value, params: &HashSet<&str>) -> WireRoles {
+    fn walk(expr: &Value, params: &HashSet<&str>, roles: &mut WireRoles) {
+        let Some(op) = expr["op"].as_str() else {
+            return;
+        };
+        let dynamic = params.contains(op);
+        if dynamic {
+            roles.literal.insert(op.to_string());
+        }
+        if dynamic || op == "faq" {
+            let outputs = crate::lift_over::output_idx(expr.as_object().expect("operator object"));
+            let mut dynamic_output = false;
+            for output in &outputs {
+                if params.contains(output.as_str()) {
+                    roles.literal.insert(output.clone());
+                    dynamic_output = true;
+                }
+            }
+            for (symbol, range) in expr["ranges"].as_object().into_iter().flatten() {
+                if (dynamic_output || outputs.contains(symbol))
+                    && let Some(axis) = range["from"].as_str()
+                    && params.contains(axis)
+                {
+                    roles.literal.insert(axis.to_string());
+                }
+            }
+        }
+        if (dynamic || op == APPLY_OP)
+            && let Some(callee) = expr["name"].as_str()
+        {
+            for (param, arg) in expr["bindings"].as_object().into_iter().flatten() {
+                walk(arg, params, roles);
+                // Only a bare name or a call can return a binding name.
+                let mut reads = HashSet::new();
+                returned_names(arg, params, &mut reads);
+                if !reads.is_empty() {
+                    roles
+                        .forwards
+                        .push((callee.to_string(), param.clone(), reads));
+                }
+            }
+        }
+        if dynamic || op == "broadcast" || crate::op_registry::is_scalar_operator(op) {
+            for arg in expr["args"].as_array().into_iter().flatten() {
+                walk(arg, params, roles);
+            }
+        }
+    }
+
+    fn returned_names(expr: &Value, params: &HashSet<&str>, reads: &mut HashSet<String>) {
+        if let Some(name) = expr.as_str().filter(|name| params.contains(name)) {
+            reads.insert(name.to_string());
+        } else if expr["op"]
+            .as_str()
+            .is_some_and(|op| op == APPLY_OP || params.contains(op))
+        {
+            for arg in expr["bindings"]
+                .as_object()
+                .into_iter()
+                .flat_map(Map::values)
+            {
+                returned_names(arg, params, reads);
+            }
+        }
+    }
+
+    let mut roles = WireRoles::default();
+    walk(body, params, &mut roles);
+    roles
+}
+
 impl Definition {
     /// The body on the wire (`None` when the entry has none).
     pub fn raw_body(&self) -> Option<&Value> {
@@ -1169,15 +1421,24 @@ impl OperatorRegistry {
     /// An instance is a definition plus the values bound to these
     /// parameters; [`Instances`] specializes the body once per instance.
     pub fn instance_params(&self, name: &str) -> &[String] {
-        let all = self.instance.get_or_init(|| {
-            let mut out: InstanceParams = HashMap::new();
-            let mut visiting = HashSet::new();
-            for n in self.entries.keys() {
-                self.instance_params_of(n, &mut out, &mut visiting);
-            }
-            out
-        });
+        let all = self
+            .instance
+            .get_or_init(|| self.literal_params_by_definition(false));
         all.get(name).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The parameters that shape inference needs by name as well as shape.
+    pub(crate) fn shape_name_params(&self) -> HashMap<String, Vec<String>> {
+        self.literal_params_by_definition(true)
+    }
+
+    fn literal_params_by_definition(&self, for_shape: bool) -> InstanceParams {
+        let mut out = InstanceParams::new();
+        let mut visiting = HashSet::new();
+        for n in self.entries.keys() {
+            self.instance_params_of(n, &mut out, &mut visiting, for_shape);
+        }
+        out
     }
 
     fn instance_params_of(
@@ -1185,6 +1446,7 @@ impl OperatorRegistry {
         name: &str,
         out: &mut InstanceParams,
         visiting: &mut HashSet<String>,
+        for_shape: bool,
     ) {
         if out.contains_key(name) || !visiting.insert(name.to_string()) {
             return;
@@ -1195,11 +1457,17 @@ impl OperatorRegistry {
         let params: HashSet<&str> = d.params.iter().map(String::as_str).collect();
         let roles = d
             .raw_body()
-            .map(|b| wire_roles(b, &params))
+            .map(|b| {
+                if for_shape {
+                    shape_wire_roles(b, &params)
+                } else {
+                    wire_roles(b, &params)
+                }
+            })
             .unwrap_or_default();
         let mut lit = roles.literal;
         for (callee, cp, read) in &roles.forwards {
-            self.instance_params_of(callee, out, visiting);
+            self.instance_params_of(callee, out, visiting, for_shape);
             if out.get(callee).is_some_and(|ps| ps.contains(cp)) {
                 lit.extend(read.iter().cloned());
             }
@@ -1261,6 +1529,34 @@ impl OperatorRegistry {
         });
         all.get(name)
             .unwrap_or_else(|| EMPTY.get_or_init(HashSet::new))
+    }
+
+    /// Every loop symbol some body ranges over by a step that is not literally
+    /// 1: a `[start, step, stop]` on the wire, a parameter among the three
+    /// included.
+    pub(crate) fn stepped_symbols(&self) -> HashSet<String> {
+        fn walk(v: &Value, out: &mut HashSet<String>) {
+            match v {
+                Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+                Value::Object(m) => {
+                    if m.contains_key("op")
+                        && let Some(Value::Object(ranges)) = m.get("ranges")
+                    {
+                        out.extend(ranges.iter().filter_map(|(sym, range)| {
+                            let range = range.as_array()?;
+                            (range.len() == 3 && range[1] != 1).then(|| sym.clone())
+                        }));
+                    }
+                    m.values().for_each(|x| walk(x, out));
+                }
+                _ => {}
+            }
+        }
+        let mut out = HashSet::new();
+        for body in self.entries.values().filter_map(|d| d.raw_body()) {
+            walk(body, &mut out);
+        }
+        out
     }
 
     /// `name` and every definition its body reaches, each once.
@@ -1339,14 +1635,17 @@ impl CallInstance {
             let mut out = (reads, ParamBinders::new());
             body_reads(
                 &self.body,
-                &params,
-                ops.registry(),
-                Some(ops),
+                BodyReadContext {
+                    params: &params,
+                    registry: ops.registry(),
+                    instances: Some(ops),
+                    joins: None,
+                },
                 &mut Vec::new(),
                 &mut out,
                 false,
             );
-            out
+            (out.0, out.1)
         })
     }
 
@@ -1879,6 +2178,59 @@ mod tests {
 
     fn reg(v: Value) -> OperatorRegistry {
         OperatorRegistry::from_json(v.as_object().unwrap())
+    }
+
+    #[test]
+    fn join_dependencies_share_equivalent_axis_bindings() {
+        let call = |axis: &str| {
+            json!({"op": "apply_operator", "args": [], "name": "count",
+            "bindings": {"axis": axis}})
+        };
+        let registry = reg(json!({
+            "count": {"params": ["axis"], "body": {
+                "op": "faq", "args": [], "output_idx": [], "expr": 1,
+                "ranges": {"i": {"from": "axis"}, "j": {"from": "lev"}},
+                "join": [{"on": [["Shared.keys", "Shared.prof"]]}]
+            }},
+            "both": {"params": ["a", "b"], "body": {
+                "op": "+", "args": [call("a"), call("b")]
+            }}
+        }));
+        let site = serde_json::from_value(json!({"op": "apply_operator", "args": [],
+            "name": "both", "bindings": {"a": "Shared.keys", "b": "Shared.keys"}}))
+        .unwrap();
+        let memo = DependencyMemo::new();
+        let mut names = Vec::new();
+        for_each_site_dependency(&memo, &site, &registry, &mut |name| {
+            names.push(name.to_owned())
+        });
+        assert_eq!(names, ["Shared.prof"]);
+        assert_eq!(memo.len(), 2);
+    }
+
+    #[test]
+    fn forwarded_join_key_reads_an_expression_binding() {
+        let registry = reg(json!({
+            "count": {"params": ["key"], "body": {
+                "op": "faq", "args": [], "output_idx": [], "expr": 1,
+                "ranges": {"i": {"from": "keys"}, "j": {"from": "lev"}},
+                "join": [{"on": [["key", "lev"]]}]
+            }},
+            "outer": {"params": ["x"], "body": {
+                "op": "apply_operator", "args": [], "name": "count", "bindings": {"key": "x"}
+            }},
+            "alias": {"params": [], "body": "Shared.prof"}
+        }));
+        let site = serde_json::from_value(json!({"op": "apply_operator", "args": [],
+        "name": "outer", "bindings": {"x": {
+            "op": "apply_operator", "args": [], "name": "alias", "bindings": {}
+        }}}))
+        .unwrap();
+        let mut names = Vec::new();
+        for_each_site_dependency(&DependencyMemo::new(), &site, &registry, &mut |name| {
+            names.push(name.to_owned())
+        });
+        assert_eq!(names, ["Shared.prof"]);
     }
 
     #[test]

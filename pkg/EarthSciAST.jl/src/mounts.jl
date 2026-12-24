@@ -1361,16 +1361,29 @@ any depth, each through [`_resolve_mount_edge`](@ref). Their `index_sets` go to
 `ctx.staged`; their `data_sources` merge into `doc`.
 """
 function _inline_mounts!(doc::AbstractDict{String, Any}, base::_RefBase, ctx::_MountContext)
-    for form in _TOPLEVEL_MOUNT_FORMS
-        _inline_toplevel_form!(form, doc, base, ctx)
-    end
     models = get(doc, "models", nothing)
+    bare_readers = models isa AbstractDict ? _lifted_models(models) : Set{String}()
+    lifted = Set{String}()
+    for form in _TOPLEVEL_MOUNT_FORMS
+        components = get(doc, form.block, nothing)
+        components isa AbstractDict || continue
+        for (name, entry) in components
+            if entry isa AbstractDict && get(entry, "ref", nothing) isa AbstractString &&
+                    haskey(entry, "lift_over") && !haskey(entry, form.body_key)
+                push!(lifted, name)
+            end
+        end
+    end
+    for form in _TOPLEVEL_MOUNT_FORMS
+        _inline_toplevel_form!(form, doc, base, ctx, lifted)
+    end
     if models isa AbstractDict
         for (mname, model) in collect(models)
             model isa AbstractDict || continue
             received = get(_Received, ctx.received, String(mname))
-            _inline_model_subsystems!(doc, model, String(mname), base, ctx, received)
+            _inline_model_subsystems!(doc, model, String(mname), base, ctx, received, lifted)
         end
+        _refuse_sibling_reads(models, bare_readers)
     end
     return doc
 end
@@ -1419,7 +1432,7 @@ end
 
 function _inline_model_subsystems!(
         doc::AbstractDict{String, Any}, model::AbstractDict, parent_name::String,
-        base::_RefBase, ctx::_MountContext, received::_Received
+        base::_RefBase, ctx::_MountContext, received::_Received, lifted::Set{String}
     )
     subs = get(model, "subsystems", nothing)
     subs isa AbstractDict || return
@@ -1427,9 +1440,9 @@ function _inline_model_subsystems!(
         sub isa AbstractDict || continue
         below = _below(received, String(sub_key))
         if get(sub, "ref", nothing) isa AbstractString
-            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx, below)
+            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx, below, lifted)
         else
-            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx, below)
+            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx, below, lifted)
         end
     end
     return
@@ -1447,7 +1460,7 @@ model, staging its `index_sets` in `ctx` and merging its `data_sources` into
 """
 function _mount_subsystem!(
         host::AbstractDict, edge::_MountEdge, sub_name::String, parent_name::String,
-        base::_RefBase, ctx::_MountContext, received::_Received
+        base::_RefBase, ctx::_MountContext, received::_Received, lifted::Set{String} = Set{String}()
     )
     target = _resolve_ref(base, edge.ref)
     ref = target.ref
@@ -1477,7 +1490,8 @@ function _mount_subsystem!(
                 )
                 cmodel = _apply_mount_lift(
                     first(values(cmodels)), edge.lift_over, get(comp, "index_sets", nothing),
-                    get(host, "index_sets", nothing), ctx.env, "subsystem ref '$(ref)'"
+                    get(host, "index_sets", nothing), ctx.env, "subsystem ref '$(ref)'";
+                    lifted_siblings = lifted
                 )
                 _carry_mounted_element_type!(cmodel, leaf_precision, ctx.precision, "subsystem ref '$(ref)'")
                 _absolutize_nested_refs!(cmodel, target.base)
@@ -1537,7 +1551,7 @@ function _toplevel_unreadable(u::_RefUnreadable, form::_TopLevelMountForm)
 end
 
 """
-    _inline_toplevel_form!(form, doc, base, ctx)
+    _inline_toplevel_form!(form, doc, base, ctx, lifted)
 
 The top-level mount form: each `<form.block>.<k>` `{ref}` stub of `doc` is
 replaced by the one component the resolved leaf holds in that block, or the one
@@ -1549,7 +1563,7 @@ schema check.
 """
 function _inline_toplevel_form!(
         form::_TopLevelMountForm, doc::AbstractDict{String, Any}, base::_RefBase,
-        ctx::_MountContext
+        ctx::_MountContext, lifted::Set{String}
     )
     components = get(doc, form.block, nothing)
     components isa AbstractDict || return
@@ -1611,7 +1625,8 @@ function _inline_toplevel_form!(
             end
             component = _apply_mount_lift(
                 component, edge.lift_over, get(comp, "index_sets", nothing),
-                get(doc, "index_sets", nothing), ctx.env, mount_noun
+                get(doc, "index_sets", nothing), ctx.env, mount_noun;
+                lifted_siblings = lifted, self_name = name
             )
             component isa AbstractDict && delete!(component, "tests")
             _carry_mounted_element_type!(component, leaf_precision, ctx.precision, mount_noun)

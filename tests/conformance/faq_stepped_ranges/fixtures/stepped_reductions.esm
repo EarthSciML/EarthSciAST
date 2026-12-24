@@ -1,0 +1,600 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "SteppedReductions",
+    "description": "Contractions over ranges written [start, step, stop]: the symbol takes start, start + step, ... and never passes stop."
+  },
+  "index_sets": {
+    "n5": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "SteppedReductions": {
+      "variables": {
+        "lands": {
+          "type": "unknown",
+          "units": "1",
+          "description": "1 + 3 + 5: the stop is taken when a step lands on it"
+        },
+        "overshoots": {
+          "type": "unknown",
+          "units": "1",
+          "description": "1 + 3 + 5: 7 would pass the stop, so the last value is 5"
+        },
+        "wide": {
+          "type": "unknown",
+          "units": "1",
+          "description": "1 + 4 + 7"
+        },
+        "offset": {
+          "type": "unknown",
+          "units": "1",
+          "description": "4 + 7 + 10"
+        },
+        "unit_step": {
+          "type": "unknown",
+          "units": "1",
+          "description": "2 + 3 + 4: a step of 1 is the interval [2, 4]"
+        },
+        "single": {
+          "type": "unknown",
+          "units": "1",
+          "description": "3 alone: 8 would pass the stop"
+        },
+        "negative_start": {
+          "type": "unknown",
+          "units": "1",
+          "description": "-3 - 1 + 1"
+        },
+        "descending": {
+          "type": "unknown",
+          "units": "1",
+          "description": "7 + 5 + 3: a negative step descends, never passing the stop from above"
+        },
+        "no_terms": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A stop below the start leaves no value: the additive identity"
+        },
+        "product": {
+          "type": "unknown",
+          "units": "1",
+          "description": "2 * 5 * 8"
+        },
+        "largest": {
+          "type": "unknown",
+          "units": "1",
+          "description": "max of k (9 - k) over 2, 5, 8"
+        },
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "n5"
+          ],
+          "description": "Powers of ten, so a gather names the cells it read"
+        },
+        "gather": {
+          "type": "unknown",
+          "units": "1",
+          "description": "a[1] + a[3] + a[5]"
+        },
+        "shifted_gather": {
+          "type": "unknown",
+          "units": "1",
+          "description": "a[2] + a[4]: arithmetic on the stepped value"
+        },
+        "filtered": {
+          "type": "unknown",
+          "units": "1",
+          "description": "3 + 5 + 7: the filter compares the stepped value"
+        },
+        "two_symbols": {
+          "type": "unknown",
+          "units": "1",
+          "description": "sum of i k over i in 1, 4 and k in 2, 4, 6"
+        },
+        "rebound": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The inner faq rebinds k: 100 (1 + 3 + 5) + 3 (2 + 5)"
+        },
+        "nested": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The inner faq reads the outer stepped symbol: sum of k (j + k), j in 1, 5"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "lands",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                2,
+                5
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "overshoots",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                2,
+                6
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "wide",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                3,
+                9
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "offset",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                4,
+                3,
+                10
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "unit_step",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                2,
+                1,
+                4
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "single",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                3,
+                5,
+                7
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "negative_start",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                -3,
+                2,
+                2
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "descending",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                7,
+                -2,
+                2
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "no_terms",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                5,
+                2,
+                1
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "k",
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "product",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                2,
+                3,
+                8
+              ]
+            },
+            "expr": "k",
+            "reduce": "*"
+          }
+        },
+        {
+          "lhs": "largest",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                2,
+                3,
+                8
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                {
+                  "op": "-",
+                  "args": [
+                    9,
+                    "k"
+                  ]
+                }
+              ]
+            },
+            "reduce": "max"
+          }
+        },
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              1.0,
+              10.0,
+              100.0,
+              1000.0,
+              10000.0
+            ]
+          }
+        },
+        {
+          "lhs": "gather",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "a",
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "shifted_gather",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                2,
+                3
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "a",
+                {
+                  "op": "+",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "filtered",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                2,
+                7
+              ]
+            },
+            "expr": "k",
+            "filter": {
+              "op": ">",
+              "args": [
+                "k",
+                2
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "two_symbols",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                1,
+                3,
+                6
+              ],
+              "k": [
+                2,
+                2,
+                6
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "i",
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "rebound",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    100,
+                    "k"
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "k": [
+                      2,
+                      3,
+                      5
+                    ]
+                  },
+                  "expr": "k"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "nested",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "j": [
+                      1,
+                      4,
+                      5
+                    ]
+                  },
+                  "expr": {
+                    "op": "+",
+                    "args": [
+                      "j",
+                      "k"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0,
+            "end": 0
+          },
+          "assertions": [
+            {
+              "variable": "lands",
+              "time": 0,
+              "expected": 9.0
+            },
+            {
+              "variable": "overshoots",
+              "time": 0,
+              "expected": 9.0
+            },
+            {
+              "variable": "wide",
+              "time": 0,
+              "expected": 12.0
+            },
+            {
+              "variable": "offset",
+              "time": 0,
+              "expected": 21.0
+            },
+            {
+              "variable": "unit_step",
+              "time": 0,
+              "expected": 9.0
+            },
+            {
+              "variable": "single",
+              "time": 0,
+              "expected": 3.0
+            },
+            {
+              "variable": "negative_start",
+              "time": 0,
+              "expected": -3.0
+            },
+            {
+              "variable": "descending",
+              "time": 0,
+              "expected": 15.0
+            },
+            {
+              "variable": "no_terms",
+              "time": 0,
+              "expected": 0.0
+            },
+            {
+              "variable": "product",
+              "time": 0,
+              "expected": 80.0
+            },
+            {
+              "variable": "largest",
+              "time": 0,
+              "expected": 20.0
+            },
+            {
+              "variable": "gather",
+              "time": 0,
+              "expected": 10101.0
+            },
+            {
+              "variable": "shifted_gather",
+              "time": 0,
+              "expected": 1010.0
+            },
+            {
+              "variable": "filtered",
+              "time": 0,
+              "expected": 15.0
+            },
+            {
+              "variable": "two_symbols",
+              "time": 0,
+              "expected": 60.0
+            },
+            {
+              "variable": "rebound",
+              "time": 0,
+              "expected": 921.0
+            },
+            {
+              "variable": "nested",
+              "time": 0,
+              "expected": 124.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

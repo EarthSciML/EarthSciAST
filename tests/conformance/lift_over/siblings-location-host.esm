@@ -1,0 +1,14 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_siblings_location_host",
+    "description": "A dotted placement tag shares a prefix with a lifted sibling."
+  },
+  "index_sets": {
+    "x": { "kind": "interval", "size": 2 }
+  },
+  "models": {
+    "Source": { "ref": "siblings-location-column.esm", "lift_over": ["x"] },
+    "Reader": { "ref": "siblings-location-column.esm", "lift_over": ["x"] }
+  }
+}

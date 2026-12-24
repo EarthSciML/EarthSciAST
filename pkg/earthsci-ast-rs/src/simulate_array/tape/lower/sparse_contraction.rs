@@ -35,7 +35,8 @@
 //! NaN it is (its sign and payload) is not promised.
 //!
 //! A minimum or maximum is not listed (a NaN term decides it), nor a fold
-//! from the top of its window, nor a box larger than the analysis evaluates.
+//! from the top of its window, nor a box larger than the analysis evaluates
+//! (the box of one lane in a lane program).
 
 use super::known::{KNOWN_MAX_ELEMS, KnownBox};
 use super::tuples::{TupleList, TupleSpec};
@@ -108,6 +109,12 @@ impl SparseLimits {
 /// looks further; the limit is applied to the whole box).
 const SCREEN_CELLS: usize = 8;
 const SCREEN_MARGIN: usize = 2;
+
+// Lane-expanded term counts fit usize, but their permille products can
+// exceed 32 bits on wasm.
+fn too_dense(kept: usize, total: usize, limit: usize) -> bool {
+    kept as u64 * 1000 > total as u64 * limit as u64
+}
 
 /// One step of a product folded left: `first`, then `* f` or `/ f`.
 #[derive(Clone, Copy, PartialEq)]
@@ -226,7 +233,12 @@ impl TapeBuilder<'_> {
             .collect();
         let n_out: usize = shape.iter().product();
         let n_win: usize = win.iter().product();
-        if n_win == 0 || n_out.checked_mul(n_win)? > KNOWN_MAX_ELEMS {
+        // The limit is on the box of one lane: the lanes repeat it, and
+        // whether it is listed must not depend on how many run together.
+        let lane_axis = out_names.iter().position(|s| self.lane.as_ref() == Some(s));
+        let lanes = lane_axis.map_or(1, |d| shape[d].max(1));
+        let cells = n_out / lanes;
+        if n_win == 0 || n_out.checked_mul(n_win)? / lanes > KNOWN_MAX_ELEMS {
             return None;
         }
         let mut syms: Vec<String> = out_names.to_vec();
@@ -238,16 +250,19 @@ impl TapeBuilder<'_> {
         let limits = SparseLimits::get();
         // A first look at a few output cells: a sum whose sampled cells keep
         // well over the limit is not analysed over its whole box.
-        if n_out > 2 * SCREEN_CELLS {
+        if cells > 2 * SCREEN_CELLS {
             let (mut kept, mut seen) = (0usize, 0usize);
             for s in 0..SCREEN_CELLS {
-                let o = s * n_out / SCREEN_CELLS + n_out / (2 * SCREEN_CELLS);
+                let o = s * cells / SCREEN_CELLS + cells / (2 * SCREEN_CELLS);
                 let mut r = o;
                 let mut slo = blo.clone();
                 let mut sshape = bshape.clone();
                 for d in (0..shape.len()).rev() {
-                    slo[d] = lo[d] + (r % shape[d]) as i64;
                     sshape[d] = 1;
+                    if Some(d) == lane_axis {
+                        continue;
+                    }
+                    slo[d] = lo[d] + (r % shape[d]) as i64;
                     r /= shape[d];
                 }
                 let sbx = LBox::new(&syms, slo, sshape);
@@ -257,7 +272,7 @@ impl TapeBuilder<'_> {
                     None => n_win,
                 };
             }
-            if kept * 1000 > seen * SCREEN_MARGIN * limits.max_kept_permille {
+            if too_dense(kept, seen * SCREEN_MARGIN, limits.max_kept_permille) {
                 return None;
             }
         }
@@ -266,7 +281,7 @@ impl TapeBuilder<'_> {
         let n = n_out * n_win;
         let broadcast = n / an.fates.len();
         let kept = an.fates.iter().filter(|f| **f == Fate::Keep).count() * broadcast;
-        if kept == n || kept * 1000 > n * limits.max_kept_permille {
+        if kept == n || too_dense(kept, n, limits.max_kept_permille) {
             return None;
         }
         // The guards: per first-zero position, the dropped terms' guard
@@ -842,6 +857,12 @@ fn broadcast_guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_density_products_can_exceed_u32() {
+        assert!(!too_dense(432_000, 144_000_000, 30));
+        assert!(too_dense(4_320_001, 144_000_000, 30));
+    }
 
     #[test]
     fn sparse_fates_stay_compressed_until_tuple_listing() {

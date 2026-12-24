@@ -169,6 +169,15 @@ pub fn resolve_subsystem_refs_with_metaparameters(
     base_path: &Path,
     api_meta: &BTreeMap<String, i64>,
 ) -> Result<Map<String, Value>, DiagnosticError> {
+    resolve_mounts(value, base_path, api_meta, &[])
+}
+
+pub(crate) fn resolve_mounts(
+    value: &mut Value,
+    base_path: &Path,
+    api_meta: &BTreeMap<String, i64>,
+    recorded_lifts: &[crate::lift_record::LiftedMount],
+) -> Result<Map<String, Value>, DiagnosticError> {
     let root_meta = root_metaparameter_env(value, api_meta);
     let mut visited = HashSet::new();
     let root_precision =
@@ -187,6 +196,7 @@ pub fn resolve_subsystem_refs_with_metaparameters(
         &mut received,
         &mut visited,
         true,
+        recorded_lifts,
     )?;
     for received in received.into_values() {
         for t in received.transforms {
@@ -250,6 +260,19 @@ impl Received {
         self.reads
             .iter()
             .chain(self.transforms.iter().map(|t| &t.transform))
+    }
+
+    /// The definitions of the mounted `component` a transform may read.
+    fn definitions_read(&self, component: &Value) -> Vec<String> {
+        let mut names = Vec::new();
+        if self.library {
+            let block = component.get("operators").and_then(Value::as_object);
+            names.extend(block.into_iter().flat_map(|b| b.keys().cloned()));
+        }
+        for transform in self.expressions() {
+            crate::lower_expression_templates::collect_apply_names(transform, &mut names);
+        }
+        names
     }
 
     /// Run `resolve` with what the component's subsystem `name` receives, and
@@ -696,6 +719,7 @@ struct MountScope<'a> {
     /// `lift_over` edge reads (§4.7 "Lifting a mounted component over index
     /// sets").
     host_index_sets: &'a Map<String, Value>,
+    lifted_siblings: &'a [crate::lift_record::LiftedMount],
 }
 
 fn walk_top_level(
@@ -704,6 +728,7 @@ fn walk_top_level(
     received: &mut BTreeMap<String, Received>,
     visited: &mut HashSet<PathBuf>,
     defer: bool,
+    recorded_lifts: &[crate::lift_record::LiftedMount],
 ) -> Result<Map<String, Value>, DiagnosticError> {
     // esm-spec §4.7 "Working precision crosses a mount": THIS document's
     // effective precision is its own `domain.element_type`, else the one it
@@ -745,6 +770,12 @@ fn walk_top_level(
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
+    let written_lifts = crate::lift_record::edges(value);
+    let lifted_siblings = if recorded_lifts.is_empty() {
+        &written_lifts
+    } else {
+        recorded_lifts
+    };
     let scope = MountScope {
         base_path: doc.base_path,
         parent_meta: doc.parent_meta,
@@ -753,6 +784,7 @@ fn walk_top_level(
         merge_env: &merge_env,
         precision: &precision,
         host_index_sets: &host_index_sets,
+        lifted_siblings,
     };
     let obj = match value.as_object_mut() {
         Some(o) => o,
@@ -828,6 +860,7 @@ fn walk_top_level(
         }
     }
 
+    crate::lift_record::refuse_sibling_reads(obj.get("models"), &written_lifts)?;
     hoist_subsystem_data_sources(obj)?;
 
     // Write the merged registry back so the merged axes are visible post-load
@@ -1126,6 +1159,7 @@ fn resolve_loaded_leaf(
         &mut inner,
         visited,
         true,
+        &[],
     )?;
     *received = inner.remove(&name).unwrap_or_default();
 
@@ -1247,6 +1281,7 @@ fn apply_edge_lift_over(
     leaf: &MountedLeaf,
     scope: &MountScope<'_>,
     mount_noun: &str,
+    received_operators: &[String],
 ) -> Result<(), DiagnosticError> {
     if !edge.contains_key(crate::lift_over::LIFT_OVER_KEY) {
         return Ok(());
@@ -1266,6 +1301,7 @@ fn apply_edge_lift_over(
             env: scope.merge_env,
         },
         mount_noun,
+        received_operators,
     )
 }
 
@@ -1344,6 +1380,9 @@ fn inline_toplevel_refs(
         None => return Ok(()),
     };
 
+    if edge_names.is_empty() {
+        return Ok(());
+    }
     for name in edge_names {
         let entry = obj
             .get_mut(form.block)
@@ -1357,6 +1396,7 @@ fn inline_toplevel_refs(
             .and_then(|v| v.as_str())
             .expect("edge filter admits only a string ref");
         let mount_noun = format!("top-level {} ref '{ref_str}'", form.noun);
+        let sel = entry_obj.get(form.selector).and_then(Value::as_str);
         let mut leaf = resolve_mount_edge(
             entry_obj,
             ref_str,
@@ -1371,7 +1411,6 @@ fn inline_toplevel_refs(
             visited,
         )?;
 
-        let sel = entry_obj.get(form.selector).and_then(|v| v.as_str());
         check_toplevel_component(form, &leaf.doc, sel, ref_str, &leaf.canonical)?;
         let systems = leaf.doc[form.block]
             .as_object_mut()
@@ -1393,7 +1432,15 @@ fn inline_toplevel_refs(
         if let Some(component_obj) = component.as_object_mut() {
             component_obj.remove("tests");
         }
-        apply_edge_lift_over(&mut component, entry_obj, &leaf, scope, &mount_noun)?;
+        let operators = received[&name].definitions_read(&component);
+        apply_edge_lift_over(
+            &mut component,
+            entry_obj,
+            &leaf,
+            scope,
+            &mount_noun,
+            &operators,
+        )?;
         finish_mounted_component(
             &mut component,
             &leaf,
@@ -1770,7 +1817,24 @@ fn resolve_value(
             .and_then(|systems| systems.values_mut().next())
             .expect("checked one system")
             .take();
-        apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun)?;
+        let operators = received.definitions_read(&system);
+        apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun, &operators)?;
+        if obj.contains_key(crate::lift_over::LIFT_OVER_KEY) && !scope.lifted_siblings.is_empty() {
+            let reads = crate::lift_record::components_read(&system);
+            if let Some(lift) = scope
+                .lifted_siblings
+                .iter()
+                .find(|lift| reads.contains(&lift.component))
+            {
+                return Err(err(
+                    codes::LIFT_OVER_UNSUPPORTED,
+                    format!(
+                        "{mount_noun}: lift_over cannot read lifted sibling '{}' per cell",
+                        lift.component
+                    ),
+                ));
+            }
+        }
         finish_mounted_component(&mut system, &leaf, scope, mount_noun.clone(), &mount_noun)?;
 
         // esm-spec §4.7 "Index-set merge", step 3: bottom-up into the

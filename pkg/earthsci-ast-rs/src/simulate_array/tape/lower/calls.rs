@@ -1180,6 +1180,7 @@ impl<'m> TapeBuilder<'m> {
                 faq_subscripts_are_global: self.faq_subscripts_are_global,
                 makearray_regions_are_clipped: true,
                 names,
+                lane: self.lane.clone(),
             }
         });
         let mut f = TapeBuilder::new(
@@ -1192,6 +1193,7 @@ impl<'m> TapeBuilder<'m> {
         f.tile = tile.as_ref();
         f.argument_ranges = argument_ranges;
         f.faq_subscripts_are_global = self.faq_subscripts_are_global;
+        f.lane = self.lane.clone();
         f.ops = self.ops;
         for n in &sorted_names {
             if let Some(&ix) = f.state_ix.get(n.as_str()) {
