@@ -2185,7 +2185,7 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
             lowered = doc
         if spliced:
             pre_comp = (templates.pre.get(section) or {}).get(key)
-            if _declares_match_rule(pre_comp):
+            if _declares_definition(pre_comp):
                 with marking_template_origins():
                     expanded = templates.finish(expand_document(lowered))
                 _graft_mounted_rewrites(pre_comp, (expanded.get(section) or {}).get(key), component)
@@ -2261,16 +2261,19 @@ def _apply_edge_lift(
     return lifted
 
 
-def _declares_match_rule(comp: Any) -> bool:
+def _declares_definition(comp: Any) -> bool:
     """Whether the raw component ``comp`` or an authored subsystem below it
-    declares a ``match`` rule (a mount point's own rules fired in its file)."""
+    declares a definition that applies to the content it mounts (a mount
+    point's own definitions applied in its file)."""
+    from .lower_expression_templates import _is_reference_only
+
     if not isinstance(comp, dict) or _is_ref_entry(comp):
         return False
     blk = comp.get("operators")
-    if isinstance(blk, dict) and any(isinstance(d, dict) and "match" in d for d in blk.values()):
+    if isinstance(blk, dict) and any(not _is_reference_only(d) for d in blk.values()):
         return True
     subs = comp.get("subsystems")
-    return isinstance(subs, dict) and any(_declares_match_rule(v) for v in subs.values())
+    return isinstance(subs, dict) and any(_declares_definition(v) for v in subs.values())
 
 
 def _graft_mounted_rewrites(pre: Any, expanded: Any, typed: Any) -> None:
@@ -2280,9 +2283,9 @@ def _graft_mounted_rewrites(pre: Any, expanded: Any, typed: Any) -> None:
 
     This binding resolves a mount on the typed tree, from the leaf's own Expand
     image, after the mounting document's fixpoint has run without the leaf's
-    content. A ``match`` rule of the mounting component fires on that content
-    as on its own (esm-spec §9.6.3: the fixpoint walks the component's
-    subsystems, mounted or authored), and ``expanded`` is where it fired.
+    content. A definition of the mounting component applies to that content
+    as to its own (esm-spec §9.6.3: the fixpoint walks the component's
+    subsystems, mounted or authored), and ``expanded`` is where it did.
     ``pre`` is the mounting component before the fixpoint: its ``{ref}``
     entries mark the mount points; an authored subsystem already holds the
     rewrites, so the walk only passes through it."""
@@ -2347,7 +2350,7 @@ def _graft_component_expressions(dst: Any, raw: dict[str, Any]) -> None:
 
 def _graft_rule_rewrites_into_mounts(pre: dict[str, Any], lowered: Any, esm_file: Any) -> None:
     """For each top-level component of the root document ``pre`` (before its
-    fixpoint) that declares a ``match`` rule, take its mounted subsystems' typed
+    fixpoint) that declares definitions, take its mounted subsystems' typed
     expressions from the Expand image of ``lowered`` (the fixpoint run with the
     mounts spliced in; :func:`_graft_mounted_rewrites`)."""
     from .lower_expression_templates import expand_document, marking_template_origins
@@ -2359,7 +2362,7 @@ def _graft_rule_rewrites_into_mounts(pre: dict[str, Any], lowered: Any, esm_file
         if not isinstance(comps, dict) or not isinstance(typed, dict):
             continue
         for name, comp in comps.items():
-            if not _declares_match_rule(comp):
+            if not _declares_definition(comp):
                 continue
             if expanded is None:
                 with marking_template_origins():
@@ -4073,7 +4076,7 @@ def _load_data(
             esm_file.component_templates = _capture_component_templates(
                 _lowered_shadow, _authored_templates
             )
-            # A component's `match` rules fire on the content of the models it
+            # A component's definitions apply to the content of the models it
             # mounts (esm-spec §9.6.3), which the typed mounts above took from
             # each leaf's own Expand image.
             _graft_rule_rewrites_into_mounts(_pre_lower, _lowered_shadow, esm_file)
