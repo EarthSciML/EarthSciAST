@@ -618,6 +618,10 @@ end
 @inline _cg_oview(x) = x
 @inline _cg_oview(s::_ObsSplitVec) = _ObsShift(s.o, s.n)
 
+# An observed-side table can also read the Float64 live tail under AD.
+@inline _cg_tbl_oview(s::_ObsSplitVec) = s.live === nothing ? _cg_oview(s) : s
+@inline _cg_tbl_oview(u) = u
+
 # The observed buffer addressed by slot: slot `i` is `o[i - n]`.
 struct _ObsShift{T, O} <: AbstractVector{T}
     o::O
@@ -737,6 +741,9 @@ end
 _cg_uread(side::Symbol, i) = :($(_cg_uvec(side))[$i])
 _cg_uvec(side::Symbol) = side === :s ? :(_cg_bufS(u)) : side === :o ? :(_cg_oview(u)) : :u
 
+_cg_tblvec(side::Symbol) = side === :o ? :(_cg_tbl_oview(u)) : _cg_uvec(side)
+_cg_tblread(side::Symbol, i) = :(_table_slot($(_cg_tblvec(side)), $i))
+
 # The general form of a slot-table read (`_cg_fetch`, `_AK_STATE_TBL_BOX`) as
 # one call: the same three cases, the same reads, the same ghost literal. A
 # cell that reads hundreds of tables (a derivative product's cell reads a
@@ -746,12 +753,12 @@ _cg_uvec(side::Symbol) = side === :s ? :(_cg_bufS(u)) : side === :o ? :(_cg_ovie
 # is a run stays inline (`_cg_tbl_versions`).
 @noinline function _cg_slot_read(v::AbstractVector, tb, cb::Int, addr::Int)
     @inbounds if cb == -2
-        return v[tb[addr]]
+        return _table_slot(v, tb[addr])
     elseif cb >= 0
-        return v[cb + addr]
+        return _table_slot(v, cb + addr)
     else
         s = tb[addr]
-        return s == 0 ? 0.0 : v[s]
+        return s == 0 ? 0.0 : _table_slot(v, s)
     end
 end
 
@@ -823,18 +830,18 @@ function _cg_fetch(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc, key = nothing)
         if cb isa Symbol
             # The version of the loop that runs only when every table it reads
             # is a run (`_cg_tbl_versions`).
-            ctx.nest.tblaffine && return _cg_uread(side, :($cb + $addr))
+            ctx.nest.tblaffine && return _cg_tblread(side, :($cb + $addr))
             push!(ctx.nest.tblcbs, cb)
         end
         tb = _cg_tabh!(ctx, _cg_run_tbl(a.conn, _cg_affine_conn(a.conn)))
         ctx.nest.tblread = true
-        ctx.nest.tblcall && return :(_cg_slot_read($(_cg_uvec(side)), $tb, $cb, $addr))
+        ctx.nest.tblcall && return :(_cg_slot_read($(_cg_tblvec(side)), $tb, $cb, $addr))
         # Exactly `_fetch`'s ghost test: slot 0 ⇒ the ghost literal 0.0.
         return :(
-            $cb == -2 ? $(_cg_uread(side, :($tb[$addr]))) :
-                $cb >= 0 ? $(_cg_uread(side, :($cb + $addr))) :
+            $cb == -2 ? $(_cg_tblread(side, :($tb[$addr]))) :
+                $cb >= 0 ? $(_cg_tblread(side, :($cb + $addr))) :
                 let $s = $tb[$addr]
-                    $s == 0 ? 0.0 : $(_cg_uread(side, s))
+                    $s == 0 ? 0.0 : $(_cg_tblread(side, s))
             end
         )
     elseif k === _AK_ARR_TBL_BOX
@@ -2643,8 +2650,9 @@ function _cg_row_fission(ctx::_CGFunction, Ks::Vector{_AccKernel}, parts)
     return (holes, stages, iF, oF)
 end
 
-# Whether `e` is one emitted state read (`_cg_uread`).
+# Whether `e` is one emitted state or slot-table read.
 _cg_is_uread(e::Expr) =
+    (e.head === :call && e.args[1] === :_table_slot) ||
     e.head === :ref && (
     e.args[1] === :u ||
         (

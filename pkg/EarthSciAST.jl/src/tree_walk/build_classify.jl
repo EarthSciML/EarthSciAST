@@ -1115,7 +1115,10 @@ function _decline_unmaterialized_recurrences(
         # and can never be a recurrence, so it keeps whatever diagnosis it
         # had — the self-edge exemption must not weaken cycle handling.
         name in array_shaped_vars || continue
-        recurrence_self_reference_kind(name, observed_exprs[name]; templates = _build_templates()) === :indexed || continue
+        def = observed_exprs[name]
+        recurrence_self_reference_kind(name, def; templates = _build_templates()) === :indexed || continue
+        # A definition that is not well founded says so before this build's own limits.
+        (def isa OpExpr && _is_faq_op(def.op)) && _recurrence_axis(name, def, _output_idx_strings(def))
         throw(
             TreeWalkError(
                 "E_TREEWALK_UNSUPPORTED_RECURRENCE",

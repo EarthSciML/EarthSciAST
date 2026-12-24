@@ -1,0 +1,763 @@
+{
+  "fixture": "reference_axes_permuted",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "t",
+      "assertion_idx": 1,
+      "variable": "x_whole[1,1]",
+      "actual": 11.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 2,
+      "variable": "x_whole[1,2]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 3,
+      "variable": "x_whole[2,1]",
+      "actual": 21.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 4,
+      "variable": "x_whole[2,2]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 5,
+      "variable": "x_whole[3,1]",
+      "actual": 31.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 6,
+      "variable": "x_whole[3,2]",
+      "actual": 32.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 7,
+      "variable": "x_negated_outside[1,1]",
+      "actual": -11.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 8,
+      "variable": "x_negated_outside[1,2]",
+      "actual": -12.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 9,
+      "variable": "x_negated_outside[2,1]",
+      "actual": -21.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 10,
+      "variable": "x_negated_outside[2,2]",
+      "actual": -22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 11,
+      "variable": "x_negated_outside[3,1]",
+      "actual": -31.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 12,
+      "variable": "x_negated_outside[3,2]",
+      "actual": -32.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 13,
+      "variable": "x_negated_inside[1,1]",
+      "actual": -11.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 14,
+      "variable": "x_negated_inside[1,2]",
+      "actual": -12.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 15,
+      "variable": "x_negated_inside[2,1]",
+      "actual": -21.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 16,
+      "variable": "x_negated_inside[2,2]",
+      "actual": -22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 17,
+      "variable": "x_negated_inside[3,1]",
+      "actual": -31.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 18,
+      "variable": "x_negated_inside[3,2]",
+      "actual": -32.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 19,
+      "variable": "x_both_orders[1,1]",
+      "actual": 1111.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 20,
+      "variable": "x_both_orders[1,2]",
+      "actual": 1212.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 21,
+      "variable": "x_both_orders[2,1]",
+      "actual": 2121.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 22,
+      "variable": "x_both_orders[2,2]",
+      "actual": 2222.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 23,
+      "variable": "x_both_orders[3,1]",
+      "actual": 3131.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 24,
+      "variable": "x_both_orders[3,2]",
+      "actual": 3232.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 25,
+      "variable": "x_nested[1,1]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 26,
+      "variable": "x_nested[1,2]",
+      "actual": 24.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 27,
+      "variable": "x_nested[2,1]",
+      "actual": 42.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 28,
+      "variable": "x_nested[2,2]",
+      "actual": 44.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 29,
+      "variable": "x_nested[3,1]",
+      "actual": 62.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 30,
+      "variable": "x_nested[3,2]",
+      "actual": 64.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 31,
+      "variable": "x_named_by_parameter[1,1]",
+      "actual": 11.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 32,
+      "variable": "x_named_by_parameter[1,2]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 33,
+      "variable": "x_named_by_parameter[2,1]",
+      "actual": 21.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 34,
+      "variable": "x_named_by_parameter[2,2]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 35,
+      "variable": "x_named_by_parameter[3,1]",
+      "actual": 31.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 36,
+      "variable": "x_named_by_parameter[3,2]",
+      "actual": 32.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 37,
+      "variable": "x_fewer_axes[1,1]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 38,
+      "variable": "x_fewer_axes[1,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 39,
+      "variable": "x_fewer_axes[2,1]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 40,
+      "variable": "x_fewer_axes[2,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 41,
+      "variable": "x_fewer_axes[3,1]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 42,
+      "variable": "x_fewer_axes[3,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 43,
+      "variable": "x_reference_argument[1,1]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 44,
+      "variable": "x_reference_argument[1,2]",
+      "actual": 24.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 45,
+      "variable": "x_reference_argument[2,1]",
+      "actual": 42.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 46,
+      "variable": "x_reference_argument[2,2]",
+      "actual": 44.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 47,
+      "variable": "x_reference_argument[3,1]",
+      "actual": 62.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 48,
+      "variable": "x_reference_argument[3,2]",
+      "actual": 64.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 49,
+      "variable": "x_reference_argument_in_order[1,1]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 50,
+      "variable": "x_reference_argument_in_order[1,2]",
+      "actual": 24.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 51,
+      "variable": "x_reference_argument_in_order[2,1]",
+      "actual": 42.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 52,
+      "variable": "x_reference_argument_in_order[2,2]",
+      "actual": 44.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 53,
+      "variable": "x_reference_argument_in_order[3,1]",
+      "actual": 62.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 54,
+      "variable": "x_reference_argument_in_order[3,2]",
+      "actual": 64.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 55,
+      "variable": "x_array_argument[1,1]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 56,
+      "variable": "x_array_argument[1,2]",
+      "actual": 24.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 57,
+      "variable": "x_array_argument[2,1]",
+      "actual": 42.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 58,
+      "variable": "x_array_argument[2,2]",
+      "actual": 44.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 59,
+      "variable": "x_array_argument[3,1]",
+      "actual": 62.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 60,
+      "variable": "x_array_argument[3,2]",
+      "actual": 64.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 61,
+      "variable": "q_whole[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 62,
+      "variable": "q_whole[1,2]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 63,
+      "variable": "q_whole[2,1]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 64,
+      "variable": "q_whole[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 65,
+      "variable": "q_whole[3,1]",
+      "actual": 30.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 66,
+      "variable": "q_whole[3,2]",
+      "actual": 31.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 67,
+      "variable": "q_negated_outside[1,1]",
+      "actual": -10.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 68,
+      "variable": "q_negated_outside[1,2]",
+      "actual": -11.999999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 69,
+      "variable": "q_negated_outside[2,1]",
+      "actual": -20.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 70,
+      "variable": "q_negated_outside[2,2]",
+      "actual": -21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 71,
+      "variable": "q_negated_outside[3,1]",
+      "actual": -30.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 72,
+      "variable": "q_negated_outside[3,2]",
+      "actual": -31.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 73,
+      "variable": "q_negated_inside[1,1]",
+      "actual": -10.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 74,
+      "variable": "q_negated_inside[1,2]",
+      "actual": -11.999999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 75,
+      "variable": "q_negated_inside[2,1]",
+      "actual": -20.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 76,
+      "variable": "q_negated_inside[2,2]",
+      "actual": -21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 77,
+      "variable": "q_negated_inside[3,1]",
+      "actual": -30.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 78,
+      "variable": "q_negated_inside[3,2]",
+      "actual": -31.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 79,
+      "variable": "q_both_orders[1,1]",
+      "actual": 1110.9999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 80,
+      "variable": "q_both_orders[1,2]",
+      "actual": 1211.9999999999995
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 81,
+      "variable": "q_both_orders[2,1]",
+      "actual": 2120.999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 82,
+      "variable": "q_both_orders[2,2]",
+      "actual": 2221.9999999999995
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 83,
+      "variable": "q_both_orders[3,1]",
+      "actual": 3130.9999999999995
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 84,
+      "variable": "q_both_orders[3,2]",
+      "actual": 3231.9999999999995
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 85,
+      "variable": "q_nested[1,1]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 86,
+      "variable": "q_nested[1,2]",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 87,
+      "variable": "q_nested[2,1]",
+      "actual": 41.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 88,
+      "variable": "q_nested[2,2]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 89,
+      "variable": "q_nested[3,1]",
+      "actual": 61.99999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 90,
+      "variable": "q_nested[3,2]",
+      "actual": 63.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 91,
+      "variable": "q_named_by_parameter[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 92,
+      "variable": "q_named_by_parameter[1,2]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 93,
+      "variable": "q_named_by_parameter[2,1]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 94,
+      "variable": "q_named_by_parameter[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 95,
+      "variable": "q_named_by_parameter[3,1]",
+      "actual": 30.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 96,
+      "variable": "q_named_by_parameter[3,2]",
+      "actual": 31.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 97,
+      "variable": "q_fewer_axes[1,1]",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 98,
+      "variable": "q_fewer_axes[1,2]",
+      "actual": 13.999999999999995
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 99,
+      "variable": "q_fewer_axes[2,1]",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 100,
+      "variable": "q_fewer_axes[2,2]",
+      "actual": 13.999999999999995
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 101,
+      "variable": "q_fewer_axes[3,1]",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 102,
+      "variable": "q_fewer_axes[3,2]",
+      "actual": 13.999999999999995
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 103,
+      "variable": "q_reference_argument[1,1]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 104,
+      "variable": "q_reference_argument[1,2]",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 105,
+      "variable": "q_reference_argument[2,1]",
+      "actual": 41.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 106,
+      "variable": "q_reference_argument[2,2]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 107,
+      "variable": "q_reference_argument[3,1]",
+      "actual": 61.99999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 108,
+      "variable": "q_reference_argument[3,2]",
+      "actual": 63.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 109,
+      "variable": "q_reference_argument_in_order[1,1]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 110,
+      "variable": "q_reference_argument_in_order[1,2]",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 111,
+      "variable": "q_reference_argument_in_order[2,1]",
+      "actual": 41.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 112,
+      "variable": "q_reference_argument_in_order[2,2]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 113,
+      "variable": "q_reference_argument_in_order[3,1]",
+      "actual": 61.99999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 114,
+      "variable": "q_reference_argument_in_order[3,2]",
+      "actual": 63.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 115,
+      "variable": "q_array_argument[1,1]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 116,
+      "variable": "q_array_argument[1,2]",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 117,
+      "variable": "q_array_argument[2,1]",
+      "actual": 41.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 118,
+      "variable": "q_array_argument[2,2]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 119,
+      "variable": "q_array_argument[3,1]",
+      "actual": 61.99999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 120,
+      "variable": "q_array_argument[3,2]",
+      "actual": 63.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 121,
+      "variable": "q_argument_beside_table[1,1]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 122,
+      "variable": "q_argument_beside_table[1,2]",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 123,
+      "variable": "q_argument_beside_table[2,1]",
+      "actual": 41.99999999999999
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 124,
+      "variable": "q_argument_beside_table[2,2]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 125,
+      "variable": "q_argument_beside_table[3,1]",
+      "actual": 61.99999999999998
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 126,
+      "variable": "q_argument_beside_table[3,2]",
+      "actual": 63.99999999999999
+    }
+  ]
+}

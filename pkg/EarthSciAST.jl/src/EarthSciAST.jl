@@ -359,7 +359,7 @@ export
     DiscreteMaterializer,
     # Data refresh and providers (the concrete providers are in EarthSciIO)
     build_refresh_callback, RefreshBuffers, RefreshError,
-    provider_refresh_times, provider_is_const, provider_sample,
+    provider_refresh_times, provider_is_const, provider_sample, provider_sample_times,
     provider_supports_selection, provider_gate_spec, provider_is_gated,
     provider_extent_metaparameter,
     providers_from_document,
