@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1108,
+    "symbols": 1114,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 396,
       "typescript": 244,
       "python": 284,
-      "rust": 468,
+      "rust": 474,
       "go": 488
     },
     "by_tier": {
-      "extension": 779,
+      "extension": 785,
       "stable": 329
     }
   },
@@ -911,6 +911,14 @@
       "bindings": {
         "julia": "CellElements",
         "rust": "CellElements"
+      }
+    },
+    {
+      "name": "cell_input",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "CellInput"
       }
     },
     {
@@ -4502,6 +4510,14 @@
       }
     },
     {
+      "name": "field_term",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "FieldTerm"
+      }
+    },
+    {
       "name": "final_state",
       "kind": "function",
       "tier": "extension",
@@ -5553,6 +5569,22 @@
       }
     },
     {
+      "name": "lifted_cell",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "LiftedCell"
+      }
+    },
+    {
+      "name": "lifted_mount",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "LiftedMount"
+      }
+    },
+    {
       "name": "lifted_shape",
       "kind": "type",
       "tier": "extension",
@@ -5578,6 +5610,14 @@
         "python": "load_document",
         "rust": "load_document",
         "typescript": "loadDocument"
+      }
+    },
+    {
+      "name": "load_document_recording_lifts",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "load_document_recording_lifts"
       }
     },
     {
@@ -9841,6 +9881,14 @@
       "tier": "extension",
       "bindings": {
         "julia": "write_junit_xml"
+      }
+    },
+    {
+      "name": "write_lifts",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "write_lifts"
       }
     },
     {

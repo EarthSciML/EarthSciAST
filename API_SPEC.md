@@ -708,6 +708,22 @@ declarations and equations. A consumer can use it to allocate a field that
 inherits its grid through coupling. Scalars, anonymous axes, and shapes that
 require runtime data are omitted.
 
+**Recorded lifts (Rust).** `load_document_recording_lifts` keeps a top-level model
+mounted with `lift_over` as authored and records its axes in
+`EsmFile::lifted_mounts` (esm-spec §4.7, "Evaluation per cell"). `flatten` then
+gives the host's system, and in `FlattenedSystem::lifted` one flattened cell
+(`LiftedCell`) for each ordered list of lift axes, with every reference still a
+reference and every parameter it takes from outside marked as per cell or as
+one value (`CellInput`). `write_lifts` writes the lifts into the equations, as
+the default load does and as `to_json` does before it emits. Every build of a
+document or a system that records a lift is refused with
+`unsupported_construct`, naming the component; build the cell, or the document
+`write_lifts` gives. The recorded form does not yet accept an
+`operator_compose` or `couple` entry between a lifted component and one that is
+not lifted over the same axes: `flatten` refuses it with
+`lift_over_unsupported`, naming the entry
+([EarthSciIntegrator#378](https://github.com/EarthSciML/EarthSciIntegrator/issues/378)).
+
 ### 5.7 Load-time lowering
 
 | Canonical | Julia | TypeScript | Python | Rust | Go |

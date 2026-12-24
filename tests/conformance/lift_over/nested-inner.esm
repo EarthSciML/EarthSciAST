@@ -1,0 +1,41 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_nested_inner",
+    "description": "A scalar component, lifted over `lev` by the column that mounts it."
+  },
+  "index_sets": {},
+  "models": {
+    "Inner": {
+      "variables": {
+        "q": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "s",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "q",
+              {
+                "op": "+",
+                "args": [
+                  "q",
+                  1.0
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
