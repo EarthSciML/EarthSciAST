@@ -525,6 +525,45 @@ def case_derived_sum():
             {"n3": 3, "n4": 4, "n5": 5, "n8": 8}, variables, eqs, du)
 
 
+# The transposed regrid: cells on a 3 x 2 grid (c = cx + 3 cy + 1, cell c the
+# unit square at (cx, cy)), records at points; record 3 sits on the corner of
+# cells 1, 2, 4 and 5, record 6 on the edge of cells 2 and 3, record 5 outside
+# every cell.
+GX = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0]
+GY = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+PX = [0.5, 2.5, 1.0, 1.5, 3.5, 2.0]
+PY = [0.5, 1.5, 1.0, 0.5, 0.5, 0.5]
+CW6 = [1e16, 1.0, 3.0, -1e16, 1.0, 5.0]
+
+
+def case_gated_transpose():
+    """The transposed product of a regrid as EarthSciASTDiff writes it:
+    `g[j] = sum_{c, r : r == j} CW[c] s[c]` under an `overlap` join over
+    (r, c) (CONFORMANCE_SPEC §5.5.6), the output index over the literal range
+    `[1, 6]`. A pair is admitted when the point (PX[r], PY[r]) lies in cell c's
+    closed square; each cell's terms vary along c alone, ascending."""
+    variables, eqs, du = source_state()
+    par = lambda vals, sets, desc: {"type": "parameter", "units": "1", "shape": sets, "default": vals, "description": desc}
+    variables["W"] = par(GX, ["nc"], "cell west edges")
+    variables["E"] = par([x + 1.0 for x in GX], ["nc"], "cell east edges")
+    variables["S"] = par(GY, ["nc"], "cell south edges")
+    variables["N"] = par([y + 1.0 for y in GY], ["nc"], "cell north edges")
+    variables["X"] = par(PX, ["nr"], "record x")
+    variables["Y"] = par(PY, ["nr"], "record y")
+    variables["g"] = state_var("g", ["nr"], "g[j] = sum_{c, r : r == j, (X[r], Y[r]) in cell c} CW[c] s[c]: record 3 takes four cells, record 6 two, record 5 none.")
+    rhs = faq(["j"], {"j": [1, 6], "c": {"from": "nc"}, "r": {"from": "nr"}},
+              op("*", ix(const(CW6), "c"), s_of("c")), filt=op("==", "r", "j"), reduce="+")
+    rhs["join"] = [{"overlap": {"src_env": ["X", "Y"], "tgt_env": ["W", "S", "E", "N"], "eps": 0.0}}]
+    eqs.append({"lhs": d_lhs("g", ["j"], {"j": {"from": "nr"}}), "rhs": rhs})
+
+    def admitted(c, r):
+        return GX[c - 1] <= PX[r - 1] <= GX[c - 1] + 1.0 and GY[c - 1] <= PY[r - 1] <= GY[c - 1] + 1.0
+
+    put1(du, "g", [fold("+", [CW6[c - 1] * 1.0 for c in rng(1, 6) if admitted(c, j)]) for j in rng(1, 6)])
+    return ("An `overlap`-joined transposed regrid product: the join's candidate pairs scattered by the filter `r == j`.",
+            {"nc": 6, "nr": 6}, variables, eqs, du)
+
+
 CASES = {
     "plus_cancelling": case_plus_cancelling,
     "max_min_nan": case_max_min_nan,
@@ -538,6 +577,7 @@ CASES = {
     "ragged": case_ragged,
     "ragged_contracted_parent": case_ragged_contracted_parent,
     "derived_sum": case_derived_sum,
+    "gated_transpose": case_gated_transpose,
 }
 
 

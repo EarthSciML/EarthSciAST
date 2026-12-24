@@ -13,7 +13,9 @@
 
 use crate::EsmFile;
 use crate::binders::{Binders, collect_bare_symbols};
-use crate::causal_self_read::{SelfReadDefect, SelfReads, classify_self_reads, data_lag_guidance};
+use crate::causal_self_read::{
+    AxisDefect, SelfReadDefect, SelfReads, classify_self_reads, data_lag_guidance,
+};
 use crate::inline_test_checks::pointer_token;
 use crate::types::{HasSubsystems, TreeOrder, component_tree, subsystem_tree};
 use crate::units::{
@@ -3097,6 +3099,30 @@ fn validator_symbol_bounds(
     }
 }
 
+/// Why `spec` cannot be the range of a recurrence axis, or `None`. A name no
+/// index set declares has no known kind, so it is not judged here.
+fn recurrence_axis_defect(
+    spec: &crate::types::RangeSpec,
+    esm_file: &EsmFile,
+) -> Option<AxisDefect> {
+    use crate::types::RangeSpec;
+    match spec {
+        RangeSpec::Strided([_, step, _]) if *step != 1 => return Some(AxisDefect::Step(*step)),
+        RangeSpec::IndexSetRef { from, of } => {
+            let kind = esm_file.index_sets.as_ref()?.get(from)?.kind.as_str();
+            if kind == "ragged" || of.as_ref().is_some_and(|of| !of.is_empty()) {
+                return Some(AxisDefect::Ragged);
+            }
+            if kind == "derived" {
+                return Some(AxisDefect::Derived);
+            }
+        }
+        _ => {}
+    }
+    let (lo, _) = validator_symbol_bounds(spec, esm_file)?;
+    (lo != 1).then_some(AxisDefect::Start(lo))
+}
+
 /// The variable an equation DEFINES, if its LHS names one: a bare variable, or
 /// the §4.3 indexed-`faq` LHS form `faq{expr: index(V, k…)}`. A
 /// derivative LHS (`D(u)`) defines no array algebraically — a stencil read of
@@ -3271,6 +3297,37 @@ fn check_recurrence_equation(
     } else {
         rhs.as_ref()
     };
+    // Every output index declares a range, and the recurrence axis is a
+    // unit-step interval that starts at 1.
+    let declared = |n: &String| match frame_node {
+        crate::Expr::Operator(node) => node.ranges.as_ref().and_then(|m| m.get(n)),
+        _ => None,
+    };
+    let bad_range = if let Some(n) = idx_names.iter().find(|n| declared(n).is_none()) {
+        Some((
+            n,
+            format!(
+                "axis '{n}' of the recurrence definition of '{shown}' has no declared range. \
+                 The sweep's order is read off the frame's ranges, so a recurrence declares one \
+                 for every output index (esm-spec §4.3.1.1)."
+            ),
+        ))
+    } else {
+        fold.axis.and_then(|d| {
+            let n = &idx_names[d];
+            let defect = recurrence_axis_defect(declared(n)?, esm_file)?;
+            Some((n, defect.message(&shown, n)))
+        })
+    };
+    if let Some((axis, message)) = bad_range {
+        push(
+            errors,
+            StructuralErrorCode::RecurrenceNotWellfounded,
+            message,
+            Some(axis),
+        );
+        return None;
+    }
     let ranges = match frame_node {
         crate::Expr::Operator(node) if node.op == "faq" => node.ranges.as_ref().map(|m| {
             idx_names
@@ -7000,10 +7057,8 @@ pub(crate) fn referenced_names(
     let mut bound = HashSet::new();
     let mut definition_names = HashSet::new();
     crate::binders::for_each_distinct_expr(expr, &mut |expr| match expr {
-        crate::Expr::Variable(name) => {
-            if !names.contains(name) {
-                names.insert(name.clone());
-            }
+        crate::Expr::Variable(name) if !names.contains(name) => {
+            names.insert(name.clone());
         }
         crate::Expr::Operator(node) => {
             node.for_each_binder(Binders::ALL, |n| {

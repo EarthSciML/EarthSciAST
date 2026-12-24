@@ -2,7 +2,7 @@
  * Drives the shared recurrence-rejection corpus
  * (`tests/conformance/recurrence/rejections.json`).
  *
- * The eight malformed causal self-references of esm-spec §4.3.1.1 *Rejections*
+ * The malformed causal self-references of esm-spec §4.3.1.1 *Rejections*
  * that EVERY binding must refuse, executing or not (CONFORMANCE_SPEC §5.19.5).
  * TypeScript evaluates no array numerics, so refusing these — with the right
  * code, at the right pointer — is the whole of its implementation of the
@@ -11,7 +11,7 @@
  * **Why a SHARED corpus and not just this binding's own tests.** Because the
  * failure this pins is invisible locally. Gating the cadence seeder's self-edge
  * exemption on well-foundedness rather than on candidacy silently converts every
- * one of these eight from its specific code into a single `load_error`: the read
+ * one of these from its specific code into a single `load_error`: the read
  * is ill-founded, so it is by definition not a well-founded recurrence, so the
  * exemption misses it, so the cycle check fires and pre-empts the diagnosis. The
  * document is still rejected, so a suite asserting "it failed" still passes, and
@@ -45,6 +45,8 @@ interface RejectionCorpus {
   version: string
   pinned: { code: boolean; path: boolean; message: boolean; note?: string }
   cases: RejectionCase[]
+  /** Valid neighbours of the rejected cases. */
+  accepted: { id: string; why: string; document: unknown }[]
 }
 
 const corpus: RejectionCorpus = JSON.parse(
@@ -61,11 +63,11 @@ describe('shared recurrence-rejection corpus (CONFORMANCE_SPEC §5.19.5)', () =>
     expect(corpus.pinned.message).toBe(false)
   })
 
-  it('carries all sixteen rejection cases', () => {
+  it('carries all 29 rejection cases', () => {
     // A dropped case would otherwise be silent coverage loss: `it.each` over a
     // shortened list still reports all green.
-    expect(corpus.cases).toHaveLength(16)
-    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(16)
+    expect(corpus.cases).toHaveLength(29)
+    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(29)
   })
 
   it.each(corpus.cases.map((c) => [c.id, c] as const))(
@@ -93,6 +95,15 @@ describe('shared recurrence-rejection corpus (CONFORMANCE_SPEC §5.19.5)', () =>
         pairs,
         `${testCase.id} — ${testCase.why}\nreported: ${pairs.join(', ') || '(none)'}`,
       ).toContain(expected)
+    },
+  )
+
+  it.each(corpus.accepted.map((c) => [c.id, c] as const))(
+    'reports nothing for the accepted neighbour %s',
+    (_id, accepted) => {
+      const result = validate(accepted.document as EsmFile)
+      expect(result.schema_errors, accepted.why).toEqual([])
+      expect(result.structural_errors, accepted.why).toEqual([])
     },
   )
 

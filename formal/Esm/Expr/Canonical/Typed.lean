@@ -42,7 +42,7 @@ def floatZero (negative : Bool) : Literal := .float negative 0 (-1074)
 
 /-! ### Canonical form -/
 
-private def Literal.ratio : Literal → Int × Nat
+def Literal.ratio : Literal → Int × Nat
   | .int n => (n, 1)
   | .float neg m k =>
     let a : Int := m * (2 ^ k.toNat : Nat)
@@ -322,15 +322,23 @@ private theorem Literal.exactValue_of_is {K : Type} [Field K] [CharZero K]
   have eq : literal.ratio.1 = n * (literal.ratio.2 : Int) := by simpa [Literal.is] using h
   exact_mod_cast eq
 
-/-- Exact algebraic value. The preservation theorem uses this function only
-on the polynomial fragment. -/
+/-- The value of a subtraction or negation: one operand is negated, and later
+operands are taken from the first. -/
+def differenceValue {K : Type} [Field K] : List K → K
+  | [] => 0
+  | [a] => -a
+  | a :: rest => a - rest.sum
+
+/-- Exact algebraic value of sums, products, differences and negations. The
+preservation theorems use this function only on their fragments. -/
 def polynomialValue {K : Type} [Field K] (env : String → K) (expression : Expression) : K :=
   match expression with
   | .number n => n.exactValue
   | .reference s => env s
   | .node op terms _ =>
     let values := terms.attach.map fun t => polynomialValue env t.val
-    if op == "+" then values.sum else if op == "*" then values.prod else 0
+    if op == "+" then values.sum else if op == "*" then values.prod
+    else if op == "-" || op == "neg" then differenceValue values else 0
 termination_by sizeOf expression
 decreasing_by
   have smaller := List.sizeOf_lt_of_mem t.property
@@ -566,6 +574,333 @@ theorem canonicalize_preserves_polynomial {K : Type} [Field K] [CharZero K]
       rcases opIsArithmetic with rfl | rfl
       · rw [polynomialValue_sum, polynomialValue_sum, values]
       · rw [polynomialValue_product, polynomialValue_product, values]
+
+/-! ### Preservation with subtraction
+
+A difference with a float literal `0` promotes its other literal to binary64, so
+the exact value survives only for integers binary64 represents. -/
+
+/-- The integer a literal denotes, when binary64 represents every integer of its
+magnitude. -/
+def Literal.Denotes (literal : Literal) (n : Int) : Prop :=
+  n.natAbs ≤ 2 ^ 53 ∧ literal.ratio.1 = n * literal.ratio.2
+
+theorem Literal.denotes_int {n : Int} (h : n.natAbs ≤ 2 ^ 53) : (Literal.int n).Denotes n :=
+  ⟨h, by simp [Literal.ratio]⟩
+
+theorem Literal.denotes_float {negative : Bool} {m : Nat} (h : m ≤ 2 ^ 53) :
+    (Literal.float negative m 0).Denotes (if negative then -(m : Int) else m) := by
+  constructor
+  · split <;> simpa using h
+  · cases negative <;> simp [Literal.ratio]
+
+/-- `polynomialValue` of a literal that denotes `n` is `n`. -/
+theorem polynomialValue_number {K : Type} [Field K] [CharZero K] (env : String → K)
+    {literal : Literal} {n : Int} (h : literal.Denotes n) :
+    polynomialValue env (.number literal) = (n : K) := by
+  rw [polynomialValue]
+  unfold Literal.exactValue
+  rw [div_eq_iff (Nat.cast_ne_zero.mpr literal.ratio_den_ne_zero)]
+  exact_mod_cast h.2
+
+/-- Literals that denote integers, references, and field-free sums, products,
+differences and negations of them. -/
+inductive IntegerArithmetic : Expression → Prop where
+  | number (literal : Literal) (n : Int) (h : literal.Denotes n) : IntegerArithmetic (.number literal)
+  | reference (name : String) : IntegerArithmetic (.reference name)
+  | node {op : String} (args : List Expression)
+      (arithmetic : op = "+" ∨ op = "*" ∨ op = "-" ∧ args ≠ [] ∨ op = "neg" ∧ args.length = 1)
+      (terms : ∀ arg ∈ args, IntegerArithmetic arg) : IntegerArithmetic (.node op args [])
+
+theorem polynomialValue_add {K : Type} [Field K] (env : String → K) (args : List Expression) :
+    polynomialValue env (.node "+" args []) = (args.map (polynomialValue env)).sum :=
+  polynomialValue_sum env args
+
+theorem polynomialValue_mul {K : Type} [Field K] (env : String → K) (args : List Expression) :
+    polynomialValue env (.node "*" args []) = (args.map (polynomialValue env)).prod :=
+  polynomialValue_product env args
+
+theorem polynomialValue_sub {K : Type} [Field K] (env : String → K) (args : List Expression) :
+    polynomialValue env (.node "-" args []) = differenceValue (args.map (polynomialValue env)) := by
+  rw [polynomialValue]
+  simp
+
+theorem polynomialValue_neg {K : Type} [Field K] (env : String → K) (args : List Expression) :
+    polynomialValue env (.node "neg" args []) = differenceValue (args.map (polynomialValue env)) := by
+  rw [polynomialValue]
+  simp
+
+private theorem Literal.Denotes.negate {literal : Literal} {n : Int} (h : literal.Denotes n) :
+    literal.negate.Denotes (-n) := by
+  obtain ⟨small, value⟩ := h
+  refine ⟨by simpa using small, ?_⟩
+  cases literal with
+  | int m => simpa [Literal.negate, Literal.ratio] using value
+  | float negative m k =>
+    cases negative <;> simp [Literal.negate, Literal.ratio] at value ⊢ <;> linarith
+
+private theorem flatten_integer (op : String) (args : List Expression)
+    (h : ∀ a ∈ args, IntegerArithmetic a) : ∀ a ∈ flatten op args, IntegerArithmetic a := by
+  intro arg member
+  obtain ⟨a, aMember, h'⟩ := List.mem_flatMap.mp member
+  cases hChildren : childrenOf op a with
+  | none =>
+    have eq : arg = a := by simpa [hChildren] using h'
+    exact eq ▸ h a aMember
+  | some embedded =>
+    have p : IntegerArithmetic (.node op embedded []) :=
+      childrenOf_eq op a embedded hChildren ▸ h a aMember
+    cases p with
+    | node _ _ terms => exact terms arg (by simpa [hChildren] using h')
+
+private theorem floatIdentity_denotes (identity : Int) (sign : Bool)
+    (isZeroOrOne : identity = 0 ∨ identity = 1) : (floatIdentity identity sign).Denotes identity := by
+  rcases isZeroOrOne with rfl | rfl
+  all_goals cases sign <;> exact ⟨by decide, by decide +kernel⟩
+
+private theorem eraseIdentity_integer (render : Expression → String) (op : String) (identity : Int)
+    (args : List Expression) (operator : op = "+" ∨ op = "*") (isZeroOrOne : identity = 0 ∨ identity = 1)
+    (terms : ∀ a ∈ args, IntegerArithmetic a) :
+    IntegerArithmetic (eraseIdentity render op identity args []) := by
+  have normal := neutralArgs_closed IntegerArithmetic identity args terms (fun neutral rest arg h => by
+    simp only [retainFloatIdentity] at h
+    split at h
+    · cases h
+      exact .number _ _ (floatIdentity_denotes identity _ isZeroOrOne)
+    · cases h)
+  unfold eraseIdentity
+  generalize identityArgs (numberIs identity) (retainFloatIdentity identity) args = kept at normal ⊢
+  cases kept with
+  | nil => exact .number _ _ (Literal.denotes_int (by rcases isZeroOrOne with rfl | rfl <;> decide))
+  | cons arg rest =>
+    cases rest with
+    | nil => exact normal arg (by simp)
+    | cons next rest =>
+      refine IntegerArithmetic.node _ (by rcases operator with h | h <;> simp [h]) fun x member => ?_
+      apply normal x
+      simpa [orderArgs_eq_mergeSort] using member
+
+private theorem negate_integer {K : Type} [Field K] [CharZero K] (env : String → K) (a : Expression)
+    (h : IntegerArithmetic a) :
+    IntegerArithmetic (negate a) ∧ polynomialValue env (negate a) = -polynomialValue env a := by
+  have wrapped (a : Expression) (h : IntegerArithmetic a) :
+      IntegerArithmetic (.node "-" [a] []) ∧
+        polynomialValue env (.node "-" [a] []) = -polynomialValue env a :=
+    ⟨.node _ (by simp) (by simpa using h), by simp [polynomialValue_sub, differenceValue]⟩
+  cases h with
+  | number literal n h =>
+    refine ⟨.number _ _ h.negate, ?_⟩
+    change polynomialValue env (.number literal.negate) = _
+    rw [polynomialValue_number env h, polynomialValue_number env h.negate]
+    simp
+  | reference name => exact wrapped _ (.reference name)
+  | @node op args arithmetic terms =>
+    unfold negate
+    split
+    · rename_i eq
+      cases eq
+    · rename_i x eq
+      cases eq
+      exact ⟨terms x (by simp), by simp [polynomialValue_sub, differenceValue]⟩
+    · exact wrapped _ (.node args arithmetic terms)
+
+/-- What the promotion of an integer literal must satisfy. -/
+def ExactRound (round : Bool → Nat → Int → Option Literal) : Prop :=
+  ∀ (n : Int) (literal : Literal), n.natAbs ≤ 2 ^ 53 → round (n < 0) n.natAbs 0 = some literal →
+    literal.Denotes n
+
+private theorem promoteInt_denotes {round : Bool → Nat → Int → Option Literal} (exact : ExactRound round)
+    {path : String} {a promoted : Literal} {n : Int} (h : a.Denotes n)
+    (ok : promoteInt round path a = .ok promoted) : promoted.Denotes n := by
+  unfold promoteInt at ok
+  cases a with
+  | int m =>
+    have eq : m = n := by simpa [Literal.ratio] using h.2
+    subst eq
+    simp only at ok
+    split at ok
+    · rename_i v rounded
+      cases ok
+      exact exact _ _ h.1 rounded
+    · cases ok
+  | float => cases ok; exact h
+
+private theorem Literal.Denotes.of_is {literal : Literal} {n k : Int} (h : literal.Denotes n)
+    (is : literal.is k = true) : n = k := by
+  have eq : literal.ratio.1 = k * (literal.ratio.2 : Int) := by simpa [Literal.is] using is
+  have den : (literal.ratio.2 : Int) ≠ 0 := by exact_mod_cast literal.ratio_den_ne_zero
+  exact mul_right_cancel₀ den (h.2.symm.trans eq)
+
+private theorem subtractLiterals {K : Type} [Field K] [CharZero K] {render : Expression → String}
+    {round : Bool → Nat → Int → Option Literal} (exact : ExactRound round) (env : String → K)
+    {path : String} {a b : Literal} {m n : Int} {out : Expression} (ha : a.Denotes m) (hb : b.Denotes n)
+    (h : canonicalizeRoot render round path "-" [.number a, .number b] [] = .ok out) :
+    IntegerArithmetic out ∧ polynomialValue env out = (m : K) - n := by
+  have literal {l : Literal} {k : Int} (hl : l.Denotes k) (eq : (k : K) = (m : K) - n) :
+      IntegerArithmetic (.number l) ∧ polynomialValue env (.number l) = (m : K) - n :=
+    ⟨.number _ _ hl, (polynomialValue_number env hl).trans eq⟩
+  have zero (sign : Bool) : (floatZero sign).Denotes 0 := by
+    cases sign <;> exact ⟨by decide, by decide +kernel⟩
+  simp only [canonicalizeRoot] at h
+  split at h
+  · rename_i aZero
+    have m0 := ha.of_is aZero
+    subst m0
+    split at h
+    · rename_i both
+      have n0 := hb.of_is (by simp only [Bool.and_eq_true] at both; exact both.1)
+      subst n0
+      cases h
+      exact literal (zero _) (by simp)
+    · split at h
+      · cases promoted : promoteInt round path b.negate with
+        | error e => rw [promoted] at h; cases h
+        | ok l =>
+          rw [promoted] at h
+          cases h
+          exact literal (promoteInt_denotes exact hb.negate promoted) (by simp)
+      · cases h
+        exact literal hb.negate (by simp)
+  · split at h
+    · rename_i bZero
+      have n0 := hb.of_is bZero
+      subst n0
+      split at h
+      · cases promoted : promoteInt round path a with
+        | error e => rw [promoted] at h; cases h
+        | ok l =>
+          rw [promoted] at h
+          cases h
+          exact literal (promoteInt_denotes exact ha promoted) (by simp)
+      · cases h
+        exact literal ha (by simp)
+    · cases h
+      refine ⟨.node _ (by simp) (by simpa using ⟨.number _ _ ha, .number _ _ hb⟩), ?_⟩
+      simp [polynomialValue_sub, differenceValue, polynomialValue_number env ha,
+        polynomialValue_number env hb]
+
+private theorem canonicalizeRoot_preserves_integer {K : Type} [Field K] [CharZero K]
+    (render : Expression → String) {round : Bool → Nat → Int → Option Literal} (exact : ExactRound round)
+    (env : String → K) (path op : String) (args : List Expression) (out : Expression)
+    (arithmetic : op = "+" ∨ op = "*" ∨ op = "-" ∧ args ≠ [] ∨ op = "neg" ∧ args.length = 1)
+    (terms : ∀ a ∈ args, IntegerArithmetic a)
+    (h : canonicalizeRoot render round path op args [] = .ok out) :
+    IntegerArithmetic out ∧ polynomialValue env out = polynomialValue env (.node op args []) := by
+  rcases arithmetic with rfl | rfl | ⟨rfl, nonempty⟩ | ⟨rfl, one⟩
+  · have eq : eraseIdentity render "+" 0 (flatten "+" args) [] = out := Except.ok.inj h
+    subst out
+    refine ⟨eraseIdentity_integer render "+" 0 _ (Or.inl rfl) (Or.inl rfl)
+      (flatten_integer "+" args terms), ?_⟩
+    rw [eraseIdentity_sum_value, polynomialValue_sum]
+    exact flattenArgs_preserves_sum (childrenOf "+") _ _ (fun arg children embed => by
+      rw [childrenOf_eq "+" arg children embed, polynomialValue_sum])
+  · let flat := flatten "*" args
+    have flattened : (flat.map (polynomialValue env)).prod = polynomialValue env (.node "*" args []) := by
+      rw [polynomialValue_product]
+      exact flattenArgs_preserves (childrenOf "*") _ _ (fun arg children embed => by
+        rw [childrenOf_eq "*" arg children embed, polynomialValue_product])
+    have hRoot : canonicalizeRoot render round path "*" args [] = Except.ok
+        (match firstZero flat with
+        | some zero => zero
+        | none => eraseIdentity render "*" 1 flat []) := rfl
+    rw [hRoot] at h
+    cases zero : firstZero flat with
+    | none =>
+      have eq : eraseIdentity render "*" 1 flat [] = out := by simpa [zero] using h
+      subst out
+      exact ⟨eraseIdentity_integer render "*" 1 flat (Or.inr rfl) (Or.inr rfl)
+        (flatten_integer "*" args terms), (eraseIdentity_product_value render env flat).trans flattened⟩
+    | some selected =>
+      have eq : selected = out := by simpa [zero] using h
+      subst out
+      have productValue := firstZero_preserves _ (polynomialValue env) flat selected zero (zeroWitness env)
+      obtain ⟨arg, member, chosen⟩ := List.exists_of_findSome?_eq_some zero
+      split at chosen
+      · have eq := Option.some.inj chosen
+        exact ⟨eq ▸ flatten_integer "*" args terms arg member, productValue.symm.trans flattened⟩
+      · cases chosen
+  · have original : IntegerArithmetic (.node "-" args []) := .node args (by simp [nonempty]) terms
+    match args, nonempty, terms, h, original with
+    | [a], _, terms, h, _ =>
+      have eq : negate a = out := Except.ok.inj h
+      subst out
+      obtain ⟨closed, value⟩ := negate_integer env a (terms a (by simp))
+      exact ⟨closed, by simp [value, polynomialValue_sub, differenceValue]⟩
+    | [.number a, .number b], _, terms, h, _ =>
+      obtain ⟨m, ha⟩ : ∃ m, a.Denotes m := by cases terms (.number a) (by simp); exact ⟨_, ‹_›⟩
+      obtain ⟨n, hb⟩ : ∃ n, b.Denotes n := by cases terms (.number b) (by simp); exact ⟨_, ‹_›⟩
+      obtain ⟨closed, value⟩ := subtractLiterals exact env ha hb h
+      exact ⟨closed, by simp [value, polynomialValue_sub, differenceValue, polynomialValue_number env ha,
+        polynomialValue_number env hb]⟩
+    | [.reference a, .number b], _, terms, h, original =>
+      simp only [canonicalizeRoot] at h
+      split at h
+      · rename_i bZero
+        cases h
+        have value : polynomialValue env (.number b) = 0 := by
+          simpa using numberIs_value env (.number b) 0 bZero
+        exact ⟨terms _ (by simp), by simp [polynomialValue_sub, differenceValue, value]⟩
+      · cases h; exact ⟨original, rfl⟩
+    | [.node o as fs, .number b], _, terms, h, original =>
+      simp only [canonicalizeRoot] at h
+      split at h
+      · rename_i bZero
+        cases h
+        have value : polynomialValue env (.number b) = 0 := by
+          simpa using numberIs_value env (.number b) 0 bZero
+        exact ⟨terms _ (by simp), by simp [polynomialValue_sub, differenceValue, value]⟩
+      · cases h; exact ⟨original, rfl⟩
+    | [a, .reference b], _, _, h, original =>
+      have eq : Expression.node "-" [a, .reference b] [] = out := by
+        cases a <;> exact Except.ok.inj h
+      exact eq ▸ ⟨original, rfl⟩
+    | [a, .node o as fs], _, _, h, original =>
+      have eq : Expression.node "-" [a, .node o as fs] [] = out := by
+        cases a <;> exact Except.ok.inj h
+      exact eq ▸ ⟨original, rfl⟩
+    | a :: b :: c :: rest, _, _, h, original =>
+      have eq : Expression.node "-" (a :: b :: c :: rest) [] = out := by
+        cases a <;> cases b <;> exact Except.ok.inj h
+      exact eq ▸ ⟨original, rfl⟩
+  · obtain ⟨a, rfl⟩ := List.length_eq_one_iff.mp one
+    have eq : negate a = out := Except.ok.inj h
+    subst out
+    obtain ⟨closed, value⟩ := negate_integer env a (terms a (by simp))
+    exact ⟨closed, by simp [value, polynomialValue_neg, differenceValue]⟩
+
+/-- On arbitrarily nested field-free sums, products, differences and negations
+whose literals denote integers of magnitude at most `2^53`, the canonicalizer
+preserves the fragment and the exact value under every assignment. -/
+theorem canonicalize_preserves_integer {K : Type} [Field K] [CharZero K]
+    (render : Expression → String) {round : Bool → Nat → Int → Option Literal} (exact : ExactRound round)
+    (env : String → K) (path : String) (input output : Expression)
+    (h : canonicalize render round path input = .ok output) (p : IntegerArithmetic input) :
+    IntegerArithmetic output ∧ polynomialValue env output = polynomialValue env input := by
+  apply canonicalize_induct render round (fun before after => IntegerArithmetic before →
+    IntegerArithmetic after ∧ polynomialValue env after = polynomialValue env before)
+    (fun _ hp => ⟨hp, rfl⟩) (fun _ hp => ⟨hp, rfl⟩) ?_ path input output h p
+  intro path op fields inputs args out related hRoot hp
+  cases hp with
+  | node _ opIsArithmetic terms =>
+    have children : (∀ arg ∈ args, IntegerArithmetic arg) ∧
+        args.map (polynomialValue env) = inputs.map (polynomialValue env) := by
+      clear hRoot opIsArithmetic
+      induction related with
+      | nil => simp
+      | @cons input output inputs outputs head tail ih =>
+        obtain ⟨closed, value⟩ := head (terms input (by simp))
+        obtain ⟨rest, values⟩ := ih fun arg h => terms arg (List.mem_cons_of_mem _ h)
+        exact ⟨by simpa using ⟨closed, rest⟩, by simp [value, values]⟩
+    have lengths : args = [] ↔ inputs = [] := by
+      rw [← List.length_eq_zero_iff, ← List.length_eq_zero_iff, related.length_eq]
+    obtain ⟨closed, preserved⟩ := canonicalizeRoot_preserves_integer render exact env path op args out
+      (by simpa [lengths, related.length_eq] using opIsArithmetic) children.1 hRoot
+    refine ⟨closed, preserved.trans ?_⟩
+    rcases opIsArithmetic with rfl | rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩
+    · rw [polynomialValue_sum, polynomialValue_sum, children.2]
+    · rw [polynomialValue_product, polynomialValue_product, children.2]
+    · rw [polynomialValue_sub, polynomialValue_sub, children.2]
+    · rw [polynomialValue_neg, polynomialValue_neg, children.2]
 
 /-! ### Idempotence on the polynomial fragment -/
 

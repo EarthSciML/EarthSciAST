@@ -66,6 +66,35 @@ function provider_is_const end
 provider_is_const(p) = isempty(provider_refresh_times(p))
 
 """
+    provider_sample_times(provider, t::Real) -> Vector{Float64}
+
+The anchors of the source records that [`provider_sample`](@ref)`(provider, t)`
+holds, in the order of its record axis: the record at or before `t` alone for
+one record per sample, and that record and its successor for two (esm-spec
+§8.5.1). `t` and the anchors are on the clock and in the seconds of
+[`provider_refresh_times`](@ref). An anchor may lie outside the run window: the
+record in effect at a window start that is not an anchor is anchored before
+it, and a two-record sample near the window's end holds the record past it. A
+two-record sample at the source's last record holds that record twice, and so
+lists its anchor twice.
+
+Empty for a CONST provider, which holds no timed record. The default answers
+that for a provider whose [`provider_is_const`](@ref) is true and refuses any
+other: a DISCRETE provider reports its anchors only by adding a method.
+"""
+function provider_sample_times end
+function provider_sample_times(p, ::Real)
+    provider_is_const(p) && return Float64[]
+    throw(
+        RefreshError(
+            "provider_sample_times not implemented for $(typeof(p)); the data binding " *
+                "(EarthSciIO) or a mock must add a method",
+            ERROR_CODES.PROVIDER_METHOD_MISSING
+        )
+    )
+end
+
+"""
     provider_supports_selection(provider) -> Bool
 
 True if `provider` can honour a per-call `selection` (projection pushdown) in

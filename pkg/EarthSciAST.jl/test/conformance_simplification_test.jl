@@ -254,4 +254,98 @@ end
     end
 end
 
+@testset "a conditional subscript over loop symbols is decided" begin
+    cell(c) = Dict{String, Any}("op" => "index", "args" => Any["u", "k", c])
+    read(sub) = Dict{String, Any}(
+        "op" => "index", "args" => Any[
+            Dict{String, Any}(
+                "op" => "makearray", "args" => Any[],
+                "regions" => Any[Any[Any[1, 1]], Any[Any[2, 2]]],
+                "values" => Any[cell(1), cell(2)]
+            ),
+            sub,
+        ]
+    )
+    faq(expr) = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["k", "i"],
+        "ranges" => Dict{String, Any}(
+            "k" => Dict("from" => "lev"), "i" => Dict("from" => "comp")
+        ),
+        "expr" => expr
+    )
+    tru = Dict{String, Any}("op" => "true", "args" => Any[])
+    sub(other) = Dict{String, Any}("op" => "ifelse", "args" => Any[tru, "i", other])
+    document(s) = Dict{String, Any}(
+        "esm" => "2.6.0", "metadata" => Dict("name" => "ScalarSubscript"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => 3),
+            "comp" => Dict("kind" => "interval", "size" => 2)
+        ),
+        "models" => Dict(
+            "P" => Dict(
+                "variables" => Dict(
+                    "u" => Dict("type" => "unknown", "shape" => ["lev", "comp"], "default" => 1.0)
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => faq(
+                            Dict{String, Any}(
+                                "op" => "D", "wrt" => "t",
+                                "args" => Any[Dict{String, Any}("op" => "index", "args" => Any["u", "k", "i"])]
+                            )
+                        ),
+                        "rhs" => faq(Dict{String, Any}("op" => "*", "args" => Any[-0.5, read(s)])),
+                    ),
+                ]
+            )
+        )
+    )
+    doc = document(sub(1))
+    out, fired = simplify_expressions(doc)
+    @test fired == 1
+    @test out["models"]["P"]["equations"][1]["rhs"]["expr"]["args"][2]["args"][2] == "i"
+    # A name no enclosing node binds may be an array: kept.
+    kept = document(sub("w"))
+    out, fired = simplify_expressions(kept)
+    @test fired == 0 && _deep_eq(out, kept)
+    # Outside the faq, `i` is not a loop symbol.
+    loose = Dict{String, Any}("op" => "index", "args" => Any["A", sub(1)])
+    out, fired = simplify_expressions(loose)
+    @test fired == 0 && _deep_eq(out, loose)
+    # The builds decide it too. With the pass off the native tree walk
+    # refuses the subscript: `true` is not a constant index.
+    for compiler in (:native, :interpreter)
+        prob = esm_problem(doc, (0.0, 1.0); compiler)
+        @test _record(prob).fired > 0
+        u = collect(1.0:length(prob.u0))
+        du = similar(u)
+        prob.f!(du, u, prob.p, 0.0)
+        @test du == -0.5 .* u
+    end
+end
+
+@testset "a rounded constant quotient can index a table" begin
+    doc = JSON.parse(
+        """
+        {
+          "esm": "2.6.0", "metadata": {"name": "RoundedConstantGather"},
+          "models": {"M": {
+            "variables": {"x": {"type": "unknown", "units": "1", "default": 1}},
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {
+              "op": "index", "args": [
+                {"op": "const", "args": [], "value": [3, 7]},
+                {"op": "floor", "args": [{"op": "/", "args": [1, 0.5]}]}
+              ]
+            }}]
+          }}
+        }
+        """
+    )
+    prob = esm_problem(doc, (0.0, 1.0); compiler = :native)
+    @test _record(prob).fired == 1
+    du = similar(prob.u0)
+    prob.f!(du, prob.u0, prob.p, 0.0)
+    @test du == [7.0]
+end
+
 end # module

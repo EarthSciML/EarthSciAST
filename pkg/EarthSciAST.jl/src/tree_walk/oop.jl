@@ -99,9 +99,10 @@ _oop_batch_enabled() = !_oop_merge_disabled()
 #   _NK_PARAM/_NK_TIME/_NK_CACHED  shared `sym`/`idx` (lane-invariant scalar)
 #   _NK_PARAM_GATHER  `payload` the ONE shared buffer; shared `idx` or `slots`
 #   _NK_CONST_GATHER / _NK_STATE_GATHER  `nodes`: each lane's ORIGINAL node,
-#                     resolved per lane at eval (subscripts are host integer
-#                     arithmetic — `_index_int` — so this is host work; the
-#                     state read is still one whole-array gather)
+#                     resolved per lane at eval. A state gather's subscripts are
+#                     host integer arithmetic (`_index_int`), and the read is
+#                     still one whole-array gather. A const gather's may also be
+#                     computed from the state, in some lanes and not in others.
 #   _NK_LOOPVAR       `refs`: each lane's counter Ref (values read per lane)
 #   _NK_CONTRACTION_LOOP  shared `op`/`literal`/`lo:step:hi`; `refs` all lanes'
 #                     counters; `children[1]` the batched body
@@ -227,6 +228,16 @@ end
 function _oop_batch_sig(n::_Node)::Union{Nothing, String}
     io = IOBuffer()
     return _oop_batch_sig!(io, n, false) ? String(take!(io)) : nothing
+end
+
+# The batched tree `b` over only its lanes `sel`.
+function _oop_batch_lanes(b::_OopBatchNode, sel::Vector{Int})::_OopBatchNode
+    pick(v) = isempty(v) ? v : v[sel]
+    return _OopBatchNode(
+        b.kind, b.op, b.literal, b.idx, b.sym, b.payload, pick(b.lanes_f), pick(b.slots),
+        pick(b.nodes), pick(b.refs), b.lo, b.hi, b.step,
+        _OopBatchNode[_oop_batch_lanes(c, sel) for c in b.children]
+    )
 end
 
 # Lower `L` congruent lane nodes to one batched node. Defensive: every
