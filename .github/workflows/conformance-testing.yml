@@ -47,10 +47,8 @@ concurrency:
   # prefix keeps the called group distinct from any group the caller declares.
   # On a release call the commit (`github.sha`, the caller's) keeps two releases apart.
   group: conformance-${{ github.workflow }}-${{ inputs.release_validation && github.sha || github.ref }}
-  # Cancel superseded runs everywhere, main included. The julia matrix runs
-  # ~55 min, so queueing meant each push to main waited out the previous
-  # commit's full matrix before testing the code anyone actually cares about.
-  # Testing HEAD promptly beats finishing a run whose result is already stale.
+  # Cancel superseded runs everywhere, main included: testing HEAD promptly
+  # beats finishing a run whose result is already stale.
   cancel-in-progress: true
 
 env:
@@ -171,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.julia == 'true'
-    # Stable Julia can take over 90 minutes with a partially cached depot.
+    # A budget, not a measurement.
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -182,6 +180,10 @@ jobs:
         working-directory: pkg/EarthSciAST.jl
     env:
       JULIA_CPU_TARGET: generic
+      # The optimization level of the test process, 0 to 3. Nearly all of this
+      # suite's time is just-in-time compilation, which a low level shortens.
+      # The conformance job runs the inline-test fixtures at Julia's default, 2.
+      JULIA_TEST_OPT_LEVEL: '0'
     steps:
       - uses: actions/checkout@v7
 
@@ -260,7 +262,27 @@ jobs:
           # Independent corpus builds use the interactive pool. The default
           # pool stays single-threaded for the serial compiler checks.
           JULIA_NUM_THREADS: '1,2'
-        run: julia --project=. -e 'using Pkg; Pkg.test()'
+          # What test/runtests.jl runs. On a pull request the LTS leg runs the
+          # contract group and the fixture-driven files; the other leg, and
+          # both legs on every other event, run the whole suite.
+          ESM_TEST_SCOPE: ${{ matrix.julia-version == 'lts' && github.event_name == 'pull_request' && 'fixtures' || 'all' }}
+          # Where test/runtests.jl writes its per-file timing table.
+          ESM_TEST_TIMES: ${{ runner.temp }}/julia-test-times.tsv
+        run: |
+          set -o pipefail
+          julia --project=. -e '
+            using Pkg
+            Pkg.test(; julia_args = ["-O" * ENV["JULIA_TEST_OPT_LEVEL"]])
+          ' 2>&1 | tee "$RUNNER_TEMP/julia-tests.log"
+
+      - name: Upload the per-file test times
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: julia-test-times-${{ matrix.julia-version }}
+          path: ${{ runner.temp }}/julia-test-times.tsv
+          if-no-files-found: warn
+          retention-days: 30
 
       # See the restore step above for why this is main-only. `always()` so a
       # red suite still banks the precompile work, which is just as valid; the
