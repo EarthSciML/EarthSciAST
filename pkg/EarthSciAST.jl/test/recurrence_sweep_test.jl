@@ -250,6 +250,18 @@ function _rs_steady_allocs(prob, u)
     return @allocated prob.f!(du, u, prob.p, 0.0)
 end
 
+# The state Jacobian of the Problem's right-hand side, a column per call at
+# one-partial dual numbers of a single type, so the walker compiles once for it.
+function _rs_jacobian(prob, u)
+    D = ForwardDiff.Dual{Nothing, Float64, 1}
+    function column(j)
+        dy = zeros(D, length(u))
+        prob.f!(dy, D[ForwardDiff.Dual{Nothing}(u[i], Float64(i == j)) for i in eachindex(u)], prob.p, 0.0)
+        return ForwardDiff.partials.(dy, 1)
+    end
+    return reduce(hcat, [column(j) for j in eachindex(u)])
+end
+
 @testset "Causal self-reference: the ordered sweep (§4.3.1.1)" begin
     @testset "shared fixture $(basename(path)) under $(c)" for path in _RS_FIXTURES,
             c in (:native, :interpreter)
@@ -369,10 +381,7 @@ end
         Js = Dict{Symbol, Matrix{Float64}}()
         for c in (:native, :interpreter)
             prob = esm_problem(doc, (0.0, 1.0); compiler = c)
-            Js[c] = ForwardDiff.jacobian(
-                (y, x) -> prob.f!(y, x, prob.p, 0.0),
-                zeros(12), copy(u)
-            )
+            Js[c] = _rs_jacobian(prob, u)
         end
         @test _rs_bits(vec(Js[:native])) == _rs_bits(vec(Js[:interpreter]))
         # A later cell depends on an earlier state through the recurrence.
@@ -690,7 +699,7 @@ end
             du = zeros(n)
             f(du, x)
             @test du ≈ -(A \ x) rtol = 1.0e-13
-            J = ForwardDiff.jacobian(f, zeros(n), copy(x))
+            J = _rs_jacobian(prob, x)
             # Central differences, column by column.
             h = 1.0e-6
             Jfd = zeros(n, n)
