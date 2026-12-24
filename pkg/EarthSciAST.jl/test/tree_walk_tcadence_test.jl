@@ -240,7 +240,7 @@ end
 
     # ----------------------------------------------------------------
     # AD TRAP 1 — a Dual `t` must not hit the Float64-keyed memo. Alternate a
-    # Float64 call and a ForwardDiff.derivative over `t` AT THE SAME VALUE of
+    # Float64 call and a derivative over `t` AT THE SAME VALUE of
     # `t`, both orders; egal is type-discriminating, so each rides its own
     # buffer/stamp and both are exact.
     # ----------------------------------------------------------------
@@ -256,7 +256,7 @@ end
             if float_first
                 _ = sumdu(t)                       # stamp the Float64 memo at t
             end
-            dS = ForwardDiff.derivative(sumdu, t)  # Dual t, SAME value of t
+            dS = dual_derivative(sumdu, t)         # Dual t, SAME value of t
             # Central-difference reference on the interpreter build (independent).
             fd!, u0d, pd, _tsd, _vmd, _dd = ESM.Internal.build(
                 _tc_fastjx_model(K, M); param_arrays = Dict("F" => buf),
@@ -275,13 +275,13 @@ end
     end
 
     # ----------------------------------------------------------------
-    # AD TRAP 2 — ForwardDiff over PARAMETERS through a TIME slot, Chunk{1}:
+    # AD TRAP 2 — ForwardDiff over PARAMETERS through a TIME slot, one per call:
     # four Dual `p`s with the SAME values and DIFFERENT partials at one fixed
-    # `t`. A stamp keyed on `==` (or on values only) would reuse chunk 1's
-    # seed for chunks 2..4 and silently zero their sensitivities; `===` sees
+    # `t`. A stamp keyed on `==` (or on values only) would reuse call 1's
+    # seed for calls 2..4 and silently zero their sensitivities; `===` sees
     # the partials.
     # ----------------------------------------------------------------
-    @testset "ForwardDiff over p through a time slot (Chunk{1})" begin
+    @testset "ForwardDiff over p through a time slot (one partial per call)" begin
         K, M = 3, 2
         buf = [2.5]
         f!, u0, p, _ts, _vm, _diag = ESM.Internal.build(
@@ -292,8 +292,7 @@ end
         pv = collect(values(p))
         mk(v) = NamedTuple{syms}(Tuple(v))
         gfun = v -> sum(_tc_call(f!, u0, mk(v), t, eltype(v)))
-        cfg = ForwardDiff.GradientConfig(gfun, pv, ForwardDiff.Chunk{1}())
-        g = ForwardDiff.gradient(gfun, pv, cfg)
+        g = dual_gradient(gfun, pv)
         @test all(!iszero, g)
         h = 1.0e-6
         for i in eachindex(pv)

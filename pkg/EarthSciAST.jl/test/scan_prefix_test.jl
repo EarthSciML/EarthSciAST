@@ -146,7 +146,7 @@ end
         fi, u0i, pi_, _ = ESM.Internal.build(m; compiler = :interpreter)
         u = Float64[_sc_val(k) for k in 1:length(u0n)]
         seed = Float64[isodd(k) ? 1.0 : -0.5 for k in 1:length(u)]
-        jd(f, p) = ForwardDiff.derivative(
+        jd(f, p) = dual_derivative(
             s -> (du = zeros(typeof(s), length(u)); f(du, u .+ s .* seed, p, 0.0); du), 0.0
         )
         @test _bits(jd(fn, pn)) == _bits(jd(fi, pi_))
@@ -522,7 +522,7 @@ function _obs_scan_eval(file; compiler = :native, check_allocations = false)
     du = zero(u)
     prob.f!(du, u, prob.p, 0.0)
     seed = Float64[isodd(k) ? 1.0 : -0.5 for k in eachindex(u)]
-    jd = ForwardDiff.derivative(
+    jd = dual_derivative(
         s -> (d = zeros(typeof(s), length(u)); prob.f!(d, u .+ s .* seed, prob.p, 0.0); d), 0.0
     )
     allocs = check_allocations ? _obs_scan_allocs(prob.f!, du, u, prob.p) : nothing

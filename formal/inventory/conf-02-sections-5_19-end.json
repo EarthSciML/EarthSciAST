@@ -689,6 +689,14 @@
       "note": "Manifest-format rule for the inline-test tiers."
     },
     {
+      "id": "conf.5.45.6.adapter-checks-the-asserted-build",
+      "section": "5.45.6",
+      "quote": "An adapter MUST check that\nbuild and not a second one made for the purpose",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Adapter rule for the build properties of the inline-test tiers."
+    },
+    {
       "id": "conf.5.47.1.env-var-refused",
       "section": "5.47.1",
       "quote": "`fixtures/env_var.esm` MUST be rejected at load with `solver_external_unresolved`, and the message MUST contain both `/solver/external` and the offending string exactly as authored.",

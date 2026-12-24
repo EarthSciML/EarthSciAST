@@ -743,7 +743,7 @@ _ct_call(f!, u, p, t, ::Type{T} = Float64) where {T} =
 
 # The model's `p` with every value lifted to a 1-partial `Dual` — the shape ForwardDiff
 # hands `f!` when differentiating w.r.t. the PARAMETERS.
-_ct_dualp(p) = NamedTuple{keys(p)}(map(v -> ForwardDiff.Dual{Nothing}(v, 1.0), values(p)))
+_ct_dualp(p) = NamedTuple{keys(p)}(map(v -> seeded_dual(v, 1.0), values(p)))
 
 # The audit's probe model. `k = A*exp(-Ea/(R*Tref))` — every leaf a PARAMETER — shared
 # across two equations, so CSE names the whole chain (neg · * · / · exp · *) and all
@@ -871,7 +871,7 @@ _ct_k(p) = p.var"M.A" * exp(-p.var"M.Ea" / (p.var"M.R" * p.var"M.Tref"))
     @testset "ForwardDiff over the STATE, through the const tier" begin
         f!, u0, p, _ts, vm, _rep = ESM.Internal.build(_ct_arrhenius())
         u = [1.25, -0.75]
-        J = ForwardDiff.jacobian((d, uu) -> f!(d, uu, p, 0.0), zeros(2), u)
+        J = rhs_jacobian(f!, u, p, 0.0)
 
         # D(x) = k*x, D(y) = -k*y ⇒ J = rep(k, -k) in var_map order.
         k = _ct_k(p)
@@ -1087,25 +1087,25 @@ _ct_k(p) = p.var"M.A" * exp(-p.var"M.Ea" / (p.var"M.R" * p.var"M.Tref"))
             "y" => ModelVariable(UnknownVariable; default = 1.0),
             "k" => ModelVariable(ParameterVariable; default = 2.0)
         )
-        mk(ix...) = ESM.Model(
+        model = ESM.Model(
             vars, ESM.Equation[
                 ESM.Equation(
                     _cse_D("y"),
                     _cse_op(
-                        "+", _cse_op("*", _idx("F", ix...), _cse_v("k")),
-                        _cse_op("*", _idx("F", ix...), _cse_v("k"))
+                        "+", _cse_op("*", _idx("F", _i(1)), _cse_v("k")),
+                        _cse_op("*", _idx("F", _i(1)), _cse_v("k"))
                     )
                 ),
             ]
         )
-        bufA = [5.0 6.0; 7.0 8.0]
+        bufA = [5.0, 6.0]
         bufB = [1.0, 2.0]
         (fA, uA, pA, _, vmA, dA) = bA = ESM.Internal.build(
-            mk(_i(1), _i(1));
+            model;
             param_arrays = Dict("F" => bufA)
         )
         (fB, uB, pB, _, vmB, dB) = bB = ESM.Internal.build(
-            mk(_i(1));
+            model;
             param_arrays = Dict("F" => bufB)
         )
         @test dA.stats.n_time_slots >= 1
@@ -1115,7 +1115,7 @@ _ct_k(p) = p.var"M.A" * exp(-p.var"M.Ea" / (p.var"M.R" * p.var"M.Tref"))
         @test _ct_call(fA, uA, pA, 0.5)[vmA["M.y"]] === 5.0 * 2.0 + 5.0 * 2.0
         _ct_call(fB, uB, pB, 0.5)
         a0, b0 = eA[], eB[]
-        ESM._write_forcing!(bufA, "F", Dict("F" => [40.0 6.0; 7.0 8.0]))
+        ESM._write_forcing!(bufA, "F", Dict("F" => [40.0, 6.0]))
         @test eA[] == a0                     # the write alone announces nothing
         ESM.notify_forcing_refresh!(bA)
         @test eA[] == a0 + 1
