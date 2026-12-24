@@ -42,6 +42,7 @@
 use super::super::driver::{
     dependency_cone, expr_blocks_output_pruning, observed_rule_is_array_valued,
 };
+use super::super::layout::linear_index;
 use super::super::*;
 use super::ir::*;
 use crate::passes::{Pass, PassCounts, PassSwitches};
@@ -562,9 +563,8 @@ fn affine_const_runs(
 /// box, in ROW-MAJOR order, for a left-hand side that is not a constant shift
 /// of the output indices — the per-cell oracle's placement of each cell
 /// (`eval_simple_index` of every subscript, then `multi_to_flat_col_major`),
-/// computed once. Each subscript must be an integer sum or difference of
-/// output indices and integer literals, which is the grammar the oracle
-/// reads, and every position must lie inside the variable: the oracle's
+/// computed once. Each subscript must be a [`linear_index`] of the output
+/// indices, which is the grammar the oracle reads, and every position must lie inside the variable: the oracle's
 /// placement of anything else is not a cell of it.
 fn lhs_scatter_positions(
     vs: &VarShape,
@@ -572,43 +572,16 @@ fn lhs_scatter_positions(
     ranges: &[(i64, i64)],
     lhs: &[Expr],
 ) -> LResult<Vec<usize>> {
-    /// `e` as `c0 + Σ coeff[j]·names[j]`, or `None` outside the grammar.
-    fn affine(e: &Expr, names: &[String], coeff: &mut [i64], sign: i64) -> Option<i64> {
-        match e {
-            Expr::Integer(n) => n.checked_mul(sign),
-            Expr::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => {
-                (*n as i64).checked_mul(sign)
-            }
-            Expr::Variable(v) => {
-                let j = names.iter().position(|n| n == v)?;
-                coeff[j] = coeff[j].checked_add(sign)?;
-                Some(0)
-            }
-            Expr::Operator(node)
-                if (node.op == "+" || node.op == "-" && node.args.len() >= 2)
-                    && !node.args.is_empty() =>
-            {
-                let rest_sign = if node.op == "+" { sign } else { -sign };
-                let mut c = affine(&node.args[0], names, coeff, sign)?;
-                for a in &node.args[1..] {
-                    c = c.checked_add(affine(a, names, coeff, rest_sign)?)?;
-                }
-                Some(c)
-            }
-            _ => None,
-        }
-    }
     let nd = vs.shape.len();
     if lhs.len() != nd || ranges.len() != names.len() || names.is_empty() {
         bail_tape!("rule: LHS rank does not match its variable");
     }
     let mut forms: Vec<(i64, Vec<i64>)> = Vec::with_capacity(nd);
     for e in lhs {
-        let mut coeff = vec![0i64; names.len()];
-        let Some(c0) = affine(e, names, &mut coeff, 1) else {
-            bail_tape!("rule: LHS subscript is not an integer sum of output indices");
+        let Some(form) = linear_index(e, names) else {
+            bail_tape!("rule: LHS subscript is not an integer-linear form of output indices");
         };
-        forms.push((c0, coeff));
+        forms.push(form);
     }
     let extents: Vec<i64> = ranges.iter().map(|(lo, hi)| (hi - lo + 1).max(0)).collect();
     let total = extents
@@ -4524,7 +4497,7 @@ fn baked_join_key_params(compiled: &ArrayCompiled) -> FxHashMap<String, f64> {
     let roots = rule_roots
         .into_iter()
         .chain(instances.iter().map(|i| &i.body));
-    let extra = compiled.rhs_rules.iter().flat_map(RhsRule::overlap_factors);
+    let extra = compiled.rhs_rules.iter().flat_map(RhsRule::join_key_names);
     let cone = crate::join::join_key_cone(roots, extra, |n| bodies.get(n).copied());
     compiled
         .param_names

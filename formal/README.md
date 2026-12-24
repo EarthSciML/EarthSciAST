@@ -84,9 +84,9 @@ EARTHSCI_INLINE_TESTS_ADAPTER_LEAN="python3 scripts/run-lean-inline-tests.py" \
 ```
 
 The report lists integrated state assertions and out-of-scope fixtures as
-exclusions. Select the `faq_pointwise_filter`, `array_expression_forms`,
-`broadcast_alignment`, or `static_array_semantics` manifest to score state-free
-array cases. Run `python3 formal/scripts/test_static_array_assertions.py` for
+exclusions. Select the `faq_pointwise_filter`, `faq_stepped_ranges`,
+`array_expression_forms`, `broadcast_alignment`, or `static_array_semantics`
+manifest to score state-free array cases. Run `python3 formal/scripts/test_static_array_assertions.py` for
 constant-gather values and faults, indexed observations, and the static array
 operation checks. The shared cases exercise rank-two indexed LHS spellings and
 elementwise gathers, named-axis alias permutation, and whole-array transpose.
