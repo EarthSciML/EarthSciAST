@@ -195,6 +195,8 @@ mod join_on_equality_gate;
 mod join_on_equality_gate_bench;
 #[path = "join_on_self_join.rs"]
 mod join_on_self_join;
+#[path = "lift_nested_makearray.rs"]
+mod lift_nested_makearray;
 #[path = "lift_over.rs"]
 mod lift_over;
 #[path = "loaded_ic_bc_simulation.rs"]
