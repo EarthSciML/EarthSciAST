@@ -38,13 +38,13 @@ How the rewrite engine sees a template body it rewrites for one template
 instance (esm-spec §9.6.4 rule 3): `params` — the template's parameters, each a
 leaf; `lit` — the literal the instance binds to each parameter in a structural
 position (a scalar field, a `ranges` bound or `from`, an `enum` argument);
-`entries` — each parameter's instance entry ([`_instance_entry`](@ref)), which
-a `where` `shape` constraint reads.
+`kinds` — the kind of what it binds to each parameter
+([`_instance_entry`](@ref)), which a `where` `shape` constraint reads.
 """
 struct _BodyView
     params::Set{String}
     lit::Dict{String, Any}
-    entries::Dict{String, String}
+    kinds::Dict{String, String}
 end
 
 struct _NoLit end
@@ -401,11 +401,15 @@ corresponding node value is. Non-param strings, numbers, and booleans must
 match literally; arrays match elementwise (same length); objects match when
 every pattern key is present on `node` and matches (extra `node` keys are
 allowed, so a pattern constrains only the fields it names).
+
+`bound` is the loop symbols in scope at `node`, and `nothing` where `node` is no
+operand (a scalar field, a `ranges` entry). `not_read` records the metavariables
+captured where no variable is read, as a loop index or outside an operand.
 """
 function _match_pattern(
         pattern, node, params::Set{String}, bindings::Dict{String, Any},
         bv::Union{Nothing, _BodyView} = nothing,
-        bound::Set{String} = _NO_LOOPS, loops::Set{String} = Set{String}()
+        bound::Union{Nothing, Set{String}} = _NO_LOOPS, not_read::Set{String} = Set{String}()
     )::Bool
     # Inside a template body (esm-spec §9.6.4 rules 3 and 4) a parameter is a
     # leaf: a metavariable captures it whole, and any other pattern node sees
@@ -415,14 +419,15 @@ function _match_pattern(
             !(pattern isa AbstractString && String(pattern) in params)
         lit = get(bv.lit, String(node), _NO_LIT)
         lit === _NO_LIT && return false
-        return _match_pattern(pattern, lit, params, bindings, nothing, _NO_LOOPS, loops)
+        return _match_pattern(pattern, lit, params, bindings, nothing, bound, not_read)
     end
     if pattern isa Bool
         return (node isa Bool) && node == pattern
     elseif pattern isa AbstractString
         s = string(pattern)
         if s in params
-            node isa AbstractString && String(node) in bound && push!(loops, s)
+            read = bound !== nothing && !(node isa AbstractString && String(node) in bound)
+            read || push!(not_read, s)
             if haskey(bindings, s)
                 return _json_equal(bindings[s], node)
             end
@@ -436,17 +441,18 @@ function _match_pattern(
         _is_array(node) || return false
         length(pattern) == length(node) || return false
         for (pp, nn) in zip(pattern, node)
-            _match_pattern(pp, nn, params, bindings, bv, bound, loops) || return false
+            _match_pattern(pp, nn, params, bindings, bv, bound, not_read) || return false
         end
         return true
     elseif _is_object(pattern)
         _is_object(node) || return false
-        inner = _names_bound_in(node, bound, bv)
+        inner = bound === nothing ? nothing : _names_bound_in(node, bound, bv)
         for (k, pv) in pairs(pattern)
             ks = string(k)
             nv = _raw_get(node, ks)
             (nv === nothing && !_raw_haskey(node, ks)) && return false
-            _match_pattern(pv, nv, params, bindings, bv, inner, loops) || return false
+            at = _is_operand_field(node, ks) ? inner : nothing
+            _match_pattern(pv, nv, params, bindings, bv, at, not_read) || return false
         end
         return true
     else
@@ -549,24 +555,25 @@ string naming an entry of `shape_env` whose declared shape equals the required
 list exactly (same names, same order). Everything else — a compound sub-AST, a
 numeric literal, a scalar-field-bound literal, a scoped (`System.var`)
 reference, an undeclared name, a scalar variable, or a param that never bound
-— fails the constraint, and so does a param of `loops`, those the match bound to
-a loop index (esm-spec §4.3, "Shadowing"). The judgment is deliberately syntactic and
-conservative: no shape inference over compound expressions, so eligibility
-depends only on declarations and is byte-identical across bindings.
+— fails the constraint, and so does a param of `not_read`, those
+[`_match_pattern`](@ref) captured where no variable is read. The judgment is
+deliberately syntactic and conservative: no shape inference over compound
+expressions, so eligibility depends only on declarations and is byte-identical
+across bindings.
 """
 function _where_satisfied(
         where_c, bindings::Dict{String, Any},
         shape_env::Dict{String, Vector{String}},
-        bv::Union{Nothing, _BodyView}, loops::Set{String}
+        bv::Union{Nothing, _BodyView}, not_read::Set{String}
     )::Bool
     where_c === nothing && return true
     for (p, req) in where_c
         b = get(bindings, p, nothing)
-        (b isa AbstractString && !(p in loops)) || return false
+        (b isa AbstractString && !(p in not_read)) || return false
         # A template-body parameter satisfies it iff its instance binds a bare
         # variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
         if bv !== nothing && String(b) in bv.params
-            get(bv.entries, String(b), "") == _shape_entry(req) || return false
+            bv.kinds[String(b)] == _shape_entry(req) || return false
             continue
         end
         shp = get(shape_env, string(b), nothing)
@@ -1093,9 +1100,9 @@ function _select_definition(L::_Lowering, n, op::String, bv::Union{Nothing, _Bod
     scope = _definitions_in_scope(L)
     calls = get(scope.by_operator, op, nothing)
     for rule in (calls !== nothing && _only_op_args(n) ? calls : scope.rules)
-        b, loops = Dict{String, Any}(), Set{String}()
-        if _match_pattern(rule.pattern, n, rule.params, b, bv, bound, loops) &&
-                _where_satisfied(rule.where_clause, b, _where_shapes(L), bv, loops)
+        b, not_read = Dict{String, Any}(), Set{String}()
+        if _match_pattern(rule.pattern, n, rule.params, b, bv, bound, not_read) &&
+                _where_satisfied(rule.where_clause, b, _where_shapes(L), bv, not_read)
             return (rule, b)
         end
     end

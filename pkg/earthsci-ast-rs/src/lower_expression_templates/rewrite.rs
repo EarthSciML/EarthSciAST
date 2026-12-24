@@ -298,13 +298,13 @@ fn only_op_args(fields: &[(String, Sv)]) -> bool {
 /// instance (esm-spec §9.6.4 rule 3): `params` — the template's parameters,
 /// each a leaf; `lit` — the literal the instance binds to each parameter in a
 /// structural position (a scalar field, a `ranges` bound or `from`, an `enum`
-/// argument); `entries` — each parameter's instance entry
+/// argument); `kinds` — the kind of what it binds to each parameter
 /// ([`instance_entry`]), which a `where` `shape` constraint reads. Mirrors the
 /// Julia reference `_BodyView`.
 pub(super) struct BodyView {
     pub(super) params: std::collections::HashSet<String>,
     pub(super) lit: std::collections::HashMap<String, Sv>,
-    pub(super) entries: std::collections::HashMap<String, String>,
+    pub(super) kinds: std::collections::HashMap<String, String>,
 }
 
 /// One component's rewrite state (esm-spec §9.6.3, §9.6.4 rule 3): `named` —
@@ -613,20 +613,20 @@ fn component_shape_env(comp: &Map<String, Value>) -> ShapeEnv {
 /// else — a compound sub-AST, a numeric literal, a scalar-field-bound literal,
 /// a scoped (`System.var`) reference, an undeclared name, a scalar variable, or
 /// a param that never bound — fails the constraint, and so does a param of
-/// `loops`, those the match bound to a loop index (esm-spec §4.3, "Shadowing").
+/// `not_read`, those [`try_match`] captured where no variable is read.
 /// Deliberately syntactic and conservative. Mirrors the Julia reference `_where_satisfied`.
 fn where_satisfied(
     where_c: &Option<ShapeEnv>,
     bindings: &Binds,
     shape_env: &ShapeEnv,
     bv: Option<&BodyView>,
-    loops: &[String],
+    not_read: &[String],
 ) -> bool {
     let Some(where_c) = where_c else {
         return true;
     };
     for (p, req) in where_c {
-        if loops.contains(p) {
+        if not_read.contains(p) {
             return false;
         }
         let Some(bound) = binds_get(bindings, p) else {
@@ -640,7 +640,7 @@ fn where_satisfied(
         if let Some(view) = bv
             && view.params.contains(b)
         {
-            if view.entries.get(b) != Some(&shape_entry(req)) {
+            if view.kinds.get(b) != Some(&shape_entry(req)) {
                 return false;
             }
             continue;
@@ -826,16 +826,16 @@ fn select_definition<'l>(
     candidates.iter().find_map(|&i| {
         let rule = &l.definitions[i];
         let mut binds = Binds::new();
-        let mut loops = Vec::new();
+        let mut not_read = Vec::new();
         (try_match(
             &rule.pattern,
             node,
             &rule.param_set,
             &mut binds,
             bv,
-            bound,
-            &mut loops,
-        ) && where_satisfied(&rule.where_c, &binds, &place.shapes, bv, &loops))
+            Some(bound),
+            &mut not_read,
+        ) && where_satisfied(&rule.where_c, &binds, &place.shapes, bv, &not_read))
         .then_some((rule, binds))
     })
 }
@@ -885,16 +885,7 @@ pub(crate) fn explain_unresolved_call(
                 continue;
             }
             let mut b = Binds::new();
-            let bound = LoopSymbols::default();
-            if !try_match(
-                m,
-                &target,
-                &param_set,
-                &mut b,
-                None,
-                &bound,
-                &mut Vec::new(),
-            ) {
+            if !try_match(m, &target, &param_set, &mut b, None, None, &mut Vec::new()) {
                 lines.push(format!("'{name}': its match does not match the call"));
                 continue;
             }
@@ -993,16 +984,18 @@ fn where_reason(whr: Option<&Value>, b: &Binds, shape_env: &ShapeEnv) -> String 
 /// matches an operand-position parameter). Mirrors the Julia reference
 /// `_match_pattern`.
 ///
-/// `loops` records the metavariables captured as a loop index: one of `bound`,
-/// the loop symbols in scope at `target`.
+/// `bound` is the loop symbols in scope at `target`, and `None` where `target` is
+/// no operand (a scalar field, a `ranges` entry). `not_read` records the
+/// metavariables captured where no variable is read, as a loop index or outside
+/// an operand.
 fn try_match(
     pattern: &Value,
     target: &Sv,
     params: &std::collections::HashSet<String>,
     binds: &mut Binds,
     bv: Option<&BodyView>,
-    bound: &LoopSymbols,
-    loops: &mut Vec<String>,
+    bound: Option<&LoopSymbols>,
+    not_read: &mut Vec<String>,
 ) -> bool {
     if let Some(view) = bv
         && let SNode::Str(s) = &**target
@@ -1010,15 +1003,17 @@ fn try_match(
         && !matches!(pattern, Value::String(p) if params.contains(p.as_str()))
     {
         return match view.lit.get(s) {
-            Some(lit) => try_match(pattern, lit, params, binds, None, &Rc::default(), loops),
+            Some(lit) => try_match(pattern, lit, params, binds, None, bound, not_read),
             None => false,
         };
     }
     match pattern {
         Value::String(s) => {
             if params.contains(s.as_str()) {
-                if matches!(&**target, SNode::Str(name) if bound.contains(name)) {
-                    loops.push(s.clone());
+                let read = bound
+                    .is_some_and(|b| !matches!(&**target, SNode::Str(name) if b.contains(name)));
+                if !read {
+                    not_read.push(s.clone());
                 }
                 // A repeated metavariable must bind consistently; the
                 // pointer fast path in `sv_eq` makes re-binding a shared
@@ -1041,13 +1036,13 @@ fn try_match(
             SNode::Arr(tarr) if parr.len() == tarr.len() => parr
                 .iter()
                 .zip(tarr.iter())
-                .all(|(p, t)| try_match(p, t, params, binds, bv, bound, loops)),
+                .all(|(p, t)| try_match(p, t, params, binds, bv, bound, not_read)),
             // A pattern array may name parameters at its elements: match it
             // against the data's own node form.
             SNode::Data(v) => match &**v {
                 Value::Array(items) if parr.len() == items.len() => {
                     let t = Rc::new(SNode::Arr(items.iter().map(to_shared).collect()));
-                    try_match(pattern, &t, params, binds, bv, bound, loops)
+                    try_match(pattern, &t, params, binds, bv, bound, not_read)
                 }
                 _ => false,
             },
@@ -1055,9 +1050,12 @@ fn try_match(
         },
         Value::Object(pobj) => match &**target {
             SNode::Obj(tfields) => {
-                let inner = names_bound_in(tfields, bound, bv);
+                let inner = bound.map(|b| names_bound_in(tfields, b, bv));
                 pobj.iter().all(|(k, pv)| match obj_get(tfields, k) {
-                    Some(tv) => try_match(pv, tv, params, binds, bv, &inner, loops),
+                    Some(tv) => {
+                        let at = inner.as_ref().filter(|_| is_operand_field(tfields, k));
+                        try_match(pv, tv, params, binds, bv, at, not_read)
+                    }
                     None => false,
                 })
             }

@@ -92,6 +92,20 @@ export function deepEqual(a: Json, b: Json): boolean {
   return false
 }
 
+/**
+ * The fields of an operator node that hold an Expression, or a list of them: a
+ * parameter there is an operand; anywhere else it is structural.
+ */
+const OPERAND_FIELDS = new Set(['args', 'values', 'expr', 'filter', 'key', 'lower', 'upper'])
+
+/**
+ * Whether `node[field]` is an operand position (esm-spec §9.6.4 rule 3). The
+ * `args` of an `enum` op name an enum and its member.
+ */
+export function isOperandField(node: Record<string, unknown>, field: string): boolean {
+  return OPERAND_FIELDS.has(field) && !(field === 'args' && node.op === 'enum')
+}
+
 /** The loop symbols in scope at a node. */
 export type LoopSymbols = ReadonlySet<string>
 
@@ -152,8 +166,10 @@ export function loopSymbolsInScope(tree: Json, bv?: BodyView): Map<object, LoopS
  * pattern are ignored (so a partial operator pattern listing only
  * `op`/`args`/`dim` still matches a node that carries extra fields).
  *
- * `loops` records the metavariables captured as a loop index: one of `bound`,
- * the loop symbols in scope at `node`.
+ * `bound` is the loop symbols in scope at `node`, and `null` where `node` is no
+ * operand (a scalar field, a `ranges` entry). `notRead` records the
+ * metavariables captured where no variable is read, as a loop index or outside
+ * an operand.
  */
 export function matchPattern(
   pattern: Json,
@@ -161,8 +177,8 @@ export function matchPattern(
   params: Set<string>,
   bindings: Record<string, Json>,
   bv?: BodyView,
-  bound: LoopSymbols = NO_LOOPS,
-  loops?: Set<string>,
+  bound: LoopSymbols | null = NO_LOOPS,
+  notRead?: Set<string>,
 ): boolean {
   // Inside a template body (esm-spec §9.6.4 rules 3 and 4) a parameter is a
   // leaf: a metavariable captures it whole, and any other pattern node sees it
@@ -175,12 +191,12 @@ export function matchPattern(
     !(typeof pattern === 'string' && params.has(pattern))
   ) {
     if (!bv.lit.has(node)) return false
-    return matchPattern(pattern, bv.lit.get(node), params, bindings, undefined, NO_LOOPS, loops)
+    return matchPattern(pattern, bv.lit.get(node), params, bindings, undefined, bound, notRead)
   }
   // Metavariable: binds to whatever node occupies this position (sub-AST
   // in an operand/`args` slot, literal in a scalar field / `attrs.<key>`).
   if (typeof pattern === 'string' && params.has(pattern)) {
-    if (typeof node === 'string' && bound.has(node)) loops?.add(pattern)
+    if (bound === null || (typeof node === 'string' && bound.has(node))) notRead?.add(pattern)
     if (Object.prototype.hasOwnProperty.call(bindings, pattern)) {
       return deepEqual(bindings[pattern], node)
     }
@@ -199,7 +215,7 @@ export function matchPattern(
   if (Array.isArray(pattern)) {
     if (!Array.isArray(node) || node.length !== pattern.length) return false
     for (let i = 0; i < pattern.length; i++) {
-      if (!matchPattern(pattern[i], node[i], params, bindings, bv, bound, loops)) return false
+      if (!matchPattern(pattern[i], node[i], params, bindings, bv, bound, notRead)) return false
     }
     return true
   }
@@ -208,10 +224,11 @@ export function matchPattern(
   // allowed). Generic recursion is what makes `attrs.<key>` metavariables work.
   if (isObject(pattern)) {
     if (!isObject(node)) return false
-    const inner = namesBoundIn(node, bound, bv)
+    const inner = bound === null ? null : namesBoundIn(node, bound, bv)
     for (const k of Object.keys(pattern)) {
       if (!Object.prototype.hasOwnProperty.call(node, k)) return false
-      if (!matchPattern(pattern[k], node[k], params, bindings, bv, inner, loops)) return false
+      const at = isOperandField(node, k) ? inner : null
+      if (!matchPattern(pattern[k], node[k], params, bindings, bv, at, notRead)) return false
     }
     return true
   }
@@ -281,14 +298,14 @@ export function substituteBindings(body: Json, bindings: Record<string, Json>): 
  * How the rewrite engine sees a template body it rewrites for one template
  * instance (esm-spec §9.6.4 rule 3): `params` — the template's parameters, each
  * a leaf; `lit` — the literal the instance binds to each parameter in a
- * structural position; `entries` — each parameter's instance entry
+ * structural position; `kinds` — the kind of what it binds to each parameter
  * ({@link instanceEntry}), which a `where` `shape` constraint reads. Mirrors the
  * Julia reference `_BodyView`.
  */
 export interface BodyView {
   params: Set<string>
   lit: Map<string, Json>
-  entries: Map<string, string>
+  kinds: Map<string, string>
 }
 
 /**

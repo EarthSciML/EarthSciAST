@@ -45,6 +45,7 @@ from .lower_expression_templates import (
     _BodyView,
     _canonical_compact,
     _fixed_unit_expr,
+    _is_operand_field,
     _Lowering,
     _rewrite_to_fixpoint,
     _shape_entry,
@@ -53,11 +54,6 @@ from .lower_expression_templates import (
     scoped_fields,
 )
 from .template_imports import _collect_apply_names
-
-# Fields whose value is an Expression (an operand position): a parameter
-# string there is an operand; anywhere else it is structural.
-_OPERAND_FIELDS = frozenset({"expr", "filter", "key", "lower", "upper"})
-_OPERAND_LIST_FIELDS = frozenset({"args", "values"})
 
 
 def _is_apply(n: Any) -> bool:
@@ -83,21 +79,14 @@ def _structural_params(body: Any, params: list[str]) -> set[str]:
             for v in x:
                 walk(v, operand)
         elif _is_object(x):
-            op = x.get("op")
-            ops = "" if op is None else str(op)
             for k, v in x.items():
-                ks = str(k)
-                if ks == "op" or (ks == "name" and ops == APPLY_OP):
+                if k == "op" or (k == "name" and _is_apply(x)):
                     continue
-                if ks == "bindings" and ops == APPLY_OP and _is_object(v):
+                if k == "bindings" and _is_apply(x) and _is_object(v):
                     for bvv in v.values():
                         walk(bvv, True)
-                elif ks in _OPERAND_LIST_FIELDS and ops != "enum":
-                    walk(v, True)
-                elif ks in _OPERAND_FIELDS:
-                    walk(v, True)
                 else:
-                    walk(v, False)
+                    walk(v, _is_operand_field(x, k))
 
     walk(body, True)
     return out
@@ -110,28 +99,22 @@ def _is_scalar_literal(v: Any) -> bool:
 def _instance_entry(
     v: Any, structural: bool, shape_env: dict, bv: _BodyView | None, bound: frozenset[str]
 ) -> tuple[str, Any]:
-    """The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to
-    ``v``: inside a body (``bv``), a binding that is one of the body's own
-    parameters forwards the enclosing instance's entry; a structural parameter
-    takes the literal bound (``"L" + canonical bytes``); otherwise the kind —
-    ``"V" + shape`` for a bare variable with a declared shape, ``"V"`` for one
-    without and for a loop index (a name in ``bound``, esm-spec §4.3
-    "Shadowing"), ``"N"`` for a number or boolean literal, ``"E"`` for any other
-    expression. The second value is the literal a structural position reads,
-    or ``_NO_LIT``."""
+    """What an instance binds to one parameter (esm-spec §9.6.4 rule 3), given
+    the binding ``v``: its kind — ``"V" + shape`` for a bare variable with a
+    declared shape, ``"V"`` for one without and for a loop index (a name in
+    ``bound``, esm-spec §4.3 "Shadowing"), ``"N"`` for a number or boolean
+    literal, ``"E"`` for any other expression — and the literal a structural
+    position of the body reads, or ``_NO_LIT``. Inside a body (``bv``), a binding
+    that is one of the body's own parameters forwards the enclosing instance's."""
     if isinstance(v, str) and bv is not None and v in bv.params:
-        shadowed = v in bound and v not in bv.lit
-        return "V" if shadowed else bv.entries[v], bv.lit.get(v, _NO_LIT)
-    if structural:
-        if _is_scalar_literal(v):
-            return "L" + _canonical_compact(v), v
-        return "E", _NO_LIT
+        return "V" if v in bound else bv.kinds[v], bv.lit.get(v, _NO_LIT)
+    lit = v if structural and _is_scalar_literal(v) else _NO_LIT
     if isinstance(v, str):
         shp = None if v in bound else shape_env.get(v)
-        return ("V" if shp is None else _shape_entry(shp)), _NO_LIT
+        return ("V" if shp is None else _shape_entry(shp)), lit
     if isinstance(v, (int, float, bool)):
-        return "N", _NO_LIT
-    return "E", _NO_LIT
+        return "N", lit
+    return "E", lit
 
 
 class _InstanceResult:
@@ -253,17 +236,16 @@ def _ref_instance(
     b = n["bindings"]
     params = list(decl.get("params", []))
     S = _template_structural(st, name, decl)
-    entries: list[str] = []
+    kinds: dict[str, str] = {}
     lits: dict[str, Any] = {}
     for p in params:
-        e, lit = _instance_entry(b.get(p), p in S, site.shape_env, bv, bound)
-        entries.append(e)
+        kinds[p], lit = _instance_entry(b.get(p), p in S, site.shape_env, bv, bound)
         if lit is not _NO_LIT:
             lits[p] = lit
     at, owner = site.body_scope(name)
     if at.home != owner.home:
         st.away.add(name)
-    return _instance(st, at, name, decl, params, entries, lits)
+    return _instance(st, at, name, decl, kinds, lits)
 
 
 def _instance(
@@ -271,12 +253,14 @@ def _instance(
     at: _Lowering,
     name: str,
     decl: dict,
-    params: list[str],
-    entries: list[str],
+    kinds: dict[str, str],
     lits: dict[str, Any],
 ) -> _InstanceResult:
     # Two subsystems can read one entry's body with different definitions, or
     # different declarations.
+    entries = (
+        ("L" + _canonical_compact(lits[p]) if p in lits else "") + k for p, k in kinds.items()
+    )
     key = "\x1f".join([name, at.home, at.path, *entries])
     r = st.done.get(key)
     if r is not None:
@@ -289,7 +273,7 @@ def _instance(
             "`match` rule re-introduces its own pattern through the template's body",
         )
     st.active.append(key)
-    bv = _BodyView(set(params), lits, dict(zip(params, entries)))
+    bv = _BodyView(set(kinds), lits, kinds)
     body = _lower_body_enums(decl.get("body"), bv, st.L.enums)
     body = _instance_partial(body, bv)
     rewritten, passes = _rewrite_to_fixpoint(body, at, tscope, bv=bv)

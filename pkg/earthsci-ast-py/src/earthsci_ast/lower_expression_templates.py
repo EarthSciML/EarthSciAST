@@ -267,16 +267,16 @@ class _BodyView:
     instance (esm-spec §9.6.4 rule 3): ``params`` — the template's parameters,
     each a leaf; ``lit`` — the literal the instance binds to each parameter in a
     structural position (a scalar field, a ``ranges`` bound or ``from``, an
-    ``enum`` argument); ``entries`` — each parameter's instance entry
+    ``enum`` argument); ``kinds`` — the kind of what it binds to each parameter
     (:func:`earthsci_ast.template_instances._instance_entry`), which a ``where``
     ``shape`` constraint reads."""
 
-    __slots__ = ("params", "lit", "entries")
+    __slots__ = ("params", "lit", "kinds")
 
-    def __init__(self, params: set, lit: dict, entries: dict) -> None:
+    def __init__(self, params: set, lit: dict, kinds: dict) -> None:
         self.params = params
         self.lit = lit
-        self.entries = entries
+        self.kinds = kinds
 
 
 class _NoLit:
@@ -298,7 +298,7 @@ def _canonical_compact(x: Any) -> str:
 
 
 def _shape_entry(shape: Any) -> str:
-    """The instance entry of a bare variable with declared shape ``shape``."""
+    """The kind of a bare variable with declared shape ``shape``."""
     return "V" + _canonical_compact(shape)
 
 
@@ -332,6 +332,17 @@ def _component_shape_env(comp: dict) -> dict[str, list]:
     return env
 
 
+#: The fields of an operator node that hold an Expression, or a list of them:
+#: a parameter there is an operand; anywhere else it is structural.
+_OPERAND_FIELDS = frozenset({"args", "values", "expr", "filter", "key", "lower", "upper"})
+
+
+def _is_operand_field(node: dict, field: str) -> bool:
+    """Whether ``node[field]`` is an operand position (esm-spec §9.6.4 rule 3).
+    The ``args`` of an ``enum`` op name an enum and its member."""
+    return field in _OPERAND_FIELDS and not (field == "args" and node.get("op") == "enum")
+
+
 def _names_bound_in(node: Any, bound: frozenset[str], bv: _BodyView | None) -> frozenset[str]:
     """``bound`` and the loop symbols ``node`` binds for its children (esm-spec
     §4.3, "Shadowing"). A ``ranges`` key is no substitution site (§9.6.1), so in
@@ -361,7 +372,7 @@ def _where_satisfied(
     bindings: dict,
     shape_env: dict[str, list],
     bv: _BodyView | None = None,
-    loops: Collection[str] = (),
+    not_read: Collection[str] = (),
 ) -> bool:
     """Evaluate a registered ``where`` constraint map (param -> required shape)
     against the bindings produced by a successful structural match (esm-spec
@@ -371,7 +382,7 @@ def _where_satisfied(
     else — a compound sub-AST, a numeric literal, a scalar-field-bound literal, a
     scoped (``System.var``) reference, an undeclared name, a scalar variable, or
     a param that never bound — fails the constraint, and so does a param of
-    ``loops``, those the match bound to a loop index (esm-spec §4.3, "Shadowing").
+    ``not_read``, those :func:`_match` captured where no variable is read.
     Deliberately syntactic and conservative: no shape inference over compound
     expressions, so eligibility depends only on declarations and is byte-identical
     across bindings.
@@ -379,15 +390,15 @@ def _where_satisfied(
     Inside a template body rewritten for one instance (``bv``, esm-spec §9.6.4
     rule 3), a captured value that is one of the body's parameters satisfies
     the constraint iff its instance binds a bare variable of exactly that
-    declared shape (its instance entry is ``"V" + canonical(shape)``)."""
+    declared shape (its kind is ``"V" + canonical(shape)``)."""
     if where_c is None:
         return True
     for p, req in where_c.items():
         b = bindings.get(p)
-        if not isinstance(b, str) or p in loops:
+        if not isinstance(b, str) or p in not_read:
             return False
         if bv is not None and b in bv.params:
-            if bv.entries.get(b, "") != _shape_entry(req):
+            if bv.kinds[b] != _shape_entry(req):
                 return False
             continue
         shp = shape_env.get(b)
@@ -587,8 +598,8 @@ def _match(
     node: Any,
     params: set,
     bv: _BodyView | None = None,
-    bound: frozenset[str] = frozenset(),
-    loops: set[str] | None = None,
+    bound: frozenset[str] | None = frozenset(),
+    not_read: set[str] | None = None,
 ):
     """Structurally match ``pattern`` against ``node``. Returns a dict of
     metavariable bindings on success, or ``None`` on failure. A bare-string
@@ -601,8 +612,10 @@ def _match(
     binds in a structural position (and never matches an operand-position
     parameter).
 
-    ``bound`` holds the loop symbols in scope at ``node``; each metavariable
-    captured as one of them is added to ``loops``."""
+    ``bound`` holds the loop symbols in scope at ``node``, and is ``None`` where
+    ``node`` is no operand (a scalar field, a ``ranges`` entry). Each metavariable
+    captured where no variable is read, as a loop index or outside an operand, is
+    added to ``not_read``."""
     if (
         bv is not None
         and isinstance(node, str)
@@ -615,8 +628,10 @@ def _match(
         return _match(pattern, lit, params)
     if isinstance(pattern, str):
         if pattern in params:
-            if loops is not None and isinstance(node, str) and node in bound:
-                loops.add(pattern)
+            if not_read is not None and (
+                bound is None or (isinstance(node, str) and node in bound)
+            ):
+                not_read.add(pattern)
             return {pattern: node}
         return {} if (isinstance(node, str) and node == pattern) else None
     if isinstance(pattern, bool):
@@ -631,7 +646,7 @@ def _match(
             return None
         acc: dict = {}
         for p, n in zip(pattern, node):
-            b = _match(p, n, params, bv, bound, loops)
+            b = _match(p, n, params, bv, bound, not_read)
             if b is None or not _merge_bindings(acc, b):
                 return None
         return acc
@@ -639,11 +654,12 @@ def _match(
         if not _is_object(node):
             return None
         acc = {}
-        inner = _names_bound_in(node, bound, bv)
+        inner = None if bound is None else _names_bound_in(node, bound, bv)
         for k, pv in pattern.items():
             if k not in node:
                 return None
-            b = _match(pv, node[k], params, bv, inner, loops)
+            at = inner if _is_operand_field(node, k) else None
+            b = _match(pv, node[k], params, bv, at, not_read)
             if b is None or not _merge_bindings(acc, b):
                 return None
         return acc
@@ -1444,9 +1460,9 @@ def _select_definition(L: _Lowering, n: dict, bv: _BodyView | None, bound: froze
     order. ``bound`` holds the loop symbols in scope at ``n``. Returns ``(rule, bindings)`` or ``(None, None)``."""
 
     def captured(rule: MatchRule) -> dict | None:
-        loops: set[str] = set()
-        b = _match(rule.pattern, n, rule.params, bv, bound, loops)
-        holds = b is not None and _where_satisfied(rule.where_c, b, L.shape_env, bv, loops)
+        not_read: set[str] = set()
+        b = _match(rule.pattern, n, rule.params, bv, bound, not_read)
+        holds = b is not None and _where_satisfied(rule.where_c, b, L.shape_env, bv, not_read)
         return b if holds else None
 
     best = None

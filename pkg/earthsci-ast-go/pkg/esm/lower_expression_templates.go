@@ -541,9 +541,9 @@ func jsonEqual(a, b any) bool {
 // only as the literal its instance binds in a structural position (and never
 // matches an operand-position parameter).
 //
-// `loops` records the metavariables captured as a loop index: one of `bound`,
-// the loop symbols in scope at `node` (nil when no caller reads them).
-func matchPattern(pattern, node any, params map[string]struct{}, bindings map[string]any, bv *bodyView, bound nameSet, loops nameSet) bool {
+// `at` is where `node` stands; it records the metavariables captured where no
+// variable is read (nil when no caller reads them).
+func matchPattern(pattern, node any, params map[string]struct{}, bindings map[string]any, bv *bodyView, at *matchPlace) bool {
 	if ns, ok := node.(string); ok && bv.isParam(ns) {
 		ps, pIsStr := pattern.(string)
 		_, pIsMeta := params[ps]
@@ -552,7 +552,7 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 			if !has {
 				return false
 			}
-			return matchPattern(pattern, lit, params, bindings, nil, nil, loops)
+			return matchPattern(pattern, lit, params, bindings, nil, at)
 		}
 	}
 	if pb, ok := pattern.(bool); ok {
@@ -561,8 +561,8 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 	}
 	if ps, ok := pattern.(string); ok {
 		if _, isParam := params[ps]; isParam {
-			if name, isName := node.(string); isName && bound[name] {
-				loops[ps] = true
+			if at != nil && !at.readsVariable(node) {
+				at.notRead[ps] = true
 			}
 			if existing, seen := bindings[ps]; seen {
 				return jsonEqual(existing, node)
@@ -586,7 +586,7 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 			return false
 		}
 		for i := range pa {
-			if !matchPattern(pa[i], na[i], params, bindings, bv, bound, loops) {
+			if !matchPattern(pa[i], na[i], params, bindings, bv, at) {
 				return false
 			}
 		}
@@ -597,13 +597,17 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 		if !ok {
 			return false
 		}
-		inner := namesBoundIn(nm, bound, bv)
+		inner, structural := at.inside(nm, bv)
 		for k, pv := range pm {
 			nv, present := nm[k]
 			if !present {
 				return false
 			}
-			if !matchPattern(pv, nv, params, bindings, bv, inner, loops) {
+			place := structural
+			if isOperandField(nm, k) {
+				place = inner
+			}
+			if !matchPattern(pv, nv, params, bindings, bv, place) {
 				return false
 			}
 		}
@@ -617,6 +621,36 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 // Static match-scoping constraints (`where`, esm-spec §9.6.1;
 // docs/rfcs/match-pattern-scoping-constraints.md)
 // ---------------------------------------------------------------------------
+
+// matchPlace is where a node being matched stands: `bound`, the loop symbols in
+// scope there (esm-spec §4.3, "Shadowing"), and whether it is an operand, not a
+// scalar field or a `ranges` entry. `notRead` collects, over the whole match,
+// the metavariables captured where no variable is read.
+type matchPlace struct {
+	bound   nameSet
+	operand bool
+	notRead nameSet
+}
+
+// readsVariable reports whether `node` at this place can read a variable: it is
+// an operand, and no loop symbol.
+func (at *matchPlace) readsVariable(node any) bool {
+	name, _ := node.(string)
+	return at.operand && !at.bound[name]
+}
+
+// inside is the place of the operands of the node `n` at this place, and that of
+// its other fields.
+func (at *matchPlace) inside(n map[string]any, bv *bodyView) (operand, structural *matchPlace) {
+	if at == nil {
+		return nil, nil
+	}
+	structural = &matchPlace{notRead: at.notRead}
+	if !at.operand {
+		return structural, structural
+	}
+	return &matchPlace{bound: namesBoundIn(n, at.bound, bv), operand: true, notRead: at.notRead}, structural
+}
 
 // nameSet is a set of names; the nil set is empty.
 type nameSet map[string]bool
@@ -764,17 +798,16 @@ func strSliceEqual(a, b []string) bool {
 // equals the required list exactly (same names, same order). Everything else — a
 // compound sub-AST, a numeric literal, a scalar-field-bound literal, a scoped
 // (`System.var`) reference, an undeclared name, a scalar variable, or a param
-// that never bound — fails the constraint, and so does a param of `loops`,
-// those the match bound to a loop index (esm-spec §4.3, "Shadowing"). The
-// judgment is deliberately
-// syntactic and conservative: no shape inference over compound expressions, so
-// eligibility depends only on declarations and is byte-identical across
-// bindings.
+// that never bound — fails the constraint, and so does a param of `notRead`,
+// those captured where no variable is read (matchPlace). The judgment is
+// deliberately syntactic and conservative: no shape inference over compound
+// expressions, so eligibility depends only on declarations and is byte-identical
+// across bindings.
 //
 // Inside a template body (`bv` non-nil) a captured value that is one of the
 // body's parameters satisfies a constraint iff its instance binds a bare
 // variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
-func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEnv map[string][]string, bv *bodyView, loops nameSet) bool {
+func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEnv map[string][]string, bv *bodyView, notRead nameSet) bool {
 	if whereC == nil {
 		return true
 	}
@@ -784,11 +817,11 @@ func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEn
 			return false
 		}
 		bs, ok := b.(string)
-		if !ok || loops[p] {
+		if !ok || notRead[p] {
 			return false
 		}
 		if bv.isParam(bs) {
-			if bv.entries[bs] != shapeEntry(req) {
+			if bv.kinds[bs] != shapeEntry(req) {
 				return false
 			}
 			continue
@@ -1080,13 +1113,13 @@ func (L *lowering) setDepth(n map[string]any, d int) {
 // bodyView is how the rewrite engine sees a template body it rewrites for one
 // template instance (esm-spec §9.6.4 rule 3): `params` — the template's
 // parameters, each a leaf; `lit` — the literal the instance binds to each
-// parameter in a structural position; `entries` — each parameter's instance
-// entry (instanceEntry), which a `where` `shape` constraint reads. Mirrors the
-// Julia `_BodyView`.
+// parameter in a structural position; `kinds` — the kind of what it
+// binds to each parameter (instanceEntry), which a `where` `shape` constraint
+// reads. Mirrors the Julia `_BodyView`.
 type bodyView struct {
-	params  map[string]struct{}
-	lit     map[string]any
-	entries map[string]string
+	params map[string]struct{}
+	lit    map[string]any
+	kinds  map[string]string
 }
 
 func (bv *bodyView) isParam(s string) bool {

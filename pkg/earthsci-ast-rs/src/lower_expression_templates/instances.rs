@@ -143,10 +143,15 @@ pub(super) fn shape_entry(shape: &[String]) -> String {
     out
 }
 
-/// Fields whose value is an Expression (an operand position): a parameter
-/// string there is an operand; anywhere else it is structural.
-const OPERAND_FIELDS: [&str; 5] = ["expr", "filter", "key", "lower", "upper"];
-const OPERAND_LIST_FIELDS: [&str; 2] = ["args", "values"];
+/// The fields of an operator node that hold an expression, or a list of them: a
+/// parameter there is an operand; anywhere else it is structural.
+const OPERAND_FIELDS: [&str; 7] = ["args", "values", "expr", "filter", "key", "lower", "upper"];
+
+/// Whether `field` of the node `fields` is an operand position (esm-spec §9.6.4
+/// rule 3). The `args` of an `enum` op name an enum and its member.
+pub(super) fn is_operand_field(fields: &[(String, Sv)], field: &str) -> bool {
+    OPERAND_FIELDS.contains(&field) && !(field == "args" && obj_op(fields) == Some("enum"))
+}
 
 /// The parameters `p` of a template that occur in a structural position of
 /// `x` (esm-spec §9.6.4 rule 3): anywhere but an operand position — a scalar
@@ -178,12 +183,8 @@ fn structural_walk(out: &mut HashSet<String>, x: &SNode, p: &HashSet<String>, op
                     for (_, bv) in b {
                         structural_walk(out, bv, p, true);
                     }
-                } else if (OPERAND_LIST_FIELDS.contains(&k) && op != "enum")
-                    || OPERAND_FIELDS.contains(&k)
-                {
-                    structural_walk(out, v, p, true);
                 } else {
-                    structural_walk(out, v, p, false);
+                    structural_walk(out, v, p, is_operand_field(fields, k));
                 }
             }
         }
@@ -219,14 +220,13 @@ pub(super) fn collect_apply_nodes(node: &Sv, out: &mut Vec<Sv>, seen: &mut PtrSe
     }
 }
 
-/// The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`,
-/// with the literal a structural position reads (if any): inside a body
-/// (`bv`), a binding that is one of the body's own parameters forwards the
-/// enclosing instance's entry; a structural parameter takes the literal bound
-/// (`"L"` + canonical bytes); otherwise the kind — `"V"` + shape for a bare
-/// variable with a declared shape, `"V"` for one without and for a loop index (a
-/// name in `bound`, esm-spec §4.3 "Shadowing"), `"N"` for a number or boolean
-/// literal, `"E"` for any other expression. Mirrors `_instance_entry`.
+/// What an instance binds to one parameter (esm-spec §9.6.4 rule 3), given the
+/// binding `v`: its kind — `"V"` + shape for a bare variable with a declared
+/// shape, `"V"` for one without and for a loop index (a name in `bound`, esm-spec
+/// §4.3 "Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
+/// expression — and the literal a structural position of the body reads, if
+/// any. Inside a body (`bv`), a binding that is one of the body's own parameters
+/// forwards the enclosing instance's. Mirrors `_instance_entry`.
 fn instance_entry(
     v: &Sv,
     structural: bool,
@@ -234,29 +234,19 @@ fn instance_entry(
     bv: Option<&BodyView>,
     bound: &LoopSymbols,
 ) -> (String, Option<Sv>) {
-    if let (SNode::Str(s), Some(view)) = (&**v, bv)
-        && view.params.contains(s)
-    {
-        let lit = view.lit.get(s).cloned();
-        if lit.is_none() && bound.contains(s) {
-            return ("V".to_string(), None);
-        }
-        return (view.entries.get(s).cloned().unwrap_or_default(), lit);
-    }
-    if structural {
-        return match &**v {
-            SNode::Str(_) | SNode::Num(_) | SNode::Bool(_) => {
-                (format!("L{}", canonical_compact(v)), Some(v.clone()))
-            }
-            _ => ("E".to_string(), None),
-        };
-    }
+    let lit = structural.then(|| v.clone());
     match &**v {
-        SNode::Str(s) => match shapes.get(s).filter(|_| !bound.contains(s)) {
-            Some(shape) => (shape_entry(shape), None),
-            None => ("V".to_string(), None),
-        },
-        SNode::Num(_) | SNode::Bool(_) => ("N".to_string(), None),
+        SNode::Str(s) => {
+            let view = bv.filter(|view| view.params.contains(s));
+            let kind = match view {
+                _ if bound.contains(s) => None,
+                Some(view) => view.kinds.get(s).cloned(),
+                None => shapes.get(s).map(|shape| shape_entry(shape)),
+            };
+            let lit = view.map_or(lit, |view| view.lit.get(s).cloned());
+            (kind.unwrap_or_else(|| "V".to_string()), lit)
+        }
+        SNode::Num(_) | SNode::Bool(_) => ("N".to_string(), lit),
         _ => ("E".to_string(), None),
     }
 }
@@ -361,18 +351,18 @@ fn ref_instance(
     let (name, decl, b) = resolve_apply_site(fields, &l.named, scope, !written)?;
     let params = decl_params(&decl);
     let structural = template_structural(st, l, &name, &decl);
-    let mut entries = Vec::with_capacity(params.len());
+    let mut kinds = HashMap::new();
     let mut lits = HashMap::new();
     let shapes = l.place().shapes.clone();
     for p in &params {
         let v = binds_get(&b, p).expect("bindings cover params");
-        let (e, lit) = instance_entry(v, structural.contains(p), &shapes, bv, bound);
-        entries.push(e);
+        let (kind, lit) = instance_entry(v, structural.contains(p), &shapes, bv, bound);
+        kinds.insert(p.clone(), kind);
         if let Some(lit) = lit {
             lits.insert(p.clone(), lit);
         }
     }
-    instance(st, l, &name, &decl, &params, entries, lits)
+    instance(st, l, &name, &decl, &params, kinds, lits)
 }
 
 fn instance(
@@ -381,7 +371,7 @@ fn instance(
     name: &str,
     decl: &Sv,
     params: &[String],
-    entries: Vec<String>,
+    kinds: HashMap<String, String>,
     lits: HashMap<String, Sv>,
 ) -> Result<String, ExpressionTemplateError> {
     // Two places can read one entry's body with different definitions, or
@@ -391,9 +381,13 @@ fn instance(
         st.away.insert(name.to_string());
     }
     let mut key = format!("{name}\x1f{}\x1f{}", place.definitions, place.declarations);
-    for e in &entries {
+    for p in params {
         key.push('\x1f');
-        key.push_str(e);
+        if let Some(lit) = lits.get(p) {
+            key.push('L');
+            key.push_str(&canonical_compact(lit));
+        }
+        key.push_str(&kinds[p]);
     }
     if st.done.contains_key(&key) {
         return Ok(key);
@@ -412,7 +406,7 @@ fn instance(
     let view = BodyView {
         params: params.iter().cloned().collect(),
         lit: lits,
-        entries: params.iter().cloned().zip(entries).collect(),
+        kinds,
     };
     let body = lower_body_enums(
         &decl_body(decl),

@@ -91,6 +91,7 @@ import {
   deepEqual,
   isReferenceOnly,
   definitionDefines,
+  isOperandField,
   type LoopSymbols,
   loopSymbolsInScope,
   matchPattern,
@@ -309,25 +310,26 @@ function componentShapeEnv(comp: Record<string, unknown>): ShapeEnv {
  * list exactly (same names, same order). Everything else — a compound sub-AST, a
  * numeric literal, a scalar-field-bound literal, a scoped reference, an
  * undeclared name, a scalar variable, or a param that never bound — fails, and
- * so does a param of `loops`, those the match bound to a loop index (esm-spec
- * §4.3, "Shadowing"). The judgment is deliberately syntactic and conservative: no shape inference over
- * compound expressions, so eligibility is byte-identical across bindings.
+ * so does a param of `notRead`, those {@link matchPattern} captured where no
+ * variable is read. The judgment is deliberately syntactic and conservative: no
+ * shape inference over compound expressions, so eligibility is byte-identical
+ * across bindings.
  */
 function whereSatisfied(
   whereC: Record<string, string[]> | null,
   bindings: Record<string, Json>,
   shapeEnv: ShapeEnv,
   bv: BodyView | undefined,
-  loops: LoopSymbols,
+  notRead: ReadonlySet<string>,
 ): boolean {
   if (whereC === null) return true
   for (const [p, req] of Object.entries(whereC)) {
     const b = Object.prototype.hasOwnProperty.call(bindings, p) ? bindings[p] : undefined
-    if (typeof b !== 'string' || loops.has(p)) return false
+    if (typeof b !== 'string' || notRead.has(p)) return false
     // A template-body parameter satisfies it iff its instance binds a bare
     // variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
     if (bv !== undefined && bv.params.has(b)) {
-      if ((bv.entries.get(b) ?? '') !== shapeEntry(req)) return false
+      if (bv.kinds.get(b) !== shapeEntry(req)) return false
       continue
     }
     if (!Object.prototype.hasOwnProperty.call(shapeEnv, b)) return false
@@ -1051,9 +1053,9 @@ function selectDefinition(
   const shapes = L.scoped.shapesAt(L.path)
   const capture = (rule: MatchRule): { rule: MatchRule; bindings: Record<string, Json> } | null => {
     const bindings: Record<string, Json> = {}
-    const loops = new Set<string>()
-    return matchPattern(rule.match, n, rule.params, bindings, bv, bound, loops) &&
-      whereSatisfied(rule.whereConstraint, bindings, shapes, bv, loops)
+    const notRead = new Set<string>()
+    return matchPattern(rule.match, n, rule.params, bindings, bv, bound, notRead) &&
+      whereSatisfied(rule.whereConstraint, bindings, shapes, bv, notRead)
       ? { rule, bindings }
       : null
   }
@@ -1141,10 +1143,6 @@ function shapeEntry(shape: readonly string[]): string {
   return 'V' + canonicalCompact(shape)
 }
 
-/** Fields whose value is an Expression (an operand position). */
-const OPERAND_FIELDS = new Set(['expr', 'filter', 'key', 'lower', 'upper'])
-const OPERAND_LIST_FIELDS = new Set(['args', 'values'])
-
 /**
  * The parameters of a template that occur in a structural position of `body`
  * (esm-spec §9.6.4 rule 3): anywhere but an operand position — a scalar field
@@ -1168,12 +1166,8 @@ function structuralParams(body: Json, params: readonly string[]): Set<string> {
         if (k === 'op' || (k === 'name' && ops === APPLY_OP)) continue
         if (k === 'bindings' && ops === APPLY_OP && isObject(v)) {
           for (const bvv of Object.values(v)) walk(bvv, true)
-        } else if (OPERAND_LIST_FIELDS.has(k) && ops !== 'enum') {
-          walk(v, true)
-        } else if (OPERAND_FIELDS.has(k)) {
-          walk(v, true)
         } else {
-          walk(v, false)
+          walk(v, isOperandField(x, k))
         }
       }
     }
@@ -1190,14 +1184,13 @@ function isNumberLike(v: unknown): boolean {
 }
 
 /**
- * The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`:
- * inside a body (`bv`), a binding that is one of the body's own parameters
- * forwards the enclosing instance's entry; a structural parameter takes the
- * literal bound (`"L" + canonical bytes`); otherwise the kind — `"V" + shape`
- * for a bare variable with a declared shape, `"V"` for one without and for a
- * loop index (a name in `bound`, esm-spec §4.3 "Shadowing"), `"N"` for a number
- * or boolean literal, `"E"` for any other expression. The literal is
- * the value a structural position reads, or {@link NO_LIT}.
+ * What an instance binds to one parameter (esm-spec §9.6.4 rule 3), given the
+ * binding `v`: its kind — `"V" + shape` for a bare variable with a declared
+ * shape, `"V"` for one without and for a loop index (a name in `bound`, esm-spec
+ * §4.3 "Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
+ * expression — and the literal a structural position of the body reads, or
+ * {@link NO_LIT}. Inside a body (`bv`), a binding that is one of the body's own
+ * parameters forwards the enclosing instance's.
  */
 function instanceEntry(
   v: Json,
@@ -1207,19 +1200,15 @@ function instanceEntry(
   bound: LoopSymbols,
 ): [string, Json | typeof NO_LIT] {
   if (typeof v === 'string' && bv !== undefined && bv.params.has(v)) {
-    if (bv.lit.has(v)) return [bv.entries.get(v)!, bv.lit.get(v)]
-    return [bound.has(v) ? 'V' : bv.entries.get(v)!, NO_LIT]
+    return [bound.has(v) ? 'V' : bv.kinds.get(v)!, bv.lit.has(v) ? bv.lit.get(v) : NO_LIT]
   }
-  if (structural) {
-    if (typeof v === 'string' || isNumberLike(v)) return ['L' + canonicalCompact(v), v]
-    return ['E', NO_LIT]
-  }
+  const lit = structural ? v : NO_LIT
   if (typeof v === 'string') {
     const declared = !bound.has(v) && Object.prototype.hasOwnProperty.call(shapeEnv, v)
     const shp = declared ? shapeEnv[v] : undefined
-    return [shp === undefined ? 'V' : shapeEntry(shp), NO_LIT]
+    return [shp === undefined ? 'V' : shapeEntry(shp), lit]
   }
-  if (isNumberLike(v)) return ['N', NO_LIT]
+  if (isNumberLike(v)) return ['N', lit]
   return ['E', NO_LIT]
 }
 
@@ -1304,17 +1293,17 @@ function refInstance(
   const { name, decl, bindings } = resolveApplySite(n, st.L.named, scope, !written)
   const params = decl.params
   const S = templateStructural(st, name, decl)
-  const entries: string[] = []
+  const kinds = new Map<string, string>()
   const lits = new Map<string, Json>()
   const shapeEnv = site.scoped.shapesAt(site.path)
   for (const p of params) {
-    const [e, l] = instanceEntry(bindings[p], S.has(p), shapeEnv, bv, bound)
-    entries.push(e)
+    const [kind, l] = instanceEntry(bindings[p], S.has(p), shapeEnv, bv, bound)
+    kinds.set(p, kind)
     if (l !== NO_LIT) lits.set(p, l)
   }
   const { at, owner } = bodyLowering(site, name)
   if (at.home !== owner) st.away.add(name)
-  return instance(st, at, name, decl, params, entries, lits)
+  return instance(st, at, name, decl, kinds, lits)
 }
 
 function instance(
@@ -1322,12 +1311,14 @@ function instance(
   at: Lowering,
   name: string,
   decl: TemplateDecl,
-  params: string[],
-  entries: string[],
+  kinds: Map<string, string>,
   lits: Map<string, Json>,
 ): InstanceResult {
   // Two sites can read one entry's body with different definitions, or
   // different declarations.
+  const entries = [...kinds].map(
+    ([p, kind]) => (lits.has(p) ? 'L' + canonicalCompact(lits.get(p)) : '') + kind,
+  )
   const key = [name, at.home, at.path, ...entries].join('\x1f')
   const r = st.done.get(key)
   if (r !== undefined) return r
@@ -1341,9 +1332,9 @@ function instance(
   }
   st.active.push(key)
   const bv: BodyView = {
-    params: new Set(params),
+    params: new Set(kinds.keys()),
     lit: lits,
-    entries: new Map(params.map((p, i) => [p, entries[i]!])),
+    kinds,
   }
   const body = instancePartial(lowerBodyEnums(decl.body, bv, st.L.enums), bv)
   const { node: rewritten, passes } = rewriteToFixpoint(body, at, tscope, bv)

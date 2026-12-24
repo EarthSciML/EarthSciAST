@@ -143,9 +143,9 @@ func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView, bo
 	var best *matchRule
 	var bestB map[string]any
 	capture := func(rule *matchRule) (map[string]any, bool) {
-		b, loops := map[string]any{}, nameSet{}
-		return b, matchPattern(rule.pattern, n, rule.params, b, bv, bound, loops) &&
-			whereSatisfied(rule.whereC, b, L.shapeEnv, bv, loops)
+		b, at := map[string]any{}, &matchPlace{bound: bound, operand: true, notRead: nameSet{}}
+		return b, matchPattern(rule.pattern, n, rule.params, b, bv, at) &&
+			whereSatisfied(rule.whereC, b, L.shapeEnv, bv, at.notRead)
 	}
 	for i := range L.rules {
 		rule := &L.rules[i]
@@ -365,7 +365,7 @@ func explainUnresolvedCall(call map[string]any, registry map[string]any, shapeEn
 				continue
 			}
 			b := map[string]any{}
-			if !matchPattern(m, call, pset, b, nil, nil, nil) {
+			if !matchPattern(m, call, pset, b, nil, nil) {
 				lines = append(lines, fmt.Sprintf("'%s': its match does not match the call", name))
 				continue
 			}

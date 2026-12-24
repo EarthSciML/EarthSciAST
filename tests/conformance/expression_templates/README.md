@@ -268,6 +268,15 @@ A `where` reads a captured name as the node it stands in does (esm-spec §4.3,
 nested node, a definition's body, a binding, and an equation's left-hand side.
 The scoped definition applies to the array and never to the loop index.
 
+### `where_reads_variables/` (expanded.esm)
+
+A `where` asks for the declared shape of a variable the match captured as an
+operand (esm-spec §9.6.1). A name captured in a scalar field, such as `dim`, is
+an axis, so the scoped definition does not apply even where an array has that
+name. In a definition's body, a parameter that also names an axis or a range is
+still an operand where the body reads it, and its declared shape counts there
+(esm-spec §9.6.4 rule 3).
+
 ### `two_div_two_meshes/` (expanded.esm)
 
 Two structurally IDENTICAL equal-priority `{op: "div", args: ["F"]}` rules,

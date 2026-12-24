@@ -138,6 +138,7 @@ describe('out-of-line expression templates (Option B, esm-spec §9.6.4)', () => 
       ['ranges_param', 'fixture.esm', 'expanded.esm'],
       ['ranges_from_param', 'fixture.esm', 'expanded.esm'],
       ['shadowed_match_scope', 'fixture.esm', 'expanded.esm'],
+      ['where_reads_variables', 'fixture.esm', 'expanded.esm'],
       ['two_div_two_meshes', 'fixture.esm', 'expanded.esm'],
     ]
     it.each(cases)('%s / %s == %s', (dir, fix, gold) => {

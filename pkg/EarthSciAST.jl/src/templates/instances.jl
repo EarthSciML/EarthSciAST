@@ -62,13 +62,17 @@ end
 # Instances
 # ---------------------------------------------------------------------------
 
-# The instance entry of a bare variable with declared shape `shape`.
+# The kind of a bare variable with declared shape `shape`.
 _shape_entry(shape) = "V" * _canonical_compact(shape)
 
-# Fields whose value is an Expression (an operand position): a parameter
-# string there is an operand; anywhere else it is structural.
-const _OPERAND_FIELDS = ("expr", "filter", "key", "lower", "upper")
-const _OPERAND_LIST_FIELDS = ("args", "values")
+# The fields of an operator node that hold an Expression, or a list of them: a
+# parameter there is an operand; anywhere else it is structural.
+const _OPERAND_FIELDS = ("args", "values", "expr", "filter", "key", "lower", "upper")
+
+# Whether `node[field]` is an operand position (esm-spec §9.6.4 rule 3). The
+# `args` of an `enum` op name an enum and its member.
+_is_operand_field(node, field::String) =
+    field in _OPERAND_FIELDS && !(field == "args" && _raw_get(node, "op") == "enum")
 
 """
     _structural_params(body, params) -> Set{String}
@@ -105,12 +109,8 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool)
                 for (_, bvv) in pairs(v)
                     _structural_walk!(out, bvv, P, true)
                 end
-            elseif ks in _OPERAND_LIST_FIELDS && ops != "enum"
-                _structural_walk!(out, v, P, true)
-            elseif ks in _OPERAND_FIELDS
-                _structural_walk!(out, v, P, true)
             else
-                _structural_walk!(out, v, P, false)
+                _structural_walk!(out, v, P, _is_operand_field(x, ks))
             end
         end
     end
@@ -118,35 +118,30 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool)
 end
 
 """
-    _instance_entry(v, structural, shape_env, bv, bound) -> (entry, literal)
+    _instance_entry(v, structural, shape_env, bv, bound) -> (kind, literal)
 
-The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`:
-inside a body (`bv`), a binding that is one of the body's own parameters
-forwards the enclosing instance's entry; a structural parameter takes the
-literal bound (`"L" * canonical bytes`); otherwise the kind — `"V" * shape` for
-a bare variable with a declared shape, `"V"` for one without and for a loop
-index (a name in `bound`, esm-spec §4.3 "Shadowing"), `"N"` for a number or
-boolean literal, `"E"` for any other expression. `literal` is the
-value a structural position reads, or `_NO_LIT`.
+What an instance binds to one parameter (esm-spec §9.6.4 rule 3), given the
+binding `v`: its kind — `"V" * shape` for a bare variable with a declared shape,
+`"V"` for one without and for a loop index (a name in `bound`, esm-spec §4.3
+"Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
+expression — and the literal a structural position of the body reads, or
+`_NO_LIT`. Inside a body (`bv`), a binding that is one of the body's own
+parameters forwards the enclosing instance's.
 """
 function _instance_entry(
         v, structural::Bool, shape_env::Dict{String, Vector{String}}, bv::Union{Nothing, _BodyView},
         bound::Set{String}
     )
     if v isa AbstractString && bv !== nothing && String(v) in bv.params
-        String(v) in bound && !haskey(bv.lit, String(v)) && return ("V", _NO_LIT)
-        return (bv.entries[String(v)], get(bv.lit, String(v), _NO_LIT))
+        kind = String(v) in bound ? "V" : bv.kinds[String(v)]
+        return (kind, get(bv.lit, String(v), _NO_LIT))
     end
-    if structural
-        (v isa AbstractString || v isa Number || v isa Bool) &&
-            return ("L" * _canonical_compact(v), v)
-        return ("E", _NO_LIT)
-    end
+    lit = structural ? v : _NO_LIT
     if v isa AbstractString
         shp = String(v) in bound ? nothing : get(shape_env, String(v), nothing)
-        return (shp === nothing ? "V" : _shape_entry(shp), _NO_LIT)
+        return (shp === nothing ? "V" : _shape_entry(shp), lit)
     end
-    (v isa Number || v isa Bool) && return ("N", _NO_LIT)
+    (v isa Number || v isa Bool) && return ("N", lit)
     return ("E", _NO_LIT)
 end
 
@@ -225,26 +220,26 @@ function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, bound
     name, decl, b = _resolve_apply_site(n, st.L.named, scope; reject_match_rule = !written)
     params = _TemplateDecl(decl).params
     S = _template_structural!(st, name, decl)
-    entries = String[]
+    kinds = Dict{String, String}()
     lits = Dict{String, Any}()
     shape_env = _where_shapes(st.L)
     for p in params
-        e, l = _instance_entry(_raw_get(b, p), p in S, shape_env, bv, bound)
-        push!(entries, e)
+        kinds[p], l = _instance_entry(_raw_get(b, p), p in S, shape_env, bv, bound)
         l === _NO_LIT || (lits[p] = l)
     end
-    return _instance!(st, name, decl, params, entries, lits)
+    return _instance!(st, name, decl, params, kinds, lits)
 end
 
 function _instance!(
         st::_Rule3State, name::String, decl, params::Vector{String},
-        entries::Vector{String}, lits::Dict{String, Any}
+        kinds::Dict{String, String}, lits::Dict{String, Any}
     )
     # Two sites can read one entry's body with different definitions, or
     # different declarations.
     site, owner = _body_site(st.L, name)
     site.definitions == owner || push!(st.away, name)
-    key = join([name; site.definitions; site.declarations; entries], '\x1f')
+    entries = (haskey(lits, p) ? "L" * _canonical_compact(lits[p]) * kinds[p] : kinds[p] for p in params)
+    key = join([name; site.definitions; site.declarations; entries...], '\x1f')
     r = get(st.done, key, nothing)
     r === nothing || return r
     tscope = "$(st.L.scope).expression_templates.$name"
@@ -254,7 +249,7 @@ function _instance!(
             "rule re-introduces its own pattern through the template's body"
     )
     push!(st.active, key)
-    bv = _BodyView(Set{String}(params), lits, Dict{String, String}(zip(params, entries)))
+    bv = _BodyView(Set{String}(params), lits, kinds)
     body = _raw_get(decl, "body")
     body = _lower_body_enums(body, bv, st.L.enums)
     body = _instance_partial(body, bv)

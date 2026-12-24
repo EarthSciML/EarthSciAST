@@ -165,10 +165,16 @@ func isJSONNumber(v any) bool {
 // shapeEntry is the instance entry of a bare variable with declared shape.
 func shapeEntry(shape []string) string { return "V" + canonicalCompact(shape) }
 
-// Fields whose value is an Expression (an operand position): a parameter
-// string there is an operand; anywhere else it is structural.
-var operandFields = map[string]bool{"expr": true, "filter": true, "key": true, "lower": true, "upper": true}
-var operandListFields = map[string]bool{"args": true, "values": true}
+// operandFields are the fields of an operator node that hold an Expression, or
+// a list of them: a parameter there is an operand; anywhere else it is
+// structural.
+var operandFields = map[string]bool{"args": true, "values": true, "expr": true, "filter": true, "key": true, "lower": true, "upper": true}
+
+// isOperandField reports whether `node[field]` is an operand position (esm-spec
+// §9.6.4 rule 3). The `args` of an `enum` op name an enum and its member.
+func isOperandField(node map[string]any, field string) bool {
+	return operandFields[field] && !(field == "args" && node["op"] == OpEnum)
+}
 
 // structuralParams is the set of parameters of a template that occur in a
 // structural position of `body` (esm-spec §9.6.4 rule 3): anywhere but an
@@ -211,53 +217,46 @@ func structuralWalk(out map[string]struct{}, x any, P map[string]struct{}, opera
 				} else {
 					structuralWalk(out, c, P, false)
 				}
-			case operandListFields[k] && op != OpEnum:
-				structuralWalk(out, c, P, true)
-			case operandFields[k]:
-				structuralWalk(out, c, P, true)
 			default:
-				structuralWalk(out, c, P, false)
+				structuralWalk(out, c, P, isOperandField(v, k))
 			}
 		}
 	}
 }
 
-// instanceEntry is the instance entry (esm-spec §9.6.4 rule 3) for one
-// parameter bound to `v`: inside a body (`bv`), a binding that is one of the
-// body's own parameters forwards the enclosing instance's entry; a structural
-// parameter takes the literal bound (`"L"` + canonical bytes); otherwise the
-// kind — `"V"` + shape for a bare variable with a declared shape, `"V"` for
-// one without and for a loop index (a name in `bound`, esm-spec §4.3
-// "Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
-// expression. The second and third results are the value a structural
-// position reads, and whether there is one. Mirrors `_instance_entry`.
-func instanceEntry(v any, structural bool, shapes map[string][]string, bv *bodyView, bound nameSet) (string, any, bool) {
-	if s, ok := v.(string); ok && bv.isParam(s) {
-		lit, has := bv.lit[s]
-		if bound[s] && !has {
-			return "V", nil, false
-		}
-		return bv.entries[s], lit, has
-	}
-	_, isStr := v.(string)
+// instanceEntry is what an instance binds to one parameter (esm-spec §9.6.4 rule
+// 3), given the binding `v`: its kind — `"V"` + shape for a bare variable with a
+// declared shape, `"V"` for one without and for a loop index (a name in `bound`,
+// esm-spec §4.3 "Shadowing"), `"N"` for a number or boolean literal, `"E"` for
+// any other expression — then the literal a structural position of the body
+// reads, and whether there is one. Inside a body (`bv`), a binding that is one
+// of the body's own parameters forwards the enclosing instance's. Mirrors
+// `_instance_entry`.
+func instanceEntry(v any, structural bool, shapes map[string][]string, bv *bodyView, bound nameSet) (kind string, lit any, has bool) {
+	s, isStr := v.(string)
 	_, isBool := v.(bool)
-	isNum := isJSONNumber(v)
-	if structural {
-		if isStr || isNum || isBool {
-			return "L" + canonicalCompact(v), v, true
+	switch {
+	case isStr && bv.isParam(s):
+		lit, has = bv.lit[s]
+		kind = bv.kinds[s]
+		if bound[s] {
+			kind = "V"
 		}
+		return kind, lit, has
+	case isStr:
+		kind = "V"
+		if shp, ok := shapes[s]; ok && !bound[s] {
+			kind = shapeEntry(shp)
+		}
+	case isBool || isJSONNumber(v):
+		kind = "N"
+	default:
 		return "E", nil, false
 	}
-	if s, ok := v.(string); ok {
-		if shp, ok := shapes[s]; ok && !bound[s] {
-			return shapeEntry(shp), nil, false
-		}
-		return "V", nil, false
+	if structural {
+		return kind, v, true
 	}
-	if isNum || isBool {
-		return "N", nil, false
-	}
-	return "E", nil, false
+	return kind, nil, false
 }
 
 // instRef is one entry of an instanceResult's reference map: the reference
@@ -391,12 +390,11 @@ func (st *rule3State) refInstance(site *lowering, n map[string]any, bv *bodyView
 	}
 	params := templateParams(decl)
 	S := st.templateStructural(name, decl)
-	entries := make([]string, 0, len(params))
-	lits := map[string]any{}
+	kinds, lits := map[string]string{}, map[string]any{}
 	for _, p := range params {
 		_, isStruct := S[p]
-		e, l, has := instanceEntry(b[p], isStruct, site.shapeEnv, bv, bound)
-		entries = append(entries, e)
+		kind, l, has := instanceEntry(b[p], isStruct, site.shapeEnv, bv, bound)
+		kinds[p] = kind
 		if has {
 			lits[p] = l
 		}
@@ -408,13 +406,21 @@ func (st *rule3State) refInstance(site *lowering, n map[string]any, bv *bodyView
 	if at.home != owner {
 		st.away[name] = true
 	}
-	return st.instance(at, name, decl, params, entries, lits)
+	return st.instance(at, name, decl, params, kinds, lits)
 }
 
-func (st *rule3State) instance(at *lowering, name string, decl map[string]any, params, entries []string, lits map[string]any) (*instanceResult, error) {
+func (st *rule3State) instance(at *lowering, name string, decl map[string]any, params []string, kinds map[string]string, lits map[string]any) (*instanceResult, error) {
 	// Two sites can read one entry's body with different definitions, or
 	// different declarations.
-	key := strings.Join(append([]string{name, at.home, at.path}, entries...), "\x1f")
+	parts := []string{name, at.home, at.path}
+	for _, p := range params {
+		entry := kinds[p]
+		if lit, ok := lits[p]; ok {
+			entry = "L" + canonicalCompact(lit) + entry
+		}
+		parts = append(parts, entry)
+	}
+	key := strings.Join(parts, "\x1f")
 	if r, ok := st.done[key]; ok {
 		return r, nil
 	}
@@ -424,10 +430,9 @@ func (st *rule3State) instance(at *lowering, name string, decl map[string]any, p
 			"rewriting template '%s' needs the same template instance again — a `match` rule re-introduces its own pattern through the template's body", name))
 	}
 	st.active[key] = true
-	bv := &bodyView{params: map[string]struct{}{}, lit: lits, entries: map[string]string{}}
-	for i, p := range params {
+	bv := &bodyView{params: map[string]struct{}{}, lit: lits, kinds: kinds}
+	for _, p := range params {
 		bv.params[p] = struct{}{}
-		bv.entries[p] = entries[i]
 	}
 	body, err := lowerBodyEnums(decl["body"], bv, st.L.enums)
 	if err != nil {
