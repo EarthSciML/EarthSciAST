@@ -464,11 +464,21 @@ function _hoist_operand_walk(
     hit === nothing || return hit
     new = o.args
     conditional = broadcast && o.op == "ifelse" && length(o.args) == 3
-    for j in (conditional ? eachindex(o.args) : _hoist_eager_args(o))
+    logical = broadcast && o.op in ("and", "or")
+    path = guard
+    for j in (conditional || logical ? eachindex(o.args) : _hoist_eager_args(o))
         a = o.args[j]
-        b = if conditional && j > 1
-            selected = j == 2 ? new[1] : OpExpr("not", ASTExpr[new[1]])
-            path = guard === nothing ? selected : OpExpr("and", ASTExpr[guard, selected])
+        b = if (conditional || logical) && j > 1
+            # Each logical operand narrows the previous path. Both ifelse
+            # branches start from the enclosing guard.
+            if conditional
+                path = guard
+                selected = j == 2 ? new[1] : OpExpr("not", ASTExpr[new[1]])
+            else
+                prev = new[j - 1]
+                selected = o.op == "and" ? prev : OpExpr("not", ASTExpr[prev])
+            end
+            path = path === nothing ? selected : OpExpr("and", ASTExpr[path, selected])
             _hoist_operand_walk(a, owner, hc, IdDict{OpExpr, ASTExpr}(), nothing, nothing, true, path)
         elseif guard !== nothing
             _hoist_operand_walk(a, owner, hc, memo, split, od, broadcast, guard)

@@ -222,3 +222,30 @@ end
         end
     end
 end
+
+@testset "logical broadcasts share a reduction only when reached" begin
+    has_exp(node) = node.op === :exp || any(has_exp, node.children)
+    term = jop("exp", jop("sqrt", jidx("u", "i")))
+    total = jfaq(term, [], Dict("i" => Dict("from" => "nodes")))
+    for op in ("and", "or")
+        # Each negative state stops at a different guard before sqrt.
+        stop(x) = jop("==", "u", x)
+        operand(x) = op == "and" ? jop("not", stop(x)) : stop(x)
+        logic = jop(op, operand(-1), operand(-2), jop(">", total, 16))
+        def = jop("ifelse", stop(-3), 0, logic)
+        doc = _eoa_doc(nothing, ["nodes"]; def)
+        for compiler in (:interpreter, :native)
+            b = EarthSciAST.Internal.build(doc; compiler)
+            du = similar(b.u0)
+            for x in (1.0, -1.0, -2.0, -3.0, 4.0)
+                b.f!(du, fill(x, 4), b.p, 0.0)
+                expected = x == 4 || (op == "or" && x in (-1, -2))
+                @test du == fill(expected, 4)
+            end
+            if compiler == :interpreter
+                fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
+                @test count(has_exp, fills) == 1
+            end
+        end
+    end
+end
