@@ -41,6 +41,8 @@ def prob():
         ("rhs_program", lambda p: esa.rhs_program(p)),
         ("select", lambda p: esa.select(p, writes="all", terms="all")),
         ("halo", lambda p: esa.halo(p, None)),
+        ("element_reads", lambda p: esa.element_reads(p)),
+        ("reads_at_cells", lambda p: esa.reads_at_cells(None, ["x"], [[1]])),
         ("restrict", lambda p: esa.restrict(p, None, owned={}, storage={})),
         ("lanes", lambda p: esa.lanes(p, "cells", ["x"])),
         ("cell_program", lambda p: esa.cell_program(p, ["x"])),
