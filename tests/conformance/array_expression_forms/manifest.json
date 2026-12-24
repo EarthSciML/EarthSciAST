@@ -484,6 +484,10 @@
      "native"
     ]
    },
+   "lean_assertion_exclusions": {
+    "v": "Reading v at t=2 requires integrating its tendency. Lean evaluates only static assertions.",
+    "x": "Reading x at t=2 requires integrating 2 v. Lean evaluates only static assertions."
+   },
    "named_exclusions": []
   }
  ]
