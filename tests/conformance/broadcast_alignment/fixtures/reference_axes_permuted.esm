@@ -1,0 +1,1476 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ReferenceAxesPermuted",
+    "description": "A reference to an operator definition that computes an array over named index sets, in a result that names those sets in another order. The array aligns by index-set name (esm-spec §4.3.4) exactly as it does written in place, so `across()`, whose `faq` is over [sp, lev] with elements 10 k + s, defines a [lev, sp] result with elements 10 k + s. Each spelling is an observed variable `x_…` and the tendency of a state `q_…`, which starts at zero and so equals the tendency at t = 1. `x_reference_argument_in_order` and its tendency bind an array in the result's own order to a parameter read per element. The extents differ, so a positional reading leaves cells unset or reads out of range.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "sp": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "ReferenceAxesPermuted": {
+      "variables": {
+        "w": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "sp",
+            "lev"
+          ],
+          "default": [
+            [
+              11,
+              21,
+              31
+            ],
+            [
+              12,
+              22,
+              32
+            ]
+          ]
+        },
+        "x_whole": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_whole": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_negated_outside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_negated_outside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_negated_inside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_negated_inside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_both_orders": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_both_orders": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_nested": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_nested": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_named_by_parameter": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_named_by_parameter": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_fewer_axes": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_fewer_axes": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_reference_argument": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_reference_argument": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_reference_argument_in_order": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_reference_argument_in_order": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "x_array_argument": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ]
+        },
+        "q_array_argument": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        },
+        "q_argument_beside_table": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "sp"
+          ],
+          "default": 0.0
+        }
+      },
+      "operators": {
+        "across": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "s",
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "k"
+                  ]
+                },
+                "s"
+              ]
+            }
+          }
+        },
+        "along": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "k"
+                  ]
+                },
+                "s"
+              ]
+            }
+          }
+        },
+        "negated": {
+          "params": [],
+          "body": {
+            "op": "-",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "s",
+                  "k"
+                ],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  },
+                  "s": {
+                    "from": "sp"
+                  }
+                },
+                "expr": {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        10,
+                        "k"
+                      ]
+                    },
+                    "s"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "both_orders": {
+          "params": [],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "s",
+                  "k"
+                ],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  },
+                  "s": {
+                    "from": "sp"
+                  }
+                },
+                "expr": {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        10,
+                        "k"
+                      ]
+                    },
+                    "s"
+                  ]
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  100,
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "k",
+                      "s"
+                    ],
+                    "ranges": {
+                      "k": {
+                        "from": "lev"
+                      },
+                      "s": {
+                        "from": "sp"
+                      }
+                    },
+                    "expr": {
+                      "op": "+",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            10,
+                            "k"
+                          ]
+                        },
+                        "s"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "twice_across": {
+          "params": [],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "across",
+                "bindings": {}
+              }
+            ]
+          }
+        },
+        "over": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "s",
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "b"
+              },
+              "s": {
+                "from": "a"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "k"
+                  ]
+                },
+                "s"
+              ]
+            }
+          }
+        },
+        "profile": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "s"
+            ],
+            "ranges": {
+              "s": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                7,
+                "s"
+              ]
+            }
+          }
+        },
+        "twice": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "v"
+            ]
+          }
+        },
+        "plus_table": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "v",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "k",
+                  "s"
+                ],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  },
+                  "s": {
+                    "from": "sp"
+                  }
+                },
+                "expr": {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        10,
+                        "k"
+                      ]
+                    },
+                    "s"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "x_whole",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "across",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_whole"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "across",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": "x_negated_outside",
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "across",
+                "bindings": {}
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_negated_outside"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "across",
+                "bindings": {}
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "x_negated_inside",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "negated",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_negated_inside"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "negated",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": "x_both_orders",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "both_orders",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_both_orders"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "both_orders",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": "x_nested",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice_across",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_nested"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice_across",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": "x_named_by_parameter",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "over",
+            "bindings": {
+              "a": "sp",
+              "b": "lev"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_named_by_parameter"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "over",
+            "bindings": {
+              "a": "sp",
+              "b": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "x_fewer_axes",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "profile",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_fewer_axes"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "profile",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": "x_reference_argument",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "v": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "across",
+                "bindings": {}
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_reference_argument"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "v": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "across",
+                "bindings": {}
+              }
+            }
+          }
+        },
+        {
+          "lhs": "x_reference_argument_in_order",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "v": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "along",
+                "bindings": {}
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_reference_argument_in_order"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "v": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "along",
+                "bindings": {}
+              }
+            }
+          }
+        },
+        {
+          "lhs": "x_array_argument",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "v": "w"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_array_argument"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "v": "w"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q_argument_beside_table"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "plus_table",
+            "bindings": {
+              "v": "w"
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "x_whole[1,1]",
+              "time": 0,
+              "expected": 11
+            },
+            {
+              "variable": "x_whole[1,2]",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "x_whole[2,1]",
+              "time": 0,
+              "expected": 21
+            },
+            {
+              "variable": "x_whole[2,2]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "x_whole[3,1]",
+              "time": 0,
+              "expected": 31
+            },
+            {
+              "variable": "x_whole[3,2]",
+              "time": 0,
+              "expected": 32
+            },
+            {
+              "variable": "x_negated_outside[1,1]",
+              "time": 0,
+              "expected": -11
+            },
+            {
+              "variable": "x_negated_outside[1,2]",
+              "time": 0,
+              "expected": -12
+            },
+            {
+              "variable": "x_negated_outside[2,1]",
+              "time": 0,
+              "expected": -21
+            },
+            {
+              "variable": "x_negated_outside[2,2]",
+              "time": 0,
+              "expected": -22
+            },
+            {
+              "variable": "x_negated_outside[3,1]",
+              "time": 0,
+              "expected": -31
+            },
+            {
+              "variable": "x_negated_outside[3,2]",
+              "time": 0,
+              "expected": -32
+            },
+            {
+              "variable": "x_negated_inside[1,1]",
+              "time": 0,
+              "expected": -11
+            },
+            {
+              "variable": "x_negated_inside[1,2]",
+              "time": 0,
+              "expected": -12
+            },
+            {
+              "variable": "x_negated_inside[2,1]",
+              "time": 0,
+              "expected": -21
+            },
+            {
+              "variable": "x_negated_inside[2,2]",
+              "time": 0,
+              "expected": -22
+            },
+            {
+              "variable": "x_negated_inside[3,1]",
+              "time": 0,
+              "expected": -31
+            },
+            {
+              "variable": "x_negated_inside[3,2]",
+              "time": 0,
+              "expected": -32
+            },
+            {
+              "variable": "x_both_orders[1,1]",
+              "time": 0,
+              "expected": 1111
+            },
+            {
+              "variable": "x_both_orders[1,2]",
+              "time": 0,
+              "expected": 1212
+            },
+            {
+              "variable": "x_both_orders[2,1]",
+              "time": 0,
+              "expected": 2121
+            },
+            {
+              "variable": "x_both_orders[2,2]",
+              "time": 0,
+              "expected": 2222
+            },
+            {
+              "variable": "x_both_orders[3,1]",
+              "time": 0,
+              "expected": 3131
+            },
+            {
+              "variable": "x_both_orders[3,2]",
+              "time": 0,
+              "expected": 3232
+            },
+            {
+              "variable": "x_nested[1,1]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "x_nested[1,2]",
+              "time": 0,
+              "expected": 24
+            },
+            {
+              "variable": "x_nested[2,1]",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "x_nested[2,2]",
+              "time": 0,
+              "expected": 44
+            },
+            {
+              "variable": "x_nested[3,1]",
+              "time": 0,
+              "expected": 62
+            },
+            {
+              "variable": "x_nested[3,2]",
+              "time": 0,
+              "expected": 64
+            },
+            {
+              "variable": "x_named_by_parameter[1,1]",
+              "time": 0,
+              "expected": 11
+            },
+            {
+              "variable": "x_named_by_parameter[1,2]",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "x_named_by_parameter[2,1]",
+              "time": 0,
+              "expected": 21
+            },
+            {
+              "variable": "x_named_by_parameter[2,2]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "x_named_by_parameter[3,1]",
+              "time": 0,
+              "expected": 31
+            },
+            {
+              "variable": "x_named_by_parameter[3,2]",
+              "time": 0,
+              "expected": 32
+            },
+            {
+              "variable": "x_fewer_axes[1,1]",
+              "time": 0,
+              "expected": 7
+            },
+            {
+              "variable": "x_fewer_axes[1,2]",
+              "time": 0,
+              "expected": 14
+            },
+            {
+              "variable": "x_fewer_axes[2,1]",
+              "time": 0,
+              "expected": 7
+            },
+            {
+              "variable": "x_fewer_axes[2,2]",
+              "time": 0,
+              "expected": 14
+            },
+            {
+              "variable": "x_fewer_axes[3,1]",
+              "time": 0,
+              "expected": 7
+            },
+            {
+              "variable": "x_fewer_axes[3,2]",
+              "time": 0,
+              "expected": 14
+            },
+            {
+              "variable": "x_reference_argument[1,1]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "x_reference_argument[1,2]",
+              "time": 0,
+              "expected": 24
+            },
+            {
+              "variable": "x_reference_argument[2,1]",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "x_reference_argument[2,2]",
+              "time": 0,
+              "expected": 44
+            },
+            {
+              "variable": "x_reference_argument[3,1]",
+              "time": 0,
+              "expected": 62
+            },
+            {
+              "variable": "x_reference_argument[3,2]",
+              "time": 0,
+              "expected": 64
+            },
+            {
+              "variable": "x_reference_argument_in_order[1,1]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "x_reference_argument_in_order[1,2]",
+              "time": 0,
+              "expected": 24
+            },
+            {
+              "variable": "x_reference_argument_in_order[2,1]",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "x_reference_argument_in_order[2,2]",
+              "time": 0,
+              "expected": 44
+            },
+            {
+              "variable": "x_reference_argument_in_order[3,1]",
+              "time": 0,
+              "expected": 62
+            },
+            {
+              "variable": "x_reference_argument_in_order[3,2]",
+              "time": 0,
+              "expected": 64
+            },
+            {
+              "variable": "x_array_argument[1,1]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "x_array_argument[1,2]",
+              "time": 0,
+              "expected": 24
+            },
+            {
+              "variable": "x_array_argument[2,1]",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "x_array_argument[2,2]",
+              "time": 0,
+              "expected": 44
+            },
+            {
+              "variable": "x_array_argument[3,1]",
+              "time": 0,
+              "expected": 62
+            },
+            {
+              "variable": "x_array_argument[3,2]",
+              "time": 0,
+              "expected": 64
+            },
+            {
+              "variable": "q_whole[1,1]",
+              "time": 1,
+              "expected": 11
+            },
+            {
+              "variable": "q_whole[1,2]",
+              "time": 1,
+              "expected": 12
+            },
+            {
+              "variable": "q_whole[2,1]",
+              "time": 1,
+              "expected": 21
+            },
+            {
+              "variable": "q_whole[2,2]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "q_whole[3,1]",
+              "time": 1,
+              "expected": 31
+            },
+            {
+              "variable": "q_whole[3,2]",
+              "time": 1,
+              "expected": 32
+            },
+            {
+              "variable": "q_negated_outside[1,1]",
+              "time": 1,
+              "expected": -11
+            },
+            {
+              "variable": "q_negated_outside[1,2]",
+              "time": 1,
+              "expected": -12
+            },
+            {
+              "variable": "q_negated_outside[2,1]",
+              "time": 1,
+              "expected": -21
+            },
+            {
+              "variable": "q_negated_outside[2,2]",
+              "time": 1,
+              "expected": -22
+            },
+            {
+              "variable": "q_negated_outside[3,1]",
+              "time": 1,
+              "expected": -31
+            },
+            {
+              "variable": "q_negated_outside[3,2]",
+              "time": 1,
+              "expected": -32
+            },
+            {
+              "variable": "q_negated_inside[1,1]",
+              "time": 1,
+              "expected": -11
+            },
+            {
+              "variable": "q_negated_inside[1,2]",
+              "time": 1,
+              "expected": -12
+            },
+            {
+              "variable": "q_negated_inside[2,1]",
+              "time": 1,
+              "expected": -21
+            },
+            {
+              "variable": "q_negated_inside[2,2]",
+              "time": 1,
+              "expected": -22
+            },
+            {
+              "variable": "q_negated_inside[3,1]",
+              "time": 1,
+              "expected": -31
+            },
+            {
+              "variable": "q_negated_inside[3,2]",
+              "time": 1,
+              "expected": -32
+            },
+            {
+              "variable": "q_both_orders[1,1]",
+              "time": 1,
+              "expected": 1111
+            },
+            {
+              "variable": "q_both_orders[1,2]",
+              "time": 1,
+              "expected": 1212
+            },
+            {
+              "variable": "q_both_orders[2,1]",
+              "time": 1,
+              "expected": 2121
+            },
+            {
+              "variable": "q_both_orders[2,2]",
+              "time": 1,
+              "expected": 2222
+            },
+            {
+              "variable": "q_both_orders[3,1]",
+              "time": 1,
+              "expected": 3131
+            },
+            {
+              "variable": "q_both_orders[3,2]",
+              "time": 1,
+              "expected": 3232
+            },
+            {
+              "variable": "q_nested[1,1]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "q_nested[1,2]",
+              "time": 1,
+              "expected": 24
+            },
+            {
+              "variable": "q_nested[2,1]",
+              "time": 1,
+              "expected": 42
+            },
+            {
+              "variable": "q_nested[2,2]",
+              "time": 1,
+              "expected": 44
+            },
+            {
+              "variable": "q_nested[3,1]",
+              "time": 1,
+              "expected": 62
+            },
+            {
+              "variable": "q_nested[3,2]",
+              "time": 1,
+              "expected": 64
+            },
+            {
+              "variable": "q_named_by_parameter[1,1]",
+              "time": 1,
+              "expected": 11
+            },
+            {
+              "variable": "q_named_by_parameter[1,2]",
+              "time": 1,
+              "expected": 12
+            },
+            {
+              "variable": "q_named_by_parameter[2,1]",
+              "time": 1,
+              "expected": 21
+            },
+            {
+              "variable": "q_named_by_parameter[2,2]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "q_named_by_parameter[3,1]",
+              "time": 1,
+              "expected": 31
+            },
+            {
+              "variable": "q_named_by_parameter[3,2]",
+              "time": 1,
+              "expected": 32
+            },
+            {
+              "variable": "q_fewer_axes[1,1]",
+              "time": 1,
+              "expected": 7
+            },
+            {
+              "variable": "q_fewer_axes[1,2]",
+              "time": 1,
+              "expected": 14
+            },
+            {
+              "variable": "q_fewer_axes[2,1]",
+              "time": 1,
+              "expected": 7
+            },
+            {
+              "variable": "q_fewer_axes[2,2]",
+              "time": 1,
+              "expected": 14
+            },
+            {
+              "variable": "q_fewer_axes[3,1]",
+              "time": 1,
+              "expected": 7
+            },
+            {
+              "variable": "q_fewer_axes[3,2]",
+              "time": 1,
+              "expected": 14
+            },
+            {
+              "variable": "q_reference_argument[1,1]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "q_reference_argument[1,2]",
+              "time": 1,
+              "expected": 24
+            },
+            {
+              "variable": "q_reference_argument[2,1]",
+              "time": 1,
+              "expected": 42
+            },
+            {
+              "variable": "q_reference_argument[2,2]",
+              "time": 1,
+              "expected": 44
+            },
+            {
+              "variable": "q_reference_argument[3,1]",
+              "time": 1,
+              "expected": 62
+            },
+            {
+              "variable": "q_reference_argument[3,2]",
+              "time": 1,
+              "expected": 64
+            },
+            {
+              "variable": "q_reference_argument_in_order[1,1]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "q_reference_argument_in_order[1,2]",
+              "time": 1,
+              "expected": 24
+            },
+            {
+              "variable": "q_reference_argument_in_order[2,1]",
+              "time": 1,
+              "expected": 42
+            },
+            {
+              "variable": "q_reference_argument_in_order[2,2]",
+              "time": 1,
+              "expected": 44
+            },
+            {
+              "variable": "q_reference_argument_in_order[3,1]",
+              "time": 1,
+              "expected": 62
+            },
+            {
+              "variable": "q_reference_argument_in_order[3,2]",
+              "time": 1,
+              "expected": 64
+            },
+            {
+              "variable": "q_array_argument[1,1]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "q_array_argument[1,2]",
+              "time": 1,
+              "expected": 24
+            },
+            {
+              "variable": "q_array_argument[2,1]",
+              "time": 1,
+              "expected": 42
+            },
+            {
+              "variable": "q_array_argument[2,2]",
+              "time": 1,
+              "expected": 44
+            },
+            {
+              "variable": "q_array_argument[3,1]",
+              "time": 1,
+              "expected": 62
+            },
+            {
+              "variable": "q_array_argument[3,2]",
+              "time": 1,
+              "expected": 64
+            },
+            {
+              "variable": "q_argument_beside_table[1,1]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "q_argument_beside_table[1,2]",
+              "time": 1,
+              "expected": 24
+            },
+            {
+              "variable": "q_argument_beside_table[2,1]",
+              "time": 1,
+              "expected": 42
+            },
+            {
+              "variable": "q_argument_beside_table[2,2]",
+              "time": 1,
+              "expected": 44
+            },
+            {
+              "variable": "q_argument_beside_table[3,1]",
+              "time": 1,
+              "expected": 62
+            },
+            {
+              "variable": "q_argument_beside_table[3,2]",
+              "time": 1,
+              "expected": 64
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

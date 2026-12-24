@@ -298,7 +298,9 @@ end
 # The reference `expr` read at the cell (`_ew_at_cell`): each binding by its
 # parameter's role, a mixed parameter bound to an array and a shaped free name
 # through the cellwise variant.
-function _ew_ref_at_cell(expr::OpExpr, shapes, ctx, rec, bound::Set{String})
+function _ew_ref_at_cell(
+        expr::OpExpr, shapes, ctx, rec, bound::Set{String}; computed = _ -> false
+    )
     r = _ew_roles(ctx, expr.name)
     r === nothing && return expr
     b = expr.bindings === nothing ? Dict{String, ASTExpr}() : expr.bindings
@@ -313,7 +315,7 @@ function _ew_ref_at_cell(expr::OpExpr, shapes, ctx, rec, bound::Set{String})
         # `wrt`) keeps its binding.
         if rk == :value || rk == :unread
             nb[k] = rec(v)
-        elseif rk == :mixed && _ew_reads_shaped(v, shapes, ctx, bound)
+        elseif rk == :mixed && (computed(v) || _ew_reads_shaped(v, shapes, ctx, bound))
             nb[k] = v
             push!(split, k)
             cellb[k] = rec(v)
