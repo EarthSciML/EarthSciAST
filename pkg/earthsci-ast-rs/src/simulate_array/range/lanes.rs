@@ -837,6 +837,10 @@ struct Rewriter<'a> {
     /// Reads the gather program makes only to raise where the whole domain
     /// does ([`Rewriter::read_ahead`]).
     checks: Vec<Expr>,
+    /// How many region lookups the rewrite has made, to name their literals.
+    lookups: usize,
+    /// The bounds of the hoisted reads whose values are known.
+    input_ranges: Vec<(usize, (f64, f64))>,
 }
 
 /// What a definition parameter stands for inside a body the lane rewrite
@@ -884,6 +888,14 @@ struct LScope {
     /// The regions of a makearray whose cells take the value, when it is read
     /// at them alone.
     within: Arc<Vec<regions::RegionBox>>,
+    /// The names standing for literals that differ by region, each with the
+    /// (already rewritten) read of its table.
+    literals: Vec<(String, Expr)>,
+    /// In a subscript, where a literal's table is read in place: the read
+    /// that holds it is the one to hoist.
+    subscript: bool,
+    /// Hoist nothing: the value is evaluated only when some lane takes it.
+    in_place: bool,
 }
 
 impl LScope {
@@ -896,6 +908,15 @@ impl LScope {
 
     fn alias(&self, sym: &str) -> Option<&Expr> {
         self.alias.iter().find(|(s, _)| s == sym).map(|(_, e)| e)
+    }
+
+    /// The read of the table the literal name `x` stands for.
+    fn literal(&self, x: &str) -> Option<&Expr> {
+        self.literals
+            .iter()
+            .rev()
+            .find(|(s, _)| s == x)
+            .map(|(_, e)| e)
     }
 
     /// This scope under a condition of the document.
@@ -1173,6 +1194,10 @@ impl Rewriter<'_> {
                 if let Some(e) = sc.alias(v) {
                     return Ok(e.clone());
                 }
+                if let Some(e) = sc.literal(v) {
+                    let e = e.clone();
+                    return Ok(if sc.subscript { e } else { self.hoist(e, sc) });
+                }
                 if let Some(set) = sc.lane_set(v) {
                     return Ok(lane_index(&cell_var(set), self.lane));
                 }
@@ -1313,9 +1338,13 @@ impl Rewriter<'_> {
                 Ok(Expr::operator(n))
             }
             Expr::Variable(v) => {
+                let sub_sc = LScope {
+                    subscript: true,
+                    ..sc.clone()
+                };
                 let mut args = vec![base.clone()];
                 for s in subs {
-                    args.push(self.expr(s, sc)?);
+                    args.push(self.expr(s, &sub_sc)?);
                 }
                 let mut n = ExpressionNode::clone(node);
                 n.args = args;
@@ -1323,7 +1352,7 @@ impl Rewriter<'_> {
                 if !self.by_cell(&read, sc) {
                     return Ok(read);
                 }
-                let read = match self.read_ahead(v, subs, sc)? {
+                let read = match self.read_ahead(v, subs, &sub_sc)? {
                     regions::Ahead::AsIs => read,
                     regions::Ahead::Never => return Ok(read),
                     regions::Ahead::Clamped(dims) => {
@@ -1345,10 +1374,14 @@ impl Rewriter<'_> {
             // the same array in every lane, read where it stands at the
             // subscripts' per-lane values.
             Expr::Operator(_) if crate::expression::free_variables(base).is_empty() => {
+                let sub_sc = LScope {
+                    subscript: true,
+                    ..sc.clone()
+                };
                 let mut new_args = Vec::with_capacity(node.args.len());
                 new_args.push(base.clone());
                 for s in subs {
-                    new_args.push(self.expr(s, sc)?);
+                    new_args.push(self.expr(s, &sub_sc)?);
                 }
                 let mut n = ExpressionNode::clone(node);
                 n.args = new_args;
@@ -1386,7 +1419,7 @@ impl Rewriter<'_> {
     /// `read` as a lane input the gather program fills, when it is one value
     /// per lane's cell; else `read` where it stands.
     fn hoist(&mut self, read: Expr, sc: &LScope) -> Expr {
-        if !self.by_cell(&read, sc) {
+        if sc.in_place || !self.by_cell(&read, sc) {
             return read;
         }
         let k = match self.gathers.iter().position(|g| *g == read) {
@@ -2335,6 +2368,8 @@ struct Rewritten {
     rhs: Vec<RhsRule>,
     observed: Vec<AlgebraicRule>,
     gathers: Vec<Expr>,
+    /// The bounds of the hoisted reads whose values are known.
+    input_ranges: Vec<(usize, (f64, f64))>,
     lane: String,
     /// The lane definitions the rewritten references name.
     defs: Vec<(String, Vec<String>, Expr)>,
@@ -2795,6 +2830,8 @@ fn rewrite(
         references: HashMap::new(),
         const_scope: &compiled.const_scope,
         checks: Vec::new(),
+        lookups: 0,
+        input_ranges: Vec::new(),
     };
     // The lane box of a rule writing `var` over `syms`/`ranges`.
     let lane_box = |rw: &Rewriter,
@@ -3048,6 +3085,7 @@ fn rewrite(
         rhs,
         observed,
         gathers,
+        input_ranges: rw.input_ranges,
         defs: rw.defs,
         lane,
         fallen,
@@ -3481,6 +3519,7 @@ pub(super) fn build(
         // A call's cells are inside their index sets.
         state_ranges: (sets.iter())
             .map(|s| (cell_var(s), (1.0, sizes[s] as f64)))
+            .chain((rw.input_ranges.iter()).map(|&(k, range)| (input_var(k), range)))
             .collect(),
     };
     let build_tape = |c: &ArrayCompiled| -> Result<TapeProgram, SimulateError> {

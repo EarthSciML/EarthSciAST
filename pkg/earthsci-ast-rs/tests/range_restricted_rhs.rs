@@ -3132,6 +3132,215 @@ fn op(name: &str, args: Vec<serde_json::Value>) -> serde_json::Value {
     json!({"op": name, "args": args})
 }
 
+/// The bounds of a region, per axis.
+type Cuboid = Vec<(i64, i64)>;
+
+/// The region layouts a lane's lookup is tried on, over `n` cells an axis, and
+/// how many axes they have.
+fn region_layout(name: &str, n: i64) -> (Vec<Cuboid>, usize) {
+    let one = |f: &dyn Fn(i64) -> (i64, i64)| (1..=n).map(|i| vec![f(i)]).collect::<Vec<_>>();
+    match name {
+        "disjoint" => (one(&|i| (i, i)), 1),
+        "default and overrides" => {
+            let mut r = vec![vec![(1, n)]];
+            r.extend(one(&|i| (i, i)));
+            (r, 1)
+        }
+        "nested" => (one(&|i| (1, n + 1 - i)), 1),
+        "staggered" => (one(&|i| (i, (i + 3).min(n))), 1),
+        "gaps" => (one(&|i| (i, i)).into_iter().step_by(2).collect(), 1),
+        "diagonal" => {
+            let mut r = vec![vec![(1, n), (1, n)]];
+            r.extend((1..=n).map(|i| vec![(i, i), (i, i)]));
+            (r, 2)
+        }
+        "crossing" => {
+            let mut r: Vec<Cuboid> = (1..=n).map(|i| vec![(i, i), (1, n)]).collect();
+            r.extend((1..=n).map(|i| vec![(1, n), (i, i)]));
+            (r, 2)
+        }
+        "boxes" => {
+            let mut r = vec![vec![(1, n); 3]];
+            r.extend((1..=n).map(|i| vec![(i, i), (n + 1 - i, n + 1 - i), (1, i)]));
+            (r, 3)
+        }
+        _ => unreachable!("{name}"),
+    }
+}
+
+const LINES: [&str; 5] = [
+    "disjoint",
+    "default and overrides",
+    "nested",
+    "staggered",
+    "gaps",
+];
+
+/// `D(u) = makearray(regions, values)[cell] - u`, the value of region `k`
+/// (from 1) by `kind`: a number, a term whose numbers and data element differ,
+/// a template's instance, a `faq` that reads data at the place in its region,
+/// or a `faq` over a data array of the region's own.
+fn regions_model(layout: &str, kind: &str, n: i64) -> (serde_json::Value, Vec<String>) {
+    let (sets, syms) = (["x", "y", "z"], ["i", "j", "k"]);
+    let (regions, d) = region_layout(layout, n);
+    let data = |k: usize| -> Vec<f64> {
+        (0..n)
+            .map(|i| 0.1 + 1.7 * i as f64 + 13.0 * k as f64)
+            .collect()
+    };
+    let mut variables = json!({
+        "u": {"type": "unknown", "shape": sets[..d], "default": 1.0},
+        "q": {"type": "parameter", "shape": ["x"], "default": data(0)}
+    });
+    let mut values = Vec::new();
+    for (k, r) in regions.iter().enumerate() {
+        let k = k + 1;
+        let (lo, hi) = r[0];
+        let over_region = |start: i64, body: serde_json::Value| {
+            let names = ["p", "pp", "ppp"];
+            let mut ranges = json!({"p": [start, start + hi - lo]});
+            for (s, b) in names[1..].iter().zip(&r[1..]) {
+                ranges[*s] = json!([b.0, b.1]);
+            }
+            faq_node(&names[..d], ranges, body)
+        };
+        values.push(match kind {
+            "number" => json!(1.5 * k as f64),
+            "term" => op(
+                "+",
+                vec![
+                    op("*", vec![json!(0.1 * k as f64), ix("q", vec![json!(lo)])]),
+                    op("*", vec![json!(k as f64 + 0.5), json!("t")]),
+                ],
+            ),
+            "template" => json!({"op": "apply_operator", "name": "scaled", "args": [],
+                "bindings": {"a": 0.3 * k as f64, "b": ix("q", vec![json!(lo)])}}),
+            "place" => over_region(1, op("*", vec![ix("q", vec![json!("p")]), json!("t")])),
+            "arrays" => {
+                let name = format!("a{k}");
+                variables[&name] = json!({"type": "parameter", "shape": ["x"], "default": data(k)});
+                over_region(lo, op("*", vec![ix(&name, vec![json!("p")]), json!("t")]))
+            }
+            _ => unreachable!("{kind}"),
+        });
+    }
+    let subs: Vec<serde_json::Value> = syms[..d].iter().map(|s| json!(s)).collect();
+    let mut read =
+        vec![json!({"op": "makearray", "args": [], "regions": regions, "values": values})];
+    read.extend(subs.iter().cloned());
+    let mut ranges = json!({});
+    let mut index_sets = json!({});
+    for (s, set) in syms.iter().zip(sets).take(d) {
+        ranges[*s] = json!({"from": set});
+        index_sets[set] = json!({"kind": "interval", "size": n});
+    }
+    let body = op("-", vec![op("index", read), ix("u", subs)]);
+    let mut doc = model(
+        index_sets,
+        variables,
+        json!([{"lhs": d_of(json!("u")), "rhs": faq_node(&syms[..d], ranges, body)}]),
+    );
+    doc["models"]["M"]["operators"] = json!({"scaled": {"params": ["a", "b"], "body":
+        op("+", vec![op("*", vec![json!("a"), json!("b")]), op("sin", vec![json!("a")])])}});
+    (doc, sets[..d].iter().map(|s| s.to_string()).collect())
+}
+
+/// The lanes of [`regions_model`], each equal to the whole domain.
+fn regions_lanes(layout: &str, kind: &str, n: i64, capacity: usize) -> LaneProgram {
+    let (doc, sets) = regions_model(layout, kind, n);
+    let prog = program(&doc, Compiler::Native);
+    let ext = vec![n; sets.len()];
+    let lanes = prog
+        .lanes(LaneKind::Cells { sets }, capacity)
+        .unwrap_or_else(|e| panic!("{layout}, {kind}: {e}"));
+    assert_lanes_match(&prog, &lanes, &ext, 0.7);
+    lanes
+}
+
+/// What a lane does to read a makearray does not grow with its regions: the
+/// operations of a call, the instructions that make them, and the array reads
+/// each lane is given.
+#[test]
+fn a_lanes_work_does_not_grow_with_the_regions_of_a_makearray() {
+    let work = |layout: &str, kind: &str, n: i64| {
+        let lanes = regions_lanes(layout, kind, n, 4);
+        let c = lanes.tape_census();
+        (
+            c.arithmetic,
+            c.moves,
+            c.dispatches,
+            c.behind_jumps,
+            lanes.n_lane_inputs(),
+        )
+    };
+    for kind in ["number", "term", "template", "place"] {
+        for layout in LINES {
+            let small = work(layout, kind, 64);
+            assert_eq!(small, work(layout, kind, 256), "{layout}, {kind}");
+            assert!(small.0 <= 4 * 32, "{layout}, {kind}: {small:?}");
+        }
+        for (layout, small, large) in [
+            ("diagonal", 20, 40),
+            ("crossing", 20, 40),
+            ("boxes", 17, 20),
+        ] {
+            let (small, large) = (work(layout, kind, small), work(layout, kind, large));
+            assert_eq!(small, large, "{layout}, {kind}");
+        }
+    }
+}
+
+/// Regions with data arrays of their own cannot share a branch. A lane is
+/// given none of their elements ahead, and all but a fixed part of the work is
+/// behind a jump (how much of that a lane runs: `range::lanes::regions`).
+#[test]
+fn a_lane_does_not_read_the_arrays_of_the_regions_it_is_not_in() {
+    let work = |layout: &str, n: i64| {
+        let lanes = regions_lanes(layout, "arrays", n, 4);
+        let c = lanes.tape_census();
+        (c.arithmetic - c.behind_jumps, lanes.n_lane_inputs())
+    };
+    for layout in LINES {
+        let small = work(layout, 64);
+        assert_eq!(small, work(layout, 128), "{layout}");
+        assert_eq!(small.1, 1, "{layout}: the region's number alone");
+    }
+    for (layout, n) in [("diagonal", 20), ("crossing", 20), ("boxes", 17)] {
+        assert_eq!(work(layout, n).1, 1, "{layout}");
+    }
+}
+
+/// How many regions a makearray has, and how many lanes a call, decide how a
+/// lane finds its region, and not what it computes.
+#[test]
+fn a_region_read_holds_at_any_size_and_capacity() {
+    for capacity in [1, 3, 64] {
+        for kind in ["number", "term", "template", "place", "arrays"] {
+            for n in [3, 16, 24, 40] {
+                regions_lanes("staggered", kind, n, capacity);
+                regions_lanes("nested", kind, n, capacity);
+            }
+            regions_lanes("crossing", kind, 7, capacity);
+            regions_lanes("crossing", kind, 11, capacity);
+        }
+    }
+}
+
+/// Column lanes, whose own loop runs along an axis the regions cut.
+#[test]
+fn a_column_lane_looks_regions_up_along_both_axes() {
+    for kind in ["number", "term", "template", "place", "arrays"] {
+        for layout in ["diagonal", "crossing"] {
+            let (doc, _) = regions_model(layout, kind, 9);
+            let prog = program(&doc, Compiler::Native);
+            for set in ["x", "y"] {
+                let lanes = prog.lanes(columns(&[set]), 4).expect("column lanes");
+                assert_lanes_match(&prog, &lanes, &[9], 0.7);
+            }
+        }
+    }
+}
+
 /// The regions of a 24-cell line whose value may read `q` past its end at the
 /// last cell: `k` of them, each its own expression, or all one.
 fn past_the_end(k: i64, alike: bool, guarded: bool) -> serde_json::Value {

@@ -1,15 +1,57 @@
 //! A `makearray` read whose region depends on the lane's cell (a region that
 //! covers only part of a lane set, esm-spec §4.3.2): the value of the last
-//! region that holds the cell, and 0 where none does. Each region is tested for
-//! membership ([`Rewriter::region_chain`]).
+//! region that holds the cell, and 0 where none does.
 //!
-//! It also decides which reads by the lane's cell the gather program may make
-//! ahead of the lane program ([`Rewriter::read_ahead`]): that program has no
-//! condition, so it reads at cells that do not take the read, where a const
-//! array read out of range must not raise.
+//! Which region that is, is worked out here for every cell and kept in a
+//! table, so a lane looks its region up and its work does not grow with the
+//! number of regions, however they overlap. The Julia binding reads a
+//! `makearray` the same way (`_lane_membership_read`).
+//!
+//! * **The table** ([`region_owners`]). Along each axis the region bounds cut
+//!   the subscript's range into intervals. The table has an entry per box of
+//!   intervals, and each axis a table from the subscript to its interval, so
+//!   the tables hold no more entries than the domain has cells, and far fewer
+//!   when a few regions cut a large domain.
+//! * **The branches** ([`Form`]). Regions whose values are one expression up to
+//!   its literals share one branch, which reads its literals from a table by
+//!   region. The table numbers the regions so that those of a branch are
+//!   consecutive, and a lane finds its branch among the `F` different ones by
+//!   `log2(F)` comparisons of that number.
+//! * **Many branches.** The tape evaluates both arms of a select for every
+//!   lane, so a tree of `F` branches costs a lane all `F`. When a call has far
+//!   more branches than lanes ([`BRANCHES_PER_LANE`]), each side of the tree
+//!   therefore runs only when some lane of the call takes it (a scalar
+//!   condition, which the tape jumps on), and a branch reads its arrays where
+//!   it stands rather than in the gather program, which reads every hoisted
+//!   input for every lane. With more lanes than that the branches would run
+//!   anyway, and the conditions would cost more than they save.
+//!
+//! A few regions are tested for membership one by one instead
+//! ([`Rewriter::region_chain`]): the comparisons run many lanes at a time and a
+//! table read does not, so a chain of them costs less than a lookup.
 
 use super::*;
-use crate::types::RangeSpec;
+use crate::types::{ConstValue, RangeSpec};
+
+/// The most regions a lane tests one by one, when a call has `capacity` lanes.
+/// Measured, 16 tests cost what a lookup does with 4 lanes; with 64 or more the
+/// tests of several lanes run at once, and 32 to 50 do.
+fn tested_regions(capacity: i64) -> usize {
+    if capacity < 64 { 16 } else { 32 }
+}
+
+/// The most hoisted reads a chain of more than two regions may take: about as
+/// many as a lookup, where regions of one expression share theirs.
+const TESTED_READS: usize = 4;
+
+/// The branches of a lookup per lane of a call past which a branch runs only
+/// when a lane takes it.
+const BRANCHES_PER_LANE: usize = 4;
+
+/// The most literals taken out of a region's value. The walk visits a value as
+/// a tree, and one that shares its parts can be far larger as a tree than as
+/// written; past this it is a branch of its own.
+const LITERALS_MAX: usize = 1024;
 
 /// The most region boxes a nested region scope is narrowed by.
 const NESTED_BOXES_MAX: usize = 4096;
@@ -24,6 +66,12 @@ pub(super) struct RegionBox {
     cells: Vec<(String, (i64, i64))>,
     /// What tests a lane's cell for the region.
     member: Vec<Expr>,
+    /// The integer each literal name of its branch stands for.
+    literals: HashMap<String, i64>,
+    /// Some lane at one of its cells may not evaluate the value in the lane
+    /// program (a later region overwrites it there), where the whole domain
+    /// does.
+    covered: bool,
 }
 
 /// How a read by the lane's cell may be evaluated ahead of the lane program,
@@ -246,6 +294,309 @@ impl ValueRead<'_> {
     }
 }
 
+/// One axis of a region lookup: the expression its table is read at (already
+/// rewritten; `None` for one fixed coordinate), and the coordinates the table
+/// covers, the first at position 1.
+struct Axis {
+    at: Option<Expr>,
+    coords: (i64, i64),
+}
+
+impl Axis {
+    fn len(&self) -> usize {
+        (self.coords.1 - self.coords.0 + 1) as usize
+    }
+}
+
+/// The region that gives each box of cells its value.
+struct Owners {
+    /// The first coordinate of each interval of each axis.
+    cuts: Vec<Vec<i64>>,
+    /// The 1-based position of the last region that holds each box, 0 for
+    /// none; row-major over the intervals.
+    owner: Vec<usize>,
+    /// Whether a later region holds one of a region's boxes too.
+    covered: Vec<bool>,
+}
+
+/// The owners of the boxes that `regions` cut the cells `coords` into.
+fn region_owners(regions: &[Bounded], coords: &[(i64, i64)]) -> Owners {
+    let cuts: Vec<Vec<i64>> = coords
+        .iter()
+        .enumerate()
+        .map(|(d, &(first, last))| {
+            let mut at = vec![first];
+            for (b, _) in regions {
+                for x in [b[d][0], b[d][1] + 1] {
+                    if first <= x && x <= last {
+                        at.push(x);
+                    }
+                }
+            }
+            at.sort_unstable();
+            at.dedup();
+            at
+        })
+        .collect();
+    let mut owner = vec![0usize; cuts.iter().map(Vec::len).product()];
+    let mut covered = vec![false; regions.len()];
+    let mut boxes: Vec<usize> = Vec::new();
+    for (r, (b, _)) in regions.iter().enumerate() {
+        // The boxes of intervals the region holds, one axis at a time.
+        boxes.clear();
+        boxes.push(0);
+        for (d, cut) in cuts.iter().enumerate() {
+            let (lo, hi) = (b[d][0].max(coords[d].0), b[d][1].min(coords[d].1));
+            let held = if lo > hi {
+                0..0
+            } else {
+                interval(cut, lo)..interval(cut, hi) + 1
+            };
+            boxes = boxes
+                .iter()
+                .flat_map(|&i| held.clone().map(move |k| i * cut.len() + k))
+                .collect();
+        }
+        for &i in &boxes {
+            if let Some(under) = owner[i].checked_sub(1) {
+                covered[under] = true;
+            }
+            owner[i] = r + 1;
+        }
+    }
+    Owners {
+        cuts,
+        owner,
+        covered,
+    }
+}
+
+/// The interval of `cut` that holds the coordinate `x`, from 0.
+fn interval(cut: &[i64], x: i64) -> usize {
+    cut.partition_point(|&c| c <= x) - 1
+}
+
+/// `values` (row-major over `shape`) as an array literal.
+fn table(shape: &[usize], values: Vec<f64>) -> Expr {
+    Expr::operator(ExpressionNode {
+        op: "const".to_string(),
+        value: Some(ConstValue::from_dense(shape, values)),
+        ..Default::default()
+    })
+}
+
+fn read_at(base: Expr, subs: Vec<Expr>) -> Expr {
+    op_node("index", std::iter::once(base).chain(subs).collect())
+}
+
+/// The read of `numbers` (over the boxes of intervals `cuts`) at the lane's
+/// cell. An axis of one interval is left out, one whose intervals are its
+/// coordinates is read at the subscript itself, and a table with one axis left
+/// is written out per coordinate, so it is read once.
+fn lookup(numbers: &[f64], cuts: &[Vec<i64>], axes: &[Axis]) -> Expr {
+    let kept: Vec<usize> = (0..cuts.len()).filter(|&d| cuts[d].len() > 1).collect();
+    let at = |d: usize| axes[d].at.clone().expect("a cut axis has a subscript");
+    let intervals =
+        |d: usize| (axes[d].coords.0..=axes[d].coords.1).map(move |x| interval(&cuts[d], x));
+    if let [d] = kept[..] {
+        let values = intervals(d).map(|k| numbers[k]).collect();
+        return read_at(table(&[axes[d].len()], values), vec![at(d)]);
+    }
+    let subs = kept
+        .iter()
+        .map(|&d| {
+            if cuts[d].len() == axes[d].len() {
+                return at(d);
+            }
+            let values = intervals(d).map(|k| (k + 1) as f64).collect();
+            read_at(table(&[axes[d].len()], values), vec![at(d)])
+        })
+        .collect();
+    let shape: Vec<usize> = kept.iter().map(|&d| cuts[d].len()).collect();
+    read_at(table(&shape, numbers.to_vec()), subs)
+}
+
+/// One branch of a region lookup: the regions that take it and their values,
+/// which are `shape` with literal `k` of region `regions[i]`, `literals[i][k]`,
+/// in place of the name `Literals::name(k)`.
+struct Form {
+    shape: Expr,
+    regions: Vec<usize>,
+    literals: Vec<Vec<Expr>>,
+}
+
+/// The number a table holds for a literal.
+fn literal_value(e: &Expr) -> f64 {
+    match e {
+        Expr::Integer(i) => *i as f64,
+        Expr::Number(x) => *x,
+        _ => unreachable!("only a number is taken out"),
+    }
+}
+
+/// The walk that takes the literals out of a region's value. A table gives the
+/// same number, so a literal may go wherever an operand is a computed value: an
+/// operand of a scalar operator, a binding of an operator that only computes
+/// with it, and a subscript of an array whose element there exists. These stay,
+/// and regions that differ in one are different branches: an exponent; a range;
+/// anything whose meaning is more than its value (a subscript of a state, a
+/// nested array).
+struct Literals<'r, 'a> {
+    rw: &'r Rewriter<'a>,
+    sc: &'r LScope,
+    /// The loop symbols the lookup reads: under a binder of one of them its
+    /// table could not be read.
+    names: &'r HashSet<String>,
+    prefix: &'r str,
+    out: Vec<Expr>,
+}
+
+impl Literals<'_, '_> {
+    fn name(prefix: &str, k: usize) -> String {
+        format!("{prefix}{k}")
+    }
+
+    fn take(&mut self, e: Expr) -> Expr {
+        self.out.push(e);
+        Expr::Variable(Self::name(self.prefix, self.out.len() - 1))
+    }
+
+    fn walk(&mut self, e: &Expr) -> Expr {
+        if self.out.len() > LITERALS_MAX {
+            return e.clone();
+        }
+        let n = match e {
+            // Exact as the binary64 a table holds.
+            Expr::Integer(i) if i.unsigned_abs() < 1 << 53 => return self.take(e.clone()),
+            Expr::Number(x) if x.is_finite() => return self.take(e.clone()),
+            Expr::Operator(n) => n,
+            _ => return e.clone(),
+        };
+        if n.op == "const" {
+            return match n.value.as_ref().and_then(ConstValue::as_f64) {
+                Some(x) if x.is_finite() => self.take(Expr::Number(x)),
+                _ => e.clone(),
+            };
+        }
+        if n.op == APPLY_OP {
+            return self.reference(e, n);
+        }
+        if n.op == "index" {
+            return self.index(e, n);
+        }
+        if n.op == "faq" {
+            // A sum over its own indices.
+            if n.output_idx.as_ref().is_some_and(|o| !o.is_empty())
+                || !lane_faq_fields_ok(n)
+                || n.ranges
+                    .as_ref()
+                    .is_some_and(|r| r.keys().any(|k| self.names.contains(k)))
+            {
+                return e.clone();
+            }
+            let mut out = ExpressionNode::clone(n);
+            out.expr = n.expr.as_deref().map(|b| Box::new(self.walk(b)));
+            out.filter = n.filter.as_deref().map(|f| Box::new(self.walk(f)));
+            return Expr::operator(out);
+        }
+        if !crate::op_registry::is_scalar_operator(&n.op) {
+            return e.clone();
+        }
+        let mut out = ExpressionNode::clone(n);
+        out.args = (n.args.iter().enumerate())
+            .map(|(k, a)| match exponent(&n.op, k) {
+                true => a.clone(),
+                false => self.walk(a),
+            })
+            .collect();
+        Expr::operator(out)
+    }
+
+    fn reference(&mut self, e: &Expr, n: &Arc<ExpressionNode>) -> Expr {
+        let (Some(bindings), Ok(inst)) = (&n.bindings, self.rw.ops.instance_of_node(n)) else {
+            return e.clone();
+        };
+        let mut names: Vec<&String> = bindings.keys().collect();
+        names.sort();
+        let mut out = ExpressionNode::clone(n);
+        let bound = out.bindings.as_mut().expect("checked");
+        for p in names {
+            if !inst.instance_params.contains(p) && only_computes_with(&inst.body, p) {
+                bound.insert(p.clone(), self.walk(&bindings[p]));
+            }
+        }
+        Expr::operator(out)
+    }
+
+    fn index(&mut self, e: &Expr, n: &ExpressionNode) -> Expr {
+        let Some(dims) = self.rw.data_extents(&n.args[0], self.sc) else {
+            return e.clone();
+        };
+        if dims.len() != n.args.len() - 1 {
+            return e.clone();
+        }
+        let mut out = ExpressionNode::clone(n);
+        for (s, &dim) in out.args[1..].iter_mut().zip(&dims) {
+            *s = match s {
+                Expr::Integer(i) if (1..=dim).contains(i) => self.take(s.clone()),
+                _ => self.offset(s),
+            };
+        }
+        Expr::operator(out)
+    }
+
+    /// An integer of a subscript that is a sum: it moves the read, which the
+    /// array then resolves at run time as it does at build.
+    fn offset(&mut self, s: &Expr) -> Expr {
+        let Expr::Operator(n) = s else {
+            return s.clone();
+        };
+        if !matches!(n.op.as_str(), "+" | "-") {
+            return s.clone();
+        }
+        let mut out = ExpressionNode::clone(n);
+        for a in &mut out.args {
+            *a = match a {
+                Expr::Integer(i) if i.unsigned_abs() < 1 << 24 => self.take(a.clone()),
+                _ => self.offset(a),
+            };
+        }
+        Expr::operator(out)
+    }
+}
+
+/// Whether argument `k` of `op` is an exponent, which the evaluators may read
+/// as a literal.
+fn exponent(op: &str, k: usize) -> bool {
+    matches!(op, "^" | "pow") && k == 1
+}
+
+/// Whether every use the operator body `e` makes of its parameter `p` is as an
+/// operand it computes with: not an exponent, a subscript, an operand of
+/// another reference, or anything a scalar operator or a sum does not hold.
+fn only_computes_with(e: &Expr, p: &str) -> bool {
+    let Expr::Operator(n) = e else {
+        return true;
+    };
+    if n.op == "faq" && n.output_idx.as_ref().is_none_or(Vec::is_empty) {
+        return !n.args.iter().any(|a| mentions(a, &mut |x| x == p))
+            && [&n.expr, &n.filter]
+                .into_iter()
+                .flatten()
+                .all(|c| only_computes_with(c, p));
+    }
+    if !crate::op_registry::is_scalar_operator(&n.op) {
+        return !mentions(e, &mut |x| x == p);
+    }
+    n.args.iter().enumerate().all(|(k, a)| {
+        if exponent(&n.op, k) {
+            !mentions(a, &mut |x| x == p)
+        } else {
+            only_computes_with(a, p)
+        }
+    })
+}
+
 impl Rewriter<'_> {
     /// `index(makearray(regions, values), subs…)` where a region covers part of
     /// a lane set (see the module). Positions are absolute, so a subscript is
@@ -299,7 +650,19 @@ impl Rewriter<'_> {
             }
             boxes.push(b);
         }
-        self.region_chain(&regions, &reads, &boxes, subs, sc)
+        if regions.len() <= tested_regions(self.capacity) {
+            let (gathers, checks) = (self.gathers.len(), self.checks.len());
+            let ranges = self.input_ranges.len();
+            let chain = self.region_chain(&regions, &reads, &boxes, subs, sc);
+            let taken = self.gathers.len() - gathers + self.checks.len() - checks;
+            if regions.len() <= 2 || (chain.is_ok() && taken <= TESTED_READS) {
+                return chain;
+            }
+            self.gathers.truncate(gathers);
+            self.checks.truncate(checks);
+            self.input_ranges.truncate(ranges);
+        }
+        self.region_lookup(&regions, &reads, &boxes, subs, sc)
     }
 
     /// The scope `sc` at the cells of the regions `inside`.
@@ -314,15 +677,20 @@ impl Rewriter<'_> {
                     let mut x = b.clone();
                     x.cells.extend(a.cells.iter().cloned());
                     x.member.extend(a.member.iter().cloned());
+                    x.covered |= a.covered;
+                    x.literals
+                        .extend(a.literals.iter().map(|(k, v)| (k.clone(), *v)));
                     both.push(x);
                 }
             }
             Arc::new(both)
         } else {
-            // One box, of every cell: nothing is read ahead but what is in
-            // range at them all.
-            out.guarded = true;
-            Arc::new(vec![RegionBox::default()])
+            // More cells than take the value, so no check may raise at them.
+            let mut inside = inside;
+            for b in &mut inside {
+                b.covered = false;
+            }
+            Arc::new(inside)
         };
         out
     }
@@ -339,7 +707,13 @@ impl Rewriter<'_> {
         let mut parts = Vec::with_capacity(regions.len());
         for (((bounds, _), read), b) in regions.iter().zip(reads).zip(boxes).rev() {
             let cond = self.expr(&all_of(member_tests(subs, bounds)), sc)?;
-            let inside = self.in_regions(sc, vec![b.clone()]);
+            // A few reads that raise ahead of the lane program cost less than
+            // one that stays in it.
+            let b = RegionBox {
+                covered: true,
+                ..b.clone()
+            };
+            let inside = self.in_regions(sc, vec![b]);
             parts.push((cond, self.expr(read, &inside)?));
         }
         Ok(parts
@@ -348,6 +722,298 @@ impl Rewriter<'_> {
             .fold(Expr::Number(0.0), |out, (cond, read)| {
                 op_node("ifelse", vec![cond, read, out])
             }))
+    }
+
+    fn region_lookup(
+        &mut self,
+        regions: &[Bounded],
+        reads: &[Expr],
+        boxes: &[RegionBox],
+        subs: &[Expr],
+        sc: &LScope,
+    ) -> RResult<Expr> {
+        let axes = self.lookup_axes(regions, subs, sc)?;
+        let coords: Vec<(i64, i64)> = axes.iter().map(|a| a.coords).collect();
+        let Owners {
+            cuts,
+            owner,
+            covered,
+        } = region_owners(regions, &coords);
+        let mut boxes = boxes.to_vec();
+        for (b, covered) in boxes.iter_mut().zip(covered) {
+            b.covered = covered;
+        }
+        let mut taken = vec![false; regions.len() + 1];
+        for &r in &owner {
+            taken[r] = true;
+        }
+        // A region no cell takes its value from is still evaluated over the
+        // whole domain, so a read of it that leaves its array raises.
+        for r in (0..regions.len()).filter(|&r| !taken[r + 1]) {
+            let mut inside = self.in_regions(sc, vec![boxes[r].clone()]);
+            inside.in_place = true;
+            // Its value is not used, so neither is a refusal of it.
+            let _ = self.expr(&reads[r], &inside);
+        }
+        let mut used: Vec<usize> = (0..=regions.len()).filter(|&r| taken[r]).collect();
+        if let [r] = used[..] {
+            if r == 0 {
+                return Ok(Expr::Number(0.0));
+            }
+            let inside = self.in_regions(sc, vec![boxes[r - 1].clone()]);
+            return self.expr(&reads[r - 1], &inside);
+        }
+        // The value where no region holds the cell comes last, so a literal 0
+        // does not split the regions of one form.
+        if used[0] == 0 {
+            used.rotate_left(1);
+        }
+        let mut names = HashSet::new();
+        for a in axes.iter().filter_map(|a| a.at.as_ref()) {
+            names.extend(free_names(a, Binders::SCOPE));
+        }
+        names.extend(subscript_names(subs));
+        self.lookups += 1;
+        let prefix = format!("\0region{}_", self.lookups);
+        let forms = self.region_forms(&used, reads, &names, &prefix, sc);
+        // The regions numbered from 1, those of one form in a row.
+        let mut number = vec![0.0; regions.len() + 1];
+        let mut firsts = Vec::with_capacity(forms.len() + 1);
+        let mut next = 1;
+        for f in &forms {
+            firsts.push(next);
+            for &r in &f.regions {
+                number[r] = next as f64;
+                next += 1;
+            }
+        }
+        firsts.push(next);
+        let numbers: Vec<f64> = owner.iter().map(|&r| number[r]).collect();
+        let raw = lookup(&numbers, &cuts, &axes);
+        let region = self.hoist(raw.clone(), sc);
+        if let Some(k) = self.gathers.iter().position(|g| *g == raw) {
+            self.input_ranges.push((k, (1.0, (next - 1) as f64)));
+        }
+        let many = forms.len() > BRANCHES_PER_LANE * self.capacity as usize;
+        let mut branches = Vec::with_capacity(forms.len());
+        for (f, w) in forms.iter().zip(firsts.windows(2)) {
+            let place = if many { &region } else { &raw };
+            branches.push(self.region_branch(
+                f,
+                (w[0], w[1]),
+                forms.len(),
+                place,
+                many,
+                &prefix,
+                &boxes,
+                sc,
+            )?);
+        }
+        let any = if many {
+            self.any_lane(&region, sc)
+        } else {
+            None
+        };
+        Ok(select_branch(
+            &region,
+            &firsts,
+            &mut branches,
+            0,
+            forms.len(),
+            any.as_ref(),
+        ))
+    }
+
+    /// The axes of a lookup of `regions` at `subs`. A literal is one
+    /// coordinate; a lane set's own index, and a loop symbol of known range,
+    /// its range. Anything else is one coordinate past the regions on either
+    /// side wherever it is outside them.
+    fn lookup_axes(
+        &mut self,
+        regions: &[Bounded],
+        subs: &[Expr],
+        sc: &LScope,
+    ) -> RResult<Vec<Axis>> {
+        let mut out = Vec::with_capacity(subs.len());
+        for (d, s) in subs.iter().enumerate() {
+            if let Some(c) = sc.literal_index(s) {
+                out.push(Axis {
+                    at: None,
+                    coords: (c, c),
+                });
+                continue;
+            }
+            let known = match s {
+                Expr::Variable(x) => match sc.lane_set(x) {
+                    Some(set) => self.sizes.get(set).map(|&n| (1, n)),
+                    None => sc.inner_extent(x).map(|(_, extent)| extent),
+                },
+                _ => None,
+            };
+            let mut at = self.expr(s, sc)?;
+            let coords = match known {
+                Some((lo, hi)) if lo <= hi => (lo, hi),
+                _ => {
+                    let lo = regions.iter().map(|(b, _)| b[d][0]).min().unwrap_or(1) - 1;
+                    let hi = regions.iter().map(|(b, _)| b[d][1]).max().unwrap_or(0) + 1;
+                    // A subscript that is no number is outside them too.
+                    let near = op_node(
+                        "and",
+                        vec![
+                            op_node(">", vec![at.clone(), Expr::Integer(lo)]),
+                            op_node("<", vec![at.clone(), Expr::Integer(hi)]),
+                        ],
+                    );
+                    at = op_node("ifelse", vec![near, at, Expr::Integer(lo)]);
+                    (lo, hi)
+                }
+            };
+            if coords.0 != 1 {
+                at = op_node("+", vec![at, Expr::Integer(1 - coords.0)]);
+            }
+            out.push(Axis {
+                at: Some(at),
+                coords,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The values of the regions `used` (1-based, 0 for none) grouped by their
+    /// shape, in the order given.
+    fn region_forms(
+        &self,
+        used: &[usize],
+        reads: &[Expr],
+        names: &HashSet<String>,
+        prefix: &str,
+        sc: &LScope,
+    ) -> Vec<Form> {
+        let mut forms: Vec<Form> = Vec::new();
+        let mut by_text: HashMap<u128, Vec<usize>> = HashMap::new();
+        for &r in used {
+            let zero = Expr::Number(0.0);
+            let value = if r == 0 { &zero } else { &reads[r - 1] };
+            let mut walk = Literals {
+                rw: self,
+                sc,
+                names,
+                prefix,
+                out: Vec::new(),
+            };
+            let mut shape = walk.walk(value);
+            let mut literals = walk.out;
+            if literals.len() > LITERALS_MAX {
+                shape = value.clone();
+                literals.clear();
+            }
+            let text = text_hash(&serde_json::to_string(&shape).unwrap_or_default());
+            let same = by_text.entry(text).or_default();
+            match same.iter().find(|&&k| forms[k].shape == shape) {
+                Some(&k) => {
+                    forms[k].regions.push(r);
+                    forms[k].literals.push(literals);
+                }
+                None => {
+                    same.push(forms.len());
+                    forms.push(Form {
+                        shape,
+                        regions: vec![r],
+                        literals: vec![literals],
+                    });
+                }
+            }
+        }
+        forms
+    }
+
+    /// The value of the regions of `f`, numbered `first..end` of the lookup
+    /// `number`. A literal that is the same in all of them stays a literal.
+    #[allow(clippy::too_many_arguments)]
+    fn region_branch(
+        &mut self,
+        f: &Form,
+        (first, end): (usize, usize),
+        forms: usize,
+        number: &Expr,
+        many: bool,
+        prefix: &str,
+        boxes: &[RegionBox],
+        sc: &LScope,
+    ) -> RResult<Expr> {
+        let n = end - first;
+        // The region's place among those of the branch. A lane of another
+        // branch reads the table too, so its place is held inside it.
+        let mut place = number.clone();
+        if first > 1 {
+            place = op_node("-", vec![place, Expr::Integer(first as i64 - 1)]);
+        }
+        if first > 1 {
+            place = op_node("max", vec![place, Expr::Integer(1)]);
+        }
+        if forms > 1 {
+            place = op_node("min", vec![place, Expr::Integer(n as i64)]);
+        }
+        let mut inside: Vec<RegionBox> = (f.regions.iter())
+            .map(|&r| match r {
+                0 => RegionBox::default(),
+                r => boxes[r - 1].clone(),
+            })
+            .collect();
+        let mut fixed = HashMap::new();
+        let mut held = Vec::new();
+        for (k, l) in f.literals[0].iter().enumerate() {
+            let name = Literals::name(prefix, k);
+            // By spelling, so 1 and 1.0, or 0.0 and -0.0, are told apart.
+            if f.literals.iter().all(|x| same_literal(&x[k], l)) {
+                fixed.insert(name, l.clone());
+                continue;
+            }
+            for (b, x) in inside.iter_mut().zip(&f.literals) {
+                if let Expr::Integer(i) = x[k] {
+                    b.literals.insert(name.clone(), i);
+                }
+            }
+            let values = f.literals.iter().map(|x| literal_value(&x[k])).collect();
+            held.push((name, read_at(table(&[n], values), vec![place.clone()])));
+        }
+        let mut inner = self.in_regions(sc, inside);
+        inner.in_place |= many;
+        inner.literals.extend(held);
+        if fixed.is_empty() {
+            return self.expr(&f.shape, &inner);
+        }
+        let shape = crate::substitute::substitute(&f.shape, &fixed);
+        self.expr(&shape, &inner)
+    }
+
+    /// The condition that some lane's region number is in a range, as a
+    /// function of the range: `None` when the number also runs over a loop
+    /// symbol of no known range.
+    fn any_lane(&self, region: &Expr, sc: &LScope) -> Option<AnyLane> {
+        let mut ranges = HashMap::new();
+        let mut renames = HashMap::new();
+        let mut used = HashSet::new();
+        collect_binders(region, Binders::SCOPE, &mut used);
+        for x in free_names(region, Binders::SCOPE) {
+            let extent = if x == self.lane {
+                (1, self.capacity)
+            } else if sc.is_loop(&x) {
+                sc.inner_extent(&x)?.1
+            } else {
+                continue;
+            };
+            let any = format!("{x}__any");
+            if used.contains(&any) {
+                return None;
+            }
+            ranges.insert(any.clone(), RangeSpec::Interval([extent.0, extent.1]));
+            renames.insert(x, Expr::Variable(any));
+        }
+        Some(AnyLane {
+            region: rename_free(region, &renames, &HashSet::new()).ok()?,
+            ranges,
+        })
     }
 
     /// The extents of the array `base` where a lane may read it at a computed
@@ -370,6 +1036,10 @@ impl Rewriter<'_> {
                 }
                 let a = self.shapes.axes(v).filter(|a| !a.is_empty())?;
                 a.iter().map(|s| sized(s)).collect()
+            }
+            Expr::Operator(n) if n.op == "const" => {
+                let a = n.value.as_ref()?.array()?;
+                Some(a.shape().iter().map(|&n| n as i64).collect())
             }
             _ => None,
         }
@@ -407,11 +1077,14 @@ impl Rewriter<'_> {
         let within = Arc::clone(&sc.within);
         if let [b] = &within[..]
             && !sc.guarded
+            && !sc.in_place
+            && b.literals.is_empty()
             && b.member.is_empty()
         {
             // The whole domain evaluates it at every cell.
             return Ok(Ahead::AsIs);
         }
+        let mut stays = false;
         for b in within.iter() {
             let one = std::slice::from_ref(b);
             let inside = (subs.iter().enumerate())
@@ -422,11 +1095,19 @@ impl Rewriter<'_> {
             if sc.guarded {
                 return Ok(Ahead::Never);
             }
+            if !b.covered {
+                stays = true;
+                continue;
+            }
             // The whole domain evaluates the region's value at each of its
             // cells, so it raises there: a read ahead of its own does.
+            let names: HashMap<String, Expr> = (b.literals.iter())
+                .map(|(k, &i)| (k.clone(), Expr::Integer(i)))
+                .collect();
             let mut args = vec![Expr::Variable(v.to_string())];
             for s in subs {
-                args.push(self.expr(s, sc)?);
+                let s = crate::substitute::substitute(s, &names);
+                args.push(self.expr(&s, sc)?);
             }
             let mut check = op_node("index", args);
             if !b.member.is_empty() {
@@ -437,7 +1118,11 @@ impl Rewriter<'_> {
                 self.checks.push(check);
             }
         }
-        Ok(Ahead::Clamped(clamps))
+        Ok(if stays {
+            Ahead::Never
+        } else {
+            Ahead::Clamped(clamps)
+        })
     }
 
     /// Whether the subscript `s` is proven inside `1..=n` at every cell of the
@@ -457,6 +1142,73 @@ impl Rewriter<'_> {
     }
 }
 
+/// [`Rewriter::any_lane`].
+struct AnyLane {
+    region: Expr,
+    ranges: HashMap<String, RangeSpec>,
+}
+
+impl AnyLane {
+    /// Whether some lane's region number is in `first..end`, of `1..last`.
+    fn within(&self, first: usize, end: usize, last: usize) -> Expr {
+        let mut tests = Vec::new();
+        if first > 1 {
+            tests.push(op_node(
+                ">=",
+                vec![self.region.clone(), Expr::Integer(first as i64)],
+            ));
+        }
+        if end < last {
+            tests.push(op_node(
+                "<",
+                vec![self.region.clone(), Expr::Integer(end as i64)],
+            ));
+        }
+        Expr::operator(ExpressionNode {
+            op: "faq".to_string(),
+            output_idx: Some(Vec::new()),
+            reduce: Some("max".to_string()),
+            ranges: Some(self.ranges.clone()),
+            expr: Some(Box::new(all_of(tests))),
+            ..Default::default()
+        })
+    }
+}
+
+/// The value of the branch that holds `region`, among those `a..b`, the
+/// numbers of branch `k` starting at `firsts[k]`. With `any`, a side of the
+/// tree is evaluated only when some lane takes it.
+fn select_branch(
+    region: &Expr,
+    firsts: &[usize],
+    branches: &mut [Expr],
+    a: usize,
+    b: usize,
+    any: Option<&AnyLane>,
+) -> Expr {
+    if b - a == 1 {
+        return std::mem::replace(&mut branches[a], Expr::Integer(0));
+    }
+    let m = a + (b - a) / 2;
+    let mut side = |a: usize, b: usize| {
+        let e = select_branch(region, firsts, branches, a, b, any);
+        match any {
+            Some(any) => op_node(
+                "ifelse",
+                vec![
+                    any.within(firsts[a], firsts[b], firsts[firsts.len() - 1]),
+                    e,
+                    Expr::Number(0.0),
+                ],
+            ),
+            None => e,
+        }
+    };
+    let (left, right) = (side(a, m), side(m, b));
+    let cond = op_node("<", vec![region.clone(), Expr::Integer(firsts[m] as i64)]);
+    op_node("ifelse", vec![cond, left, right])
+}
+
 /// The arguments of the array read `read`, each marked subscript held inside its
 /// axis.
 pub(super) fn clamped(read: &Expr, dims: &[Option<i64>]) -> Vec<Expr> {
@@ -472,6 +1224,15 @@ pub(super) fn clamped(read: &Expr, dims: &[Option<i64>]) -> Vec<Expr> {
         }
     }
     args
+}
+
+/// Whether two literals are spelled alike: same kind, same bits.
+fn same_literal(a: &Expr, b: &Expr) -> bool {
+    match (a, b) {
+        (Expr::Integer(a), Expr::Integer(b)) => a == b,
+        (Expr::Number(a), Expr::Number(b)) => a.to_bits() == b.to_bits(),
+        _ => false,
+    }
 }
 
 /// The cells of one region, for the values a subscript takes there.
@@ -508,6 +1269,30 @@ impl Cells<'_, '_> {
         Some(out)
     }
 
+    /// The values the literal name `x` stands for: its region's own, or, for no
+    /// region in particular, all its table holds.
+    fn literal(&self, x: &str) -> Option<(i64, i64)> {
+        if let Some(&i) = self.b.literals.get(x) {
+            return Some((i, i));
+        }
+        let table = self.sc.literal(x)?;
+        let Expr::Operator(n) = table else {
+            return None;
+        };
+        let Expr::Operator(c) = &n.args[0] else {
+            return None;
+        };
+        let a = c.value.as_ref()?.array()?;
+        let mut out: Option<(f64, f64)> = None;
+        for &v in a.iter() {
+            if v.fract() != 0.0 || v.abs() >= 16_777_216.0 {
+                return None;
+            }
+            out = Some(out.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+        }
+        out.map(|(lo, hi)| (lo as i64, hi as i64))
+    }
+
     /// Integers that bound the subscript `e`, when its form gives them.
     fn bounds(&self, e: &Expr) -> Option<(i64, i64)> {
         if let Some(set) = self.set_of(e) {
@@ -518,7 +1303,7 @@ impl Cells<'_, '_> {
             Expr::Variable(x) => {
                 return match self.sc.alias(x) {
                     Some(a) => self.bounds(a),
-                    None => None,
+                    None => self.literal(x),
                 };
             }
             Expr::Operator(n) if !n.args.is_empty() => n,
@@ -543,7 +1328,9 @@ impl Cells<'_, '_> {
         })
     }
 
-    /// Whether `e` is computed inside `1..=n` at each of the cells.
+    /// Whether `e` is computed inside `1..=n` at each of the cells. The
+    /// literals of a branch are the region's own, so a name with no single
+    /// value here proves nothing.
     fn each_inside(&self, e: &Expr, n: i64) -> bool {
         let mut sets = Vec::new();
         if !self.reads_only_cells(e, &mut sets) {
@@ -595,7 +1382,7 @@ impl Cells<'_, '_> {
             Expr::Integer(_) | Expr::Number(_) => true,
             Expr::Variable(x) => match self.sc.alias(x) {
                 Some(a) => self.reads_only_cells(a, sets),
-                None => false,
+                None => self.b.literals.contains_key(x),
             },
             Expr::Operator(n) => {
                 n.op != "index" && !n.args.is_empty() && {
@@ -617,7 +1404,7 @@ impl Cells<'_, '_> {
             Expr::Variable(x) => {
                 return match self.sc.alias(x) {
                     Some(a) => self.value(a, sets, at),
-                    None => None,
+                    None => self.b.literals.get(x).map(|&i| i as f64),
                 };
             }
             Expr::Operator(n) => n,
@@ -800,4 +1587,137 @@ pub(super) fn membership(
         out = op_node("ifelse", vec![all_of(member_tests(subs, &r.0)), read, out]);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulate_array::tape::Instr;
+    use serde_json::json;
+
+    /// The table that gives a cell its region has an entry per box the region
+    /// bounds cut, not per cell, and the last region that holds a cell owns it.
+    #[test]
+    fn the_owner_table_has_an_entry_per_box() {
+        let value = Expr::Integer(0);
+        let regions: Vec<Bounded> = [
+            vec![[1, 1000], [1, 1000]],
+            vec![[1, 1], [1, 1000]],
+            vec![[300, 400], [500, 1000]],
+        ]
+        .into_iter()
+        .map(|b| (b, &value))
+        .collect();
+        let coords = [(1, 1000), (1, 1000)];
+        let o = region_owners(&regions, &coords);
+        assert_eq!(o.cuts, [vec![1, 2, 300, 401], vec![1, 500]]);
+        assert_eq!(o.owner, [2, 2, 1, 1, 1, 3, 1, 1]);
+        assert_eq!(o.covered, [true, false, false]);
+        let last = |x: i64, y: i64| {
+            regions
+                .iter()
+                .rposition(|(b, _)| b[0][0] <= x && x <= b[0][1] && b[1][0] <= y && y <= b[1][1])
+                .map_or(0, |r| r + 1)
+        };
+        for x in [1, 2, 299, 300, 400, 401, 1000] {
+            for y in [1, 499, 500, 1000] {
+                let (i, j) = (interval(&o.cuts[0], x), interval(&o.cuts[1], y));
+                assert_eq!(o.owner[2 * i + j], last(x, y), "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_symbolic_region_bound_is_refused_by_name() {
+        let bound = |v: serde_json::Value| serde_json::from_value::<RegionBound>(v).expect("bound");
+        let regions: Vec<Vec<[RegionBound; 2]>> = (1..=4)
+            .map(|k| {
+                vec![[
+                    bound(json!(k)),
+                    bound(if k == 3 { json!("n") } else { json!(k) }),
+                ]]
+            })
+            .collect();
+        let err = known_regions(&regions, &vec![Expr::Integer(0); 4], 1).unwrap_err();
+        assert_eq!(err, "holds a makearray with a symbolic region bound");
+    }
+
+    /// The instructions of `instrs[from..to]` a call runs when all its lanes
+    /// are in one region: those behind no jump, and the longest side of a jump
+    /// (the other sides only write a 0).
+    fn longest_run(instrs: &[Instr], from: usize, to: usize) -> usize {
+        let (mut own, mut side, mut i) = (0, 0, from);
+        while i < to {
+            own += 1;
+            i += 1;
+            if let Instr::JmpIfZero {
+                n_true, n_false, ..
+            } = &instrs[i - 1]
+            {
+                let split = i + *n_true as usize;
+                let end = split + *n_false as usize;
+                side = side
+                    .max(longest_run(instrs, i, split))
+                    .max(longest_run(instrs, split, end));
+                i = end;
+            }
+        }
+        own + side
+    }
+
+    /// Regions that read arrays of their own are different branches. A call
+    /// whose lanes are all in one of them runs that branch and the comparisons
+    /// that lead to it: with 16 times the branches, 4 levels more.
+    #[test]
+    fn a_call_runs_the_branches_its_lanes_take() {
+        let run = |n: usize| {
+            let mut variables = json!({"u": {"type": "unknown", "shape": ["x"], "default": 1.0}});
+            for k in 1..=n {
+                variables[format!("a{k}")] =
+                    json!({"type": "parameter", "shape": ["x"], "default": vec![k as f64; n]});
+            }
+            let regions: Vec<_> = (1..=n).map(|k| json!([[k, k]])).collect();
+            let values: Vec<_> = (1..=n)
+                .map(|k| {
+                    json!({"op": "*", "args": [
+                        {"op": "index", "args": [format!("a{k}"), k]}, "t"]})
+                })
+                .collect();
+            let doc = json!({
+                "esm": "2.0.0",
+                "metadata": {"name": "branches", "authors": ["test"]},
+                "index_sets": {"x": {"kind": "interval", "size": n}},
+                "models": {"M": {"variables": variables, "equations": [{
+                    "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "x"}},
+                        "expr": {"op": "index", "args": [
+                            {"op": "makearray", "args": [], "regions": regions, "values": values},
+                            "i"]}}
+                }]}}
+            });
+            let prob = crate::esm_problem(
+                crate::ProblemInput::Json(&doc),
+                (0.0, 1.0),
+                crate::ProblemOptions {
+                    compiler: Some(crate::Compiler::Native),
+                    ..Default::default()
+                },
+            )
+            .expect("builds");
+            let sets = vec!["x".to_string()];
+            let lanes = (crate::rhs_program(&prob).expect("program"))
+                .lanes(crate::LaneKind::Cells { sets }, 4)
+                .expect("lanes");
+            // Past the sections run once per parameter vector and forcing.
+            let tape = &lanes.inner.prog;
+            let instrs = &tape.instrs[(tape.n_const + tape.n_segment) as usize..];
+            longest_run(instrs, 0, instrs.len())
+        };
+        let (small, large) = (run(32), run(512));
+        assert!(
+            large <= small + 4 * 16,
+            "{small} instructions with 32 branches, {large} with 512"
+        );
+    }
 }
