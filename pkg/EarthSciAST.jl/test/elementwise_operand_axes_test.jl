@@ -1,0 +1,118 @@
+# The operands of an elementwise array definition `a = 2 * X` (esm-spec §4.3.4):
+# a named axis is read by its index set; one without a name (a literal, an
+# aggregation over an inline interval, a shape operator, a state its derivative
+# sizes) by position, where one element repeats; a scalar repeats everywhere.
+# What does not fit is refused.
+using Test
+using EarthSciAST
+
+include("testutils.jl")
+
+const _EOA_IS = Dict("k" => Dict("from" => "nodes"), "j" => Dict("from" => "lev"))
+
+# `D(u) = a` over `shape`, with `a = 2 * operand`.
+function _eoa_doc(operand, shape; vars = Dict(), eqs = [], operators = nothing)
+    ids = length(shape) == 1 ? ["k"] : ["k", "j"]
+    ranges = Dict(i => Dict("from" => s) for (i, s) in zip(ids, shape))
+    all_vars = merge(
+        Dict{String, Any}(
+            "u" => Dict("type" => "unknown", "shape" => shape, "default" => 1.0),
+            "a" => Dict("type" => "unknown", "shape" => shape),
+            "q" => Dict("type" => "parameter", "shape" => ["nodes"], "default" => [1.0, 2.0, 3.0, 4.0]),
+            "s" => Dict(
+                "type" => "parameter", "shape" => ["nodes", "lev"], "default" => [[10.0 * i + j for j in 1:3] for i in 1:4]
+            ),
+        ), vars
+    )
+    all_eqs = Any[
+        eqs...,
+        Dict("lhs" => "a", "rhs" => jop("*", 2, operand)),
+        Dict("lhs" => jfaq(jD(jidx("u", ids...)), ids, ranges), "rhs" => jfaq(jidx("a", ids...), ids, ranges)),
+    ]
+    sets = Dict("nodes" => Dict("kind" => "interval", "size" => 4), "lev" => Dict("kind" => "interval", "size" => 3))
+    doc = jdoc(all_vars, all_eqs; index_sets = sets)
+    operators === nothing || (doc["models"]["M"]["operators"] = operators)
+    return doc
+end
+
+function _eoa_du(doc, compiler)
+    b = EarthSciAST.Internal.build(doc; compiler)
+    du = similar(b.u0)
+    b.f!(du, b.u0, b.p, 0.0)
+    at(i...) = du[b.var_map["M.u[$(join(i, ","))]"]]
+    return haskey(b.var_map, "M.u[1]") ? [at(k) for k in 1:4] : [at(k, j) for k in 1:4, j in 1:3]
+end
+
+_eoa_lit(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+_eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" => name, "bindings" => Dict(b...))
+
+@testset "operands of an elementwise array definition ($compiler)" for compiler in (:interpreter, :native)
+    du(operand, shape; kw...) = _eoa_du(_eoa_doc(operand, shape; kw...), compiler)
+    N, NL = ["nodes"], ["nodes", "lev"]
+    col = [2.0, 4.0, 6.0, 8.0]
+    @testset "a literal, by position" begin
+        @test du(_eoa_lit([1.0, 2.0, 3.0, 4.0]), N) == col
+        @test du(_eoa_lit([7.0]), N) == fill(14.0, 4)
+        @test du(_eoa_lit([[7.0]]), NL) == fill(14.0, 4, 3)
+        @test du(_eoa_lit([1.0, 2.0, 3.0, 4.0]), NL) == repeat(col, 1, 3)
+        @test du(_eoa_lit([[1.0], [2.0], [3.0], [4.0]]), NL) == repeat(col, 1, 3)
+        @test du(_eoa_lit([[1.0, 2.0, 3.0]]), NL) == repeat([2.0 4.0 6.0], 4, 1)
+        tbl = Dict("tbl" => Dict("params" => [], "body" => _eoa_lit([1.0, 2.0, 3.0, 4.0])))
+        @test du(_eoa_call("tbl"), NL; operators = tbl) == repeat(col, 1, 3)
+    end
+    @testset "other axes without a name" begin
+        u = Dict("w" => Dict("type" => "unknown"))
+        inline = [Dict("lhs" => "w", "rhs" => jfaq(jidx("q", "p"), ["p"], Dict("p" => [1, 4])))]
+        @test du("w", N; vars = u, eqs = inline) == col
+        @test du("w", NL; vars = u, eqs = inline) == repeat(col, 1, 3)
+        transposed = Dict("op" => "transpose", "args" => Any["s"], "perm" => [1, 0])
+        @test du(Dict("op" => "transpose", "args" => Any[transposed]), NL) == [2 * (10.0 * i + j) for i in 1:4, j in 1:3]
+        state = Dict("w" => Dict("type" => "unknown", "default" => 1.5))
+        ranges = Dict("i" => [1, 4])
+        rate = [Dict("lhs" => jfaq(jD(jidx("w", "i")), ["i"], ranges), "rhs" => jfaq(jop("*", 0.0, jidx("q", "i")), ["i"], ranges))]
+        @test du("w", N; vars = state, eqs = rate) == fill(3.0, 4)
+    end
+    @testset "named axes" begin
+        @test du("q", NL) == repeat(col, 1, 3)
+        @test du(jfaq(jidx("s", "k", "j"), ["j", "k"], _EOA_IS), NL) == [2 * (10.0 * i + j) for i in 1:4, j in 1:3]
+        m = Dict("m" => Dict("type" => "parameter", "shape" => ["nodes", "nodes"], "default" => [[10.0 * i + j for j in 1:4] for i in 1:4]))
+        eq = Dict("lhs" => "b", "rhs" => jop("+", 1, "m"))
+        b = Dict("b" => Dict("type" => "unknown", "shape" => ["nodes", "nodes"]))
+        @test du(jidx("b", 3, 2), N; vars = merge(m, b), eqs = [eq]) == fill(66.0, 4)
+    end
+    @testset "a scalar" begin
+        total = jfaq(jidx("q", "k"), [], Dict("k" => Dict("from" => "nodes")))
+        @test du(total, N) == fill(20.0, 4)
+        @test du(jidx("q", 3), NL) == fill(6.0, 4, 3)
+        sq = Dict("sq" => Dict("params" => ["x"], "body" => jop("*", "x", "x")))
+        @test du(_eoa_call("sq", "x" => 3.0), N; operators = sq) == fill(18.0, 4)
+    end
+    @testset "an alias of a scalar definition is stored (scalar_rhs_broadcast)" begin
+        # `chain = literal`, `literal = 1.5`: a definition too, which the build
+        # neither drops nor takes for data.
+        v = Dict(n => Dict("type" => "unknown", "shape" => ["nodes"]) for n in ("literal", "chain"))
+        eqs = [Dict("lhs" => "chain", "rhs" => "literal"), Dict("lhs" => "literal", "rhs" => 1.5)]
+        @test du("chain", N; vars = v, eqs = eqs) == fill(3.0, 4)
+        path = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "conformance", "shaped_observed_scalar_broadcast", "fixtures",
+            "scalar_rhs_broadcast.esm"
+        )
+        @test EarthSciAST.Internal.build(path; compiler) !== nothing
+    end
+    @testset "what cannot be read there" begin
+        for (operand, shape, code) in (
+                (_eoa_lit([1.0, 2.0, 3.0]), N, "array_shape_mismatch"),
+                (_eoa_lit([1.0, 2.0, 3.0, 4.0, 5.0]), N, "array_shape_mismatch"),
+                (jidx("s", 2), ["lev"], "E_TREEWALK_UNSUPPORTED_SHAPE"),
+                (jidx("q", "q"), N, "E_TREEWALK_UNSUPPORTED_SHAPE"),
+            )
+            err = try
+                du(operand, shape)
+                nothing
+            catch e
+                sprint(showerror, e)
+            end
+            @test err !== nothing && occursin(code, err)
+        end
+    end
+end
