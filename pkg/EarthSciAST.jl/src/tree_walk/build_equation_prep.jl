@@ -451,24 +451,6 @@ function _lift_wholearray_deriv_equations(
     return out
 end
 
-# Elementwise scalar ops an ARRAY-shaped observed's definition may have on top: the
-# arithmetic / transcendental functions that broadcast per cell. An array observed
-# whose top-level op is anything else — a producer (`makearray`/`faq`/
-# `faq`), a `const` field, a gather/reshape (`index`, `reshape`, `transpose`,
-# `concat`, `broadcast`), a value-invention op (`distinct`), or a bare alias — is left to
-# its own dedicated handler (const_arrays, `_array_inline_vars`, geometry setup,
-# the bare-alias path).
-#
-# INVARIANT: every op here MUST have a scalar arm in `_eval_node_op` (and hence a
-# matching arm in `_eval_acc_op`) — the definition is lifted to a `faq` with the
-# op in its body, so a non-evaluable op would convert a clear build-time
-# UNSUPPORTED_SHAPE error into a runtime UNSUPPORTED_OP. The set therefore holds only the
-# esm-spec §4.2 evaluable-core elementwise ops (plus the deprecated `neg`/`pow`
-# word spellings, which an AST built in code may still carry). Membership is declared per-op in src/op_registry.jl
-# (flag `:ws4_foldable`) and pinned by op_registry_test.jl; the containment
-# invariant above is pinned by tree_walk_op_table_test.jl.
-const _WS4_FOLDABLE_ELEMENTWISE_OPS = _ops_with(:ws4_foldable)
-
 # Identity-memoized `substitute` with FULL field coverage: shared input nodes
 # map to ONE shared output node, so substituting into a structurally-shared
 # DAG yields a DAG of the same shape instead of re-inflating it into an
@@ -650,18 +632,18 @@ _refuse_operand(code, name, sh, operand, why) = throw(
 )
 
 # Whether `rhs`, the definition of an array observed, is ELEMENTWISE: its
-# top-level operator is one of `_WS4_FOLDABLE_ELEMENTWISE_OPS`, or it is a
-# scalar (a number, a reference to an unshaped declared variable of
-# `variables`, or an expression without axes in `scope`: one element of an
-# array, a reduction, a call), the zero-operand case of the same rule, which
-# replicates along every axis of the observed's declared shape (esm-spec
-# §4.3.4), or it is an alias of another array observed `is_elementwise(name)`
-# accepts. A reference to any other shaped variable is a bare alias, not
-# elementwise. This is what the build stores as the producer it denotes
-# (`_fold_elementwise_array_observeds`) and what the start-of-run plan writes
-# as the `faq` it denotes (`_ic_plan`).
+# top-level operator is a scalar one (`_is_scalar_op`, except `Pre`, which
+# reads the value before an event and not a cell), or it is a scalar (a
+# number, a reference to an unshaped declared variable of `variables`, or an
+# expression without axes in `scope`: one element of an array, a reduction, a
+# call), the zero-operand case of the same rule, which replicates along every
+# axis of the observed's declared shape (esm-spec §4.3.4), or it is an alias of
+# another array observed `is_elementwise(name)` accepts. A reference to any
+# other shaped variable is a bare alias, not elementwise. This is what the
+# build stores as the producer it denotes (`_fold_elementwise_array_observeds`)
+# and what the start-of-run plan writes as the `faq` it denotes (`_ic_plan`).
 function _is_elementwise_array_def(rhs::ASTExpr, variables::AbstractDict, is_elementwise, scope::_AxisScope)
-    rhs isa OpExpr && return rhs.op in _WS4_FOLDABLE_ELEMENTWISE_OPS ||
+    rhs isa OpExpr && return (_is_scalar_op(rhs.op) && rhs.op != "Pre") ||
         (!_is_const_op(rhs) && _operand_axes(scope, rhs) == [])
     (rhs isa NumExpr || rhs isa IntExpr) && return true
     rhs isa VarExpr || return false

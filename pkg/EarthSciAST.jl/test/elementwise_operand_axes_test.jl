@@ -108,6 +108,17 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
             @test du(nothing, shape; def = jop("*", factor, jidx("q", 2))) == fill(2.0 * factor, sz)
         end
     end
+    @testset "every scalar operator may be at the top" begin
+        x = [1.5, 2.0, 2.5, 3.0]
+        for (def, f) in (
+                (jop("acosh", "x"), acosh), (jop("asinh", "x"), asinh), (jop("atan2", "x", 2.0), v -> atan(v, 2.0)),
+                (jop(">", "x", 2.0), v -> Float64(v > 2)), (jop("not", jop(">", "x", 2.0)), v -> Float64(v <= 2)),
+                (jop("and", jop(">", "x", 1.7), jop("<", "x", 2.7)), v -> Float64(1.7 < v < 2.7)),
+            )
+            v = Dict("x" => Dict("type" => "parameter", "shape" => N, "default" => x))
+            @test du(nothing, N; vars = v, def) ≈ f.(x)
+        end
+    end
     @testset "a scalar definition a start value reads" begin
         total = jfaq(jidx("q", "k"), [], Dict("k" => Dict("from" => "nodes")))
         for (def, value) in ((total, 10.0), (jidx("q", 3), 3.0))

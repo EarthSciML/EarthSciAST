@@ -29,7 +29,7 @@ function _build_lower_and_classify(
     )
     # ---- Observed synthesis + equation pre-lowering ----
     # (see `_prepare_model_equations`: expression-defined observed synthesis,
-    # WS4 elementwise array-observed fold, whole-array derivative lift)
+    # elementwise array definitions, whole-array derivative lift)
     equations, folded_array_obs = _prepare_model_equations(
         model; index_sets, live_array_names = keys(param_arrays),
         initial_conditions, derived_extents, derived_set_extents,

@@ -2,15 +2,15 @@
 #
 # The evaluator carries several parallel op ladders: the scalar
 # `_eval_node_op`, its access-kernel twin `_eval_acc_op`, and the build-time
-# whitelists `_WS4_FOLDABLE_ELEMENTWISE_OPS` (elementwise array definitions)
-# and `_STENCIL_ELEMENTWISE_OPS` (symbolic stencil fast path). The MECHANICAL
+# whitelist `_STENCIL_ELEMENTWISE_OPS` (symbolic stencil fast path). The MECHANICAL
 # arms (unary elementwise / comparisons / fixed-2-ary / n-ary min-max) are now
 # GENERATED from the op-registry tables, and the setup-geometry scalar ladder
 # is gone entirely (geometry bodies compile into the shared `_Node` IR); these
 # tests pin the containment relations so any remaining hand-written drift
 # fails CI:
 #
-#   * every op in `_WS4_FOLDABLE_ELEMENTWISE_OPS` has a scalar eval arm
+#   * every scalar operator (`_is_scalar_op`), which an array definition may
+#     have at its top, has a scalar eval arm
 #     (otherwise storing the definition turns a build-time UNSUPPORTED_SHAPE
 #     error into a runtime UNSUPPORTED_OP);
 #   * every op in `_STENCIL_ELEMENTWISE_OPS` has BOTH a scalar and an
@@ -47,6 +47,9 @@ const _OT_ARITY = Dict{String, Int}(
     "and" => 2, "or" => 2, "not" => 1, "ifelse" => 3,
     "pi" => 0, "π" => 0, "e" => 0, "Pre" => 1,
 )
+
+# The scalar operators, but for the literals `true` and `false`.
+const _OT_SCALAR_OPS = String[s.name for s in ESM._OP_TABLE if ESM._is_scalar_op(s.name) && !(s.name in ("true", "false"))]
 
 # Per-op argument value inside every op's real domain (acosh needs x ≥ 1).
 _ot_argval(op) = op == "acosh" ? 1.5 : 0.5
@@ -112,7 +115,7 @@ end
 @testset "tree-walk op-table synchronization" begin
 
     @testset "every whitelist op has an arity entry" begin
-        for op in ESM._WS4_FOLDABLE_ELEMENTWISE_OPS
+        for op in _OT_SCALAR_OPS
             @test haskey(_OT_ARITY, op)
         end
         for op in ESM._STENCIL_ELEMENTWISE_OPS
@@ -120,8 +123,8 @@ end
         end
     end
 
-    @testset "_WS4_FOLDABLE_ELEMENTWISE_OPS ⊆ scalar-evaluable ops" begin
-        for op in sort!(collect(ESM._WS4_FOLDABLE_ELEMENTWISE_OPS))
+    @testset "scalar operators ⊆ scalar-evaluable ops" begin
+        for op in _OT_SCALAR_OPS
             @test _ot_scalar_supported(op)
         end
     end

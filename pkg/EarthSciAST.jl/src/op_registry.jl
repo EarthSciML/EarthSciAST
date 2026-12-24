@@ -60,7 +60,6 @@ struct _OpSpec
     lazy_from::Int
     value::Union{Float64, Nothing}
     dim_class::Union{Symbol, Nothing}
-    ws4_foldable::Bool
     cse_opaque::Bool
     stencil_elementwise::Bool
     geo_eval::Bool
@@ -78,14 +77,14 @@ _op(
     shape::Union{Symbol, Nothing} = nothing, lazy::Int = 0,
     value::Union{Float64, Nothing} = nothing,
     dimclass::Union{Symbol, Nothing} = nothing,
-    ws4::Bool = false, cse::Bool = false, stencil::Bool = false,
+    cse::Bool = false, stencil::Bool = false,
     geo::Bool = false, known::Bool = false,
     arrprod::Bool = false, selfidx::Bool = false,
     xcse::Bool = false, remap::Bool = false
 ) =
     _OpSpec(
     name, arity, category, fn, shape, lazy, value, dimclass,
-    ws4, cse, stencil, geo, known,
+    cse, stencil, geo, known,
     arrprod, selfidx, xcse, remap
 )
 
@@ -94,7 +93,6 @@ _op(
 
 The membership-flag fields of [`_OpSpec`](@ref), one per derived const set:
 
-- `:ws4_foldable`       → `_WS4_FOLDABLE_ELEMENTWISE_OPS` (tree_walk/build_helpers.jl)
 - `:cse_opaque`         → `_CSE_OPAQUE_OPS`               (tree_walk/scalar_cse.jl)
 - `:stencil_elementwise`→ `_STENCIL_ELEMENTWISE_OPS`      (tree_walk/stencil.jl)
 - `:geo_eval`           → `_GEO_EVAL_OPS`                 (tree_walk/setup_materialize.jl)
@@ -108,7 +106,7 @@ The membership-flag fields of [`_OpSpec`](@ref), one per derived const set:
 """
 const _OP_FLAG_NAMES =
     (
-    :ws4_foldable, :cse_opaque, :stencil_elementwise, :geo_eval, :mtk_known,
+    :cse_opaque, :stencil_elementwise, :geo_eval, :mtk_known,
     :array_producer, :self_indexed, :xcse_expensive, :shape_remap,
 )
 
@@ -119,9 +117,6 @@ The operator registry. **To add (or re-classify) an operator, edit this table**
 — the following consts derive from it at load time and must NOT be edited by
 hand:
 
-- `_WS4_FOLDABLE_ELEMENTWISE_OPS` (src/tree_walk/build_equation_prep.jl) — elementwise
-  ops an array definition may have at its top; every member MUST have a scalar
-  arm in `_eval_node_op` (see the invariant comment at its definition site).
 - `_CSE_OPAQUE_OPS` (src/tree_walk/scalar_cse.jl) — ops `_compile` handles
   specially; CSE never hoists through them.
 - `_STENCIL_ELEMENTWISE_OPS` (src/tree_walk/stencil.jl) — pure-elementwise ops
@@ -162,31 +157,31 @@ const _OP_TABLE = _OpSpec[
     #    them away, so they reach the evaluator only from an AST built in code) ──
     _op(
         "+"; shape = :fold, arity = 1:typemax(Int), category = :arithmetic, fn = (+),
-        ws4 = true, stencil = true, geo = true, known = true
+        stencil = true, geo = true, known = true
     ),
     _op(
         "-"; shape = :minus, arity = 1:typemax(Int), category = :arithmetic, fn = (-),
-        ws4 = true, stencil = true, geo = true, known = true
+        stencil = true, geo = true, known = true
     ),
     _op(
         "*"; shape = :fold, arity = 1:typemax(Int), category = :arithmetic, fn = (*),
-        ws4 = true, stencil = true, geo = true, known = true
+        stencil = true, geo = true, known = true
     ),
     _op(
         "/"; shape = :binary, arity = 2:2, category = :arithmetic, fn = (/),
-        ws4 = true, stencil = true, geo = true, known = true
+        stencil = true, geo = true, known = true
     ),
     _op(
         "^"; shape = :binary, arity = 2:2, category = :arithmetic, fn = (^),
-        ws4 = true, stencil = true, geo = true, known = true, xcse = true
+        stencil = true, geo = true, known = true, xcse = true
     ),
     _op(
         "pow"; shape = :binary, arity = 2:2, category = :arithmetic, fn = (^),
-        ws4 = true, stencil = true, xcse = true
+        stencil = true, xcse = true
     ),
     _op(
         "neg"; shape = :negate, arity = 1:1, category = :arithmetic, fn = (-),
-        ws4 = true, stencil = true
+        stencil = true
     ),
 
     # ── Comparisons → 1.0/0.0 (spec comparison semantics) ──
@@ -239,7 +234,7 @@ const _OP_TABLE = _OpSpec[
     # ── Control (`ifelse` tests its condition `!= 0`; `Pre` is the MTK
     #    previous-value marker, a pass-through on the tree-walk path) ──
     _op(
-        "ifelse"; shape = :select, lazy = 2, arity = 3:3, category = :control, ws4 = true,
+        "ifelse"; shape = :select, lazy = 2, arity = 3:3, category = :control,
         stencil = true, geo = true, known = true
     ),
     _op(
@@ -257,32 +252,32 @@ const _OP_TABLE = _OpSpec[
     _op(
         "sin"; shape = :unary, arity = 1:1, category = :elementary, fn = sin,
         dimclass = :circular,
-        ws4 = true, stencil = true, geo = true, known = true, xcse = true
+        stencil = true, geo = true, known = true, xcse = true
     ),
     _op(
         "cos"; shape = :unary, arity = 1:1, category = :elementary, fn = cos,
         dimclass = :circular,
-        ws4 = true, stencil = true, geo = true, known = true, xcse = true
+        stencil = true, geo = true, known = true, xcse = true
     ),
     _op(
         "tan"; shape = :unary, arity = 1:1, category = :elementary, fn = tan,
         dimclass = :circular,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "asin"; shape = :unary, arity = 1:1, category = :elementary, fn = asin,
         dimclass = :inverse_circular,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "acos"; shape = :unary, arity = 1:1, category = :elementary, fn = acos,
         dimclass = :inverse_circular,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "atan"; shape = :atan, arity = 1:2, category = :elementary, fn = atan,
         dimclass = :inverse_circular,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "atan2"; shape = :binary, arity = 2:2, category = :elementary, fn = atan,
@@ -292,17 +287,17 @@ const _OP_TABLE = _OpSpec[
     _op(
         "sinh"; shape = :unary, arity = 1:1, category = :elementary, fn = sinh,
         dimclass = :transcendental,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "cosh"; shape = :unary, arity = 1:1, category = :elementary, fn = cosh,
         dimclass = :transcendental,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "tanh"; shape = :unary, arity = 1:1, category = :elementary, fn = tanh,
         dimclass = :transcendental,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "asinh"; shape = :unary, arity = 1:1, category = :elementary, fn = asinh,
@@ -340,45 +335,45 @@ const _OP_TABLE = _OpSpec[
     _op(
         "exp"; shape = :unary, arity = 1:1, category = :elementary, fn = exp,
         dimclass = :transcendental,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "log"; shape = :unary, arity = 1:1, category = :elementary, fn = log,
         dimclass = :transcendental,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "log10"; shape = :unary, arity = 1:1, category = :elementary, fn = log10,
         dimclass = :transcendental,
-        ws4 = true, stencil = true, known = true, xcse = true
+        stencil = true, known = true, xcse = true
     ),
     _op(
         "sqrt"; shape = :unary, arity = 1:1, category = :elementary, fn = sqrt,
-        ws4 = true, stencil = true, geo = true, known = true, xcse = true
+        stencil = true, geo = true, known = true, xcse = true
     ),
     _op(
         "abs"; shape = :unary, arity = 1:1, category = :elementary, fn = abs,
-        ws4 = true, stencil = true, geo = true, known = true
+        stencil = true, geo = true, known = true
     ),
     _op(
         "sign"; shape = :unary, arity = 1:1, category = :elementary, fn = sign,
-        ws4 = true, stencil = true
+        stencil = true
     ),
     _op(
         "floor"; shape = :unary, arity = 1:1, category = :elementary, fn = floor,
-        ws4 = true, stencil = true, geo = true
+        stencil = true, geo = true
     ),
     _op(
         "ceil"; shape = :unary, arity = 1:1, category = :elementary, fn = ceil,
-        ws4 = true, stencil = true, geo = true
+        stencil = true, geo = true
     ),
     _op(
         "min"; shape = :minmax, arity = 2:typemax(Int), category = :elementary, fn = min,
-        ws4 = true, stencil = true, geo = true, known = true
+        stencil = true, geo = true, known = true
     ),
     _op(
         "max"; shape = :minmax, arity = 2:typemax(Int), category = :elementary, fn = max,
-        ws4 = true, stencil = true, geo = true, known = true
+        stencil = true, geo = true, known = true
     ),
 
     # ── Niladic constants (`true`/`false` have no shape: `_compile_op` and
