@@ -43,7 +43,7 @@ use crate::simulate_array::{AlgebraicRule, ArrayCompiled, RhsRule, VarShape};
 use crate::types::{Expr, ExpressionNode, RegionBound};
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 mod regions;
@@ -831,14 +831,17 @@ struct Rewriter<'a> {
     /// The lane definitions the rewritten references name, by name, each
     /// `(name, params, body)`, in the order made.
     defs: Vec<(String, Vec<String>, Expr)>,
-    references: HashMap<LaneReferenceKey, Option<LaneReference>>,
+    references: HashMap<LaneReferenceKey, LaneBody>,
     /// Which arrays are const, whose reads out of range raise.
     const_scope: &'a crate::simulate_array::ConstArrayScope,
     /// Reads the gather program makes only to raise where the whole domain
     /// does ([`Rewriter::read_ahead`]).
     checks: Reads,
-    /// Guarded reads that can fault and must stay in the lane expression.
-    guarded_faults: usize,
+    /// How many reads of a makearray's values stayed in the lane program that
+    /// are not proven to be in range (only whether it grows matters).
+    may_raise: usize,
+    /// The parameters the operator body being rewritten reads as arrays.
+    body_reads: BTreeSet<String>,
     /// The cells the values of the makearray being read may still be evaluated
     /// at to prove their reads in range.
     region_cells: std::cell::Cell<usize>,
@@ -870,6 +873,17 @@ type LaneReferenceKey = (usize, Vec<Option<LBound>>);
 struct LaneReference {
     name: String,
     extra: Vec<String>,
+}
+
+/// An operator body the lane rewrite entered.
+#[derive(Clone)]
+struct LaneBody {
+    /// The lane definition it needs, if it is not the body as written.
+    variant: Option<LaneReference>,
+    /// The parameters it reads as arrays.
+    reads: BTreeSet<String>,
+    /// Whether any other read in it may raise.
+    may_raise: bool,
 }
 
 /// How deep references may nest before the lane rewrite gives up.
@@ -1226,7 +1240,7 @@ impl Rewriter<'_> {
             lane_bindings.push(bound);
         }
         let key = (Arc::as_ptr(&inst) as usize, lane_bindings);
-        let variant = if let Some(cached) = self.references.get(&key) {
+        let body = if let Some(cached) = self.references.get(&key) {
             cached.clone()
         } else {
             let frame = params
@@ -1234,10 +1248,26 @@ impl Rewriter<'_> {
                 .zip(&key.1)
                 .filter_map(|(p, b)| b.as_ref().map(|b| (p.clone(), b.clone())))
                 .collect();
-            let variant = self.rewrite_reference_body(&inst, params, frame)?;
-            self.references.insert(key, variant.clone());
-            variant
+            let around = std::mem::take(&mut self.body_reads);
+            let before = self.may_raise;
+            let variant = self.rewrite_reference_body(&inst, params, frame);
+            let body = LaneBody {
+                reads: std::mem::replace(&mut self.body_reads, around),
+                may_raise: self.may_raise != before,
+                variant: variant?,
+            };
+            self.may_raise = before;
+            self.references.insert(key, body.clone());
+            body
         };
+        self.may_raise += usize::from(body.may_raise);
+        for p in &body.reads {
+            match r.binding(p) {
+                Some(b) => self.passed_read(b, sc),
+                None => self.may_raise += 1,
+            }
+        }
+        let variant = body.variant;
         let same_bindings = node
             .bindings
             .as_ref()
@@ -1460,6 +1490,7 @@ impl Rewriter<'_> {
                 n.args = args;
                 let read = Expr::operator(n);
                 if !self.by_cell(&read, sc) {
+                    self.stays_in_lane(base, subs, &sub_sc);
                     return Ok(read);
                 }
                 let read = match self.read_ahead(v, subs, &sub_sc)? {
@@ -1493,6 +1524,7 @@ impl Rewriter<'_> {
                 for s in subs {
                     new_args.push(self.expr(s, &sub_sc)?);
                 }
+                self.stays_in_lane(base, subs, &sub_sc);
                 let mut n = ExpressionNode::clone(node);
                 n.args = new_args;
                 Ok(Expr::operator(n))
@@ -2934,7 +2966,8 @@ fn rewrite(
         references: HashMap::new(),
         const_scope: &compiled.const_scope,
         checks: Reads::default(),
-        guarded_faults: 0,
+        may_raise: 0,
+        body_reads: BTreeSet::new(),
         region_cells: std::cell::Cell::new(regions::REGION_CELLS_MAX),
         lookups: 0,
         input_ranges: Vec::new(),
