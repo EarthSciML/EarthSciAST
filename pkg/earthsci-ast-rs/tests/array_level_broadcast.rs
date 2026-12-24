@@ -662,3 +662,66 @@ fn a_repeated_output_index_names_the_variable() {
         "{error}"
     );
 }
+
+/// A chain of definitions that each apply the next twice has `2^depth` paths
+/// to its last body; flatten reads each definition once. `value` is the body of
+/// the last one, `binding` what each binds to the next one's parameter.
+fn doubling_chain(value: serde_json::Value, binding: serde_json::Value) -> earthsci_ast::EsmFile {
+    use serde_json::json;
+    const DEPTH: usize = 63;
+    let apply = |k: usize, x: &serde_json::Value| json!({"op": "apply_operator", "args": [], "name": format!("s{k}"), "bindings": {"x": x}});
+    let mut operators = serde_json::Map::new();
+    for k in 1..DEPTH {
+        let next = apply(k + 1, &binding);
+        let body = json!({"op": "+", "args": [next, next]});
+        operators.insert(format!("s{k}"), json!({"params": ["x"], "body": body}));
+    }
+    operators.insert(format!("s{DEPTH}"), json!({"params": ["x"], "body": value}));
+    let doc = json!({
+        "esm": "2.5.0", "metadata": {"name": "Chain"},
+        "index_sets": {"i": {"kind": "interval", "size": 3}},
+        "models": {"M": {
+            "operators": operators,
+            "variables": {"u": {"type": "unknown", "units": "1", "shape": ["i"], "default": 1.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": apply(1, &json!("u"))}]
+        }}
+    });
+    load_string(&doc.to_string()).expect("loads")
+}
+
+/// `flatten` of `file` in a thread of its own, or a failure after a minute.
+fn flatten_within_a_minute(file: earthsci_ast::EsmFile) -> Result<(), String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let _ = send.send(
+                earthsci_ast::flatten(&file)
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
+            );
+        })
+        .expect("a thread");
+    receive
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("flatten ends within a minute")
+}
+
+#[test]
+fn a_doubling_chain_of_definitions_is_read_once_each() {
+    use serde_json::json;
+    let sum = json!({"op": "+", "args": ["x", 1.0]});
+    for binding in [json!("x"), json!({"op": "*", "args": ["x", 0.5]})] {
+        flatten_within_a_minute(doubling_chain(sum.clone(), binding)).expect("covers");
+    }
+}
+
+/// Two elements in the last definition of the chain are still found.
+#[test]
+fn a_mismatch_at_the_end_of_a_doubling_chain_is_refused() {
+    use serde_json::json;
+    let short = json!({"op": "+", "args": ["x", {"op": "const", "args": [], "value": [1.0, 2.0]}]});
+    let error = flatten_within_a_minute(doubling_chain(short, json!("x")))
+        .expect_err("two elements over three");
+    assert!(error.contains("array_shape_mismatch"), "{error}");
+}
