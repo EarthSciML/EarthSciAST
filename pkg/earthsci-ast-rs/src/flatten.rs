@@ -44,6 +44,7 @@
 //! can demand one with [`reject_unlowered_operators`].
 
 use crate::binders::Binders;
+use crate::flatten_refs::for_each_symbol_position;
 use crate::operator_refs::InstanceLiterals;
 use crate::types::HasSubsystems;
 use crate::types::{
@@ -4008,7 +4009,7 @@ fn build_model_block(
         .map(|eq| {
             FlatEq::authored(
                 Equation {
-                    lhs: ns.expr(&eq.lhs),
+                    lhs: ns.lhs(&eq.lhs, &eq.rhs),
                     rhs: ns.rhs(&eq.lhs, &eq.rhs),
                     comment: eq.comment.clone(),
                 },
@@ -4176,7 +4177,7 @@ fn build_reaction_block(
         .iter()
         .chain(rs.constraint_equations.iter().flatten())
         .map(|eq| Equation {
-            lhs: ns.expr(&eq.lhs),
+            lhs: ns.lhs(&eq.lhs, &eq.rhs),
             rhs: ns.rhs(&eq.lhs, &eq.rhs),
             comment: eq.comment.clone(),
         })
@@ -4351,7 +4352,55 @@ impl<'a> Namespacer<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Expr {
-        self.scoped(expr, 0)
+        self.rooted(expr, 0)
+    }
+
+    /// The whole expression `expr` in `scope`. The lift's loop goes around
+    /// all of it, so a stencil's loop symbol is one outside the stencil too.
+    fn rooted(&mut self, expr: &Expr, scope: usize) -> Expr {
+        let mut loops = HashSet::new();
+        self.stencil_loops(expr, false, &mut HashSet::new(), &mut loops);
+        let scope = self.extend_scope(scope, loops.into_iter().collect());
+        self.scoped(expr, scope)
+    }
+
+    /// An equation's left-hand side `lhs`. In a bare-index definition
+    /// `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds
+    /// the subscripts (esm-spec §6.3.1), so they are loop symbols and stay as
+    /// written; `V` is a variable whatever its name. A right-hand side that
+    /// is a reference binds what its definition's body binds, and a subscript
+    /// name the component does not declare can only be a loop symbol.
+    fn lhs(&mut self, lhs: &Expr, rhs: &Expr) -> Expr {
+        let Expr::Operator(node) = lhs else {
+            return self.expr(lhs);
+        };
+        if node.op != "index" || node.args.is_empty() {
+            return self.expr(lhs);
+        }
+        let mut symbols: Vec<String> = Vec::new();
+        if let Expr::Operator(body) = rhs {
+            if crate::faq::is_faq_op(&body.op) {
+                body.for_each_binder(Binders::OUTPUT_IDX, |n| symbols.push(n.to_string()));
+            } else if let Some(bound) = self
+                .refs
+                .zip(body.name.as_ref())
+                .and_then(|(r, n)| r.captures.get(n))
+                && body.op == crate::operator_refs::APPLY_OP
+            {
+                symbols.extend(bound.iter().cloned());
+            }
+        }
+        for_each_symbol_position(node, &HashMap::new(), &mut |n| {
+            if !self.locals.contains(n) {
+                symbols.push(n.to_string());
+            }
+        });
+        let scope = self.extend_scope(0, symbols);
+        let mut out = (**node).clone();
+        out.args = std::iter::once(self.lhs(&node.args[0], rhs))
+            .chain(node.args[1..].iter().map(|s| self.scoped(s, scope)))
+            .collect();
+        Expr::operator(out)
     }
 
     /// An equation's right-hand side `rhs`. A `faq` left-hand side (the
@@ -4362,7 +4411,7 @@ impl<'a> Namespacer<'a> {
             Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => self.child_scope(0, node),
             _ => 0,
         };
-        self.scoped(rhs, scope)
+        self.rooted(rhs, scope)
     }
 
     /// The scope `parent` extended by the loop symbols `node` binds.
@@ -4370,6 +4419,46 @@ impl<'a> Namespacer<'a> {
         let mut names: Vec<String> = Vec::new();
         node.for_each_binder(Binders::SCOPE, |n| names.push(n.to_string()));
         self.extend_scope(parent, names)
+    }
+
+    /// Collect into `loops` the loop symbols of the operator `makearray`s in
+    /// `e`: the names their values read in a subscript, which the pointwise
+    /// lift binds later (esm-libraries-spec §4.7.5 step 2), and those passed to
+    /// a reference that reads them so. `inside` says that `e` is in a value.
+    /// Each shared subtree is visited once inside and once outside.
+    fn stencil_loops(
+        &self,
+        e: &Expr,
+        inside: bool,
+        seen: &mut HashSet<(*const ExpressionNode, bool)>,
+        loops: &mut HashSet<String>,
+    ) {
+        let Expr::Operator(node) = e else { return };
+        if !seen.insert((std::sync::Arc::as_ptr(node), inside)) {
+            return;
+        }
+        if node.op == crate::operator_refs::APPLY_OP || (inside && node.op == "index") {
+            loops.extend(self.undeclared_symbols(node));
+        }
+        let inside = inside
+            || (node.op == "makearray" && node.output_idx.as_ref().is_none_or(Vec::is_empty));
+        node.for_each_child(&mut |c| self.stencil_loops(c, inside, seen, loops));
+    }
+
+    /// The names at `node`'s symbol positions ([`for_each_symbol_position`])
+    /// that the component does not declare. A declared name is a variable, and
+    /// so is a dotted one.
+    fn undeclared_symbols(&self, node: &ExpressionNode) -> Vec<String> {
+        let added = self.refs.and_then(|r| r.bind_added(node));
+        let none = HashMap::new();
+        let symbols = self.refs.map_or(&none, |r| &r.symbols);
+        let mut names = Vec::new();
+        for_each_symbol_position(added.as_ref().unwrap_or(node), symbols, &mut |n| {
+            if !n.contains('.') && !self.locals.contains(n) {
+                names.push(n.to_string());
+            }
+        });
+        names
     }
 
     /// The scope `parent` extended by `names`.
@@ -4427,6 +4516,10 @@ impl<'a> Namespacer<'a> {
         // and contracted indices of an `faq`, and an `integral` binds its
         // `int_var`.
         let mut child = self.child_scope(scope, node);
+        if crate::faq::is_faq_op(&node.op) {
+            // The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
+            child = self.extend_scope(child, self.undeclared_symbols(node));
+        }
         // A name a reference binds that its body binds as a loop symbol is
         // that loop symbol where the body reads it, not a variable here.
         if node.op == crate::operator_refs::APPLY_OP
@@ -8686,7 +8779,8 @@ mod tests {
             reduce: Some("+".to_string()),
             ..Default::default()
         });
-        let out = namespace_expr(&aggregate, "sys", &HashSet::new(), &HashSet::new());
+        let locals = HashSet::from(["w".to_string(), "region".to_string()]);
+        let out = namespace_expr(&aggregate, "sys", &HashSet::new(), &locals);
         match out {
             Expr::Operator(node) => {
                 assert_eq!(node.args[0], Expr::Variable("sys.w".to_string()));

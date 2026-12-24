@@ -70,6 +70,7 @@ on:
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'scripts/run-lean-flatten-conformance.py'
       - 'tests/conformance/flatten/cases.json'
+      - 'tests/conformance/flatten_wire/**'
       - 'tests/conformance/expression_templates/**'
       - 'tests/conformance/reactions/**'
       - 'tests/conformance/mount_element_type/**'
@@ -137,6 +138,7 @@ on:
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'scripts/run-lean-flatten-conformance.py'
       - 'tests/conformance/flatten/cases.json'
+      - 'tests/conformance/flatten_wire/**'
       - 'tests/conformance/expression_templates/**'
       - 'tests/conformance/reactions/**'
       - 'tests/conformance/mount_element_type/**'
@@ -395,15 +397,17 @@ jobs:
     - name: Score the mount loader on working precision across mounts
       run: python3 formal/scripts/test_mount_element_type.py
 
-    - name: Check scalar flattening conformance
+    - name: Check flattening conformance
       run: python3 scripts/run-lean-flatten-conformance.py
 
     - name: Score the flattener on operator_compose merge outcomes
       run: python3 formal/scripts/test_operator_compose_merge.py
 
-    - name: Check initialization reachability on shared dependencies
+    - name: Check initialization reachability, region covers and lifts
       working-directory: formal
-      run: lake env lean scripts/test_initialization_reachability.lean
+      run: |
+        lake env lean scripts/test_initialization_reachability.lean
+        lake env lean scripts/test_flatten_arrays.lean
 
     - name: Score the flattener on coupling libraries and coupling_import
       run: python3 formal/scripts/test_coupling_libraries.py

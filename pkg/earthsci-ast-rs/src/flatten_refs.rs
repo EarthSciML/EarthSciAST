@@ -49,6 +49,10 @@ pub(crate) struct ComponentRefs {
     /// field scopes it (only when it names a local of the site), as the
     /// expansion would have it.
     pub(crate) literal: HashMap<String, HashSet<String>>,
+    /// Per definition, the names its body reads where only an index set or a
+    /// loop symbol can stand undeclared ([`symbol_positions`]): a name of
+    /// the site bound to one, and not declared there, is that symbol.
+    pub(crate) symbols: HashMap<String, HashSet<String>>,
 }
 
 impl ComponentRefs {
@@ -58,6 +62,7 @@ impl ComponentRefs {
             && self.rename.is_empty()
             && self.captures.is_empty()
             && self.literal.is_empty()
+            && self.symbols.is_empty()
     }
 
     /// `node`, a reference, binding each parameter its definition gained to
@@ -137,6 +142,9 @@ pub(crate) fn prepare(file: &EsmFile) -> FlatRegistry {
             continue;
         };
         let (closed, added) = crate::flatten::close_template_bodies(&without_private_keys(obj));
+        // From the closed bodies: a body passes a callee's free names on as
+        // bindings only once it is closed.
+        let symbols = symbol_positions(&crate::operator_refs::OperatorRegistry::from_json(&closed));
         blocks.push((cname.to_string(), closed));
         let typed = crate::operator_refs::OperatorRegistry::from_json(obj);
         let captures = transitive_captures(&typed);
@@ -148,6 +156,7 @@ pub(crate) fn prepare(file: &EsmFile) -> FlatRegistry {
                 rename: HashMap::new(),
                 captures,
                 literal,
+                symbols,
             },
         );
         paths.push((compkey.clone(), cname.to_string()));
@@ -263,6 +272,82 @@ fn field_params(reg: &crate::operator_refs::OperatorRegistry) -> HashMap<String,
             (!ps.is_empty()).then(|| (n.clone(), ps))
         })
         .collect()
+}
+
+/// Call `f` on every bare name `e` reads.
+pub(crate) fn for_each_bare_name<'a>(e: &'a Expr, f: &mut impl FnMut(&'a str)) {
+    match e {
+        Expr::Variable(name) if !name.contains('.') => f(name),
+        Expr::Operator(node) => node.for_each_child(&mut |c| for_each_bare_name(c, f)),
+        _ => {}
+    }
+}
+
+/// Call `f` on every name `node` itself reads where only an index set or a
+/// loop symbol can stand undeclared (esm-libraries-spec §4.7.5 step 2): the
+/// subscripts of an `index`, the names in a `faq`'s `args`, and what a
+/// reference binds to a name its definition's body reads there (`symbols`).
+pub(crate) fn for_each_symbol_position<'a>(
+    node: &'a ExpressionNode,
+    symbols: &HashMap<String, HashSet<String>>,
+    f: &mut impl FnMut(&'a str),
+) {
+    if node.op == "index" {
+        for subscript in node.args.iter().skip(1) {
+            for_each_bare_name(subscript, f);
+        }
+    } else if crate::faq::is_faq_op(&node.op) {
+        for arg in &node.args {
+            if let Expr::Variable(name) = arg {
+                f(name);
+            }
+        }
+    } else if node.op == APPLY_OP
+        && let Some(positions) = node.name.as_ref().and_then(|n| symbols.get(n))
+        && let Some(bindings) = &node.bindings
+    {
+        for value in positions.iter().filter_map(|p| bindings.get(p)) {
+            for_each_bare_name(value, f);
+        }
+    }
+}
+
+/// Per definition of `reg`, the names its body reads at a symbol position
+/// ([`for_each_symbol_position`]) or in a `join` key, through the references
+/// the body makes.
+fn symbol_positions(
+    reg: &crate::operator_refs::OperatorRegistry,
+) -> HashMap<String, HashSet<String>> {
+    fn collect(e: &Expr, symbols: &HashMap<String, HashSet<String>>, out: &mut HashSet<String>) {
+        if let Expr::Operator(node) = e {
+            for_each_symbol_position(node, symbols, &mut |n| {
+                out.insert(n.to_string());
+            });
+            // A `join` key may name an index set too (CONFORMANCE_SPEC §5.5.6).
+            for clause in node.join.iter().flatten() {
+                out.extend(clause.on.iter().flatten().cloned());
+            }
+            node.for_each_child(&mut |c| collect(c, symbols, out));
+        }
+    }
+    // A body's positions depend on those of the definitions it references, so
+    // repeat until none grows. References form no cycle, and nest shallowly.
+    let mut symbols: HashMap<String, HashSet<String>> = HashMap::new();
+    loop {
+        let mut grew = false;
+        for (name, def) in reg.iter() {
+            let Some(body) = &def.body else { continue };
+            let mut out = HashSet::new();
+            collect(body, &symbols, &mut out);
+            if out.len() > symbols.get(name).map_or(0, HashSet::len) {
+                symbols.insert(name.clone(), out);
+                grew = true;
+            }
+        }
+        if !grew {
+            return symbols;
+        }
+    }
 }
 
 /// `e` with every reference renamed through `rename` (old name to new),
