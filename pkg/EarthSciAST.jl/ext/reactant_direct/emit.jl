@@ -67,10 +67,9 @@ end
 # table — is written once here.
 #
 # The lane-batched surface (batch.jl) walks a different node type
-# (`_OopBatchNode`, whose literals and loop counters vary per lane) and
-# recognises neither the count nor the computed-subscript read, so it keeps its
-# own walk; it shares the fold, the operator table and the host const-fold's
-# operator set.
+# (`_OopBatchNode`, whose literals and loop counters vary per lane), so it keeps
+# its own walk; it shares the fold, the operator table, the host const-fold's
+# operator set, the count recognisers and the computed-subscript read.
 
 abstract type _DEFrame end
 
@@ -159,12 +158,20 @@ function _de_walk(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     return v
 end
 
-# Host comparisons in a Float32 fragment must round their operands just as
-# the emitted comparisons do. Logical combinations of these flags are exact.
-function _de_host_guard32(nd::_E._Node)::Bool
+# These arithmetic ops use the same Float32 rounding and fold order in
+# `_de_host_op` and in the emitter. Other ops may differ across backends.
+function _de_guard_operand32(nd::Union{_E._Node, _E._OopBatchNode})::Bool
+    # A lane-batched table read keeps its subscripts in `nodes`, not `children`.
+    isempty(nd.children) && return nd.kind !== _E._NK_CONST_GATHER
+    return nd.kind === _E._NK_OP && nd.op in (:+, :-, :neg, :*, :/, :floor, :ceil) &&
+        all(_de_guard_operand32, nd.children)
+end
+
+# Logical combinations of comparison flags are exact.
+function _de_host_guard32(nd::Union{_E._Node, _E._OopBatchNode})::Bool
     nd.kind === _E._NK_OP || return false
     if haskey(_DE_COMPARE, nd.op)
-        return all(ch -> isempty(ch.children) || _de_integral_subscript(ch), nd.children)
+        return all(ch -> _de_guard_operand32(ch) || _de_integral_subscript(ch), nd.children)
     end
     return nd.op in (:and, :or, :not) && all(_de_host_guard32, nd.children)
 end
@@ -257,7 +264,8 @@ end
 _de_kindname(k::UInt8) = _E._node_kind_name(k)
 
 function _de_contraction_loop(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
-    cnt = ctx.opts.count_fold && ctx.precision === Float64 ? _de_count_loop(ctx, nd) : nothing
+    cnt = ctx.opts.count_fold && ctx.precision === Float64 ?
+        _de_count_loop(ctx, nd, x -> _de_scalar_keyval(ctx, x)) : nothing
     cnt === nothing ||
         return _de_emit_count(ctx, cnt, _de_walk(ctx, fr, cnt.query))
     if fr isa _DEScalarFrame

@@ -195,6 +195,7 @@ const GROUPS = [
         "data_output_test.jl",
         "provider_selection_test.jl",
         "esio_document_cadence_test.jl",
+        "provider_sample_times_test.jl",
         "unit_conversion_test.jl",
         "loader_ingest_and_select_test.jl",
         "data_source_url_conformance_test.jl",

@@ -88,7 +88,13 @@ pub const SCALING_FIXTURES: &[(&str, u64, &str)] = &[
     scaling_fixture!("suffix_scan", 100),
     scaling_fixture!("suffix_scan", 1000),
     scaling_fixture!("ragged_contraction", 100),
-    scaling_fixture!("ragged_contraction", 1000),
+    // The per-cell oracle revisits the mesh for each output. Keep two
+    // permuted periodic meshes with 5–7 neighbours per cell.
+    (
+        "ragged_contraction",
+        225,
+        include_str!("ragged_contraction_N225.esm"),
+    ),
     scaling_fixture!("makearray_nested_sum", 100),
     scaling_fixture!("makearray_nested_sum", 1000),
     scaling_fixture!("band_transpose", 100),

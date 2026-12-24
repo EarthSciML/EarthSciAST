@@ -6965,10 +6965,8 @@ pub(crate) fn referenced_names(
     let mut bound = HashSet::new();
     let mut definition_names = HashSet::new();
     crate::binders::for_each_distinct_expr(expr, &mut |expr| match expr {
-        crate::Expr::Variable(name) => {
-            if !names.contains(name) {
-                names.insert(name.clone());
-            }
+        crate::Expr::Variable(name) if !names.contains(name) => {
+            names.insert(name.clone());
         }
         crate::Expr::Operator(node) => {
             node.for_each_binder(Binders::ALL, |n| {

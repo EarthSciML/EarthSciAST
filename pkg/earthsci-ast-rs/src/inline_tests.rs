@@ -2769,6 +2769,10 @@ impl crate::provider::DataProvider for Measured {
         self.inner.refresh_times()
     }
 
+    fn sample_times(&self, t: f64) -> Result<Vec<f64>, crate::provider::ProviderError> {
+        self.inner.sample_times(t)
+    }
+
     fn supports_selection(&self) -> bool {
         self.inner.supports_selection()
     }
