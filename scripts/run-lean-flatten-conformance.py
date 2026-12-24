@@ -820,6 +820,7 @@ EVENTS = "events are not modelled in the flattener"
 HANDLER = "a registered update handler is outside the document"
 UNSCORED_CASES = {
     "advanced_coupling": ("unlowered_operator", UNLOWERED),
+    "axis_shares_a_variable_name": ("unlowered_operator", UNLOWERED),
     "chained_operator_compose": ("unlowered_operator", UNLOWERED),
     "complete_coupling_types": ("unlowered_operator", UNLOWERED),
     "coupled_atmospheric_system": ("unlowered_operator", UNLOWERED),

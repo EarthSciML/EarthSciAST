@@ -9485,6 +9485,179 @@
       "lifted_shapes": {}
     },
     {
+      "id": "axis_shares_a_variable_name",
+      "tier": "coordinates",
+      "fixture": "conformance/flatten/fixtures/axis_shares_a_variable_name.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t",
+        "z",
+        "y"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "A.y",
+          "role": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.z",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "A.written",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.own",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.called",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.both",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": "A.written",
+          "rhs": {"op": "partial", "args": ["A.y"], "wrt": "z"},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "partial", "args": ["A.y"], "wrt": "z"},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.own",
+          "rhs": {"op": "partial", "args": ["A.y"], "wrt": "y"},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "partial", "args": ["A.y"], "wrt": "y"},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.called",
+          "rhs": {"op": "partial", "args": ["A.y"], "wrt": "z"},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "partial", "args": ["A.y"], "wrt": "z"},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.both",
+          "rhs": {"op": "partial", "args": ["A.y"], "wrt": "y"},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "partial", "args": ["A.y"], "wrt": "y"},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "slope_along",
+        "own_slope"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "empty_shape_is_scalar",
       "tier": "shapes",
       "fixture": "conformance/flatten/fixtures/empty_shape_is_scalar.esm",

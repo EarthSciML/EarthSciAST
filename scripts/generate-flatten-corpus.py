@@ -444,6 +444,7 @@ CASES: list[tuple[str, str, str]] = [
         (tier, name, f"conformance/flatten/fixtures/{name}.esm")
         for tier, name in (
             ("coordinates", "coordinates_stay_bare"),
+            ("coordinates", "axis_shares_a_variable_name"),
             ("shapes", "empty_shape_is_scalar"),
             ("loop_symbols", "indexed_definition_loop_symbols"),
             ("loop_symbols", "definition_binds_its_argument"),

@@ -4682,25 +4682,9 @@ impl<'a> Namespacer<'a> {
         // and so keeps every structural and metadata field.
         let mut out = node.map_children(&mut |c| self.scoped(c, child));
 
-        // `wrt` is a differentiation-variable *string*, not a child `Expr`.
-        // A SPATIAL `wrt` names a document-scoped AXIS (esm-libraries-spec
-        // §4.7.6 harvests it as an independent variable), so it is prefixed
-        // only when it names one of this component's own locals — the same
-        // rule `namespace_join_names` applies to a plain string that may be a
-        // document-scoped index set.
-        let child_bound = &self.scopes[child];
-        out.wrt = node.wrt.as_ref().map(|w| {
-            if w.contains('.')
-                || w == "t"
-                || w == VAR_PLACEHOLDER
-                || child_bound.contains(w)
-                || !locals.contains(w)
-            {
-                w.clone()
-            } else {
-                format!("{system_name}.{w}")
-            }
-        });
+        // `wrt`, `dim` and an `integral`'s `var` name axes, not variables, so
+        // they stay as written (esm-spec §4.7 "Transitivity").
+        //
         // `join` carries variable references as plain strings (§5.5.6); the
         // names inside it follow the registry they resolve against. The
         // binder set is THIS node's own loop symbols, not the enclosing
@@ -4715,18 +4699,18 @@ impl<'a> Namespacer<'a> {
             }
         }
         // A bare name bound to a parameter the body spells only in a scalar
-        // field is scoped as that field scopes it: only a `wrt` naming a local
-        // of this site takes the prefix (an axis name, `t`, stays as written).
+        // field stays as written: it names an axis or an index set there. One
+        // bound to a parameter nothing reads takes the prefix of a local.
         if out.op == crate::operator_refs::APPLY_OP
             && let Some(lit) = refs
                 .zip(node.name.as_ref())
                 .and_then(|(r, n)| r.literal.get(n))
             && let (Some(ob), Some(b)) = (node.bindings.as_ref(), out.bindings.as_mut())
         {
-            for (p, as_written) in lit {
+            for (p, spelled) in lit {
                 if let Some(Expr::Variable(v)) = ob.get(p)
                     && !v.contains('.')
-                    && (*as_written || !locals.contains(v))
+                    && (*spelled || !locals.contains(v))
                 {
                     b.insert(p.clone(), Expr::Variable(v.clone()));
                 }
