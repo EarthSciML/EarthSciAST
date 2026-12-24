@@ -821,7 +821,7 @@ struct Rewriter<'a> {
     rule: String,
     /// The hoisted non-state reads of the pre-gather plan, each replaced
     /// by a read of its lane buffer.
-    gathers: Vec<Expr>,
+    gathers: Reads,
     /// The instances the rules' operator references name (esm-spec §9.6.4).
     ops: &'a Instances,
     /// Lane-relevant parameters of the reference body being rewritten.
@@ -836,7 +836,10 @@ struct Rewriter<'a> {
     const_scope: &'a crate::simulate_array::ConstArrayScope,
     /// Reads the gather program makes only to raise where the whole domain
     /// does ([`Rewriter::read_ahead`]).
-    checks: Vec<Expr>,
+    checks: Reads,
+    /// The cells the values of the makearray being read may still be evaluated
+    /// at to prove their reads in range.
+    region_cells: std::cell::Cell<usize>,
     /// How many region lookups the rewrite has made, to name their literals.
     lookups: usize,
     /// The bounds of the hoisted reads whose values are known.
@@ -869,6 +872,111 @@ struct LaneReference {
 
 /// How deep references may nest before the lane rewrite gives up.
 const MAX_LANE_REFERENCE_DEPTH: usize = 64;
+
+/// Different reads in the order they were added, found by a hash of their
+/// structure, so adding one does not compare it with all the others.
+#[derive(Default)]
+struct Reads {
+    list: Vec<Expr>,
+    /// Positions in `list`. One past a [`truncate`](Reads::truncate) may hold
+    /// another read, so a position counts only if the read there is equal.
+    by_hash: FxHashMap<u64, Vec<usize>>,
+    /// The hash of each literal array met, by the address of its node (held
+    /// here, so no other node takes the address). Reads that share a table hash
+    /// it once.
+    literals: FxHashMap<usize, (Arc<ExpressionNode>, u64)>,
+    /// How many reads were compared.
+    #[cfg(test)]
+    compared: usize,
+}
+
+impl Reads {
+    fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    fn truncate(&mut self, n: usize) {
+        self.list.truncate(n);
+    }
+
+    fn position(&mut self, read: &Expr) -> Option<usize> {
+        let hash = self.hash(read);
+        self.find(hash, read)
+    }
+
+    /// The position of `read`, added if it is new.
+    fn add(&mut self, read: Expr) -> usize {
+        let hash = self.hash(&read);
+        if let Some(k) = self.find(hash, &read) {
+            return k;
+        }
+        let k = self.list.len();
+        self.list.push(read);
+        self.by_hash.entry(hash).or_default().push(k);
+        k
+    }
+
+    fn find(&mut self, hash: u64, read: &Expr) -> Option<usize> {
+        let held = self.by_hash.get(&hash)?;
+        #[cfg(test)]
+        {
+            self.compared += held.len();
+        }
+        (held.iter().copied()).find(|&k| self.list.get(k) == Some(read))
+    }
+
+    /// The same for equal reads. Fields that seldom tell two reads apart are
+    /// left out.
+    fn hash(&mut self, e: &Expr) -> u64 {
+        use std::hash::{Hash, Hasher};
+        // Zeros of either sign are equal.
+        let bits = |x: f64| (x + 0.0).to_bits();
+        let mut h = rustc_hash::FxHasher::default();
+        let n = match e {
+            Expr::Integer(i) => {
+                (0u8, i).hash(&mut h);
+                return h.finish();
+            }
+            Expr::Number(x) => {
+                (1u8, bits(*x)).hash(&mut h);
+                return h.finish();
+            }
+            Expr::Variable(v) => {
+                (2u8, v).hash(&mut h);
+                return h.finish();
+            }
+            Expr::Operator(n) => n,
+        };
+        let at = Arc::as_ptr(n) as usize;
+        if let Some((_, known)) = self.literals.get(&at) {
+            return *known;
+        }
+        (3u8, &n.op, &n.name).hash(&mut h);
+        for a in n.args.iter().chain(n.expr.as_deref()) {
+            self.hash(a).hash(&mut h);
+        }
+        if let Some(b) = &n.bindings {
+            // In no order.
+            let mut all = 0u64;
+            for (k, a) in b {
+                let mut one = rustc_hash::FxHasher::default();
+                (k, self.hash(a)).hash(&mut one);
+                all = all.wrapping_add(one.finish());
+            }
+            all.hash(&mut h);
+        }
+        if let Some(v) = &n.value {
+            if let Some(a) = v.array() {
+                a.shape().hash(&mut h);
+                for &x in a.iter() {
+                    bits(x).hash(&mut h);
+                }
+            }
+            self.literals.insert(at, (Arc::clone(n), h.finish()));
+        }
+        h.finish()
+    }
+}
 
 /// The symbols in force while rewriting: the original output symbols that
 /// run along a lane set (each mapped to that set), every other symbol, and
@@ -1422,13 +1530,7 @@ impl Rewriter<'_> {
         if sc.in_place || !self.by_cell(&read, sc) {
             return read;
         }
-        let k = match self.gathers.iter().position(|g| *g == read) {
-            Some(k) => k,
-            None => {
-                self.gathers.push(read);
-                self.gathers.len() - 1
-            }
-        };
+        let k = self.gathers.add(read);
         lane_index(&input_var(k), self.lane)
     }
 
@@ -2822,14 +2924,15 @@ fn rewrite(
         capacity,
         lane: &lane,
         rule: String::new(),
-        gathers: Vec::new(),
+        gathers: Reads::default(),
         ops: &compiled.operators,
         frame: None,
         depth: 0,
         defs: Vec::new(),
         references: HashMap::new(),
         const_scope: &compiled.const_scope,
-        checks: Vec::new(),
+        checks: Reads::default(),
+        region_cells: std::cell::Cell::new(regions::REGION_CELLS_MAX),
         lookups: 0,
         input_ranges: Vec::new(),
     };
@@ -3076,15 +3179,13 @@ fn rewrite(
         });
     }
     let mut gathers = rw.gathers;
-    for c in rw.checks {
-        if !gathers.contains(&c) {
-            gathers.push(c);
-        }
+    for c in rw.checks.list {
+        gathers.add(c);
     }
     Ok(Rewritten {
         rhs,
         observed,
-        gathers,
+        gathers: gathers.list,
         input_ranges: rw.input_ranges,
         defs: rw.defs,
         lane,

@@ -59,6 +59,11 @@ const NESTED_BOXES_MAX: usize = 4096;
 /// The most cells a subscript is evaluated at to prove a read in range.
 const SUBSCRIPT_CELLS_MAX: usize = 1 << 16;
 
+/// The most cells the subscripts of a makearray's values are evaluated at, all
+/// together: regions that overlap share no evaluation, so without a limit
+/// they would take the sum of the regions' sizes. A read past it is not proven.
+pub(super) const REGION_CELLS_MAX: usize = 16 * SUBSCRIPT_CELLS_MAX;
+
 /// One region at whose cells a scope is evaluated.
 #[derive(Clone, Default, Debug)]
 pub(super) struct RegionBox {
@@ -314,12 +319,23 @@ struct Owners {
     cuts: Vec<Vec<i64>>,
     /// The 1-based position of the last region that holds each box, 0 for
     /// none; row-major over the intervals.
-    owner: Vec<usize>,
+    owner: Vec<u32>,
     /// Whether a later region holds one of a region's boxes too.
     covered: Vec<bool>,
 }
 
 /// The owners of the boxes that `regions` cut the cells `coords` into.
+///
+/// Each axis of `K` intervals has a binary tree over them: node `i` holds the
+/// nodes `2i` and `2i + 1`, and interval `k` (from 0) is node `K + k`. A region
+/// is written, in order, to the boxes of nodes that make it up, at most
+/// `2 log2(K)` nodes an axis (one where `K` is 1) and no more than it has
+/// intervals. The latest
+/// region of a node is then handed down to the nodes it holds, one axis at a
+/// time. So, however `R` regions overlap, a table of `N` entries over `D` axes
+/// takes at most `R (2 log2(K))^D` writes and `2^(D + 1) N` visits, and
+/// [`covered`](Owners::covered) one more look at each entry. `N` is at most the
+/// number of cells the lookup stands for.
 fn region_owners(regions: &[Bounded], coords: &[(i64, i64)]) -> Owners {
     let cuts: Vec<Vec<i64>> = coords
         .iter()
@@ -338,37 +354,87 @@ fn region_owners(regions: &[Bounded], coords: &[(i64, i64)]) -> Owners {
             at
         })
         .collect();
-    let mut owner = vec![0usize; cuts.iter().map(Vec::len).product()];
-    let mut covered = vec![false; regions.len()];
+    // The intervals of axis `d` a region holds.
+    let held = |b: &[[i64; 2]], d: usize| {
+        let (lo, hi) = (b[d][0].max(coords[d].0), b[d][1].min(coords[d].1));
+        if lo > hi {
+            return 0..0;
+        }
+        interval(&cuts[d], lo)..interval(&cuts[d], hi) + 1
+    };
+    let mut owner = vec![0u32; cuts.iter().map(|c| 2 * c.len() - 1).product()];
     let mut boxes: Vec<usize> = Vec::new();
     for (r, (b, _)) in regions.iter().enumerate() {
-        // The boxes of intervals the region holds, one axis at a time.
+        // The boxes of nodes that make the region up, one axis at a time.
         boxes.clear();
         boxes.push(0);
         for (d, cut) in cuts.iter().enumerate() {
-            let (lo, hi) = (b[d][0].max(coords[d].0), b[d][1].min(coords[d].1));
-            let held = if lo > hi {
-                0..0
-            } else {
-                interval(cut, lo)..interval(cut, hi) + 1
-            };
+            let nodes = tree_nodes(held(b, d), cut.len());
             boxes = boxes
                 .iter()
-                .flat_map(|&i| held.clone().map(move |k| i * cut.len() + k))
+                .flat_map(|&i| nodes.iter().map(move |k| i * (2 * cut.len() - 1) + k - 1))
                 .collect();
         }
+        count_steps(boxes.len());
         for &i in &boxes {
-            if let Some(under) = owner[i].checked_sub(1) {
-                covered[under] = true;
-            }
-            owner[i] = r + 1;
+            owner[i] = r as u32 + 1;
         }
     }
+    // Along axis `d`, the ones before it hold their intervals alone, and
+    // `inner` entries a node lie along the ones after it.
+    let mut outer = 1;
+    for (d, cut) in cuts.iter().enumerate() {
+        let k = cut.len();
+        let inner: usize = cuts[d + 1..].iter().map(|c| 2 * c.len() - 1).product();
+        count_steps(owner.len());
+        let mut intervals = Vec::with_capacity(outer * k * inner);
+        for tree in owner.chunks_exact_mut((2 * k - 1) * inner) {
+            for node in 2..2 * k {
+                let (above, below) = tree.split_at_mut((node - 1) * inner);
+                let above = &above[(node / 2 - 1) * inner..][..inner];
+                for (x, &up) in below[..inner].iter_mut().zip(above) {
+                    *x = (*x).max(up);
+                }
+            }
+            intervals.extend_from_slice(&tree[(k - 1) * inner..]);
+        }
+        owner = intervals;
+        outer *= k;
+    }
+    // A region owned all its boxes when it was written, and has lost one if it
+    // now owns fewer.
+    count_steps(owner.len());
+    let mut owned = vec![0usize; regions.len() + 1];
+    for &r in &owner {
+        owned[r as usize] += 1;
+    }
+    let covered = (regions.iter().zip(&owned[1..]))
+        .map(|((b, _), &owned)| owned < (0..cuts.len()).map(|d| held(b, d).len()).product())
+        .collect();
     Owners {
         cuts,
         owner,
         covered,
     }
+}
+
+/// The fewest nodes (from 1) of the tree over `k` intervals that make up the
+/// intervals `held`.
+fn tree_nodes(held: std::ops::Range<usize>, k: usize) -> Vec<usize> {
+    let (mut a, mut b) = (held.start + k, held.end + k);
+    let mut nodes = Vec::new();
+    while a < b {
+        if a % 2 == 1 {
+            nodes.push(a);
+            a += 1;
+        }
+        if b % 2 == 1 {
+            b -= 1;
+            nodes.push(b);
+        }
+        (a, b) = (a / 2, b / 2);
+    }
+    nodes
 }
 
 /// The interval of `cut` that holds the coordinate `x`, from 0.
@@ -610,6 +676,9 @@ impl Rewriter<'_> {
         sc: &LScope,
     ) -> RResult<Expr> {
         let refused_here = |rule: &str, why: String| refused(format!("lane: rule `{rule}` {why}"));
+        if sc.within.is_empty() {
+            self.region_cells.set(REGION_CELLS_MAX);
+        }
         let sub_names = subscript_names(subs);
         let reader = ValueRead {
             subs,
@@ -745,7 +814,7 @@ impl Rewriter<'_> {
         }
         let mut taken = vec![false; regions.len() + 1];
         for &r in &owner {
-            taken[r] = true;
+            taken[r as usize] = true;
         }
         // A region no cell takes its value from is still evaluated over the
         // whole domain, so a read of it that leaves its array raises.
@@ -788,10 +857,10 @@ impl Rewriter<'_> {
             }
         }
         firsts.push(next);
-        let numbers: Vec<f64> = owner.iter().map(|&r| number[r]).collect();
+        let numbers: Vec<f64> = owner.iter().map(|&r| number[r as usize]).collect();
         let raw = lookup(&numbers, &cuts, &axes);
         let region = self.hoist(raw.clone(), sc);
-        if let Some(k) = self.gathers.iter().position(|g| *g == raw) {
+        if let Some(k) = self.gathers.position(&raw) {
             self.input_ranges.push((k, (1.0, (next - 1) as f64)));
         }
         let many = forms.len() > BRANCHES_PER_LANE * self.capacity as usize;
@@ -1114,9 +1183,7 @@ impl Rewriter<'_> {
                 let member = all_of(b.member.clone());
                 check = op_node("ifelse", vec![member, check, Expr::Number(0.0)]);
             }
-            if !self.checks.contains(&check) {
-                self.checks.push(check);
-            }
+            self.checks.add(check);
         }
         Ok(if stays {
             Ahead::Never
@@ -1351,6 +1418,13 @@ impl Cells<'_, '_> {
         if count > SUBSCRIPT_CELLS_MAX {
             return false;
         }
+        if !self.sc.within.is_empty() {
+            let Some(left) = self.rw.region_cells.get().checked_sub(count) else {
+                return false;
+            };
+            self.rw.region_cells.set(left);
+        }
+        count_steps(count);
         let mut at: Vec<i64> = ranges.iter().map(|r| r.0).collect();
         loop {
             let inside = self
@@ -1590,6 +1664,18 @@ pub(super) fn membership(
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Table entries [`region_owners`] wrote or looked at, and cells
+    /// [`Cells::each_inside`] evaluated.
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_steps(_n: usize) {
+    #[cfg(test)]
+    STEPS.with(|s| s.set(s.get() + _n));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::simulate_array::tape::Instr;
@@ -1617,7 +1703,7 @@ mod tests {
             regions
                 .iter()
                 .rposition(|(b, _)| b[0][0] <= x && x <= b[0][1] && b[1][0] <= y && y <= b[1][1])
-                .map_or(0, |r| r + 1)
+                .map_or(0, |r| r as u32 + 1)
         };
         for x in [1, 2, 299, 300, 400, 401, 1000] {
             for y in [1, 499, 500, 1000] {
@@ -1625,6 +1711,241 @@ mod tests {
                 assert_eq!(o.owner[2 * i + j], last(x, y), "({x}, {y})");
             }
         }
+    }
+
+    type Bounds = Vec<[i64; 2]>;
+
+    /// The table of [`region_owners`], filled by writing every region over
+    /// all of its boxes, and the entries that writes.
+    fn painted(regions: &[Bounded], coords: &[(i64, i64)], cuts: &[Vec<i64>]) -> (Owners, usize) {
+        let shape: Vec<usize> = cuts.iter().map(Vec::len).collect();
+        let mut owner = vec![0u32; shape.iter().product()];
+        let mut covered = vec![false; regions.len()];
+        let mut steps = 0;
+        for (r, (b, _)) in regions.iter().enumerate() {
+            let mut boxes = vec![0];
+            for (d, cut) in cuts.iter().enumerate() {
+                let held: Vec<usize> = (0..cut.len())
+                    .filter(|&k| {
+                        let last = cut.get(k + 1).map_or(coords[d].1, |next| next - 1);
+                        b[d][0] <= cut[k] && last <= b[d][1]
+                    })
+                    .collect();
+                boxes = (boxes.iter())
+                    .flat_map(|i| held.iter().map(move |k| i * cut.len() + k))
+                    .collect();
+            }
+            steps += boxes.len();
+            for i in boxes {
+                if owner[i] > 0 {
+                    covered[owner[i] as usize - 1] = true;
+                }
+                owner[i] = r as u32 + 1;
+            }
+        }
+        let cuts = cuts.to_vec();
+        (
+            Owners {
+                cuts,
+                owner,
+                covered,
+            },
+            steps,
+        )
+    }
+
+    /// The owners of `regions`, the same as those of [`painted`], with the
+    /// steps of each.
+    fn owners_and_steps(regions: &[Bounds], coords: &[(i64, i64)]) -> (Owners, usize, usize) {
+        let value = Expr::Integer(0);
+        let regions: Vec<Bounded> = regions.iter().map(|b| (b.clone(), &value)).collect();
+        STEPS.set(0);
+        let got = region_owners(&regions, coords);
+        let steps = STEPS.take();
+        let (want, painting) = painted(&regions, coords, &got.cuts);
+        assert!(got.owner == want.owner, "{coords:?}: other owners");
+        assert!(got.covered == want.covered, "{coords:?}: other covered");
+        (got, steps, painting)
+    }
+
+    /// Finding each cell's region takes a constant number of steps per table
+    /// entry and region, however the regions overlap in 1, 2 or 3 dimensions.
+    /// Writing each region over its boxes takes the sum of their sizes.
+    #[test]
+    fn finding_each_cells_region_is_linear_work() {
+        for (dims, m) in [(1usize, 512i64), (2, 64), (3, 16)] {
+            let cube = |lo: i64, hi: i64| vec![[lo, hi]; dims];
+            let corners: Vec<Vec<i64>> = (0..m.pow(dims as u32))
+                .map(|i| (0..dims as u32).map(|d| i / m.pow(d) % m + 1).collect())
+                .collect();
+            let nested = (1..=m).map(|i| cube(1, m - i + 1)).collect();
+            let staggered = (1..=m).map(|i| cube(i, m.min(i + m / 2))).collect();
+            let overrides = std::iter::once(cube(1, m))
+                .chain((corners.iter()).map(|c| c.iter().map(|&x| [x, x]).collect()))
+                .collect();
+            // Region (i, j) is [1, i] x [1, j], the largest first: each gives
+            // one cell its value.
+            let prefixes = (corners.iter().rev())
+                .map(|c| c.iter().map(|&x| [1, x]).collect())
+                .collect();
+            let layouts: [(&str, Vec<Bounds>, bool); 4] = [
+                ("nested", nested, true),
+                ("staggered", staggered, true),
+                ("default and overrides", overrides, false),
+                ("prefixes", prefixes, true),
+            ];
+            for (name, regions, overlap) in layouts {
+                let (o, steps, painting) = owners_and_steps(&regions, &vec![(1, m); dims]);
+                let limit = 16 * (o.owner.len() + regions.len());
+                let at = format!("{name}, {dims}-D: {steps} steps, {painting} painting, {limit}");
+                println!("{at}");
+                assert!(steps <= limit, "{at}");
+                // The layouts whose regions overlap more than that, at these
+                // sizes.
+                if overlap && (dims == 1 || name == "prefixes") {
+                    assert!(painting > limit, "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_regions_have_the_owners_of_painting() {
+        // A fixed sequence (a linear congruential generator).
+        let mut seed = 1u64;
+        let mut below = |n: i64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as i64 % n
+        };
+        let mut covered = [0; 2];
+        for layout in 0..600 {
+            let dims = 1 + layout % 3;
+            let coords: Vec<(i64, i64)> = (0..dims)
+                .map(|_| {
+                    let first = below(5) - 2;
+                    (first, first + below(12))
+                })
+                .collect();
+            let regions: Vec<Bounds> = (0..below(20))
+                .map(|_| {
+                    // Some reach past the cells, or miss them.
+                    (coords.iter())
+                        .map(|&(first, last)| {
+                            let lo = first - 3 + below(last - first + 6);
+                            [lo, lo + below(last - first + 4)]
+                        })
+                        .collect()
+                })
+                .collect();
+            let (o, ..) = owners_and_steps(&regions, &coords);
+            for c in o.covered {
+                covered[usize::from(c)] += 1;
+            }
+        }
+        assert!(covered.iter().all(|&n| n > 1000), "{covered:?}");
+    }
+
+    /// Proving the reads of overlapping regions in range takes a limited number
+    /// of evaluations, not the sum of the regions' sizes.
+    #[test]
+    fn proving_overlapping_reads_in_range_is_limited() {
+        let n = 3000;
+        let regions: Vec<_> = (1..n).map(|k| json!([[1, n - k]])).collect();
+        // Element 2 floor(p / 2) + 1 of `q`: past its end at cell n alone, and
+        // no bound of its form says so.
+        let half = json!({"op": "floor", "args": [{"op": "/", "args": ["p", 2]}]});
+        let at = json!({"op": "+", "args": [{"op": "+", "args": [half, half]}, 1]});
+        let values: Vec<_> = (1..n)
+            .map(|k| {
+                json!({"op": "faq", "args": [], "output_idx": ["p"], "ranges": {"p": [1, n - k]},
+                    "expr": {"op": "*", "args": [k, {"op": "index", "args": ["q", at]}]}})
+            })
+            .collect();
+        STEPS.set(0);
+        let doc = line_doc(
+            n as usize,
+            json!({"q": {"type": "parameter", "shape": ["x"], "default": vec![1.5; n as usize]}}),
+            json!(regions),
+            json!(values),
+        );
+        line_lanes(&doc);
+        let steps = STEPS.take();
+        let sizes = (n * (n - 1) / 2) as usize;
+        assert!(sizes > 2 * REGION_CELLS_MAX);
+        assert!(
+            steps > n as usize && steps <= REGION_CELLS_MAX + 32 * 2 * n as usize,
+            "{steps} steps, {sizes} cells in all regions"
+        );
+    }
+
+    /// Equal reads are one read, and finding that out compares a read with its
+    /// equals alone.
+    #[test]
+    fn a_read_is_found_without_comparing_it_with_the_others() {
+        let numbers = table(&[1000], (0..1000).map(f64::from).collect());
+        let read = |k: i64, x: f64| {
+            let place = op_node("+", vec![Expr::Variable("i".into()), Expr::Integer(k)]);
+            let at = read_at(numbers.clone(), vec![place]);
+            read_at(table(&[2], vec![x, k as f64]), vec![at])
+        };
+        let mut reads = Reads::default();
+        for k in 0..1000 {
+            assert_eq!(reads.add(read(k, 0.0)), k as usize);
+        }
+        assert_eq!(reads.compared, 0);
+        for k in 0..1000 {
+            // Of a table of its own; -0.0 equals 0.0.
+            assert_eq!(reads.add(read(k, -0.0)), k as usize);
+        }
+        assert_eq!((reads.len(), reads.compared), (1000, 1000));
+        // Positions given up are used again.
+        reads.truncate(500);
+        assert_eq!(reads.position(&read(700, 0.0)), None);
+        assert_eq!(reads.add(read(700, 0.0)), 500);
+        assert_eq!(reads.position(&read(500, 0.0)), None);
+        assert_eq!(reads.position(&read(700, 0.0)), Some(500));
+        assert_eq!(reads.len(), 501);
+    }
+
+    /// `D(u) = makearray(regions, values)[i]` over `n` cells.
+    fn line_doc(
+        n: usize,
+        mut variables: serde_json::Value,
+        regions: serde_json::Value,
+        values: serde_json::Value,
+    ) -> serde_json::Value {
+        variables["u"] = json!({"type": "unknown", "shape": ["x"], "default": 1.0});
+        json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "line", "authors": ["test"]},
+            "index_sets": {"x": {"kind": "interval", "size": n}},
+            "models": {"M": {"variables": variables, "equations": [{
+                "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                    "ranges": {"i": {"from": "x"}},
+                    "expr": {"op": "index", "args": [
+                        {"op": "makearray", "args": [], "regions": regions, "values": values},
+                        "i"]}}
+            }]}}
+        })
+    }
+
+    fn line_lanes(doc: &serde_json::Value) -> crate::LaneProgram {
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(doc),
+            (0.0, 1.0),
+            crate::ProblemOptions {
+                compiler: Some(crate::Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        let sets = vec!["x".to_string()];
+        (crate::rhs_program(&prob).expect("program"))
+            .lanes(crate::LaneKind::Cells { sets }, 4)
+            .expect("lanes")
     }
 
     #[test]
@@ -1671,7 +1992,7 @@ mod tests {
     #[test]
     fn a_call_runs_the_branches_its_lanes_take() {
         let run = |n: usize| {
-            let mut variables = json!({"u": {"type": "unknown", "shape": ["x"], "default": 1.0}});
+            let mut variables = json!({});
             for k in 1..=n {
                 variables[format!("a{k}")] =
                     json!({"type": "parameter", "shape": ["x"], "default": vec![k as f64; n]});
@@ -1683,32 +2004,7 @@ mod tests {
                         {"op": "index", "args": [format!("a{k}"), k]}, "t"]})
                 })
                 .collect();
-            let doc = json!({
-                "esm": "2.0.0",
-                "metadata": {"name": "branches", "authors": ["test"]},
-                "index_sets": {"x": {"kind": "interval", "size": n}},
-                "models": {"M": {"variables": variables, "equations": [{
-                    "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
-                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
-                        "ranges": {"i": {"from": "x"}},
-                        "expr": {"op": "index", "args": [
-                            {"op": "makearray", "args": [], "regions": regions, "values": values},
-                            "i"]}}
-                }]}}
-            });
-            let prob = crate::esm_problem(
-                crate::ProblemInput::Json(&doc),
-                (0.0, 1.0),
-                crate::ProblemOptions {
-                    compiler: Some(crate::Compiler::Native),
-                    ..Default::default()
-                },
-            )
-            .expect("builds");
-            let sets = vec!["x".to_string()];
-            let lanes = (crate::rhs_program(&prob).expect("program"))
-                .lanes(crate::LaneKind::Cells { sets }, 4)
-                .expect("lanes");
+            let lanes = line_lanes(&line_doc(n, variables, json!(regions), json!(values)));
             // Past the sections run once per parameter vector and forcing.
             let tape = &lanes.inner.prog;
             let instrs = &tape.instrs[(tape.n_const + tape.n_segment) as usize..];
