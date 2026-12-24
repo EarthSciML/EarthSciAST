@@ -390,7 +390,21 @@ pub fn check_forms_beyond_a_column() {
         operators["shifted"] = json!({"params": ["c"], "body": op("+", json!([whole, one]))});
         doc
     };
+    // The definition names its axes in another order than the variable it
+    // defines (esm-spec §4.3.4: aligned by name).
+    let transposed = referenced(
+        faq(
+            json!(["g", "k"]),
+            json!({"g": {"from": "sp"}, "k": {"from": "lev"}}),
+            op(
+                "*",
+                json!(["factor", ix(json!("c"), &[json!("k"), json!("g")])]),
+            ),
+        ),
+        json!("b"),
+    );
     for (label, doc) in [
+        ("a definition with its axes in another order", transposed),
         ("a subscript that is a reference", shifted),
         (
             "a repeated element, read at a literal",
