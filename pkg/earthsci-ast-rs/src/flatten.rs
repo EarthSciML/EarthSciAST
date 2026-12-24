@@ -1756,7 +1756,7 @@ fn lift_elementwise_applications(
     flat: &mut AssembledParts,
     registry: &mut IndexMap<String, serde_json::Value>,
 ) {
-    let holds = crate::operator_refs::has_reference;
+    let holds = crate::elementwise_lift::holds_application;
     if !flat.equations.iter().any(|fe| holds(&fe.eq.rhs))
         && !flat.field_ics.iter().any(|(_, rhs)| holds(rhs))
     {
@@ -4594,6 +4594,55 @@ impl<'a> Namespacer<'a> {
         out
     }
 
+    /// The root of the expansion of `node`, when `node` is a reference that no
+    /// one spelling of a name it binds could stand for (esm-spec §9.6.4 rule
+    /// 2). The body may read that name both as its own loop symbol and as the
+    /// site's variable (esm-spec §4.3, "Shadowing"), or in a field that stays as
+    /// written (an `integral`'s `var`, a `ranges` `from`) besides an operand.
+    fn apart_from_reference(&self, node: &ExpressionNode, scope: usize) -> Option<Expr> {
+        let refs = self.refs?;
+        let r = crate::operator_refs::reference_node(node)?;
+        let ops = &refs.operators;
+        let instance = ops.instance(&r).ok()?;
+        let field_only = |p: &String| {
+            refs.literal
+                .get(r.name)
+                .is_some_and(|ps| ps.contains_key(p))
+        };
+        let renamed =
+            |n: &str| !n.contains('.') && n != VAR_PLACEHOLDER && !self.scopes[scope].contains(n);
+        let in_field = instance.instance_params.iter().any(|p| match r.binding(p) {
+            Some(Expr::Variable(n)) => renamed(n) && !field_only(p),
+            _ => false,
+        });
+        let captured = |n: &str| {
+            renamed(n)
+                && self.locals.contains(n)
+                && refs.captures.get(r.name).is_some_and(|c| c.contains(n))
+        };
+        let (reads, binders) = instance.reads_with_captures(ops);
+        let in_part = reads.free.iter().any(|n| captured(n))
+            || binders.iter().any(|(p, everywhere)| {
+                let mut found = false;
+                if let Some(value) = r.binding(p) {
+                    crate::flatten_refs::for_each_bare_name(value, &mut |n| {
+                        found |= captured(n) && !everywhere.contains(n);
+                    });
+                }
+                found
+            });
+        (in_field || in_part).then(|| {
+            let mut root = ops
+                .expanded_root(&Expr::operator(node.clone()))
+                .into_owned();
+            // Still an application to the elementwise lift (esm-spec §9.6.11).
+            if let Expr::Operator(n) = &mut root {
+                std::sync::Arc::make_mut(n).template_origin = Some(r.name.to_string());
+            }
+            root
+        })
+    }
+
     fn node(&mut self, node: &ExpressionNode, scope: usize) -> Expr {
         let system_name = self.system_name;
         let locals = self.locals;
@@ -4601,6 +4650,9 @@ impl<'a> Namespacer<'a> {
         // names here, so the namespacing below scopes them to this site
         // (esm-spec §9.6.4 rule 7).
         let refs = self.refs;
+        if let Some(expanded) = self.apart_from_reference(node, scope) {
+            return self.scoped(&expanded, scope);
+        }
         let bound_owned;
         let node = match refs.and_then(|r| r.bind_added(node)) {
             Some(n) => {
@@ -4663,18 +4715,18 @@ impl<'a> Namespacer<'a> {
             }
         }
         // A bare name bound to a parameter the body spells only in a scalar
-        // field is scoped as that field scopes it: only a local of this site
-        // takes the prefix (an axis name, `t`, stays as written).
+        // field is scoped as that field scopes it: only a `wrt` naming a local
+        // of this site takes the prefix (an axis name, `t`, stays as written).
         if out.op == crate::operator_refs::APPLY_OP
             && let Some(lit) = refs
                 .zip(node.name.as_ref())
                 .and_then(|(r, n)| r.literal.get(n))
             && let (Some(ob), Some(b)) = (node.bindings.as_ref(), out.bindings.as_mut())
         {
-            for p in lit {
+            for (p, as_written) in lit {
                 if let Some(Expr::Variable(v)) = ob.get(p)
                     && !v.contains('.')
-                    && !locals.contains(v)
+                    && (*as_written || !locals.contains(v))
                 {
                     b.insert(p.clone(), Expr::Variable(v.clone()));
                 }
@@ -7284,7 +7336,10 @@ fn lift_rhs_to_cell(
         },
         Expr::Variable(_) | Expr::Number(_) | Expr::Integer(_) => Ok(expr.clone()),
         Expr::Operator(node) => {
-            if node.op == crate::operator_refs::APPLY_OP {
+            if node.op == "makearray" {
+                return Ok(index_makearray(node, grid.loops));
+            }
+            if node.op == crate::operator_refs::APPLY_OP || node.template_origin.is_some() {
                 // An operator written as a reference denotes its
                 // `makearray`: read per cell like one, and it stays a
                 // reference. Any other reference is read at the cell as the
@@ -7308,9 +7363,6 @@ fn lift_rhs_to_cell(
                     .map_err(|message| FlattenError::DimensionPromotion {
                         message: format!("pointwise lift: {message}"),
                     });
-            }
-            if node.op == "makearray" {
-                return Ok(index_makearray(node, grid.loops));
             }
             if matches!(node.op.as_str(), "index" | "faq") {
                 return Ok(expr.clone());

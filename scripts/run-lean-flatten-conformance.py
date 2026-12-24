@@ -823,6 +823,7 @@ UNSCORED_CASES = {
     "chained_operator_compose": ("unlowered_operator", UNLOWERED),
     "complete_coupling_types": ("unlowered_operator", UNLOWERED),
     "coupled_atmospheric_system": ("unlowered_operator", UNLOWERED),
+    "definition_binds_its_argument": ("unlowered_operator", UNLOWERED),
     "loop_binder_shadowing_edges": ("unlowered_operator", UNLOWERED),
     "metadata_inheritance_coupled": ("unlowered_operator", UNLOWERED),
     "minimal_chemistry": ("unlowered_operator", UNLOWERED),

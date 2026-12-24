@@ -134,6 +134,11 @@ pub struct ParamRole {
     /// bound or `from`, or a `makearray` region bound: the literal bound to it
     /// is part of the instance (§9.6.4 rule 3).
     pub literal: bool,
+    /// Spelled in a `wrt`.
+    pub wrt: bool,
+    /// Names an `integral`'s `var`, so its binding is a loop symbol the body
+    /// binds.
+    pub loop_symbol: bool,
     /// Passed on as a binding of a nested reference.
     pub forwarded: bool,
 }
@@ -321,6 +326,18 @@ fn body_facts(e: &Expr, params: &HashSet<&str>, bound: &HashSet<String>, f: &mut
         }
         return;
     };
+    if let Some(w) = &node.wrt
+        && params.contains(w.as_str())
+        && !bound.contains(w)
+    {
+        f.roles.entry(w.clone()).or_default().wrt = true;
+    }
+    if let Some(v) = &node.int_var
+        && params.contains(v.as_str())
+        && !bound.contains(v)
+    {
+        f.roles.entry(v.clone()).or_default().loop_symbol = true;
+    }
     // Scalar fields, `ranges` bounds and `from`, and region bounds: a
     // parameter spelled there is a literal of the instance.
     let mut literal = |s: &str| {

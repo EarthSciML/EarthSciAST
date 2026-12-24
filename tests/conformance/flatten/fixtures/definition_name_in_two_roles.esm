@@ -1,0 +1,277 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "definition_name_in_two_roles",
+    "description": "A reference means its expansion (esm-spec §9.6.4 rule 2), so one name it binds can stand in the body for the component's variable, which flatten prefixes, and for a loop symbol or an index set, which it leaves as written (§4.3, \"Shadowing\"; §9.6.1). `i` is a parameter and the loop symbol of `scaled_sum`, `sum_and_free` and `squares`; `cells` is a parameter and an index set."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "i": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "Named as a loop symbol of the definitions"
+        },
+        "y": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "description": "An ordinary parameter"
+        },
+        "cells": {
+          "type": "parameter",
+          "units": "1",
+          "default": 5.0,
+          "description": "Named as the index set"
+        },
+        "in_and_out": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The argument i is the loop index in the sum, and the parameter beside it: 1+4+9 + 2"
+        },
+        "free": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The body reads i in the sum and outside it: 3*(1+2+3) + 2"
+        },
+        "passed_on": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The first, through a second definition: 2 * (1+4+9 + 2)"
+        },
+        "passed_into_loop": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A second definition that reads its argument only inside the loop of the first: 2 * (1+4+9)"
+        },
+        "over_set": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The argument is only an index set: 1+2+3"
+        },
+        "through_reference": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same through a second definition, beside the parameter cells: 5 * (1+2+3)"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "in_and_out",
+          "rhs": {
+            "op": "scaled_sum",
+            "args": [
+              "i"
+            ]
+          }
+        },
+        {
+          "lhs": "free",
+          "rhs": {
+            "op": "sum_and_free",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "passed_on",
+          "rhs": {
+            "op": "twice_scaled_sum",
+            "args": [
+              "i"
+            ]
+          }
+        },
+        {
+          "lhs": "passed_into_loop",
+          "rhs": {
+            "op": "twice_squares",
+            "args": [
+              "i"
+            ]
+          }
+        },
+        {
+          "lhs": "over_set",
+          "rhs": {
+            "op": "sum_over",
+            "args": [
+              "cells"
+            ]
+          }
+        },
+        {
+          "lhs": "through_reference",
+          "rhs": {
+            "op": "scaled_over",
+            "args": [
+              "cells"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "scaled_sum": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "p",
+                    "i"
+                  ]
+                }
+              },
+              "p"
+            ]
+          },
+          "defines": "scaled_sum"
+        },
+        "sum_and_free": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "p",
+                    "i"
+                  ]
+                }
+              },
+              "i"
+            ]
+          },
+          "defines": "sum_and_free"
+        },
+        "twice_scaled_sum": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "scaled_sum",
+                "args": [
+                  "q"
+                ]
+              }
+            ]
+          },
+          "defines": "twice_scaled_sum"
+        },
+        "squares": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "i"
+              ]
+            }
+          },
+          "defines": "squares"
+        },
+        "twice_squares": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "squares",
+                "args": [
+                  "q"
+                ]
+              }
+            ]
+          },
+          "defines": "twice_squares"
+        },
+        "sum_over": {
+          "params": [
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": "k"
+          },
+          "defines": "sum_over"
+        },
+        "scaled_over": {
+          "params": [
+            "S"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "S",
+              {
+                "op": "sum_over",
+                "args": [
+                  "S"
+                ]
+              }
+            ]
+          },
+          "defines": "scaled_over"
+        }
+      }
+    }
+  }
+}

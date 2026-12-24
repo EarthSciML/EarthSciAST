@@ -9731,6 +9731,656 @@
       "lifted_shapes": {}
     },
     {
+      "id": "definition_binds_its_argument",
+      "tier": "loop_symbols",
+      "fixture": "conformance/flatten/fixtures/definition_binds_its_argument.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "A.y",
+          "role": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "A.direct",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.beside",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.through_reference",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.only_the_var",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.only_the_var_through_reference",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.two_arguments",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 6,
+      "equations": [
+        {
+          "lhs": "A.direct",
+          "rhs": {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.beside",
+          "rhs": {"op": "+", "args": ["A.y", {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1}]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": ["A.y", {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1}]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.through_reference",
+          "rhs": {"op": "*", "args": [3, {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1}]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1}]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.only_the_var",
+          "rhs": {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.only_the_var_through_reference",
+          "rhs": {"op": "*", "args": [3, {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1}]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1}]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.two_arguments",
+          "rhs": {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "integral", "args": [{"op": "*", "args": [2, "y"]}], "var": "y", "lower": 0, "upper": 1},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "accumulate",
+        "beside_itself",
+        "scaled",
+        "over",
+        "over_scaled",
+        "accumulate_over"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "definition_name_in_two_roles",
+      "tier": "loop_symbols",
+      "fixture": "conformance/flatten/fixtures/definition_name_in_two_roles.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "A.i",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.y",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.cells",
+          "role": "parameter",
+          "units": "1",
+          "default": 5.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "A.in_and_out",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.free",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.passed_on",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.passed_into_loop",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.over_set",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.through_reference",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 6,
+      "equations": [
+        {
+          "lhs": "A.in_and_out",
+          "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}, "A.i"]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}, "A.i"]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.free",
+          "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["A.y", "i"]}, "ranges": {"i": {"from": "cells"}}}, "A.i"]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["A.y", "i"]}, "ranges": {"i": {"from": "cells"}}}, "A.i"]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.passed_on",
+          "rhs": {"op": "*", "args": [2, {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}, "A.i"]}]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}, "A.i"]}]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.passed_into_loop",
+          "rhs": {"op": "*", "args": [2, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.over_set",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": "k", "ranges": {"k": {"from": "cells"}}},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": "k", "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.through_reference",
+          "rhs": {"op": "*", "args": ["A.cells", {"op": "faq", "args": [], "output_idx": [], "expr": "k", "ranges": {"k": {"from": "cells"}}}]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["A.cells", {"op": "faq", "args": [], "output_idx": [], "expr": "k", "ranges": {"k": {"from": "cells"}}}]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "scaled_sum",
+        "sum_and_free",
+        "twice_scaled_sum",
+        "squares",
+        "twice_squares",
+        "sum_over",
+        "scaled_over"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "definition_name_in_two_roles_per_cell",
+      "tier": "loop_symbols",
+      "fixture": "conformance/flatten/fixtures/definition_name_in_two_roles_per_cell.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "M.lev",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.x",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.range_only",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.range_and_factor",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.range_and_summand",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.loop_and_free",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": "M.range_only",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, {"op": "faq", "args": [], "output_idx": [], "expr": 1, "ranges": {"k": {"from": "lev"}}}]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, {"op": "faq", "args": [], "output_idx": [], "expr": 1, "ranges": {"k": {"from": "lev"}}}]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.range_and_factor",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, {"op": "faq", "args": [], "output_idx": [], "expr": 1, "ranges": {"k": {"from": "lev"}}}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, {"op": "faq", "args": [], "output_idx": [], "expr": 1, "ranges": {"k": {"from": "lev"}}}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.range_and_summand",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"k": {"from": "lev"}}}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"k": {"from": "lev"}}}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.loop_and_free",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, "lev"]}, "ranges": {"lev": {"from": "lev"}}}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.x", "_p0"]}, "lev"]}, "ranges": {"lev": {"from": "lev"}}}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev"
+      ],
+      "template_registry": [
+        "scaled_count",
+        "scaled_count_times",
+        "sum_of_product",
+        "sum_and_free"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "makearray_loop_outside_subscript",
       "tier": "loop_symbols",
       "fixture": "conformance/flatten/fixtures/makearray_loop_outside_subscript.esm",

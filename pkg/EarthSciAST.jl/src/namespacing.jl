@@ -12,9 +12,26 @@ using OrderedCollections: OrderedDict
 const _NO_SHADOW = Set{String}()
 const _NsMemo = IdDict{OpExpr, ASTExpr}
 const _NsMemos = Dict{Set{String}, _NsMemo}
-# Template name → the loop symbols its body binds (`template_captures`).
-const _TplCaptures = Dict{String, Set{String}}
-const _NO_CAPTURES = _TplCaptures()
+"""
+    _ComponentTemplates(block, added)
+
+What namespacing a component's references needs of its `operators` block (raw
+JSON): `block` itself; `added`, the parameters closing each body added
+(`_tpl_explicit_free`); `captures`, per definition the loop symbols its body
+binds ([`template_captures`](@ref)); and `structural`, a memo of
+`_template_structural!`.
+"""
+struct _ComponentTemplates
+    block::Any
+    added::Dict{String, Vector{String}}
+    captures::Dict{String, Set{String}}
+    structural::Dict{String, Set{String}}
+end
+_ComponentTemplates(block, added) = _ComponentTemplates(
+    block, something(added, Dict{String, Vector{String}}()), template_captures(block),
+    Dict{String, Set{String}}()
+)
+const _NO_REFS = _ComponentTemplates(nothing, Dict(), Dict(), Dict())
 
 """
     namespace_expr(expr, prefix, local_names; subsystem_names) -> ASTExpr
@@ -35,14 +52,14 @@ prefixing was dead — every caller passed it empty — and has been removed.)
 """
 namespace_expr(
     expr::Union{NumExpr, IntExpr}, ::String, ::Set{String}, ::Set{String} = _NO_SHADOW;
-    subsystem_names::Set{String} = _NO_SHADOW, captures::_TplCaptures = _NO_CAPTURES
+    subsystem_names::Set{String} = _NO_SHADOW, refs::_ComponentTemplates = _NO_REFS
 ) = expr
 
 function namespace_expr(
         expr::VarExpr, prefix::String,
         local_names::Set{String},
         shadowed::Set{String} = _NO_SHADOW;
-        subsystem_names::Set{String} = _NO_SHADOW, captures::_TplCaptures = _NO_CAPTURES
+        subsystem_names::Set{String} = _NO_SHADOW, refs::_ComponentTemplates = _NO_REFS
     )::ASTExpr
     if occursin('.', expr.name)
         first_part = String(split(expr.name, '.')[1])
@@ -74,15 +91,15 @@ end
 # collision never leaves the root scope.
 _namespace_expr(
     e::NumExpr, ::String, ::Set{String}, ::Set{String}, ::Set{String}, ::_NsMemo,
-    ::_NsMemos, ::_TplCaptures
+    ::_NsMemos, ::_ComponentTemplates
 ) = e
 _namespace_expr(
     e::IntExpr, ::String, ::Set{String}, ::Set{String}, ::Set{String}, ::_NsMemo,
-    ::_NsMemos, ::_TplCaptures
+    ::_NsMemos, ::_ComponentTemplates
 ) = e
 _namespace_expr(
     e::VarExpr, prefix::String, local_names::Set{String}, subsystem_names::Set{String},
-    shadowed::Set{String}, ::_NsMemo, ::_NsMemos, ::_TplCaptures
+    shadowed::Set{String}, ::_NsMemo, ::_NsMemos, ::_ComponentTemplates
 ) =
     namespace_expr(e, prefix, local_names, shadowed; subsystem_names)
 
@@ -90,27 +107,36 @@ _namespace_expr(
     template_captures(block) -> Dict{String, Set{String}}
 
 For each template of a component's `expression_templates` block (raw JSON),
-the loop symbols its body binds (`output_idx` entries, `ranges` keys,
-`integral` variables). Template application is pure substitution, so a name in
-a call's binding value that the body binds at the substitution site is that
-loop index after expansion, not a reference to a component variable of the
-same name (`lib/relational.esm`'s `argmin` relies on this: its candidate
-binding reads the body's loop symbol).
+the loop symbols its expansion binds: those of its body (`output_idx` entries,
+`ranges` keys, `integral` variables) and of the bodies it references. Template
+application is pure substitution, so a name in a call's binding value that a
+body binds at the substitution site is that loop index after expansion, not a
+reference to a component variable of the same name (`lib/relational.esm`'s
+`argmin` relies on this: its candidate binding reads the body's loop symbol).
 """
-function template_captures(block)::_TplCaptures
-    out = _TplCaptures()
+function template_captures(block)::Dict{String, Set{String}}
+    out = Dict{String, Set{String}}()
     (block === nothing || !_is_object(block)) && return out
-    for (tname, decl) in pairs(block)
-        body_raw = _raw_get(decl, "body")
-        body_raw === nothing && continue
-        bound = Set{String}()
-        visit(x) = (x isa OpExpr && union!(bound, _bound_symbols(x)); nothing)
+    function captures(tname::String)
+        haskey(out, tname) && return out[tname]
+        bound = out[tname] = Set{String}()
+        decl = _raw_get(block, tname)
+        body_raw = decl === nothing ? nothing : _raw_get(decl, "body")
+        body_raw === nothing && return bound
+        function visit(x)
+            x isa OpExpr || return nothing
+            union!(bound, _bound_symbols(x))
+            x.op == APPLY_EXPRESSION_TEMPLATE_OP && x.name !== nothing &&
+                union!(bound, captures(String(x.name)))
+            return nothing
+        end
         body = expression_from_json(body_raw)
         visit(body)
         foreach_subexpr(visit, body)
-        isempty(bound) || (out[string(tname)] = bound)
+        return bound
     end
-    return out
+    foreach(tname -> captures(string(tname)), keys(block))
+    return filter!(((_, bound),) -> !isempty(bound), out)
 end
 
 # The binder set is THIS node's own loop symbols: its `output_idx` entries and
@@ -181,7 +207,7 @@ function _namespace_join(
 end
 
 """
-    _namespace_lhs(ns, lhs, rhs, captures) -> ASTExpr
+    _namespace_lhs(ns, lhs, rhs, refs) -> ASTExpr
 
 Namespace an equation's left-hand side with `ns(expr, bound)`, `bound` being
 loop symbols that stay as written. In a bare-index definition
@@ -190,15 +216,15 @@ subscripts (esm-spec §6.3.1), so they are loop symbols even when a declaration
 has the same name; `V` is a variable whatever its name. A right-hand side that
 is a template reference binds what its body binds (`template_captures`).
 """
-function _namespace_lhs(ns, lhs::ASTExpr, rhs::ASTExpr, captures::_TplCaptures)::ASTExpr
+function _namespace_lhs(ns, lhs::ASTExpr, rhs::ASTExpr, refs::_ComponentTemplates)::ASTExpr
     lhs isa OpExpr && lhs.op == "index" && !isempty(lhs.args) || return ns(lhs, _NO_SHADOW)
     bound = Set{String}()
     if rhs isa OpExpr && rhs.op == "faq" && rhs.output_idx !== nothing
         union!(bound, (String(s) for s in rhs.output_idx if s isa AbstractString))
     elseif rhs isa OpExpr && rhs.op == "apply_operator" && rhs.name !== nothing
-        union!(bound, get(captures, rhs.name, _NO_SHADOW))
+        union!(bound, get(refs.captures, rhs.name, _NO_SHADOW))
     end
-    args = ASTExpr[_namespace_lhs(ns, lhs.args[1], rhs, captures)]
+    args = ASTExpr[_namespace_lhs(ns, lhs.args[1], rhs, refs)]
     append!(args, (ns(s, bound) for s in lhs.args[2:end]))
     return reconstruct(lhs; args)
 end
@@ -206,28 +232,62 @@ end
 function namespace_expr(
         expr::OpExpr, prefix::String,
         local_names::Set{String};
-        subsystem_names::Set{String} = _NO_SHADOW, captures::_TplCaptures = _NO_CAPTURES
+        subsystem_names::Set{String} = _NO_SHADOW, refs::_ComponentTemplates = _NO_REFS
     )::ASTExpr
-    return namespace_expr(expr, prefix, local_names, _NO_SHADOW; subsystem_names, captures)
+    return namespace_expr(expr, prefix, local_names, _NO_SHADOW; subsystem_names, refs)
 end
 function namespace_expr(
         expr::OpExpr, prefix::String,
         local_names::Set{String}, shadowed::Set{String};
-        subsystem_names::Set{String} = _NO_SHADOW, captures::_TplCaptures = _NO_CAPTURES
+        subsystem_names::Set{String} = _NO_SHADOW, refs::_ComponentTemplates = _NO_REFS
     )::ASTExpr
     memo = _NsMemo()
     return _namespace_expr(
         expr, prefix, local_names, subsystem_names, shadowed, memo,
-        _NsMemos(shadowed => memo), captures
+        _NsMemos(shadowed => memo), refs
     )
 end
+
+"""
+    _apart_from_reference(e, local_names, shadowed, refs) -> ASTExpr
+
+The root of the expansion of `e`, when `e` is a reference that no one spelling of
+a name it binds could stand for (esm-spec §9.6.4 rule 2); else `e` itself. The
+body may read that name both as its own loop symbol and as the site's variable
+(esm-spec §4.3, "Shadowing"), or in a field that stays as written (an
+`integral`'s `var`, a `ranges` `from`).
+"""
+function _apart_from_reference(e::OpExpr, local_names::Set{String}, shadowed::Set{String}, refs::_ComponentTemplates)
+    (e.op == APPLY_EXPRESSION_TEMPLATE_OP && e.name !== nothing) || return e
+    decl = refs.block === nothing ? nothing : _raw_get(refs.block, e.name)
+    decl === nothing && return e
+    renamed(n) = n in local_names && !(n in shadowed)
+    structural = _template_structural!(refs.structural, refs.block, String(e.name), decl)
+    in_field = any(something(e.bindings, Dict{String, ASTExpr}())) do (p, v)
+        v isa VarExpr && p in structural && renamed(v.name)
+    end
+    captured = filter(renamed, get(refs.captures, e.name, _NO_SHADOW))
+    in_part = !isempty(captured) &&
+        !isdisjoint(captured, free_variables(_expand_expr_refs(e, refs.block)))
+    in_field || in_part || return e
+    root = _tpl_bind_explicit(_expanded_root(e, refs.block), refs.added)
+    # Still an application to the elementwise lift (esm-spec §9.6.11).
+    return root isa OpExpr ? reconstruct(root; template_origin = e.name) : root
+end
+
 function _namespace_expr(
         expr::OpExpr, prefix::String,
         local_names::Set{String}, subsystem_names::Set{String}, shadowed::Set{String},
-        memo::_NsMemo, memos::_NsMemos, captures::_TplCaptures
+        memo::_NsMemo, memos::_NsMemos, refs::_ComponentTemplates
     )::ASTExpr
     r = get(memo, expr, nothing)
     r === nothing || return r
+    apart = _apart_from_reference(expr, local_names, shadowed, refs)
+    if apart !== expr
+        res = _namespace_expr(apart, prefix, local_names, subsystem_names, shadowed, memo, memos, refs)
+        memo[expr] = res
+        return res
+    end
     # A loop symbol is local to the node that binds it (an `output_idx` entry, a
     # `ranges` key, an `integral`'s `int_var` — `_bound_symbols`) and shadows
     # any variable of the same name throughout that node's children (esm-spec
@@ -253,7 +313,7 @@ function _namespace_expr(
     # name the body binds as a loop symbol is that loop index (see
     # `template_captures`), not the component variable of the same name.
     if expr.op == "apply_operator" && expr.name !== nothing
-        cap = get(captures, expr.name::String, nothing)
+        cap = get(refs.captures, expr.name::String, nothing)
         if cap !== nothing
             for b in cap
                 (b in local_names && !(b in child_shadowed)) || continue
@@ -278,7 +338,7 @@ function _namespace_expr(
     result = map_children(
         x -> _namespace_expr(
             x, prefix, local_names, subsystem_names, child_shadowed, child_memo,
-            memos, captures
+            memos, refs
         ),
         expr
     )::OpExpr
@@ -356,9 +416,8 @@ into subsystems, whose templates merged into their owner's registry at load.
 """
 function _collect_model!(
         st, model::Model, prefix::String;
-        tpl_added::Union{Nothing, AbstractDict{String, Vector{String}}} = nothing,
         tpl_rename::Union{Nothing, AbstractDict{String, String}} = nothing,
-        tpl_captures::_TplCaptures = _NO_CAPTURES,
+        refs::_ComponentTemplates = _NO_REFS,
         dotted::_DottedTargets = _DottedTargets()
     )
     local_names = Set{String}(keys(model.variables))
@@ -370,10 +429,10 @@ function _collect_model!(
     # names read the names of the subsystem that owns the reference (esm-spec
     # §9.6.4 rules 1–2), whichever component's registry holds the body. Then
     # follow the registry rename (identity when there is none).
-    added = tpl_added === nothing ? Dict{String, Vector{String}}() : tpl_added
+    added = refs.added
     memo = IdDict{OpExpr, ASTExpr}()
     function _ns(e, bound = _NO_SHADOW)
-        r = namespace_expr(_tpl_bind_explicit(e, added, memo), prefix, local_names, bound; subsystem_names, captures = tpl_captures)
+        r = namespace_expr(_tpl_bind_explicit(e, added, memo), prefix, local_names, bound; subsystem_names, refs)
         return tpl_rename === nothing ? r : _rename_expr_apply_refs(r, tpl_rename)
     end
 
@@ -430,7 +489,7 @@ function _collect_model!(
     # equation, authored by this component's full dotted path — a subsystem's
     # equation names the subsystem, not its parent.
     for eq in model.equations
-        lhs = _namespace_lhs(_ns, eq.lhs, eq.rhs, tpl_captures)
+        lhs = _namespace_lhs(_ns, eq.lhs, eq.rhs, refs)
         # A right-hand side that reads the loops of an indexed left-hand side
         # `faq{k}(y[k])` is written out in them (esm-libraries-spec §4.7.5
         # step 2), so that a later step may move it to another equation.
@@ -480,7 +539,7 @@ function _collect_model!(
         sub_model isa Model || continue
         _collect_model!(
             st, sub_model, "$(prefix).$(sub_name)";
-            tpl_added = tpl_added, tpl_rename = tpl_rename, tpl_captures = tpl_captures,
+            tpl_rename = tpl_rename, refs = refs,
             dotted = dotted
         )
     end
@@ -503,9 +562,8 @@ permanently-zero derivative — a zero row in the chemistry Jacobian block.
 """
 function _collect_reaction_system!(
         st, rsys::ReactionSystem, prefix::String;
-        tpl_added::Union{Nothing, AbstractDict{String, Vector{String}}} = nothing,
         tpl_rename::Union{Nothing, AbstractDict{String, String}} = nothing,
-        tpl_captures::_TplCaptures = _NO_CAPTURES
+        refs::_ComponentTemplates = _NO_REFS
     )
     local_names = Set{String}()
     for sp in rsys.species
@@ -535,10 +593,10 @@ function _collect_reaction_system!(
     # bindings to the component scope (`SuperFast.P`/`SuperFast.T`), where a
     # later `param_to_var` coupling (`Transport3D.Pc -> SuperFast.P`) and the
     # pointwise lift reach them, exactly where expansion would have put them.
-    added = tpl_added === nothing ? Dict{String, Vector{String}}() : tpl_added
+    added = refs.added
     memo = IdDict{OpExpr, ASTExpr}()
     function _ns_site(e)
-        r = namespace_expr(_tpl_bind_explicit(e, added, memo), prefix, local_names; subsystem_names, captures = tpl_captures)
+        r = namespace_expr(_tpl_bind_explicit(e, added, memo), prefix, local_names; subsystem_names, refs)
         return tpl_rename === nothing ? r : _rename_expr_apply_refs(r, tpl_rename)
     end
     raw_eqs = lower_reactions_to_equations(rsys.reactions, rsys.species; scope = prefix, subsystem_names)
@@ -563,7 +621,7 @@ function _collect_reaction_system!(
     for (sub_name, sub_rsys) in rsys.subsystems
         _collect_reaction_system!(
             st, sub_rsys, "$(prefix).$(sub_name)";
-            tpl_added = tpl_added, tpl_rename = tpl_rename, tpl_captures = tpl_captures
+            tpl_rename = tpl_rename, refs = refs
         )
     end
     return

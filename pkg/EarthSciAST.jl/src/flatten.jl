@@ -1334,10 +1334,10 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
             push!(st.components, name)
             _collect_model!(
                 st, model, name;
-                tpl_added = get(tpl_added, name, nothing),
                 tpl_rename = get(template_rename, name, nothing),
-                tpl_captures = template_captures(
-                    ct === nothing ? nothing : get(ct, "models.$(name)", nothing)
+                refs = _ComponentTemplates(
+                    ct === nothing ? nothing : get(ct, "models.$(name)", nothing),
+                    get(tpl_added, name, nothing)
                 ),
                 dotted = dotted
             )
@@ -1348,10 +1348,10 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
             push!(st.components, name)
             _collect_reaction_system!(
                 st, rsys, name;
-                tpl_added = get(tpl_added, name, nothing),
                 tpl_rename = get(template_rename, name, nothing),
-                tpl_captures = template_captures(
-                    ct === nothing ? nothing : get(ct, "reaction_systems.$(name)", nothing)
+                refs = _ComponentTemplates(
+                    ct === nothing ? nothing : get(ct, "reaction_systems.$(name)", nothing),
+                    get(tpl_added, name, nothing)
                 )
             )
         end

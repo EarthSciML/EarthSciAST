@@ -29,6 +29,9 @@
 //! once every lift of a flatten is done ([`name_cellwise_variants`]). Nothing
 //! is expanded.
 //!
+//! Where flattening had to write a reference as its expansion, the expansion's
+//! root carries [`ExpressionNode::template_origin`] and is read the same way.
+//!
 //! An equation with no such reference is left exactly as it was: a shaped
 //! read an author wrote by hand in a reduction body or a subscript is never
 //! given this meaning.
@@ -642,7 +645,8 @@ type WalkSeen = HashSet<(usize, bool, Vec<String>)>;
 /// the per-cell reading commutes with. Inside one they are also the body and
 /// filter of a reduction `faq` and the subscripts of an `index`, where a
 /// definition reads its scalar-role parameters: a reference is read through
-/// its bindings, each where its parameter's role puts it, never expanded.
+/// its bindings, each where its parameter's role puts it, never expanded. The
+/// root of an expansion ([`ExpressionNode::template_origin`]) is inside too.
 /// A name a reduction binds as a loop symbol is not a read. An `index` base
 /// and every operand an op consumes whole are array positions, not visited.
 /// Each node is visited once per `(bound, inside)`.
@@ -670,6 +674,7 @@ fn walk<'a>(
     if !seen.insert((node_key(node), inside, bound.iter().cloned().collect())) {
         return;
     }
+    let inside = inside || node.template_origin.is_some();
     if let Some(axes) = ctx.faq_axes(node) {
         f(Seen::Read {
             operand: ValueOperand::NamedAxes(axes),
@@ -726,6 +731,19 @@ fn walk<'a>(
             }
         }
         _ => {}
+    }
+}
+
+/// Whether `e` holds an application of a definition: a reference, or the root
+/// of an expansion.
+pub(crate) fn holds_application(e: &Expr) -> bool {
+    match e {
+        Expr::Operator(node) => {
+            node.op == APPLY_OP
+                || node.template_origin.is_some()
+                || node.any_child(&mut holds_application)
+        }
+        _ => false,
     }
 }
 
@@ -800,11 +818,7 @@ pub(crate) fn lift_elementwise_applications_with(
     model: &mut Model,
     registry: &mut IndexMap<String, Value>,
 ) -> Result<HashMap<String, Vec<String>>, String> {
-    if !model
-        .equations
-        .iter()
-        .any(|e| crate::operator_refs::has_reference(&e.rhs))
-    {
+    if !model.equations.iter().any(|e| holds_application(&e.rhs)) {
         return Ok(HashMap::new());
     }
     let mut ctx = EwContext::new(registry);
@@ -1134,6 +1148,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         if node.op == APPLY_OP {
             return self.reference(expr, node, bound);
         }
+        let inside = inside || node.template_origin.is_some();
         let mut out = ExpressionNode::clone(node);
         match node.op.as_str() {
             "index" => {
