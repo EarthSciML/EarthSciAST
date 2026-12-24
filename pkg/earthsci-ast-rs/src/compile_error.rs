@@ -863,10 +863,13 @@ pub fn implicit_equation_refusal(
 
 /// The refusal of the first implicit equation of `model`, which the array
 /// evaluator cannot solve, if it has one.
-pub(crate) fn refuse_implicit_equation(model: &crate::types::Model) -> Option<CompileError> {
+pub(crate) fn refuse_implicit_equation(
+    model: &crate::types::Model,
+    file: Option<&crate::types::EsmFile>,
+) -> Option<CompileError> {
     let eq = first_implicit_equation(&model.equations)?;
     Some(
-        unbound_subscript_refusal(eq, model)
+        unbound_subscript_refusal(eq, model, file)
             .unwrap_or_else(|| implicit_equation_refusal(ARRAY_EVALUATOR, eq)),
     )
 }
@@ -877,10 +880,18 @@ pub(crate) fn refuse_implicit_equation(model: &crate::types::Model) -> Option<Co
 pub(crate) fn unbound_subscript_refusal(
     eq: &crate::types::Equation,
     model: &crate::types::Model,
+    file: Option<&crate::types::EsmFile>,
 ) -> Option<CompileError> {
     let var = crate::structural::lhs_subject_name(&eq.lhs)?;
     let mut free = Vec::new();
-    let declared = |name: &str| model.variables.contains_key(name);
+    // Normalized models have resolved metaparameters and use t.
+    let independent = file.map(crate::structural::independent_variable);
+    let metaparams = file.and_then(|f| f.metaparameters.as_ref());
+    let declared = |name: &str| {
+        model.variables.contains_key(name)
+            || name == independent.as_deref().unwrap_or("t")
+            || metaparams.is_some_and(|m| m.get(name).is_some())
+    };
     crate::structural::collect_free_lhs_subscripts(
         &eq.lhs,
         &Default::default(),

@@ -1474,7 +1474,7 @@ fn classify_model(
     // (0a) Reject an implicit equation: this runtime has no algebraic
     // solve, and every stage below would skip the equation, leaving the
     // unknown at its initial value.
-    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model) {
+    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model, None) {
         return Err(refusal);
     }
 
@@ -4267,13 +4267,13 @@ fn build_rhs_rules(
             crate::classification::LhsFormRef::Derivative(_)
         ) {
             return Err(
-                crate::compile_error::unbound_subscript_refusal(eq, model).unwrap_or_else(|| {
-                    CompileError::UnsupportedConstruct {
+                crate::compile_error::unbound_subscript_refusal(eq, model, None).unwrap_or_else(
+                    || CompileError::UnsupportedConstruct {
                         construct: "derivative equation",
                         evaluator: crate::compile_error::ARRAY_EVALUATOR,
                         detail: format!("`{eq}`"),
-                    }
-                }),
+                    },
+                ),
             );
         }
         // Otherwise: an algebraic equation, consumed above.

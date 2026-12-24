@@ -3153,7 +3153,7 @@ fn refuse_static_unsupported_construct(
         .iter()
         .filter(|(name, _)| model_name.is_none_or(|want| want == name.as_str()))
     {
-        if let Some(refusal) = static_unsupported_construct(model) {
+        if let Some(refusal) = static_unsupported_construct(file, model) {
             return Err(refusal.into());
         }
     }
@@ -3163,6 +3163,7 @@ fn refuse_static_unsupported_construct(
 /// The first construct of `model` or its inline subsystems that
 /// [`refuse_static_unsupported_construct`] refuses, as its refusal.
 fn static_unsupported_construct(
+    file: &EsmFile,
     model: &crate::types::Model,
 ) -> Option<crate::compile_error::CompileError> {
     use crate::compile_error::ARRAY_EVALUATOR;
@@ -3173,7 +3174,7 @@ fn static_unsupported_construct(
             event.as_deref(),
         ));
     }
-    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model) {
+    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model, Some(file)) {
         return Some(refusal);
     }
     let class = crate::classification::Classification::of(model);
@@ -3187,7 +3188,7 @@ fn static_unsupported_construct(
     let mut subs: Vec<(&String, &crate::types::Model)> = model.inline_subsystems().collect();
     subs.sort_by(|a, b| a.0.cmp(b.0));
     subs.into_iter()
-        .find_map(|(_, sub)| static_unsupported_construct(sub))
+        .find_map(|(_, sub)| static_unsupported_construct(file, sub))
 }
 
 /// Whether the document (or the named model within it) declares at least one
