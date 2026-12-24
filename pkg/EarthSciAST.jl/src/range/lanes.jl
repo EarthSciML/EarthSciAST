@@ -3487,8 +3487,17 @@ end
 # The region that gives each box of cells its value: `(owners, cuts)`. `cuts[d]`
 # holds the first coordinate of each interval of axis `d`, whose coordinates are
 # `coords[d]`, and `owners[k…]` the last region of `bounds` that holds the box of
-# intervals `k…`, 0 for none.
-function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}})
+# intervals `k…`, 0 for none, as a `T`.
+#
+# Each axis of `K` intervals has a binary tree over them: node `i` holds the
+# nodes `2i` and `2i + 1`, and interval `k` is node `K - 1 + k`. A region is
+# written, in order, to the boxes of nodes that make it up, at most `2log2(K)`
+# nodes an axis and no more than it has intervals. The latest region of a node
+# is then handed down to the nodes it holds, one axis at a time. So, however the
+# regions overlap, filling a table of `N` entries over `D` axes from `R` regions
+# is at most `R (2log2(K))^D` writes and `2^(D + 1) N` visits. `N` is at most the
+# number of coordinates, that is of elements of the array the lookup stands for.
+function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}}, ::Type{T} = Int32) where {T}
     cuts = map(enumerate(coords)) do (d, c)
         at = Int[first(c)]
         for b in bounds, x in (b[d][1], b[d][2] + 1)
@@ -3496,41 +3505,34 @@ function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}})
         end
         return unique!(sort!(at))
     end
-    owners = zeros(Int, Tuple(length.(cuts)))
-    _lane_fill_owners!(owners, collect(1:(length(owners) + 1)), bounds, coords, cuts)
+    owners = zeros(T, Tuple(2length(c) - 1 for c in cuts))
+    for (r, b) in enumerate(bounds)
+        view(owners, map(_lane_interval_nodes, b, coords, cuts)...) .= r
+    end
+    for (d, cut) in enumerate(cuts)
+        leaves = length(cut):(2length(cut) - 1)
+        for i in 2:last(leaves)
+            node = selectdim(owners, d, i)
+            node .= max.(node, selectdim(owners, d, i >> 1))
+        end
+        owners = copy(selectdim(owners, d, leaves))
+    end
     return owners, cuts
 end
 
-# Visit later regions first. Along the longest axis, each assigned box links
-# to the next candidate in its line (or a shared sentinel past the table).
-# Halve paths through assigned boxes so nested regions skip covered runs.
-function _lane_fill_owners!(owners, links, bounds, coords, cuts)
-    isempty(cuts) && return fill!(owners, length(bounds))
-    d = argmax(size(owners))
-    step = stride(owners, d)
-    for r in reverse(eachindex(bounds))
-        box = map(bounds[r], coords, cuts) do (lo, hi), c, cut
-            lo, hi = max(lo, first(c)), min(hi, last(c))
-            return lo > hi ? (1:0) : (searchsortedlast(cut, lo):searchsortedlast(cut, hi))
-        end
-        any(isempty, box) && continue
-        span = box[d]
-        box[d] = first(span):first(span)
-        for start in CartesianIndices(Tuple(box))
-            i = LinearIndices(owners)[start]
-            stop = i + (length(span) - 1) * step
-            while i <= stop
-                if links[i] == i
-                    owners[i] = r
-                    links[i] = i == stop && last(span) == size(owners, d) ? length(links) : i + step
-                else
-                    links[i] = links[links[i]]
-                end
-                i = links[i]
-            end
-        end
+# The fewest tree nodes that make up the intervals of `cut` a region's bounds
+# `(lo, hi)` hold, of those of the coordinates `c`.
+function _lane_interval_nodes((lo, hi), c, cut)
+    nodes = Int[]
+    lo, hi = max(lo, first(c)), min(hi, last(c))
+    lo > hi && return nodes
+    a, b = length(cut) - 1 .+ (searchsortedlast(cut, lo), searchsortedlast(cut, hi) + 1)
+    while a < b
+        isodd(a) && (push!(nodes, a); a += 1)
+        isodd(b) && push!(nodes, b -= 1)
+        a, b = a >> 1, b >> 1
     end
-    return owners
+    return nodes
 end
 
 # The read of the table `numbers` over the intervals `cuts` at the lane's cell.

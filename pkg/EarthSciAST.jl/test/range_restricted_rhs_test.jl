@@ -2674,22 +2674,42 @@ _rrt_layouts(n) = (
     gaps = [[(i, i)] for i in 1:2:n],
 )
 
-# Count successor probes during construction, including visits to covered cells.
-struct _RRTLinks
-    data::Vector{Int}
-    probes::Ref{Int}
+# A region number that counts how often one is written or compared.
+struct _RRTOwner <: Integer
+    r::Int
 end
-Base.length(a::_RRTLinks) = length(a.data)
-Base.getindex(a::_RRTLinks, i) = (a.probes[] += 1; a.data[i])
-Base.setindex!(a::_RRTLinks, v, i) = (a.data[i] = v)
+const _RRT_OWNER_WORK = Ref(0)
+Base.zero(::Type{_RRTOwner}) = _RRTOwner(0)
+Base.convert(::Type{_RRTOwner}, x::_RRTOwner) = x
+Base.convert(::Type{_RRTOwner}, r::Int) = (_RRT_OWNER_WORK[] += 1; _RRTOwner(r))
+Base.max(a::_RRTOwner, b::_RRTOwner) = (_RRT_OWNER_WORK[] += 1; a.r >= b.r ? a : b)
 
-@testset "lanes: nested regions skip assigned intervals during lowering" begin
-    n = 512
-    links = _RRTLinks(collect(1:(n + 1)), Ref(0))
-    owners = zeros(Int, n)
-    RRT._lane_fill_owners!(owners, links, _rrt_layouts(n).nested, [1:n], [collect(1:n)])
-    @test owners == reverse(1:n)
-    @test 0 < links.probes[] <= 16n
+# Working out which region gives each cell its value costs a constant number of
+# steps per cell and region, however the regions overlap in 1, 2 or 3 dimensions.
+@testset "lanes: finding each cell's region is linear work in $D dimensions" for D in 1:3
+    m = (512, 128, 20)[D]
+    cube(lo, hi) = fill((lo, hi), D)
+    corners = [collect(Tuple(i)) for i in vec(CartesianIndices(ntuple(_ -> m, D)))]
+    layouts = (
+        nested = [cube(1, m - i + 1) for i in 1:m],
+        staggered = [cube(i, min(m, i + m ÷ 2)) for i in 1:m],
+        overrides = [[cube(1, m)]; [[(x, x) for x in c] for c in corners]],
+        # Each region gives one cell its value, whichever axis is looked along.
+        prefixes = [[(1, x) for x in c] for c in reverse(corners)],
+        slabs = [[(1, d == mod1(i, D) ? cld(m * (3m - i), 3m) : m) for d in 1:D] for i in 1:3m],
+    )
+    for (name, bounds) in pairs(layouts)
+        _RRT_OWNER_WORK[] = 0
+        owners, cuts = RRT._lane_region_owners(bounds, fill(1:m, D), _RRTOwner)
+        @test _RRT_OWNER_WORK[] <= 16 * (length(owners) + length(bounds))
+        # The last region written over a cell is the one the table gives.
+        last_region = zeros(Int, ntuple(_ -> m, D))
+        for (r, b) in enumerate(bounds)
+            last_region[(lo:hi for (lo, hi) in b)...] .= r
+        end
+        at = [[searchsortedlast(cut, x) for x in 1:m] for cut in cuts]
+        @test [o.r for o in owners[at...]] == last_region
+    end
 end
 
 # Stepping a cell costs the same however many regions the makearray has and
