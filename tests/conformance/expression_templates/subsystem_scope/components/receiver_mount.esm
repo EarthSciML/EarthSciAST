@@ -1,0 +1,53 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "receiver_mount",
+    "description": "A component that mounts `receiver`, with a rule for `cos`."
+  },
+  "models": {
+    "ReceiverMount": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ],
+      "operators": {
+        "c": {
+          "params": [
+            "p"
+          ],
+          "match": {
+            "op": "cos",
+            "args": [
+              "p"
+            ]
+          },
+          "body": {
+            "op": "+",
+            "args": [
+              402,
+              "p"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "L": {
+          "ref": "./receiver.esm"
+        }
+      }
+    }
+  }
+}

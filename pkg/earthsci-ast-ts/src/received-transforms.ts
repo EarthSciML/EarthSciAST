@@ -81,10 +81,17 @@ export class ReceivedTransforms {
     return this.transforms.map(({ entry }) => entry)
   }
 
-  /** What every subsystem of the component receives. */
-  below(): ReceivedTransforms {
-    const reads = [...this.reads, ...this.entries.map((entry) => entry.transform)]
-    return new ReceivedTransforms([], this.library, reads)
+  /** Every transform that may read the component's definitions. */
+  private get expressions(): unknown[] {
+    return [...this.reads, ...this.entries.map((entry) => entry.transform)]
+  }
+
+  /** What the component's subsystem `name` receives. */
+  below(name: string): ReceivedTransforms {
+    const transforms = this.transforms
+      .filter(({ path }) => path.startsWith(`.${name}.`))
+      .map(({ path, entry }) => ({ path: path.slice(name.length + 1), entry }))
+    return new ReceivedTransforms(transforms, this.library, this.expressions)
   }
 
   /**
@@ -93,7 +100,7 @@ export class ReceivedTransforms {
    */
   asked(definitions: unknown): string[] {
     const names: string[] = []
-    for (const transform of this.below().reads) collectApplyNames(transform as never, names)
+    for (const transform of this.expressions) collectApplyNames(transform as never, names)
     if (this.library && isObject(definitions)) names.push(...Object.keys(definitions))
     return names
   }

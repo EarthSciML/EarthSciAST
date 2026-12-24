@@ -972,8 +972,14 @@ end
 # Every transform that may read the component's definitions.
 _received_transforms(r::_Received) = Any[r.reads; Any[last(t)["transform"] for t in r.transforms]]
 
-# What a subsystem of the component receives.
-_below(r::_Received) = _Received(; library = r.library, reads = _received_transforms(r))
+# What the component's subsystem `name` receives.
+function _below(r::_Received, name::String)
+    below = Pair{String, Any}[
+        path[(ncodeunits(name) + 2):end] => entry
+            for (path, entry) in r.transforms if startswith(path, ".$name.")
+    ]
+    return _Received(below, r.library, _received_transforms(r))
+end
 
 """
     _MountContext
@@ -1361,7 +1367,7 @@ function _inline_mounts!(doc::AbstractDict{String, Any}, base::_RefBase, ctx::_M
     if models isa AbstractDict
         for (mname, model) in collect(models)
             model isa AbstractDict || continue
-            received = _below(get(_Received, ctx.received, String(mname)))
+            received = get(_Received, ctx.received, String(mname))
             _inline_model_subsystems!(doc, model, String(mname), base, ctx, received)
         end
     end
@@ -1418,10 +1424,11 @@ function _inline_model_subsystems!(
     subs isa AbstractDict || return
     for (sub_key, sub) in collect(subs)
         sub isa AbstractDict || continue
+        below = _below(received, String(sub_key))
         if get(sub, "ref", nothing) isa AbstractString
-            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx, received)
+            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx, below)
         else
-            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx, received)
+            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx, below)
         end
     end
     return
@@ -1721,7 +1728,7 @@ function resolve_subsystem_refs!(file::EsmFile, base_path::AbstractString)
         "index_sets" => file.index_sets
     )
     for (name, model) in file.models
-        received = _below(get(_Received, ctx.received, String(name)))
+        received = get(_Received, ctx.received, String(name))
         mounted = _resolve_typed_subsystems!(model, String(name), base, ctx, host, received)
         isempty(mounted) || (file = _merge_typed_mounted_templates!(file, String(name), model, mounted))
     end
@@ -1781,8 +1788,9 @@ function _resolve_typed_subsystems!(
     )
     for (sub_name, sub) in collect(model.subsystems)
         path = isempty(prefix) ? String(sub_name) : "$prefix.$(sub_name)"
+        below = _below(received, String(sub_name))
         if sub isa SubsystemRef
-            raw = _mount_subsystem!(host, _MountEdge(sub), String(sub_name), name, base, ctx, received)
+            raw = _mount_subsystem!(host, _MountEdge(sub), String(sub_name), name, base, ctx, below)
             if _is_object(_raw_get(raw, "operators"))
                 # Kept references: coerced once its definitions have joined
                 # the top-level component's registry (`resolve_subsystem_refs!`).
@@ -1791,7 +1799,7 @@ function _resolve_typed_subsystems!(
                 model.subsystems[sub_name] = coerce_model(raw)
             end
         elseif sub isa Model
-            _resolve_typed_subsystems!(sub, String(sub_name), base, ctx, host, received, mounted, path)
+            _resolve_typed_subsystems!(sub, String(sub_name), base, ctx, host, below, mounted, path)
         end
     end
     return mounted

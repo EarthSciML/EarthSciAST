@@ -920,6 +920,7 @@ func TestTextLoadedMountResolvesCouplingTransform(t *testing.T) {
 		"coupling_transform_mounted_receiver/mounted.esm",
 		"coupling_transform_mounted_receiver/mounted_assembly.esm",
 		"coupling_transform_mounted_receiver/mounted_reactions.esm",
+		"subsystem_scope/mounted_transform_target_imported_rule.esm",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, base := filepath.Split(name)

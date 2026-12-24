@@ -545,6 +545,11 @@ CASES: list[tuple[str, str, str]] = [
             "mounted_beside_rule",
             "mounted_beside_same_name",
             "mounted_calls_definition",
+            # A transform into a mount meets the mounted file's own rules.
+            "mounted_transform_target",
+            "mounted_transform_target_below",
+            "mounted_transform_target_nested",
+            "mounted_transform_target_imported_rule",
         )
     ],
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------

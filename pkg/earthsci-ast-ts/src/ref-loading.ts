@@ -921,10 +921,10 @@ interface MountMeta {
 
 const NO_MOUNT_META: MountMeta = { api: {}, forwarded: {}, received: () => ReceivedTransforms.NONE }
 
-/** `meta` for the subsystems of the top-level component `name`, at any depth. */
+/** `meta` for the subsystems of the component `name`. */
 function belowComponent(meta: MountMeta, name: string): MountMeta {
-  const below = meta.received(name).below()
-  return { ...meta, received: () => below }
+  const received = meta.received(name)
+  return { ...meta, received: (subsystem) => received.below(subsystem) }
 }
 
 /**
@@ -2133,7 +2133,7 @@ function resolveModelRefs(
         registry,
         read,
         subPointer,
-        meta,
+        belowComponent(meta, subName),
         rootEnv,
         precision,
         hostIndexSets,
@@ -2203,7 +2203,7 @@ function resolveReactionSystemRefs(
         [...refChain, subName],
         read,
         subPointer,
-        meta,
+        belowComponent(meta, subName),
         rootEnv,
         precision,
         hostIndexSets,

@@ -113,13 +113,33 @@ func (r *receivedTransforms) expressions() []any {
 	return out
 }
 
-// below gives what every subsystem of the component receives.
+// below gives what each subsystem of the component receives, by name.
 func (r *receivedTransforms) below() receivers {
-	var sub *receivedTransforms
-	if r != nil {
-		sub = &receivedTransforms{library: r.library, reads: r.expressions()}
+	return func(name string) *receivedTransforms {
+		if r == nil {
+			return nil
+		}
+		sub := &receivedTransforms{library: r.library, reads: r.expressions()}
+		for _, t := range r.transforms {
+			if path, ok := strings.CutPrefix(t.path, "."+name+"."); ok {
+				sub.transforms = append(sub.transforms, receivedTransform{path: "." + path, entry: t.entry})
+			}
+		}
+		return sub
 	}
-	return func(string) *receivedTransforms { return sub }
+}
+
+// rename follows, in the transforms, the names the definitions of each
+// subsystem path took in the component's registry.
+func (r *receivedTransforms) rename(renames map[string]map[string]string) {
+	if r == nil {
+		return
+	}
+	for _, t := range r.transforms {
+		if rn := renames[transformSubsystem(t.entry)]; len(rn) > 0 {
+			t.entry["transform"] = renameApplyRefs(t.entry["transform"], rn)
+		}
+	}
 }
 
 // lowerLeaf lowers the mounted leaf view with the transforms its component

@@ -109,7 +109,7 @@ func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[st
 		file.graftMountedOrders(prefix, landed)
 		// esm-spec §9.6.4 rule 1: the mounted leaves' definitions join the
 		// model's registry.
-		if err := file.mergeTypedMountedTemplates("models", modelName, model.Subsystems); err != nil {
+		if err := file.mergeTypedMountedTemplates("models", modelName, model.Subsystems, received(modelName)); err != nil {
 			return fmt.Errorf("model %q subsystems: %w", modelName, err)
 		}
 	}
@@ -123,7 +123,7 @@ func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[st
 			return fmt.Errorf("reaction_system %q subsystems: %w", rsName, err)
 		}
 		file.graftMountedOrders(prefix, landed)
-		if err := file.mergeTypedMountedTemplates("reaction_systems", rsName, rs.Subsystems); err != nil {
+		if err := file.mergeTypedMountedTemplates("reaction_systems", rsName, rs.Subsystems, received(rsName)); err != nil {
 			return fmt.Errorf("reaction_system %q subsystems: %w", rsName, err)
 		}
 	}
@@ -766,7 +766,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 			if nested, ok := edge["subsystems"].(map[string]any); ok {
 				nestedLanded := map[string]map[string][]string{}
 				nestedPath := pathPrefix + "/" + key + "/subsystems"
-				if err := resolveSubsystemMap(nested, basePath, visited, registry, sources, host, apiMeta, forwarded, rootEnv, nestedPath, subsystemMount, precision, nestedLanded, received); err != nil {
+				if err := resolveSubsystemMap(nested, basePath, visited, registry, sources, host, apiMeta, forwarded, rootEnv, nestedPath, subsystemMount, precision, nestedLanded, received(key).below()); err != nil {
 					return err
 				}
 				if landed != nil {

@@ -821,9 +821,10 @@ func tplFreeLeaves(node any, bound map[string]bool, out map[string]bool) {
 // file is this binding's expanded image (the load expands every reference,
 // Expand-at-build), so the component's own fields hold no reference, and each
 // mounted subtree's references, renamed to the merged registry, are expanded
-// against it here, as the load would have expanded them. Mirrors the Julia
+// against it here, as the load would have expanded them. The transforms the
+// component receives follow the same renames. Mirrors the Julia
 // `_merge_typed_mounted_templates!`.
-func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map[string]any) error {
+func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map[string]any, received *receivedTransforms) error {
 	ptr := "/" + kind + "/" + name
 	mounts := collectMountedBlocks(nil, map[string]any{"subsystems": subsystems}, "", ptr, esm.keyOrders)
 	if len(mounts) == 0 {
@@ -841,6 +842,7 @@ func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map
 	}
 	block, renames, byOwner := mergeMountedBlocks(own, ownOrder, name, mounts, esm.keyOrders)
 	renameSubsystemRefs(map[string]any{"subsystems": subsystems}, renames, registryRenames{}, renames[""], "")
+	received.rename(renames)
 	named := make(map[string]any, block.len())
 	for _, n := range block.keys {
 		named[n] = block.get(n)

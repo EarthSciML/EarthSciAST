@@ -131,7 +131,11 @@ What a component does not change:
   by `ref` leaves its sibling's definitions as they are, and reads its own from the
   component that mounts it;
 * `mounted_calls_definition.esm`: that component needs no `match` rule for its
-  definitions to apply to the mounted one.
+  definitions to apply to the mounted one;
+* `mounted_transform_target.esm`, `mounted_transform_target_below.esm`,
+  `mounted_transform_target_nested.esm`, `mounted_transform_target_imported_rule.esm`:
+  a coupling transform into a mounted component meets the mounted file's own rules
+  (§10.4), at any depth and when that file only imports them.
 
 ### `scalar_field_param/` (expanded.esm)
 

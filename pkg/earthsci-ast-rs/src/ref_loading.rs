@@ -251,13 +251,35 @@ impl Received {
             .chain(self.transforms.iter().map(|t| &t.transform))
     }
 
-    /// What a subsystem of the component receives.
-    fn below(&self) -> Received {
-        Received {
-            transforms: Vec::new(),
-            library: self.library,
-            reads: self.expressions().cloned().collect(),
+    /// Run `resolve` with what the component's subsystem `name` receives, and
+    /// keep the transforms as it leaves them.
+    fn with_subsystem<T>(&mut self, name: &str, resolve: impl FnOnce(&mut Received) -> T) -> T {
+        let reads = self.expressions().cloned().collect();
+        let prefix = format!(".{name}");
+        let is_below = |t: &ReceivedTransform| {
+            t.path
+                .strip_prefix(&prefix)
+                .is_some_and(|p| p.starts_with('.'))
+        };
+        let (mut transforms, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.transforms)
+            .into_iter()
+            .partition(is_below);
+        self.transforms = own;
+        for t in &mut transforms {
+            t.path.drain(..prefix.len());
         }
+        let mut below = Received {
+            transforms,
+            library: self.library,
+            reads,
+        };
+        let out = resolve(&mut below);
+        self.transforms
+            .extend(below.transforms.into_iter().map(|t| ReceivedTransform {
+                path: format!("{prefix}{}", t.path),
+                ..t
+            }));
+        out
     }
 
     /// Lower the mounted leaf `comp` with the transforms its component `name`
@@ -790,8 +812,8 @@ fn walk_top_level(
 
     if let Some(map) = obj.get_mut("models").and_then(|v| v.as_object_mut()) {
         for (name, system) in map.iter_mut() {
-            let mut below = received.get(name).map(Received::below).unwrap_or_default();
-            walk_subsystems(system, &scope, &mut below, visited, Some(&mut registry))?;
+            let received = received.entry(name.clone()).or_default();
+            walk_subsystems(system, &scope, received, visited, Some(&mut registry))?;
         }
     }
     if let Some(map) = obj
@@ -799,8 +821,8 @@ fn walk_top_level(
         .and_then(|v| v.as_object_mut())
     {
         for (name, system) in map.iter_mut() {
-            let mut below = received.get(name).map(Received::below).unwrap_or_default();
-            walk_subsystems(system, &scope, &mut below, visited, None)?;
+            let received = received.entry(name.clone()).or_default();
+            walk_subsystems(system, &scope, received, visited, None)?;
         }
     }
 
@@ -1557,9 +1579,11 @@ fn walk_subsystems(
     // `remove` here is a swap-remove, which reorders the map; the registry
     // merge names a shared definition after its first owner in document order,
     // esm-spec §9.6.4 rule 1).
-    for entry in subs.values_mut() {
+    for (name, entry) in subs.iter_mut() {
         let taken = std::mem::take(entry);
-        *entry = resolve_value(taken, scope, received, visited, registry.as_deref_mut())?;
+        *entry = received.with_subsystem(name, |received| {
+            resolve_value(taken, scope, received, visited, registry.as_deref_mut())
+        })?;
     }
 
     Ok(())

@@ -1714,9 +1714,15 @@ class _Received:
         """Every transform that may read the component's definitions."""
         return (*self.reads, *(entry["transform"] for _path, entry in self.transforms))
 
-    def below(self) -> _Received:
-        """What a subsystem of the component receives."""
-        return _Received((), self.library, self.expressions())
+    def below(self, name: str) -> _Received:
+        """What the component's subsystem ``name`` receives."""
+        prefix = f".{name}"
+        own = tuple(
+            (path[len(prefix) :], entry)
+            for path, entry in self.transforms
+            if path.startswith(prefix + ".")
+        )
+        return _Received(own, self.library, self.expressions())
 
     def lower(self, document: dict[str, Any], name: str) -> dict[str, Any]:
         """``document`` lowered with these transforms as entries its component
@@ -2148,8 +2154,8 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
     typed expressions are taken again from that fixpoint
     (:func:`_graft_mounted_rewrites`).
 
-    The rules of a component mounted at the top level rewrite the coupling
-    transforms it receives in that fixpoint too, and the definitions a transform
+    The rules of the leaf's component rewrite the coupling transforms it receives
+    in that fixpoint too, and the definitions a transform
     reads are kept (esm-spec §10.4, :data:`_RECEIVED`)."""
     from .lower_expression_templates import (
         _has_template_machinery,
@@ -2759,9 +2765,10 @@ def _resolve_subsystems_generic(
     if not component.subsystems:
         return
 
-    received = _RECEIVED.get().below()
+    enclosing = _RECEIVED.get()
     resolved_subsystems: dict[str, Any] = {}
     for sub_name, sub_value in component.subsystems.items():
+        received = enclosing.below(sub_name)
         # During parsing, a ref object comes through as a dict with a "ref" key
         # before being coerced to a component.
         if isinstance(sub_value, dict) and "ref" in sub_value:
@@ -2859,7 +2866,8 @@ def _resolve_subsystems_generic(
                 raise
         else:
             # Already a component object, just recurse into it.
-            recurse_resolved(sub_value, base_path, seen_refs, chain)
+            with _receiving(received):
+                recurse_resolved(sub_value, base_path, seen_refs, chain)
             resolved_subsystems[sub_name] = sub_value
 
     component.subsystems = resolved_subsystems
