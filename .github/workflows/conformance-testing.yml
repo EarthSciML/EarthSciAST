@@ -601,9 +601,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.rust }}-
 
-      - name: Check browser WASM lockfile
+      - name: Check browser WASM dependency resolution
         if: matrix.rust == 'stable'
-        run: cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path wasm/Cargo.toml > /dev/null
+        working-directory: .
+        run: scripts/check-browser-wasm-deps.sh
 
       - name: Enable EarthSciIO on newer Rust toolchains
         if: matrix.rust != '1.89.0'
@@ -645,10 +646,10 @@ jobs:
           # Unoptimized code uses larger stack frames, as on the native leg.
           RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C link-arg=-zstack-size=8388608
         run: |
-          # The binding and integrator suites run against one build of the
-          # binding with its default solver and WASM features. Use the browser
-          # workspace's default test profile for these small correctness cases.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator
+          # Run all browser integration targets enabled by the shipped features.
+          # Use the browser workspace's default test profile for these small
+          # correctness cases.
+          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --tests
 
       - name: Run Rust tests
         id: rust-tests

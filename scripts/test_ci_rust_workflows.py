@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo, Git, jq, and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -282,6 +282,15 @@ class RustWorkflows(unittest.TestCase):
         self.assertIn("wasm", features.get("default", []))
         self.assertIn("earthsci-ast/wasm", features["wasm"])
 
+    def test_browser_dependency_check_refuses_mismatched_integrator(self):
+        check = ROOT / "scripts" / "check-browser-wasm-deps.sh"
+        subprocess.run([str(check)], check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            [str(check), "--features", "integrator"], capture_output=True, text=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Browser planner and runner must both use", result.stderr)
+
     def test_cli_release_omits_the_integrator_feature(self):
         manifest = ROOT / "pkg/earthsci-ast-rs/cli/Cargo.toml"
         metadata = subprocess.check_output(
@@ -298,7 +307,7 @@ class RustWorkflows(unittest.TestCase):
         self.assertEqual(suite["if"], "matrix.rust == 'stable'")
         self.assertIn(
             "cargo test --locked --target wasm32-unknown-unknown "
-            "--manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator",
+            "--manifest-path wasm/Cargo.toml --target-dir target --tests",
             suite["run"],
         )
         self.assertEqual(suite["run"].count("cargo test"), 1)
