@@ -645,3 +645,20 @@ fn an_argument_beside_a_definitions_own_array_is_placed_by_name() {
         }
     }
 }
+
+/// The refusal of a repeated output index names the variable as the document
+/// writes it.
+#[test]
+fn a_repeated_output_index_names_the_variable() {
+    let file = load_string(include_str!(
+        "../../../tests/conformance/declared_shape_cover/fixtures/definition_repeated_symbol.esm"
+    ))
+    .expect("loads");
+    let error = earthsci_ast::flatten(&file)
+        .expect_err("a repeated symbol is refused")
+        .to_string();
+    assert!(
+        error.contains("the equation of DefinitionRepeatedSymbol.h: output_idx [g, g]"),
+        "{error}"
+    );
+}
