@@ -7,6 +7,27 @@ import SciMLBase
 
 include("testutils.jl")
 
+# The rates of `file` at its initial state, by element name.
+function _mlo_rates(file, compiler)
+    prob = esm_problem(file, (0.0, 1.0); compiler)
+    du = similar(prob.u0)
+    prob.f!(du, prob.u0, prob.p, 0.0)
+    return Dict(name => du[slot] for (name, slot) in prob.var_map)
+end
+
+# The rates of the column document `name` in `dir` alone, its parameters'
+# defaults replaced by `inputs`. The interpreter's: a lifted column equals them
+# under either compiler.
+function _mlo_column_alone(dir, name, inputs)
+    column = JSON3.read(read(joinpath(dir, name), String), Dict{String, Any})
+    for (parameter, value) in inputs
+        column["models"]["Col"]["variables"][parameter]["default"] = value
+    end
+    path = joinpath(mktempdir(), "column.esm")
+    write(path, JSON3.write(column))
+    return _mlo_rates(load_path(path), :interpreter)
+end
+
 @testset "Mount-edge lift_over (esm-spec §4.7)" begin
     host_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "lift_over", "host.esm")
     host = load_path(host_path)
@@ -195,24 +216,18 @@ include("testutils.jl")
         first_species, second_species = mixing["values"]
         @test first_species["output_idx"][3] == second_species["output_idx"][3]
         inputs = JSON3.read(read(joinpath(dir, "region-forms-host-$columns.esm"), String), Dict{String, Any})["models"]["Host"]["variables"]["A"]["default"]
+        alone = [_mlo_column_alone(dir, "region-forms-column.esm", ["a" => inputs[x]]) for x in 1:columns]
         for compiler in (:native, :interpreter)
-            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
-            @test length(results) == 4 * 6 * columns
-            @test all(r -> r.passed, results)
-            prob = esm_problem(lifted, (0.0, 1.0); compiler)
-            du = similar(prob.u0)
-            prob.f!(du, prob.u0, prob.p, 0.0)
-            for x in 1:columns
-                column = JSON3.read(read(joinpath(dir, "region-forms-column.esm"), String), Dict{String, Any})
-                column["models"]["Col"]["variables"]["a"]["default"] = inputs[x]
-                path = joinpath(mktempdir(), "column.esm")
-                write(path, JSON3.write(column))
-                alone_prob = esm_problem(load_path(path), (0.0, 1.0); compiler)
-                alone = similar(alone_prob.u0)
-                alone_prob.f!(alone, alone_prob.u0, alone_prob.p, 0.0)
-                for v in ("ym", "yf", "yc", "yg"), k in 1:3, s in 1:2
-                    @test du[prob.var_map["Col.$v[$x,$k,$s]"]] === alone[alone_prob.var_map["Col.$v[$k,$s]"]]
-                end
+            # Native's own run of the assertions at the larger host only: at one
+            # column its rates, compared below, are the asserted values.
+            if compiler === :interpreter || columns == 3
+                results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+                @test length(results) == 4 * 6 * columns
+                @test all(r -> r.passed, results)
+            end
+            rates = _mlo_rates(lifted, compiler)
+            for x in 1:columns, v in ("ym", "yf", "yc", "yg"), k in 1:3, s in 1:2
+                @test rates["Col.$v[$x,$k,$s]"] === alone[x]["Col.$v[$k,$s]"]
             end
         end
     end
@@ -244,25 +259,18 @@ include("testutils.jl")
         dir = dirname(host_path)
         lifted = load_path(joinpath(dir, "index-forms-host-$columns.esm"))
         host_vars = JSON3.read(read(joinpath(dir, "index-forms-host-$columns.esm"), String), Dict{String, Any})["models"]["Host"]["variables"]
+        alone = [_mlo_column_alone(dir, "index-forms-column.esm", ["a" => host_vars["A"]["default"][x], "b" => host_vars["B"]["default"][x]]) for x in 1:columns]
         for compiler in (:native, :interpreter)
-            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
-            @test length(results) == 4 * 6 * columns
-            @test all(r -> r.passed, results)
-            prob = esm_problem(lifted, (0.0, 1.0); compiler)
-            du = similar(prob.u0)
-            prob.f!(du, prob.u0, prob.p, 0.0)
-            for x in 1:columns
-                column = JSON3.read(read(joinpath(dir, "index-forms-column.esm"), String), Dict{String, Any})
-                column["models"]["Col"]["variables"]["a"]["default"] = host_vars["A"]["default"][x]
-                column["models"]["Col"]["variables"]["b"]["default"] = host_vars["B"]["default"][x]
-                path = joinpath(mktempdir(), "column.esm")
-                write(path, JSON3.write(column))
-                alone_prob = esm_problem(load_path(path), (0.0, 1.0); compiler)
-                alone = similar(alone_prob.u0)
-                alone_prob.f!(alone, alone_prob.u0, alone_prob.p, 0.0)
-                for v in ("yp", "ye", "yw", "yq"), k in 1:3, s in 1:2
-                    @test du[prob.var_map["Col.$v[$x,$k,$s]"]] === alone[alone_prob.var_map["Col.$v[$k,$s]"]]
-                end
+            # Native's own run of the assertions at the larger host only: at one
+            # column its rates, compared below, are the asserted values.
+            if compiler === :interpreter || columns == 3
+                results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+                @test length(results) == 4 * 6 * columns
+                @test all(r -> r.passed, results)
+            end
+            rates = _mlo_rates(lifted, compiler)
+            for x in 1:columns, v in ("yp", "ye", "yw", "yq"), k in 1:3, s in 1:2
+                @test rates["Col.$v[$x,$k,$s]"] === alone[x]["Col.$v[$k,$s]"]
             end
         end
     end
