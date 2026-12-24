@@ -201,5 +201,5 @@ pub mod value_invention {
 /// stable root re-export list — reachable so a caller can name them in a
 /// signature, not promised across bindings.
 pub mod types {
-    pub use crate::types::{AssertionReference, IndexSet, Parameter, RangeSpec};
+    pub use crate::types::{AssertionReference, IndexSet, Parameter, RangeSpec, SteppedRange};
 }

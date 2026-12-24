@@ -141,6 +141,14 @@ function _resolve_scalar_faq(faq_expr::OpExpr, rc::_ResolveCtx)
     # Every range key contracts (a scalar aggregate has no output indices).
     contract_names = _contracted_index_names(ranges_dict, ())
     gates = faq_expr.join_gates
+    # A bound that reads a loop counter or a live buffer (a lane's cell,
+    # src/range/lanes.jl) is known only at the call: a run-time loop.
+    if _is_symbolic(rc) && any(n -> _range_is_runtime(ranges_dict[n], rc), contract_names)
+        return _resolve_ragged_faq_loop(
+            faq_expr, body, ranges_dict, Dict{String, ASTExpr}(), contract_names,
+            oplus, zerobar, rc
+        )
+    end
     # A contracted bound may be a per-cell index expression (a ragged set's
     # `index(n_edges_on_cell, i)`); the outer loop variable is already a
     # literal in `body` and `ranges` here, so the bound evaluates against the

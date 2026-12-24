@@ -1747,7 +1747,8 @@ All libraries (including Core tier) must implement the flattening algorithm. Fla
      component's declared local names, so a loop symbol or a document-scoped index set named
      by an `on` column is left alone. Normative statement and rationale:
      **CONFORMANCE_SPEC §5.5.6**. Loop-index symbols (`output_idx`, `ranges` keys, an
-     `integral`'s `int_var`) are resolved positionally and are NOT namespaced — and a join
+     `integral`'s `int_var`, the free loop symbols of an operator `makearray`, esm-spec
+     §4.3.2) are resolved positionally and are NOT namespaced — and a join
      name that is one of the clause-bearing node's OWN binders stays a loop symbol even when
      a local variable of that name is declared, a shadowing esm-spec §4.3.1 permits.
    - The same shadowing holds for a loop symbol's **occurrences** in expression position,
@@ -2297,7 +2298,7 @@ Equations:
 
 **The flattened system is the API boundary.** All downstream operations — graph construction, validation of the coupled system, export to simulation backends — operate on the flattened representation rather than the individual component systems.
 
-**Conflict detection.** Before flattening, libraries MUST check that no species is both the LHS of an explicit `D(X, t) = …` equation (in any `models` entry) and a reactant or product of any reaction (in any `reaction_systems` entry). Such a system is over-determined: the reaction contribution to `d[X]/dt` would silently shadow the user's equation. Libraries raise `ConflictingDerivativeError` naming every offending (fully namespaced) species. The same check fires from `validate` / `validate_structural` so load-time validation catches the conflict before flattening is attempted.
+**Conflict detection.** Before flattening, libraries MUST check that no species is both the LHS of an explicit `D(X, t) = …` equation (in any `models` entry) and a reactant or product of any reaction (in any `reaction_systems` entry). Such a system is over-determined: the reaction contribution to `d[X]/dt` would silently shadow the user's equation. A species is exempt when one `operator_compose` entry names both the top-level component that holds the explicit equation and the species' top-level reaction system: that entry sums the two right-hand sides (§4.7.1), so neither shadows the other. An entry that names only one of them exempts nothing. Libraries raise `ConflictingDerivativeError` naming every offending (fully namespaced) species. The same check fires from `validate` / `validate_structural` so load-time validation catches the conflict before flattening is attempted.
 
 #### 4.7.6 Dimension Promotion for Hybrid Flattening
 

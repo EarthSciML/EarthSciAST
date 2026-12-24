@@ -1,0 +1,80 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_siblings_bare_array_host",
+    "description": "siblings-unlifted-host.esm with the unlifted array read by its bare name. A binding that rewrites and cannot write the read refuses it with `lift_over_unsupported`; one that evaluates per cell gives y'[k] = F[x,k] prof[k] + c in cell x (esm-spec 4.7, Sibling reads)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Reader": {
+      "ref": "siblings-bare-array-reader.esm",
+      "lift_over": [
+        "x"
+      ]
+    },
+    "Shared": {
+      "variables": {
+        "prof": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            10.0,
+            100.0
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        }
+      },
+      "equations": []
+    },
+    "Host": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0,
+              3.0
+            ],
+            [
+              4.0,
+              5.0,
+              7.0
+            ]
+          ]
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.F",
+      "to": "Reader.a",
+      "transform": "param_to_var"
+    }
+  ]
+}

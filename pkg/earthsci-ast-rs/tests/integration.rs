@@ -199,6 +199,8 @@ mod join_on_self_join;
 mod lift_nested_makearray;
 #[path = "lift_over.rs"]
 mod lift_over;
+#[path = "lift_record.rs"]
+mod lift_record;
 #[path = "loaded_ic_bc_simulation.rs"]
 mod loaded_ic_bc_simulation;
 #[path = "loader_ingest_and_select.rs"]
@@ -395,6 +397,8 @@ mod source_documents_conformance;
 mod static_evaluation_assertions_conformance;
 #[path = "stdlib_refs_conformance.rs"]
 mod stdlib_refs_conformance;
+#[path = "stepped_ranges.rs"]
+mod stepped_ranges;
 #[path = "stoichiometric_matrix.rs"]
 mod stoichiometric_matrix;
 #[path = "strip_and_expose_conformance.rs"]

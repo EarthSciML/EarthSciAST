@@ -1,0 +1,88 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_siblings_subsystem_host",
+    "description": "A lifted subsystem reads a lifted top-level component by name."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Source": {
+      "ref": "siblings-source.esm",
+      "lift_over": [
+        "x"
+      ]
+    },
+    "Shared": {
+      "variables": {
+        "prof": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            10.0,
+            100.0
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        }
+      },
+      "equations": []
+    },
+    "Host": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0,
+              3.0
+            ],
+            [
+              4.0,
+              5.0,
+              7.0
+            ]
+          ]
+        }
+      },
+      "equations": [],
+      "subsystems": {
+        "Reader": {
+          "ref": "siblings-reader.esm",
+          "lift_over": [
+            "x"
+          ]
+        }
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.F",
+      "to": "Source.a",
+      "transform": "param_to_var"
+    }
+  ]
+}

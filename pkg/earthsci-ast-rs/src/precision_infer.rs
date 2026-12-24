@@ -162,6 +162,14 @@ pub(crate) fn mark_exact_key_comparison(expr: Expr) -> Expr {
     mark(expr, Precision::Float64)
 }
 
+/// Wrap the integer arithmetic that spells a loop symbol's value so it is
+/// carried out in binary64, where it is exact, and rounded to the working
+/// precision once, as a read of the symbol itself is. The one caller is
+/// [`crate::faq::lower_stepped_ranges`], for a range past `2^24`.
+pub(crate) fn mark_exact_symbol_value(expr: Expr) -> Expr {
+    mark(expr, Precision::Float64)
+}
+
 /// Wrap `expr` in a [`MARKER_OP`] node for precision `p`.
 fn mark(expr: Expr, p: Precision) -> Expr {
     Expr::Operator(Arc::new(ExpressionNode {

@@ -1,0 +1,19 @@
+{
+  "fixture": "stepped_definition_body",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "by_two",
+      "actual": 9.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "by_three",
+      "actual": 12.0
+    }
+  ]
+}

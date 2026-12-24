@@ -1,0 +1,13 @@
+{
+  "fixture": "stepped_ragged_parent",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "odd_rows",
+      "actual": 210.0
+    }
+  ]
+}

@@ -48,7 +48,7 @@ pub(crate) struct LiftHost<'a> {
 }
 
 /// Read and validate an edge's `lift_over`. `None` when absent.
-fn read_axes(
+pub(crate) fn read_axes(
     edge: &Map<String, Value>,
     noun: &str,
 ) -> Result<Option<Vec<String>>, DiagnosticError> {
@@ -197,7 +197,7 @@ fn op_of(v: &Value) -> Option<&str> {
 }
 
 /// A faq's output loop symbols (empty for a reduction).
-fn output_idx(o: &Map<String, Value>) -> Vec<String> {
+pub(crate) fn output_idx(o: &Map<String, Value>) -> Vec<String> {
     o.get("output_idx")
         .and_then(Value::as_array)
         .map(|a| {
@@ -292,7 +292,7 @@ fn range_from(o: &Map<String, Value>, sym: &str) -> Option<String> {
 
 /// Every string and every `ranges` key in `v`: the names a fresh loop symbol
 /// must avoid.
-fn names_in(v: &Value, out: &mut HashSet<String>) {
+pub(crate) fn names_in(v: &Value, out: &mut HashSet<String>) {
     match v {
         Value::String(s) => {
             out.insert(s.clone());
@@ -341,6 +341,11 @@ fn add_offset(coordinate: Value, offset: i64) -> Value {
     } else {
         json!({"op": "+", "args": [coordinate, offset]})
     }
+}
+
+/// Is `e` a `const` whose value is an array?
+fn is_const_array(e: &Value) -> bool {
+    op_of(e) == Some("const") && e.get("value").is_some_and(Value::is_array)
 }
 
 /// An array-valued expression read at the cell ([`Cell::read_array`]).
@@ -428,6 +433,11 @@ impl Cell<'_> {
                 Some("index") => self.rewrite_index(o, bound),
                 Some("faq") => self.rewrite_nested_faq(o, bound),
                 Some("makearray") => self.rewrite_nested_makearray(o, bound),
+                Some("const") if is_const_array(e) => Err(self.fail(
+                    "an array constant is read in a value position, where the lifted equation \
+                     computes one element and nothing says which"
+                        .to_string(),
+                )),
                 Some("apply_operator") => Err(self.fail(
                     "a definition reference survived expansion; it cannot be read per cell"
                         .to_string(),
@@ -439,7 +449,11 @@ impl Cell<'_> {
                         Ok(e.clone())
                     }
                 }
-                Some(_) => {
+                Some(op) => {
+                    // An elementwise operator reads its operand at the cell;
+                    // any other operator says itself how it reads an array.
+                    let takes_whole =
+                        op != "broadcast" && !crate::op_registry::is_scalar_operator(op);
                     let mut out = o.clone();
                     let mut inner;
                     let bound = if let Some(name) = integral_binder(o) {
@@ -450,9 +464,22 @@ impl Cell<'_> {
                         bound
                     };
                     for k in ["args", "expr", "filter", "key", "lower", "upper"] {
-                        if let Some(x) = o.get(k) {
-                            out.insert(k.to_string(), self.rewrite(x, bound)?);
-                        }
+                        let Some(x) = o.get(k) else { continue };
+                        let read = match x.as_array().filter(|_| takes_whole) {
+                            Some(args) => Value::Array(
+                                args.iter()
+                                    .map(|a| {
+                                        if is_const_array(a) {
+                                            Ok(a.clone())
+                                        } else {
+                                            self.rewrite(a, bound)
+                                        }
+                                    })
+                                    .collect::<Result<_, _>>()?,
+                            ),
+                            None => self.rewrite(x, bound)?,
+                        };
+                        out.insert(k.to_string(), read);
                     }
                     Ok(Value::Object(out))
                 }
@@ -631,7 +658,9 @@ impl Cell<'_> {
     /// An operand of an array read at the cell: an array one read as an
     /// array, a scalar one read at the cell.
     fn array_operand(&self, e: &Value, bound: &HashSet<String>) -> Result<Value, DiagnosticError> {
-        if self.array_rank(e, bound).is_some() {
+        if is_const_array(e) {
+            Ok(e.clone())
+        } else if self.array_rank(e, bound).is_some() {
             self.array_value(e, bound)
         } else {
             self.rewrite(e, bound)
@@ -1689,6 +1718,7 @@ pub(crate) fn apply_mount_lift_over(
     leaf_index_sets: &Map<String, Value>,
     host: &LiftHost<'_>,
     noun: &str,
+    received_operators: &[String],
 ) -> Result<(), DiagnosticError> {
     let Some(axes) = read_axes(edge, noun)? else {
         return Ok(());
@@ -1705,23 +1735,23 @@ pub(crate) fn apply_mount_lift_over(
     }
     for a in &axes {
         if leaf_index_sets.contains_key(a) {
-            return Err(err(
-                codes::LIFT_OVER_INVALID,
-                format!(
-                    "{noun}: `lift_over` names index set '{a}', which the mounted component \
-                     already runs over; rename the component's axis at the edge \
-                     (`index_set_rename`) or lift over a different one"
-                ),
-            ));
+            return Err(own_axis(noun, a));
         }
     }
 
     // Expand every reference (esm-spec §9.6.4 rule 2) so that every read of a
     // component variable is visible to the rewrite.
+    let operators = crate::lower_expression_templates::transform_operator_block(
+        &component["operators"],
+        received_operators,
+    );
     let mut doc = json!({ "models": { "__lift_over": std::mem::take(component) } });
     crate::lower_expression_templates::expand(&mut doc)?;
     crate::lower_expression_templates::strip_template_origins(&mut doc);
     *component = doc["models"]["__lift_over"].take();
+    if !operators.is_empty() {
+        component["operators"] = Value::Object(operators);
+    }
 
     let mut vars = HashMap::new();
     collect_vars(component, &mut Vec::new(), &mut vars);
@@ -1746,113 +1776,168 @@ pub(crate) fn apply_mount_lift_over(
     }
 
     let mut path = Vec::new();
+    refuse_events(component, &mut path, noun)?;
     lift_system(component, &mut path, &table, &axes, host, noun)?;
     Ok(())
 }
 
-/// Infer the shape of each variable declared without one from its defining
-/// equation (§4.3.4 "An undeclared result takes the union"), to a fixpoint.
-fn infer_shapes(component: &Value, table: &mut Table<'_>) {
-    fn eqs<'v>(sys: &'v Value, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, &'v Value)>) {
-        let Some(o) = sys.as_object() else { return };
-        if let Some(es) = o.get("equations").and_then(Value::as_array) {
-            for e in es {
-                out.push((path.clone(), e));
-            }
-        }
-        if let Some(subs) = o.get("subsystems").and_then(Value::as_object) {
-            for (k, s) in subs {
-                path.push(k.clone());
-                eqs(s, path, out);
-                path.pop();
-            }
-        }
-    }
-    // The axes an elementwise expression spans; `None` when an operand's shape
-    // is not known yet.
-    fn span(e: &Value, path: &[String], t: &Table<'_>, acc: &mut Vec<String>) -> Option<()> {
-        match e {
-            Value::String(n) => {
-                if let Some(k) = t.resolve(path, n) {
-                    let s = t.shapes.get(&k)?;
-                    for a in s {
-                        if !acc.contains(a) {
-                            acc.push(a.clone());
-                        }
-                    }
-                }
-                Some(())
-            }
-            Value::Object(o) => match o.get("op").and_then(Value::as_str) {
-                Some("faq") => {
-                    for sym in output_idx(o) {
-                        let a = range_from(o, &sym)?;
-                        if !acc.contains(&a) {
-                            acc.push(a);
-                        }
-                    }
-                    Some(())
-                }
-                Some(op) if crate::op_registry::is_scalar_operator(op) || op == "broadcast" => {
-                    for a in o
-                        .get("args")
+/// What the lift refuses whatever form it takes, for a component kept as its
+/// author wrote it ([`crate::lift_record`]): a lift axis the component runs
+/// over, an event, and a `makearray` whose regions or region values fit no
+/// placement of §4.3.2. Its `examples` do not cross the edge.
+pub(crate) fn check_kept_component(
+    component: &mut Value,
+    axes: &[String],
+    noun: &str,
+) -> Result<(), DiagnosticError> {
+    fn runs_over(v: &Value, axis: &str) -> bool {
+        match v {
+            Value::Array(a) => a.iter().any(|x| runs_over(x, axis)),
+            Value::Object(o) => {
+                o.get("from").and_then(Value::as_str) == Some(axis)
+                    || o.get("shape")
                         .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        span(a, path, t, acc)?;
-                    }
-                    Some(())
-                }
-                _ => Some(()),
-            },
-            _ => Some(()),
-        }
-    }
-    let mut all = Vec::new();
-    eqs(component, &mut Vec::new(), &mut all);
-    let defined: HashSet<String> = all
-        .iter()
-        .filter_map(|(path, eq)| {
-            let (target, _) = lhs_target(eq.get("lhs")?, eq.get("rhs")?)?;
-            table.resolve(path, &target)
-        })
-        .collect();
-    for name in table.vars.keys().filter(|name| !defined.contains(*name)) {
-        table.shapes.entry(name.clone()).or_default();
-    }
-    loop {
-        let mut changed = false;
-        for (path, eq) in &all {
-            let Some((target, _)) = lhs_target(&eq["lhs"], &eq["rhs"]) else {
-                continue;
-            };
-            let Some(key) = table.resolve(path, &target) else {
-                continue;
-            };
-            if table.shapes.contains_key(&key) {
-                continue;
+                        .is_some_and(|s| s.iter().any(|a| a.as_str() == Some(axis)))
+                    || o.values().any(|x| runs_over(x, axis))
             }
-            let mut acc = Vec::new();
-            if let Some(rhs) = eq.get("rhs")
-                && span(rhs, path, table, &mut acc).is_some()
-            {
-                table.shapes.insert(key, acc);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
+            _ => false,
         }
     }
+    for a in axes {
+        if runs_over(component, a) {
+            return Err(own_axis(noun, a));
+        }
+    }
+    refuse_events(component, &mut Vec::new(), noun)?;
+    check_regions(component, noun)
 }
 
-fn lift_system(
+/// Refuse, in a system and its subsystems, a `makearray` region value of a
+/// rank that covers its region neither way (§4.3.2), and a `makearray` read
+/// elementwise whose regions have another rank than the result.
+fn check_regions(sys: &Value, noun: &str) -> Result<(), DiagnosticError> {
+    /// The first region value anywhere in `v` that does not fit its region.
+    fn misfit(v: &Value) -> Option<String> {
+        match v {
+            Value::Array(a) => a.iter().find_map(misfit),
+            Value::Object(o) => {
+                if o.get("op").and_then(Value::as_str) == Some("makearray") {
+                    let list = |k: &str| o.get(k).and_then(Value::as_array).into_iter().flatten();
+                    for (region, value) in list("regions").zip(list("values")) {
+                        let rank = value.as_object().map_or(0, faq_rank);
+                        let Some(dims) = region.as_array().filter(|_| rank > 0) else {
+                            continue;
+                        };
+                        let fold = |v: &Value| {
+                            crate::template_imports::fold_mount_contribution(v, &BTreeMap::new())
+                        };
+                        let singleton: Vec<bool> = dims
+                            .iter()
+                            .map(|d| {
+                                let bound = |i: usize| d.get(i).map(fold).and_then(|b| b.as_i64());
+                                bound(0).is_some() && bound(0) == bound(1)
+                            })
+                            .collect();
+                        if let Err(why) = crate::types::region_value_cover(rank, &singleton) {
+                            return Some(why);
+                        }
+                    }
+                }
+                o.values().find_map(misfit)
+            }
+            _ => None,
+        }
+    }
+    /// The first `makearray` that `e`, a value of rank `rank`, reads
+    /// elementwise and that has another rank.
+    fn other_rank(e: &Value, rank: usize) -> Option<usize> {
+        let o = e.as_object()?;
+        match o.get("op")?.as_str()? {
+            "makearray" => o
+                .get("regions")?
+                .as_array()?
+                .iter()
+                .filter_map(|r| r.as_array().map(Vec::len))
+                .find(|&r| r != rank),
+            op if crate::op_registry::is_scalar_operator(op) => o
+                .get("args")?
+                .as_array()?
+                .iter()
+                .find_map(|a| other_rank(a, rank)),
+            _ => None,
+        }
+    }
+    let Some(o) = sys.as_object() else {
+        return Ok(());
+    };
+    for eq in o
+        .get("equations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (lhs, rhs) = (&eq["lhs"], &eq["rhs"]);
+        let refuse = |why: String| {
+            err(
+                codes::LIFT_OVER_UNSUPPORTED,
+                format!(
+                    "lift_over: {noun}, equation for {}: {why}",
+                    serde_json::to_string(lhs).unwrap_or_default()
+                ),
+            )
+        };
+        if let Some(why) = misfit(rhs) {
+            return Err(refuse(why));
+        }
+        let faq = rhs.as_object().filter(|r| faq_rank(r) > 0);
+        let declared = lhs_target(lhs, rhs)
+            .and_then(|(name, _)| o.get("variables")?.get(&name)?.get("shape")?.as_array())
+            .map(Vec::len);
+        let result = match faq {
+            Some(f) => Some((&rhs["expr"], faq_rank(f))),
+            None => declared.map(|rank| (rhs, rank)),
+        };
+        if let Some((value, rank)) = result
+            && let Some(found) = other_rank(value, rank)
+        {
+            return Err(refuse(format!(
+                "a nested `makearray` region of rank {found} read where the result has rank {rank}"
+            )));
+        }
+    }
+    if let Some(why) = o.get("operators").and_then(misfit) {
+        return Err(err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!("lift_over: {noun}, a definition: {why}"),
+        ));
+    }
+    for sub in o
+        .get("subsystems")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        check_regions(sub.1, noun)?;
+    }
+    Ok(())
+}
+
+fn own_axis(noun: &str, axis: &str) -> DiagnosticError {
+    err(
+        codes::LIFT_OVER_INVALID,
+        format!(
+            "{noun}: `lift_over` names index set '{axis}', which the mounted component \
+             already runs over; rename the component's axis at the edge \
+             (`index_set_rename`) or lift over a different one"
+        ),
+    )
+}
+
+/// Refuse a system's events, and drop the blocks that do not cross a lifting
+/// edge, in the system and its subsystems.
+fn refuse_events(
     sys: &mut Value,
     path: &mut Vec<String>,
-    table: &Table<'_>,
-    axes: &[String],
-    host: &LiftHost<'_>,
     noun: &str,
 ) -> Result<(), DiagnosticError> {
     let Some(o) = sys.as_object_mut() else {
@@ -1873,6 +1958,276 @@ fn lift_system(
             ));
         }
     }
+    for (k, sub) in o
+        .get_mut("subsystems")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        path.push(k.clone());
+        refuse_events(sub, path, noun)?;
+        path.pop();
+    }
+    Ok(())
+}
+
+/// The shape of every model variable of a document, by scoped name, where
+/// `known` gives the ones already decided: the declared shape, or the axes its
+/// definition spans ([`infer_shapes`]).
+pub(crate) fn document_shapes(
+    document: &Value,
+    known: &HashMap<String, Vec<String>>,
+) -> HashMap<String, Vec<String>> {
+    let root = json!({"subsystems": document.get("models")});
+    let mut vars = HashMap::new();
+    collect_vars(&root, &mut Vec::new(), &mut vars);
+    let mut shapes: HashMap<String, Vec<String>> = vars
+        .iter()
+        .filter_map(|(k, v)| v.declared.clone().map(|s| (k.clone(), s)))
+        .collect();
+    shapes.extend(known.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut table = Table {
+        shapes,
+        vars,
+        index_sets: &Map::new(),
+        lift_sizes: None,
+    };
+    infer_shapes(&root, &mut table);
+    let names: Vec<String> = table.vars.keys().cloned().collect();
+    for k in names {
+        table.shapes.entry(k).or_default();
+    }
+    table.shapes
+}
+
+/// Infer the shape of each variable declared without one from its defining
+/// equation (§4.3.4 "An undeclared result takes the union"), to a fixpoint.
+fn infer_shapes(component: &Value, table: &mut Table<'_>) {
+    fn eqs<'v>(sys: &'v Value, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, &'v Value)>) {
+        let Some(o) = sys.as_object() else { return };
+        if let Some(es) = o.get("equations").and_then(Value::as_array) {
+            for e in es {
+                out.push((path.clone(), e));
+            }
+        }
+        if let Some(subs) = o.get("subsystems").and_then(Value::as_object) {
+            for (k, s) in subs {
+                path.push(k.clone());
+                eqs(s, path, out);
+                path.pop();
+            }
+        }
+    }
+    let mut all = Vec::new();
+    eqs(component, &mut Vec::new(), &mut all);
+    let mut name_params = HashMap::new();
+    for (path, _) in &all {
+        if let Some(top) = path.first()
+            && let Some(registry) = component["subsystems"][top]["operators"].as_object()
+        {
+            name_params.entry(top).or_insert_with(|| {
+                crate::operator_refs::OperatorRegistry::from_json(registry).shape_name_params()
+            });
+        }
+    }
+    let sites: Vec<_> = all
+        .iter()
+        .filter_map(|(path, eq)| {
+            let lhs = eq.get("lhs")?;
+            let rhs = eq.get("rhs")?;
+            let registry = path.first().and_then(|top| {
+                Some((
+                    component["subsystems"][top]["operators"].as_object()?,
+                    &name_params[top],
+                ))
+            });
+            // An indexed LHS defines a field when its indices are exactly
+            // the RHS FAQ's outputs, including through a reference.
+            let target = lhs_target(lhs, rhs).map(|(target, _)| target).or_else(|| {
+                if op_of(lhs) != Some("index") || op_of(rhs) != Some("apply_operator") {
+                    return None;
+                }
+                let args = lhs["args"].as_array()?;
+                let result = ShapeQuery {
+                    path,
+                    table,
+                    registry,
+                    memo: Default::default(),
+                }
+                .read(rhs, &HashMap::new(), false);
+                let outputs = result.outputs?;
+                (args.len() > 1
+                    && args[1..]
+                        .iter()
+                        .map(Value::as_str)
+                        .eq(outputs.iter().map(|s| Some(s.as_str()))))
+                .then(|| args[0].as_str().map(str::to_string))
+                .flatten()
+            })?;
+            Some((path, rhs, registry, table.resolve(path, &target)?))
+        })
+        .collect();
+    let defined: HashSet<_> = sites.iter().map(|(_, _, _, key)| key).collect();
+    for name in table.vars.keys().filter(|name| !defined.contains(name)) {
+        table.shapes.entry(name.clone()).or_default();
+    }
+    loop {
+        let mut changed = false;
+        for (path, rhs, registry, key) in &sites {
+            if table.shapes.contains_key(key) {
+                continue;
+            }
+            let query = ShapeQuery {
+                path,
+                table,
+                registry: *registry,
+                memo: Default::default(),
+            };
+            if let Some(axes) = query.read(rhs, &HashMap::new(), false).axes {
+                table.shapes.insert(key.clone(), axes);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// What shape inference needs from a substituted binding. The name is also
+/// needed when a definition uses that parameter as a FAQ index or range axis.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapeValue {
+    axes: Option<Vec<String>>,
+    name: Option<String>,
+    outputs: Option<Vec<String>>,
+}
+
+/// The definitions a component's references name, and the parameters of each
+/// that stand in a literal position.
+type ShapeRegistry<'a> = (&'a Map<String, Value>, &'a HashMap<String, Vec<String>>);
+
+struct ShapeQuery<'a> {
+    path: &'a [String],
+    table: &'a Table<'a>,
+    registry: Option<ShapeRegistry<'a>>,
+    memo: crate::operator_refs::InstanceMemo<ShapeKey, ShapeValue>,
+}
+
+type ShapeKey = (bool, Vec<(String, ShapeValue)>);
+
+impl ShapeQuery<'_> {
+    fn read(
+        &self,
+        expr: &Value,
+        params: &HashMap<String, ShapeValue>,
+        want_name: bool,
+    ) -> ShapeValue {
+        let mut value = ShapeValue {
+            axes: Some(Vec::new()),
+            name: None,
+            outputs: None,
+        };
+        if let Some(name) = expr.as_str() {
+            if let Some(arg) = params.get(name) {
+                value = arg.clone();
+                if !want_name {
+                    value.name = None;
+                }
+                return value;
+            }
+            if let Some(key) = self.table.resolve(self.path, name) {
+                value.axes = self.table.shapes.get(&key).cloned();
+            }
+            value.name = want_name.then(|| name.to_string());
+            return value;
+        }
+        let op = op_of(expr).and_then(|name| match params.get(name) {
+            Some(arg) => arg.name.as_deref(),
+            None => Some(name),
+        });
+        match op {
+            Some("apply_operator") => {
+                if let Some((registry, name_params)) = self.registry
+                    && let Some(name) = expr["name"].as_str()
+                    && let Some(def) = registry.get(name)
+                {
+                    let literal_params = &name_params[name];
+                    let bindings: Vec<_> = expr["bindings"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(param, arg)| {
+                            // A name matters in a literal position, or if the
+                            // caller needs the bare name returned by an alias.
+                            let keep_name = want_name || literal_params.contains(param);
+                            (param.clone(), self.read(arg, params, keep_name))
+                        })
+                        .collect();
+                    let key = (want_name, bindings);
+                    return (*self.memo.get_or_compute(name, &key, || {
+                        self.read(&def["body"], &key.1.iter().cloned().collect(), want_name)
+                    }))
+                    .clone();
+                }
+            }
+            Some("faq") => {
+                let obj = expr.as_object().expect("operator object");
+                let outputs: Vec<_> = output_idx(obj)
+                    .into_iter()
+                    .filter_map(|sym| match params.get(&sym) {
+                        Some(arg) => arg.name.clone(),
+                        None => Some(sym),
+                    })
+                    .collect();
+                value.axes = union_shape_axes(outputs.iter().map(|sym| {
+                    let axis = range_from(obj, sym)?;
+                    let axis = match params.get(&axis) {
+                        Some(arg) => arg.name.clone()?,
+                        None => axis,
+                    };
+                    Some(vec![axis])
+                }));
+                value.outputs = Some(outputs);
+            }
+            Some(op) if crate::op_registry::is_scalar_operator(op) || op == "broadcast" => {
+                value.axes = union_shape_axes(
+                    expr["args"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|arg| self.read(arg, params, false).axes),
+                );
+            }
+            _ => {}
+        }
+        value
+    }
+}
+
+fn union_shape_axes(shapes: impl IntoIterator<Item = Option<Vec<String>>>) -> Option<Vec<String>> {
+    let mut axes = Vec::new();
+    for shape in shapes {
+        for axis in shape? {
+            if !axes.contains(&axis) {
+                axes.push(axis);
+            }
+        }
+    }
+    Some(axes)
+}
+
+fn lift_system(
+    sys: &mut Value,
+    path: &mut Vec<String>,
+    table: &Table<'_>,
+    axes: &[String],
+    host: &LiftHost<'_>,
+    noun: &str,
+) -> Result<(), DiagnosticError> {
+    let Some(o) = sys.as_object_mut() else {
+        return Ok(());
+    };
     if let Some(Value::Object(vars)) = o.get_mut("variables") {
         for (name, decl) in vars.iter_mut() {
             let key = if path.is_empty() {

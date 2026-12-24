@@ -49,6 +49,45 @@ fn join_keys_outcomes_match_the_manifest() {
 }
 
 #[test]
+fn whole_array_derivative_bakes_observed_join_key_parameters() {
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/join_keys/fixtures/declared_noninteger_key.esm"
+    ))
+    .unwrap();
+    let model = &mut doc["models"]["DeclaredFloatKey"];
+    model.as_object_mut().unwrap().remove("tests");
+    model["variables"]["tbl_key"]["default"] = json!([1, 2, 3]);
+    model["variables"]["offset"] = json!({"type": "parameter", "units": "1", "default": 1});
+    model["variables"]["total"]["default"] = json!(0);
+    model["equations"][0]["rhs"]["expr"] = json!({"op": "+", "args": ["k", "offset"]});
+    model["equations"][1]["lhs"] = json!({"op": "D", "args": ["total"], "wrt": "t"});
+    let prob = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            rhs: Rhs::Always,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let prog = earthsci_ast::rhs_program(&prob).unwrap();
+    let p = prog.parameter_vector(&Default::default()).unwrap();
+    let mut du = [f64::NAN; 3];
+    prog.eval_into(
+        &[0.0; 3],
+        &[],
+        &p,
+        0.0,
+        &prog.default_forcing(),
+        &mut du,
+        &mut prog.new_workspace(),
+    )
+    .unwrap();
+    assert_eq!(du, [1.0, 1.0, 0.0]);
+}
+
+#[test]
 fn declared_same_row_join_key_is_checked() {
     let mut doc: Value = serde_json::from_str(include_str!(
         "../../../tests/conformance/join_keys/fixtures/declared_noninteger_key.esm"

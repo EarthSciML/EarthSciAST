@@ -917,9 +917,10 @@ impl SubscriptRanges<'_> {
         match spec {
             // Value invention can resolve an empty set to [1, 0].
             RangeSpec::Interval([lo, hi]) if lo > hi => None,
-            RangeSpec::Interval([lo, hi]) | RangeSpec::Strided([lo, hi, _]) => {
-                Some((*lo as f64, *hi as f64))
-            }
+            RangeSpec::Interval([lo, hi]) => Some((*lo as f64, *hi as f64)),
+            RangeSpec::Strided(r) => crate::types::SteppedRange::from(*r)
+                .hull()
+                .map(|[lo, hi]| (lo as f64, hi as f64)),
             RangeSpec::IndexSetRef { from, of: None } => {
                 let set = self.index_sets.get(from)?;
                 let n = match set.kind.as_str() {
@@ -963,6 +964,7 @@ impl SubscriptRanges<'_> {
             // for value invention. The literal singleton output always has size one.
             let skip = match spec {
                 RangeSpec::Interval([lo, hi]) => lo > hi,
+                RangeSpec::Strided(_) => spec.count() == Some(0),
                 RangeSpec::IndexSetRef { from, .. } if self.defer_derived_ranges => self
                     .index_sets
                     .get(from)

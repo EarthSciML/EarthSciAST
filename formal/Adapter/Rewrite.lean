@@ -173,7 +173,7 @@ private structure VisitKey where
   deriving BEq, Hashable
 
 private inductive Projection where
-  | roots | expanded | emitted
+  | roots | expanded | applied | emitted
   deriving BEq
 
 private abbrev ReferenceTargets := List (List String × InstanceKey)
@@ -197,12 +197,39 @@ private structure ExpansionState where
 
 private abbrev Expansion := StateT ExpansionState (Except Failure)
 
-/-- Only the expanded view substitutes trees. The emitted view records the
-instance named by each reference for placement after every root is lowered. -/
+private def putField (items : Values) (key : String) (value : Json) : Values :=
+  if (items.lookup key).isSome then items.map fun (k, v) => (k, if k == key then value else v)
+  else items ++ [(key, value)]
+
+/-- The field the applied view adds to an expansion's root: the arguments its
+body reads in value positions. It is not part of the document format, and
+`Adapter.Flatten` removes it. -/
+def valueArgumentsField : String := "$value_arguments"
+
+/-- The bare names a definition body reads in a value position (§9.6.11): through
+an elementwise operator, the `expr` and `filter` of a `faq` with no output index,
+and the subscripts of an `index`. A nested reference is its own application. -/
+private partial def valueNames : Json → List String
+  | .str name => [name]
+  | node@(.obj entries) =>
+    let args := (entries.lookup "args").map (fun | .arr xs => xs | _ => []) |>.getD []
+    match (field node "op").bind Imports.string? with
+    | some "faq" => match entries.lookup "output_idx" with
+      | some (.arr (_ :: _)) => []
+      | _ => (["expr", "filter"].filterMap fun key => entries.lookup key).flatMap valueNames
+    | some "index" => args.tail.flatMap valueNames
+    | some op => if ["apply_operator", "makearray", "reshape", "transpose", "concat"].contains op then []
+      else args.flatMap valueNames
+    | none => []
+  | _ => []
+
+/-- Only the expanded and applied views substitute trees. The emitted view
+records the instance named by each reference for placement after every root is
+lowered. The applied view keeps with each expansion what §9.6.11 decides on. -/
 private partial def expandTree (mode : Projection) (scope : Scope) (arguments : Arguments)
     (origins : List Origin) (depth remaining : Nat) (shadowed path : List String) (tree : Json) :
     Expansion TreeView := do
-  let materialize := mode == .expanded
+  let materialize := mode == .expanded || mode == .applied
   let track := mode == .emitted
   match tree with
   | .str name => return ⟨if materialize then (arguments.expanded.lookup name).getD tree else tree, []⟩
@@ -255,6 +282,12 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
             instances := state.instances.insert currentInstance view
             instanceOrder := currentInstance :: state.instanceOrder }
         else state
+      if mode == .applied then
+        if let .obj expansion := view.tree then
+          let read := valueNames lowered.tree
+          let valueArguments := (views.filter fun (param, _) => read.contains param).map (·.2.tree)
+          if !valueArguments.isEmpty then
+            return { view with tree := .obj (putField expansion valueArgumentsField (.arr valueArguments)) }
       return if materialize then view else ⟨tree, targets⟩
     else
       if !scope.rewriteMatches then
@@ -308,10 +341,6 @@ private def authoredOperatorNames (authored : Option Json) (resolved : Json) : L
     | some component => if (field component "ref").isSome then resolved else component
     | none => resolved
   (operatorEntries component).map Prod.fst
-
-private def putField (items : Values) (key : String) (value : Json) : Values :=
-  if (items.lookup key).isSome then items.map fun (k, v) => (k, if k == key then value else v)
-  else items ++ [(key, value)]
 
 private partial def repointJson (names : Std.HashMap (List String) String) (path : List String) : Json → Json
   | .arr xs => .arr (xs.zipIdx.map fun (x, i) => repointJson names (path ++ [toString i]) x)
@@ -628,6 +657,10 @@ def resolveSource (file : System.FilePath) (authored : Json) (keepMountedDefinit
 /-- Expand the operators in a resolved document using its authored scopes. -/
 def expandedProjection (document authored : Json) (deferred : Std.HashSet Nat := {}) : Except Failure Json :=
   documentProjection document authored .expanded deferred
+
+/-- The expanded view with `valueArgumentsField` on each expansion. -/
+def appliedProjection (document authored : Json) (deferred : Std.HashSet Nat := {}) : Except Failure Json :=
+  documentProjection document authored .applied deferred
 
 private def loadProjection {α : Type} (file : System.FilePath) (view : Json → Json → Except Failure α) :
     IO (Except Failure α) := do

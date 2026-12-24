@@ -1609,6 +1609,30 @@ end
         @test get(d.stats, :const_gather_computed, 0) > 0
     end
 
+    @testset "scalar batches keep host-guarded table reads lazy" begin
+        n, terms = 4, 8
+        cell = _de_ix("x", "i")
+        table = Dict("op" => "const", "args" => Any[], "value" => collect(2.0:terms))
+        row = _de_o("ifelse", _de_o(">", cell, "k"), _de_o("-", "k", 1), 2)
+        rhs = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => ["i"],
+            "ranges" => Dict("i" => Dict("from" => "n"), "k" => [1, terms]),
+            "semiring" => "sum_product",
+            "expr" => _de_o("ifelse", _de_o(">", "k", 1), _de_ix(table, row), 1)
+        )
+        doc = _de_doc(
+            "GuardedLookup", Dict("x" => _de_state(shape = ["n"])),
+            [Dict("lhs" => _de_ao(_de_Dt(cell)), "rhs" => rhs)]; index_sets = _de_nset(n)
+        )
+        ics = Dict("M.x[$i]" => Float64(2i) for i in 1:n)
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test fo.rhs.rhs_batches.n_batched == n
+        d, _ = _de_compare("host-guarded batched lookup", fo, fi!, p, [(u0, 0.0)])
+        @test get(d.stats, :scalar_batch, 0) == 1
+    end
+
     @testset "a scalar batch reads more tables than the read planner's run cap" begin
         n = 12
         names = ["x$i" for i in 1:(2n)]

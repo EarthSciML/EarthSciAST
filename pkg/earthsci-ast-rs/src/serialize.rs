@@ -35,6 +35,9 @@ use std::path::Path;
 /// assert!(json.contains("\"esm\": \"1.0.0\""));
 /// ```
 pub fn to_json(esm_file: &EsmFile) -> Result<String, EsmError> {
+    if let Some(written) = lifts_written(esm_file)? {
+        return to_json(&written);
+    }
     let mut value = serde_json::to_value(esm_file).map_err(EsmError::JsonParse)?;
     write_component_operators(esm_file, &mut value);
     crate::version_gates::raise_emit_floors(&mut value);
@@ -58,10 +61,23 @@ pub fn to_json(esm_file: &EsmFile) -> Result<String, EsmError> {
 /// * `Ok(String)` - Successfully serialized compact JSON string
 /// * `Err(EsmError)` - Serialization error
 pub fn to_json_compact(esm_file: &EsmFile) -> Result<String, EsmError> {
+    if let Some(written) = lifts_written(esm_file)? {
+        return to_json_compact(&written);
+    }
     let mut value = serde_json::to_value(esm_file).map_err(EsmError::JsonParse)?;
     write_component_operators(esm_file, &mut value);
     crate::version_gates::raise_emit_floors(&mut value);
     serde_json::to_string(&value).map_err(EsmError::JsonParse)
+}
+
+/// The document to emit for one that records a `lift_over` mount
+/// ([`crate::write_lifts`]); `None` when `esm_file` records none.
+fn lifts_written(esm_file: &EsmFile) -> Result<Option<EsmFile>, EsmError> {
+    crate::lift_record::write_lifts(esm_file).map_err(|e| EsmError::SchemaDiagnostic {
+        code: e.code,
+        message: e.to_string(),
+        findings: Vec::new(),
+    })
 }
 
 /// `esm_file` as the JSON document it denotes, each component's operator

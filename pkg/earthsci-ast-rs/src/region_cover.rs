@@ -38,7 +38,7 @@ pub(crate) enum Region {
     Whole,
     /// The box `[lo, hi]` on each axis, inclusive.
     Box(Vec<[i64; 2]>),
-    /// A form §4.9.4 does not analyse (a strided or ragged range, a
+    /// A form §4.9.4 does not analyse (a stepped or ragged range, a
     /// subscript that is neither an integer literal nor `s`, `s + c`, `s - c`).
     Unanalysable,
 }
@@ -132,9 +132,8 @@ fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -
                 return None;
             }
             let [start, stop] = match ranges.get(s)? {
-                RangeSpec::Interval([a, b]) | RangeSpec::Strided([a, 1, b]) => [*a, *b],
                 RangeSpec::IndexSetRef { from, of: None } => [1, interval_size(from)?],
-                _ => return None,
+                other => other.bounds()?,
             };
             boxed.push([start.checked_add(c)?, stop.checked_add(c)?]);
         }
