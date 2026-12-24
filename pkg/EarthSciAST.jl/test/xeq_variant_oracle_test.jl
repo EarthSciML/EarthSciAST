@@ -187,12 +187,34 @@ const ONE_EQ_VARIANTS = Ref(0)
             TESTUTILS_REPO_ROOT, "scripts", "bench", "fixtures",
             "proxy27.esm"
         )
-        if isfile(P27)
-            file = ESM.load_path(P27)
-            build(compiler) = ESM.Internal.build(file; compiler = compiler)
-            _xeq_oracle(build)
-        else
-            @test isfile(P27)
+        file = ESM.load_path(P27)
+        build(compiler) = ESM.Internal.build(file; compiler = compiler)
+        _xeq_oracle(build)
+
+        # The value of every box, computed from the scheme the fixture's
+        # description states. The cells' sum cannot replace this: it is the
+        # same if a wall's flux is added to the wrong boxes.
+        mass(i, j, k) = 1.0 + 0.25 * sin(1.7i + 0.9j + 0.4k)
+        profile(n) = 4 * ((n - 1) / 3) * (1 - (n - 1) / 3)
+        w(i, j, k) = 0.2 * profile(k) * sin(1.3i + 0.7j)
+        u(i, j, k) = 0.15 * profile(i) * cos(0.9j + 0.5k)
+        # Donor-cell flux through the lower face of a box; none at a wall.
+        flux_lev(i, j, k) = k in (1, 4) ? 0.0 :
+            max(w(i, j, k), 0.0) * mass(i, j, k - 1) + min(w(i, j, k), 0.0) * mass(i, j, k)
+        flux_lon(i, j, k) = i in (1, 4) ? 0.0 :
+            max(u(i, j, k), 0.0) * mass(i - 1, j, k) + min(u(i, j, k), 0.0) * mass(i, j, k)
+        tendency(i, j, k) = flux_lev(i, j, k) - flux_lev(i, j, k + 1) +
+            flux_lon(i, j, k) - flux_lon(i + 1, j, k) - 0.001 * mass(i, j, k)
+        for compiler in (:native, :interpreter)
+            f, u0, p, _, vmap, _ = build(compiler)
+            du = similar(u0)
+            f(du, u0, p, 0.0)
+            @test length(vmap) == 27
+            for i in 1:3, j in 1:3, k in 1:3
+                at = vmap["Proxy27.c[$i,$j,$k]"]
+                @test u0[at] ≈ mass(i, j, k) rtol = 1.0e-14
+                @test du[at] ≈ tendency(i, j, k) atol = 1.0e-14
+            end
         end
     end
 end

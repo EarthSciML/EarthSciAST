@@ -52,7 +52,7 @@ the package and are not added to the package project).
 
 | name | what | notes |
 |---|---|---|
-| `proxy27` | `fixtures/proxy27.esm` — 3×3×3, 27 states, branch-free donor-cell upwind along lon+lev, no-flux walls, 9 region classes | Self-contained reconstruction of the ephemeral "controlled 27-box proxy" used to validate `08c4985b` (the original was never committed). Exercises the affine access-kernel lowering + box classes without ESD imports. |
+| `proxy27` | `fixtures/proxy27.esm` — 3×3×3, 27 states, branch-free donor-cell upwind along lon+lev, no-flux walls written as `makearray` regions, one `makearray` per axis | Self-contained reconstruction of the ephemeral "controlled 27-box proxy" used to validate `08c4985b` (the original was never committed). Exercises the affine access-kernel lowering without ESD imports. Julia's compiler merges the wall regions with the interior into one kernel over all boxes. Its 27 values are pinned by `pkg/EarthSciAST.jl/test/xeq_variant_oracle_test.jl`. |
 | `t3d_7x7x7` | ReSEACT Stage-B analytic-winds monotone-PPM transport, 7×7×7, 1029 states | Loaded from `RESEACT_ROOT/prototypes/transport_3d/transport_3d.esm` when that artifact matches the on-disk ESD rule contract; otherwise regenerated from the ESD exemplar by `gen_transport_fixture.py` (see below). |
 | `t3d_7x7x72` | same physics on the full 72-level GEOS-FP column, 7×7×72 (`--full` only) | Always regenerated (72-level needs the `reseact_3d/hybrid_coefs.json` hybrid table). Stand-in for `reseact_3d.esm`, which cannot load on this machine (its GEOSFP subsystem refs `EarthSciModels/components/earthsci_data/geosfp.esm`, not present). |
 | `ref_kernel` | `ref_kernel.jl` — hand-written CW84 monotone-PPM lon face-flux + divergence loop over 7×7×72 | The denominator for the plan's "RHS within 2–3× of hand-written" gate. `rhs_equiv_s` = 9 × one-tracer lon sweep (3 axes × 3 advected fields, the m/mq/dev structure). A cost yardstick, not a conformance artifact. |
@@ -74,8 +74,13 @@ rules are imported by reference, never copied. The chosen path is recorded as
 
 `baseline.json` is a committed `run_bench.jl` output (same schema). It is
 machine-specific (recorded on the 20-core baseline box; wall-clock numbers move
-with hardware and load — the counters and allocs do not). To re-baseline after
-an intentional change:
+with hardware and load — the counters and allocs do not). It dates from
+2026-07-19 (Julia 1.12.6) and is out of date as a whole. It has no entry for
+`proxy27`, so `--compare` skips that fixture: the entry it had belonged to an
+earlier document of that name, which put every wall's flux into all boxes along
+the axis, and it recorded 246 compile calls and 18.5 µs per evaluation where
+`main` in December 2026 took 74 and 0.40 µs for that same document. To
+re-baseline after an intentional change:
 
 ```sh
 julia --project=pkg/EarthSciAST.jl scripts/bench/run_bench.jl --full --json=scripts/bench/baseline.json
