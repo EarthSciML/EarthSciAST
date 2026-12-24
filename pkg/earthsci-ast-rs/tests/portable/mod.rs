@@ -206,6 +206,54 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
         "InitialConditionSolved"
     ),
     tier_doc!(
+        "declared_shape_cover",
+        "definition_operand_repeats",
+        "conformance/declared_shape_cover/fixtures/definition_operand_repeats.esm",
+        "DefinitionOperandRepeats"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "definition_operand_fewer_axes",
+        "conformance/declared_shape_cover/fixtures/definition_operand_fewer_axes.esm",
+        "DefinitionOperandFewerAxes"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "tendency_operand_repeats",
+        "conformance/declared_shape_cover/fixtures/tendency_operand_repeats.esm",
+        "TendencyOperandRepeats"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "tendency_operand_fewer_axes",
+        "conformance/declared_shape_cover/fixtures/tendency_operand_fewer_axes.esm",
+        "TendencyOperandFewerAxes"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_operand_repeats",
+        "conformance/declared_shape_cover/fixtures/initial_condition_operand_repeats.esm",
+        "InitialConditionOperandRepeats"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_operand_fewer_axes",
+        "conformance/declared_shape_cover/fixtures/initial_condition_operand_fewer_axes.esm",
+        "InitialConditionOperandFewerAxes"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_solved_operand_repeats",
+        "conformance/declared_shape_cover/fixtures/initial_condition_solved_operand_repeats.esm",
+        "InitialConditionSolvedOperandRepeats"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_solved_operand_fewer_axes",
+        "conformance/declared_shape_cover/fixtures/initial_condition_solved_operand_fewer_axes.esm",
+        "InitialConditionSolvedOperandFewerAxes"
+    ),
+    tier_doc!(
         "scalar_operator_semantics",
         "scalar_operator_semantics",
         "conformance/scalar_operator_semantics/fixtures/scalar_operator_semantics.esm",

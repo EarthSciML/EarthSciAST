@@ -3336,7 +3336,12 @@ fn place_initial_value(
     if let Some(cells) = crate::shape_cover::cells_set(value, shape, &size) {
         return Ok(cells);
     }
-    match crate::shape_cover::place_in_frame(value, shape) {
+    match crate::shape_cover::place_in_frame(
+        value,
+        shape,
+        &size,
+        crate::shape_cover::Literals::ThroughIndex,
+    ) {
         Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
         Err(foreign) => Err(FlattenError::Structural(Box::new(
             crate::validate::StructuralError {

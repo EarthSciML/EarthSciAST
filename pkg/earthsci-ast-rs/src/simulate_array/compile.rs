@@ -6203,11 +6203,12 @@ pub(super) fn inline_region_aggregates(node: &ExpressionNode, loops: &[String]) 
 /// that names an index set twice keeps its own frame. A singleton output index
 /// repeats along the target's axis ([`crate::shape_cover::place_in_frame`]).
 fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), CompileError> {
+    use crate::shape_cover::Literals;
     for eq in &mut model.equations {
-        let target = match &eq.lhs {
-            Expr::Variable(name) => name,
+        let (target, literals) = match &eq.lhs {
+            Expr::Variable(name) => (name, Literals::AsWritten),
             Expr::Operator(d) if d.op == "D" && d.args.len() == 1 => match &d.args[0] {
-                Expr::Variable(name) => name,
+                Expr::Variable(name) => (name, Literals::ThroughIndex),
                 _ => continue,
             },
             _ => continue,
@@ -6215,14 +6216,16 @@ fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), C
         let Some(axes) = shapes.axes(target).filter(|a| !a.is_empty()) else {
             continue;
         };
-        let placed = crate::shape_cover::place_in_frame(&eq.rhs, axes).map_err(|foreign| {
-            CompileError::UnalignableArrayShape {
+        // Extents that do not fit are refused when the document is flattened.
+        let size = |_: &str| None;
+        let placed = crate::shape_cover::place_in_frame(&eq.rhs, axes, &size, literals).map_err(
+            |foreign| CompileError::UnalignableArrayShape {
                 operand: format!("faq over [{}]", foreign.sets.join(", ")),
                 axis: foreign.set,
                 result: target.to_string(),
                 result_axes: axes.to_vec(),
-            }
-        })?;
+            },
+        )?;
         if let Some(rhs) = placed {
             eq.rhs = rhs;
         }
