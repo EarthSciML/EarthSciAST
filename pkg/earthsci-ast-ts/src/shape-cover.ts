@@ -110,14 +110,29 @@ function namedSets(node: Faq): string[] | undefined {
   return sets
 }
 
-function spanOf(sym: unknown, node: Faq, extents: ReadonlyMap<string, number>): Span {
+/**
+ * The positions output index `sym` covers. A stepped range has one element per
+ * value, numbered `1..n` (esm-spec §4.3.1); with `cells`, the whole right-hand
+ * side of an initial condition, it sets the cells its values name.
+ */
+function spanOf(
+  sym: unknown,
+  node: Faq,
+  extents: ReadonlyMap<string, number>,
+  cells: boolean,
+): Span {
   if (isSingleton(sym)) return 'repeats'
   const range = typeof sym === 'string' ? node.ranges?.[sym] : undefined
   if (Array.isArray(range)) {
     const ends = range.map((e) => (isFloatLit(e) ? undefined : numericValue(e)))
     if (!ends.every((v): v is number => v !== undefined && Number.isInteger(v))) return undefined
     if (ends.length === 2) return [ends[0]!, ends[1]!]
-    return ends.length === 3 && ends[1] === 1 ? [ends[0]!, ends[2]!] : undefined
+    if (ends.length !== 3 || ends[1] === 0) return undefined
+    const [start, step, stop] = ends as [number, number, number]
+    if (step === 1) return [start, stop]
+    const count = Math.max(0, Math.floor((stop - start) / step) + 1)
+    const last = start + (count - 1) * step
+    return cells && count > 0 ? [Math.min(start, last), Math.max(start, last)] : [1, count]
   }
   const from = rangeSet(range)
   const extent = from === undefined ? undefined : extents.get(from)
@@ -170,6 +185,7 @@ function aggregationSpans(
   node: Faq,
   shape: readonly string[],
   extents: ReadonlyMap<string, number>,
+  cells: boolean,
 ): Span[] | undefined {
   const outputs = outputsOf(node)
   // A value-invention node's extent is the count of the values it finds.
@@ -183,7 +199,7 @@ function aggregationSpans(
   ) {
     return undefined // placed by name, where an index set the shape lacks is refused
   }
-  return outputs.map((sym) => spanOf(sym, node, extents))
+  return outputs.map((sym) => spanOf(sym, node, extents, cells))
 }
 
 /**
@@ -221,7 +237,8 @@ export function shapeMismatch(
     const assembled = assembledExtents(e as ExpressionNode)
     if (e.op === 'faq' || assembled !== undefined) {
       const spans =
-        assembled?.map((n): Span => [1, n]) ?? aggregationSpans(e as Faq, shape, extents)
+        assembled?.map((n): Span => [1, n]) ??
+        aggregationSpans(e as Faq, shape, extents, target !== 'whole' && !operand)
       if (spans === undefined) return undefined
       const fits = spans.length === shape.length || (operand && spans.length < shape.length)
       if (fits && !spans.some((span, d) => differs(span, declared[d], operand))) return undefined

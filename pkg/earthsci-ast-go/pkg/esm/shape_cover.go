@@ -99,7 +99,7 @@ func producerIndexSets(node ExprNode) (sets []string, ok bool) {
 
 // producerSpans returns the spans of an aggregation placed by position; ok is
 // false for one that is not.
-func producerSpans(node ExprNode, shape []string, extents map[string]int64) (spans []axisSpan, ok bool) {
+func producerSpans(node ExprNode, shape []string, extents map[string]int64, cells bool) (spans []axisSpan, ok bool) {
 	// A value-invention node's extent is the count of the values it finds.
 	if node.Distinct != nil && *node.Distinct {
 		return nil, false
@@ -123,9 +123,41 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64) (spa
 		}
 		sym, _ := raw.(string)
 		r, known := faqRange(node.Ranges[sym], extents)
+		if !known {
+			r, known = steppedSpan(node.Ranges[sym], cells)
+		}
 		spans = append(spans, axisSpan{lo: r[0], hi: r[1], known: known})
 	}
 	return spans, true
+}
+
+// steppedSpan is the positions an output axis over `[start, step, stop]`
+// covers: one element per value, numbered `1..n` (esm-spec §4.3.1). With cells,
+// the whole right-hand side of an initial condition, it sets the cells its
+// values name.
+func steppedSpan(raw any, cells bool) (span [2]int64, ok bool) {
+	r, _ := raw.([]any)
+	if len(r) != 3 {
+		return span, false
+	}
+	var v [3]int64
+	for i, x := range r {
+		if v[i], ok = integerLiteral(x); !ok {
+			return span, false
+		}
+	}
+	start, step, stop := v[0], v[1], v[2]
+	if step == 0 {
+		return span, false
+	}
+	var n int64
+	if start == stop || (stop > start) == (step > 0) {
+		n = (stop-start)/step + 1
+	}
+	if last := start + (n-1)*step; cells && n > 0 {
+		return [2]int64{min(start, last), max(start, last)}, true
+	}
+	return [2]int64{1, n}, true
 }
 
 // literalExtents returns the extents of a literal array's nested lists; ok is
@@ -276,7 +308,7 @@ func findShapeMismatch(rhs Expression, shape []string, target coverTarget, exten
 			return nil
 		}
 		if node.Op == opAggregate {
-			if spans, ok := producerSpans(node, shape, extents); ok {
+			if spans, ok := producerSpans(node, shape, extents, target != coverWhole && !operand); ok {
 				return compare(spans, operand)
 			}
 			return nil

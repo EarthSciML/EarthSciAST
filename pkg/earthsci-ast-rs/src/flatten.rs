@@ -3359,14 +3359,20 @@ fn place_initial_references(
     if found.is_empty() {
         return Ok(());
     }
+    let instances = crate::operator_refs::Instances::new(
+        crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
+    );
+    // One over a stepped range stays as written: the build refuses it.
+    found.retain(|(k, _, on_left)| {
+        let eq = &parts.equations[*k].eq;
+        let value = if *on_left { &eq.lhs } else { &eq.rhs };
+        crate::shape_cover::stepped_output(value, &instances).is_none()
+    });
     let mut model = shapes_model(parts);
     model
         .equations
         .retain(|eq| !crate::initialization::is_initialization_equation(eq));
     let first = model.equations.len();
-    let instances = crate::operator_refs::Instances::new(
-        crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
-    );
     let size = |set: &str| index_set_extent(index_sets, set);
     for (k, u, on_left) in &found {
         let eq = &parts.equations[*k].eq;

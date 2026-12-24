@@ -10,7 +10,7 @@
 
 use crate::Expr;
 use crate::operator_refs::{Instances, Reference, reference};
-use crate::types::{ExpressionNode, RangeSpec};
+use crate::types::{ExpressionNode, RangeSpec, SteppedRange};
 use std::collections::HashSet;
 
 /// What a right-hand side gives values to.
@@ -149,16 +149,13 @@ pub(crate) fn cells_set_by_reference(
         set_size,
         operators,
     };
-    let mut body = operators.instance(&reference(value)?).ok()?.body.clone();
-    while let Some(inner) = reference(&body) {
-        body = operators.instance(&inner).ok()?.body.clone();
-    }
+    let body = referenced_body(value, operators)?;
     let Expr::Operator(node) = &body else {
         return None;
     };
     let covered: Vec<(i64, i64)> = if crate::faq::is_faq_op(&node.op) {
         search
-            .spans(&body, node)?
+            .spans(&body, node, false)?
             .into_iter()
             .map(|span| match span {
                 Span::Known(lo, hi) => Some((lo, hi)),
@@ -179,6 +176,36 @@ pub(crate) fn cells_set_by_reference(
         return None;
     }
     Some(read_over(value, axes, &covered))
+}
+
+/// What the reference `value` computes: the body of its definition, through a
+/// body that is a reference itself. `None` when `value` is no reference.
+fn referenced_body(value: &Expr, operators: &Instances) -> Option<Expr> {
+    let mut body = operators.instance(&reference(value)?).ok()?.body.clone();
+    while let Some(inner) = reference(&body) {
+        body = operators.instance(&inner).ok()?.body.clone();
+    }
+    Some(body)
+}
+
+/// The first output symbol of the aggregation `value`, or of the one the
+/// reference `value` computes, whose range has a step other than 1.
+pub(crate) fn stepped_output(
+    value: &Expr,
+    operators: &Instances,
+) -> Option<(String, SteppedRange)> {
+    let body = referenced_body(value, operators);
+    let Expr::Operator(node) = body.as_ref().unwrap_or(value) else {
+        return None;
+    };
+    if !crate::faq::is_faq_op(&node.op) {
+        return None;
+    }
+    let ranges = node.ranges.as_ref()?;
+    node.output_idx
+        .iter()
+        .flatten()
+        .find_map(|sym| Some((sym.clone(), ranges.get(sym)?.stepped()?)))
 }
 
 /// `array` read at each cell of the positions `covered` on `axes`: element `k`
@@ -279,12 +306,14 @@ impl Search<'_> {
     }
 
     fn aggregation(&self, e: &Expr, node: &ExpressionNode, operand: bool) -> Option<Mismatch> {
-        self.compare(&self.spans(e, node)?, operand)
+        self.compare(&self.spans(e, node, operand)?, operand)
     }
 
     /// The positions the `faq` `e` covers on each output axis, `None` when it
-    /// is not placed by position.
-    fn spans(&self, e: &Expr, node: &ExpressionNode) -> Option<Vec<Span>> {
+    /// is not placed by position. A stepped range has one element per value,
+    /// numbered `1..n` (esm-spec §4.3.1); as the whole right-hand side of an
+    /// initial condition it sets the cells its values name.
+    fn spans(&self, e: &Expr, node: &ExpressionNode, operand: bool) -> Option<Vec<Span>> {
         let outputs = node.output_idx.as_ref().filter(|o| !o.is_empty())?;
         // A value-invention node's extent is the count of the values it finds.
         if crate::value_invention::is_value_invention_expr(e) || first_repeated(outputs).is_some() {
@@ -297,6 +326,7 @@ impl Search<'_> {
             // Placed by name; an index set the shape lacks is refused there.
             return None;
         }
+        let sets_cells = !operand && matches!(self.target, Target::Initial);
         let ranges = node.ranges.as_ref();
         let spans = outputs
             .iter()
@@ -307,6 +337,16 @@ impl Search<'_> {
                 }
                 Some(RangeSpec::IndexSetRef { from, of: None }) => {
                     (self.set_size)(from).map_or(Span::Unknown, |n| Span::Known(1, n))
+                }
+                Some(RangeSpec::Strided(r)) => {
+                    let r = SteppedRange::from(*r);
+                    match r.count() {
+                        Some(n) if n > 0 && sets_cells => r
+                            .hull()
+                            .map_or(Span::Unknown, |[lo, hi]| Span::Known(lo, hi)),
+                        Some(n) => Span::Known(1, n),
+                        None => Span::Unknown,
+                    }
                 }
                 _ => Span::Unknown,
             })

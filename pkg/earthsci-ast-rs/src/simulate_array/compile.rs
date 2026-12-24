@@ -1345,7 +1345,7 @@ fn resolve_for_compile(
     // loop symbols is the data-derived value-equality case and is lowered
     // into a member-equality `filter` over the contraction; a join over a
     // genuine (non-loop) data column is rejected rather than mis-combined.
-    validate_stepped_frames(&mut model, flat_ics, &index_sets)?;
+    validate_stepped_frames(&mut model, flat_ics, &index_sets, &vi_ops)?;
     crate::faq::refuse_stepped_symbols_in_bindings(&model, flat_ics, &operators)?;
     let declared_shapes = shapes.declared_map(|n| model.variables.contains_key(n));
     crate::join::resolve_aggregate_joins(&mut model, &index_sets, |_| declared_shapes.clone())?;
@@ -1431,6 +1431,7 @@ fn validate_stepped_frames(
     model: &mut Model,
     flat_ics: &[(String, Expr)],
     index_sets: &HashMap<String, IndexSet>,
+    operators: &Instances,
 ) -> Result<(), CompileError> {
     fn frame(e: &Expr) -> Option<&ExpressionNode> {
         match e {
@@ -1465,8 +1466,11 @@ fn validate_stepped_frames(
         Err::<(), _>(crate::faq::stepped_range_refusal(sym, &range, why))
     };
     let initial = "an initial condition assigns the cells its ranges name, one interval of them";
-    for found in flat_ics.iter().filter_map(|(_, rhs)| stepped_output(rhs)) {
-        refuse(found, initial)?;
+    for (sym, range) in flat_ics
+        .iter()
+        .filter_map(|(_, rhs)| crate::shape_cover::stepped_output(rhs, operators))
+    {
+        refuse((&sym, range), initial)?;
     }
     let equations = model
         .equations

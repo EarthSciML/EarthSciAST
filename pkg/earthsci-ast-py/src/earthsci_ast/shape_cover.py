@@ -92,7 +92,10 @@ def _named_sets(node: Any) -> list[str] | None:
     return sets
 
 
-def _span(sym: Any, ranges: dict, extents: dict[str, int]) -> Span:
+def _span(sym: Any, ranges: dict, extents: dict[str, int], cells: bool) -> Span:
+    """The positions output index ``sym`` covers. A stepped range has one element
+    per value, numbered ``1..n`` (esm-spec §4.3.1); with ``cells``, the whole
+    right-hand side of an initial condition, it sets the cells its values name."""
     if _is_singleton(sym):
         return REPEATS
     spec = ranges.get(sym) if isinstance(sym, str) else None
@@ -101,14 +104,22 @@ def _span(sym: Any, ranges: dict, extents: dict[str, int]) -> Span:
             return None
         if len(spec) == 2:
             return spec[0], spec[1]
-        return (spec[0], spec[2]) if len(spec) == 3 and spec[1] == 1 else None
+        if len(spec) != 3 or spec[1] == 0:
+            return None
+        start, step, stop = spec
+        if step == 1:
+            return start, stop
+        values = range(start, stop + (1 if step > 0 else -1), step)
+        return (min(values), max(values)) if cells and values else (1, len(values))
     if isinstance(spec, dict) and isinstance(spec.get("from"), str) and not spec.get("of"):
         extent = extents.get(spec["from"])
         return None if extent is None else (1, extent)
     return None
 
 
-def _aggregation_spans(node: Any, shape: list[str], extents: dict[str, int]) -> list[Span] | None:
+def _aggregation_spans(
+    node: Any, shape: list[str], extents: dict[str, int], cells: bool
+) -> list[Span] | None:
     outputs = _outputs(node)
     # A value-invention node's extent is the count of the values it finds.
     if (
@@ -126,7 +137,7 @@ def _aggregation_spans(node: Any, shape: list[str], extents: dict[str, int]) -> 
     ):
         return None  # placed by name, where an index set the shape lacks is refused
     ranges = _slot(node, "ranges", "ranges") or {}
-    return [_span(sym, ranges, extents) for sym in outputs]
+    return [_span(sym, ranges, extents, cells) for sym in outputs]
 
 
 def _literal_extents(value: Any) -> list[int] | None:
@@ -153,7 +164,7 @@ def assembled_extents(node: Any) -> list[int] | None:
 
 
 def _arrays(
-    rhs: Any, shape: list[str], extents: dict[str, int]
+    rhs: Any, shape: list[str], extents: dict[str, int], target: str
 ) -> Iterator[tuple[list[Span], bool]]:
     """Each array placed by position on the value path of ``rhs`` (itself, or
     the operands of its elementwise operators), as its spans and whether it is
@@ -163,7 +174,8 @@ def _arrays(
         node, operand = stack.pop()
         op = _op(node)
         if op == "faq":
-            spans = _aggregation_spans(node, shape, extents)
+            cells = target != WHOLE and not operand
+            spans = _aggregation_spans(node, shape, extents, cells)
             if spans is not None:
                 yield spans, operand
         elif (extents_here := assembled_extents(node)) is not None:
@@ -192,7 +204,7 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
         return None
     axes = list(shape)
     declared = [extents.get(axis) for axis in axes]
-    for spans, operand in _arrays(rhs, axes, extents):
+    for spans, operand in _arrays(rhs, axes, extents, target):
         shorter = operand and len(spans) < len(axes)
         if (len(spans) == len(axes) or shorter) and not any(
             _differs(span, want, target, operand)

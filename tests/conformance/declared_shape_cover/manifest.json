@@ -486,6 +486,68 @@
       }
     },
     {
+      "id": "definition_stepped_short",
+      "path": "fixtures/definition_stepped_short.esm",
+      "model": "DefinitionSteppedShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a stepped range of the 3 values 1, 3 and 5 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_stepped_long",
+      "path": "fixtures/definition_stepped_long.esm",
+      "model": "DefinitionSteppedLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a stepped range of the 5 values 1, 3, 5, 7 and 9 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "definition_literal_short",
       "path": "fixtures/definition_literal_short.esm",
       "model": "DefinitionLiteralShort",
@@ -923,6 +985,68 @@
       }
     },
     {
+      "id": "tendency_stepped_short",
+      "path": "fixtures/tendency_stepped_short.esm",
+      "model": "TendencySteppedShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a stepped range of the 3 values 1, 3 and 5 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_stepped_long",
+      "path": "fixtures/tendency_stepped_long.esm",
+      "model": "TendencySteppedLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a stepped range of the 5 values 1, 3, 5, 7 and 9 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "tendency_literal_short",
       "path": "fixtures/tendency_literal_short.esm",
       "model": "TendencyLiteralShort",
@@ -1236,6 +1360,37 @@
       }
     },
     {
+      "id": "initial_condition_stepped_long",
+      "path": "fixtures/initial_condition_stepped_long.esm",
+      "model": "InitialConditionSteppedLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with a stepped range of the 5 values 1, 3, 5, 7 and 9 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "initial_condition_literal_long",
       "path": "fixtures/initial_condition_literal_long.esm",
       "model": "InitialConditionLiteralLong",
@@ -1305,6 +1460,40 @@
       "expected_fault": {
         "code": "array_shape_mismatch",
         "reason": "An initial condition with an operand that is a literal array of 5 rows (esm-spec §4.3.4 rule 2) in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_foreign_derived_set",
+      "path": "fixtures/initial_condition_foreign_derived_set.esm",
+      "model": "InitialConditionForeignDerivedSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "An initial condition over a derived index set the unknown lacks, of 2 members (esm-spec §11.4.3, §4.3.4 rule 1)."
       },
       "tags": [
         "fault",

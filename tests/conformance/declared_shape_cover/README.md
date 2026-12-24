@@ -13,6 +13,11 @@ What defines an arrayed unknown covers its declared shape (esm-spec §6.3
 | An index set the declared shape lacks | `array_shape_mismatch` (§4.3.4) | the same |
 | An `output_idx` that names a symbol twice | `repeated_output_index` (§4.3.1) | the same |
 
+A stepped range covers as many elements as it has values: `[1, 2, 7]` covers an
+axis of 4. As the whole of an initial condition it names cells, and its values
+must be cells of the unknown (§11.4.3). Only Julia's interpreter computes such an
+initial condition (#1189), so no fixture pins one.
+
 Two initial conditions that set one cell after alignment are
 `conflicting_derivative`.
 
@@ -29,13 +34,14 @@ outside the array.
   initialization system, each reading another unknown's starting value.
 - The others are refused. Each has one right-hand side that differs from a legal
   one in one respect, and `expected_fault` gives the code. Julia reports an index
-  set the shape lacks as `E_TREEWALK_ARRAY_SHAPE_MISMATCH`.
+  set the shape lacks as `E_TREEWALK_ARRAY_SHAPE_MISMATCH`. The foreign set is an
+  interval in one initial condition and a derived set in another.
 
 A literal array as the right-hand side of `D(u)` appears only among the refused
 fixtures: Rust and Julia do not evaluate one of the declared extents either.
 An operand with one element on a longer axis is legal, and is not among the
 fixtures: Rust leaves elements of such a definition out, and Julia does not
-evaluate a literal operand.
+evaluate a literal operand (#1184).
 
 `flatten` makes these refusals in every binding. `validate` makes them where the
 extents are known when the document is loaded. The Go and TypeScript bindings,

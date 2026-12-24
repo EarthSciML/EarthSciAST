@@ -81,7 +81,7 @@ function _shape_cover_mismatch(rhs::ASTExpr, shape, initial::Bool, size, ctx)
             return find(last(t), operand, _CoverCall(bindings, call))
         end
         if _is_faq_op(e.op)
-            spans = _producer_spans(e, axes, size, call)
+            spans = _producer_spans(e, axes, size, call; cells = initial && !operand)
             return spans === nothing ? nothing : _compare_spans(spans, declared, initial, operand)
         end
         covered = _assembled_extents(e)
@@ -141,7 +141,7 @@ end
 # The positions the `faq` `e` covers on each output axis: `(lo, hi)`,
 # `:repeats` for a singleton output index, `:unknown` for a range without an
 # extent here. `nothing` when `e` is not placed by position.
-function _producer_spans(e::OpExpr, shape::Vector{String}, size, call)
+function _producer_spans(e::OpExpr, shape::Vector{String}, size, call; cells::Bool)
     outs = e.output_idx
     (outs === nothing || isempty(outs) || _first_repeated_index(outs) !== nothing) && return nothing
     # A value-invention node's extent is the count of the values it finds.
@@ -152,7 +152,7 @@ function _producer_spans(e::OpExpr, shape::Vector{String}, size, call)
         sets = String[_bound_index_set(s, call) for s in sets]
         allunique(sets) && (allunique(shape) || issubset(sets, shape)) && return nothing
     end
-    return Any[_output_span(e, s, size, call) for s in outs]
+    return Any[_output_span(e, s, size, call; cells) for s in outs]
 end
 
 # An index set a definition's parameter names is the one bound to it.
@@ -162,7 +162,10 @@ function _bound_index_set(set::String, call)
     return b isa VarExpr ? _bound_index_set(b.name, call.within) : set
 end
 
-function _output_span(e::OpExpr, sym, size, call)
+# A stepped range has one element per value, numbered `1:n` (esm-spec §4.3.1);
+# with `cells`, the whole right-hand side of an initial condition, it sets the
+# cells its values name.
+function _output_span(e::OpExpr, sym, size, call; cells::Bool)
     _is_singleton_index(sym) && return :repeats
     r = (sym isa AbstractString && e.ranges !== nothing) ? get(e.ranges, String(sym), nothing) : nothing
     if r isa IndexSetRef
@@ -170,8 +173,11 @@ function _output_span(e::OpExpr, sym, size, call)
         return n === nothing ? :unknown : (1, n)
     end
     (r isa AbstractVector && _is_const_int_range(r)) || return :unknown
-    (length(r) == 2 || (length(r) == 3 && r[2] == 1)) || return :unknown
-    return (Int(r[1]), Int(r[end]))
+    length(r) == 2 && return (Int(r[1]), Int(r[2]))
+    (length(r) == 3 && r[2] != 0) || return :unknown
+    r[2] == 1 && return (Int(r[1]), Int(r[3]))
+    values = Int(r[1]):Int(r[2]):Int(r[3])
+    return cells && !isempty(values) ? extrema(values) : (1, length(values))
 end
 
 function _compare_spans(spans, declared, initial::Bool, operand::Bool)
