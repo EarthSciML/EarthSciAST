@@ -120,6 +120,21 @@ class StaticArrayAssertions(unittest.TestCase):
         (free,) = self.request_static("M", [doc])
         self.assertIn("unbound_index_symbol: derivative_field (k)", free["error"])
 
+    def test_integral_binder_in_derivative_subscript(self):
+        fixtures = CONFORMANCE / "pde_inline_observed_indexed_lhs" / "fixtures"
+        doc = json.loads((fixtures / "refuse_index_of_derivative.esm").read_text())
+        model = doc["models"]["M"]
+        model["tests"][0]["id"] = "probe"
+        model["equations"][0]["lhs"]["args"][1] = {
+            "op": "integral",
+            "var": "x",
+            "lower": 0,
+            "upper": 1,
+            "args": [{"op": "+", "args": ["x", "k"]}],
+        }
+        (free,) = self.request_static("M", [doc])
+        self.assertIn("unbound_index_symbol: derivative_field (k)", free["error"])
+
     def test_bare_index_refusals(self):
         # CONFORMANCE §5.36.2: each refused bare-index definition carries the
         # tier's diagnostic and names the variable.

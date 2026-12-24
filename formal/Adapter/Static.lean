@@ -209,7 +209,7 @@ private partial def freeNames (bound : List String) : Json → List String
   | node@(.obj _) =>
     let ranges := ((node.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList)).getD []
     let bound := (outputSymbols node).toOption.getD [] ++ ranges.map Prod.fst ++
-      (node.getObjValAs? String "int_var").toOption.toList ++ bound
+      (node.getObjValAs? String "var").toOption.toList ++ bound
     let lists := ["args", "values"].flatMap fun key =>
       ((node.getObjValD key).getArr?.toOption.getD #[]).toList
     let ranges := ranges.flatMap fun (_, range) => (range.getArr?.toOption.getD #[]).toList
