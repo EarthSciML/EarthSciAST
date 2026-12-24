@@ -95,18 +95,18 @@
     }
   },
   "counts": {
-    "symbols": 1100,
+    "symbols": 1109,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 389,
+      "julia": 396,
       "typescript": 244,
-      "python": 282,
-      "rust": 461,
+      "python": 284,
+      "rust": 468,
       "go": 489
     },
     "by_tier": {
-      "extension": 778,
-      "stable": 322
+      "extension": 780,
+      "stable": 329
     }
   },
   "planned": [
@@ -555,6 +555,15 @@
       }
     },
     {
+      "name": "axis_read",
+      "kind": "type",
+      "tier": "stable",
+      "bindings": {
+        "julia": "AxisRead",
+        "rust": "AxisRead"
+      }
+    },
+    {
       "name": "axis_sel",
       "kind": "type",
       "tier": "extension",
@@ -893,6 +902,15 @@
       "tier": "extension",
       "bindings": {
         "rust": "capture_coupling_diagnostics"
+      }
+    },
+    {
+      "name": "cell_elements",
+      "kind": "type",
+      "tier": "stable",
+      "bindings": {
+        "julia": "CellElements",
+        "rust": "CellElements"
       }
     },
     {
@@ -3375,6 +3393,33 @@
         "python": "effective_system_kind",
         "rust": "effective_system_kind",
         "typescript": "effectiveSystemKind"
+      }
+    },
+    {
+      "name": "element_read",
+      "kind": "type",
+      "tier": "stable",
+      "bindings": {
+        "julia": "ElementRead",
+        "rust": "ElementRead"
+      }
+    },
+    {
+      "name": "element_reads",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "element_reads",
+        "python": "element_reads"
+      }
+    },
+    {
+      "name": "element_reads",
+      "kind": "type",
+      "tier": "stable",
+      "bindings": {
+        "julia": "ElementReads",
+        "rust": "ElementReads"
       }
     },
     {
@@ -7067,6 +7112,40 @@
         "julia": "ReactionSystem",
         "python": "ReactionSystem",
         "rust": "ReactionSystem"
+      }
+    },
+    {
+      "name": "read_at",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "ReadAt"
+      }
+    },
+    {
+      "name": "read_kind",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "ReadKind"
+      }
+    },
+    {
+      "name": "read_run",
+      "kind": "type",
+      "tier": "stable",
+      "bindings": {
+        "julia": "ReadRun",
+        "rust": "ReadRun"
+      }
+    },
+    {
+      "name": "reads_at_cells",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "reads_at_cells",
+        "python": "reads_at_cells"
       }
     },
     {

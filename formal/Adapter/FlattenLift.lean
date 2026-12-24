@@ -29,12 +29,16 @@ def Grid.wrap (grid : Grid) (body : Json) : Json :=
 
 /-- `array` at the cell. -/
 def Grid.gather (grid : Grid) (array : Json) (axes : List String) : Except Failure Json := do
-  let positions := grid.axes.zip grid.loops
-  let loops ← axes.mapM fun axis => match positions.lookup axis with
-    | some loop => pure (Json.str loop)
-    | none => throw ⟨"array_shape_mismatch",
+  -- Match each occurrence to a distinct loop, including on square operator grids.
+  let mut positions := grid.axes.zip grid.loops
+  let mut loops := []
+  for axis in axes do
+    let some loop := positions.lookup axis
+      | throw ⟨"array_shape_mismatch",
         s!"{Doc.render array} is on {axis}, which the result's index sets {grid.axes} do not name"⟩
-  return .obj [("op", .str "index"), ("args", .arr (array :: loops))]
+    positions := positions.erase (axis, loop)
+    loops := Json.str loop :: loops
+  return .obj [("op", .str "index"), ("args", .arr (array :: loops.reverse))]
 
 private partial def strings : Json → List String
   | .str name => [name]
@@ -220,7 +224,7 @@ partial def decide (system : Shapes.System) (request : Request) : Except Failure
       Except Failure (List (String × Grid) × Entries) := do
     let system := lifted result component
     let mut known : Shapes.Known := {}
-    let mut found := []
+    let mut found : List (String × Grid) := []
     let mut synthetic := result.synthetic
     for state in request.states do
       if state.component == component then
@@ -229,7 +233,7 @@ partial def decide (system : Shapes.System) (request : Request) : Except Failure
           if !operators.isEmpty then
             let (grid, more) ← operatorGrid system.shapes request.indexSets state.name operators synthetic
             synthetic := more
-            found := found ++ [(state.name, grid)]
+            found := (state.name, grid) :: found
           else
             let (answer, next) := (Shapes.axes system [] rhs).run known
             known := next
@@ -237,7 +241,8 @@ partial def decide (system : Shapes.System) (request : Request) : Except Failure
               unless axes.isEmpty do
                 unless axes.all fun axis => (size? (request.indexSets ++ synthetic) axis).isSome do
                   throw (promotion s!"{state.name}: a grid {axes} without declared sizes")
-                found := found ++ [(state.name, ⟨[], axes⟩)]
+                found := (state.name, ⟨[], axes⟩) :: found
+    found := found.reverse
     match conflict (found.map fun (name, grid) => ⟨name, grid.axes⟩) with
     | some (first, other) => throw (promotion
         s!"{component}: {first.state} on {first.axes} and {other.state} on {other.axes}")
@@ -248,8 +253,9 @@ partial def decide (system : Shapes.System) (request : Request) : Except Failure
         let (found, synthetic) ← candidates result component
         if let (_, grid) :: _ := found then
           let states := request.states.filter (·.component == component)
+          let operators := Std.HashMap.ofList (found.filter fun entry => !entry.2.loops.isEmpty)
           let grids := states.map fun state =>
-            (state.name, (found.lookup state.name).getD ⟨[], grid.axes⟩)
+            (state.name, operators[state.name]?.getD ⟨[], grid.axes⟩)
           return ← settle ⟨result.grids ++ grids, synthetic⟩ (component :: done)
     return (result, done)
   let (result, done) ← settle {} []

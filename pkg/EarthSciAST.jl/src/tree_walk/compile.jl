@@ -30,20 +30,21 @@ _register_loopvar!(name::AbstractString, ref::Base.RefValue{Int}) =
 # run time. Such a result depends on the guards the node was
 # resolved under, not on the node alone, so it is not memoized when any guard
 # was in force (`_resolve_indices`).
-struct _BuildMemo
-    resolve::IdDict{OpExpr, ASTExpr}
-    compile::IdDict{OpExpr, _Node}
-    deferrals::Base.RefValue{Int}
-    # Used by symbolic resolves. Subscript normalization depends on the
-    # scope's bound names and arrays, but not on its guards.
-    unrounded::IdDict{OpExpr, ASTExpr}
+mutable struct _BuildMemo
+    const resolve::IdDict{OpExpr, ASTExpr}
+    const compile::IdDict{OpExpr, _Node}
+    const deferrals::Base.RefValue{Int}
+    # Made by the first symbolic resolve that needs it: a body built for one
+    # cell never does. Subscript normalization depends on the scope's bound
+    # names and arrays, but not on its guards.
+    unrounded::Union{Nothing, IdDict{OpExpr, ASTExpr}}
     # An inline `const` array node => its interned array and registry name
     # (`_intern_inline_const`): one node read at many subscripts is interned once.
-    inline::IdDict{OpExpr, Tuple{Any, String}}
+    const inline::IdDict{OpExpr, Tuple{Any, String}}
 end
 _BuildMemo() = _BuildMemo(
     IdDict{OpExpr, ASTExpr}(), IdDict{OpExpr, _Node}(), Ref(0),
-    IdDict{OpExpr, ASTExpr}(), IdDict{OpExpr, Tuple{Any, String}}()
+    nothing, IdDict{OpExpr, Tuple{Any, String}}()
 )
 const _MaybeMemo = Union{Nothing, _BuildMemo}
 

@@ -116,19 +116,33 @@ theorem writes_cons (i : Int) (cell : List Int) : ∀ boxes : List Box,
         · exact .inl (.inl low)
       simp [here, this]
 
+private theorem mem_runs (i : Int) (xs : List Int) : i ∈ xs.eraseReps ↔ i ∈ xs := by
+  have loop (a : Int) (rest acc : List Int) :
+      i ∈ List.eraseRepsBy.loop (· == ·) a rest acc ↔ i ∈ acc ∨ i = a ∨ i ∈ rest := by
+    induction rest generalizing a acc with
+    | nil => simp [List.eraseRepsBy.loop, or_comm]
+    | cons b rest ih =>
+      by_cases h : a = b
+      · subst b
+        simp [List.eraseRepsBy.loop, ih]
+      · simp only [List.eraseRepsBy.loop, beq_eq_false_iff_ne.mpr h, ih, List.mem_cons]
+        grind
+  cases xs <;> simp [List.eraseReps, List.eraseRepsBy, loop]
+
 /-- The indices of `[lo, hi]` where the set of boxes over an index can change:
 `lo`, each box's start and the index after each box's stop. -/
 def representatives (lo hi : Int) (boxes : List Box) : List Int :=
+  -- Collapse repeated starts before sorting when strips span this whole axis.
   ((lo :: boxes.flatMap fun
     | (start, stop) :: _ => [start, stop + 1]
-    | [] => []).filter fun i => decide (lo ≤ i) && decide (i ≤ hi)).mergeSort.dedup
+    | [] => []).filter fun i => decide (lo ≤ i) && decide (i ≤ hi)).eraseReps.mergeSort.eraseReps
 
 theorem mem_representatives {lo hi i : Int} {boxes : List Box} :
     i ∈ representatives lo hi boxes ↔ (lo ≤ i ∧ i ≤ hi) ∧
       (i = lo ∨ ∃ start stop box, (start, stop) :: box ∈ boxes ∧ (i = start ∨ i = stop + 1)) := by
-  simp only [representatives, List.mem_dedup]
+  simp only [representatives, mem_runs]
   rw [(List.mergeSort_perm _ _).mem_iff]
-  simp only [List.mem_filter, List.mem_cons, List.mem_flatMap, Bool.and_eq_true, decide_eq_true_eq]
+  simp only [mem_runs, List.mem_filter, List.mem_cons, List.mem_flatMap, Bool.and_eq_true, decide_eq_true_eq]
   rw [and_comm]
   refine and_congr_right fun _ => or_congr_right ?_
   constructor
@@ -188,13 +202,166 @@ theorem exists_representative {lo hi x : Int} (boxes : List Box) (low : lo ≤ x
       ⟨fun h => ⟨by omega, stopAbove h.2⟩, fun h => ⟨startBelow h.1, by omega⟩⟩
     simp only [same]
 
+private def intersecting (indices : List Int) (boxes : List Box) : List Box :=
+  if h : indices ≠ [] then
+    let lo := indices.min h
+    let hi := indices.max h
+    boxes.filter fun
+      | (start, stop) :: _ => decide (start ≤ hi ∧ lo ≤ stop)
+      | [] => false
+  else []
+
+private theorem slice_intersecting {i : Int} {indices : List Int} (mem : i ∈ indices)
+    (boxes : List Box) : slice i (intersecting indices boxes) = slice i boxes := by
+  have low := List.min_le_of_mem mem
+  have high := List.le_max_of_mem mem
+  rw [intersecting, dite_eq_left (List.ne_nil_of_mem mem)]
+  simp only [slice, List.filterMap_filter]
+  congr 1
+  funext box
+  match box with
+  | [] => rfl
+  | (start, stop) :: rest =>
+    by_cases hit : start ≤ i ∧ i ≤ stop
+    · have bounds : start ≤ indices.max (List.ne_nil_of_mem mem) ∧
+          indices.min (List.ne_nil_of_mem mem) ≤ stop := by omega
+      simp [bounds]
+    · simp [hit]
+
+/-- Divide the sorted boundaries in half, keeping only boxes that can contribute
+to each half. For disjoint strips each level visits only O(number of strips) boxes. -/
+private def search (visit : Int → List Box → Option (List Int)) :
+    Nat → List Int → List Box → Option (List Int)
+  | 0, indices, boxes => indices.findSome? fun i => visit i (slice i boxes)
+  | _ + 1, [], _ => none
+  | _ + 1, [i], boxes => visit i (slice i boxes)
+  | n + 1, indices@(_ :: _ :: _), boxes =>
+    let mid := indices.length / 2
+    let left := indices.take mid
+    let right := indices.drop mid
+    search visit n left (intersecting left boxes) <|>
+      search visit n right (intersecting right boxes)
+
+private theorem search_eq (visit : Int → List Box → Option (List Int)) (n : Nat)
+    (indices : List Int) (boxes : List Box) :
+    search visit n indices boxes = indices.findSome? fun i => visit i (slice i boxes) := by
+  have prune (xs : List Int) (boxes : List Box) :
+      (xs.findSome? fun i => visit i (slice i (intersecting xs boxes))) =
+      xs.findSome? fun i => visit i (slice i boxes) := by
+    generalize h : intersecting xs boxes = smaller
+    have same : ∀ i ∈ xs, slice i smaller = slice i boxes := by
+      subst smaller
+      exact fun _ mem => slice_intersecting mem boxes
+    clear h
+    induction xs with
+    | nil => rfl
+    | cons i rest ih =>
+      simp only [List.findSome?_cons, same i (by simp), ih (fun j hj => same j (by simp [hj]))]
+  induction n generalizing indices boxes with
+  | zero => rfl
+  | succ n ih =>
+    match indices with
+    | [] => rfl
+    | [i] => simp [search]
+    | a :: b :: rest =>
+      rw [search]
+      rw [ih, ih, prune, prune]
+      simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, ← List.findSome?_append, List.take_append_drop]
+
+/-- Prepend a box to each bucket in a half-open range of offsets. -/
+private def addRange (box : Box) (start : Nat) : Nat → Array (List Box) → Array (List Box)
+  | 0, acc => acc
+  | n + 1, acc => addRange box start n (acc.modify (start + n) (box :: ·))
+
+private theorem addRange_eq (box : Box) (start n k : Nat) (acc : Array (List Box)) :
+    (addRange box start n acc)[k]? =
+      if start ≤ k ∧ k < start + n then acc[k]?.map (box :: ·) else acc[k]? := by
+  induction n generalizing acc with
+  | zero => simp [addRange]; omega
+  | succ n ih =>
+    by_cases last : start + n = k
+    · subst k
+      simp [addRange, ih, Array.getElem?_modify]
+    · have same : (start ≤ k ∧ k < start + (n + 1)) ↔ start ≤ k ∧ k < start + n := by omega
+      simp [addRange, ih, Array.getElem?_modify, last, same]
+
+/-- Bucket intervals by offset, retaining the order of each slice. -/
+private def buckets (lo : Int) (width : Nat) (boxes : List Box) : Array (List Box) :=
+  boxes.foldr (fun box acc => match box with
+    | [] => acc
+    | (i, j) :: rest =>
+      let start := (i - lo).toNat
+      addRange rest start ((j + 1 - lo).toNat - start) acc) (Array.replicate width [])
+
+private theorem bucket_eq (lo : Int) (width k : Nat) (bound : k < width)
+    (boxes : List Box) :
+    (buckets lo width boxes)[k]? = some (slice (lo + k) boxes) := by
+  induction boxes with
+  | nil => simp [buckets, slice, bound]
+  | cons box more ih =>
+    match box with
+    | [] => exact ih
+    | (i, j) :: tail =>
+      have same : ((i - lo).toNat ≤ k ∧
+          k < (i - lo).toNat + ((j + 1 - lo).toNat - (i - lo).toNat)) ↔
+          i ≤ lo + k ∧ lo + k ≤ j := by omega
+      simp only [buckets, slice] at ih ⊢
+      simp only [List.foldr_cons, List.filterMap_cons, addRange_eq, ih, same]
+      split <;> rfl
+
+/-- Bound both table size and total bucket insertions by the work of a balanced search,
+with a small minimum per box for short partitions. -/
+private def dense (lo hi : Int) (boxes : List Box) : Bool :=
+  let n := boxes.length
+  let budget := max 4 n.log2 * n
+  decide ((hi + 1 - lo).toNat ≤ budget) &&
+    -- When all boxes span the axis, one representative avoids repeating the inner search.
+    (lo == hi || boxes.any fun
+      | [] => false
+      | (i, j) :: _ => i != lo || j != hi) &&
+    decide (boxes.foldl (fun total box => match box with
+      | [] => total
+      | (i, j) :: _ => total + (j + 1 - i).toNat) 0 ≤ budget)
+
+private def axisIndices (lo hi : Int) :=
+  (List.range (hi + 1 - lo).toNat).map (fun k : Nat => lo + k)
+
+private def indicesFor (lo hi : Int) (boxes : List Box) : List Int :=
+  if dense lo hi boxes then axisIndices lo hi
+  else representatives lo hi boxes
+
+private def searchAxis (visit : Int → List Box → Option (List Int))
+    (lo hi : Int) (boxes : List Box) : Option (List Int) :=
+  if dense lo hi boxes then
+    let table := buckets lo (hi + 1 - lo).toNat boxes
+    (axisIndices lo hi).findSome? fun i => visit i (table[(i - lo).toNat]?.getD [])
+  else
+    let indices := representatives lo hi boxes
+    search visit indices.length indices boxes
+
+private theorem searchAxis_eq (visit : Int → List Box → Option (List Int))
+    (lo hi : Int) (boxes : List Box) :
+    searchAxis visit lo hi boxes =
+      (indicesFor lo hi boxes).findSome? fun i => visit i (slice i boxes) := by
+  by_cases h : dense lo hi boxes = true
+  · simp only [searchAxis, indicesFor, axisIndices, h, ite_true]
+    generalize hn : List.range (hi + 1 - lo).toNat = xs
+    have bounded : ∀ k ∈ xs, k < (hi + 1 - lo).toNat := by simp [← hn]
+    clear hn
+    induction xs with
+    | nil => rfl
+    | cons k xs ih =>
+      have hit := bucket_eq lo _ k (bounded k (by simp)) boxes
+      simp only [List.map_cons, List.findSome?_cons, show (lo + k - lo).toNat = k by omega,
+        hit, Option.getD_some, ih (fun j hj => bounded j (by simp [hj]))]
+  · simp [searchAxis, indicesFor, h, search_eq]
+
 /-- The first cell of the space, axis by axis over the representatives, that is
 not written exactly once. -/
 def findDefect : Box → List Box → Option (List Int)
   | [], boxes => if writes boxes [] = 1 then none else some []
   | (lo, hi) :: space, boxes =>
-    (representatives lo hi boxes).findSome? fun i =>
-      (findDefect space (slice i boxes)).map (i :: ·)
+    searchAxis (fun i active => (findDefect space active).map (i :: ·)) lo hi boxes
 
 /-- A cell `findDefect` names is in the space and is not written exactly once. -/
 theorem findDefect_sound : ∀ (space : Box) (boxes : List Box) (cell : List Int),
@@ -208,12 +375,18 @@ theorem findDefect_sound : ∀ (space : Box) (boxes : List Box) (cell : List Int
       cases found
       exact ⟨rfl, wrong⟩
   | (lo, hi) :: space, boxes, cell, found => by
-    rw [findDefect] at found
+    rw [findDefect, searchAxis_eq] at found
     obtain ⟨i, inReps, inner⟩ := List.exists_of_findSome?_eq_some found
     simp only [Option.map_eq_some_iff] at inner
     obtain ⟨rest, restFound, rfl⟩ := inner
     obtain ⟨inside, wrong⟩ := findDefect_sound space (slice i boxes) rest restFound
-    have bounds := (mem_representatives.1 inReps).1
+    have bounds : lo ≤ i ∧ i ≤ hi := by
+      unfold indicesFor at inReps
+      split at inReps
+      · obtain ⟨k, hk, rfl⟩ := List.mem_map.mp inReps
+        have := List.mem_range.mp hk
+        omega
+      · exact (mem_representatives.1 inReps).1
     exact ⟨by simp [Box.contains, bounds, inside], by rwa [writes_cons]⟩
 
 /-- When `findDefect` names none, every cell of the space is written once. -/
@@ -229,8 +402,14 @@ theorem findDefect_complete : ∀ (space : Box) (boxes : List Box),
     match cell, inside with
     | i :: rest, inside =>
       simp only [Box.contains, Bool.and_eq_true, decide_eq_true_eq] at inside
-      obtain ⟨r, inReps, same⟩ := exists_representative boxes inside.1.1 inside.1.2
-      rw [findDefect, List.findSome?_eq_none_iff] at clean
+      have rep : ∃ r ∈ indicesFor lo hi boxes, slice r boxes = slice i boxes := by
+        unfold indicesFor
+        split
+        · exact ⟨i, List.mem_map.mpr ⟨(i - lo).toNat, List.mem_range.mpr (by omega),
+            by omega⟩, rfl⟩
+        · exact exists_representative boxes inside.1.1 inside.1.2
+      obtain ⟨r, inReps, same⟩ := rep
+      rw [findDefect, searchAxis_eq, List.findSome?_eq_none_iff] at clean
       have inner := clean r inReps
       rw [Option.map_eq_none_iff, same] at inner
       rw [writes_cons]
