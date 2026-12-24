@@ -188,15 +188,11 @@ func observedDefinitionReads(model *Model, file *ESMFile, prefix string, ix *sco
 	// the same set cadence.go's `recurrenceSelfEdges` uses, from the same helper.
 	selfEdgeExempt := recurrenceCandidateVars(model, file)
 
-	// Binder-introduced symbols (an aggregate's `output_idx` / `ranges` keys, an
-	// `index` element position, an integral's integration variable, …) are NOT
-	// references to a model variable, so they must be subtracted: a range key
-	// that happens to be spelled like an observed would otherwise manufacture an
-	// edge out of thin air. They are collected across the WHOLE equation, both
-	// sides, because the indexed-definition form binds on the LHS and uses the
-	// symbol on the RHS (`y[i] ~ 2*x[i]` binds `i` at the LHS `index` node) — the
-	// same scoping rule validateEquationRefs applies via equationBoundSymbols.
-	lhsBound := make(map[string]map[string]bool, len(observed))
+	// A symbol bound around a name (a `faq` loop symbol, an `index` element
+	// position, an integral's variable) is no reference to a model variable, so
+	// it makes no edge. The symbols the left-hand side binds are in scope on the
+	// right too (`y[i] ~ 2*x[i]`), as in validateEquationRefs.
+	lhsBound := make(map[string]map[string]int, len(observed))
 	for _, eq := range model.Equations {
 		name := definedVariableName(eq.LHS)
 		if name == "" || !observed[name] {
@@ -204,25 +200,22 @@ func observedDefinitionReads(model *Model, file *ESMFile, prefix string, ix *sco
 		}
 		bound := lhsBound[name]
 		if bound == nil {
-			bound = map[string]bool{}
+			bound = map[string]int{}
 			lhsBound[name] = bound
 		}
-		collectBoundSymbols(eq.LHS, bound)
+		for symbol := range lhsTargetSymbols(eq.LHS) {
+			bound[symbol]++
+		}
 	}
 
 	reads := make(map[string]map[string]bool, len(observed))
 	for name := range observed {
 		rhs := defs[name]
-		bound := expressionBoundSymbols(rhs)
-		for sym := range lhsBound[name] {
-			bound[sym] = true
-		}
 		self := prefix + "." + name
 		refs := map[string]bool{}
-		for ref := range FreeVariables(rhs) {
-			if bound[ref] {
-				continue
-			}
+		names := map[string]bool{}
+		collectUnboundReferences(rhs, lhsBound[name], names)
+		for ref := range names {
 			full := ix.resolve(prefix, ref)
 			if full == self && selfEdgeExempt[name] {
 				continue

@@ -441,7 +441,7 @@ mod tests {
             .iter()
             .find(|b| b.name == name)
             .unwrap_or_else(|| panic!("no state {name}"));
-        (b.flat_offset, b.shape.iter().product::<usize>().max(1))
+        (b.flat_offset, b.shape.iter().product::<usize>())
     }
 
     /// A state whose `x` cells span several magnitudes, so a regrouped sum

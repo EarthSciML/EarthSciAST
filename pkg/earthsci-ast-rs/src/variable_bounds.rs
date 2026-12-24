@@ -8,7 +8,7 @@
 //! ([`crate::flatten`], esm-libraries-spec §4.7.5).
 
 use crate::EsmFile;
-use crate::inline_test_checks::pointer_token;
+use crate::json_visit::pointer_token;
 use crate::structural::{
     ObservedScope, document_observeds, for_each_model_node, implicitly_declared_symbols,
     referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading, subsystem_heads,
@@ -195,7 +195,7 @@ pub(crate) fn validate_variable_bounds(
     for (path, node) in &nodes {
         let mut registry = None;
         for (name, shape, (lb, ub)) in &node.bounds {
-            let var_pointer = format!("{}/variables/{name}", node.pointer);
+            let var_pointer = format!("{}/variables/{}", node.pointer, pointer_token(name));
             for (which, bound) in [("lb", lb), ("ub", ub)] {
                 let references: Vec<String> = match bound {
                     Some(VariableBound::Reference(reference)) => vec![reference.clone()],

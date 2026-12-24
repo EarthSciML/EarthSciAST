@@ -253,9 +253,10 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
     // components (each layers its own names over it).
     let document_units = crate::units::document_scoped_units(esm_file);
 
+    let names = crate::structural::DocumentReferenceNames::new(esm_file);
+
     // Validate models
     if let Some(ref models) = esm_file.models {
-        let names = crate::structural::DocumentReferenceNames::new(esm_file);
         for (model_name, model) in models {
             crate::structural::validate_model(
                 esm_file,
@@ -301,6 +302,7 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
                 rs,
                 &system_refs,
                 &document_units,
+                &names,
                 &mut structural_errors,
             );
         }
@@ -513,7 +515,7 @@ fn unread_operator_params(esm_file: &EsmFile) -> Vec<ValidationWarning> {
             _ => {}
         }
     }
-    let tok = crate::inline_test_checks::pointer_token;
+    let tok = crate::json_visit::pointer_token;
     let mut blocks: Vec<(String, &serde_json::Value)> = Vec::new();
     if let Some(b) = &esm_file.expression_templates {
         blocks.push(("/operators".to_string(), b));

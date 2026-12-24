@@ -71,8 +71,8 @@
 //! `ESS_TAPE_SWEEP_ROWS_LOG=1` reports each sweep's decision on stderr.
 
 use super::interp::{
-    BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one, run_frames,
-    scalar_src, take_frames,
+    BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one,
+    keeps_frames, run_frames, scalar_src, take_frames,
 };
 use super::kernels::{count_bisects, count_one};
 use super::resolve::{Slab, src_base, state_ptr};
@@ -214,13 +214,6 @@ fn read_spans(prog: &TapeProgram) -> Vec<(u32, u32)> {
 }
 
 impl RowCodes {
-    /// Drop the worker call frames of a completed priming sweep.
-    pub(super) fn release_call_frames(&mut self, spec: usize) {
-        if let Some(Some(Ok(row))) = self.sweeps.get_mut(spec) {
-            row.share_funcs.clear();
-        }
-    }
-
     /// Run the sweep at `spc` row by row from recurrence step `from`.
     ///
     /// # Safety
@@ -780,6 +773,7 @@ impl Decoder<'_> {
                     let shape: DimU = match src {
                         SrcRef::Slot(s) => prog.tables.slots[*s as usize].shape.clone(),
                         SrcRef::State(ix) => prog.state_vars[*ix as usize].shape.clone(),
+                        SrcRef::Const(d) => prog.tables.const_data[*d as usize].shape.clone(),
                     };
                     self.reads.push(RowRead {
                         strides: super::resolve::rm_strides(&shape),
@@ -912,7 +906,7 @@ fn decode(
             if slot.scalar {
                 last_read.insert(off, pc);
             } else {
-                array_reads.push((off..off + slot.elems().max(1), pc));
+                array_reads.push((off..off + slot.elems(), pc));
             }
         });
     }
@@ -1925,6 +1919,7 @@ impl RowCx<'_> {
         match b {
             ScalarBase::Slab(o) => self.slab.at(o),
             ScalarBase::State(ix) => state_ptr(self.env, ix),
+            ScalarBase::Const(d) => self.env.prog.tables.const_data[d as usize].values.as_ptr(),
         }
     }
 
@@ -2252,7 +2247,10 @@ impl RowCx<'_> {
                 k += 1;
             });
         }
-        funcs[func_of(prog, rc.pc)] = Some(ff);
+        // As a scalar call: a priming call's context goes as it returns.
+        if keeps_frames(prog, rc.pc) {
+            funcs[func_of(prog, rc.pc)] = Some(ff);
+        }
         Ok(())
     }
 
@@ -2285,6 +2283,7 @@ impl RowCx<'_> {
         let ptr: *const f64 = match rd.src {
             SrcRef::Slot(s) => self.slab.slot(s),
             SrcRef::State(ix) => state_ptr(self.env, ix),
+            SrcRef::Const(d) => self.env.prog.tables.const_data[d as usize].values.as_ptr(),
         };
         let o = self.reg(rd.out);
         let nd = rd.subs.len();

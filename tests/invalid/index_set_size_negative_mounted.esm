@@ -1,0 +1,24 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "IndexSetSizeNegativeMounted",
+    "description": "A mount whose `bindings` make the mounted file's index-set size negative: `N - 3` at `N = 1` is -2, where the file's own default gives 0 (esm-spec §9.7.6 \"Index-set size\").",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "index_sets",
+      "metaparameters",
+      "mount"
+    ]
+  },
+  "models": {
+    "Leaf": {
+      "ref": "../valid/index_set_size_zero_folded.esm",
+      "bindings": {
+        "N": 1
+      }
+    }
+  }
+}

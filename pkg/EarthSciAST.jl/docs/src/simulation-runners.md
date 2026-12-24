@@ -33,7 +33,7 @@ build (or emission) time; an unset or unparseable value keeps the default.
 |---|---|---|
 | `ESS_CODEGEN_NODE_BUDGET` | 64000000 | Cumulative emitted-node budget of one `:native` build. A kernel past it is refused (`compiler_refused_rule`). |
 | `ESS_CODEGEN_FN_NODE_CAP` | 20000 | Emitted-node cap of one generated function; larger loop nests are split into sub-functions. `0` disables splitting. |
-| `ESS_CODEGEN_SPLIT_TRANSPORT` | unset | `value` or `definition` forces how split sub-functions are carried (by value, or as inner definitions); unset decides by size and Julia version. |
+| `ESS_CODEGEN_SPLIT_TRANSPORT` | unset | `definition` keeps split sub-functions as inner definitions on Julia 1.12 and later; otherwise they are carried by value. |
 | `ESS_THREADS_MIN_WORK` | 6000 | Least work (node evaluations) per thread chunk; a section with less than two chunks' worth runs serially. Does not change results. |
 | `ESS_CONTRACTION_LOOP_MIN` | 8 | Reduction length at and above which a scalar reduction loops at run time instead of being unrolled. |
 | `ESS_ARRAY_CONTRACTION_MIN` | 1024 | Reduction length at and above which the out-of-place build emits a whole-array contraction nest. |

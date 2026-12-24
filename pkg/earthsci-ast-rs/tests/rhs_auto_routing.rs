@@ -7,10 +7,7 @@
 //! document dynamic: on the static backend `solve` answers `NotDynamic` for a
 //! model that plainly integrates.
 
-use earthsci_ast::{
-    CompileError, Compiler, ProblemOptions, Rhs, SimulateError, SolveOptions, esm_problem,
-    load_string, solve,
-};
+use earthsci_ast::{Compiler, ProblemOptions, Rhs, SolveOptions, esm_problem, load_string, solve};
 
 use crate::common;
 
@@ -74,8 +71,8 @@ fn an_faq_derivative_routes_dynamic_under_auto() {
     assert!(prob.is_dynamic());
 }
 
-/// `index(D(u), i)` names a derivative too. The array runtime does not accept
-/// that spelling, so the build refuses it by name — rather than routing the
+/// `index(D(u), i)` names a derivative too, and no `faq` binds its `i`
+/// (esm-spec §6.3.1). The build refuses it for that, rather than routing the
 /// document static and letting `solve` claim it has no differential
 /// equations.
 #[test]
@@ -100,14 +97,14 @@ fn an_indexed_derivative_is_not_called_static() {
     }"#;
     let file = load_string(DOC).expect("load");
     for compiler in [Compiler::Native, Compiler::Interpreter] {
-        match esm_problem(&file, (0.0, 1.0), auto(compiler)) {
-            Ok(prob) => assert!(
-                prob.is_dynamic(),
-                "[{compiler}] a derivative equation routed static"
-            ),
-            Err(SimulateError::Compile(CompileError::UnsupportedConstruct { .. })) => {}
-            Err(e) => panic!("[{compiler}] expected a dynamic build or a named refusal, got {e}"),
-        }
+        let message = match esm_problem(&file, (0.0, 1.0), auto(compiler)) {
+            Ok(_) => panic!("[{compiler}] an unbound subscript was accepted"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            message.contains("unbound_index_symbol"),
+            "[{compiler}] {message}"
+        );
     }
 }
 

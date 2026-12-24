@@ -89,6 +89,66 @@ class StaticArrayAssertions(unittest.TestCase):
                 with self.subTest(fixture=fixture["id"]):
                     self.check_passes(manifest_path, fixture)
 
+    def test_empty_index_set_trajectory_reads(self):
+        path = CONFORMANCE / "array_expression_forms" / "manifest.json"
+        fixtures = json.loads(path.read_text())["fixtures"]
+        fixture = next(f for f in fixtures if f["id"] == "empty_index_set")
+        scope = fixture["lean_assertion_exclusions"]
+        self.assertEqual(set(scope), {"v", "x"})
+        for name in scope:
+            with self.subTest(variable=name):
+                # Request this trajectory read alongside the static reductions.
+                other = {key: reason for key, reason in scope.items() if key != name}
+                result = ADAPTER.run_fixture(path, {**fixture, "lean_assertion_exclusions": other})
+                self.assertEqual(result["code"], "unsupported_construct")
+                self.assertEqual(result["reason"], f"requires integrated state {name}")
+
+    def test_derivative_reduction_subscript(self):
+        fixtures = CONFORMANCE / "pde_inline_observed_indexed_lhs" / "fixtures"
+        path = fixtures / "refuse_derivative_bare_subscript.esm"
+        doc = json.loads(path.read_text())
+        model = doc["models"]["M"]
+        equation = model["equations"][0]
+        equation["lhs"] = {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"k": {"from": "lev"}},
+            "expr": equation["lhs"],
+        }
+        equation["rhs"] = 0
+        model["tests"][0]["id"] = "probe"
+        # A bound derivative reaches the static adapter's integration limit.
+        (bound,) = self.request_static("M", [doc])
+        self.assertIn("requires integrated state derivative_field", bound["error"])
+        equation["lhs"]["expr"]["args"][0]["args"][1] = "j"
+        (free,) = self.request_static("M", [doc])
+        self.assertIn("unbound_index_symbol: derivative_field (j)", free["error"])
+
+    def test_expression_subscript_of_a_derivative(self):
+        fixtures = CONFORMANCE / "pde_inline_observed_indexed_lhs" / "fixtures"
+        doc = json.loads((fixtures / "refuse_index_of_derivative.esm").read_text())
+        model = doc["models"]["M"]
+        model["tests"][0]["id"] = "probe"
+        model["equations"][0]["lhs"]["args"][1] = {"op": "+", "args": ["k", 1]}
+        (free,) = self.request_static("M", [doc])
+        self.assertIn("unbound_index_symbol: derivative_field (k)", free["error"])
+
+    def test_integral_binder_in_derivative_subscript(self):
+        fixtures = CONFORMANCE / "pde_inline_observed_indexed_lhs" / "fixtures"
+        doc = json.loads((fixtures / "refuse_index_of_derivative.esm").read_text())
+        model = doc["models"]["M"]
+        model["tests"][0]["id"] = "probe"
+        model["equations"][0]["lhs"]["args"][1] = {
+            "op": "integral",
+            "var": "x",
+            "lower": 0,
+            "upper": 1,
+            "args": [{"op": "+", "args": ["x", "k"]}],
+        }
+        (free,) = self.request_static("M", [doc])
+        self.assertIn("unbound_index_symbol: derivative_field (k)", free["error"])
+
     def test_bare_index_refusals(self):
         # CONFORMANCE §5.36.2: each refused bare-index definition carries the
         # tier's diagnostic and names the variable.

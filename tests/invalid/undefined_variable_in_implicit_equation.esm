@@ -1,0 +1,45 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UndefinedVariableInImplicitEquation",
+    "description": "`y - zz ~ 0` with `zz` undeclared: every name on either side of an equation is checked, whatever its left-hand side (esm-spec \u00a74.9.5)."
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "y"
+        },
+        {
+          "lhs": {
+            "op": "-",
+            "args": [
+              "y",
+              "zz"
+            ]
+          },
+          "rhs": 0
+        }
+      ]
+    }
+  }
+}

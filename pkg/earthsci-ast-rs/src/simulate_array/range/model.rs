@@ -205,7 +205,7 @@ impl ProgramModel {
     ) -> ArrayCompiled {
         let n_states = var_shapes
             .values()
-            .map(|v| v.shape.iter().product::<usize>().max(1))
+            .map(|v| v.shape.iter().product::<usize>())
             .sum();
         let state_defaults = vec![StateDefault::Scalar(None); var_shapes.len()];
         ArrayCompiled {

@@ -1188,6 +1188,7 @@ function _land_staged_index_sets!(comp::AbstractDict, staged::_StagedIndexSets, 
     folded = OrderedDict{String, Any}(
         String(n) => fold_mount_contribution(d, fold_env) for (n, d) in staged.decls
     )
+    _reject_negative_index_set_sizes(folded)
     _merge_raw_index_sets!(registry, folded, ref)
     return setdiff(Set{String}(String(k) for k in keys(registry)), before)
 end
@@ -1573,7 +1574,9 @@ function _merge_staged_index_sets!(
         env::AbstractDict{String, <:Integer}
     )
     for (n, raw) in pairs(staged.decls)
-        decl = coerce_index_set(fold_mount_contribution(raw, env))
+        folded = fold_mount_contribution(raw, env)
+        _reject_negative_index_set_sizes(Dict{String, Any}(String(n) => folded))
+        decl = coerce_index_set(folded)
         if haskey(registry, n)
             _index_set_deep_equal(registry[n], decl) || throw(
                 ExpressionTemplateError(

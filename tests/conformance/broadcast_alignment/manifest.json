@@ -555,16 +555,28 @@
           "native"
         ]
       },
-      "named_exclusions": [
-        {
-          "binding": "lean",
-          "compilers": [
-            "interpreter"
-          ],
-          "code": "array_shape_mismatch",
-          "reason": "The Lean static adapter expands across() but checks its faq extents [sp, lev] positionally against the declared [lev, sp] shape of x_whole. The state assertions also require integration."
-        }
-      ]
+      "lean_assertion_exclusions": {
+        "x_whole": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "x_negated_outside": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "x_negated_inside": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "x_both_orders": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "x_nested": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "x_named_by_parameter": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "x_fewer_axes": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "x_reference_argument": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
+        "q_whole": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_negated_outside": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_negated_inside": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_both_orders": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_nested": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_named_by_parameter": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_fewer_axes": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_reference_argument": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_reference_argument_in_order": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_array_argument": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
+        "q_argument_beside_table": "Reading it requires integrating its tendency. Lean evaluates only static assertions."
+      },
+      "named_exclusions": []
     },
     {
       "id": "reference_foreign_index_set",

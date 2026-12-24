@@ -71,7 +71,7 @@ import type { Model, ExpressionNode, EsmFile, IndexSet } from './types.js'
 import type { Expr } from './expression.js'
 import type { StructuralError } from './validate/types.js'
 import { observedDefinitions } from './classification.js'
-import { extractVariableReferences, collectIndexSymbols } from './validate/expr-utils.js'
+import { unboundReferences } from './validate/expr-utils.js'
 
 /** Inclusive integer bounds `[lo, hi]` of an index symbol or an affine term. */
 type Bounds = [number, number]
@@ -596,10 +596,7 @@ export function recurrenceGroups(model: Model, esmFile?: EsmFile): Array<Set<str
   if (defs.size < 2) return []
   const graph = new Map<string, Set<string>>()
   for (const [name, rhs] of defs) {
-    const bound = collectIndexSymbols(rhs)
-    const refs = new Set(
-      extractVariableReferences(rhs).filter((ref) => !bound.has(ref) && defs.has(ref)),
-    )
+    const refs = new Set(unboundReferences(rhs).filter((ref) => defs.has(ref)))
     if (refs.has(name) && isRecurrenceCandidate(model, name, esmFile)) refs.delete(name)
     graph.set(name, refs)
   }

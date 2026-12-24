@@ -100,6 +100,7 @@ fn fusion_marks_whole_reads_of_build_time_values_only() {
                         Cadence::Const | Cadence::Segment
                     ),
                     SrcRef::State(_) => false,
+                    SrcRef::Const(_) => true,
                 };
                 assert_eq!(
                     g.invariant,

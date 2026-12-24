@@ -77,7 +77,7 @@ function _check_reserved_declaration_names!(
             "the operator-model placeholder"
         _report!(
             errors, ERROR_CODES.RESERVED_VARIABLE_NAME,
-            "$container_path/$name",
+            _pointer(container_path, name),
             "$owner declares a $kind named '$name', which is $role",
             Dict{String, Any}("name" => name, "reserved_as" => why)
         )
