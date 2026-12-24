@@ -217,6 +217,8 @@ mutable struct _LaneSpec <: _RangeSpec
     frame::Union{Nothing, _LaneFrame}
     # Variables declared without a shape, before the program's shape promotion.
     unshaped::Set{String}
+    # Safe to inline at the few columns read per lane.
+    sparse_observed::Set{String}
     # The active lanes of a call (`_lane_geometry!`): the slot layouts of the
     # sections being emitted that run on every call, innermost last (empty
     # outside them, where nothing follows the active lanes); the lane of each
@@ -233,7 +235,7 @@ end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
-    args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
+    args..., Set{String}(), Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch()
 )
 
@@ -2528,6 +2530,7 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         found[n] = r
     end
     isempty(found) && return model
+    _lane_sparse_gathers!(spec, model, found, inline, extent, order)
     vars = copy(model.variables)
     eqs = copy(model.equations)
     for (n, (sh, F)) in found
@@ -2536,6 +2539,80 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         eqs[defs[n]] = Equation(eq.lhs, F; _comment = eq._comment)
     end
     return reconstruct(model; variables = vars, equations = eqs)
+end
+
+# Only skip unused columns when evaluating them cannot throw (§4.3.3).
+# Admit arithmetic on output indices, same-lane states and already proven
+# elementwise producers. In particular, keep contractions and indirect reads.
+function _lane_sparse_gathers!(spec, model, found, inline, extent, order)
+    widths = Dict{String, Int}()
+    for n in order
+        haskey(found, n) || continue
+        sh, F = found[n]
+        length(sh) == 2 && sh[1] in spec.sets && 2 in inline[n] || continue
+        width = something(extent(sh[2]), 0)
+        width > 8 || continue
+        length(_ranges_dict(F)) == 2 && isempty(F.args) && F.filter === nothing &&
+            _lane_faq_fields_ok(F) || continue
+        outs = _output_idx_strings(F)
+        function safe(e)
+            e isa Union{IntExpr, NumExpr} && return true
+            e isa VarExpr && return e.name in outs
+            e isa OpExpr || return false
+            e.op in ("+", "-", "*") && return all(safe, e.args)
+            e.op == "index" && length(e.args) in (2, 3) && e.args[1] isa VarExpr || return false
+            src = e.args[1].name
+            e.args[2] isa VarExpr && e.args[2].name == outs[1] || return false
+            length(e.args) == 2 && return get(spec.shapes, src, nothing) == sh[1:1]
+            return get(widths, src, 0) == width && found[src][1] == sh &&
+                e.args[3] isa VarExpr && e.args[3].name == outs[2]
+        end
+        safe(F.expr_body) && (widths[n] = width)
+    end
+    isempty(widths) && return
+
+    # Count every reference in the lifted equations. A bare use or a dynamic
+    # column leaves an unmatched reference and forces storage. Propagate the
+    # bounded read count backwards through same-position elementwise reads.
+    uses = Dict(n => 0 for n in keys(widths))
+    demand = copy(uses)
+    for eq in model.equations
+        name = eq.lhs isa VarExpr ? eq.lhs.name : nothing
+        rhs = haskey(found, name) ? found[name][2] : eq.rhs
+        for expr in (eq.lhs, rhs)
+            expr === eq.lhs && expr isa VarExpr && continue
+            # A fixed column inside a contraction or another output loop
+            # can still be read many times per lane.
+            once = expr isa OpExpr && _is_faq_op(expr.op) &&
+                length(_ranges_dict(expr)) == 1 && expr.expr_body !== nothing &&
+                !_any_subexpr_once(e -> e isa OpExpr && (_is_faq_op(e.op) || e.op == "call"), expr.expr_body)
+            foreach_subexpr_once(expr) do e
+                if e isa VarExpr && haskey(uses, e.name)
+                    uses[e.name] += 1
+                elseif once && e isa OpExpr && e.op == "index" && length(e.args) == 3 &&
+                        e.args[1] isa VarExpr && e.args[2] isa VarExpr && e.args[3] isa IntExpr
+                    src = e.args[1].name
+                    1 <= e.args[3].value <= get(widths, src, 0) || return
+                    r = get(expr.ranges, e.args[2].name, nothing)
+                    _lane_range_set(r) == found[src][1][1] || return
+                    uses[src] -= 1
+                    demand[src] += 1
+                end
+            end
+        end
+    end
+    for n in Iterators.reverse(order)
+        haskey(uses, n) && uses[n] == 0 && 0 < demand[n] <= 8 || continue
+        push!(spec.sparse_observed, n)
+        foreach_subexpr_once(found[n][2].expr_body) do e
+            if e isa OpExpr && e.op == "index" && length(e.args) == 3
+                src = e.args[1].name
+                uses[src] -= 1
+                demand[src] += demand[n]
+            end
+        end
+    end
+    return
 end
 
 # `shapes` with the inline axes of the operands `refs` named alike: elementwise

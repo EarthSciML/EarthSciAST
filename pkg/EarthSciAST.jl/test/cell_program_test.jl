@@ -639,6 +639,58 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         end
     end
 
+    @testset "fixed columns of a wide mixed definition" begin
+        for n in (32, 128), mode in (:single, :two, :chain, :sqrt)
+            read = _cp_ix(mode == :chain ? "scaled" : "pair", "k", 1)
+            if mode == :two
+                read = Dict("op" => "+", "args" => Any[read, _cp_ix("pair", "k", 2)])
+            end
+            doc = _cp_model(
+                ["lev" => n],
+                Dict(
+                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                    "pair" => Dict("type" => "unknown")
+                ),
+                Any[
+                    Dict(
+                        "lhs" => "pair", "rhs" => _cp_faq(
+                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => [1, n]),
+                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
+                        )
+                    ),
+                    _cp_deq("x", ["k"], from("k" => "lev"), read),
+                ]
+            )
+            model = doc["models"]["M"]
+            if mode == :sqrt
+                # A domain-sensitive operation must still run at unread columns.
+                pair = model["equations"][1]["rhs"]
+                pair["expr"] = Dict("op" => "sqrt", "args" => Any[pair["expr"]])
+            elseif mode == :chain
+                model["variables"]["scaled"] = Dict("type" => "unknown")
+                push!(model["equations"], Dict("lhs" => "scaled", "rhs" => Dict("op" => "*", "args" => Any[2, "pair"])))
+            end
+            prob = esm_problem(doc, (0.0, 1.0))
+            prog = rhs_program(prob)
+            cells = cell_program(prog, ["lev"]; chunk = 3)
+            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
+            if mode == :sqrt
+                @test length(cells.lanes.f!.observed.ext.f64) == 3 * n
+                @test ir.n_total - ir.n_states == 3 * n
+                continue
+            end
+            @test cells.lanes.f!.observed === nothing
+            u = Float64.(1:n)
+            du = fill(NaN, n)
+            rhs!(
+                du, cells, rhs_workspace(cells), u, Float64[], prob.p, 0.0,
+                default_forcing_set(prog), reshape(Int32.(1:n), 1, :)
+            )
+            @test du == (mode == :chain ? 2 : mode == :two ? 3 : 1) .* u
+            @test ir.n_total == ir.n_states
+        end
+    end
+
     @testset "a mixed contraction reused across bins stays stored" begin
         n = 16
         pair = _cp_faq(
