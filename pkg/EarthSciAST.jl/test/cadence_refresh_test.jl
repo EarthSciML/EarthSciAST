@@ -12,9 +12,9 @@
 #   * a direct in-place write followed by `notify_forcing_refresh!(build)`;
 #   * a direct in-place write followed by a call at a `t` not yet evaluated.
 # Both value types are checked: Float64 calls and the ForwardDiff Jacobian's
-# dual-number calls, which run on their own buffers and stamps. The child
-# process at the bottom repeats the sequence with the observed fills and the
-# state kernels threaded.
+# dual-number calls, which run on their own buffers and stamps. The threaded
+# child process (threaded_checks.jl) repeats the sequence with the observed
+# fills and the state kernels threaded.
 #
 # The boundary of that contract is pinned too: a direct write at a `t` already
 # evaluated, with no notice, is not seen (the memo is what makes a Jacobian's
@@ -26,6 +26,7 @@ using DiffEqCallbacks            # loads EarthSciASTCallbacksExt
 using SciMLBase
 import OrdinaryDiffEqRosenbrock as ODERos
 include("testutils.jl")
+include("threaded_checks.jl")
 const ESM = EarthSciAST
 
 # A discrete provider: one field per refresh time.
@@ -130,11 +131,14 @@ function _cr_refresh_sequence(N)
     return nothing
 end
 
-if get(ENV, "ESS_CR_CHILD", "") == "1"
+if in_threaded_child()
     @testset "cadence refresh kinds (child, $(Threads.nthreads()) threads)" begin
         @test Threads.nthreads() >= 2
         ESM._reset_thread_tally!()
-        _cr_refresh_sequence(64)
+        # A work floor low enough that a section of 64 cells is chunked.
+        withenv("ESS_THREADS_MIN_WORK" => "8") do
+            _cr_refresh_sequence(64)
+        end
         @test get(ESM._THREAD_TALLY, :cg_threaded, 0) >= 1
     end
 else
@@ -231,21 +235,6 @@ else
             end
         end
 
-        # The package runner runs this child with the concurrent build checks.
-        # A standalone run still starts its own two-thread process.
-        if Threads.nthreads() != 1 || !(@isdefined _BATCH_TWO_THREAD_TESTS)
-            @testset "threaded subprocess (julia -t 2)" begin
-                env = copy(ENV)
-                for k in collect(keys(env))
-                    startswith(k, "ESS_") && delete!(env, k)
-                end
-                env["ESS_CR_CHILD"] = "1"
-                env["ESS_THREADS_MIN_WORK"] = "8"
-                env["JULIA_PROJECT"] = Base.active_project()
-                cmd = setenv(`$(Base.julia_cmd()) --startup-file=no -t 2 $(@__FILE__)`, env)
-                proc = run(pipeline(ignorestatus(cmd); stdout = stdout, stderr = stderr))
-                @test success(proc)
-            end
-        end
+        threaded_checks(@__FILE__)
     end
 end

@@ -36,6 +36,7 @@ using Test
 using EarthSciAST
 
 include("testutils.jl")  # builder quartet + zero_alloc_harness.jl
+include("threaded_checks.jl")
 
 const ESM = EarthSciAST
 
@@ -185,11 +186,8 @@ end
 # keep it, so it costs no per-call allocation of its own (see the header note).
 const _SERIAL_PIN = ("ESS_THREADS_MIN_WORK" => string(typemax(Int)),)
 
-# Set in the two-thread child the threaded testset below launches from a
-# one-thread session: the child runs only that testset.
-const _TWALLOC_CHILD = get(ENV, "ESS_TWALLOC_CHILD", "") == "1"
-
-if !_TWALLOC_CHILD
+# The threaded child runs only the threaded testset below.
+if !in_threaded_child()
     withenv(_SERIAL_PIN...) do
         @testset "tree_walk PDE RHS is allocation-free" begin
 
@@ -255,30 +253,18 @@ if !_TWALLOC_CHILD
             end
         end
     end  # withenv(_SERIAL_PIN...)
-end  # if !_TWALLOC_CHILD
+end  # if !in_threaded_child()
 
 # The chunked cell axis on its own terms. Only reachable when the threaded tier
-# is armed (`nthreads() > 1`). In a one-thread suite the concurrent-build
-# child runs these assertions, and a standalone invocation starts its own child.
+# is armed (`nthreads() > 1`). A one-thread session runs these
+# assertions in the threaded child process (threaded_checks.jl).
 #
 # A threaded call allocates nothing, exactly like a serial one, at every N.
 @testset "threaded cell axis: a threaded call allocates nothing" begin
     if VERSION < v"1.12"
         @test_skip "Threaded allocation counts require Julia 1.12 or later"
     elseif !EarthSciAST._threads_available()
-        if !(@isdefined _BATCH_TWO_THREAD_TESTS)
-            @test !_TWALLOC_CHILD   # the child was started with two threads
-            if !_TWALLOC_CHILD
-                env = copy(ENV)
-                for k in collect(keys(env))
-                    startswith(k, "ESS_") && delete!(env, k)
-                end
-                env["ESS_TWALLOC_CHILD"] = "1"
-                env["JULIA_PROJECT"] = Base.active_project()
-                cmd = setenv(`$(Base.julia_cmd()) --startup-file=no -t 2 $(@__FILE__)`, env)
-                @test success(run(pipeline(ignorestatus(cmd); stdout = stdout, stderr = stderr)))
-            end
-        end
+        threaded_checks(@__FILE__)
     else
         # Small min-cells so every N below genuinely chunks; read once per
         # build, so it adds no per-call allocation.

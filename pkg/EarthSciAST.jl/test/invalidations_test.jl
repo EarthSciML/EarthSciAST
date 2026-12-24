@@ -3,18 +3,16 @@
 # OrdinaryDiffEqTsit5 and ForwardDiff invalidates, against a limit about 20%
 # over the count measured on each Julia minor version. The count depends on the
 # flags the package images were built with, so it is taken only under the
-# default ones (`Pkg.test` adds `--check-bounds=yes` before Julia 1.13).
+# default ones (`Pkg.test` adds `--check-bounds=yes` before Julia 1.13). The
+# instances counted are the ones the package's precompile workload compiled, so
+# it is taken only with the workload on. CI's `julia-checks` job runs this file
+# that way, in the environment test/invalidations/Project.toml.
 #
-# The Julia 1.13 limit grew from 2450 to 2950 when `gamma`, `loggamma`, `erf`
-# and `erfc` joined the evaluable core (2026-11-25): each is a shaped unary
-# registry row, so each adds an arm to the generated scalar-operator ladder
-# (`tree_walk/op_ladder.jl`) that the precompile workload compiles — and every
-# compiled ladder arm calls a function that importing ForwardDiff later
-# extends with Dual methods. Measured on 1.13.3 at default flags: 2239
-# instances before the four ops, 2458 with them. 2950 keeps the ~20% headroom
-# the limit is defined to carry. The expanded compiler and validation workload
-# later measured 3645 invalidations on Julia 1.13.5 in CI (commit f4c6e7d42).
-# The 4400 limit keeps the same headroom over that measurement.
+# Each shaped unary operator adds an arm to the generated scalar-operator ladder
+# (`tree_walk/op_ladder.jl`) that the workload compiles, and an arm calls a
+# function that importing ForwardDiff extends with Dual methods. So a limit
+# rises with the operator registry and with the workload itself. The Julia 1.13
+# limit is set over 3645 instances, counted on 1.13.5 in CI (commit f4c6e7d42).
 using Test
 using EarthSciAST
 using OrdinaryDiffEqTsit5: Tsit5
@@ -25,7 +23,10 @@ const _INVALIDATION_LIMITS = Dict(v"1.12" => 2500, v"1.13" => 4400)
 @testset "solver stack invalidations" begin
     limit = get(_INVALIDATION_LIMITS, VersionNumber(VERSION.major, VERSION.minor), nothing)
     opts = Base.JLOptions()
-    if limit === nothing || opts.check_bounds != 0 || opts.code_coverage != 0
+    if !EarthSciAST._PRECOMPILE_WORKLOAD
+        @info "solver stack invalidations: the precompile workload is off, so there is nothing to count"
+        @test_skip false
+    elseif limit === nothing || opts.check_bounds != 0 || opts.code_coverage != 0 || opts.opt_level != 2
         @info "solver stack invalidations: no limit for Julia $VERSION under these flags"
         @test_skip false
     else

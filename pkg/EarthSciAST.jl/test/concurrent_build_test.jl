@@ -12,13 +12,14 @@
 # state through a slot table), an array equation (built per cell), a parameter
 # read at build time by an `ic` fold (`:structural`), and a const-weighted
 # reduction (a loop over a const gather). The builds overlap only on two or more
-# threads, so a session with one thread runs this file again in a `julia -t 2`
-# subprocess.
+# threads, so a session with one thread runs them in the threaded child process
+# (threaded_checks.jl).
 
 using Test
 using EarthSciAST
 
 include("testutils.jl")
+include("threaded_checks.jl")
 
 _cb_sum(k, lo, hi, body) = Dict{String, Any}(
     "op" => "faq", "semiring" => "sum_product", "args" => Any[], "output_idx" => Any[],
@@ -146,36 +147,5 @@ end
 if Threads.nthreads() >= 2
     @testset "concurrent builds" _cb_run()
 else
-    @testset "concurrent builds (julia -t 2 subprocess)" begin
-        env = copy(ENV)
-        env["JULIA_PROJECT"] = Base.active_project()
-        args = if @isdefined _BATCH_TWO_THREAD_TESTS
-            child = """
-            using Test
-            module ConcurrentBuildChecks end
-            module CadenceRefreshChecks end
-            module ThreadedAllocationChecks end
-            @testset "two-thread build checks" begin
-                Base.include(ConcurrentBuildChecks, ARGS[1])
-                unset = [k => nothing for k in keys(ENV) if startswith(k, "ESS_")]
-                withenv(unset..., "ESS_CR_CHILD" => "1", "ESS_THREADS_MIN_WORK" => "8") do
-                    Base.include(CadenceRefreshChecks, ARGS[2])
-                end
-                if VERSION >= v"1.12"
-                    withenv(unset..., "ESS_TWALLOC_CHILD" => "1") do
-                        Base.include(ThreadedAllocationChecks, ARGS[3])
-                    end
-                end
-            end
-            """
-            [
-                "-e", child, @__FILE__, joinpath(@__DIR__, "cadence_refresh_test.jl"),
-                joinpath(@__DIR__, "tree_walk_allocation_test.jl"),
-            ]
-        else
-            [@__FILE__]
-        end
-        cmd = setenv(`$(Base.julia_cmd()) --startup-file=no -t 2 $args`, env)
-        @test success(run(pipeline(ignorestatus(cmd); stdout = stdout, stderr = stderr)))
-    end
+    threaded_checks(@__FILE__)
 end

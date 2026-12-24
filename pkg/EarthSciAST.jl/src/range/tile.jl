@@ -43,7 +43,7 @@ end
 # ============================================================================
 
 # Every index set the program's states and observeds carry, with its extent.
-function _program_sets(prog::RhsProgram)
+Base.@nospecializeinfer function _program_sets(@nospecialize(prog::RhsProgram))
     ext = Dict{String, Int}()
     for b in _layout_blocks(prog.internal)
         sh = prog.shapes[b.name]
@@ -1096,8 +1096,10 @@ function _halo_reach(ctx::_NeedCtx)
     return out
 end
 
-_array_shapes(op::RhsProgram) =
-    Dict{String, Vector{String}}(b.name => op.shapes[b.name] for b in _layout_blocks(op.internal))
+Base.@nospecializeinfer function _array_shapes(@nospecialize(op::RhsProgram))
+    shapes = op.shapes
+    return Dict{String, Vector{String}}(b.name => shapes[b.name] for b in _layout_blocks(op.internal))
+end
 
 """
     restrict(op::RhsProgram, dec::Decomposition; owned, storage) -> TileProgram
