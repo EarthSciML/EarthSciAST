@@ -247,8 +247,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // ends cover its extent exactly once (esm-spec §4.9.4, Q-149),
     // plus `operator_compose_translate_target_without_equation`, a translation
     // whose A-side endpoint has no equation and so leaves B's variable
-    // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1).
-    expect(corpus.cases.length).toBe(74)
+    // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1),
+    // plus the two `couple` replacements of an arrayed target, whole and per
+    // element.
+    expect(corpus.cases.length).toBe(76)
     // 23 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

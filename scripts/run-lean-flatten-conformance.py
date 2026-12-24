@@ -835,6 +835,10 @@ UNSCORED_CASES = {
     "reaction_system_continuous_event": ("unsupported_construct", EVENTS),
     "reaction_system_discrete_event": ("unsupported_construct", EVENTS),
     "parameter_cadences": ("unsupported_construct", HANDLER),
+    "term_provenance_couple_replacement_indexed": (
+        "unsupported_construct",
+        "a `couple` equation written element by element is not modelled",
+    ),
 }
 UNSCORED_WIRE_CASES = {
     "template_time_derivative_unanswered": (
