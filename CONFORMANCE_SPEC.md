@@ -984,7 +984,7 @@ The reason this is normative rather than a matter of taste is that the engines
 resolve these names against the **variable registry**, which after flattening is
 the namespaced one — not against a positional or component-local scope. This is
 the property that distinguishes them from the loop symbols in `output_idx` /
-`ranges` keys / an `integral`'s `int_var`, which a binding MUST NOT namespace
+`ranges` keys / an `integral`'s `var`, which a binding MUST NOT namespace
 because the array interpreter resolves those positionally against the loop
 bindings. Concretely, a materializer looks an envelope factor up as a variable
 (to read the first-axis shape index set that names its join range) and as a const array

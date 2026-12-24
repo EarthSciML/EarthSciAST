@@ -84,7 +84,9 @@ def loopNames (fields : List (String × Json)) : List String :=
   let ranges := match field? fields "ranges" with
     | some (.obj entries) => entries.map Prod.fst
     | _ => []
-  let integral := ((field? fields "int_var").bind asString).toList
+  let integral := if operator? (.obj fields) == some "integral" then
+      ((field? fields "var").bind asString).toList
+    else []
   outputs ++ ranges ++ integral
 
 /-- The selection order of §9.6.3 constraint 2: fewer mounts, then higher
