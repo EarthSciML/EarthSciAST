@@ -4671,23 +4671,30 @@ impl<'a> Namespacer<'a> {
             Some(Expr::Variable(n)) => renamed(n) && !field_only(p),
             _ => false,
         });
-        let captured = |n: &str| {
-            renamed(n)
-                && self.locals.contains(n)
-                && refs.captures.get(r.name).is_some_and(|c| c.contains(n))
+        let captures: HashSet<&str> = refs
+            .captures
+            .get(r.name)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|n| renamed(n) && self.locals.contains(*n))
+            .collect();
+        // Without a captured name the instance's reads are not needed: they
+        // take an instance of every reference below it.
+        let in_part = || {
+            let (reads, binders) = instance.reads_with_captures(ops);
+            reads.free.iter().any(|n| captures.contains(n.as_str()))
+                || binders.iter().any(|(p, everywhere)| {
+                    let mut found = false;
+                    if let Some(value) = r.binding(p) {
+                        crate::flatten_refs::for_each_bare_name(value, &mut |n| {
+                            found |= captures.contains(n) && !everywhere.contains(n);
+                        });
+                    }
+                    found
+                })
         };
-        let (reads, binders) = instance.reads_with_captures(ops);
-        let in_part = reads.free.iter().any(|n| captured(n))
-            || binders.iter().any(|(p, everywhere)| {
-                let mut found = false;
-                if let Some(value) = r.binding(p) {
-                    crate::flatten_refs::for_each_bare_name(value, &mut |n| {
-                        found |= captured(n) && !everywhere.contains(n);
-                    });
-                }
-                found
-            });
-        (in_field || in_part).then(|| {
+        (in_field || (!captures.is_empty() && in_part())).then(|| {
             let mut root = ops
                 .expanded_root(&Expr::operator(node.clone()))
                 .into_owned();
