@@ -1,14 +1,14 @@
-_cp_ix(v, subs...) = Dict("op" => "index", "args" => Any[v, subs...])
-_cp_faq(out, ranges, expr) = Dict(
+_cp_ix(@nospecialize(v), @nospecialize(subs...)) = Dict{String, Any}("op" => "index", "args" => Any[v, subs...])
+_cp_faq(@nospecialize(out), @nospecialize(ranges), @nospecialize(expr)) = Dict{String, Any}(
     "op" => "faq", "args" => Any[], "output_idx" => Any[out...], "ranges" => ranges,
     "expr" => expr
 )
-_cp_deq(var, out, ranges, rhs) = Dict(
+_cp_deq(var, @nospecialize(out), @nospecialize(ranges), @nospecialize(rhs)) = Dict{String, Any}(
     "lhs" => _cp_faq(out, ranges, Dict("op" => "D", "args" => Any[_cp_ix(var, out...)], "wrt" => "t")),
     "rhs" => _cp_faq(out, ranges, rhs)
 )
 
-_cp_model(index_sets, variables, equations) = Dict{String, Any}(
+_cp_model(@nospecialize(index_sets), @nospecialize(variables), @nospecialize(equations)) = Dict{String, Any}(
     "esm" => "2.6.0",
     "metadata" => Dict("name" => "cell_program_levels"),
     "index_sets" => Dict(k => Dict("kind" => "interval", "size" => n) for (k, n) in index_sets),

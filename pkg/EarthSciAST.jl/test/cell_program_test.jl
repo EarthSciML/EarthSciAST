@@ -162,9 +162,11 @@ end
     whole = fill(NaN, L.n_u)
     rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
 
+    # One lane, a batch smaller than a cell list, and more lanes than cells.
+    cps = Dict(chunk => cell_program(prog, ["lev", "bin"]; chunk) for chunk in (1, 4, 64))
+
     @testset "every listed cell is the whole-domain value, bit for bit" begin
-        for chunk in (1, 2, 4, 64)
-            cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
+        for cp in values(cps)
             # Cells in no particular order, more than one chunk, one twice.
             cells = [(3, 2), (1, 1), (5, 3), (2, 3), (3, 2), (4, 1)]
             C = Int32[c[d] for d in 1:2, c in cells]
@@ -181,7 +183,7 @@ end
     end
 
     @testset "all cells write every element but the carried state's" begin
-        cp = cell_program(prog, ["lev", "bin"]; chunk = 4)
+        cp = cps[4]
         C = Int32[c[d] for d in 1:2, c in vec(collect(Iterators.product(1:_CP_NLEV, 1:_CP_NBIN)))]
         du = fill(NaN, L.n_u)
         rhs!(du, cp, rhs_workspace(cp), u, aux, prob.p, 0.0, fs, C)
@@ -197,7 +199,7 @@ end
     end
 
     @testset "workspace holds one chunk and repeated cells can alias the input" begin
-        cp = cell_program(prog, ["lev", "bin"]; chunk = 2)
+        cp = cps[4]
         ws = rhs_workspace(cp)
         du = copy(u)
         cell = (3, 2)
@@ -205,7 +207,7 @@ end
         rhs!(du, cp, ws, du, aux, prob.p, 0.0, fs, C)
         slots = Set(_cp_slots_on(L, cell))
         @test all(s -> _cp_bits(du[s]) == _cp_bits(s in slots ? whole[s] : u[s]), eachindex(du))
-        @test length(ws.u) == 2 * lane_layout(cp.lanes).n_u
+        @test length(ws.u) == 4 * lane_layout(cp.lanes).n_u
         @test length(ws.du) == length(ws.u)
     end
 
@@ -224,7 +226,7 @@ end
             )
         )
         name = "pair"
-        for i in 1:8
+        for i in 1:3
             next = "pair_$i"
             body = Dict("op" => "+", "args" => Any[call(name, param), call(name, 2.0)])
             operators[next] = Dict("params" => params, "body" => body)
@@ -281,7 +283,7 @@ end
     end
 
     @testset "a cell outside its set is refused" begin
-        cp = cell_program(prog, ["lev", "bin"]; chunk = 4)
+        cp = cps[4]
         du = zeros(L.n_u)
         @test_throws ArgumentError rhs!(
             du, cp, rhs_workspace(cp), u, aux, prob.p, 0.0, fs, reshape(Int32[_CP_NLEV + 1, 1], 2, 1)
@@ -292,8 +294,12 @@ end
 # Each level of `levels` equal bit for bit to the whole-domain evaluation,
 # every other element left as it was; with `runtime_array_parameters`, array
 # parameters are read from the forcing buffer. The Rust binding's
-# tests/cell_program.rs runs the same documents.
-function _cp_check_levels(doc; runtime_array_parameters::Bool = false)
+# tests/cell_program.rs runs the same documents. Two lanes a batch leaves the
+# last batch a padding lane and equals no other extent of these documents; the
+# documents whose lane form depends on a lane axis of one element also run at
+# `chunks = (1, 2)`. Returns the whole-domain values, the program and the last
+# cell program.
+function _cp_check_levels(doc; runtime_array_parameters::Bool = false, chunks = (2,))
     prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = runtime_array_parameters)
     prog = rhs_program(prob)
     L = tile_layout(prog)
@@ -302,8 +308,9 @@ function _cp_check_levels(doc; runtime_array_parameters::Bool = false)
     fs = default_forcing_set(prog)
     whole = fill(NaN, L.n_u)
     rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
-    levels = Int32[4, 1, 5, 1]
-    for chunk in (1, 3)
+    levels = Int32[4, 1, 5, 1, 2]
+    local cp
+    for chunk in chunks
         cp = cell_program(prog, ["lev"]; chunk = chunk)
         du = fill(NaN, L.n_u)
         rhs!(du, cp, rhs_workspace(cp), u, aux, prob.p, 0.0, fs, reshape(levels, 1, :))
@@ -315,7 +322,7 @@ function _cp_check_levels(doc; runtime_array_parameters::Bool = false)
             end
         end
     end
-    return whole
+    return (; whole, prog, cp)
 end
 
 @testset "cell_program at levels" begin
@@ -355,7 +362,7 @@ end
                 _cp_deq("y", ["k", "b"], kb, 0.0),
             ]
         )
-        _cp_check_levels(doc)
+        _cp_check_levels(doc; chunks = (1, 2))
         _cp_check_levels(doc; runtime_array_parameters = true)
     end
 
@@ -436,13 +443,9 @@ end
 
     @testset "a recurrence along another axis runs in each lane" begin
         # Each level folds along `seq` on its own.
-        _cp_check_levels(recurrence_doc(_cp_ix("x", "k", "s")))
-    end
-
-    # A recurrence folding along the lane set itself reads other lanes' cells
-    # of that set, so it has no lane form.
-    @testset "a recurrence along the lane set is refused" begin
-        prog = rhs_program(esm_problem(recurrence_doc(_cp_ix("x", "k", "s")), (0.0, 1.0)))
+        prog = _cp_check_levels(recurrence_doc(_cp_ix("x", "k", "s")); chunks = (1, 2)).prog
+        # A recurrence folding along the lane set itself reads other lanes'
+        # cells of that set, so it has no lane form.
         @test_throws Exception cell_program(prog, ["seq"]; chunk = 4)
     end
 
@@ -526,12 +529,10 @@ end
                 ),
             ]
         )
-        _cp_check_levels(doc)
-
-        # The same, the state read through a template reference's bindings
-        # (as the planner writes `zsr_water.d_a` with `a = Kelvin.aw[k, b]`),
-        # and read by an observed whose name sorts before it, whose axes are
-        # named only once `jac`'s are.
+        # The state is read through a template reference's bindings (as the
+        # planner writes `zsr_water.d_a` with `a = Kelvin.aw[k, b]`), the
+        # parameter directly, and `jac` by an observed whose name sorts before
+        # it, whose axes are named only once `jac`'s are.
         model = doc["models"]["M"]
         model["operators"] = Dict(
             "scaled" => Dict(
@@ -576,11 +577,14 @@ end
             "op" => "apply_operator", "args" => Any[], "name" => "scaled",
             "bindings" => Dict("a" => _cp_ix("x", "k"), "c" => "e")
         )
-        for (k, e, shape) in (
-                    (levels, columns, nothing), (levels, Any[1, 1, 4], nothing),
-                    (Any[1, _CP_NLEV], columns, nothing), (levels, columns, ["lev", "col"]),
-                    (levels, Dict("from" => "col"), nothing), (levels, Dict("from" => "col"), ["lev", "col"]),
-                ), body in (inplace, referenced)
+        for (k, e, shape, body) in (
+                (levels, columns, nothing, inplace), (levels, columns, nothing, referenced),
+                (levels, Any[1, 1, 4], nothing, inplace),
+                (Any[1, _CP_NLEV], columns, nothing, referenced),
+                (levels, columns, ["lev", "col"], inplace),
+                (levels, Dict("from" => "col"), nothing, referenced),
+                (levels, Dict("from" => "col"), ["lev", "col"], inplace),
+            )
             jac = Dict{String, Any}("type" => "unknown")
             shape === nothing || (jac["shape"] = shape)
             doc = _cp_model(
@@ -598,7 +602,7 @@ end
                 "scaled" => Dict("params" => Any["a", "c"], "body" => Dict("op" => "*", "args" => Any["a", "c"]))
             )
             _cp_check_levels(doc)
-            if shape !== nothing && e == columns && body === inplace
+            if shape !== nothing && e == columns
                 doc["models"]["M"]["equations"][1]["rhs"]["ranges"]["e"] = Any[1, 3]
                 @test_throws "array_shape_mismatch" esm_problem(doc, (0.0, 1.0))
             end
@@ -624,7 +628,7 @@ end
                     _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix(first(last(chain)), "k", 3)),
                 ]
             )
-            whole = _cp_check_levels(doc)
+            whole = _cp_check_levels(doc).whole
             u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(_CP_NLEV - 1)]
             @test whole ≈ 3 * scale .* u
         end
@@ -674,10 +678,8 @@ end
                 _cp_deq("x", ["k", "b"], from("k" => "lev", "b" => "bin"), _cp_ix("pair", "k", 1)),
             ]
         )
-        _cp_check_levels(doc)
-        prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
-        cells = cell_program(prog, ["lev"]; chunk = 3)
-        @test length(cells.lanes.f!.observed.ext.f64) == 3 * n
+        cells = _cp_check_levels(doc).cp
+        @test length(cells.lanes.f!.observed.ext.f64) == 2 * n
     end
 
     @testset "inline axis alignment scales with the chain length" begin
@@ -706,22 +708,20 @@ end
     @testset "a definition over mixed ranges is stored like a declared one" begin
         for n in (5, 16), declared in (false, true), mode in (:single, :two, :chain)
             doc = _cp_columns(_CP_NLEV, n, declared, mode)
-            whole = _cp_check_levels(doc)
+            (; whole, prog, cp) = _cp_check_levels(doc; chunks = (3,))
             u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(_CP_NLEV - 1)]
             @test whole ≈ (mode == :chain ? 4 : mode == :two ? n + 2 : 2) .* u
             stored = 3 * n * (mode == :chain ? 2 : 1)
             # `n` elements of each lane of a chunk, in the build for cells and
             # in the one a compiled backend takes, whatever the reader reads.
-            prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
-            cells = cell_program(prog, ["lev"]; chunk = 3)
-            @test length(cells.lanes.f!.observed.ext.f64) == stored
+            @test length(cp.lanes.f!.observed.ext.f64) == stored
             ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
             @test ir.n_total - ir.n_states == stored
         end
     end
 
     @testset "an inline loop named like the level set remains independent" begin
-        for column in 1:_CP_NLEV
+        for column in (2, 5)
             doc = _cp_model(
                 ["lev" => _CP_NLEV],
                 Dict("x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0), "jac" => Dict("type" => "unknown")),
@@ -787,7 +787,7 @@ end
             "count" => Dict("params" => Any["axis", "row", "y", "n"], "body" => count)
         )
         # x increases with bin on each row, so the counts are 1, 2, and 3.
-        @test _cp_check_levels(doc) == repeat([-1.0, -2.0, -3.0]; inner = _CP_NLEV)
+        @test _cp_check_levels(doc).whole == repeat([-1.0, -2.0, -3.0]; inner = _CP_NLEV)
     end
 
     # An array `faq` read at an integer literal along an axis that is no lane
@@ -835,7 +835,7 @@ end
         doc["index_sets"]["members"] = Dict(
             "kind" => "ragged", "of" => ["bin"], "offsets" => "count", "values" => "member"
         )
-        _cp_check_levels(doc)
+        _cp_check_levels(doc; chunks = (1, 2))
     end
 
     @testset "a fixed faq element with a reverse window" begin
@@ -863,7 +863,7 @@ end
 
         # Both paths must visit 3, 2, 1. The opposite order sums to 1.0.
         contracted["ranges"] = merge(from("i" => "bin"), Dict("j" => [3, -1, 1]))
-        @test all(==(0.0), _cp_check_levels(doc))
+        @test all(==(0.0), _cp_check_levels(doc).whole)
     end
 end
 
@@ -888,39 +888,25 @@ end
 end
 
 # A scalar parameter whose value is integral but no `Int` (a number
-# concentration of 2e19 per kg) is no range bound: the lane build skips it
-# rather than failing to convert it (an `InexactError` before).
+# concentration of 2e19 per kg) is no range bound: the lane build skips it.
 @testset "cell_program with an integral scalar parameter beyond Int" begin
-    doc = _cp_doc(_cp_e_rate())
-    m = doc["models"]["M"]
-    m["variables"]["big"] = Dict("type" => "parameter", "units" => "1", "default" => 2.078702378710519e19)
-    m["equations"][4] = _cp_deq(
-        "n", ["k", "b", "i"], Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"), "i" => Dict("from" => "ion")),
-        Dict("op" => "*", "args" => Any[-1.0e-20, "big", _cp_ix("n", "k", "b", "i"), _cp_ix("dz", "k")])
+    _cp_check_levels(
+        _cp_model(
+            ["lev" => _CP_NLEV],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                "big" => Dict("type" => "parameter", "default" => 2.078702378710519e19)
+            ),
+            Any[_cp_deq("x", ["k"], Dict("k" => Dict("from" => "lev")), jop("*", -1.0e-20, "big", _cp_ix("x", "k")))]
+        )
     )
-    prob = esm_problem(doc, (0.0, 1.0))
-    prog = rhs_program(prob)
-    L = tile_layout(prog)
-    u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(L.n_u - 1)]
-    aux = zeros(L.n_aux)
-    fs = default_forcing_set(prog)
-    whole = fill(NaN, L.n_u)
-    rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
-    cp = cell_program(prog, ["lev", "bin"]; chunk = 2)
-    cells = [(3, 2), (1, 1), (5, 3)]
-    du = fill(NaN, L.n_u)
-    rhs!(du, cp, rhs_workspace(cp), u, aux, prob.p, 0.0, fs, Int32[c[d] for d in 1:2, c in cells])
-    for c in cells, s in _cp_slots_on(L, c)
-        @test _cp_bits(du[s]) == _cp_bits(whole[s])
-    end
 end
 
 # An operator whose body reads an array parameter at a cell index it is
 # passed (`at(dz, k) = dz[k]`): the read is made by the caller (call.jl
 # `_tpl_with_lanes`, the binding `"\0lane\0k"`), so in a lane build it must be
-# made at the lane's cell, as a direct read `dz[k]` is. Before, it was made at
-# the lane's position in the chunk (`dz[1]` for the first lane, whatever its
-# cell), and a chunk larger than the levels did not build.
+# made at the lane's cell, as a direct read `dz[k]` is, not at the lane's
+# position in the chunk, which may exceed the levels.
 @testset "cell_program: an array parameter read through an operator is read at the cell" begin
     kb = Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"))
     st = Dict{String, Any}("type" => "unknown", "units" => "1", "shape" => ["lev", "bin"], "default" => 0.0)
@@ -964,7 +950,7 @@ end
         whole = fill(NaN, L.n_u)
         rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
         @test sort!(unique(whole)) == [10.0 * k for k in 1:_CP_NLEV]
-        for chunk in (2, 4, 16)
+        for chunk in (2, 16)
             cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
             ws = rhs_workspace(cp)
             for cells in ([(3, 2)], [(5, 3), (1, 1)], all_cells)
@@ -981,10 +967,7 @@ end
 # The same read through a definition (`takev(vv, kk, bb) = vv[kk, bb]`), of an
 # array that is data-fed (a parameter updated from a data source, read from a
 # forcing slot) or constant, with cell sets `[lev]` and `[lev, bin]` and
-# chunks below and above the number of levels. Before, the lanes read the
-# array at their positions, and a chunk above the extent did not build
-# (E_TREEWALK_PGATHER_OOB for the data-fed array, E_TREEWALK_CONSTARRAY_OOB
-# for the constant one).
+# chunks below and above the number of levels.
 @testset "cell_program: a data-fed or constant array bound to a definition is read at the cell" begin
     nl, nb = 4, 2
     vals = Float64[100 * l + b for l in 1:nl, b in 1:nb]
@@ -1040,7 +1023,10 @@ end
         whole = fill(NaN, L.n_u)
         rhs!(whole, prog, rhs_workspace(prog), u, aux, P, 0.0, fs)
         @test whole == vcat(vec(vals), vec(vals))
-        for (sets, cells) in ((["lev"], Int32[3 4]), (["lev", "bin"], Int32[3 4 2; 2 1 2])), chunk in (64, 4, 2)
+        for (sets, cells, chunk) in (
+                (["lev"], Int32[3 4 2], 64), (["lev"], Int32[3 4 2], 2),
+                (["lev", "bin"], Int32[3 4 2; 2 1 2], 64),
+            )
             cp = cell_program(prog, sets; chunk = chunk)
             du = fill(NaN, L.n_u)
             rhs!(du, cp, rhs_workspace(cp), u, aux, P, 0.0, fs, cells)

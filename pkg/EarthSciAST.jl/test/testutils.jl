@@ -126,6 +126,15 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
     bitsame(a, b) = size(a) == size(b) && all(a .=== b)
     # The right-hand side `f!` writes at `(u, p, t)`, into a zeroed `du`.
     rhs_du(f!, u, p, t) = (du = zero(u); f!(du, u, p, t); du)
+    # A right-hand side and its parameters behind untyped fields, called as
+    # `(du, u, p, t)` with its own parameters whatever `p` is. A solver compiles
+    # for the types of the function and of `p`, and each build has its own of
+    # both, so tests that solve several builds hand it this one type.
+    struct UntypedRhs
+        f!::Any
+        p::Any
+    end
+    (rhs::UntypedRhs)(du, u, _, t) = (rhs.f!(du, u, rhs.p, t); nothing)
     # The exception `f()` throws, or `nothing`.
     caught(f) = try
         f()
@@ -133,6 +142,41 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
     catch err
         err
     end
+
+    # ---------------------------------------------------------------------------
+    # Forward-mode derivatives at one dual-number type.
+    #
+    # `ForwardDiff.derivative` / `gradient` / `jacobian` tag their dual numbers
+    # with the type of the function they are given, and `gradient` / `jacobian`
+    # also size them by the length of the input. Every closure and every length is
+    # then a number type of its own, for which a built right-hand side (and the
+    # interpreter's walker) compiles again. The helpers below seed one input
+    # component per call at `Dual{Nothing, Float64, 1}`, so each right-hand side
+    # compiles once, whatever differentiates it. Use them wherever the derivative
+    # is what is tested; call ForwardDiff's own functions where that call is.
+    #
+    # They need `using ForwardDiff` in the calling file. This prelude does not load
+    # it: the package's ForwardDiff extension stays out of files that do not ask
+    # for it.
+    # ---------------------------------------------------------------------------
+
+    # `x` as a dual number with the given partials, under the one fixed tag.
+    seeded_dual(x, partials...) = ForwardDiff.Dual{Nothing}(x, partials...)
+
+    # The derivative of `f` (a number or an array) at the number `x`.
+    dual_derivative(@nospecialize(f), x) = ForwardDiff.partials.(f(seeded_dual(x, 1.0)), 1)
+
+    # The partial derivatives of `f` at the vector `x`, one per component of `x`.
+    function _dual_partials(@nospecialize(f), x)
+        seeded(j) = [seeded_dual(x[i], Float64(i == j)) for i in eachindex(x)]
+        return [ForwardDiff.partials.(f(seeded(j)), 1) for j in eachindex(x)]
+    end
+    # The gradient of a number-valued `f`, and the Jacobian of a vector-valued one.
+    dual_gradient(@nospecialize(f), x) = _dual_partials(f, x)
+    dual_jacobian(@nospecialize(f), x) = reduce(hcat, _dual_partials(f, x))
+
+    # The state Jacobian of the right-hand side `f!` at `(u, p, t)`.
+    rhs_jacobian(@nospecialize(f!), u, p, t) = dual_jacobian(uu -> rhs_du(f!, uu, p, t), u)
 
     # ---------------------------------------------------------------------------
     # Stub data providers (the provider protocol of providers.jl).
