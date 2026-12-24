@@ -211,6 +211,21 @@ private partial def subscriptSymbols (node : Json) : List String :=
     here ++ (args[0]?.map subscriptSymbols).getD []
   | _, _ => []
 
+/-- CONFORMANCE §5.36.2: a subscript symbol of a left-hand side that nothing
+binds makes the document invalid. -/
+private def checkSubscripts (bound : List String) (target : Json) : Except String Unit := do
+  if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
+    throw s!"unbound_index_symbol: {(variableHead target).getD symbol} ({symbol})"
+
+/-- A derivative takes no subscript from its right-hand side (esm-spec §6.3.1):
+only a `faq` around it, or a declaration, binds one. -/
+private def checkDerivativeSubscripts (declared : List String) (lhs : Json) : Except String Unit := do
+  let wrapped := operation lhs == "faq"
+  let derivative := if wrapped then lhs.getObjValD "expr" else lhs
+  let bound := if wrapped then (outputSymbols lhs).toOption.getD [] else []
+  if let some target := (derivative.getObjValD "args").getArr?.toOption.bind (·[0]?) then
+    checkSubscripts (bound ++ declared) target
+
 /-- Lower a pointwise definition to the array expression it denotes. A bare
 `index` takes its range from the RHS FAQ; a shelled LHS can bind a cell RHS. -/
 private def staticDefinition (declared : List String) (lhs rhs : Json) :
@@ -220,11 +235,7 @@ private def staticDefinition (declared : List String) (lhs rhs : Json) :
   let target := if wrapped then lhs.getObjValD "expr" else lhs
   if operation target != "index" then return none
   if !wrapped then
-    -- CONFORMANCE §5.36.2: a subscript symbol that nothing binds (not the
-    -- right-hand faq's output_idx, not a declaration) makes the document invalid.
-    let bound := (outputSymbols rhs).toOption.getD [] ++ declared
-    if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
-      throw s!"unbound_index_symbol: {(variableHead target).getD symbol} ({symbol})"
+    checkSubscripts ((outputSymbols rhs).toOption.getD [] ++ declared) target
   let (name, symbols) ← match indexedTarget target with
     | .ok result => pure result
     | .error message =>
@@ -333,6 +344,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   for (eq, position) in (← (← component.getObjVal? "equations").getArr?).zipIdx do
     let lhs ← eq.getObjVal? "lhs"
     if let some name := differentialTarget lhs then
+      checkDerivativeSubscripts declared lhs
       differentialStates := name :: differentialStates
     let rhs ← eq.getObjVal? "rhs"
     if let some (name, expr) ← staticDefinition declared lhs rhs then
