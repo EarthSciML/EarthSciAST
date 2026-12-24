@@ -26,6 +26,8 @@ import {
   deepEqual,
   expandLoadedDocument,
   hoistMountedTemplates,
+  MOUNTED_KEY,
+  type SubsystemOwners,
   renameTransforms,
   indexSetDeclEqual,
   lowerExpressionTemplates,
@@ -695,7 +697,7 @@ function mountedRegistries(
       const reached = refClosure(names, blk)
       const keep = Object.fromEntries(Object.entries(blk).filter(([n]) => reached.has(n)))
       if (Object.keys(keep).length === 0) delete comp.operators
-      else comp.operators = keep
+      else Object.assign(comp, { operators: keep, [MOUNTED_KEY]: true })
     }
   }
   return doc
@@ -1832,7 +1834,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
         ...deepClone(rules),
       }
     }
-    const owners = new Map<string, Set<string>>()
+    const owners: SubsystemOwners = { paths: new Map(), mounted: new Set() }
     const renames = hoistMountedTemplates(work, name, owners)
     const rn = renames?.get('')
     const block = work.operators
@@ -1843,6 +1845,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     const asked = received.asked(block)
     if ((!isPlainObject(block) || Object.keys(block).length === 0) && asked.length === 0) {
       delete comp.operators
+      delete comp[MOUNTED_KEY]
       continue
     }
     // A one-component document carrying just what the rewrite pass consults: the

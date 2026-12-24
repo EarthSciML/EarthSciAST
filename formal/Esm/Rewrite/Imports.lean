@@ -292,6 +292,14 @@ def renameExpressionAxes (renames : Renames) (expression : Json) : Json :=
 def renameDefinitionAxes (renames : Renames) (name : String) (declaration : Json) : Json :=
   ((rewriteDefinition {axes := renames} name name declaration).run {}).1
 
+/-- Rename definitions and the references their bodies make to one another. Each
+keeps the operator it defines. -/
+def renameDefinitions (renames : Renames) (definitions : Entries) : Entries :=
+  let mapping : Mapping := {definitions := renames}
+  definitions.map fun (name, declaration) =>
+    let target := renamed renames name
+    (target, ((rewriteDefinition mapping name target declaration).run {}).1)
+
 /-- Rename a declaration's axis references while preserving keyed factor names. -/
 def renameAxisDeclaration (renames : Renames) (declaration : Json) : Json :=
   ((rewriteAxis {axes := renames} declaration).run {}).1

@@ -81,6 +81,7 @@ DOCUMENTS = (
     ("mount_host_rule", "expanded"),
 )
 DOCUMENT_ERRORS = (
+    ("operator_arity_mismatch/body_used_in_subsystem.esm", "operator_arity_mismatch"),
     ("coupling_transform_rule_and_import/axis_capture.esm", "unsupported_construct"),
     ("inject_coupling_entry/neg_target_unknown.esm", "operator_inject_target_unknown"),
     ("inject_coupling_entry/neg_target_is_loader.esm", "operator_inject_target_not_component"),

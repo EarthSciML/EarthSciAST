@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestFlattenConformance drives the Go binding against the shared `flatten`
@@ -418,6 +420,56 @@ func diffStrSeq(t *testing.T, field string, got, want []string) {
 	if !sameStrSlice(got, want) {
 		t.Errorf("%s: sequence mismatch (ORDER is normative)\n  got:  %v\n  want: %v", field, got, want)
 	}
+}
+
+// TestEmittedDocumentKeepsTheScopesOfItsDefinitions checks esm-spec §9.6.4
+// rules 3 and 5: a definition rewritten in two scopes has two entries in the
+// emitted document, which loads to the same system and emits the same text.
+func TestEmittedDocumentKeepsTheScopesOfItsDefinitions(t *testing.T) {
+	root := flattenCorpusRoot(t)
+	seen := 0
+	for _, want := range loadFlattenCorpus(t).Cases {
+		// The emitter leaves a `{ref}` as it is.
+		if !strings.Contains(want.Fixture, "/subsystem_scope/") || strings.Contains(want.Fixture, "mounted") {
+			continue
+		}
+		seen++
+		t.Run(want.ID, func(t *testing.T) {
+			path := filepath.Join(root, "tests", filepath.FromSlash(want.Fixture))
+			base := filepath.Dir(path)
+			authored, err := os.ReadFile(path)
+			require.NoError(t, err)
+			emitted, err := EmitReferencePreserving(string(authored), base, nil)
+			require.NoError(t, err)
+			require.NotContains(t, emitted, mountedKey)
+			again, err := EmitReferencePreserving(emitted, base, nil)
+			require.NoError(t, err)
+			require.Equal(t, emitted, again)
+			systems := make([]string, 2)
+			for i, text := range []string{string(authored), emitted} {
+				file, err := LoadString(text, WithBasePath(base))
+				require.NoError(t, err)
+				flat, err := Flatten(file)
+				require.NoError(t, err)
+				systems[i] = showJSON(goFlattenCase(flat).Equations)
+			}
+			require.Equal(t, systems[0], systems[1])
+		})
+	}
+	require.NotZero(t, seen)
+}
+
+// TestAuthoredMountMarkIsRefused checks that the key the loader puts on a mounted
+// component is not one a document can write.
+func TestAuthoredMountMarkIsRefused(t *testing.T) {
+	path := filepath.Join(flattenCorpusRoot(t),
+		"tests", "conformance", "expression_templates", "subsystem_scope", "definition_body.esm")
+	text, err := os.ReadFile(path)
+	require.NoError(t, err)
+	marked := strings.Replace(string(text), `"S": {`, `"S": {"`+mountedKey+`": true,`, 1)
+	require.NotEqual(t, string(text), marked)
+	_, err = LoadString(marked)
+	require.ErrorContains(t, err, mountedKey)
 }
 
 func TestFlattenConformance(t *testing.T) {

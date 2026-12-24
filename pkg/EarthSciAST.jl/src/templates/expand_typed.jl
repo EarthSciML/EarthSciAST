@@ -110,15 +110,15 @@ _marking_template_origins() = get(task_local_storage(), _MARK_TEMPLATE_ORIGINS_K
 const _TEMPLATE_ORIGIN_WIRE_KEY = "__esm_template_origin"
 
 # The private keys a load writes into a document and no document carries:
-# expansion marks, and the fixed unit expression a materialized `partial` /
-# `integral` rule keeps (`_match_stripped`).
-const _LOAD_PRIVATE_KEYS = (_TEMPLATE_ORIGIN_WIRE_KEY, _FIXED_UNITS_KEY)
+# expansion marks, the fixed unit expression a materialized `partial` /
+# `integral` rule keeps (`_match_stripped`), and the mark of a mounted component.
+const _LOAD_PRIVATE_KEYS = (_TEMPLATE_ORIGIN_WIRE_KEY, _FIXED_UNITS_KEY, _MOUNTED_KEY)
 _has_load_private_key(n) = any(k -> haskey(n, k), _LOAD_PRIVATE_KEYS)
 
 # The JSON-pointer path of the first load-private key in `node`, or `nothing`.
 _template_origin_key_path(node) = _find_json_path(_has_load_private_key, node)
 
-# Refuse an authored document that spells `_TEMPLATE_ORIGIN_WIRE_KEY`: the key
+# Refuse an authored document that spells one of the `_LOAD_PRIVATE_KEYS`: the key
 # is load provenance, and the schema admits no such property, so an authored
 # one fails the schema check as it does in every binding. Runs on each file as
 # authored, before a mount splices in content the load itself marked, which the
@@ -128,24 +128,22 @@ function _reject_authored_template_origins(raw)
     path === nothing && return nothing
     err = SchemaError(
         isempty(path) ? "/" : path,
-        "Additional property '$(_TEMPLATE_ORIGIN_WIRE_KEY)' or '$(_FIXED_UNITS_KEY)' is not allowed: it is " *
+        "Additional property $(join(("'$k'" for k in _LOAD_PRIVATE_KEYS), " or ")) is not allowed: it is " *
             "load provenance, which no document carries (esm-spec §9.6.11)",
         "additionalProperties"
     )
     throw(SchemaValidationError(_format_schema_errors([err]), [err]))
 end
 
-# `node` without any `_TEMPLATE_ORIGIN_WIRE_KEY`: the document as authored and
+# `node` without any of the `_LOAD_PRIVATE_KEYS`: the document as authored and
 # expanded, for the schema check, which the private key would fail. Copies only
 # the containers on a path to a mark; returns `node` itself when it holds none.
 # Every authored file was refused above if it spelled the key, so what this
 # removes is only the load's own marks.
 _strip_template_origins(node) =
     _rewrite_json(node; leaves = false) do rw, n
-    haskey(n, _TEMPLATE_ORIGIN_WIRE_KEY) &&
-        return _rewrite_json_children(rw, n; drop = _TEMPLATE_ORIGIN_WIRE_KEY)
-    haskey(n, _FIXED_UNITS_KEY) && return _rewrite_json_children(rw, n; drop = _FIXED_UNITS_KEY)
-    return _JSON_DESCEND
+    i = findfirst(k -> haskey(n, k), _LOAD_PRIVATE_KEYS)
+    return i === nothing ? _JSON_DESCEND : _rewrite_json_children(rw, n; drop = _LOAD_PRIVATE_KEYS[i])
 end
 
 # `ex` marked as the root of an expansion of `name`, while marking is on.

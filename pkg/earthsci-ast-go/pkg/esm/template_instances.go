@@ -275,6 +275,8 @@ type instanceResult struct {
 	body   any
 	refs   map[uintptr]instRef
 	height int
+	// at is the context the body was rewritten with.
+	at *lowering
 }
 
 type rule3State struct {
@@ -283,6 +285,8 @@ type rule3State struct {
 	active     map[string]bool
 	structural map[string]map[string]struct{}
 	order      []string
+	// away: the entries used where definitions their owner does not have apply.
+	away map[string]bool
 }
 
 // templateStructural is the structural parameters of template `name`
@@ -385,25 +389,28 @@ func (st *rule3State) refInstance(site *lowering, n map[string]any, bv *bodyView
 	S := st.templateStructural(name, decl)
 	entries := make([]string, 0, len(params))
 	lits := map[string]any{}
-	owner, err := site.ownerContext(name)
-	if err != nil {
-		return nil, err
-	}
-	shapes := owner.shapesFor(name)
 	for _, p := range params {
 		_, isStruct := S[p]
-		e, l, has := instanceEntry(b[p], isStruct, shapes, bv)
+		e, l, has := instanceEntry(b[p], isStruct, site.shapeEnv, bv)
 		entries = append(entries, e)
 		if has {
 			lits[p] = l
 		}
 	}
-	return st.instance(owner, name, decl, params, entries, lits)
+	at, owner, err := site.bodyContext(name)
+	if err != nil {
+		return nil, err
+	}
+	if at.home != owner {
+		st.away[name] = true
+	}
+	return st.instance(at, name, decl, params, entries, lits)
 }
 
-func (st *rule3State) instance(owner *lowering, name string, decl map[string]any, params, entries []string, lits map[string]any) (*instanceResult, error) {
-	// Two subsystems that share an entry can read its body differently.
-	key := strings.Join(append([]string{name, owner.path}, entries...), "\x1f")
+func (st *rule3State) instance(at *lowering, name string, decl map[string]any, params, entries []string, lits map[string]any) (*instanceResult, error) {
+	// Two sites can read one entry's body with different definitions, or
+	// different declarations.
+	key := strings.Join(append([]string{name, at.home, at.path}, entries...), "\x1f")
 	if r, ok := st.done[key]; ok {
 		return r, nil
 	}
@@ -423,15 +430,14 @@ func (st *rule3State) instance(owner *lowering, name string, decl map[string]any
 		return nil, err
 	}
 	body = instancePartial(body, bv)
-	// The body is read with the definitions of the scope that owns it.
-	rewritten, passes, err := rewriteToFixpoint(body, owner, tscope, bv)
+	rewritten, passes, err := rewriteToFixpoint(body, at, tscope, bv)
 	if err != nil {
 		return nil, err
 	}
 	refs := map[uintptr]instRef{}
 	height := passes
 	err = visitApplyNodes(rewritten, func(n map[string]any) error {
-		child, err := st.refInstance(owner, n, bv, tscope)
+		child, err := st.refInstance(at, n, bv, tscope)
 		if err != nil {
 			return err
 		}
@@ -450,7 +456,7 @@ func (st *rule3State) instance(owner *lowering, name string, decl map[string]any
 			"a rewrite inside template '%s' has depth %d, beyond MAX_REWRITE_PASSES=%d (depth counts through template bodies)", name, height, MaxRewritePasses))
 	}
 	delete(st.active, key)
-	res := &instanceResult{key: key, name: name, body: rewritten, refs: refs, height: height}
+	res := &instanceResult{key: key, name: name, body: rewritten, refs: refs, height: height, at: at}
 	st.done[key] = res
 	st.order = append(st.order, key)
 	return res, nil
@@ -727,7 +733,8 @@ func (st *rule3State) rule3Multi(byTemplate map[string][]string, order []string)
 // rule3Exposed is the reached match-less templates whose authored body stays
 // reachable from a registry entry that rule 3 does not rewrite under its own
 // name (esm-spec §9.6.4 rule 3): a match-less entry no reference reaches, one
-// whose instances took variants, and, transitively, any reached template such
+// whose instances took variants, one used where definitions its owner does not
+// have apply, and, transitively, any reached template such
 // an entry references. Such a template keeps its authored body; a single
 // rewritten body is registered as `<name>.variant1` instead. Mirrors the Julia
 // `_rule3_exposed`.
@@ -755,7 +762,14 @@ func (st *rule3State) rule3Exposed(byTemplate map[string][]string, order []strin
 		memo[n] = r
 		return r
 	}
+	visible := map[string]bool{}
 	var stack []string
+	for t := range st.away {
+		if matchless(t) {
+			visible[t] = true
+			stack = append(stack, t)
+		}
+	}
 	for n := range named {
 		if _, reached := byTemplate[n]; !reached && matchless(n) {
 			stack = append(stack, n)
@@ -775,7 +789,6 @@ func (st *rule3State) rule3Exposed(byTemplate map[string][]string, order []strin
 			}
 		}
 	}
-	visible := map[string]bool{}
 	for len(stack) > 0 {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -851,10 +864,11 @@ func (st *rule3State) rule3TemplateOrder(templates []string, byTemplate map[stri
 // `<name>.variant<k>`), re-point the references, materialize each referenced
 // `match` rule without its `match`, `where` and `priority`, and check the
 // rewrite depth of every call site. Mirrors the Julia `_apply_rule3!`.
-func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) error {
+func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) ([]*instanceResult, error) {
 	st := &rule3State{
 		L: L, done: map[string]*instanceResult{}, active: map[string]bool{},
 		structural: map[string]map[string]struct{}{},
+		away:       map[string]bool{},
 	}
 	type site struct {
 		holder map[string]any
@@ -874,7 +888,7 @@ func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) e
 				continue
 			}
 			subs, _ := node[k].(map[string]any)
-			if k != "subsystems" || L.owners == nil {
+			if k != "subsystems" || L.at == nil {
 				sites = append(sites, site{node, k, scope + "." + k, at})
 				continue
 			}
@@ -890,12 +904,12 @@ func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) e
 		return nil
 	}
 	if err := addFields(comp, "", L.scope); err != nil {
-		return err
+		return nil, err
 	}
 	for _, e := range transforms {
 		at, err := L.scopeAt(transformSubsystem(e))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		sites = append(sites, site{e, "transform", L.scope + " coupling transform", at})
 	}
@@ -916,11 +930,11 @@ func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) e
 			return nil
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if len(st.order) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var templates []string
@@ -944,7 +958,7 @@ func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) e
 	}
 	order, err := st.rule3TemplateOrder(templates, byTemplate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	exposed := st.rule3Exposed(byTemplate, order)
 	for _, t := range order {
@@ -1009,5 +1023,9 @@ func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) e
 	for _, s := range sites {
 		s.holder[s.key] = repointRefs(s.holder[s.key], siteRefs, final)
 	}
-	return nil
+	instances := make([]*instanceResult, len(st.order))
+	for i, k := range st.order {
+		instances[i] = st.done[k]
+	}
+	return instances, nil
 }

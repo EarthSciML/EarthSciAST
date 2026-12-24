@@ -53,7 +53,8 @@ private def readRule (name : String) (definition : Json) : Except Failure Rule :
     | _ => throw (badDefinition name "reference_only must be boolean")
   let pattern := field definition "match"
   let constraints := field definition "where"
-  return { name, params, body, priority, defines, referenceOnly, pattern, constraints }
+  let (mounts, distance) := SubsystemMounts.ownerDistance definition
+  return { name, params, body, priority, defines, referenceOnly, pattern, constraints, mounts, distance }
 
 private def readRules (document component : Json) : Except Failure (List Rule) := do
   let indexSets := (fields ((field document "index_sets").getD .null) ++
@@ -82,6 +83,17 @@ private structure Scope where
   enums : Json
   rewriteMatches : Bool := true
   deriving Inhabited
+
+private def Scope.withRules (scope : Scope) (rules : List Rule) : Except Failure Scope := do
+  let arities ← (buildDefinitionArities rules).mapError fun error => ⟨error.code, error.detail⟩
+  return { scope with rules, arities }
+
+/-- The scope that reads the body of `rule`: every definition around the use
+(§9.6.3), except those of a mounted component the owner lies outside of. They
+were applied in that component's own file (§4.7). -/
+private def Scope.within (scope : Scope) (rule : Rule) : Except Failure Scope :=
+  if rule.mounts == 0 then .ok scope
+  else scope.withRules (scope.rules.filter fun other => other.mounts ≥ rule.mounts)
 
 private def referenceNameField (items : Values) (key : String) : Bool :=
   match items.lookup "op" with
@@ -293,11 +305,12 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
         match arg.literal with | some (.str symbol) => some (param, symbol) | _ => none
       let body ← (LibraryEnums.lowerBody scope.enums rule.params symbols rule.body).mapError fun error =>
         (⟨error.code, s!"{name}: {error.detail}"⟩ : Failure)
-      let lowered ← lowerTree scope passed body depth name
+      let within ← scope.within rule
+      let lowered ← lowerTree within passed body depth name
       let remaining + 1 := remaining
         | throw ⟨"operator_body_expansion_too_deep", name⟩
       modify fun state => { state with active := currentInstance :: active }
-      let view ← expandTree mode scope passed lowered.origins depth remaining [] [] lowered.tree
+      let view ← expandTree mode within passed lowered.origins depth remaining [] [] lowered.tree
       modify fun state =>
         let completed := match key with
           | some key => state.completed.insert key
@@ -461,7 +474,7 @@ where
       visit edges groups (children ++ rest) seen
 
 private def definitionEntry (name : String) (entry : Json) : Values :=
-  let declared := fields entry
+  let declared := (fields entry).filter fun (key, _) => key != SubsystemMounts.ownerField
   if (declared.lookup "defines").isSome then declared else
     let fromPattern := match (field entry "match").bind (field · "op") with
       | some (.str op) => if Notation.coreOpNames.contains op then name else op
@@ -557,9 +570,8 @@ private def projectScope (document component : Json) (path : CouplingRewrite.Sco
     (deferred : Std.HashSet Nat := {}) (keepDefinitions : Bool := false) :
     Except Failure ScopeProjection := do
   let rules ← readRules document component
-  let arities ← (buildDefinitionArities rules).mapError fun error => ⟨error.code, error.detail⟩
-  let scope := ⟨rules, arities, shapes component, (Doc.docIndependentVariable document).getD "t",
-    (field document "enums").getD .null, true⟩
+  let scope ← Scope.withRules ⟨[], {}, shapes component,
+    (Doc.docIndependentVariable document).getD "t", (field document "enums").getD .null, true⟩ rules
   LibraryEnums.checkBlock (".".intercalate path) scope.enums
   validateRegistry scope
   let collections := if reaction then [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
@@ -590,7 +602,7 @@ private partial def projectTree (document component : Json) (authored : Option J
     (transforms : List CouplingRewrite.Transform) (deferred : Std.HashSet Nat)
     (keepDefinitions : Bool) : Except Failure ScopeProjection := do
   let own := operatorEntries component
-  let visible := own ++ inherited.filter (fun (name, _) => (own.lookup name).isNone)
+  let visible := SubsystemMounts.withSurrounding own inherited
   let withScope := Imports.set component "operators" (.obj visible)
   let lowered ← projectScope document withScope path reaction mode (authoredOperatorNames authored component)
     (transforms.filter (fun transform => transform.target == path)) deferred keepDefinitions
@@ -601,7 +613,8 @@ private partial def projectTree (document component : Json) (authored : Option J
     let reaction := (field child "species").isSome
     -- The mount loader already lowered a referenced leaf in its own scope
     -- plus its edge injections. Only inline children still see this scope.
-    let inherited := if raw.any (fun child => (field child "ref").isNone) then visible else []
+    let inherited := if raw.any (fun child => (field child "ref").isNone) then
+      SubsystemMounts.seenFromSubsystem visible else []
     let lower ← projectTree document child raw (path ++ [name]) reaction mode inherited transforms deferred keepDefinitions
     return (name, lower)
   let component := Imports.set component "subsystems" (.obj (children.map fun (name, lower) => (name, lower.component)))

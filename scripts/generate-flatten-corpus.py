@@ -517,6 +517,31 @@ CASES: list[tuple[str, str, str]] = [
             "shared_definition",
         )
     ],
+    # A subsystem with definitions of its own beside those of the component around
+    # it (esm-spec §9.6.3 constraints 2 and 4, §9.6.4 rule 3): which definition
+    # resolves a call or fires, by name, by operator and by `match`; what a
+    # `where` reads; and which rules apply in the body of a shared definition.
+    *[
+        (
+            "subsystem_scope",
+            f"subsystem_scope_{name}",
+            f"conformance/expression_templates/subsystem_scope/{name}.esm",
+        )
+        for name in (
+            "call_by_name",
+            "call_by_operator",
+            "match_same_name",
+            "match_different_names",
+            "higher_priority_outside",
+            "where_declarations",
+            "definition_body",
+            "two_bodies",
+            "three_levels",
+            "reaction_system",
+            "mounted_component",
+            "coupling_library",
+        )
+    ],
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (

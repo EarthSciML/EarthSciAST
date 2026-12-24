@@ -35,7 +35,8 @@ import json
 import pytest
 from conftest import CONFORMANCE_DIR, FIXTURES_ROOT, REPO_ROOT
 
-from earthsci_ast import flatten, load_path
+from earthsci_ast import SchemaValidationError, flatten, load_document, load_path
+from earthsci_ast.lower_expression_templates import emit_document
 
 CASES_FILE = CONFORMANCE_DIR / "flatten" / "cases.json"
 
@@ -105,6 +106,37 @@ def test_flatten_matches_the_corpus(case, generator):
         f"{case['id']}: flatten now produces {sorted(extra)}, which the corpus does not "
         "pin — regenerate scripts/generate-flatten-corpus.py"
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    # `emit_document` leaves a `{ref}` as it is.
+    [
+        pytest.param(c, id=c["id"])
+        for c in CASES
+        if "/subsystem_scope/" in c["fixture"] and "mounted" not in c["fixture"]
+    ],
+)
+def test_an_emitted_document_keeps_the_scopes_of_its_definitions(case, generator):
+    """esm-spec §9.6.4 rules 3 and 5: a definition rewritten in two scopes has two
+    entries in the emitted document, which loads to the same system and emits the
+    same text."""
+    path = FIXTURES_ROOT / case["fixture"]
+    emitted = emit_document(json.loads(path.read_text(encoding="utf-8")), str(path.parent))
+    assert "__esm" not in json.dumps(emitted)
+    assert emit_document(emitted, str(path.parent)) == emitted
+    reloaded = load_document(emitted, base_path=str(path.parent))
+    actual = generator._record(flatten(reloaded))
+    assert _typed(actual) == _typed({k: v for k, v in case.items() if k not in _BOOKKEEPING})
+
+
+def test_an_authored_mount_mark_is_refused():
+    """The key the loader puts on a mounted component is not one a document can write."""
+    path = CONFORMANCE_DIR / "expression_templates" / "subsystem_scope" / "definition_body.esm"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["models"]["A"]["subsystems"]["S"]["__esm_mounted"] = True
+    with pytest.raises(SchemaValidationError, match="__esm_mounted"):
+        load_document(document)
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)

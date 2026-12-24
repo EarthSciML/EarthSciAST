@@ -13,6 +13,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -115,12 +116,16 @@ func onlyOpArgs(n map[string]any) bool {
 	return true
 }
 
-// selectionLess is the §9.6.3 selection order: highest `priority`, then a
-// definition carrying a `where` before one without (esm 2.4.0), then
+// selectionLess is the §9.6.3 selection order: highest `priority`, then the
+// nearest owner (of those around one site, the longest path), then a definition
+// carrying a `where` before one without (esm 2.4.0), then
 // declaration order.
 func selectionLess(a, b *matchRule) bool {
 	if a.priority != b.priority {
 		return a.priority > b.priority
+	}
+	if len(a.owner) != len(b.owner) {
+		return len(a.owner) > len(b.owner)
 	}
 	aw, bw := a.whereC != nil, b.whereC != nil
 	if aw != bw {
@@ -139,7 +144,7 @@ func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView) (*
 	for i := range L.rules {
 		rule := &L.rules[i]
 		b := map[string]any{}
-		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapesFor(rule.name), bv) {
+		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapeEnv, bv) {
 			best, bestB = rule, b
 			break
 		}
@@ -157,7 +162,7 @@ func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView) (*
 			break
 		}
 		b := map[string]any{}
-		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapesFor(rule.name), bv) {
+		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapeEnv, bv) {
 			best, bestB = rule, b
 			break
 		}
@@ -243,26 +248,24 @@ func reachedDefinitions(out map[string]bool, node any, named map[string]any) {
 }
 
 // checkComponentArity runs checkCallArity over a component's fields (all but
-// `operators`), the coupling transforms it receives, and the bodies of every
-// registry entry those reach (sorted by name), as the Julia reference does
+// `operators`), the coupling transforms it receives, and the bodies of the
+// template instances those reach (sorted by name), each where it was rewritten, as the Julia reference does
 // after rule 3 and the surviving-reference checks.
-func checkComponentArity(comp map[string]any, L *lowering, transforms []map[string]any) error {
-	if len(L.arities) == 0 && L.owners == nil {
+func checkComponentArity(comp map[string]any, L *lowering, transforms []map[string]any, instances []*instanceResult) error {
+	if len(L.arities) == 0 && L.at == nil {
 		return nil
 	}
-	reached := map[string]bool{}
 	for _, k := range sortedKeys(comp) {
 		if k == "operators" {
 			continue
 		}
-		if k == "subsystems" && L.owners != nil {
+		if k == "subsystems" && L.at != nil {
 			if err := checkSubsystemArityScoped(comp[k], "", L, L.scope+"."+k); err != nil {
 				return err
 			}
 		} else if err := checkCallArity(comp[k], L.arities, L.scope+"."+k); err != nil {
 			return err
 		}
-		reachedDefinitions(reached, comp[k], L.named)
 	}
 	for _, entry := range transforms {
 		Lt, err := L.scopeAt(transformSubsystem(entry))
@@ -272,21 +275,11 @@ func checkComponentArity(comp map[string]any, L *lowering, transforms []map[stri
 		if err := checkCallArity(entry["transform"], Lt.arities, L.scope+" coupling transform"); err != nil {
 			return err
 		}
-		reachedDefinitions(reached, entry["transform"], L.named)
 	}
-	names := make([]string, 0, len(reached))
-	for r := range reached {
-		names = append(names, r)
-	}
-	sort.Strings(names)
-	for _, r := range names {
-		d, _ := L.named[r].(map[string]any)
-		// A body's calls are judged in the scope of the block that owns it.
-		Lr, err := L.ownerContext(r)
-		if err != nil {
-			return err
-		}
-		if err := checkCallArity(d["body"], Lr.arities, L.scope+".operators."+r); err != nil {
+	sorted := slices.Clone(instances)
+	slices.SortStableFunc(sorted, func(a, b *instanceResult) int { return strings.Compare(a.name, b.name) })
+	for _, r := range sorted {
+		if err := checkCallArity(r.body, r.at.arities, L.scope+".operators."+r.name); err != nil {
 			return err
 		}
 	}
@@ -313,7 +306,7 @@ func checkSubsystemArityScoped(subsRaw any, prefix string, L *lowering, scope st
 			}
 			continue
 		}
-		Lp, err := L.at(path)
+		Lp, err := L.scopeAt(path)
 		if err != nil {
 			return err
 		}

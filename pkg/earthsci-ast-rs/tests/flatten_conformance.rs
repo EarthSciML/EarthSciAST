@@ -33,8 +33,9 @@
 
 use crate::common::canon;
 use earthsci_ast::SystemKind;
-use earthsci_ast::load_path;
+use earthsci_ast::extension::lower_expression_templates::emit_document;
 use earthsci_ast::{FlattenError, FlattenedSystem, flatten};
+use earthsci_ast::{LoadOptions, load_document_with_options, load_path};
 use earthsci_ast::{ModelVariable, ParameterUpdateSpec, VariableBound};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -499,6 +500,54 @@ fn flatten_matches_the_shared_corpus() {
         failures.len(),
         failures.join("\n  ")
     );
+}
+
+/// esm-spec §9.6.4 rules 3 and 5: a definition rewritten in two scopes has two
+/// entries in the emitted document, which loads to the same system and emits the
+/// same text.
+#[test]
+fn an_emitted_document_keeps_the_scopes_of_its_definitions() {
+    let corpus = corpus();
+    let mut seen = 0usize;
+    for case in corpus["cases"].as_array().expect("corpus has cases") {
+        let fixture = case["fixture"].as_str().unwrap();
+        // `emit_document` leaves a `{ref}` as it is.
+        if !fixture.contains("/subsystem_scope/") || fixture.contains("mounted") {
+            continue;
+        }
+        seen += 1;
+        let path = tests_dir().join(fixture);
+        let base = path.parent().unwrap();
+        let authored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let emitted = emit_document(&authored, base).expect("emits");
+        assert!(!emitted.to_string().contains("__esm"), "{fixture}");
+        assert_eq!(emit_document(&emitted, base).unwrap(), emitted, "{fixture}");
+        let options = LoadOptions {
+            base_path: Some(base.to_path_buf()),
+            ..LoadOptions::default()
+        };
+        let system = |document| {
+            let file = load_document_with_options(document, &options)
+                .unwrap_or_else(|e| panic!("{fixture}: {e}"));
+            record(&flatten(&file).expect("flattens"), &BTreeSet::new())
+        };
+        assert_eq!(system(&emitted), system(&authored), "{fixture}");
+    }
+    assert!(seen > 0, "the corpus has the subsystem_scope cases");
+}
+
+/// The key the loader puts on a mounted component is not one a document can write.
+#[test]
+fn an_authored_mount_mark_is_refused() {
+    let path =
+        tests_dir().join("conformance/expression_templates/subsystem_scope/definition_body.esm");
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    document["models"]["A"]["subsystems"]["S"]["__esm_mounted"] = Value::Bool(true);
+    let error = load_document_with_options(&document, &LoadOptions::default())
+        .expect_err("a private key is refused");
+    assert!(error.to_string().contains("__esm_mounted"), "{error}");
 }
 
 /// Every document the corpus records as a REFUSAL must be refused here too.

@@ -135,6 +135,7 @@ func TestOneOperatorType_ExpandedGoldens(t *testing.T) {
 func TestOneOperatorType_LoadErrorsByCode(t *testing.T) {
 	for _, c := range []struct{ dir, fixture, errf string }{
 		{"operator_arity_mismatch", "fixture.esm", "error.json"},
+		{"operator_arity_mismatch", "body_used_in_subsystem.esm", "error.json"},
 		{"operator_defines_core_op", "fixture.esm", "error.json"},
 		{"operator_defines_core_op", "explicit_defines.esm", "error_explicit_defines.json"},
 		// esm 2.5.0 defining `gamma`, a core op from 2.6.0: refused, not kept.

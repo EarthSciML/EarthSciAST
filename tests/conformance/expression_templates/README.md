@@ -97,6 +97,30 @@ component's do. Each document below is a flatten case
 * `shared_definition.esm`: two siblings import one definition, and each reads its
   body with its own rule (§9.6.4 rule 3).
 
+### `subsystem_scope/`
+
+A component and an inline subsystem of it both have definitions (esm-spec §9.6.3
+constraints 2 and 4). Each document below is a flatten case
+(`tests/conformance/flatten`), and says what each unknown is in its description.
+
+Which definition is selected:
+
+* `call_by_name.esm`, `call_by_operator.esm`, `match_same_name.esm`,
+  `match_different_names.esm`: the subsystem's own, for each way to use one;
+* `higher_priority_outside.esm`: the enclosing component's, by its `priority`;
+* `three_levels.esm`, `reaction_system.esm`: the same three levels deep, and in
+  the rates of a reaction system.
+
+How an enclosing component's definition is read in the subsystem:
+
+* `where_declarations.esm`: its `where` reads the subsystem's declarations;
+* `definition_body.esm`, `two_bodies.esm`: its body is rewritten with the
+  subsystem's rules, so one definition can have two rewritten bodies;
+* `mounted_component.esm`: a component mounted by `ref` applied its definitions in
+  its own file, so they take no part in the body;
+* `coupling_library.esm`: the transform of a coupling library still reads the
+  authored body.
+
 ### `scalar_field_param/` (expanded.esm)
 
 Scalar-field template-parameter substitution (esm-spec §9.6.1 / §9.6.3

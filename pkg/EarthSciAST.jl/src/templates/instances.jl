@@ -158,6 +158,8 @@ struct _InstanceResult
     body::Any
     refs::IdDict{Any, String}
     height::Int
+    # Where the body was rewritten.
+    site::_Site
 end
 
 mutable struct _Rule3State
@@ -166,10 +168,12 @@ mutable struct _Rule3State
     active::Vector{String}
     structural::Dict{String, Set{String}}
     order::Vector{String}
+    # The entries used where definitions their owner does not have apply.
+    away::Set{String}
 end
 
 _Rule3State(L::_Lowering) =
-    _Rule3State(L, Dict{String, _InstanceResult}(), String[], Dict{String, Set{String}}(), String[])
+    _Rule3State(L, Dict{String, _InstanceResult}(), String[], Dict{String, Set{String}}(), String[], Set{String}())
 
 # The structural parameters of template `name` (`_structural_params`), plus
 # each parameter forwarded whole into a structural parameter of a template its
@@ -217,7 +221,7 @@ function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, scope
     S = _template_structural!(st, name, decl)
     entries = String[]
     lits = Dict{String, Any}()
-    shape_env = _where_shapes(st.L, name)
+    shape_env = _where_shapes(st.L)
     for p in params
         e, l = _instance_entry(_raw_get(b, p), p in S, shape_env, bv)
         push!(entries, e)
@@ -230,9 +234,11 @@ function _instance!(
         st::_Rule3State, name::String, decl, params::Vector{String},
         entries::Vector{String}, lits::Dict{String, Any}
     )
-    # Two subsystems that share an entry can read its body differently.
-    owner = _owner_site(st.L, name)
-    key = join([name; owner; entries], '\x1f')
+    # Two sites can read one entry's body with different definitions, or
+    # different declarations.
+    site, owner = _body_site(st.L, name)
+    site.definitions == owner || push!(st.away, name)
+    key = join([name; site.definitions; site.declarations; entries], '\x1f')
     r = get(st.done, key, nothing)
     r === nothing || return r
     tscope = "$(st.L.scope).expression_templates.$name"
@@ -246,15 +252,14 @@ function _instance!(
     body = _raw_get(decl, "body")
     body = _lower_body_enums(body, bv, st.L.enums)
     body = _instance_partial(body, bv)
-    # The body is read with the definitions of the site that owns it.
-    rewritten, passes = _at_site(st.L, owner) do
+    rewritten, passes = _at_site(st.L, site) do
         _rewrite_to_fixpoint(body, st.L, tscope; bv = bv)
     end
     refs = IdDict{Any, String}()
     height = passes
     _visit_json(rewritten) do _, n
         _is_apply_node(n) || return true
-        child = _at_site(() -> _ref_instance!(st, n, bv, tscope), st.L, owner)
+        child = _at_site(() -> _ref_instance!(st, n, bv, tscope), st.L, site)
         refs[n] = child.key
         height = max(height, get(st.L.depth, n, 0) + child.height)
         return true
@@ -265,7 +270,7 @@ function _instance!(
             "$MAX_REWRITE_PASSES (depth counts through template bodies)"
     )
     pop!(st.active)
-    res = _InstanceResult(key, name, rewritten, refs, height)
+    res = _InstanceResult(key, name, rewritten, refs, height, site)
     st.done[key] = res
     push!(st.order, key)
     return res
@@ -401,7 +406,8 @@ end
 # The reached match-less templates whose authored body stays reachable from a
 # registry entry that rule 3 does not rewrite under its own name (esm-spec
 # §9.6.4 rule 3): a match-less entry no reference reaches, one whose instances
-# took variants, and, transitively, any reached template such an entry
+# took variants, one used where definitions its owner does not have apply, and,
+# transitively, any reached template such an entry
 # references. Such a template keeps its authored body; a single rewritten body
 # is registered as `<name>.variant1` instead.
 function _rule3_exposed(st::_Rule3State, by_template, order)
@@ -420,7 +426,8 @@ function _rule3_exposed(st::_Rule3State, by_template, order)
     if any(t -> matchless(t) && !isempty(refs_of(t)), keys(by_template))
         append!(stack, (t for t in _rule3_multi(st, by_template, order) if matchless(t)))
     end
-    visible = Set{String}()
+    visible = Set{String}(t for t in st.away if matchless(t))
+    append!(stack, visible)
     while !isempty(stack)
         n = pop!(stack)
         for r in refs_of(n)
@@ -499,7 +506,7 @@ function _apply_rule3!(comp, L::_Lowering, transforms)
             return true
         end
     end
-    isempty(st.order) && return comp
+    isempty(st.order) && return _InstanceResult[]
 
     by_template = OrderedDict{String, Vector{String}}()
     for k in st.order
@@ -555,5 +562,5 @@ function _apply_rule3!(comp, L::_Lowering, transforms)
     for (holder, k) in sites
         holder[k] = _repoint_refs(holder[k], site_refs, final)
     end
-    return comp
+    return _InstanceResult[st.done[k] for k in st.order]
 end

@@ -264,12 +264,14 @@ fn instance_entry(
 /// its height — the deepest rewrite depth below the reference that names it
 /// (own passes, or a written reference's pass plus the height of the instance
 /// it names).
-struct InstanceResult {
-    name: String,
-    body: Sv,
+pub(super) struct InstanceResult {
+    pub(super) name: String,
+    pub(super) body: Sv,
     refs: PtrMemo<String>,
     ref_keys: Vec<String>,
     height: usize,
+    /// Where the body was rewritten.
+    pub(super) place: Rc<super::rewrite::Place>,
 }
 
 #[derive(Default)]
@@ -278,6 +280,8 @@ struct Rule3State {
     active: Vec<String>,
     structural: HashMap<String, HashSet<String>>,
     order: Vec<String>,
+    /// The entries used where definitions their owner does not have apply.
+    away: HashSet<String>,
 }
 
 /// The structural parameters of template `name`, plus each parameter
@@ -355,9 +359,10 @@ fn ref_instance(
     let structural = template_structural(st, l, &name, &decl);
     let mut entries = Vec::with_capacity(params.len());
     let mut lits = HashMap::new();
+    let shapes = l.place().shapes.clone();
     for p in &params {
         let v = binds_get(&b, p).expect("bindings cover params");
-        let (e, lit) = instance_entry(v, structural.contains(p), l.shape_env(&name), bv);
+        let (e, lit) = instance_entry(v, structural.contains(p), &shapes, bv);
         entries.push(e);
         if let Some(lit) = lit {
             lits.insert(p.clone(), lit);
@@ -375,9 +380,13 @@ fn instance(
     entries: Vec<String>,
     lits: HashMap<String, Sv>,
 ) -> Result<String, ExpressionTemplateError> {
-    // Two subsystems that share an entry can read its body differently.
-    let owner = l.owner_path(name).to_string();
-    let mut key = format!("{name}\x1f{owner}");
+    // Two places can read one entry's body with different definitions, or
+    // different declarations.
+    let (place, owner) = l.body_place(name);
+    if place.definitions != owner {
+        st.away.insert(name.to_string());
+    }
+    let mut key = format!("{name}\x1f{}\x1f{}", place.definitions, place.declarations);
     for e in &entries {
         key.push('\x1f');
         key.push_str(e);
@@ -408,9 +417,7 @@ fn instance(
         &mut PtrMemo::default(),
     )?;
     let body = instance_partial(&body, &view, &mut PtrMemo::default());
-    // The body is read with the definitions of the scope that owns it (esm-spec
-    // §4.7, §9.6.12).
-    let (rewritten, passes) = l.with_call_scope(owner.clone(), || {
+    let (rewritten, passes) = l.with_place(place.clone(), || {
         rewrite_to_fixpoint(&body, l, &tscope, Some(&view))
     })?;
     let mut refs = PtrMemo::default();
@@ -419,7 +426,7 @@ fn instance(
     let mut applies = Vec::new();
     collect_apply_nodes(&rewritten, &mut applies, &mut PtrSet::default());
     for n in applies {
-        let ck = l.with_call_scope(owner.clone(), || {
+        let ck = l.with_place(place.clone(), || {
             ref_instance(st, l, &n, Some(&view), &tscope)
         })?;
         let child_height = st.done[&ck].height;
@@ -445,6 +452,7 @@ fn instance(
             refs,
             ref_keys,
             height,
+            place,
         },
     );
     st.order.push(key.clone());
@@ -782,7 +790,8 @@ fn rule3_multi(
 /// The reached match-less templates whose authored body stays reachable from
 /// a registry entry that rule 3 does not rewrite under its own name (esm-spec
 /// §9.6.4 rule 3): a match-less entry no reference reaches, one whose
-/// instances took variants, and, transitively, any reached template such an
+/// instances took variants, one used where definitions its owner does not have
+/// apply, and, transitively, any reached template such an
 /// entry references. Such a template keeps its authored body; a single
 /// rewritten body is registered as `<name>.variant1` instead. Mirrors
 /// `_rule3_exposed`.
@@ -825,7 +834,8 @@ fn rule3_exposed(
                 .filter(|t| matchless(t)),
         );
     }
-    let mut visible = HashSet::new();
+    let mut visible: HashSet<String> = st.away.iter().filter(|t| matchless(t)).cloned().collect();
+    stack.extend(visible.iter().cloned());
     while let Some(n) = stack.pop() {
         for r in refs_of(&n) {
             if visible.insert(r.clone()) {
@@ -873,6 +883,9 @@ fn set_body(fields: &mut Vec<(String, Sv)>, body: Sv) {
     }
 }
 
+/// Registry entries to write into an `operators` block, in order.
+type RegistryUpdates = Vec<(String, Sv)>;
+
 /// Esm-spec §9.6.4 rule 3 for one component whose expression positions
 /// (`sites`: each a diagnostic scope, a subsystem path and a tree, the coupling transforms it
 /// receives included) have reached the §9.6.3 fixpoint: rewrite the body of
@@ -882,19 +895,21 @@ fn set_body(fields: &mut Vec<(String, Sv)>, body: Sv) {
 /// `priority`, and check the rewrite depth of every call site. Updates
 /// `l.named`, and returns the registry entries to write into the component's
 /// `expression_templates` block, in order (an existing name keeps its
-/// position, a new one is appended). Mirrors `_apply_rule3!`.
+/// position, a new one is appended), and the instances sorted by name. Mirrors
+/// `_apply_rule3!`.
 pub(super) fn apply_rule3(
     l: &mut Lowering,
     sites: &mut [(String, String, Sv)],
-) -> Result<Vec<(String, Sv)>, ExpressionTemplateError> {
+) -> Result<(RegistryUpdates, Vec<InstanceResult>), ExpressionTemplateError> {
     let mut st = Rule3State::default();
     let mut site_refs: PtrMemo<String> = PtrMemo::default();
     for (scope, path, tree) in sites.iter() {
         let mut applies = Vec::new();
         collect_apply_nodes(tree, &mut applies, &mut PtrSet::default());
         for n in applies {
-            let key =
-                l.with_call_scope(path.clone(), || ref_instance(&mut st, l, &n, None, scope))?;
+            let key = l.with_place(l.place_at(path), || {
+                ref_instance(&mut st, l, &n, None, scope)
+            })?;
             let res = &st.done[&key];
             let d = l.depth_of(&n).unwrap_or(0) + res.height;
             if d > MAX_REWRITE_PASSES {
@@ -912,7 +927,7 @@ pub(super) fn apply_rule3(
         }
     }
     if st.order.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
 
     let mut by_template: indexmap::IndexMap<String, Vec<String>> = indexmap::IndexMap::new();
@@ -976,7 +991,6 @@ pub(super) fn apply_rule3(
                 set_body(&mut nd, bodies[first].clone());
                 let nd = Rc::new(SNode::Obj(nd));
                 l.named.insert(vn.clone(), nd.clone());
-                l.inherit_owners(&vn, &t);
                 updates.push((vn.clone(), nd));
                 names.insert(c.as_str(), vn);
             }
@@ -988,7 +1002,9 @@ pub(super) fn apply_rule3(
     for (_, _, tree) in sites.iter_mut() {
         *tree = repoint_refs(tree, &site_refs, &final_, &mut PtrMemo::default());
     }
-    Ok(updates)
+    let mut instances: Vec<InstanceResult> = st.done.into_values().collect();
+    instances.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((updates, instances))
 }
 
 #[cfg(test)]

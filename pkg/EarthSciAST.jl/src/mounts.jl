@@ -1257,6 +1257,7 @@ function _mounted_registries!(comp, received::_Received)
             delete!(c, "operators")
         else
             c["operators"] = keep
+            c[_MOUNTED_KEY] = true
         end
     end
     return comp
@@ -1749,7 +1750,8 @@ function _merge_typed_mounted_templates!(file::EsmFile, name::String, model::Mod
     block, renames, owners = _merge_mounted_blocks(own, name, Tuple{String, Any}[(p, m[3]) for (p, m) in mounted])
     # An entry only the mounted models own is no callable definition of the
     # host (esm-spec §9.6.3 constraint 4, §9.6.1 `reference_only`).
-    for n in keys(owners)
+    for (n, paths) in owners
+        "" in paths && continue
         d = get(block, n, nothing)
         (_is_object(d) && !_is_reference_only(d)) || continue
         nd = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(d))
@@ -1760,6 +1762,7 @@ function _merge_typed_mounted_templates!(file::EsmFile, name::String, model::Mod
     isempty(rn) || map_expressions!(e -> _rename_expr_apply_refs(e, rn), model)
     for (path, (parent, sub_name, raw)) in mounted
         delete!(raw, "operators")
+        delete!(raw, _MOUNTED_KEY)
         sub_rn = get(renames, path, Dict{String, String}())
         _rename_subsystem_refs!(_rename_fields!(raw, sub_rn), renames, _RegistryRenames(), sub_rn, path)
         parent.subsystems[sub_name] = coerce_model(raw)

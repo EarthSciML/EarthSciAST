@@ -1,0 +1,110 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_component",
+    "description": "esm-spec \u00a74.7, \u00a79.6.3 constraint 4: the definitions of a component mounted by `ref` were applied in its own file, so they take no part in the body of a definition of the component that mounts it. L.u is 5 * F by L's own `tw`, plus 2 * F by A's rule for `probe`, whose body calls A's `tw`, plus the sum of g: the `where` of A's rule for `sin` reads the declarations of L."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "tw",
+            "args": [
+              "F"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        },
+        "p": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "probe",
+            "args": [
+              "x"
+            ]
+          },
+          "body": {
+            "op": "tw",
+            "args": [
+              "x"
+            ]
+          }
+        },
+        "r": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "sin",
+            "args": [
+              "x"
+            ]
+          },
+          "where": {
+            "x": {
+              "shape": [
+                "c"
+              ]
+            }
+          },
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "c"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "x",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "subsystems": {
+        "L": {
+          "ref": "./components/leaf.esm"
+        }
+      }
+    }
+  }
+}

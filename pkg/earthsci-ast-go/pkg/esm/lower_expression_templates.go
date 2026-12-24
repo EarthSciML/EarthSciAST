@@ -885,6 +885,9 @@ type matchRule struct {
 	// §9.6.3 constraint 2, §9.6.12) — `pattern` is `{op: defines, args:
 	// params}` and the node may carry no field besides `op` and `args`.
 	exact bool
+	// owner is the path of the subsystem that owns the definition ("" for the
+	// component's own), the innermost one around the site.
+	owner string
 }
 
 // depthRec is one entry of lowering.depth: the reference a firing wrote (held
@@ -912,62 +915,57 @@ type lowering struct {
 	// arities: the operand counts the definitions of each defined operator
 	// take (esm-spec §9.6.12 "Arity").
 	arities map[string]map[int]bool
-	// hidden: the registry entries that are no definition in scope where this
-	// context resolves calls (definitionOwners.hiddenAt): reached by
-	// references, never by a call here, and counted for no arity.
-	hidden map[string]bool
 	// owners records which subsystem blocks contributed each merged entry
-	// (nil when nothing is mounted); at builds the context a site at a
-	// subsystem path resolves with; path is this context's own.
-	owners definitionOwners
-	at     func(path string) (*lowering, error)
-	path   string
-	// shapeEnv is the component's declared shapes, subsystemShapes those of the
-	// subsystem at a path; shapesFor picks the ones a rule's `where` reads.
-	shapeEnv        map[string][]string
-	subsystemShapes func(path string) map[string][]string
-	enums           map[string]map[string]int
-	scope           string
-	depth           map[uintptr]depthRec
+	// (nil when nothing is mounted), mounted the owner paths a mount left. That
+	// component's own file has applied its definitions already (esm-spec §4.7).
+	owners  definitionOwners
+	mounted map[string]bool
+	// path is the subsystem whose declarations (shapeEnv) a `where` reads here,
+	// home the innermost owner of the definitions in scope here.
+	path, home string
+	shapeEnv   map[string][]string
+	// at builds the context with the given path and home. It is nil when every
+	// site below the component resolves alike.
+	at    func(path, home string) (*lowering, error)
+	enums map[string]map[string]int
+	scope string
+	depth map[uintptr]depthRec
 }
 
 // scopeAt is the context of the subsystem path `path` ("" for the component).
 func (L *lowering) scopeAt(path string) (*lowering, error) {
-	if L.owners == nil {
+	if L.at == nil {
 		return L, nil
 	}
-	return L.at(path)
+	return L.at(path, L.owners.innermost(path))
 }
 
-// ownerPath is the path of the component ("") or subsystem that owns the
-// registry entry `name`, as seen from this context: the innermost owner on its
-// path, else the first.
-func (L *lowering) ownerPath(name string) string {
-	ps, ok := L.owners[name]
-	if !ok || ps[""] {
-		return ""
+// bodyContext is the context the body of the registry entry `name` is rewritten
+// with when it is used here, and the path of the entry's owner. It is this
+// context (esm-spec §9.6.4 rule 3), except that the definitions of a mounted
+// component between here and the owner do not apply: they had their turn in that
+// component's own file. An entry only a subsystem below owns is read there.
+func (L *lowering) bodyContext(name string) (*lowering, string, error) {
+	if L.at == nil {
+		return L, "", nil
 	}
-	for p := L.path; p != ""; p = parentPath(p) {
-		if ps[p] {
-			return p
+	owner, ok := L.owners.ownerOf(name, L.home)
+	if !ok {
+		below := sortedKeys(L.owners[name])[0]
+		at, err := L.scopeAt(below)
+		return at, below, err
+	}
+	home := L.home
+	for p := L.home; p != owner; p = parentPath(p) {
+		if L.mounted[p] {
+			home = L.owners.innermost(parentPath(p))
 		}
 	}
-	return sortedKeys(ps)[0]
-}
-
-// ownerContext is the context the body of the registry entry `name` is read
-// with: that of its owner.
-func (L *lowering) ownerContext(name string) (*lowering, error) {
-	return L.scopeAt(L.ownerPath(name))
-}
-
-// shapesFor gives the declarations the `where` of the registry entry `name`
-// reads: those of its owner (esm-spec §9.6.1).
-func (L *lowering) shapesFor(name string) map[string][]string {
-	if p := L.ownerPath(name); p != "" {
-		return L.subsystemShapes(p)
+	if home == L.home {
+		return L, owner, nil
 	}
-	return L.shapeEnv
+	at, err := L.at(L.path, home)
+	return at, owner, err
 }
 
 // parentPath drops the last segment of a dotted path.
@@ -1212,6 +1210,16 @@ type couplingTransformSite struct {
 	entry map[string]any
 }
 
+// anyWhere reports whether a registry entry carries a `where`.
+func anyWhere(tpl map[string]any) bool {
+	for _, d := range tpl {
+		if dm, ok := d.(map[string]any); ok && dm["where"] != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // transformSubsystem is the subsystem path, below the receiving component, of
 // the variable the variable_map entry writes ("" for the component's own).
 func transformSubsystem(entry map[string]any) string {
@@ -1220,8 +1228,12 @@ func transformSubsystem(entry map[string]any) string {
 	return parentPath(below)
 }
 
-// subsystemAt is the subsystem of comp at the dotted path (nil when absent).
+// subsystemAt is the subsystem of comp at the dotted path (comp itself for "",
+// nil when absent).
 func subsystemAt(comp map[string]any, path string) map[string]any {
+	if path == "" {
+		return comp
+	}
 	for _, k := range strings.Split(path, ".") {
 		subs, _ := comp["subsystems"].(map[string]any)
 		comp, _ = subs[k].(map[string]any)
@@ -1482,10 +1494,12 @@ func RejectExpressionTemplatesPreV04(view map[string]any) error {
 // `isetNames` is the consuming document's merged index_sets registry, against
 // which each rule's `where` shape constraints are resolved at registration
 // (esm-spec §9.6.1; `operator_constraint_unknown_index_set`). scope is the
-// diagnostic prefix (e.g. "models.M").
-func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[string]struct{}, scope string, hidden map[string]bool) (*lowering, error) {
+// diagnostic prefix (e.g. "models.M"). Only the definitions the component or a
+// subsystem on the path `home` owns are in scope; the rest stay in `named`, for
+// references.
+func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[string]struct{}, scope string, owners definitionOwners, home string) (*lowering, error) {
 	L := &lowering{named: map[string]any{}, callRules: map[string][]matchRule{}, arities: map[string]map[int]bool{},
-		hidden: hidden}
+		owners: owners, home: home}
 	if tplMap == nil {
 		return L, nil
 	}
@@ -1517,7 +1531,8 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 		match, ok := decl["match"]
 		hasMatch := ok && match != nil
 		refOnly := isReferenceOnly(decl)
-		if hidden[name] || (!hasMatch && refOnly) {
+		owner, visible := owners.ownerOf(name, home)
+		if !visible || (!hasMatch && refOnly) {
 			// another subsystem's definition (component-local scope), or one
 			// reached only through an explicit reference (esm-spec §9.6.1).
 		} else if !hasMatch {
@@ -1530,7 +1545,7 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 		if err != nil {
 			return nil, err
 		}
-		if hidden[name] {
+		if !visible {
 			continue
 		}
 		if !hasMatch && !refOnly && !isCoreOp(defines) && defines != applyExpressionTemplateOp {
@@ -1546,6 +1561,7 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 				body:      decl["body"],
 				priority:  rulePriority(decl),
 				declIdx:   idx,
+				owner:     owner,
 				whereC:    whereC,
 				exact:     true,
 			})
@@ -1561,12 +1577,13 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 			body:      decl["body"],
 			priority:  rulePriority(decl),
 			declIdx:   idx,
+			owner:     owner,
 			whereC:    whereC,
 		})
 	}
 	// Deterministic selection order (esm-spec §9.6.3): highest `priority`
-	// first, then a definition with a `where` before one without (esm 2.4.0),
-	// then declaration order. selectDefinition takes the FIRST eligible one.
+	// first, then the nearest owner, then a definition with a `where` before one
+	// without (esm 2.4.0), then declaration order. selectDefinition takes the FIRST eligible one.
 	sort.SliceStable(L.rules, func(i, j int) bool { return selectionLess(&L.rules[i], &L.rules[j]) })
 	for _, v := range L.callRules {
 		sort.SliceStable(v, func(i, j int) bool { return selectionLess(&v[i], &v[j]) })
@@ -1664,10 +1681,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			// authored subsystem with its own block) keeps its references and
 			// brings its template definitions; they join this component's
 			// registry here, before its fixpoint (hoistMountedTemplates).
-			owners, renames := hoistMountedTemplates(compObj, cname, "/"+kind+"/"+cname, orders)
-			// Static shape environment for `where` constraint evaluation
-			// (esm-spec §9.6.1): declared variable shapes only.
-			shapeEnv := componentShapeEnv(compObj)
+			owners, renames, mounted := hoistMountedTemplates(compObj, cname, "/"+kind+"/"+cname, orders)
 			tplMap, _ := compObj["operators"].(map[string]any)
 			if tplMap != nil {
 				if err := validateTemplates(tplMap, cscope); err != nil {
@@ -1685,36 +1699,32 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			if orders != nil {
 				order = orders["/"+kind+"/"+cname+"/operators"]
 			}
-			L, err := buildRewriteContext(tplMap, order, isetNames, cscope, owners.hiddenAt(""))
+			byPath := map[[2]string]*lowering{}
+			depth := map[uintptr]depthRec{}
+			var at func(path, home string) (*lowering, error)
+			at = func(path, home string) (*lowering, error) {
+				key := [2]string{path, home}
+				if Lp, ok := byPath[key]; ok {
+					return Lp, nil
+				}
+				Lp, err := buildRewriteContext(tplMap, order, isetNames, cscope, owners, home)
+				if err != nil {
+					return nil, err
+				}
+				// One depth record per component: rule 3 reads it to tell the
+				// references a firing wrote.
+				Lp.enums, Lp.scope, Lp.depth = enums, cscope, depth
+				Lp.mounted, Lp.path, Lp.at = mounted, path, at
+				Lp.shapeEnv = componentShapeEnv(subsystemAt(compObj, path))
+				byPath[key] = Lp
+				return Lp, nil
+			}
+			L, err := at("", "")
 			if err != nil {
 				return err
 			}
-			L.shapeEnv, L.enums, L.scope, L.depth = shapeEnv, enums, cscope, map[uintptr]depthRec{}
-			if owners != nil {
-				L.owners = owners
-				shapes := map[string]map[string][]string{}
-				L.subsystemShapes = func(path string) map[string][]string {
-					if _, ok := shapes[path]; !ok {
-						shapes[path] = componentShapeEnv(subsystemAt(compObj, path))
-					}
-					return shapes[path]
-				}
-				byPath := map[string]*lowering{"": L}
-				L.at = func(path string) (*lowering, error) {
-					if Lp, ok := byPath[path]; ok {
-						return Lp, nil
-					}
-					Lp, err := buildRewriteContext(tplMap, order, isetNames, cscope, owners.hiddenAt(path))
-					if err != nil {
-						return nil, err
-					}
-					// One depth record per component: rule 3 reads it to tell
-					// the references a firing wrote.
-					Lp.shapeEnv, Lp.enums, Lp.scope, Lp.depth = shapeEnv, enums, cscope, L.depth
-					Lp.owners, Lp.at, Lp.path, Lp.subsystemShapes = owners, L.at, path, L.subsystemShapes
-					byPath[path] = Lp
-					return Lp, nil
-				}
+			if owners == nil && !anyWhere(tplMap) {
+				L.at = nil
 			}
 			// Outermost-first, priority-ordered, bounded-fixpoint rewrite per
 			// non-template field (esm-spec §9.6.3): each firing writes a
@@ -1726,7 +1736,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 					continue
 				}
 				scope := fmt.Sprintf("%s.%s.%s", kind, cname, k)
-				if k == "subsystems" && L.owners != nil {
+				if k == "subsystems" && L.at != nil {
 					if err := rewriteSubsystemsScoped(compObj[k], "", L, scope); err != nil {
 						return err
 					}
@@ -1777,7 +1787,8 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 	// references (§9.6.9): unknown name / bindings mismatch, against the
 	// registry as rule 3 left it.
 	for _, cl := range lowerings {
-		if err := applyRule3(cl.comp, cl.L, cl.transforms); err != nil {
+		instances, err := applyRule3(cl.comp, cl.L, cl.transforms)
+		if err != nil {
 			return err
 		}
 		for _, k := range sortedKeys(cl.comp) {
@@ -1795,7 +1806,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 		}
 		// esm-spec §9.6.12 "Arity": surviving calls in the component, in the
 		// transforms it receives, and in the bodies its references reach.
-		if err := checkComponentArity(cl.comp, cl.L, cl.transforms); err != nil {
+		if err := checkComponentArity(cl.comp, cl.L, cl.transforms, instances); err != nil {
 			return err
 		}
 		markSubsystemOwned(cl.comp, cl.L)
@@ -1814,10 +1825,10 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 	return validateMakearrayRegionsInRegistries(registries)
 }
 
-// rewriteSubsystemsScoped rewrites each subsystem below a component whose
-// registry holds subsystem blocks (L.owners) with the context of its own path:
-// a call there resolves to, and an arity counts, only the definitions the
-// component or a subsystem on the path to it owns (esm-spec §9.6.3
+// rewriteSubsystemsScoped rewrites each subsystem below a component with the
+// context of its own path (scopeAt): a call there resolves to, and an arity
+// counts, only the definitions the component or a subsystem on the path to it
+// owns, and a `where` reads the subsystem's declarations (esm-spec §9.6.3
 // constraint 4, §9.6.12).
 func rewriteSubsystemsScoped(subsRaw any, prefix string, L *lowering, scope string) error {
 	subs, ok := subsRaw.(map[string]any)
@@ -1838,7 +1849,7 @@ func rewriteSubsystemsScoped(subsRaw any, prefix string, L *lowering, scope stri
 			subs[k] = rewritten
 			continue
 		}
-		Lp, err := L.at(path)
+		Lp, err := L.scopeAt(path)
 		if err != nil {
 			return err
 		}

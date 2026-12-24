@@ -24,7 +24,6 @@ fixed there and reproduced here byte for byte.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
 from .enums import lower_enum_op
@@ -49,6 +48,7 @@ from .lower_expression_templates import (
     _shape_entry,
     _transform_subsystem,
     _validate_apply_ref,
+    scoped_fields,
 )
 from .template_imports import _collect_apply_names
 
@@ -134,13 +134,16 @@ class _InstanceResult:
     """One rewritten template instance: the template's ``name``, the body as
     rule 3 rewrote it (references not yet re-pointed to variants), the instance
     key of every reference in that body (by node identity, ``id -> (node,
-    key)``), and its height — the deepest rewrite depth below the reference
+    key)``), its height — the deepest rewrite depth below the reference
     that names it (own passes, or a written reference's pass plus the height of
-    the instance it names)."""
+    the instance it names), and the scope ``at`` the body was rewritten with."""
 
-    __slots__ = ("key", "name", "body", "refs", "height")
+    __slots__ = ("key", "name", "body", "refs", "height", "at")
 
-    def __init__(self, key: str, name: str, body: Any, refs: dict, height: int) -> None:
+    def __init__(
+        self, key: str, name: str, body: Any, refs: dict, height: int, at: _Lowering
+    ) -> None:
+        self.at = at
         self.key = key
         self.name = name
         self.body = body
@@ -149,7 +152,7 @@ class _InstanceResult:
 
 
 class _Rule3State:
-    __slots__ = ("L", "done", "active", "structural", "order")
+    __slots__ = ("L", "done", "active", "structural", "order", "away")
 
     def __init__(self, L: _Lowering) -> None:
         self.L = L
@@ -157,6 +160,8 @@ class _Rule3State:
         self.active: list[str] = []
         self.structural: dict[str, set[str]] = {}
         self.order: list[str] = []
+        # The entries used where definitions their owner does not have apply.
+        self.away: set[str] = set()
 
 
 def _template_structural(st: _Rule3State, name: str, decl: dict) -> set[str]:
@@ -217,26 +222,29 @@ def _ref_instance(
     S = _template_structural(st, name, decl)
     entries: list[str] = []
     lits: dict[str, Any] = {}
-    owner = site.owner_scope(name)
     for p in params:
-        e, lit = _instance_entry(b.get(p), p in S, owner.shape_env, bv)
+        e, lit = _instance_entry(b.get(p), p in S, site.shape_env, bv)
         entries.append(e)
         if lit is not _NO_LIT:
             lits[p] = lit
-    return _instance(st, owner, name, decl, params, entries, lits)
+    at, owner = site.body_scope(name)
+    if at.home != owner.path:
+        st.away.add(name)
+    return _instance(st, at, name, decl, params, entries, lits)
 
 
 def _instance(
     st: _Rule3State,
-    owner: _Lowering,
+    at: _Lowering,
     name: str,
     decl: dict,
     params: list[str],
     entries: list[str],
     lits: dict[str, Any],
 ) -> _InstanceResult:
-    # Two subsystems that share an entry can read its body differently.
-    key = "\x1f".join([name, owner.path, *entries])
+    # Two subsystems can read one entry's body with different definitions, or
+    # different declarations.
+    key = "\x1f".join([name, at.home, at.path, *entries])
     r = st.done.get(key)
     if r is not None:
         return r
@@ -251,15 +259,14 @@ def _instance(
     bv = _BodyView(set(params), lits, dict(zip(params, entries)))
     body = _lower_body_enums(decl.get("body"), bv, st.L.enums)
     body = _instance_partial(body, bv)
-    # The body is read with the definitions of the scope that owns it.
-    rewritten, passes = _rewrite_to_fixpoint(body, owner, tscope, bv=bv)
+    rewritten, passes = _rewrite_to_fixpoint(body, at, tscope, bv=bv)
     refs: dict[int, tuple[Any, str]] = {}
     height = [passes]
 
     def visit(n: dict, _path: str) -> None:
         if n.get("op") != APPLY_OP:
             return
-        child = _ref_instance(st, owner, n, bv, tscope)
+        child = _ref_instance(st, at, n, bv, tscope)
         refs[id(n)] = (n, child.key)
         d = st.L.depth_of(n)
         height[0] = max(height[0], (0 if d is None else d) + child.height)
@@ -272,7 +279,7 @@ def _instance(
             f"MAX_REWRITE_PASSES={MAX_REWRITE_PASSES} (depth counts through template bodies)",
         )
     st.active.pop()
-    res = _InstanceResult(key, name, rewritten, refs, height[0])
+    res = _InstanceResult(key, name, rewritten, refs, height[0], at)
     st.done[key] = res
     st.order.append(key)
     return res
@@ -430,7 +437,7 @@ def _rule3_exposed(
     """The reached match-less templates whose authored body stays reachable from
     a registry entry that rule 3 does not rewrite under its own name (esm-spec
     §9.6.4 rule 3): a match-less entry no reference reaches, one whose instances
-    took variants, and, transitively, any reached template such an entry
+    took variants, one used where definitions its owner does not have apply, and, transitively, any reached template such an entry
     references. Such a template keeps its authored body; a single rewritten
     body is registered as ``<name>.variant1`` instead."""
     named = st.L.named
@@ -455,7 +462,8 @@ def _rule3_exposed(
     stack = [n for n in named if n not in by_template and matchless(n)]
     if any(matchless(t) and refs_of(t) for t in by_template):
         stack.extend(t for t in _rule3_multi(st, by_template, order) if matchless(t))
-    visible: set[str] = set()
+    visible = {t for t in st.away if matchless(t)}
+    stack.extend(visible)
     while stack:
         n = stack.pop()
         for r in refs_of(n):
@@ -482,32 +490,18 @@ def _match_stripped(decl: dict) -> dict:
     return nd
 
 
-def _scoped_fields(
-    node: dict, L: _Lowering, scope: str, path: str = ""
-) -> Iterator[tuple[Any, _Lowering, str]]:
-    """Each field of the component ``node`` and of its subsystems, with the
-    state in scope there and its name in a diagnostic."""
-    for k, v in node.items():
-        if k == "subsystems" and _is_object(v):
-            for name, sub in v.items():
-                if _is_object(sub):
-                    below = f"{path}.{name}" if path else str(name)
-                    yield from _scoped_fields(sub, L, f"{scope}.subsystems.{name}", below)
-        elif k != "operators" or path:
-            yield v, L.scope_at(path), f"{scope}.{k}"
-
-
-def apply_rule3(comp: dict, L: _Lowering, transforms: list[dict]) -> dict:
+def apply_rule3(comp: dict, L: _Lowering, transforms: list[dict]) -> list[_InstanceResult]:
     """Esm-spec §9.6.4 rule 3 for one component whose expression positions
     (and the coupling ``transforms`` it receives, ``variable_map`` entries) have
     reached the §9.6.3 fixpoint: rewrite the body of every template instance
     their references reach, place each result (in place, or as
     ``<name>.variant<k>``), re-point the references, materialize each
     referenced ``match`` rule without its ``match``, ``where`` and
-    ``priority``, and check the rewrite depth of every call site."""
+    ``priority``, and check the rewrite depth of every call site. Returns the
+    instances."""
     st = _Rule3State(L)
     site_refs: dict[int, tuple[Any, str]] = {}
-    sites = list(_scoped_fields(comp, L, L.scope))
+    sites = [(fields[k], at, scope) for fields, k, at, scope in scoped_fields(comp, L)]
     for e in transforms:
         at = L.scope_at(_transform_subsystem(e))
         sites.append((e["transform"], at, f"{L.scope} coupling transform"))
@@ -530,7 +524,7 @@ def apply_rule3(comp: dict, L: _Lowering, transforms: list[dict]) -> dict:
 
         _walk_json(tree, on_obj=visit, dedup=True)
     if not st.order:
-        return comp
+        return []
 
     by_template: dict[str, list[str]] = {}
     for k in st.order:
@@ -581,4 +575,4 @@ def apply_rule3(comp: dict, L: _Lowering, transforms: list[dict]) -> dict:
             comp[k] = _repoint_refs(comp[k], site_refs, final)
     for e in transforms:
         e["transform"] = _repoint_refs(e["transform"], site_refs, final)
-    return comp
+    return [st.done[k] for k in st.order]

@@ -144,6 +144,11 @@ fn expanded_goldens_structurally() {
 fn load_errors_by_code() {
     for (dir, fix, errf) in [
         ("operator_arity_mismatch", "fixture.esm", "error.json"),
+        (
+            "operator_arity_mismatch",
+            "body_used_in_subsystem.esm",
+            "error.json",
+        ),
         ("operator_defines_core_op", "fixture.esm", "error.json"),
         (
             "operator_defines_core_op",

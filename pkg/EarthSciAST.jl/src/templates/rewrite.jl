@@ -609,9 +609,12 @@ struct _RewriteRule
     exact::Bool
 end
 
-# The §9.6.3 selection key: highest `priority`, then a definition carrying a
-# `where` before one without (esm 2.4.0), then declaration order.
-_selection_key(r::_RewriteRule) = (-r.priority, r.where_clause === nothing ? 1 : 0, r.decl_index)
+# The §9.6.3 selection key of `r`, a definition owned at the path `owner` below
+# the component: highest `priority`, then the nearest owner (of those around one
+# site, the longest path), then a definition carrying a `where` before one
+# without (esm 2.4.0), then declaration order.
+_selection_key(r::_RewriteRule, owner::String) =
+    (-r.priority, -length(owner), r.where_clause === nothing ? 1 : 0, r.decl_index)
 
 """
     _is_core_op(op) -> Bool
@@ -683,77 +686,147 @@ function _only_op_args(n)::Bool
 end
 
 """
+    _Site
+
+Where an expression stands, as two paths below the top-level component: the
+subsystem whose `declarations` a `where` reads, and the innermost owner of the
+`definitions` in scope.
+"""
+struct _Site
+    declarations::String
+    definitions::String
+end
+
+# The definitions in scope at one owner path, in §9.6.3 selection order: the
+# `match` rules; for each operator with callable definitions, those and the rules
+# in one list; and the operand counts of each defined operator.
+struct _Definitions
+    rules::Vector{_RewriteRule}
+    by_operator::Dict{String, Vector{_RewriteRule}}
+    arities::Dict{String, Set{Int}}
+end
+
+"""
     _Lowering
 
 One component's rewrite state (esm-spec §9.6.3, §9.6.4 rule 3): `named` — every
 template declaration keyed by name (the registry references resolve against;
-rule 3 adds its variants here); `match_rules` — the auto-applied rules
-pre-sorted into §9.6.3 selection order; `shape_env` — the component's static
-shape environment ([`_component_shape_env`](@ref)) for `where` constraints;
-`enums` — the document's `enums` block, for the per-instance `enum` lowering
-of rule 3; `depth` — the rewrite depth of each reference a firing wrote (the
-pass that wrote it; a reference the author wrote has depth 0 and no entry).
-This is also everything needed to rewrite a coupling `variable_map` transform
-against the RECEIVING component (esm-spec §10.4).
+rule 3 adds its variants here); `definitions` — the rules and callable
+definitions, with the paths of the subsystems that own them; `shape_envs` — the
+static shape environment ([`_component_shape_env`](@ref)) of the component and of
+each of its subsystems, for `where` constraints; `enums` — the document's `enums`
+block, for the per-instance `enum` lowering of rule 3; `depth` — the rewrite
+depth of each reference a firing wrote (the pass that wrote it; a reference the
+author wrote has depth 0 and no entry). This is also everything needed to rewrite
+a coupling `variable_map` transform against the RECEIVING component (esm-spec
+§10.4).
 """
 struct _Lowering
     named::Dict{String, Any}
-    match_rules::Vector{_RewriteRule}
-    # Match-less definitions by the defined operator they define, each list in
-    # §9.6.3 selection order (esm 2.4.0 calls by operator name).
-    call_rules::Dict{String, Vector{_RewriteRule}}
-    # Operand counts the definitions of each defined operator take
-    # (esm-spec §9.6.12 "Arity").
-    arities::Dict{String, Set{Int}}
-    # Registry entries only subsystems own (merged from a mounted or an
-    # authored subsystem's block, `_hoist_mounted_templates!`), with their
-    # owner paths below the component. Such an entry resolves a call, fires as
-    # a `match` rule, and counts for an arity, only at a site within one of its owners (esm-spec
-    # §9.6.3 constraint 4); every other entry is the component's own.
+    # Every rule and callable definition, in declaration order. A match-less one
+    # (`exact`) is called by the defined operator it defines (esm 2.4.0).
+    definitions::Vector{_RewriteRule}
+    # Operand counts, each `(operator, count, registry entry)` (esm-spec §9.6.12
+    # "Arity").
+    arities::Vector{Tuple{String, Int, String}}
+    # The owners of each registry entry a subsystem's block brought (merged from
+    # a mounted or an authored one, `_hoist_mounted_templates!`), as paths below
+    # the component; "" when the component has it too. Such an entry resolves a
+    # call, fires as a `match` rule, and counts for an arity, only at a site within
+    # one of its owners (esm-spec §9.6.3 constraint 4); every other entry is the
+    # component's own.
     owners::Dict{String, Vector{String}}
-    # Operand counts of the subsystem-owned definitions: op => (count, owners).
-    sub_arities::Dict{String, Vector{Tuple{Int, Vector{String}}}}
-    # The subsystem path of the site being rewritten; "" is the component's own.
-    site::Base.RefValue{String}
-    shape_env::Dict{String, Vector{String}}
-    # The static shape environment of each subsystem in `owners`, by path.
-    subsystem_shapes::Dict{String, Dict{String, Vector{String}}}
+    # The owner paths a mount left. That component's own file has applied its
+    # definitions already (esm-spec §4.7).
+    mounted::Set{String}
+    # Where the expression being rewritten stands.
+    site::Base.RefValue{_Site}
+    # The definitions in scope at each owner path, filled on demand.
+    scopes::Dict{String, _Definitions}
+    shape_envs::Dict{String, Dict{String, Vector{String}}}
+    # Does any definition carry a `where`? Without one, declarations do not matter.
+    constrained::Bool
     enums::Any
     scope::String
     depth::IdDict{Any, Int}
 end
 
 # Is the subsystem path `site` at or below the owner path `owner`?
-_path_within(site::String, owner::String) = site == owner || startswith(site, owner * ".")
+_path_within(site::String, owner::String) =
+    isempty(owner) || site == owner || startswith(site, owner * ".")
 
-# Is the registry entry `name` a definition at the site `L` is rewriting?
-function _visible_at_site(L::_Lowering, name::String)
-    o = get(L.owners, name, nothing)
-    return o === nothing || any(p -> _path_within(L.site[], p), o)
+# The innermost of `paths` around `site`, or `nothing`.
+function _innermost(paths, site::String)
+    around = filter(p -> _path_within(site, p), collect(String, paths))
+    return isempty(around) ? nothing : argmax(length, around)
 end
 
-# The path of the component ("") or subsystem that owns the registry entry
-# `name`, as seen from the site `L` is rewriting: the innermost owner around it,
-# else the first. The entry's body is read with the definitions of that site.
-function _owner_site(L::_Lowering, name::String)
-    o = get(L.owners, name, nothing)
-    o === nothing && return ""
-    around = filter(p -> _path_within(L.site[], p), o)
-    return isempty(around) ? minimum(o) : argmax(length, around)
-end
+# The owners of the registry entry `name`.
+_owners(L::_Lowering, name::String) = get(L.owners, name, _OWNED_BY_COMPONENT)
+const _OWNED_BY_COMPONENT = [""]
 
-# The declarations the `where` of the entry `name` reads: those of its owner
-# (esm-spec §9.6.1).
-_where_shapes(L::_Lowering, name::String) = get(L.subsystem_shapes, _owner_site(L, name), L.shape_env)
+# The site of an expression in the subsystem at `path` ("" for the component's own).
+_site(L::_Lowering, path::String) = _Site(L.constrained ? path : "", _innermost_owner(L, path))
+_innermost_owner(L::_Lowering, path::String) =
+    something(_innermost(Iterators.flatten(values(L.owners)), path), "")
 
-# `f()` with `L` at the site `path`, its previous site restored after.
-function _at_site(f, L::_Lowering, path::String)
+"""
+    _body_site(L, name) -> (site, owner)
+
+Where the body of the registry entry `name` is rewritten when it is used at
+`L`'s site, and the path of the entry's owner. It is this site (esm-spec §9.6.4
+rule 3), except that the definitions of a mounted component between here and the
+owner do not apply: they had their turn in that component's own file. An entry
+only a subsystem below owns is read there.
+"""
+function _body_site(L::_Lowering, name::String)
     site = L.site[]
-    L.site[] = path
-    out = f()
+    owners = _owners(L, name)
+    owner = _innermost(owners, site.definitions)
+    if owner === nothing
+        below = minimum(owners)
+        return _site(L, below), below
+    end
+    crossed = filter(m -> _path_within(site.definitions, m) && !_path_within(owner, m), L.mounted)
+    isempty(crossed) && return site, owner
+    outermost = argmin(length, crossed)
+    around = _innermost_owner(L, join(split(outermost, '.')[1:(end - 1)], '.'))
+    return _Site(site.declarations, around), owner
+end
+
+# The definitions in scope at `L`'s site, each list in §9.6.3 selection order.
+function _definitions_in_scope(L::_Lowering)
+    path = L.site[].definitions
+    return get!(L.scopes, path) do
+        owner_of(name) = _innermost(_owners(L, name), path)
+        visible = [(_selection_key(d, o), d) for d in L.definitions for o in (owner_of(d.name),) if o !== nothing]
+        sort!(visible, by = first)
+        arities = Dict{String, Set{Int}}()
+        for (op, count, name) in L.arities
+            owner_of(name) === nothing || push!(get!(arities, op, Set{Int}()), count)
+        end
+        ordered = _RewriteRule[last(v) for v in visible]
+        called(d) = string(_raw_get(d.pattern, "op"))
+        by_operator = Dict(
+            op => filter(d -> !d.exact || called(d) == op, ordered)
+                for op in unique(called(d) for d in ordered if d.exact)
+        )
+        _Definitions(filter(d -> !d.exact, ordered), by_operator, arities)
+    end
+end
+
+# The declarations a `where` reads at `L`'s site (esm-spec §9.6.1).
+_where_shapes(L::_Lowering) = get(L.shape_envs, L.site[].declarations, _EMPTY_SHAPE_ENV)
+
+# `f()` with `L` at `site`, its previous site restored after.
+function _at_site(f, L::_Lowering, site::_Site)
+    previous = L.site[]
     L.site[] = site
+    out = f()
+    L.site[] = previous
     return out
 end
+_at_site(f, L::_Lowering, path::String) = _at_site(f, L, _site(L, path))
 
 """
     _rule_reference(rule, captured) -> node
@@ -786,8 +859,8 @@ end
 
 One pre-order (outermost-first) rewrite pass over `node` (esm-spec §9.6.3), a
 sharing-preserving [`_rewrite_json`](@ref) walk. At each object node the first
-rule in `L.match_rules` (highest `priority` first, ties by declaration order)
-whose `match` pattern matches the node AND whose `where` constraints hold
+definition in scope, in selection order ([`_selection_key`](@ref)), whose pattern
+matches the node AND whose `where` constraints hold
 fires; constraint filtering is part of match eligibility (§9.6.3 constraint 2).
 A firing writes a reference to the rule ([`_rule_reference`](@ref), constraint
 7), recorded in `L.depth` at depth `pass`, and the walk does not descend into
@@ -842,12 +915,13 @@ operand count, is `operator_arity_mismatch` at load. A name with no definition
 in scope is a placeholder, whatever its arity.
 """
 function _check_call_arity(node, L::_Lowering, scope::AbstractString)
-    (isempty(L.arities) && isempty(L.sub_arities)) && return nothing
+    arities = _definitions_in_scope(L).arities
+    isempty(arities) && return nothing
     _visit_json(node) do _, n
         _is_object(n) || return true
         op = _raw_get(n, "op")
         op isa AbstractString || return true
-        counts = _site_arities(L, String(op))
+        counts = get(arities, String(op), nothing)
         counts === nothing && return true
         _is_core_op(op) && return true
         args = _raw_get(n, "args")
@@ -863,32 +937,6 @@ function _check_call_arity(node, L::_Lowering, scope::AbstractString)
         )
     end
     return nothing
-end
-
-# The operand counts the definitions of `op` visible at `L`'s site take, or
-# `nothing` when none is.
-function _site_arities(L::_Lowering, op::String)
-    own = get(L.arities, op, nothing)
-    subs = get(L.sub_arities, op, nothing)
-    subs === nothing && return own
-    counts = own === nothing ? Set{Int}() : copy(own)
-    site = L.site[]
-    for (k, owners) in subs
-        any(p -> _path_within(site, p), owners) && push!(counts, k)
-    end
-    return isempty(counts) ? nothing : counts
-end
-
-# The registry entries a node's references reach, transitively through bodies.
-function _reached_definitions!(out::Set{String}, node, named::AbstractDict)
-    for r in _collect_apply_names!(String[], node)
-        r in out && continue
-        d = get(named, r, nothing)
-        d === nothing && continue
-        push!(out, r)
-        _reached_definitions!(out, _raw_get(d, "body"), named)
-    end
-    return out
 end
 
 """
@@ -973,31 +1021,16 @@ the defined operator `op` that take `n`'s operands, those whose `where` holds,
 the first in [`_selection_key`](@ref) order.
 """
 function _select_definition(L::_Lowering, n, op::String, bv::Union{Nothing, _BodyView})
-    best = nothing
-    bestb = nothing
-    for rule in L.match_rules
-        _visible_at_site(L, rule.name) || continue
+    scope = _definitions_in_scope(L)
+    calls = get(scope.by_operator, op, nothing)
+    for rule in (calls !== nothing && _only_op_args(n) ? calls : scope.rules)
         b = Dict{String, Any}()
         if _match_pattern(rule.pattern, n, rule.params, b, bv) &&
-                _where_satisfied(rule.where_clause, b, _where_shapes(L, rule.name), bv)
-            best, bestb = rule, b
-            break
+                _where_satisfied(rule.where_clause, b, _where_shapes(L), bv)
+            return (rule, b)
         end
     end
-    calls = isempty(op) ? nothing : get(L.call_rules, op, nothing)
-    if calls !== nothing && _only_op_args(n)
-        for rule in calls
-            _visible_at_site(L, rule.name) || continue
-            best !== nothing && _selection_key(best) < _selection_key(rule) && break
-            b = Dict{String, Any}()
-            if _match_pattern(rule.pattern, n, rule.params, b, bv) &&
-                    _where_satisfied(rule.where_clause, b, _where_shapes(L, rule.name), bv)
-                best, bestb = rule, b
-                break
-            end
-        end
-    end
-    return (best, bestb)
+    return (nothing, nothing)
 end
 
 """
@@ -1276,9 +1309,15 @@ end
 # entry writes ("" for the component's own).
 _written_subsystem(entry) = join(split(string(_raw_get(entry, "to")), '.')[2:(end - 1)], '.')
 
-# The subsystem of `comp` at the dotted `path`.
-_subsystem_at(comp, path::String) =
-    foldl((node, k) -> _raw_get(_raw_get(node, "subsystems"), k), split(path, '.'); init = comp)
+# The static shape environment of `comp` ("") and of each subsystem, by path.
+function _shape_envs(comp, path::String = "", out = Dict{String, Dict{String, Vector{String}}}())
+    out[path] = _component_shape_env(comp)
+    subs = _raw_get(comp, "subsystems")
+    for (k, sub) in pairs(_is_object(subs) ? subs : Dict{String, Any}())
+        _is_object(sub) && _shape_envs(sub, isempty(path) ? string(k) : "$path.$(k)", out)
+    end
+    return out
+end
 
 _site_label(path::String, k) = isempty(path) ? string(k) : "subsystems.$path.$(k)"
 
@@ -1291,7 +1330,8 @@ function _mark_subsystem_owned!(comp, L::_Lowering)
     isempty(L.owners) && return comp
     block = _raw_get(comp, "operators")
     _is_object(block) || return comp
-    for n in keys(L.owners)
+    for (n, paths) in L.owners
+        "" in paths && continue
         d = _raw_get(block, n)
         (_is_object(d) && !_is_reference_only(d)) || continue
         if _raw_get(d, "match") !== nothing
@@ -1307,7 +1347,7 @@ function _mark_subsystem_owned!(comp, L::_Lowering)
 end
 
 """
-    _hoist_mounted_templates!(comp, cname) -> (owners, renames)
+    _hoist_mounted_templates!(comp, cname) -> (owners, renames, mounted)
 
 Merge into the component `comp`'s `operators` block the definitions its
 subsystems carry on their own blocks. A model mounted as a subsystem (esm-spec
@@ -1328,16 +1368,19 @@ at its call site (esm-spec §9.6.4 rule 1). So a leaf mounted twice brings two
 identical blocks, which keep one definition. References follow the renames of
 the owner they name (`_rename_subsystem_refs!`).
 
-Returns the merged entries only subsystems own, each with its owner paths, and
-the renames in force at each subsystem path. Definitions are component-local
+Returns the merged entries subsystems own, each with its owner paths ("" when
+`comp` owns it too), the renames in force at each subsystem path, and the paths of
+the subsystems whose block a mount left. Definitions are component-local
 (esm-spec §9.6.3 constraint 4): such an entry resolves a call, fires as a
 `match` rule, and counts for an arity (§9.6.12), only at a site within one of
 its owners, never at `comp`'s own sites.
 """
 function _hoist_mounted_templates!(comp::AbstractDict, cname::String)
     mounts = Tuple{String, Any}[]          # (subsystem path, subsystem)
+    delete!(comp, _MOUNTED_KEY)
     _collect_mounted_blocks!(mounts, comp, "")
-    isempty(mounts) && return Dict{String, Vector{String}}(), _RegistryRenames()
+    mounted = Set{String}(path for (path, sub) in mounts if haskey(sub, _MOUNTED_KEY))
+    isempty(mounts) && return Dict{String, Vector{String}}(), _RegistryRenames(), mounted
     newblock, renames, owners = _merge_mounted_blocks(_raw_get(comp, "operators"), cname, mounts)
     rn = renames[""]
     _rename_fields!(comp, rn)
@@ -1345,9 +1388,10 @@ function _hoist_mounted_templates!(comp::AbstractDict, cname::String)
     _rename_subsystem_refs!(comp, renames, in_force, rn, "")
     for (_, sub) in mounts
         delete!(sub, "operators")
+        delete!(sub, _MOUNTED_KEY)
     end
     comp["operators"] = newblock
-    return owners, in_force
+    return owners, in_force, mounted
 end
 
 # Per owner path ("": the component itself), old name => merged name.
@@ -1392,8 +1436,8 @@ path (`resolve_subsystem_refs!`): the component `cname`'s registry `own` (raw,
 or `nothing`) and that of each raw subsystem of `mounts` (`(path, subsystem)`,
 still carrying its `operators`) merged by flatten's rule. The caller applies
 `renames` to the references. `own`'s `match` rules are kept, ahead of the merged
-entries. `owners` maps each merged entry no entry of `own` became to the paths of
-the subsystems that brought it.
+entries. `owners` maps each merged entry a subsystem brought to the paths of those
+that did, after "" when an entry of `own` became it too.
 """
 # `decl` carrying its `defines` (inferred under `name` when absent).
 function _with_defines(name::String, decl)
@@ -1437,8 +1481,7 @@ function _merge_mounted_blocks(own, cname::String, mounts)
         rm = get(rename, path, nothing)
         for (n, _) in pairs(_raw_get(sub, "operators"))
             nn = rm === nothing ? string(n) : get(rm, string(n), string(n))
-            nn in own_names && continue
-            ps = get!(owners, nn, String[])
+            ps = get!(() -> nn in own_names ? [""] : String[], owners, nn)
             path in ps || push!(ps, path)
         end
     end
@@ -1454,6 +1497,10 @@ function _merge_mounted_blocks(own, cname::String, mounts)
     renames[""] = rn === nothing ? Dict{String, String}() : rn
     return newblock, renames, owners
 end
+
+# The private key a component mounted from a file carries, beside the `operators`
+# block its registry left there, until the component that mounts it is lowered.
+const _MOUNTED_KEY = "__esm_mounted"
 
 # The subsystems below `node` that carry a block, at any depth, with their
 # paths, each before those below it.
@@ -1583,7 +1630,7 @@ function _lower_expression_templates_kept(raw_data)
         comp = compraw::OrderedDict{String, Any}
         # A model mounted as a subsystem keeps its references and brings its
         # template definitions; they join this component's registry here.
-        owners, renames = _hoist_mounted_templates!(comp, cname)
+        owners, renames, mounted = _hoist_mounted_templates!(comp, cname)
         if !haskey(by_name, cname)
             for (_, entry, tr, receiver) in _variable_map_transforms(root)
                 receiver == cname || continue
@@ -1591,19 +1638,14 @@ function _lower_expression_templates_kept(raw_data)
                 rn === nothing || isempty(rn) || (entry["transform"] = _rename_apply_refs(tr, rn))
             end
         end
-        # Static shape environment for `where` constraint evaluation
-        # (esm-spec §9.6.1): declared variable shapes only.
-        shape_env = _component_shape_env(comp)
         tplraw = get(comp, "operators", nothing)
         # `named`       — every template keyed by name, consulted by
         #                 `apply_expression_template` (order-independent).
-        # `match_rules` — the auto-applied `match` rules, in template
+        # `definitions` — the `match` rules and callable definitions, in
         #                 DECLARATION order (esm-spec §9.6.3).
         named = Dict{String, Any}()
-        match_rules = _RewriteRule[]
-        call_rules = Dict{String, Vector{_RewriteRule}}()
-        arities = Dict{String, Set{Int}}()
-        sub_arities = Dict{String, Vector{Tuple{Int, Vector{String}}}}()
+        definitions = _RewriteRule[]
+        arities = Tuple{String, Int, String}[]
         if _is_object(tplraw)
             # `root` is order-preserving (`_to_ordered`), so this map's key
             # order IS the authored declaration order — the `match`-rule
@@ -1640,16 +1682,11 @@ function _lower_expression_templates_kept(raw_data)
                     # reached only through an explicit reference (§9.6.1)
                 elseif m === nothing || (rop !== nothing && !_is_core_op(rop))
                     op, operands = m === nothing ? (defines, td.params) : (rop, _raw_get(m, "args"))
-                    k = operands === nothing ? 0 : length(operands)
-                    if haskey(owners, tname)
-                        push!(get!(sub_arities, op, Tuple{Int, Vector{String}}[]), (k, owners[tname]))
-                    else
-                        push!(get!(arities, op, Set{Int}()), k)
-                    end
+                    push!(arities, (op, operands === nothing ? 0 : length(operands), tname))
                 end
                 if m === nothing && !refonly && !_is_core_op(defines) && defines != APPLY_EXPRESSION_TEMPLATE_OP
                     push!(
-                        get!(call_rules, defines, _RewriteRule[]),
+                        definitions,
                         _RewriteRule(
                             tname,
                             OrderedDict{String, Any}("op" => defines, "args" => Any[td.params...]),
@@ -1670,7 +1707,7 @@ function _lower_expression_templates_kept(raw_data)
                         "$compkind.$cname", tname
                     )
                     push!(
-                        match_rules,
+                        definitions,
                         _RewriteRule(
                             tname, m, Set{String}(td.params), String[td.params...], td.body,
                             _rule_priority(decl), decl_index, where_c, false
@@ -1678,23 +1715,12 @@ function _lower_expression_templates_kept(raw_data)
                     )
                 end
             end
-            # Deterministic selection order (esm-spec §9.6.3): highest
-            # `priority` first, then a definition with a `where` before one
-            # without (esm 2.4.0), then declaration order (earliest wins).
-            # `_select_definition` takes the FIRST eligible definition.
-            sort!(match_rules, by = _selection_key)
-            for v in values(call_rules)
-                sort!(v, by = _selection_key)
-            end
         end
         cscope = "$compkind.$cname"
         L = _Lowering(
-            named, match_rules, call_rules, arities, owners, sub_arities, Ref(""),
-            shape_env,
-            Dict(
-                p => _component_shape_env(_subsystem_at(comp, p))
-                    for ps in values(owners) for p in ps
-            ),
+            named, definitions, arities, owners, mounted, Ref(_Site("", "")),
+            Dict{String, _Definitions}(), _shape_envs(comp),
+            any(d -> d.where_clause !== nothing, definitions),
             enums, cscope,
             IdDict{Any, Int}()
         )
@@ -1703,10 +1729,10 @@ function _lower_expression_templates_kept(raw_data)
         # to its rule (constraint 7); references are leaves for matching and
         # the walk descends into their bindings (§9.6.4 rule 4).
         for (holder, k, path) in _component_sites(comp)
-            L.site[] = path
-            holder[k], _ = _rewrite_to_fixpoint(holder[k], L, "$cscope.$(_site_label(path, k))")
+            holder[k], _ = _at_site(L, path) do
+                _rewrite_to_fixpoint(holder[k], L, "$cscope.$(_site_label(path, k))")
+            end
         end
-        L.site[] = ""
         push!(lowerings, (comp, L, Any[]))
         haskey(by_name, cname) || (by_name[cname] = length(lowerings))
     end
@@ -1732,7 +1758,7 @@ function _lower_expression_templates_kept(raw_data)
     # `expression_templates` block is RETAINED — the registry emit
     # materializes (§9.6.4 rule 5) and Expand consumes (§9.6.4 rule 2).
     for (comp, L, transforms) in lowerings
-        _apply_rule3!(comp, L, transforms)
+        instances = _apply_rule3!(comp, L, transforms)
         # Call-site checks on surviving references (§9.6.9): unknown name /
         # bindings mismatch, against the registry as rule 3 left it.
         for k in collect(keys(comp))
@@ -1744,23 +1770,20 @@ function _lower_expression_templates_kept(raw_data)
         end
         # esm-spec §9.6.12 "Arity": surviving calls in the component, in the
         # transforms it receives, and in the bodies its references reach.
-        if !isempty(L.arities) || !isempty(L.sub_arities)
-            reached = Set{String}()
+        if !isempty(L.arities)
             for (holder, k, path) in _component_sites(comp)
-                L.site[] = path
-                _check_call_arity(holder[k], L, "$(L.scope).$(_site_label(path, k))")
-                _reached_definitions!(reached, holder[k], L.named)
+                _at_site(L, path) do
+                    _check_call_arity(holder[k], L, "$(L.scope).$(_site_label(path, k))")
+                end
             end
-            L.site[] = ""
             for entry in transforms
                 _at_site(L, _written_subsystem(entry)) do
                     _check_call_arity(entry["transform"], L, "$(L.scope) coupling transform")
                 end
-                _reached_definitions!(reached, entry["transform"], L.named)
             end
-            for r in sort!(collect(reached))
-                _at_site(L, _owner_site(L, r)) do
-                    _check_call_arity(_raw_get(L.named[r], "body"), L, "$(L.scope).operators.$r")
+            for r in sort(instances, by = r -> r.name)
+                _at_site(L, r.site) do
+                    _check_call_arity(r.body, L, "$(L.scope).operators.$(r.name)")
                 end
             end
         end

@@ -70,6 +70,7 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
     @testset "load errors by code" begin
         for (dir, fix, errf) in [
                 ("operator_arity_mismatch", "fixture.esm", "error.json"),
+                ("operator_arity_mismatch", "body_used_in_subsystem.esm", "error.json"),
                 ("operator_defines_core_op", "fixture.esm", "error.json"),
                 ("operator_defines_core_op", "explicit_defines.esm", "error_explicit_defines.json"),
                 # An esm 2.5.0 definition of `gamma`, a core op from 2.6.0.

@@ -62,6 +62,7 @@ pub(crate) fn mounted_registries<'a>(
                 comp.shift_remove("operators");
             } else {
                 comp.insert("operators".to_string(), Value::Object(keep));
+                comp.insert(MOUNTED_KEY.to_string(), mounted_mark());
             }
         }
     }
@@ -131,11 +132,7 @@ fn rename_subsystem_refs(
         let Value::Object(sub) = sub else {
             continue;
         };
-        let path = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}.{name}")
-        };
+        let path = join_path(prefix, name);
         let mut rn = inherited.clone();
         rn.extend(
             renames
@@ -172,11 +169,27 @@ pub(crate) fn with_defines(name: &str, decl: &Value) -> Value {
     }
 }
 
-/// Per merged registry entry, the owner paths that carry it: `""` for the
-/// mounting component itself, `Sub` or `Sub.Inner` for a subsystem below it.
-/// An entry with no record (no subsystem block was merged) is the
-/// component's own.
-pub(crate) type Owners = HashMap<String, Vec<String>>;
+/// The dotted subsystem path `name` below `prefix` (`""`: the component).
+pub(super) fn join_path(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
+
+/// Who owns the registry entries a merge brought from subsystems.
+#[derive(Default)]
+pub(super) struct Owners {
+    /// Per merged registry entry, the owner paths that carry it: `""` for the
+    /// mounting component itself, `Sub` or `Sub.Inner` for a subsystem below it.
+    /// An entry with no record (no subsystem block was merged) is the
+    /// component's own.
+    pub(super) paths: HashMap<String, Vec<String>>,
+    /// The owner paths a mount left. That component's own file has applied its
+    /// definitions already (esm-spec §4.7).
+    pub(super) mounted: Vec<String>,
+}
 
 /// Merge into the component `comp`'s `operators` block the definitions its
 /// subsystems carry (esm-spec §9.6.4 rule 1): those a model mounted as a
@@ -205,6 +218,7 @@ pub(super) fn hoist_mounted_templates(
     comp: &mut Map<String, Value>,
     cname: &str,
 ) -> (Owners, Renames) {
+    comp.shift_remove(MOUNTED_KEY);
     let mut mounts: Vec<Vec<String>> = Vec::new();
     collect_mounted_blocks(comp, &[], &mut mounts);
     if mounts.is_empty() {
@@ -250,13 +264,13 @@ pub(super) fn hoist_mounted_templates(
     let (merged, rename) = merge_registry(&blocks, &rule_names);
     // The owners of each merged entry, under its merged name: `""` for
     // `comp` itself, the subsystem path below `comp` for a mounted block.
-    let mut owners = Owners::new();
+    let mut owners = Owners::default();
     for (path, block) in &blocks {
         let rm = rename.get(path);
         let owner = if path == &own_path { "" } else { path.as_str() };
         for n in block.keys() {
             let key = rm.and_then(|m| m.get(n)).unwrap_or(n);
-            let os = owners.entry(key.clone()).or_default();
+            let os = owners.paths.entry(key.clone()).or_default();
             if !os.iter().any(|o| o == owner) {
                 os.push(owner.to_string());
             }
@@ -287,9 +301,14 @@ pub(super) fn hoist_mounted_templates(
     rename_subsystem_refs(comp, &rename, &own_renames, "", &mut in_force);
     in_force.insert(String::new(), own_renames);
     for path in &mounts {
-        subsystem_at_mut(comp, path)
-            .expect("collected mount point")
-            .shift_remove("operators");
+        let sub = subsystem_at_mut(comp, path).expect("collected mount point");
+        sub.shift_remove("operators");
+        if sub
+            .shift_remove(MOUNTED_KEY)
+            .is_some_and(|v| is_mounted_mark(&v))
+        {
+            owners.mounted.push(path.join("."));
+        }
     }
     comp.insert("operators".to_string(), Value::Object(newblock));
     (owners, in_force)

@@ -128,6 +128,7 @@ def test_calls_resolve_to_references_by_operator_name():
     "case,fixture,error",
     [
         ("operator_arity_mismatch", "fixture.esm", "error.json"),
+        ("operator_arity_mismatch", "body_used_in_subsystem.esm", "error.json"),
         ("operator_defines_core_op", "fixture.esm", "error.json"),
         ("operator_defines_core_op", "explicit_defines.esm", "error_explicit_defines.json"),
         ("operator_defines_core_op", "pre_2_6_gamma.esm", "error_pre_2_6_gamma.json"),

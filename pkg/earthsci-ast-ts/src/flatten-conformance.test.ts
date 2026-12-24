@@ -25,6 +25,7 @@
  * value with every number in its canonical kind (§5.5.3.1): see
  * {@link canonicalJson}.
  */
+import path from 'node:path'
 import { checkCover, type WrittenRegion } from './region-cover.js'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -39,7 +40,15 @@ import {
 } from './flatten.js'
 import { updateRules } from './classification.js'
 import { EsmDiagnosticError } from './errors.js'
-import { canonicalJson, loadMountedFixture, numberKinds, readFixture } from './test-helpers.js'
+import { loadString } from './parse.js'
+import { emitDocument } from './template-imports.js'
+import {
+  canonicalJson,
+  fixturesDir,
+  loadMountedFixture,
+  numberKinds,
+  readFixture,
+} from './test-helpers.js'
 import type {
   AffectEquation,
   ContinuousEvent,
@@ -254,8 +263,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // that an `operator_compose` merges, and six for transforms that alone use a
     // definition of the component they feed; plus five for definitions written
     // per element that an `operator_compose` adds, and seven for the
-    // `operator_imports` of an inline subsystem.
-    expect(corpus.cases.length).toBe(109)
+    // `operator_imports` of an inline subsystem; plus twelve for a subsystem
+    // whose definitions stand beside those of the component around it.
+    expect(corpus.cases.length).toBe(121)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -280,6 +290,27 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // definition its mounted receiver does not have (esm-spec §10.4).
     expect(corpus.refusals.length).toBe(34)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
+  })
+
+  // esm-spec §9.6.4 rules 3 and 5: a definition rewritten in two scopes has two
+  // entries in the emitted document, which loads to the same system.
+  // `emitDocument` leaves a `{ref}` as it is.
+  const scoped = corpus.cases
+    .map((c) => c.fixture)
+    .filter((f) => f.includes('/subsystem_scope/') && !f.includes('mounted'))
+  it.each(scoped)('the emitted form of %s keeps the scopes of its definitions', (fixture) => {
+    const basePath = path.dirname(fixturesDir(...fixture.split('/')))
+    const emitted = emitDocument(JSON.parse(readFixture(fixture)), basePath)
+    expect(JSON.stringify(emitted)).not.toContain('__esm')
+    expect(emitDocument(emitted, basePath)).toEqual(emitted)
+    const reloaded = loadString(JSON.stringify(emitted), { basePath })
+    expect(flatten(reloaded)).toEqual(flatten(loadMountedFixture(fixture)))
+  })
+
+  it('refuses the key the loader puts on a mounted component', () => {
+    const document = JSON.parse(readFixture(scoped[0]!))
+    document.models.A.subsystems.S.__esm_mounted = true
+    expect(() => loadString(JSON.stringify(document))).toThrow('Schema validation')
   })
 
   describe.each(corpus.cases.map((c) => [c.id, c] as const))('%s', (_id, expected) => {

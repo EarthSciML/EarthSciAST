@@ -29,6 +29,12 @@ structure Rule where
   referenceOnly : Bool := false
   constraints : Option Json := none
   priority : Int := 0
+  /-- How many `{ref}` mounts lie between the component that owns the definition
+  and the site. A mounted component's own rules fire in its own file, before
+  those of the component that mounts it (§4.7). -/
+  mounts : Nat := 0
+  /-- How many subsystem levels outward from the site its owner is. -/
+  distance : Nat := 0
   deriving Repr
 
 /-- Eligibility includes structural matching, call arity and `where`. The
@@ -81,11 +87,14 @@ def loopNames (fields : List (String × Json)) : List String :=
   let integral := ((field? fields "int_var").bind asString).toList
   outputs ++ ranges ++ integral
 
-/-- The only strict improvements in the priority/constraint comparison.
-Equal candidates keep the earlier declaration. -/
+/-- The selection order of §9.6.3 constraint 2: fewer mounts, then higher
+priority, then the nearer owner, then a definition carrying a `where`. Equal
+candidates keep the earlier declaration. -/
 def outranks (candidate incumbent : Rule) : Bool :=
-  decide (candidate.priority > incumbent.priority) ||
-    (candidate.priority == incumbent.priority && candidate.constraints.isSome && !incumbent.constraints.isSome)
+  decide (candidate.mounts < incumbent.mounts ∨ candidate.mounts = incumbent.mounts ∧
+    (candidate.priority > incumbent.priority ∨ candidate.priority = incumbent.priority ∧
+      (candidate.distance < incumbent.distance ∨ candidate.distance = incumbent.distance ∧
+        (candidate.constraints.isSome = true ∧ incumbent.constraints.isSome = false))))
 
 private def consider (matcher : MatchRule) (shadowed : List String) (term : Json)
     (best : Option (Rule × Bindings)) (candidate : Rule) : Option (Rule × Bindings) :=
@@ -110,18 +119,136 @@ theorem select_ignores_ineligible (matcher : MatchRule) (shadowed : List String)
     simp only [List.cons_append, select, List.foldl_cons, consider, ineligible rule (by simp)]
     exact ih (fun entry member => ineligible entry (List.mem_cons_of_mem _ member))
 
-/-- At equal priority, equally scoped eligible rules keep declaration order. -/
-theorem select_declaration_tie (matcher : MatchRule) (shadowed : List String) (term : Json)
+/-- Eligible rules of one owner with the same priority and the same presence of a
+`where` keep declaration order. -/
+theorem select_declaration_tie_same_owner (matcher : MatchRule) (shadowed : List String) (term : Json)
     (first second : Rule) (firstCapture secondCapture : Bindings)
     (firstMatches : matcher shadowed first term = some firstCapture)
     (secondMatches : matcher shadowed second term = some secondCapture)
+    (mounts : first.mounts = second.mounts) (distance : first.distance = second.distance)
     (priority : first.priority = second.priority) (scope : first.constraints.isSome = second.constraints.isSome) :
     select [first, second] matcher shadowed term = some (first, firstCapture) := by
   have notBetter : outranks second first = false := by
-    unfold outranks
-    rw [priority, scope]
-    cases second.constraints.isSome <;> simp
+    simp only [outranks, mounts, distance, priority, scope]
+    cases second.constraints <;> simp
   simp [select, consider, firstMatches, secondMatches, notBetter]
+
+/-- A rule that outranks every other eligible one is selected wherever it stands
+in the declaration sequence. -/
+theorem select_of_outranks (matcher : MatchRule) (shadowed : List String) (term : Json)
+    (winner other : Rule) (winnerCapture otherCapture : Bindings)
+    (winnerMatches : matcher shadowed winner term = some winnerCapture)
+    (otherMatches : matcher shadowed other term = some otherCapture)
+    (better : outranks winner other = true) (notWorse : outranks other winner = false) :
+    select [winner, other] matcher shadowed term = some (winner, winnerCapture) ∧
+      select [other, winner] matcher shadowed term = some (winner, winnerCapture) := by
+  simp [select, consider, winnerMatches, otherMatches, better, notWorse]
+
+/-- At equal priority the definition whose owner is nearer to the site wins,
+whichever is declared first and whichever carries a `where`. -/
+theorem select_nearest_owner (matcher : MatchRule) (shadowed : List String) (term : Json)
+    (near far : Rule) (nearCapture farCapture : Bindings)
+    (nearMatches : matcher shadowed near term = some nearCapture)
+    (farMatches : matcher shadowed far term = some farCapture)
+    (mounts : near.mounts = far.mounts) (priority : near.priority = far.priority)
+    (nearer : near.distance < far.distance) :
+    select [near, far] matcher shadowed term = some (near, nearCapture) ∧
+      select [far, near] matcher shadowed term = some (near, nearCapture) := by
+  refine select_of_outranks matcher shadowed term near far _ _ nearMatches farMatches ?_ ?_ <;>
+    simp only [outranks, decide_eq_true_eq, decide_eq_false_iff_not] <;> omega
+
+/-- The higher priority wins at any distance: an enclosing component's
+definition can override a subsystem's own. -/
+theorem select_higher_priority (matcher : MatchRule) (shadowed : List String) (term : Json)
+    (high low : Rule) (highCapture lowCapture : Bindings)
+    (highMatches : matcher shadowed high term = some highCapture)
+    (lowMatches : matcher shadowed low term = some lowCapture)
+    (mounts : high.mounts = low.mounts) (higher : high.priority > low.priority) :
+    select [high, low] matcher shadowed term = some (high, highCapture) ∧
+      select [low, high] matcher shadowed term = some (high, highCapture) := by
+  refine select_of_outranks matcher shadowed term high low _ _ highMatches lowMatches ?_ ?_ <;>
+    simp only [outranks, decide_eq_true_eq, decide_eq_false_iff_not] <;> omega
+
+/-- `outranks` is a strict weak order: what does not beat `b` does not beat what
+`b` does not beat. -/
+private theorem not_outranks_trans (a b c : Rule) (ab : outranks a b = false) (bc : outranks b c = false) :
+    outranks a c = false := by
+  simp only [outranks, decide_eq_false_iff_not] at *
+  cases ha : a.constraints.isSome <;> cases hb : b.constraints.isSome <;>
+    cases hc : c.constraints.isSome <;> simp only [ha, hb, hc] at ab bc ⊢ <;> simp at ab bc ⊢ <;> omega
+
+private theorem outranks_chain (a b c : Rule) (ab : outranks a b = true) (ac : outranks a c = false) :
+    outranks b c = false := by
+  refine not_outranks_trans b a c ?_ ac
+  simp only [outranks, decide_eq_true_eq, decide_eq_false_iff_not] at *
+  cases ha : a.constraints.isSome <;> cases hb : b.constraints.isSome <;>
+    simp only [ha, hb] at ab ⊢ <;> simp at ab ⊢ <;> omega
+
+private theorem fold_unbeaten (matcher : MatchRule) (shadowed : List String) (term : Json)
+    (rules : List Rule) (best : Option (Rule × Bindings)) (winner : Rule) (capture : Bindings)
+    (selected : rules.foldl (consider matcher shadowed term) best = some (winner, capture)) :
+    (∀ incumbent bindings, best = some (incumbent, bindings) → outranks incumbent winner = false) ∧
+      ∀ rule ∈ rules, matcher shadowed rule term ≠ none → outranks rule winner = false := by
+  have irrefl (rule : Rule) : outranks rule rule = false := by
+    simp only [outranks]
+    cases rule.constraints <;> simp
+  induction rules generalizing best with
+  | nil =>
+    simp only [List.foldl_nil] at selected
+    subst selected
+    refine ⟨fun incumbent bindings same => ?_, by simp⟩
+    cases same
+    exact irrefl _
+  | cons rule rest ih =>
+    simp only [List.foldl_cons] at selected
+    have later := ih _ selected
+    cases matched : matcher shadowed rule term with
+    | none =>
+      simp only [consider, matched] at later
+      refine ⟨later.1, fun entry member eligible => ?_⟩
+      rcases List.mem_cons.mp member with same | member
+      · subst same
+        exact absurd matched eligible
+      · exact later.2 entry member eligible
+    | some captured =>
+      cases best with
+      | none =>
+        simp only [consider, matched] at later
+        refine ⟨by simp, fun entry member eligible => ?_⟩
+        rcases List.mem_cons.mp member with same | member
+        · subst same
+          exact later.1 _ _ rfl
+        · exact later.2 entry member eligible
+      | some incumbent =>
+        obtain ⟨incumbent, bindings⟩ := incumbent
+        cases better : outranks rule incumbent with
+        | true =>
+          simp only [consider, matched, better, ite_true] at later
+          have ruleLoses := later.1 _ _ rfl
+          refine ⟨fun entry captures same => ?_, fun entry member eligible => ?_⟩
+          · cases same
+            exact outranks_chain _ _ _ better ruleLoses
+          · rcases List.mem_cons.mp member with same | member
+            · subst same
+              exact ruleLoses
+            · exact later.2 entry member eligible
+        | false =>
+          simp only [consider, matched, better] at later
+          have incumbentLoses := later.1 _ _ rfl
+          refine ⟨fun entry captures same => ?_, fun entry member eligible => ?_⟩
+          · cases same
+            exact incumbentLoses
+          · rcases List.mem_cons.mp member with same | member
+            · subst same
+              exact not_outranks_trans _ _ _ better incumbentLoses
+            · exact later.2 entry member eligible
+
+/-- No eligible rule outranks the selected one, in any declaration sequence. -/
+theorem select_unbeaten (matcher : MatchRule) (shadowed : List String) (term : Json)
+    (rules : List Rule) (winner : Rule) (capture : Bindings)
+    (selected : select rules matcher shadowed term = some (winner, capture)) :
+    ∀ rule ∈ rules, matcher shadowed rule term ≠ none → outranks rule winner = false :=
+  (fold_unbeaten matcher shadowed term rules none winner capture selected).2
 
 private def pointer (path : Path) : String :=
   String.join (path.map fun part => "/" ++ ((part.replace "~" "~0").replace "/" "~1"))

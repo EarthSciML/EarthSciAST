@@ -1,0 +1,261 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "three_levels",
+    "description": "esm-spec \u00a79.6.3 constraint 2, three levels deep. `tw` is defined at every level, `half` in A and S, the rule for `sin` in A only, and `f`, which calls `tw`, in A only. u is 2F + F/2 + 11F + (F + 2F) in A, 5F + F/4 + 11F + (F + 5F) in A.S, and 7F + F/4 + 11F + (F + 7F) in A.S.T."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "tw",
+                "args": [
+                  "F"
+                ]
+              },
+              {
+                "op": "half",
+                "args": [
+                  "F"
+                ]
+              },
+              {
+                "op": "sin",
+                "args": [
+                  "F"
+                ]
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "f",
+                "bindings": {
+                  "x": "F"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        },
+        "half": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "/",
+            "args": [
+              "x",
+              2
+            ]
+          }
+        },
+        "r": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "sin",
+            "args": [
+              "x"
+            ]
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              11,
+              "x"
+            ]
+          }
+        },
+        "f": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "x",
+              {
+                "op": "tw",
+                "args": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "+",
+                "args": [
+                  {
+                    "op": "tw",
+                    "args": [
+                      "F"
+                    ]
+                  },
+                  {
+                    "op": "half",
+                    "args": [
+                      "F"
+                    ]
+                  },
+                  {
+                    "op": "sin",
+                    "args": [
+                      "F"
+                    ]
+                  },
+                  {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "f",
+                    "bindings": {
+                      "x": "F"
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "tw": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            },
+            "half": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "/",
+                "args": [
+                  "x",
+                  4
+                ]
+              }
+            }
+          },
+          "subsystems": {
+            "T": {
+              "variables": {
+                "F": {
+                  "type": "parameter",
+                  "units": "1",
+                  "default": 3.0
+                },
+                "u": {
+                  "type": "unknown",
+                  "units": "1"
+                }
+              },
+              "equations": [
+                {
+                  "lhs": "u",
+                  "rhs": {
+                    "op": "+",
+                    "args": [
+                      {
+                        "op": "tw",
+                        "args": [
+                          "F"
+                        ]
+                      },
+                      {
+                        "op": "half",
+                        "args": [
+                          "F"
+                        ]
+                      },
+                      {
+                        "op": "sin",
+                        "args": [
+                          "F"
+                        ]
+                      },
+                      {
+                        "op": "apply_operator",
+                        "args": [],
+                        "name": "f",
+                        "bindings": {
+                          "x": "F"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "operators": {
+                "tw": {
+                  "params": [
+                    "x"
+                  ],
+                  "body": {
+                    "op": "*",
+                    "args": [
+                      7,
+                      "x"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

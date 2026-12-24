@@ -1178,10 +1178,10 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: carrying out the ruling of 2026-12-23 that an inline subsystem's imports are resolved like a component's
 - Problem: Model `A` defines `tw(x)` as `2*x`. Its inline subsystem `S` defines `tw(x)` as `5*x` and calls `tw(F)`. Both are in scope in `S`. §9.6.3 selects by `priority`, then `where`, then declaration order, and does not order the definitions of an enclosing component against those of a subsystem.
-- What the bindings do: all five put the component's definitions first, so `S` gets `2*F`, and `S` cannot override a definition of `A` without a higher `priority`. Lean puts the subsystem's first, so `S` gets `5*F`; and it lets a definition of `S` hide the definition of `A` with the same name whatever the priorities.
+- What the bindings do: Python, Go and Julia, run on it, give `5*F` when `S` applies `tw` by name (`apply_operator`), and `2*F` when it writes the operator, `{"op": "tw"}`, or when both levels write a `match` rule. Rust and TypeScript also select the component's rule first. In that form `S` cannot override a definition of `A` without a higher `priority`. Lean gives `5*F` in every form, and also when `A`'s definition has a higher `priority`.
 - Readings: (a) the component's come first; (b) the subsystem's come first at equal `priority`; (c) as (b), and a definition of the subsystem also hides one of the same name around it.
 - Recommendation: (b). The nearer definition is the one its author sees, and `priority` keeps its meaning. It changes the value of a document that defines one operator at both levels.
-- Ruling:
+- Ruling: Ruled 2026-12-23: reading (b). At equal `priority` the nearest owner's definition is selected, at every depth and before a `where` is compared. A higher `priority` on a definition of an enclosing component still wins, and a definition of the subsystem with the same name does not hide it. A reference by name has no `priority` to compare and names the nearest definition of that name. Clause `spec.9.6.3.nearest-owner-selected`; fixtures `tests/conformance/expression_templates/subsystem_scope/`. `P-rewrite-declaration-order-tie` is superseded by `P-rewrite-declaration-order-tie-same-owner` and `P-rewrite-nearest-owner`.
 
 ## Q-179 esm-spec.md §9.6.1, §9.6.3 constraint 4: with whose declarations and rules is a component's own definition read inside its inline subsystem?
 - Clauses: `spec.9.7.2.inline-subsystem-imports`
@@ -1191,4 +1191,14 @@ with a pending question among its own clauses.
 - What the bindings do: all five read `A`'s declarations and `A`'s rules in both cases. So in (1) the rule does not fire unless `A` also declares a `u` over `cells`, and fires on an unshaped `S.u` if it does; in (2) `measure` stays, and the build refuses it. Lean reads `S`'s in both cases, so the rule fires and `measure` is rewritten.
 - Readings: (a) those of the component that owns the definition; (b) those in scope where the call stands.
 - Recommendation: (b) for (1), because the name `u` in the matched node is `S`'s variable, as in every other reading of a name. Either for (2); (b) agrees with an expansion written out by hand.
+- Ruling: Ruled 2026-12-23: reading (b) for both. The `where` of an enclosing component's definition reads the declarations in scope where the node stands, and its body is rewritten with the definitions in scope where it is used: the subsystem's, then those of the components around it, in the order of Q-178. One definition used in two scopes can have two rewritten bodies. A component mounted by `{ref}` keeps §4.7 and §9.7.10: its own definitions were applied in its own file, so they take no part in the body of a definition of the component that mounts it (Q-180). Clause `spec.9.6.3.outer-definition-read-where-used`; fixtures `where_declarations`, `definition_body`, `two_bodies` and `mounted_component` in `tests/conformance/expression_templates/subsystem_scope/`.
+
+## Q-180 esm-spec.md §4.7, §9.6.3 constraint 4: which definitions rewrite the body of a mounting component's definition used in a mounted component?
+- Clauses: `spec.9.6.3.outer-definition-read-where-used`
+- Phase: 5
+- Found by: carrying out the ruling of Q-179
+- Problem: Model `A` has a rule for `probe(x)` whose body calls `tw(x)`, and defines `tw(x)` as `2*x`. The component `L`, mounted in `A` by `{ref}`, defines `tw(x)` as `5*x` and calls `probe(F)`. Q-179 resolves the calls in the body with the definitions in scope where it is used, the nearest first, which gives `5*F`. §4.7 lowers `L` in its own file, before `A`'s rules, so its definitions have been applied when `probe` is rewritten, which gives `2*F`.
+- What the bindings do: all five and Lean give `2*F`, as they did before Q-179. An inline subsystem in the place of `L` gives `5*F`.
+- Readings: (a) §4.7: the mounted component's definitions take no part, so `2*F`; (b) Q-179 without the exception, so `5*F`.
+- Recommendation: (a). A mounted file is lowered once, in its own scope, and what a mounting document adds does not depend on the names its operators have.
 - Ruling:

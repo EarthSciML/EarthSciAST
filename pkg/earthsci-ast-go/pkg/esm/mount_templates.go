@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"crypto/rand"
 	"maps"
 	"sort"
 	"strconv"
@@ -225,9 +226,26 @@ func mountedRegistries(view map[string]any, received *receivedTransforms) {
 				delete(comp, "operators")
 			} else {
 				comp["operators"] = keep
+				comp[mountedKey] = mountedMark
 			}
 		}
 	}
+}
+
+// mountedKey is the private key a component mounted from a file carries, beside
+// the `operators` block its registry left there, until the component that mounts
+// it is lowered.
+const mountedKey = "__esm_mounted"
+
+// mountedMark is the value of a mountedKey this process wrote, so that an
+// authored key fails the schema check as any unknown one does.
+var mountedMark = rand.Text()
+
+// withoutMountedKeys is JSON text without the marks this process wrote, for the
+// schema check. encoding/json writes a component's keys sorted, so `operators`
+// always follows the mark.
+func withoutMountedKeys(jsonStr string) string {
+	return strings.ReplaceAll(jsonStr, `"`+mountedKey+`":"`+mountedMark+`",`, "")
 }
 
 // mountedBlock is a subsystem below a top-level component that carries its own
@@ -382,15 +400,17 @@ func mergeMountedBlocks(own map[string]any, ownOrder []string, cname string, mou
 //
 // Returns, for each merged entry a subsystem block contributed, its owner
 // paths: "" for comp itself, else the subsystem path below comp (nil when
-// nothing is mounted); and the renames in force at each subsystem path.
+// nothing is mounted); the renames in force at each subsystem path; and the
+// subsystem paths whose block a mount left.
 // Definitions are component-local (esm-spec §9.6.3 constraint 4): a call
 // resolves to, a `match` rule fires on, and an arity counts, only what comp owns
-// or a subsystem on the path to the site owns (lowering.at), so a subsystem's
+// or a subsystem on the path to the site owns (lowering.scopeAt), so a subsystem's
 // definitions serve its own subtree, never comp's calls.
-func hoistMountedTemplates(comp map[string]any, cname, ptr string, orders map[string][]string) (definitionOwners, registryRenames) {
+func hoistMountedTemplates(comp map[string]any, cname, ptr string, orders map[string][]string) (definitionOwners, registryRenames, map[string]bool) {
+	delete(comp, mountedKey)
 	mounts := collectMountedBlocks(nil, comp, "", ptr, orders)
 	if len(mounts) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	own, _ := comp["operators"].(map[string]any)
 	ownOrder := orders[ptr+"/operators"]
@@ -406,7 +426,12 @@ func hoistMountedTemplates(comp map[string]any, cname, ptr string, orders map[st
 	}
 	inForce := registryRenames{"": rn}
 	renameSubsystemRefs(comp, renames, inForce, rn, "")
+	mounted := map[string]bool{}
 	for _, m := range mounts {
+		if m.sub[mountedKey] == mountedMark {
+			mounted[m.path] = true
+		}
+		delete(m.sub, mountedKey)
 		delete(m.sub, "operators")
 	}
 	block := make(map[string]any, newblock.len())
@@ -417,7 +442,7 @@ func hoistMountedTemplates(comp map[string]any, cname, ptr string, orders map[st
 	if orders != nil {
 		orders[ptr+"/operators"] = append([]string(nil), newblock.keys...)
 	}
-	return owners, inForce
+	return owners, inForce, mounted
 }
 
 // definitionOwners maps a merged registry entry to the owner paths that
@@ -461,27 +486,30 @@ func markSubsystemOwned(comp map[string]any, L *lowering) {
 	}
 }
 
-// hiddenAt is the set of entries no owner on the path to a call site at
-// subsystem path `path` ("" for the component's own fields) contributed: the
-// entries that are not definitions in scope there.
-func (o definitionOwners) hiddenAt(path string) map[string]bool {
-	if o == nil {
-		return nil
+// ownerOf is the innermost owner of the entry `name` around the site at
+// subsystem path `path`; false when only subsystems elsewhere own it.
+func (o definitionOwners) ownerOf(name, path string) (string, bool) {
+	owners, merged := o[name]
+	if !merged {
+		return "", true
 	}
-	hidden := map[string]bool{}
-	for n, ps := range o {
-		visible := false
-		for p := range ps {
-			if p == "" || p == path || strings.HasPrefix(path, p+".") {
-				visible = true
-				break
+	for p := path; ; p = parentPath(p) {
+		if owners[p] || p == "" {
+			return p, owners[p]
+		}
+	}
+}
+
+// innermost is the innermost subsystem on `path` that owns definitions, or "".
+func (o definitionOwners) innermost(path string) string {
+	for p := path; p != ""; p = parentPath(p) {
+		for _, owners := range o {
+			if owners[p] {
+				return p
 			}
 		}
-		if !visible {
-			hidden[n] = true
-		}
 	}
-	return hidden
+	return ""
 }
 
 // ---------------------------------------------------------------------------
@@ -802,6 +830,7 @@ func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map
 	}
 	for _, m := range mounts {
 		delete(m.sub, "operators")
+		delete(m.sub, mountedKey)
 		shapeEnv := componentShapeEnv(m.sub)
 		for _, k := range sortedKeys(m.sub) {
 			res, err := expandAllMarked(m.sub[k], named, key+"."+m.path+"."+k, shapeEnv)
@@ -842,6 +871,7 @@ func (esm *ESMFile) landTypedTopLevelTemplates(section, name string, comp map[st
 		return nil
 	}
 	delete(comp, "operators")
+	delete(comp, mountedKey)
 	key := section + "." + name
 	shapeEnv := componentShapeEnv(comp)
 	for _, k := range sortedKeys(comp) {

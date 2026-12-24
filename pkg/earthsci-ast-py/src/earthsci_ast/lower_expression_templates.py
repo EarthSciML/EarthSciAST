@@ -424,6 +424,7 @@ class MatchRule:
         "decl_index",
         "where_c",
         "exact",
+        "distance",
     )
 
     def __init__(
@@ -437,6 +438,7 @@ class MatchRule:
         where_c: dict[str, list] | None = None,
         param_list: list[str] | None = None,
         exact: bool = False,
+        distance: int = 0,
     ) -> None:
         self.name = name
         self.pattern = pattern
@@ -455,13 +457,15 @@ class MatchRule:
         # ``pattern`` is ``{op: defines, args: params}`` and the node must carry
         # no field besides ``op`` and ``args``.
         self.exact = exact
+        # How many components outward the owner is: 0 for the subsystem's own.
+        self.distance = distance
 
 
-def _selection_key(rule: MatchRule) -> tuple[int, int, int]:
-    """The §9.6.3 selection key: highest ``priority``, then a definition
-    carrying a ``where`` before one without (esm 2.4.0), then declaration
-    order."""
-    return (-rule.priority, 1 if rule.where_c is None else 0, rule.decl_index)
+def _selection_key(rule: MatchRule) -> tuple[int, int, int, int]:
+    """The §9.6.3 selection key: highest ``priority``, then the nearest owner,
+    then a definition carrying a ``where`` before one without (esm 2.4.0), then
+    declaration order."""
+    return (-rule.priority, rule.distance, 1 if rule.where_c is None else 0, rule.decl_index)
 
 
 def _is_core_op(op: Any) -> bool:
@@ -623,7 +627,11 @@ def _rule_priority(decl: dict) -> int:
 
 
 def _build_match_rules(
-    templates: dict, scope: str, iset_names: set, mounted_only: frozenset[str] = frozenset()
+    templates: dict,
+    scope: str,
+    iset_names: set,
+    mounted_only: frozenset[str] = frozenset(),
+    owners: list[frozenset[str]] | None = None,
 ) -> tuple[list, dict[str, list], dict[str, set[int]]]:
     """Register one component's definitions (esm-spec §9.6.3, §9.6.12), in
     DECLARATION order, as:
@@ -637,8 +645,10 @@ def _build_match_rules(
       operator take (esm-spec §9.6.12 "Arity").
 
     Each list is sorted into §9.6.3 selection order (:func:`_selection_key`):
-    highest ``priority``, a definition with a ``where`` before one without,
-    declaration order. Each definition's ``where`` block is normalized and its
+    highest ``priority``, the nearest owner, a definition with a ``where`` before
+    one without, declaration order. ``owners`` gives, for a subsystem, the names
+    it and each component around it own, nearest first; a name in none is the
+    top-level component's. Each definition's ``where`` block is normalized and its
     index-set names resolved against the consuming document's merged registry
     (``iset_names``; ``operator_constraint_unknown_index_set``). Nontermination
     is NOT checked here — the bounded fixpoint (``MAX_REWRITE_PASSES``) is the
@@ -651,9 +661,11 @@ def _build_match_rules(
     rules: list = []
     call_rules: dict[str, list] = {}
     arities: dict[str, set[int]] = {}
+    owners = owners or []
     for decl_index, (name, decl) in enumerate(templates.items()):
         if name in mounted_only:
             continue
+        distance = next((i for i, own in enumerate(owners) if name in own), len(owners))
         params = list(decl["params"])
         defines = _definition_defines(name, decl)
         if "match" not in decl:
@@ -673,6 +685,7 @@ def _build_match_rules(
                         _registered_where(decl, iset_names, scope, name),
                         params,
                         exact=True,
+                        distance=distance,
                     )
                 )
             continue
@@ -691,6 +704,7 @@ def _build_match_rules(
                 decl_index,
                 where_c,
                 params,
+                distance=distance,
             )
         )
     rules.sort(key=_selection_key)
@@ -867,6 +881,11 @@ TEMPLATE_DEAD_SHAPES_KEY = "__esm_template_dead_shapes"
 #: gave (``template_instances._match_stripped``). The schema refuses it in an
 #: authored document, and the emitted registry drops it.
 FIXED_UNITS_KEY = "__esm_fixed_units"
+
+#: The private key a component mounted from a file carries, beside the
+#: ``operators`` block its registry left there, until the component that mounts
+#: it is lowered (:func:`mounted_registries`, :func:`_collect_mounted_blocks`).
+MOUNTED_KEY = "__esm_mounted"
 
 
 def _fixed_unit_expr(decl: Any) -> Any:
@@ -1158,6 +1177,9 @@ class _Lowering:
         "around",
         "path",
         "own",
+        "home",
+        "mounted",
+        "views",
         "shape_env",
         "enums",
         "scope",
@@ -1186,14 +1208,19 @@ class _Lowering:
         # Registry entries only subsystems contributed and that are not in scope
         # here: reached by their own subsystem's references, never by a call.
         self.mounted_only = mounted_only
-        # Per subsystem of this component that owns definitions (its path below
-        # the component), the state its subtree is rewritten with.
+        # Per subsystem of this component with a state of its own (its path below
+        # the component), the state its expressions are rewritten with.
         self.subsystems: dict[str, _Lowering] = {}
-        # For such a subsystem's state: the state around it, its path, and the
-        # entries it owns.
+        # For such a subsystem's state: the state around it, its path, the
+        # entries it owns, and whether it was mounted from a file, where its own
+        # definitions have already been applied (esm-spec §4.7).
         self.around: _Lowering | None = None
         self.path = ""
         self.own: frozenset[str] = frozenset()
+        self.mounted = False
+        # The path of the innermost owner of definitions among those in scope.
+        self.home = ""
+        self.views: dict[str, _Lowering] = {}
         self.shape_env = shape_env
         self.enums = enums
         self.scope = scope
@@ -1201,26 +1228,44 @@ class _Lowering:
 
     def scope_at(self, path: str) -> _Lowering:
         """The state the subsystem path ``path`` is rewritten with: that of the
-        innermost subsystem on it that owns definitions, else this one."""
+        innermost subsystem on it that has one, else this one."""
         while path:
             if path in self.subsystems:
                 return self.subsystems[path]
             path = path.rpartition(".")[0]
         return self
 
-    def owner_scope(self, name: str) -> _Lowering:
-        """The state of the component or subsystem that owns the registry entry
-        ``name``, as seen from this one: the innermost owner around it. Its
-        ``where`` reads that owner's declarations (esm-spec §9.6.1), and its body
-        the definitions in scope there."""
+    def body_scope(self, name: str) -> tuple[_Lowering, _Lowering]:
+        """The state the body of the entry ``name`` is rewritten with when it is
+        used here, and that of the entry's owner. It is this state (esm-spec
+        §9.6.4 rule 3), except that the definitions of a mounted component
+        between here and the owner do not apply: they had their turn in that
+        component's own file. An entry only a subsystem below owns is read
+        there."""
         s = self
+        rules = self
         while s.around is not None:
             if name in s.own:
-                return s
+                return self._with_definitions_of(rules), s
+            if s.mounted:
+                rules = s.around
             s = s.around
         if name in s.mounted_only:
-            return next(sub for sub in s.subsystems.values() if name in sub.own)
-        return s
+            below = next(sub for sub in s.subsystems.values() if name in sub.own)
+            return below, below
+        return self._with_definitions_of(rules), s
+
+    def _with_definitions_of(self, rules: _Lowering) -> _Lowering:
+        """This state's declarations with the definitions of ``rules``, a state
+        around it."""
+        if rules is self:
+            return self
+        view = self.views.get(rules.path)
+        if view is None:
+            view = copy.copy(rules)
+            view.shape_env, view.path, view.views = self.shape_env, self.path, {}
+            self.views[rules.path] = view
+        return view
 
     def depth_of(self, node: Any) -> int | None:
         hit = self.depth.get(id(node))
@@ -1355,9 +1400,7 @@ def _select_definition(L: _Lowering, n: dict, bv: _BodyView | None) -> tuple:
     bestb = None
     for rule in L.match_rules:
         b = _match(rule.pattern, n, rule.params, bv)
-        if b is not None and _where_satisfied(
-            rule.where_c, b, L.owner_scope(rule.name).shape_env, bv
-        ):
+        if b is not None and _where_satisfied(rule.where_c, b, L.shape_env, bv):
             best, bestb = rule, b
             break
     op = n.get("op")
@@ -1367,9 +1410,7 @@ def _select_definition(L: _Lowering, n: dict, bv: _BodyView | None) -> tuple:
             if best is not None and _selection_key(best) < _selection_key(rule):
                 break
             b = _match(rule.pattern, n, rule.params, bv)
-            if b is not None and _where_satisfied(
-                rule.where_c, b, L.owner_scope(rule.name).shape_env, bv
-            ):
+            if b is not None and _where_satisfied(rule.where_c, b, L.shape_env, bv):
                 best, bestb = rule, b
                 break
     return best, bestb
@@ -1402,20 +1443,6 @@ def _check_call_arity(node: Any, L: _Lowering, scope: str) -> None:
         )
 
     _walk_json(node, on_obj=_visit, dedup=True)
-
-
-def _reached_definitions(out: set[str], node: Any, named: dict) -> set[str]:
-    """The registry entries ``node``'s references reach, transitively through
-    bodies."""
-    for r in _collect_apply_names([], node):
-        if r in out:
-            continue
-        d = named.get(r)
-        if d is None:
-            continue
-        out.add(r)
-        _reached_definitions(out, d.get("body") if _is_object(d) else None, named)
-    return out
 
 
 def _show_names(x: Any) -> str:
@@ -1924,7 +1951,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             # A subsystem carrying its own block (a mounted leaf's, or an
             # authored one) joins this component's registry here (esm-spec
             # §9.6.4 rule 1), bodies unchanged.
-            mounted_only, scopes, renames = _hoist_mounted_templates(comp, str(cname))
+            mounted_only, owned, renames = _hoist_mounted_templates(comp, str(cname))
             for _idx, entry, receiver in _variable_map_transforms(out):
                 rn = renames.get(_transform_subsystem(entry)) if receiver == cname else None
                 if rn and cname not in by_name:
@@ -1935,17 +1962,9 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             L = _Lowering(
                 templates, match_rules, shape_env, enums, cscope, call_rules, arities, mounted_only
             )
-            # A subsystem's subtree first, where its own definitions resolve
-            # calls too (§9.6.3 constraint 4); the component pass below then
-            # finds nothing more to rewrite there.
-            for path, sub, own in scopes:
-                _open_subsystem_scope(L, path, sub, own, iset_names)
-            for path, sub, _own in reversed(scopes):
-                _lower_subsystem_scope(sub, L.subsystems[path])
-            for k in list(comp.keys()):
-                if k == "operators":
-                    continue
-                comp[k], _ = _rewrite_to_fixpoint(comp[k], L, f"{cscope}.{k}")
+            _open_subsystem_scopes(L, comp, owned, iset_names)
+            for fields, k, at, fscope in scoped_fields(comp, L):
+                fields[k], _ = _rewrite_to_fixpoint(fields[k], at, fscope)
             lowerings.append((comp, L, []))
             by_name.setdefault(cname, len(lowerings) - 1)
 
@@ -1973,7 +1992,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
     # is RETAINED — the registry emit materializes (rule 5) and Expand consumes
     # (rule 2).
     for comp, L, transforms in lowerings:
-        apply_rule3(comp, L, transforms)
+        instances = apply_rule3(comp, L, transforms)
         # Call-site checks on surviving references (§9.6.9): unknown name /
         # bindings mismatch, against the registry as rule 3 left it.
         for k in list(comp.keys()):
@@ -1984,22 +2003,13 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             _check_surviving_refs(entry["transform"], L.named, f"{L.scope} coupling transform")
         # esm-spec §9.6.12 "Arity": surviving calls in the component, in the
         # transforms it receives, and in the bodies its references reach.
-        if L.arities:
-            reached: set[str] = set()
-            for k in list(comp.keys()):
-                if k == "operators":
-                    continue
-                _check_call_arity(comp[k], L, f"{L.scope}.{k}")
-                _reached_definitions(reached, comp[k], L.named)
-            for entry in transforms:
-                Lt = L.scope_at(_transform_subsystem(entry))
-                _check_call_arity(entry["transform"], Lt, f"{L.scope} coupling transform")
-                _reached_definitions(reached, entry["transform"], L.named)
-            for r in sorted(reached):
-                # A mounted definition's body was checked in its own component.
-                if r in L.mounted_only:
-                    continue
-                _check_call_arity(L.named[r].get("body"), L, f"{L.scope}.operators.{r}")
+        for fields, k, at, fscope in scoped_fields(comp, L):
+            _check_call_arity(fields[k], at, fscope)
+        for entry in transforms:
+            Lt = L.scope_at(_transform_subsystem(entry))
+            _check_call_arity(entry["transform"], Lt, f"{L.scope} coupling transform")
+        for r in sorted(instances, key=lambda r: r.name):
+            _check_call_arity(r.body, r.at, f"{L.scope}.operators.{r.name}")
         _mark_subsystem_owned(comp, L)
 
     # Validation discharge (esm-spec §9.6.9): makearray-region checks on the
@@ -2523,10 +2533,22 @@ def _matchless(block: Any) -> dict[str, Any]:
 # ===========================================================================
 
 
-def _collect_mounted_blocks(out: list[tuple[str, dict]], node: Any, prefix: str) -> None:
-    """The subsystems below ``node`` that carry an ``expression_templates``
-    block (a mounted leaf's, or an authored subsystem's own), at any depth, with
-    their paths below the top-level component, each before those below it."""
+class _SubsystemBlock:
+    """What a subsystem at ``path`` below its top-level component declares or
+    imports: its ``operators`` block, and whether a mount left it there."""
+
+    __slots__ = ("path", "block", "mounted")
+
+    def __init__(self, path: str, block: dict, mounted: bool) -> None:
+        self.path = path
+        self.block = block
+        self.mounted = mounted
+
+
+def _collect_mounted_blocks(out: list[_SubsystemBlock], node: Any, prefix: str) -> None:
+    """Take the ``operators`` blocks of the subsystems below ``node`` (a mounted
+    leaf's, or an authored subsystem's own), at any depth, each before those
+    below it."""
     subs = node.get("subsystems") if _is_object(node) else None
     if not _is_object(subs):
         return
@@ -2534,8 +2556,9 @@ def _collect_mounted_blocks(out: list[tuple[str, dict]], node: Any, prefix: str)
         if not _is_object(sub):
             continue
         path = str(k) if not prefix else f"{prefix}.{k}"
+        mounted = sub.pop(MOUNTED_KEY, False)
         if _is_object(sub.get("operators")):
-            out.append((path, sub))
+            out.append(_SubsystemBlock(path, sub.pop("operators"), mounted))
         _collect_mounted_blocks(out, sub, path)
 
 
@@ -2569,12 +2592,11 @@ def _rename_subsystem_refs(
 
 
 def _merge_mounted_blocks(
-    own: Any, cname: str, mounts: list[tuple[str, dict]]
+    own: Any, cname: str, mounts: list[_SubsystemBlock]
 ) -> tuple[dict[str, Any], dict[str, dict[str, str]], dict[str, frozenset[str]]]:
     """The merge :func:`_hoist_mounted_templates` describes: the component
     ``cname``'s own block ``own`` (match-less entries, owner path ``""``) and
-    each subsystem block of ``mounts`` (``(path, subsystem)``, owner path
-    ``path``) merged by :func:`_merge_flat_registry`, bodies unchanged. Returns
+    each subsystem block of ``mounts`` (owner path its ``path``) merged by :func:`_merge_flat_registry`, bodies unchanged. Returns
     the new block (``own``'s ``match`` rules first, renamed by the component's
     renames, then the merged entries), the renames per owner path, and, per
     subsystem path, the merged names of that subsystem's own entries. Mirrors
@@ -2589,8 +2611,7 @@ def _merge_mounted_blocks(
     # excluded from ESM names and distinguishes the component's rename map.
     own_path = f"\0{cname}"
     blocks: list[tuple[str, Any]] = [(own_path, _defined(_matchless(own)))]
-    for path, sub in mounts:
-        blocks.append((path, _defined(sub["operators"])))
+    blocks.extend((m.path, _defined(m.block)) for m in mounts)
     rule_names = (
         frozenset(str(n) for n in own if n not in blocks[0][1]) if _is_object(own) else frozenset()
     )
@@ -2607,36 +2628,72 @@ def _merge_mounted_blocks(
     return newblock, rename, owned
 
 
-def _open_subsystem_scope(
-    L: _Lowering, path: str, sub: dict, own: frozenset[str], iset_names: set
+def _open_subsystem_scopes(
+    L: _Lowering, comp: dict, owned: dict[str, _OwnedDefinitions], iset_names: set, prefix: str = ""
 ) -> None:
-    """Record on ``L`` the state the subsystem ``sub`` at ``path`` of its
-    component is rewritten with: the definitions in scope around it, and those it
-    owns (esm-spec §9.6.3 constraint 4)."""
-    around = L.scope_at(path)
-    hidden = around.mounted_only - own
-    rules, call_rules, arities = _build_match_rules(L.named, L.scope, iset_names, hidden)
-    Ls = _Lowering(
-        L.named, rules, _component_shape_env(sub), L.enums, L.scope, call_rules, arities, hidden
-    )
-    Ls.around, Ls.path, Ls.own = around, path, own
-    Ls.depth = L.depth
-    L.subsystems[path] = Ls
+    """Record on ``L`` the state each subsystem below ``comp`` is rewritten with:
+    its own declarations, and the definitions in scope there, which are those of
+    the state around it and the ones it owns (``owned``, by path; esm-spec §9.6.3
+    constraint 4). A subsystem that owns none, where no definition has a
+    ``where``, reads the state around it."""
+    subs = comp.get("subsystems")
+    if not L.named or not _is_object(subs):
+        return
+    constrained = any("where" in d for d in L.named.values())
+    for name, sub in subs.items():
+        if not _is_object(sub):
+            continue
+        path = f"{prefix}.{name}" if prefix else str(name)
+        mine = owned.get(path)
+        if mine is not None or constrained:
+            around = L.scope_at(path)
+            Ls = copy.copy(around)
+            Ls.shape_env, Ls.path, Ls.around, Ls.views = _component_shape_env(sub), path, around, {}
+            Ls.own, Ls.mounted = frozenset(), False
+            if mine is not None:
+                Ls.own, Ls.mounted, Ls.home = mine.names, mine.mounted, path
+                Ls.mounted_only = around.mounted_only - mine.names
+                owners = [mine.names]
+                s = around
+                while s.around is not None:
+                    owners.append(s.own)
+                    s = s.around
+                Ls.match_rules, Ls.call_rules, Ls.arities = _build_match_rules(
+                    L.named, L.scope, iset_names, Ls.mounted_only, owners
+                )
+            L.subsystems[path] = Ls
+        _open_subsystem_scopes(L, sub, owned, iset_names, path)
 
 
-def _lower_subsystem_scope(sub: dict, Ls: _Lowering) -> None:
-    """Rewrite the subtree of the subsystem ``sub`` to its fixpoint, in place,
-    with its state ``Ls``, and check its surviving calls' arity against the same
-    definitions (esm-spec §9.6.12)."""
-    scope = f"{Ls.scope}.subsystems.{Ls.path}"
-    for k in list(sub.keys()):
-        sub[k], _ = _rewrite_to_fixpoint(sub[k], Ls, f"{scope}.{k}")
-        _check_call_arity(sub[k], Ls, f"{scope}.{k}")
+def scoped_fields(
+    comp: dict, L: _Lowering, path: str = ""
+) -> Iterator[tuple[dict, str, _Lowering, str]]:
+    """Each field of the component ``comp`` and of its subsystems, as the object
+    that holds it and its key, with the state in scope there and its name in a
+    diagnostic. The component's ``operators`` block is not one."""
+    where = "".join(f".subsystems.{name}" for name in path.split(".") if name)
+    for k in list(comp):
+        if k == "subsystems" and _is_object(comp[k]):
+            for name, sub in comp[k].items():
+                if _is_object(sub):
+                    yield from scoped_fields(sub, L, f"{path}.{name}" if path else str(name))
+        elif k != "operators":
+            yield comp, k, L.scope_at(path), f"{L.scope}{where}.{k}"
+
+
+class _OwnedDefinitions:
+    """The registry entries one subsystem owns, and whether a mount left them."""
+
+    __slots__ = ("names", "mounted")
+
+    def __init__(self, names: frozenset[str], mounted: bool) -> None:
+        self.names = names
+        self.mounted = mounted
 
 
 def _hoist_mounted_templates(
     comp: dict, cname: str
-) -> tuple[frozenset[str], list[tuple[str, dict, frozenset[str]]], dict[str, dict[str, str]]]:
+) -> tuple[frozenset[str], dict[str, _OwnedDefinitions], dict[str, dict[str, str]]]:
     """Merge into the top-level component ``comp``'s ``expression_templates``
     block the definitions its subsystems carry on their own blocks (esm-spec
     §9.6.4 rule 1): a model mounted as a subsystem (esm-spec §4.7) keeps its
@@ -2653,22 +2710,20 @@ def _hoist_mounted_templates(
     name (:func:`_rename_subsystem_refs`). The subsystem blocks are removed. In
     place.
 
-    Returns ``(mounted_only, scopes, renames)``: the names of the merged entries
-    only subsystem blocks contributed; for each subsystem that contributed any,
-    a subsystem before those below it, ``(path, subsystem, own)``, ``own`` naming
-    those entries of it; and the renames in force at each subsystem path.
+    Returns ``(mounted_only, owned, renames)``: the names of the merged entries
+    only subsystem blocks contributed; the entries each subsystem with a block
+    owns, by path; and the renames in force at each subsystem path.
     Definitions are component-local (esm-spec §9.6.3 constraint 4): a call
     resolves to, a ``match`` rule fires on, and an arity counts, only the
     subtree of an owner, so a subsystem's entries are no definitions of their
     operators elsewhere in ``comp`` (§9.6.12). Mirrors the Julia
     ``_hoist_mounted_templates!``."""
-    mounts: list[tuple[str, dict]] = []
+    mounts: list[_SubsystemBlock] = []
+    comp.pop(MOUNTED_KEY, None)
     _collect_mounted_blocks(mounts, comp, "")
     if not mounts:
-        return frozenset(), [], {}
-    newblock, rename, owned = _merge_mounted_blocks(comp.get("operators"), cname, mounts)
-    for _path, sub in mounts:
-        sub.pop("operators", None)
+        return frozenset(), {}, {}
+    newblock, rename, names = _merge_mounted_blocks(comp.get("operators"), cname, mounts)
     rn = rename[""]
     if rn:
         for k in list(comp.keys()):
@@ -2676,13 +2731,9 @@ def _hoist_mounted_templates(
                 comp[k] = _rename_apply_refs(comp[k], rn)
     renames = {"": rn, **_rename_subsystem_refs(comp, rename, rn)}
     comp["operators"] = newblock
-    mounted_only = frozenset().union(*owned.values()) - owned[""]
-    scopes = [
-        (path, sub, owned[path] & mounted_only)
-        for path, sub in mounts
-        if owned[path] & mounted_only
-    ]
-    return mounted_only, scopes, renames
+    mounted_only = frozenset().union(*names.values()) - names[""]
+    owned = {m.path: _OwnedDefinitions(names[m.path], m.mounted) for m in mounts}
+    return mounted_only, owned, renames
 
 
 def mounted_registries(doc: Any, received: Iterable[Any] = (), keep_all: bool = False) -> Any:
@@ -2715,6 +2766,7 @@ def mounted_registries(doc: Any, received: Iterable[Any] = (), keep_all: bool = 
                 comp.pop("operators", None)
             else:
                 comp["operators"] = keep
+                comp[MOUNTED_KEY] = True
     return doc
 
 

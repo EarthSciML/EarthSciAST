@@ -88,6 +88,7 @@ pub fn resolve_subsystem_refs_raw(
     let staged = resolve_subsystem_refs_with_metaparameters(value, base_path, &BTreeMap::new())?;
     // This seam has no §9.7.6 close of its own to defer past — it IS just ref
     // resolution — so the staged §4.7 contributions land immediately.
+    crate::lower_expression_templates::strip_mounted_marks(value);
     apply_staged_index_sets(value, staged, &BTreeMap::new())
 }
 

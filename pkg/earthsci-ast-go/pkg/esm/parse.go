@@ -423,8 +423,9 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 		}
 	}
 
-	// First, validate against JSON schema
-	result, err := validateJSONSchema(jsonStr)
+	// First, validate against JSON schema. A resolved mount carries a private
+	// mark until its component is lowered, below.
+	result, err := validateJSONSchema(withoutMountedKeys(jsonStr))
 	if err != nil {
 		return nil, fmt.Errorf("schema validation failed: %w", err)
 	}
