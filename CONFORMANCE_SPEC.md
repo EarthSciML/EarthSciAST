@@ -7173,6 +7173,11 @@ A tier is added by writing that README, a manifest with `"runner":
 "inline_tests"`, its fixtures, its goldens, and one stage per binding per
 compiler in `scripts/test-conformance.sh`.
 
+**A tier covers the documents in its manifest and no variant of them.** A
+binding's own test that loads a fixture, edits it in memory and builds the
+result tests a different document, whatever the fixture's stages say. Such a
+variant is covered only once it is a fixture of its own.
+
 #### 5.45.5 Gate wiring
 
 `scripts/run-inline-tests-conformance.py --manifest <m> --self-test` is the
@@ -7188,7 +7193,9 @@ the document's band, a non-boolean `passed`, a boolean, `null` or non-finite
 malformed golden is a failure rather than a crash; that `--write-golden` refuses
 a failed, `null` or non-finite reference assertion by name; and that
 `unavailable` is RED only where required while a per-fixture
-`compiler_unavailable` is rejected.
+`compiler_unavailable` is rejected. For the build properties (§5.45.6) it asserts
+that each one's failure, and each way of not reporting it, is RED unless the
+manifest excludes that property by name.
 
 The producer stages in `scripts/test-conformance.sh` are one per tier per
 binding per compiler, named `inline-tests <tier> <compiler> producer
@@ -7205,7 +7212,9 @@ binding per compiler, named `inline-tests <tier> <compiler> producer
 <o>` repeated, each `--output` belonging to the `--manifest` before it, all under
 the one `--compiler`. Each pair writes exactly the output a launch on that
 manifest alone would. The runner's `--adapter-output <o>` then grades such a
-file instead of launching the adapter, so the gate on every tier is unchanged:
+file instead of launching the adapter, with `--reference-output <o>` naming the
+same binding's `interpreter` output where §5.45.6 compares the two, so the gate
+on every tier is unchanged:
 a tier whose output is missing or malformed fails as `no_output` /
 `invalid_output`, exactly as a single launch's would. The Julia stages use this,
 one launch per compiler over every tier, because nearly all of a Julia launch is
@@ -7216,6 +7225,87 @@ take one pair, and their stages still launch per tier.
 `--compiler` is required by the runner and by every adapter, and a run that
 omits it is a configuration error rather than a run under whatever the library
 default happens to be.
+
+#### 5.45.6 The build properties (normative)
+
+§5.45.1 gates the values a document asserts. This section gates the BUILD those
+values were read from. An assertion samples what its document names, at the times
+it names, so a right-hand side can be wrong in an element no assertion reads,
+differ between two compilers inside a loose band, or allocate on every call, and
+leave every assertion green. Each property below is generic: it holds for every
+fixture of every tier of this family with nothing written in the document.
+
+**The build.** For each of the fixture's `tests` entries, the build is the
+Problem that test's assertions are read from: the whole document, coupled and
+flattened, built by the binding's public whole-model entry point (`esm_problem`,
+`API_SPEC.md` §5.8) under the named compiler, over the test's `time_span`, with
+its `initial_conditions` and `parameter_overrides`. An adapter MUST check that
+build and not a second one made for the purpose, unless its inline-test runner
+builds through another entry point; then it builds the Problem as well and
+checks that.
+
+**The right-hand side.** `f(u, p, t)` of that build with `u` the Problem's
+initial state, `p` its parameters and `t` the span's start, evaluated once
+before the run is integrated: every state element by its flattened element name.
+An element the right-hand side does not write is reported as NaN, never as 0.
+
+| Property | What holds |
+|---|---|
+| `whole_model_rhs` | the build succeeds and its right-hand side evaluates, for every test the document declares |
+| `rhs_agreement` | that right-hand side has the same state elements as the same binding's `interpreter`'s, and every element agrees within the tier's class of §5.38.2 |
+| `rhs_zero_allocation` | a call of the in-place right-hand side allocates no heap memory once warm: the least of five calls after three |
+
+`rhs_agreement` is §5.44's question, whether two compilers of one binding agree,
+asked of every inline fixture at the one state where no integrator stands
+between the compilers and the number. §5.44 still owns the trajectory. The band
+is therefore §5.38.2's class alone, without §5.44.2's integration term: the
+manifest's `tolerances.rhs_class`, and `algebraic` where it names none. The
+reference is the same binding's interpreter in the same stage, so the property
+needs no golden, and two bindings are compared through §5.45.1's goldens as
+before.
+
+**Where each property applies.** To every compiler the fixture's `required` map
+names for the binding, so there is no second ledger of requirements. A compiler
+the map leaves out is reported as `not_required`:
+
+| Property | Compilers | Bindings gated |
+|---|---|---|
+| `whole_model_rhs` | every required one | Julia |
+| `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia |
+| `rhs_zero_allocation` | `native` | Julia |
+
+A binding is gated from the day its adapter reports `builds`; the runner's
+`PROPERTIES` table holds the same list, and the report names each property a
+binding is not yet gated on. `rhs_zero_allocation` is a property of Julia's
+native build only: it is measured in the binding's own process by counting the
+bytes a call allocates.
+
+**What an adapter reports.** Beside `assertions`, a fixture's entry carries
+`builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element
+name to number (a non-finite one as the string `"NaN"`, `"Infinity"` or
+`"-Infinity"`), and `allocated_bytes` where the adapter measures it. A build it
+could not evaluate is the row `{test_id, error}`. The adapter grades nothing and
+reads no exclusion.
+
+**Never a silent skip.** A missing `builds`, a missing test, a missing or
+malformed value, and an `error` row are each a FAILURE of every property that
+needed them. Two outcomes are not failures, and the report counts each
+separately so that neither reads as evidence:
+
+* a fixture the compiler declines has no build. Its properties are reported as
+  `refused`; whether the refusal conforms is §5.45.3's question, already gated;
+* a document with no state has a right-hand side of zero elements, over which
+  the properties hold trivially. What such a document computes is its observeds,
+  which §5.45.1 already gates against the interpreter's golden.
+
+**Exclusions.** A fixture that cannot satisfy a property is excluded from it by
+name, in the convention of `named_exclusions`: its optional
+`property_exclusions` array holds `{property, binding, compilers, reason}`. The
+reason says either why the property cannot apply to the document or which defect
+makes it fail. An exclusion covers the one property it names, is printed with
+its reason on every run, never changes what the assertions are held to, and is a
+manifest error where that property does not gate that binding and compiler. One
+whose property now holds is a stale-exclusion note, as in §5.45.3.
 
 ### 5.46 A Data-Fed Parameter Nothing Bound: Its Default, or Missing Data (normative)
 
