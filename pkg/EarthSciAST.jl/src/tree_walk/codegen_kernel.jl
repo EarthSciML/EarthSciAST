@@ -4074,9 +4074,16 @@ struct _CGChunk{F, TB}
     f::F
     tabs::TB
 end
-# Specialize the call into generated code even when its enclosing section is type-erased.
-Base.@noinline (b::_CGChunk{F, TB})(args::A, c::Int, nchunks::Int) where {F, TB, A <: Tuple} =
-    b.f(args[1], args[2], args[3], args[4], b.tabs, c, nchunks)
+# Specialize the call into generated code even when its enclosing section is
+# type-erased: generated, so it is inferred only for concrete types (see
+# the 4-argument `_eval_node`, scalar_walk.jl).
+@generated function (b::_CGChunk{F, TB})(args::A, c::Int, nchunks::Int) where {F, TB, A <: Tuple}
+    (b, args)
+    return quote
+        $(Expr(:meta, :noinline))
+        b.f(args[1], args[2], args[3], args[4], b.tabs, c, nchunks)
+    end
+end
 
 # Run one generated function through the section runner (threading.jl):
 # chunked when the verdict allows, else serially in `ntiles` cell tiles.

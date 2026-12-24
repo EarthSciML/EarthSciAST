@@ -170,7 +170,7 @@ function _run_setup_fill(sf::_SetupFill)
     buf = zeros(Float64, sf.n)
     # The fill reads no state, so its `u` is the buffer itself, as an observed
     # fill level's is.
-    _fill_obs_levels!((sf.level,), buf, sf.p, 0.0, Float64)
+    _dynamic(_fill_obs_levels!, (sf.level,), buf, sf.p, 0.0, Float64)
     return buf
 end
 

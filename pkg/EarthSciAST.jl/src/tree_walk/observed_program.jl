@@ -432,7 +432,7 @@ function _run_observed_program(
     return lock(ctx.lock) do
         ue = zeros(T, prog.n_total)
         u === nothing || copyto!(ue, 1, u, 1, prog.n_states)
-        _fill_obs_levels!(prog.levels, ue, pp, t, T)
+        _dynamic(_fill_obs_levels!, prog.levels, ue, pp, t, T)
         prog.scalar === nothing ? ue[prog.out_slots] :
             T[_eval_node(prog.scalar, ue, pp, t)]
     end
