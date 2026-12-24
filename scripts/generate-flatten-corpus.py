@@ -540,6 +540,11 @@ CASES: list[tuple[str, str, str]] = [
             "reaction_system",
             "mounted_component",
             "coupling_library",
+            "declaration_order",
+            "body_names_outer",
+            "mounted_beside_rule",
+            "mounted_beside_same_name",
+            "mounted_calls_definition",
         )
     ],
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------

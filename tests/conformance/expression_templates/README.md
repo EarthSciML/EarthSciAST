@@ -109,7 +109,9 @@ Which definition is selected:
   `match_different_names.esm`: the subsystem's own, for each way to use one;
 * `higher_priority_outside.esm`: the enclosing component's, by its `priority`;
 * `three_levels.esm`, `reaction_system.esm`: the same three levels deep, and in
-  the rates of a reaction system.
+  the rates of a reaction system;
+* `declaration_order.esm`: the first declared in the owner, whatever names the
+  other components use.
 
 How an enclosing component's definition is read in the subsystem:
 
@@ -120,6 +122,16 @@ How an enclosing component's definition is read in the subsystem:
   its own file, so they take no part in the body;
 * `coupling_library.esm`: the transform of a coupling library still reads the
   authored body.
+
+What a component does not change:
+
+* `body_names_outer.esm`: a body that names an enclosing component's definition
+  still names it when a sibling has one of the same name;
+* `mounted_beside_rule.esm`, `mounted_beside_same_name.esm`: a component mounted
+  by `ref` leaves its sibling's definitions as they are, and reads its own from the
+  component that mounts it;
+* `mounted_calls_definition.esm`: that component needs no `match` rule for its
+  definitions to apply to the mounted one.
 
 ### `scalar_field_param/` (expanded.esm)
 
