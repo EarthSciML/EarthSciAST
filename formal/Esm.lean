@@ -15,6 +15,16 @@ import Esm.Expr.ShapeConformance
 import Esm.Expr.Canonical
 import Esm.Expr.Canonical.Typed
 import Esm.Expr.Template
+import Esm.Expr.Binary32
+import Esm.Expr.Recurrence.Affine
+import Esm.Expr.Recurrence.Admission
+import Esm.Expr.Recurrence.Sweep
+import Esm.Expr.Recurrence.AffineSound
+import Esm.Expr.Recurrence.Schedule
+import Esm.Expr.Recurrence.Locality
+import Esm.Expr.Recurrence.Grid
+import Esm.Expr.Recurrence.SweepSound
+import Esm.Expr.Recurrence.Reads
 import Esm.Expr.ExpansionProofs
 import Esm.Rewrite.Engine
 import Esm.Rewrite.FluxConservation
@@ -28,6 +38,8 @@ import Esm.Reactions.LoweringProofs
 import Esm.Reactions.LoweringBinary64
 import Esm.Scoping.Paths
 import Esm.Flatten.Namespacing
+import Esm.Flatten.Lift
+import Esm.Flatten.Regions
 import Esm.Coupling.Couple
 import Esm.Coupling.Compose
 import Esm.Coupling.Import

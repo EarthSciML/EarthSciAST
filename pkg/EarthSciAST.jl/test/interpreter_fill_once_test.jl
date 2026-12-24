@@ -124,3 +124,111 @@ end
         end
     end
 end
+
+# A scalar observed inlines as one shared node at its two reads in the next
+# observed. The nodes grow linearly while the paths to the seed double.
+function _ifo_chain(depth; lookup_subscript, rounded = false)
+    vars = Dict{String, Any}(
+        "x" => Dict{String, Any}("type" => "unknown", "default" => 1.0),
+        "a" => Dict{String, Any}("type" => "unknown", "shape" => Any["lev", "bin"])
+    )
+    table = Dict("op" => "const", "args" => Any[], "value" => [1.25, 2.0, 5.0, 7.0])
+    seed = lookup_subscript ? "x" : _ifo_idx(table, "x")
+    eqs = Any[]
+    for j in 1:depth
+        vars["s$j"] = Dict{String, Any}("type" => "unknown")
+        read = j == 1 ? seed : "s$(j - 1)"
+        doubled = _ifo_op("+", read, read)
+        rhs = lookup_subscript ? _ifo_op("min", 4, doubled) : _ifo_op("*", 0.5, doubled)
+        push!(eqs, Dict{String, Any}("lhs" => "s$j", "rhs" => rhs))
+    end
+    subscript = "s$depth"
+    # The rounding the lowering of a strided element read writes.
+    rounded && (subscript = _ifo_op("floor", _ifo_op("/", _ifo_op("+", _ifo_op("*", 2, subscript), 1), 2)))
+    value = lookup_subscript ? _ifo_idx(table, subscript) : subscript
+    push!(
+        eqs, Dict{String, Any}("lhs" => "a", "rhs" => _ifo_faq(_ifo_op("*", value, _ifo_op("+", "i", "k")))),
+        Dict{String, Any}(
+            "lhs" => _ifo_op("D", "x") |> d -> (d["wrt"] = "t"; d),
+            "rhs" => _ifo_idx("a", 1, 1)
+        )
+    )
+    doc = _ifo_doc(4)
+    doc["models"]["M"] = Dict{String, Any}("variables" => vars, "equations" => eqs)
+    return doc
+end
+
+_ifo_build_bytes(doc) = @allocated ESM_IFO.Internal.build(doc; compiler = :interpreter)
+
+@testset "a fill's shared sub-expressions are compiled once" begin
+    @testset "$case" for (case, lookup_subscript, rounded, expected) in (
+            ("scalar body", false, false, 2.5), ("lookup subscript", true, false, 14.0),
+            ("rounded lookup subscript", true, true, 14.0),
+        )
+        sizes = map((8, 16)) do depth
+            doc = _ifo_chain(depth; lookup_subscript, rounded)
+            b = ESM_IFO.Internal.build(doc; compiler = :interpreter)
+            @test _ifo_count(b.report.tally, :fill_once) == 1
+            du = similar(b.u0)
+            b.f!(du, b.u0, b.p, 0.0)
+            @test du == [expected]
+            return (kept = Base.summarysize(b), allocated = _ifo_build_bytes(doc))
+        end
+        small, large = sizes
+        @test large.kept <= 3 * small.kept
+        # The body case resolves a lookup at the seed, so without the resolver
+        # memo it rebuilds the ancestors on each path even with a compiler memo.
+        # The subscript case allocates per path during normalization without
+        # the subscript memo, even though the normalized nodes are unchanged.
+        @test large.allocated <= 3 * small.allocated
+    end
+    @testset "the checks of a subscript visit a shared node once" begin
+        chain(depth) = foldl(1:depth; init = ESM_IFO.VarExpr("i")) do s, _
+            ESM_IFO.OpExpr("min", ESM_IFO.ASTExpr[ESM_IFO.IntExpr(4), ESM_IFO.OpExpr("+", ESM_IFO.ASTExpr[s, s])])
+        end
+        depth = 20
+        shared = chain(depth)
+        # A vector keeps every name the check meets, so its length counts the
+        # visits of the seed: its two reads in the innermost sum.
+        met = String[]
+        @test ESM_IFO._exact_int_value(shared, met)
+        @test met == ["i", "i"]
+        build = ESM_IFO._new_build_ctx(ESM_IFO._compiler_plan(:interpreter), nothing)
+        build.state.calls = ESM_IFO._CallTable(
+            Dict(
+                "add" => Dict("params" => ["x", "y"], "body" => _ifo_op("+", "x", "y"))
+            )
+        )
+        ESM_IFO._with_build_ctx(build) do
+            calls = foldl(1:depth; init = ESM_IFO.VarExpr("i")) do s, _
+                ESM_IFO.OpExpr(
+                    "apply_operator", ESM_IFO.ASTExpr[]; name = "add",
+                    bindings = Dict{String, ESM_IFO.ASTExpr}("x" => s, "y" => s)
+                )
+            end
+            empty!(met)
+            @test ESM_IFO._exact_int_value(calls, met)
+            @test met == ["i", "i"]
+        end
+        visits = Ref(0)
+        @test !ESM_IFO._args_any(_ -> (visits[] += 1; false), shared)
+        # The seed twice, the literal and the two operations of each link.
+        @test visits[] == 3 * depth + 2
+        # This check allocates at every node it visits.
+        runtime_bytes(e, names) = @allocated ESM_IFO._subscript_is_runtime(e, names)
+        bound = Set(["i"])
+        runtime_bytes(shared, bound)
+        @test !ESM_IFO._subscript_is_runtime(shared, bound)
+        @test ESM_IFO._subscript_is_runtime(shared, Set(["j"]))
+        @test runtime_bytes(shared, bound) <= 4 * runtime_bytes(chain(10), bound)
+        reductions(n) = foldl(1:n; init = ESM_IFO.VarExpr("i")) do s, _
+            ESM_IFO.OpExpr("faq", ESM_IFO.ASTExpr[]; reduce = "+", expr_body = s, filter = s)
+        end
+        @test !ESM_IFO._subscript_is_runtime(reductions(depth), bound)
+        @test runtime_bytes(reductions(depth), bound) <= 4 * runtime_bytes(reductions(10), bound)
+        # Every path is still searched for a name that is there.
+        @test ESM_IFO._ast_reads(shared, "i")
+        inexact = ESM_IFO.OpExpr("+", ESM_IFO.ASTExpr[shared, ESM_IFO.OpExpr("/", ESM_IFO.ASTExpr[shared, ESM_IFO.IntExpr(2)])])
+        @test !ESM_IFO._exact_int_value(inexact, nothing)
+    end
+end

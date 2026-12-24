@@ -2,8 +2,14 @@
 # Route getrandom 0.3 (reached through ahash and faer's rand) to the fixed
 # source in src/lib.rs instead of its `wasm_js` backend, whose
 # `crypto.getRandomValues` import a Typst host cannot satisfy.
+#
+# `simd128` builds with WebAssembly's 128-bit vectors, which Typst runs from
+# version 0.14. Earlier versions refuse the plugin without the feature too:
+# dependencies hold vector instructions of their own.
+# `WASM_SIMD=0 ./build.sh` builds without it. A RUSTFLAGS in the environment
+# replaces this list, so one that is set must repeat the getrandom flag.
 [target.wasm32-unknown-unknown]
-rustflags = ['--cfg', 'getrandom_backend="custom"']
+rustflags = ['--cfg', 'getrandom_backend="custom"', '-C', 'target-feature=+simd128']
 
 [build]
 target = "wasm32-unknown-unknown"

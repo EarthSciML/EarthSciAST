@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Lean scalar flattener on shared ESM fixtures."""
+"""Check the Lean flattener on shared ESM fixtures."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def expect_failure(adapter, fixture, code, *names):
     assert all(name in error["detail"] for name in names), error
 
 
-# Invalid documents inside the scalar flattener's scope, each refused with a
+# Invalid documents inside the flattener's scope, each refused with a
 # code `tests/invalid/expected_errors.json` pins for it.
 INVALID_DOCUMENTS = (
     "circular_coupling.esm",
@@ -83,6 +83,8 @@ INVALID_DOCUMENTS = (
     "scoped_ref_local_head_no_fallback_nested.esm",
     "undefined_variable_in_subsystem.esm",
     "undefined_variable_parent_name_in_subsystem.esm",
+    "undefined_names_in_reaction_subsystem.esm",
+    "unresolved_scoped_ref_in_reaction_rate.esm",
     "unresolved_scoped_ref.esm",
     "unresolved_scoped_ref_in_variable_map_transform.esm",
     "unresolved_scoped_ref_missing_system.esm",
@@ -810,19 +812,95 @@ def check_reaction_parameter_updates(adapter):
     assert '"PureChemistry.jO3"' in json.dumps(ozone["rhs"])
 
 
-def check_shared_case(adapter, case_id):
-    corpus = json.loads((TESTS / "conformance/flatten/cases.json").read_bytes())["cases"]
-    expected = next(case for case in corpus if case["id"] == case_id)
+# Every case and refusal of the shared corpora is scored unless it is listed
+# here, with the code Lean refuses it with. A listed one that starts to flatten,
+# or is refused with another code, fails the check: move it to the scored set.
+UNLOWERED = "an operator no document definition lowers; the golden keeps it, Lean refuses it"
+EVENTS = "events are not modelled in the flattener"
+HANDLER = "a registered update handler is outside the document"
+UNSCORED_CASES = {
+    "advanced_coupling": ("unlowered_operator", UNLOWERED),
+    "chained_operator_compose": ("unlowered_operator", UNLOWERED),
+    "complete_coupling_types": ("unlowered_operator", UNLOWERED),
+    "coupled_atmospheric_system": ("unlowered_operator", UNLOWERED),
+    "loop_binder_shadowing_edges": ("unlowered_operator", UNLOWERED),
+    "metadata_inheritance_coupled": ("unlowered_operator", UNLOWERED),
+    "minimal_chemistry": ("unlowered_operator", UNLOWERED),
+    "operator_compose_translate": ("unlowered_operator", UNLOWERED),
+    "term_provenance_placeholder_expansion": ("unlowered_operator", UNLOWERED),
+    "bare_reference_resolution": ("event_affects_parameter", EVENTS),
+    "full_coupled": ("unsupported_construct", EVENTS),
+    "nested_event_scopes": ("unsupported_construct", EVENTS),
+    "nonlinear_isorropia_shape": ("unsupported_construct", "a model's `guesses` are not modelled"),
+    "reaction_system_continuous_event": ("unsupported_construct", EVENTS),
+    "reaction_system_discrete_event": ("unsupported_construct", EVENTS),
+    "parameter_cadences": ("unsupported_construct", HANDLER),
+    "term_provenance_couple_replacement_indexed": (
+        "unsupported_construct",
+        "a `couple` equation written element by element is not modelled",
+    ),
+}
+UNSCORED_WIRE_CASES = {
+    "template_time_derivative_unanswered": (
+        "unlowered_operator",
+        "the golden leaves the unanswered derivative for the build to refuse; Lean refuses it",
+    ),
+}
+# The refusal code Lean gives for each error of the flatten corpus's refusals.
+REFUSAL_CODES = {
+    "ConflictingDerivativeError": "conflicting_derivative",
+    "CoupleMultiplicativeNoTendencyError": "couple_multiplicative_no_tendency",
+    "DimensionPromotionError": "dimension_promotion_error",
+    "EquationCountMismatchError": "equation_count_mismatch",
+    "VariableMapShapeConflictError": "variable_map_shape_conflict",
+}
+# Refused by Lean too, but at an earlier step than the binding names.
+REFUSAL_CODES_BY_FIXTURE = {
+    "coupling/coupling_resolution_edge_cases.esm": "operator_compose_no_merge",
+    "valid/template_import_lib.esm": "invalid_document",
+    "conformance/expression_templates/nonterminating_rewrite/fixture.esm": "rewrite_rule_nonterminating",
+}
+
+
+def respell(tree, names):
+    """`tree` with every string and key in `names` replaced."""
+    if isinstance(tree, dict):
+        return {names.get(key, key): respell(value, names) for key, value in tree.items()}
+    if isinstance(tree, list):
+        return [respell(item, names) for item in tree]
+    return names.get(tree, tree) if isinstance(tree, str) else tree
+
+
+def normalize(tree):
+    """`tree` without a `faq`'s `reduce: "+"`, which is what an omitted one means."""
+    if isinstance(tree, dict):
+        return {
+            key: normalize(value) for key, value in tree.items() if (key, value) != ("reduce", "+")
+        }
+    return [normalize(item) for item in tree] if isinstance(tree, list) else tree
+
+
+def shared_corpus():
+    return json.loads((TESTS / "conformance/flatten/cases.json").read_bytes())
+
+
+def check_shared_case(adapter, expected):
     flat = flatten(adapter, expected["fixture"])
-    assert flat["system_kind"] == expected["system_kind"]
-    assert flat["independent_variables"] == expected["independent_variables"]
+    for key in ("system_kind", "independent_variables", "lifted_shapes"):
+        assert flat[key] == expected[key], f"{key}: expected {expected[key]}, got {flat[key]}"
     assert flat["field_ics"] == [
         {"target": entry["state"], "rhs": entry["expr"]} for entry in expected["field_ics"]
-    ]
+    ], "field_ics"
+    assert list(flat["index_sets"]) == expected["index_sets"], "index_sets"
+    for key in ("algebraic_variables", "brownian_parameters", "discrete_parameters"):
+        assert list(flat[key]) == expected[key], f"{key}: {expected[key]}, got {list(flat[key])}"
     for key in ("state_variables", "parameters", "observed_variables"):
-        assert list(flat[key]) == [item["name"] for item in expected[key]], key
-    assert len(flat["equations"]) == expected["equation_count"]
-    for got, want in zip(flat["equations"], expected["equations"], strict=True):
+        got = [(name, item.get("shape")) for name, item in flat[key].items()]
+        want = [(item["name"], item["shape"]) for item in expected[key]]
+        assert got == want, f"{key}: expected {want}, got {got}"
+    assert len(flat["equations"]) == expected["equation_count"], "equation_count"
+    for got, want in zip(flat["equations"], normalize(expected["equations"]), strict=True):
+        got = normalize(got)
         for key in ("lhs", "rhs", "source_system"):
             assert got[key] == want[key], (
                 f"{want['lhs']} {key}: expected {want[key]}, got {got[key]}"
@@ -833,19 +911,213 @@ def check_shared_case(adapter, case_id):
         assert contributions == want["contributions"], f"{want['lhs']} contributions"
 
 
+def check_wire_case(adapter, case):
+    """`tests/conformance/flatten_wire`: the flattened system after `Expand`."""
+    directory = TESTS / "conformance/flatten_wire"
+    want = json.loads((directory / case["golden"]).read_bytes())
+    flat = flatten(adapter, directory / case["fixture"])
+    equations = [{"lhs": eq["lhs"], "rhs": eq["rhs"]} for eq in flat["equations"]]
+    assert normalize(equations) == normalize(want["equations"]), "equations"
+    assert normalize(flat["field_ics"]) == normalize(want["field_ics"]), "field_ics"
+    shapes = {
+        name: item.get("shape")
+        for key in ("state_variables", "parameters", "observed_variables")
+        for name, item in flat[key].items()
+    }
+    assert shapes == want["shapes"], "shapes"
+
+
+def check_corpus(adapter, corpus, cases, key, unscored, check):
+    """Score every case: all but `unscored` match, and those fail as listed."""
+    unknown = unscored.keys() - {case[key] for case in cases}
+    assert not unknown, f"{corpus}: unscored cases that no longer exist: {sorted(unknown)}"
+    failures = []
+    for case in cases:
+        try:
+            if case[key] in unscored:
+                code, _ = unscored[case[key]]
+                fixture = TESTS / "conformance/flatten_wire" if check is check_wire_case else TESTS
+                expect_failure(adapter, fixture / case["fixture"], code)
+            else:
+                check(adapter, case)
+        except (AssertionError, KeyError) as error:
+            failures.append(f"{case[key]}: {str(error)[:600]}")
+    assert not failures, "\n".join([f"{corpus}: {len(failures)} failed", *failures])
+    print(f"{corpus}: {len(cases) - len(unscored)} of {len(cases)} cases match")
+    for name, (code, reason) in unscored.items():
+        print(f"  not scored: {name} ({code}): {reason}")
+
+
+def check_shared_corpora(adapter):
+    corpus = shared_corpus()
+    check_corpus(adapter, "flatten", corpus["cases"], "id", UNSCORED_CASES, check_shared_case)
+    wire = json.loads((TESTS / "conformance/flatten_wire/cases.json").read_bytes())["cases"]
+    check_corpus(adapter, "flatten_wire", wire, "name", UNSCORED_WIRE_CASES, check_wire_case)
+    for case in corpus["refusals"]:
+        fixture = case["fixture"]
+        code = (
+            REFUSAL_CODES_BY_FIXTURE.get(fixture)
+            or case.get("code")
+            or REFUSAL_CODES[case["error"]]
+        )
+        expect_failure(adapter, TESTS / fixture, code)
+    print(f"flatten: {len(corpus['refusals'])} refusals match")
+
+
+def check_join_names(adapter):
+    """CONFORMANCE §5.5.6: join names are references, and loop symbols are not."""
+
+    def at(name, *loops):
+        return {"op": "index", "args": [name, *loops]}
+
+    # `src` is a parameter and also a loop symbol of the node that joins on it;
+    # `cells` is an index set; `W` and `k` are parameters.
+    body = {
+        "op": "faq",
+        "args": ["W"],
+        "output_idx": ["src"],
+        "ranges": {"src": {"from": "recs"}, "c": {"from": "cells"}},
+        "join": [
+            {"on": [["src", "k"], ["cells", "In.k2"]]},
+            {"overlap": {"src_env": ["W", "W"], "tgt_env": ["E", "E"], "eps": 0.0}},
+        ],
+        "expr": {"op": "*", "args": [at("W", "src"), at("E", "c"), "q"]},
+    }
+
+    def parameter(shape):
+        return {"type": "parameter", "shape": shape, "default": 1}
+
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "JoinNames"},
+        "index_sets": {
+            "cells": {"kind": "interval", "size": 4},
+            "recs": {"kind": "interval", "size": 3},
+        },
+        "models": {
+            "A": {
+                "variables": {
+                    "y": {"type": "unknown", "shape": ["recs"]},
+                    "src": {"type": "parameter", "default": 1},
+                    "q": {"type": "parameter", "default": 1},
+                    "W": parameter(["recs"]),
+                    "E": parameter(["cells"]),
+                    "k": parameter(["cells"]),
+                },
+                "equations": [{"lhs": "y", "rhs": body}],
+                "subsystems": {"In": {"variables": {"k2": parameter(["cells"])}}},
+            },
+            "B": {"variables": {"edge": parameter(["cells"])}},
+        },
+    }
+    want = {
+        **body,
+        "args": ["A.W"],
+        "join": [
+            {"on": [["src", "A.k"], ["cells", "A.In.k2"]]},
+            {"overlap": {"src_env": ["A.W", "A.W"], "tgt_env": ["A.E", "A.E"], "eps": 0.0}},
+        ],
+        "expr": {"op": "*", "args": [at("A.W", "src"), at("A.E", "c"), "A.q"]},
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "join_names.esm"
+        got = flatten(adapter, write_document(path, document))["equations"][0]["rhs"]
+        assert got == want, got
+        # A removing variable_map carries the join names with it.
+        for transform in ({"transform": "param_to_var"}, {}):
+            edge = {"type": "variable_map", "from": "B.edge", "to": "A.E", **transform}
+            document["coupling"] = [edge]
+            flat = flatten(adapter, write_document(path, document))
+            got = flat["equations"][0]["rhs"]
+            assert got == respell(want, {"A.E": "B.edge"}), (transform, got)
+            assert "A.E" not in json.dumps(got) and "A.E" not in flat["parameters"]
+
+
+def check_child_fields(adapter):
+    """§4.9.5: a name is resolved in every field that holds an expression.
+
+    An `integral`, whose bounds are two more, is refused before resolution.
+    """
+
+    def model(rhs):
+        return {
+            "esm": "2.6.0",
+            "metadata": {"name": "ChildFields"},
+            "index_sets": {"x": {"kind": "interval", "size": 3}},
+            "models": {
+                "M": {
+                    "variables": {
+                        "y": {"type": "unknown", "shape": ["x"]},
+                        "a": {"type": "parameter", "shape": ["x"], "default": 1},
+                    },
+                    "equations": [{"lhs": "y", "rhs": rhs}],
+                }
+            },
+        }
+
+    element = {"op": "index", "args": ["a", "i"]}
+    node = {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "x"}}}
+    fields = {
+        "expr": {**node, "expr": "nothere"},
+        "filter": {**node, "expr": element, "filter": {"op": ">", "args": ["nothere", 0]}},
+        "key": {**node, "expr": element, "key": "nothere"},
+        "values": {
+            "op": "makearray",
+            "args": [],
+            "output_idx": ["i"],
+            "regions": [[[1, 3]]],
+            "values": ["nothere"],
+        },
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "child_field.esm"
+        for rhs in fields.values():
+            expect_failure(
+                adapter, write_document(path, model(rhs)), "undefined_variable", "nothere"
+            )
+        # Its declared twin resolves, so the field and not the form is refused.
+        for field in ("expr", "filter"):
+            rhs = json.loads(json.dumps(fields[field]).replace('"nothere"', json.dumps(element)))
+            flatten(adapter, write_document(path, model(rhs)))
+
+
+def check_region_cover(adapter):
+    """§4.9.4: the refusal names the unknown and the element."""
+    fixtures = TESTS / "conformance/array_region_cover/fixtures"
+    flatten(adapter, fixtures / "cover_exact.esm")
+    for name in ("cover_gap.esm", "cover_overlap.esm"):
+        expect_failure(adapter, fixtures / name, "equation_count_mismatch", "Rod.u[9]")
+    # The gap again, beside a strided range: that form is not analysed, so the
+    # cover is not checked and nothing is refused.
+    document = json.loads((fixtures / "cover_gap.esm").read_bytes())
+    equations = document["models"]["Rod"]["equations"]
+    interior = next(eq for eq in equations if eq["lhs"]["op"] == "faq")
+    for side in ("lhs", "rhs"):
+        (loop,) = interior[side]["ranges"]
+        start, stop = interior[side]["ranges"][loop]
+        interior[side]["ranges"][loop] = [start, 2, stop]
+    with tempfile.TemporaryDirectory() as directory:
+        flatten(adapter, write_document(Path(directory) / "strided.esm", document))
+
+
 def check_reaction_forms(adapter):
     corpus = json.loads((TESTS / "conformance/reactions/lowering_form.json").read_bytes())
     for case in corpus["cases"]:
-        if case["lifted"]:
-            continue
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / f"{case['name']}.esm"
             fixture.write_text(json.dumps(case["document"]), encoding="utf-8")
             flat = flatten(adapter, fixture)
         assert len(flat["equations"]) == len(case["flatten"]), case["name"]
         for got, want in zip(flat["equations"], case["flatten"], strict=True):
-            lhs = {"op": "D", "args": [want["species"]], "wrt": "t"}
-            assert got["lhs"] == lhs, case["name"]
+            # A lifted equation carries the lift's own wrapper and the operator's
+            # term; the corpus pins only the reaction system's contribution.
+            if case["lifted"]:
+                own = [{"component": case["system"]}]
+                got["contributions"] = [c for c in got["contributions"] if c["origins"] == own]
+                got["rhs"] = got["contributions"][0]["expr"]
+            else:
+                lhs = {"op": "D", "args": [want["species"]], "wrt": "t"}
+                assert got["lhs"] == lhs, case["name"]
             # A JSON integer and float compare equal in Python, but the lowering
             # contract also pins the literal kind.
             assert json.dumps(got["rhs"], sort_keys=True) == json.dumps(
@@ -981,32 +1253,11 @@ def main():
     check_operator_compose(args.adapter)
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)
-    for case in (
-        "autocatalytic_reaction",
-        "basic_partition",
-        "coupling_transform_time_dependent",
-        "expression_templates_arrhenius",
-        "flatten_registry_merge",
-        "full_model_specification",
-        "ic_tendency",
-        "ornstein_uhlenbeck",
-        "tendency_resolution",
-        "term_provenance_couple_additive_tendency",
-        "term_provenance_couple_replacement",
-        "term_provenance_variable_map",
-        "variable_bounds",
-        "variable_bounds_coupled",
-        "variable_map_named_targets",
-        "variable_map_subsystem_endpoints",
-        "operator_declared_before_owner_compose",
-        "operator_declared_after_owner_compose",
-        "operator_compose_merges_several_species",
-        "term_provenance_translate_factor",
-        "term_provenance_couple_multiplicative",
-        "operator_compose_translate_target_without_equation",
-    ):
-        check_shared_case(args.adapter, case)
-    print("Lean scalar flattening conformance passed")
+    check_shared_corpora(args.adapter)
+    check_region_cover(args.adapter)
+    check_join_names(args.adapter)
+    check_child_fields(args.adapter)
+    print("Lean flattening conformance passed")
 
 
 if __name__ == "__main__":

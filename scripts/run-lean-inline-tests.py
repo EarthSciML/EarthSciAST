@@ -17,6 +17,7 @@ BINARY = INLINE.REPO_ROOT / "formal" / ".lake" / "build" / "bin" / "esm-lean"
 REFUSAL_CODES = {
     "E_TREEWALK_CONSTARRAY_OOB",
     "E_TREEWALK_JOIN_OVERLAP",
+    "E_TREEWALK_RECUR_UNAVAILABLE",
     "array_default_without_shape",
     "array_shape_mismatch",
     "assertion_coords_invalid",
@@ -24,6 +25,10 @@ REFUSAL_CODES = {
     "indexed_definition_unsupported_form",
     "inline_array_shape_mismatch",
     "invalid_broadcast_fn",
+    "observed_cycle",
+    "recurrence_group_axis_mismatch",
+    "recurrence_not_wellfounded",
+    "recurrence_unsupported_form",
     "unbound_index_symbol",
     "unsupported_construct",
 }
@@ -36,7 +41,9 @@ def decode_float_bits(value):
 def run_fixture(manifest_path, fixture):
     scope = INLINE.lean_assertion_exclusions(fixture, "lean", "interpreter")
     authored = [
-        a for a in INLINE.authored_assertions(manifest_path, fixture) if a["variable"] not in scope
+        a
+        for a in INLINE.authored_assertions(manifest_path, fixture)
+        if INLINE.exclusion_key(scope, a["variable"]) is None
     ]
     keys = [{"test_id": a["test_id"], "assertion_idx": a["assertion_idx"]} for a in authored]
     proc = subprocess.run(

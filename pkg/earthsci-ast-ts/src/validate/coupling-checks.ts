@@ -20,12 +20,11 @@ import type {
 } from '../types.js'
 import type { StructuralError } from './types.js'
 import {
-  collectIndexSymbols,
-  extractVariableReferences,
   isInlineModel,
   resolveScopedReference,
   scopedNameFrom,
   splitScopedRef,
+  unboundReferences,
 } from './expr-utils.js'
 import { isExpressionLike } from '../traverse.js'
 import { unboundNames } from '../expression.js'
@@ -71,7 +70,7 @@ function flagRefSubsystems(
       const ref = (subsystem as SubsystemRef).ref
       if (typeof ref === 'string') {
         errors.push({
-          path: `${pathPrefix}/${subsystemName}`,
+          path: `${pathPrefix}/${pointerToken(subsystemName)}`,
           code: ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF,
           message: `Subsystem reference '${ref}' could not be resolved — file does not exist`,
           details: { ref, subsystem: subsystemName, parent_model: parentName },
@@ -88,7 +87,11 @@ export function validateSubsystemRefs(esmFile: EsmFile): StructuralError[] {
     for (const [modelName, model] of Object.entries(esmFile.models)) {
       if ('ref' in model || !model.subsystems) continue
       errors.push(
-        ...flagRefSubsystems(model.subsystems, `/models/${modelName}/subsystems`, modelName),
+        ...flagRefSubsystems(
+          model.subsystems,
+          `/models/${pointerToken(modelName)}/subsystems`,
+          modelName,
+        ),
       )
     }
   }
@@ -98,7 +101,7 @@ export function validateSubsystemRefs(esmFile: EsmFile): StructuralError[] {
       errors.push(
         ...flagRefSubsystems(
           system.subsystems,
-          `/reaction_systems/${systemName}/subsystems`,
+          `/reaction_systems/${pointerToken(systemName)}/subsystems`,
           systemName,
         ),
       )
@@ -742,7 +745,7 @@ export function validateRecordsPerSample(esmFile: EsmFile): StructuralError[] {
     const { records, size } = set as { records?: unknown; size?: unknown }
     if (records !== true || typeof size !== 'number' || size === 2) continue
     errors.push({
-      path: `/index_sets/${name}`,
+      path: `/index_sets/${pointerToken(name)}`,
       code: ERROR_CODES.RECORD_AXIS_INVALID,
       message: `Index set '${name}' is a record axis ("records": true), so its size must be 2; it is ${size}`,
       details: { index_set: name, size },
@@ -880,7 +883,7 @@ export function validateTemporalResolution(esmFile: EsmFile): StructuralError[] 
       const value = temporal[field]
       if (value !== undefined && !isValidDuration(value)) {
         errors.push({
-          path: `/data_sources/${sourceName}/temporal/${field}`,
+          path: `/data_sources/${pointerToken(sourceName)}/temporal/${field}`,
           message: `Invalid ISO 8601 duration: '${value}'`,
           code: ERROR_CODES.INVALID_TEMPORAL_DURATION,
           details: { field, value },
@@ -949,8 +952,7 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
     const component = inlineModelAt(esmFile, scopedName.slice(0, scopedName.lastIndexOf('.')))
     if (component === undefined) continue
     const path = `${updatePath}/from/unit_conversion`
-    const bound = collectIndexSymbols(conversion as Expression)
-    for (const ref of extractVariableReferences(conversion as Expression)) {
+    for (const ref of unboundReferences(conversion as Expression)) {
       if (ref.includes('.')) {
         if (!resolveScopedReference(ref, esmFile, component)) {
           errors.push({
@@ -960,11 +962,7 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
             details: { variable: ref },
           })
         }
-      } else if (
-        !Object.hasOwn(component.variables ?? {}, ref) &&
-        !declaredIndexSets.has(ref) &&
-        !bound.has(ref)
-      ) {
+      } else if (!Object.hasOwn(component.variables ?? {}, ref) && !declaredIndexSets.has(ref)) {
         errors.push({
           path,
           code: ERROR_CODES.UNDEFINED_VARIABLE,
@@ -1032,7 +1030,7 @@ export function validateCouplingExpressions(esmFile: EsmFile): StructuralError[]
           path,
           code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
           message: `Variable "${ref}" referenced in ${context} does not resolve`,
-          details: { reference: ref },
+          details: { variable: ref },
         })
       }
     }

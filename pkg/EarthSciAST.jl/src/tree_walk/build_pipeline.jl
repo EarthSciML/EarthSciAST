@@ -166,6 +166,10 @@ function _build_lower_and_classify(
         array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
         include_initialization, fill_only = fill_only_vars
     )
+    spec = _range_spec_now()
+    if spec isa _LaneSpec
+        setdiff!(mat_array_vars, setdiff(spec.sparse_observed, call_array_vars))
+    end
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by
     # one another — so it is materialized whatever the compiler, and whether or
@@ -1052,6 +1056,8 @@ struct _SealedFills
     fused_scans::Tuple
     class_merge_diag::Any
     n_state_scan_folds::Int
+    # The live inputs the kernels read as slots (live_loads.jl), or `nothing`.
+    live_loads::Union{Nothing, _LiveLoads}
 end
 
 function _seal_fill_levels(
@@ -1061,7 +1067,7 @@ function _seal_fill_levels(
     acc_kernels, class_merge_diag = _merge_acc_kernel_classes(state_eqs.kernels; keep_affine = false)
     return _SealedFills(
         Any[], Any[], Any[], Any[], Any[], oop_levels, acc_kernels, state_eqs.scan_folds, (),
-        class_merge_diag, length(state_eqs.scan_folds)
+        class_merge_diag, length(state_eqs.scan_folds), nothing
     )
 end
 
@@ -1078,6 +1084,11 @@ function _seal_fill_levels(
     acc_kernels_pre = state_eqs.kernels
     scan_folds = state_eqs.scan_folds
     n_state_scan_folds = length(scan_folds)
+    # Without observed buffers the scans and contractions are emitted for a plain
+    # state vector, so such a build keeps it (live_loads.jl).
+    live = _live_loads_on() &&
+        (n_total > n_states || (isempty(scan_folds) && isempty(state_eqs.contractions))) ?
+        _LivePlan(n_total) : nothing
     out = (dynamic = Any[], constant = Any[], forcing = Any[], time = Any[], lane = Any[])
     if !isempty(levels)
         consumers = _scan_consumer_plan(
@@ -1091,6 +1102,7 @@ function _seal_fill_levels(
                 lv.kernels, lv.scans; nst = n_states,
                 consumers = consumers, consumed = consumed
             )
+            lvl_kernels = _load_live_reads!(live, lvl_kernels)
             lvl_acs = lv.cadence === :dynamic ?
                 _ac_take_consumers(lv.contractions, acc_kernels_pre, n_states, consumed) :
                 lv.contractions
@@ -1115,11 +1127,13 @@ function _seal_fill_levels(
     obs_nst = n_total > n_states ? n_states : 0
     acc_kernels_pre, scan_folds, fused_scans =
         _detach_fused_scans(acc_kernels_pre, scan_folds; nst = obs_nst)
+    acc_kernels_pre = _load_live_reads!(live, acc_kernels_pre; keep_affine = true)
     acc_kernels, class_merge_diag = _merge_acc_kernel_classes(acc_kernels_pre; keep_affine = true)
     return _SealedFills(
         out.dynamic, out.constant, out.forcing, out.time, out.lane, _OopFillLevel[], acc_kernels,
         scan_folds,
-        fused_scans, class_merge_diag, n_state_scan_folds
+        fused_scans, class_merge_diag, n_state_scan_folds,
+        live === nothing ? nothing : _live_loads(live)
     )
 end
 
@@ -1193,11 +1207,11 @@ function _assemble_rhs(
         rhs.const_slots, rhs.time_slots, rhs.dyn_slots, sealed.scan_folds,
         _make_contraction_section(state_eqs.contractions);
         scalar = rhs.section, fused_scans = sealed.fused_scans,
-        nst = n_total > n_states ? n_states : 0,
+        nst = n_total > n_states || sealed.live_loads !== nothing ? n_states : 0,
         observed = _rhs_observed(
             n_total, n_states, sealed.levels, sealed.const_levels,
             sealed.forcing_levels, sealed.time_levels, forcing_epoch,
-            sealed.lane_levels, _range_lane_epoch(_range_spec_now())
+            sealed.lane_levels, _range_lane_epoch(_range_spec_now()), sealed.live_loads
         ),
         refill = discrete_refill
     )
@@ -1257,6 +1271,7 @@ function _rhs_stats(
         n_mat_const_levels = length(sealed.const_levels),
         n_mat_forcing_levels = length(sealed.forcing_levels),
         n_mat_time_levels = length(sealed.time_levels),
+        n_live_loads = sealed.live_loads === nothing ? 0 : length(sealed.live_loads.bufs),
     )
 end
 
@@ -1524,7 +1539,7 @@ function _build_evaluator_impl_inner(
     # (build_ic_system.jl), before any pass reads the equations as dynamics.
     model = _split_initialization_system(model)
     # A lane build (src/range/lanes.jl) computes 0-d observeds of `t` per lane.
-    model = _range_promote_model(_range_spec_now(), model, index_sets)
+    model, index_sets = _range_promote_model(_range_spec_now(), model, index_sets)
     # ---- Structural interning (hash-consing) of the expression AST (perf
     # plan A1; src/intern.jl). Every build pass below is identity-memoized;
     # interning makes textually identical subtrees (which template inlining

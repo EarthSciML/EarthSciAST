@@ -1,0 +1,69 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UndefinedParameterBesideFaqBinder",
+    "description": "The rate `k + faq{k}(A[k])`: a faq binds its index symbols inside itself only (esm-spec \u00a74.3.1), so the first `k` names an undeclared parameter."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "reaction_systems": {
+    "R": {
+      "species": {
+        "X": {
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "parameters": {
+        "A": {
+          "units": "1/s",
+          "default": 1.0,
+          "shape": [
+            "c"
+          ]
+        }
+      },
+      "reactions": [
+        {
+          "id": "r",
+          "substrates": [
+            {
+              "species": "X",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": {
+            "op": "+",
+            "args": [
+              "k",
+              {
+                "op": "faq",
+                "args": [
+                  "A"
+                ],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "c"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "A",
+                    "k"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

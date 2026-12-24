@@ -111,6 +111,8 @@ mod elementwise_observed_size1;
 mod esio_document_cadence;
 #[path = "esio_provider_bridge.rs"]
 mod esio_provider_bridge;
+#[path = "esio_sample_times.rs"]
+mod esio_sample_times;
 #[path = "esm_problem_front_door.rs"]
 mod esm_problem_front_door;
 #[path = "evaluable_core_gate.rs"]

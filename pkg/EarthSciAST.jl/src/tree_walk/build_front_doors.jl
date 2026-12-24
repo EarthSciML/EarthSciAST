@@ -690,6 +690,7 @@ function _refuse_unread_body_producer(path, f, p)
 end
 
 function _read_body_producers_at_cells(model::Model, index_sets, derived_extents, vi_vars)
+    _refuse_unbound_derivative_subscripts(model)
     # An indexed observed definition can have a whole-array RHS. Normalize the
     # addressing shell first so only genuine cell bodies use its frame.
     equations = _normalize_indexed_observed_lhs(model.equations, model; vi_vars, index_sets)

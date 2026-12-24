@@ -88,6 +88,7 @@ import { isElementwiseNode } from './op-registry.js'
 import { lowerReactionsToEquations } from './reactions.js'
 import {
   algebraicUnknowns,
+  baseVariableName,
   brownianParameters as classifyBrownian,
   derivativeTarget,
   discreteParameters as classifyDiscrete,
@@ -106,8 +107,10 @@ import {
   coupledTopLevelSystems,
   declarationKeyFindings,
   referenceScopeIndex,
+  systemImplicitNames,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
+import { validateReactionReferenceIntegrity } from './validate/reaction-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
 import type { StructuralError } from './validate/types.js'
 import { inlineModelAt, validateDataSourceExpressions } from './validate/coupling-checks.js'
@@ -704,6 +707,39 @@ function namespaceJoin(
 
 const NO_BOUND: ReadonlySet<string> = new Set()
 
+/** True for a bare name the component does not declare. */
+const isUndeclared = (e: unknown, locals: ReadonlySet<string>): e is string =>
+  typeof e === 'string' && !e.includes('.') && !locals.has(e)
+
+/**
+ * The loop symbols of the operator `makearray` nodes in `expr`: the names their
+ * values read in a subscript, which the pointwise lift binds later
+ * (esm-libraries-spec §4.7.5 step 2). A name in `locals` is a variable, so it is
+ * never one of these.
+ */
+function stencilLoops(expr: Expression, locals: ReadonlySet<string>): Set<string> {
+  const names = new Set<string>()
+  const add = (e: unknown): void => {
+    if (isUndeclared(e, locals)) names.add(e)
+  }
+  walkNodes(expr, (node) => {
+    if (node.op !== 'makearray' || (node as { output_idx?: unknown[] }).output_idx?.length) return
+    walkNodes(node, (gather) => {
+      if (gather.op !== 'index') return
+      for (const subscript of gather.args?.slice(1) ?? []) {
+        add(subscript)
+        walkNodes(subscript, (n) => {
+          mapChildren(n, (child) => {
+            add(child)
+            return child
+          })
+        })
+      }
+    })
+  })
+  return names
+}
+
 /**
  * Recursively prefix every variable reference in `expr` with `prefix.`.
  *
@@ -717,7 +753,8 @@ const NO_BOUND: ReadonlySet<string> = new Set()
  * `bound` holds the loop symbols the enclosing nodes bind (esm-spec §4.3,
  * "Shadowing"). A bare bound name is the loop index and is left alone; a dotted
  * name is never a loop index, so its head is still checked against
- * `subsystemKeys`.
+ * `subsystemKeys`. Index-set names and loop symbols a node reads without
+ * binding them stay as written too.
  */
 function namespaceExpr(
   expr: Expression,
@@ -727,6 +764,23 @@ function namespaceExpr(
   locals?: ReadonlySet<string>,
   bound: ReadonlySet<string> = NO_BOUND,
   renames?: Record<string, string>,
+): Expression {
+  // The lift's loop goes around the whole expression, so a stencil's loop
+  // symbol is one outside the stencil too.
+  const loops = locals === undefined ? NO_BOUND : stencilLoops(expr, locals)
+  const all = loops.size > 0 ? new Set([...bound, ...loops]) : bound
+  return namespaceBound(expr, prefix, leaveAlone, subsystemKeys, locals, all, renames)
+}
+
+/** {@link namespaceExpr} below a node, where `bound` is complete. */
+function namespaceBound(
+  expr: Expression,
+  prefix: string,
+  leaveAlone: ReadonlySet<string>,
+  subsystemKeys: ReadonlySet<string> | undefined,
+  locals: ReadonlySet<string> | undefined,
+  bound: ReadonlySet<string>,
+  renames: Record<string, string> | undefined,
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
@@ -749,9 +803,13 @@ function namespaceExpr(
     const syms = binderSymbols(expr)
     const intVar = (expr as { var?: unknown }).var
     if (typeof intVar === 'string') syms.push(intVar)
+    if (locals !== undefined && expr.op === 'faq') {
+      // The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
+      for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
+    }
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
-      namespaceExpr(
+      namespaceBound(
         child as Expression,
         prefix,
         leaveAlone,
@@ -1162,12 +1220,22 @@ interface ComponentSystem {
   stateVars: FlattenedVariableMap
   parameters: FlattenedVariableMap
   observed: FlattenedVariableMap
+  /** Every unknown, whichever map holds it, in declaration order. */
+  declaredUnknowns: string[]
   equations: FlattenedEquation[]
   loaderFields: LoaderField[]
 }
 
 function newComponent(name: string): ComponentSystem {
-  return { name, stateVars: {}, parameters: {}, observed: {}, equations: [], loaderFields: [] }
+  return {
+    name,
+    stateVars: {},
+    parameters: {},
+    observed: {},
+    declaredUnknowns: [],
+    equations: [],
+    loaderFields: [],
+  }
 }
 
 /**
@@ -1179,6 +1247,7 @@ function mergeComponent(target: ComponentSystem, other: ComponentSystem): void {
   Object.assign(target.stateVars, other.stateVars)
   Object.assign(target.parameters, other.parameters)
   Object.assign(target.observed, other.observed)
+  target.declaredUnknowns.push(...other.declaredUnknowns)
   target.equations.push(...other.equations)
   target.loaderFields.push(...other.loaderFields)
 }
@@ -1192,6 +1261,31 @@ const PLACEHOLDER_VAR = '_var'
 /** `_var` is a placeholder expanded by `operator_compose`; never namespace it. */
 const LEAVE_ALONE: ReadonlySet<string> = new Set(['t', PLACEHOLDER_VAR])
 
+/**
+ * Namespace an equation's left-hand side. In a bare-index definition
+ * `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds the
+ * subscripts (esm-spec §6.3.1), so they are loop symbols and stay as written;
+ * `V` is a variable whatever its name.
+ */
+function namespaceLhs(
+  lhs: Expression,
+  rhs: Expression,
+  namespace: (expr: Expression, bound?: ReadonlySet<string>) => Expression,
+): Expression {
+  if (!isNode(lhs) || lhs.op !== 'index' || !lhs.args?.length) return namespace(lhs)
+  const outputIdx =
+    isNode(rhs) && rhs.op === 'faq' ? (rhs as { output_idx?: unknown[] }).output_idx : undefined
+  const bound = new Set(outputIdx?.filter((s): s is string => typeof s === 'string'))
+  const [operand, ...subscripts] = lhs.args as Expression[]
+  return {
+    ...lhs,
+    args: [
+      namespaceLhs(operand!, rhs, namespace),
+      ...subscripts.map((subscript) => namespace(subscript, bound)),
+    ],
+  } as ExpressionNode
+}
+
 function namespaceEquations(
   equations: Equation[],
   component: ComponentSystem,
@@ -1199,10 +1293,12 @@ function namespaceEquations(
   subsystemKeys?: ReadonlySet<string>,
   locals?: ReadonlySet<string>,
 ): void {
+  const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
+    namespaceExpr(expr, prefix, LEAVE_ALONE, subsystemKeys, locals, bound)
   for (const eq of equations) {
-    const rhs = namespaceExpr(eq.rhs, prefix, LEAVE_ALONE, subsystemKeys, locals)
+    const rhs = namespace(eq.rhs)
     component.equations.push({
-      lhs: namespaceExpr(eq.lhs, prefix, LEAVE_ALONE, subsystemKeys, locals),
+      lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
       rhs,
       sourceSystem: prefix,
       // §4.7.5 steps 1-2: one contribution, authored by this component (a
@@ -1357,7 +1453,8 @@ function flattenedVariableOf(
 
 /**
  * Refuse a reference that resolves nowhere, at any depth of inline subsystems,
- * in a component's equations, its variables' `update` rules (`when`,
+ * in a component's equations, a reaction system's rates and constraint
+ * equations, a model's variables' `update` rules (`when`,
  * `expression`, `from.unit_conversion`) or its variables' bounds (`lb`/`ub`, a
  * reference or an expression) (esm-spec §4.6 "References inside a component",
  * §6.3.2): namespacing would otherwise turn it into a name nothing declares
@@ -1384,7 +1481,7 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
     })) {
       // The collector already reports local-head equation failures with the
       // component and equation index used by the flatten diagnostic.
-      const reference = (e.details as { reference?: string }).reference
+      const reference = (e.details as { variable?: string }).variable
       if (
         e.code === ERROR_CODES.UNRESOLVED_SCOPED_REF &&
         equationSite.test(e.path) &&
@@ -1403,6 +1500,20 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (!('ref' in model)) visit(model, name, `/models/${pointerToken(name)}`, coupled.has(name))
   }
+  const visitSystem = (
+    system: ReactionSystem,
+    path: string,
+    implicit: ReadonlySet<string>,
+  ): void => {
+    findings.push(...validateReactionReferenceIntegrity(system, path, file, implicit, true))
+    for (const [subName, sub] of Object.entries(system.subsystems ?? {})) {
+      if (!('ref' in sub)) visitSystem(sub, `${path}/subsystems/${pointerToken(subName)}`, implicit)
+    }
+  }
+  for (const [name, system] of Object.entries(file.reaction_systems ?? {})) {
+    if ('ref' in system) continue
+    visitSystem(system, `/reaction_systems/${pointerToken(name)}`, systemImplicitNames(file, name))
+  }
   for (const e of [
     ...validateDataSourceExpressions(file),
     ...validateVariableBounds(file, { resolutionOnly: true }),
@@ -1419,7 +1530,9 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   const shown =
     finding.code === ERROR_CODES.UNDEFINED_VARIABLE && variable !== undefined && model !== undefined
       ? qualifiedReference(variable, component, model)
-      : variable
+      : variable !== undefined && !variable.includes('.') && component !== ''
+        ? `${component}.${variable}`
+        : variable
   const equation = equationSite.exec(finding.path)
   throw new FlattenError(
     `${finding.path}: '${shown}' does not resolve in the component that carries it ` +
@@ -1436,6 +1549,7 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
 /** The `validate` codes of a reference that resolves nowhere. */
 const UNRESOLVED: ReadonlySet<string> = new Set([
   ERROR_CODES.UNDEFINED_VARIABLE,
+  ERROR_CODES.UNDEFINED_PARAMETER,
   ERROR_CODES.UNRESOLVED_SCOPED_REF,
 ])
 
@@ -1468,7 +1582,7 @@ function checkLocalHeadReferences(
             `'${ref.slice(0, dot)}' is a subsystem of '${fullPrefix}', which declares no ` +
             `'${ref.slice(dot + 1)}' (esm-spec §4.6)`,
           ERROR_CODES.UNRESOLVED_SCOPED_REF,
-          { reference: ref, component: fullPrefix, equation_index: index },
+          { variable: ref, component: fullPrefix, equation_index: index },
         )
       }
     }
@@ -1524,6 +1638,7 @@ function collectModel(
       role = 'state'
     }
     const flat = flattenedVariableOf(namespaced, role, variable, fullPrefix, updateScope)
+    if (role !== 'parameter') component.declaredUnknowns.push(namespaced)
     if (role === 'parameter') component.parameters[namespaced] = flat
     else if (role === 'observed') {
       if (!inlined.has(varName)) component.stateVars[namespaced] = flat
@@ -1565,7 +1680,10 @@ function collectReactionSystem(
     // PARAMETER whose value is its declared default. It still resolves as a
     // concentration factor wherever a rate law references it.
     if (species.constant === true) component.parameters[namespaced] = flat
-    else component.stateVars[namespaced] = flat
+    else {
+      component.stateVars[namespaced] = flat
+      component.declaredUnknowns.push(namespaced)
+    }
   }
 
   const paramVariables: Record<string, ModelVariable> = {}
@@ -2229,8 +2347,8 @@ function mapVariableBounds(
  * list.
  *
  * `additive` and `multiplicative` act on the LAST `D(to)` equation and are
- * refused when there is none; `replacement` acts on the LAST bare `to ~ g`
- * equation (or adds `to ~ expression` to the component that declares an
+ * refused when there is none; `replacement` turns the LAST equation that
+ * defines `to`, bare or indexed (§6.3.1), into `to ~ expression` (or adds `to ~ expression` to the component that declares an
  * unknown with no defining equation) and is refused when `to` has a `D(to)`
  * equation, is a parameter, names nothing, or is mentioned by an implicit
  * equation (§10.3, §4.7.2).
@@ -2245,8 +2363,8 @@ function applyCouple(
   const connectorEquations = connector?.equations
   if (connectorEquations === undefined || connectorEquations.length === 0) return
 
-  // The last TENDENCY (`D(x)`) of each target and its last bare definition
-  // (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+  // The last TENDENCY (`D(x)`) of each target and its last definition
+  // (`x ~ g`, or the indexed `x[i] ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
   // (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
   // later; `replacement` reads the second.
   const tendencies = new Map<string, [string, number]>()
@@ -2256,6 +2374,8 @@ function applyCouple(
   )
   const owners = new Map<string, ComponentSystem>()
   const implicitReads = new Set<string>()
+  // Components a replacement gave a new observed.
+  const promoted = new Set<ComponentSystem>()
   for (const [sysName, comp] of Object.entries(components)) {
     if (replacements) {
       for (const name of [...Object.keys(comp.stateVars), ...Object.keys(comp.observed)]) {
@@ -2264,8 +2384,9 @@ function applyCouple(
     }
     comp.equations.forEach((eq, i) => {
       const target = derivativeTarget(eq.lhs)
+      const defined = baseVariableName(eq.lhs)
       if (target !== undefined) tendencies.set(target, [sysName, i])
-      else if (typeof eq.lhs === 'string') definitions.set(eq.lhs, [sysName, i])
+      else if (defined !== undefined) definitions.set(defined, [sysName, i])
       else if (replacements && isImplicitLhs(eq.lhs)) {
         for (const name of unboundNames(eq.lhs)) implicitReads.add(name)
         for (const name of unboundNames(eq.rhs)) implicitReads.add(name)
@@ -2309,19 +2430,15 @@ function applyCouple(
             `from its syntax, so '${target}' could be defined twice (esm-spec §10.3).`,
         )
       }
+      // The definition the replacement writes has a bare left side, so its
+      // target is an observed alone, arrayed or not, as an authored one is.
+      if (Object.hasOwn(owner.stateVars, target)) {
+        owner.observed[target] = { ...owner.stateVars[target], type: 'observed' }
+        delete owner.stateVars[target]
+        promoted.add(owner)
+      }
       const definition = definitions.get(target)
       if (definition === undefined) {
-        // The unknown is now defined by an equation, so it is an observed
-        // (§6.3.1); an arrayed one stays in the solved-for vector too, as an
-        // authored arrayed observed does.
-        if (Object.hasOwn(owner.stateVars, target)) {
-          const variable = { ...owner.stateVars[target], type: 'observed' as const }
-          owner.observed[target] = variable
-          owner.stateVars[target] = variable
-          if (variable.shape === undefined || variable.shape.length === 0) {
-            delete owner.stateVars[target]
-          }
-        }
         owner.equations.push({
           lhs: target,
           rhs: expression,
@@ -2333,7 +2450,7 @@ function applyCouple(
       }
       const [sysName, i] = definition
       const comp = components[sysName]
-      comp.equations[i] = equationFrom(comp.equations[i], [authored])
+      comp.equations[i] = { ...equationFrom(comp.equations[i], [authored]), lhs: target }
       continue
     }
 
@@ -2360,6 +2477,15 @@ function applyCouple(
           ]
         : [...contributionsOf(existing), authored]
     comp.equations[i] = equationFrom(existing, contributions)
+  }
+
+  // Document order (§4.7.5 step 4): a new observed takes its declared place.
+  for (const comp of promoted) {
+    comp.observed = Object.fromEntries(
+      comp.declaredUnknowns
+        .filter((name) => Object.hasOwn(comp.observed, name))
+        .map((name) => [name, comp.observed[name]]),
+    )
   }
 }
 

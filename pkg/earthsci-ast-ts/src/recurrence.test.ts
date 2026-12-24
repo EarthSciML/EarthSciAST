@@ -547,6 +547,12 @@ describe('the coefficient walk (§4.3.1.1)', () => {
       { op: '+', args: ['k', { op: '*', args: [0, { op: 'sin', args: ['k'] }] }, -1] },
     ],
     ['a negated difference', { op: '-', args: [{ op: '-', args: [1, 'k'] }] }],
+    [
+      // Only the running difference is bounded, not the negated operand: 2^63 is
+      // no signed 64-bit integer, while -1 - (-2^63) is.
+      'the subtraction of -2^63',
+      { op: '-', args: [{ op: '-', args: ['k', 1] }, -(2 ** 63), 2 ** 62, 2 ** 62] },
+    ],
   ]
   it.each(admitted)('admits %s', (_name, idx) => {
     expect(findings(validate(recurrenceDoc(selfIndex(idx))))).toEqual([])
@@ -555,9 +561,46 @@ describe('the coefficient walk (§4.3.1.1)', () => {
   const refused: Array<[string, Expression]> = [
     ['a product of two unpinned factors', { op: '-', args: [{ op: '*', args: ['k', 'k'] }, 1] }],
     ['a scale outside the signed 64-bit range', { op: '*', args: ['k', 4611686018427387904, 4] }],
+    [
+      'a partial sum outside the signed 64-bit range',
+      { op: '+', args: ['k', -(2 ** 62), -(2 ** 62), -1, 2 ** 62, 2 ** 62] },
+    ],
     ['a three-operand difference that cancels the symbol', { op: '-', args: ['k', 1, 'k'] }],
   ]
   it.each(refused)('refuses %s', (_name, idx) => {
     expect(onlyFinding(recurrenceDoc(selfIndex(idx))).code).toBe('recurrence_not_wellfounded')
+  })
+})
+
+// The shared corpus pins the refusals; these are the ranges it cannot show.
+describe("the frame's ranges (§4.3.1.1)", () => {
+  /** `m[k, j]` folding along `k`, over the given ranges. */
+  function planeDoc(ranges: Record<string, unknown>): EsmFile {
+    const doc = recurrenceDoc(1, {
+      op: 'index',
+      args: ['s', { op: '-', args: ['k', 1] }, 'j'],
+    }) as unknown as {
+      models: { M: { variables: Record<string, unknown>; equations: { rhs: unknown }[] } }
+    }
+    doc.models.M.variables.s = { type: 'unknown', shape: ['steps', 'steps'], units: '1' }
+    Object.assign(doc.models.M.equations[0].rhs as object, { output_idx: ['k', 'j'], ranges })
+    return doc as unknown as EsmFile
+  }
+
+  it('lets an axis the recurrence does not fold along start elsewhere', () => {
+    expect(findings(validate(planeDoc({ k: [1, 4], j: [2, 3] })))).toEqual([])
+    expect(onlyFinding(planeDoc({ k: [2, 4], j: [1, 4] })).details).toEqual({
+      variable: 's',
+      recurrence_axis: 'k',
+    })
+  })
+
+  it('bounds a lag by a range past the safe integers', () => {
+    // k - z with z in [-2^62, -2^62] is provably a later cell.
+    const doc = recurrenceDoc(selfIndex({ op: '-', args: ['k', 'z'] })) as unknown as {
+      models: { M: { equations: { rhs: { ranges: Record<string, unknown> } }[] } }
+    }
+    doc.models.M.equations[0].rhs.ranges.z = [-(2 ** 62), -(2 ** 62)]
+    expect(onlyFinding(doc as unknown as EsmFile).code).toBe('recurrence_not_wellfounded')
   })
 })

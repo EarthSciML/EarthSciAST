@@ -19,6 +19,7 @@ It serves two purposes:
 | `lean-toolchain`, `lakefile.toml` | Pinned Lean toolchain and Mathlib version |
 | `Esm/` | The model, one module per spec area |
 | `Esm/Expr/` | The Expression AST, its evaluator and template expansion (the slice built so far is listed in `Core.lean`) |
+| `Esm/Expr/Recurrence/` | Recurrences and recurrence groups (§4.3.1.1, §4.3.1.2): the coefficient walk, the admission and rejection tables, candidacy, the ordered sweep, and proofs that the walk is sound, that a proven lag never faults in range, that a finished sweep is the unique solution of its equations, and that every slice-by-slice order agrees with it |
 | `Esm/Lib/` | Standard-library templates as ASTs, generated from `lib/*.esm` by `scripts/gen-lib-templates.py` (`--check` runs in CI) |
 | `Esm/Closed/` | Reference definitions (interpolation, calendar, keys and ranks, planar overlap) and the theorems that each standard-library template, expanded and evaluated, computes its reference |
 | `Esm/Determinism.lean` | Ordered distinct keys, dense ranks, exact equality matches and exact additive group-by (CONFORMANCE §5.5). The determinism harness compares model output on the existing producer fixtures and their input variants. |
@@ -26,7 +27,9 @@ It serves two purposes:
 | `Esm/Reactions/Lowering.lean` | The §4.6.2 reaction lowering (rate law, net coefficient, per-species sum), generic in the coefficient and output types; the flatten adapter instantiates it |
 | `Esm/Reactions/LoweringProofs.lean` | The lowering, with exact decimal coefficients and expression trees, evaluates to each species' tendency, which equals the stoichiometric product |
 | `Esm/Scoping/Paths.lean` | Scoped references (§4.6, §4.9.2): the segment walk finds exactly the declared paths and agrees with the dotted-name lookup |
-| `Esm/Flatten/Namespacing.lean` | Flattening's namespacing step: the flat name list is the document's dotted variable paths, the flat system read back is the hierarchical one (each reference resolved in its owner's scope, first segment deciding), and the flat balance counts are the components' sums; the flatten adapter uses its component list, name list and name resolution |
+| `Esm/Flatten/Namespacing.lean` | Flattening's namespacing step: the flat name list is the document's dotted variable paths, the flat system read back is the hierarchical one (each reference and join name resolved in its owner's scope, first segment deciding, under any loop symbols, for any left-hand side and declared shape), and the flat balance counts are the components' sums; the flatten adapter uses its component list, name list and name resolution |
+| `Esm/Flatten/Regions.lean` | The region cover of an arrayed unknown (§4.9.4): the check accepts exactly when every element is written once, and a refusal names a real gap, overlap or outside element |
+| `Esm/Flatten/Lift.lean` | The one-grid check of the pointwise lift (§10.5): refused exactly when two candidates name different index sets |
 | `Esm/Coupling/Couple.lean` | `couple` connectors (§10.3): an additive or multiplicative connector adds to or scales the last `D(to)` and is refused exactly when there is none; a replacement sets the algebraic definition and is refused when `to` has a tendency or is no declared unknown |
 | `Esm/Coupling/Compose.lean` | `operator_compose` matching and merging (§4.7.1, §10.2): the inverted translate map, the direct / translated / bare-name match, the merge (which reads `translate` only through the match plan) and the `require_match` report; `_var` values and bare endpoints change no merge |
 | `Esm/Coupling/Import.lean` | Coupling libraries and `coupling_import` (§10.9, §10.10): what the purity and bind checks accept, stated over what they read of a document; the bind path walk in a valid document; role substitution of one reference |
@@ -92,6 +95,14 @@ elementwise gathers, named-axis alias permutation, and whole-array transpose.
 Run `python3 formal/scripts/test_ragged_faq.py` for ragged parent tuples, empty
 reductions, and scoped backing factors.
 
+Run the `recurrence` manifest and `python3 formal/scripts/test_recurrences.py`
+for recurrences. The test covers what the manifest does not score for Lean: the
+two expected faults, the rejection codes and paths, the reported axes and lags,
+and the cycles that stay an `observed_cycle`. `esm-lean recurrences` reports the
+last three for a JSON array of documents. A recurrence with a `join`, or whose
+frame has a range other than `1 … n` off the recurrence axis, is refused as
+unsupported.
+
 Static `faq.join.on` gates resolve local loop symbols, interval and categorical
 index sets, and rank-one key columns, including constant computed columns.
 Self-joins honor the default side order and explicit `syms`. The evaluator
@@ -118,7 +129,9 @@ Partial gathers keep the trailing axes and use the materialized slice path.
 The `static-assertions` executable mode also accepts a JSON array
 of `{test_id, assertion_idx}` requests on stdin and returns binary64 bit
 patterns in the same order. It reports unsupported precision or scaled angle
-units explicitly when a model declares Float32 or requires angle conversion.
+units explicitly when a model declares Float32 or requires angle conversion. A
+recurrence whose members are all Float32 is swept in binary32 when it reads no
+other variable and no other equation reads it.
 
 ## Rules
 
@@ -329,10 +342,10 @@ shared fixtures. General confluence needs a scope-aware rule for declaration
 preprocessing. For example, eagerly inlining `inner()` with free name `p`
 into `outer(p)` can capture that name when `outer` is later instantiated.
 
-## Scalar flattening conformance
+## Flattening conformance
 
 `esm-lean flatten <document.esm>` expands operator references and flattens
-scalar models and reaction systems with `variable_map`, `operator_compose`,
+models and reaction systems with `variable_map`, `operator_compose`,
 and additive or multiplicative `couple` edges. It also expands
 `coupling_import` entries. The JSON output
 carries declaration-ordered maps, qualified references, per-equation provenance,
@@ -340,15 +353,15 @@ and parameter updates with their loader fields. Local mounts use the same loader
 as the whole-document rewrite. Data updates resolve against the merged source
 registry, with the assembling document's declarations taking precedence.
 Reaction equations follow the tree and binary64 coefficient rules in
-esm-libraries-spec §4.6.2. Scalar right-hand-side time derivatives resolve
+esm-libraries-spec §4.6.2. Right-hand-side time derivatives resolve
 against the assembled equations after coupling. Scheduled update expressions
 retain `Pre` reads of qualified variables.
 
 The adapter reads the components into the tree of `Esm/Flatten/Namespacing.lean`
 and takes its component list, flat names and per-reference resolution from
-there. For scalar components with derivative or bare-variable equations, the
-model proves that namespacing keeps every right-hand side and every update
-expression's value (the `update` fields and the bounds `lb`/`ub`, which may be
+there. For components with declarations of any shape and equations with any
+left-hand side, the model proves that namespacing keeps the value of both sides
+of every equation, under any loop symbols, and of every update expression (the `update` fields and the bounds `lb`/`ub`, which may be
 any expression by Q-151, all read in the declaring component's scope by Q-150) and refuses exactly the references that resolve nowhere,
 each reference read as esm-spec §4.6 says (its first segment decides: a local
 subsystem key is read below the owner only), against a hierarchical system
@@ -360,14 +373,24 @@ proved. The adapter refuses a dotted independent variable and an empty walked
 key, and checks the equation balance of the whole flattened system, leaving
 out a reaction-system species no equation targets (esm-spec §4.9.4). The
 adapter looks names up in a hash index whose lookup is proved equivalent to
-the model's list lookup (`qualifyNameWith_ofList`).
+the model's list lookup.
+
+Two lifts run on the coupled equations, before time derivatives resolve: the
+pointwise lift (esm-spec §10.5, esm-libraries-spec §4.7.5) and the elementwise
+lift of an operator application (§9.6.11). They are tested, not proved, except
+the check that a component has one grid. References are expanded first, so the
+output holds no cellwise variant. The region cover of §4.9.4 is checked for every
+arrayed unknown an equation writes.
 
 Run `python3 scripts/run-lean-flatten-conformance.py` after `lake build` to check
-the scalar pilot against the shared fixtures. The pilot covers a mounted
-reaction system and its inline twin, the reaction lowering form corpus, and
-the data-fed parameter declarations in `reaction_system_only.esm`. It also
-checks coupling behavior and event affect-target diagnostics. Pointwise
-lifting, event execution, and general initialization constraints remain open.
+the flattener against the shared fixtures. It scores every case and refusal of
+`tests/conformance/flatten/cases.json` and `tests/conformance/flatten_wire`
+except the ones it lists with a reason, and a listed case that starts to match
+or is refused with another code fails the run. It also checks a mounted
+reaction system and its inline twin, the reaction lowering form corpus, the
+region cover, join names, coupling behavior and event affect-target
+diagnostics. Events, `guesses`, registered update handlers and `lift_over`
+mounts remain open; the flattener refuses them.
 
 ## Flux and reaction conservation
 

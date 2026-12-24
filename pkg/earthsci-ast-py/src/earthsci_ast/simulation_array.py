@@ -3109,15 +3109,11 @@ def _bare_index_definition_rhs(name: str, lhs: ExprNode, rhs: Expr, flat: Flatte
     through nested ``index`` wrappers, but ``index(index(V, j), k)`` addresses a cell
     of a cell rather than the whole of ``V``, so it is refused too.
 
-    Flatten namespaces a free LHS subscript (``k`` becomes ``Model.k``) but not a
-    ``faq`` binder, so a subscript matches its binder in either spelling.
-
     This runs on the flattened system rather than inside flatten, so the flattened
     ``equations`` list the shared corpus compares keeps the LHS as authored.
     """
     subs = list(lhs.args[1:])
     frame = rhs.output_idx if isinstance(rhs, ExprNode) and is_aggregate_op(rhs.op) else None
-    prefix = name.rsplit(".", 1)[0] + "." if "." in name else ""
     var = flat.observed_variables.get(name)
     declared = var.shape if var is not None else None
     if (
@@ -3125,10 +3121,7 @@ def _bare_index_definition_rhs(name: str, lhs: ExprNode, rhs: Expr, flat: Flatte
         and isinstance(lhs.args[0], str)
         and frame is not None
         and len(frame) == len(subs)
-        and all(
-            isinstance(s, str) and isinstance(f, str) and s in (f, prefix + f)
-            for s, f in zip(subs, frame)
-        )
+        and all(isinstance(s, str) and s == f for s, f in zip(subs, frame))
         and (not declared or len(declared) == len(subs))
     ):
         mismatch = indexed_observed_extent_mismatch(name, declared, rhs, flat.index_sets)

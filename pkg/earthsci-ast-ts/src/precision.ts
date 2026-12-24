@@ -1,3 +1,4 @@
+import { pointerToken } from './json-pointer.js'
 import { forEachChild, isExprNode } from './expression.js'
 import type { Equation, EsmFile, Model, ModelVariable, ReactionSystem } from './types.js'
 
@@ -34,8 +35,6 @@ export interface KeySite {
   message: string
 }
 
-const pointerToken = (name: string): string => name.replace(/~/g, '~0').replace(/\//g, '~1')
-
 /**
  * Every unspecified variable used directly as an operand of `==` / `!=` or as
  * a `join.on` key (esm-spec §11.3.3 P8). Empty unless the document's own
@@ -60,7 +59,8 @@ export function unspecifiedKeys(file: EsmFile): KeySite[] {
     equations(scope, pointer, 'equations', m.equations)
     equations(scope, pointer, 'initialization_equations', m.initialization_equations)
     for (const [key, sub] of Object.entries(m.subsystems ?? {})) {
-      if (isInline(sub)) model(`${scope}.${key}`, `${pointer}/subsystems/${key}`, sub as Model)
+      if (isInline(sub))
+        model(`${scope}.${key}`, `${pointer}/subsystems/${pointerToken(key)}`, sub as Model)
     }
   }
   const reactionSystem = (scope: string, pointer: string, rs: ReactionSystem): void => {
@@ -73,7 +73,11 @@ export function unspecifiedKeys(file: EsmFile): KeySite[] {
     equations(scope, pointer, 'constraint_equations', rs.constraint_equations)
     for (const [key, sub] of Object.entries(rs.subsystems ?? {})) {
       if (isInline(sub)) {
-        reactionSystem(`${scope}.${key}`, `${pointer}/subsystems/${key}`, sub as ReactionSystem)
+        reactionSystem(
+          `${scope}.${key}`,
+          `${pointer}/subsystems/${pointerToken(key)}`,
+          sub as ReactionSystem,
+        )
       }
     }
   }

@@ -107,6 +107,35 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
         @test errs[1].details["variable"] == "s"
     end
 
+    # Every partial result of the coefficient walk is a signed 64-bit integer; the
+    # negated operand of a `-` is not a partial result. The first index has lag 1.
+    @testset "the walk bounds partial results, not negated operands" begin
+        half = 2^62
+        back = _op("-", _v("k"), _i(1))
+        difference = _op("-", back, _i(typemin(Int64)), _i(half), _i(half))
+        @test isempty(_recur_findings(_recur_file(_recur_agg(_recur_guarded(_idx("s", difference))))))
+        total = _op("+", _v("k"), _i(-half), _i(-half), _i(-1), _i(half), _i(half))
+        errs = _recur_findings(_recur_file(_recur_agg(_recur_guarded(_idx("s", total)))))
+        @test only(errs).error_type == "recurrence_not_wellfounded"
+    end
+
+    # Only the recurrence axis has to start at 1, and every output index declares
+    # its range. The build checks the same with the same code.
+    @testset "the frame's ranges" begin
+        for (ranges, bad) in (
+                (Dict{String, Any}("k" => Any[1, 4], "j" => Any[2, 3]), false),
+                (Dict{String, Any}("k" => Any[2, 5], "j" => Any[1, 2]), true),
+                (Dict{String, Any}("k" => Any[1, 4]), true),
+            )
+            rhs = _op(
+                "faq"; output_idx = Any["k", "j"], reduce = "+", ranges = ranges,
+                expr_body = _idx("s", _op("-", _v("k"), _i(1)), _v("j"))
+            )
+            errs = _recur_findings(_recur_file(rhs))
+            @test [e.error_type for e in errs] == (bad ? ["recurrence_not_wellfounded"] : String[])
+        end
+    end
+
     @testset "a data-valued lag's refusal names the contraction that works" begin
         # `index(s, k - index(lag, k))` reads its lag from DATA: `lag[k]` is a
         # value, not a symbol with a range, so the index is not affine in `k`
@@ -315,7 +344,7 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
             @test manifest.pinned.code === true
             @test manifest.pinned.path === true
             @test manifest.pinned.message === false
-            @test length(manifest.cases) == 16
+            @test length(manifest.cases) == 29
             for case in manifest.cases
                 @testset "$(case.id)" begin
                     res = validate_text(JSON3.write(case.document))
@@ -351,6 +380,15 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
                     ]
                     @test length(hits) >= 1
                     @test any(e -> e.path == String(case.expected_path), hits)
+                end
+            end
+            # The accepted neighbours are valid documents: nothing is reported.
+            @test !isempty(manifest.accepted)
+            for case in manifest.accepted
+                @testset "accepted: $(case.id)" begin
+                    res = validate_text(JSON3.write(case.document))
+                    @test isempty(res.schema_errors)
+                    @test isempty(res.structural_errors)
                 end
             end
         end

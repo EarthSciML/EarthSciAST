@@ -320,6 +320,32 @@ function _rewrite_indexed_observed_lhs(eq::Equation, variables, observed_here, i
     return Equation(VarExpr(name), rhs; _comment = eq._comment)
 end
 
+# The refusal of an equation for `name` whose left side subscripts with `sym`,
+# which nothing binds. Flatten namespaces a free LHS symbol; `prefix` is the
+# namespace of `name`.
+_unbound_lhs_symbol(name, prefix, sym) = TreeWalkError(
+    ERROR_CODES.UNBOUND_INDEX_SYMBOL,
+    "'$name' is defined by a left-hand side that subscripts with " *
+        "'$(chopprefix(sym, prefix))', which no faq binds (esm-spec §6.3.1)"
+)
+
+# A derivative's subscripts are bound on its own side or not at all: the right
+# side's `output_idx` binds those of a bare-index definition only (esm-spec
+# §6.3.1).
+function _refuse_unbound_derivative_subscripts(model::Model)
+    names = Set{String}(keys(model.variables))
+    for eq in model.equations
+        shape = _lhs_shape(eq.lhs)
+        (shape.role === :derivative && shape.name !== nothing) || continue
+        free = _free_lhs_index_symbols!(String[], eq.lhs, Set{String}(), names)
+        isempty(free) && continue
+        name = shape.name
+        prefix = (dot = findlast('.', name)) === nothing ? "" : name[1:dot]
+        throw(_unbound_lhs_symbol(name, prefix, first(free)))
+    end
+    return
+end
+
 # The variable a bare-index LHS writes, read through nested `index` wrappers the
 # way Python's `_vi_lhs_base` and Rust's `base_variable` read it, so all three
 # bindings agree on WHICH definition a nested gather is (and refuse it alike).
@@ -367,14 +393,7 @@ function _rewrite_bare_index_observed_lhs(
             s isa VarExpr || continue
             sn = (s::VarExpr).name
             (sn in binders || haskey(model.variables, sn)) && continue
-            local_sym = startswith(sn, prefix) ? sn[(length(prefix) + 1):end] : sn
-            throw(
-                TreeWalkError(
-                    ERROR_CODES.UNBOUND_INDEX_SYMBOL,
-                    "'$name' is defined by a left-hand side that subscripts with " *
-                        "'$local_sym', which no faq binds (esm-spec §6.3.1)"
-                )
-            )
+            throw(_unbound_lhs_symbol(name, prefix, sn))
         end
         h = g.args[1]
         (h isa OpExpr && (h::OpExpr).op == "index" && !isempty((h::OpExpr).args)) || break
@@ -578,7 +597,9 @@ end
 # wrapping it would gather a 1-element array at the enclosing loop's subscript
 # and read out of range for every cell but the first. A size-1 INDEX SET is the
 # same object and the same answer: its only legal subscript is 1, which is what
-# the const-fold already returns.
+# the const-fold already returns. Where every array operand is such a field the
+# combination itself has one cell, and `_resolve_index_of_elementwise` gathers
+# them.
 _is_scalar_const_field(v) = v isa AbstractArray && length(v) == 1
 
 function _index_pushdown_arrayish(

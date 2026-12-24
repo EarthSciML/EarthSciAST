@@ -1338,7 +1338,7 @@ impl ArrayCompiled {
                         .to_string(),
                 }
             })?;
-            let total = vs.shape.iter().copied().product::<usize>().max(1);
+            let total = vs.shape.iter().copied().product::<usize>();
             // Coordinate-expression ICs (case 3 in `resolve_field_ic_cell`)
             // evaluate the WHOLE field with one build-time evaluation and
             // then read a single cell — so recomputing it per cell was O(cells)
@@ -1398,7 +1398,7 @@ impl ArrayCompiled {
         let mut ic_vec = vec![0.0f64; self.n_states];
         let mut unset: Option<Vec<bool>> = None;
         for ((_, vs), default) in self.var_shapes.iter().zip(&self.state_defaults) {
-            let n = vs.shape.iter().copied().product::<usize>().max(1);
+            let n = vs.shape.iter().copied().product::<usize>();
             let range = vs.flat_offset..vs.flat_offset + n;
             if !super::layout::write_state_default(vs, default, &mut ic_vec[range.clone()]) {
                 unset.get_or_insert_with(|| vec![false; self.n_states])[range].fill(true);
@@ -1477,7 +1477,7 @@ impl ArrayCompiled {
                 let buffer = self.forcing.borrow();
                 for name in &reads {
                     if let Some(s) = self.var_shapes.get(name) {
-                        let n = s.shape.iter().copied().product::<usize>().max(1);
+                        let n = s.shape.iter().copied().product::<usize>();
                         let flat = &ic_vec[s.flat_offset..s.flat_offset + n];
                         if s.shape.is_empty() {
                             step_params.insert(name.clone(), flat[0]);
@@ -2184,7 +2184,7 @@ impl ArrayCompiled {
             .chain(&guessed)
         {
             if let Some(vs) = self.var_shapes.get(target) {
-                let n = vs.shape.iter().copied().product::<usize>().max(1);
+                let n = vs.shape.iter().copied().product::<usize>();
                 unset[vs.flat_offset..vs.flat_offset + n].fill(false);
             }
         }
@@ -2194,7 +2194,7 @@ impl ArrayCompiled {
         self.var_shapes
             .iter()
             .filter(|(_, vs)| {
-                let n = vs.shape.iter().copied().product::<usize>().max(1);
+                let n = vs.shape.iter().copied().product::<usize>();
                 unset[vs.flat_offset..vs.flat_offset + n].iter().all(|&u| u)
             })
             .map(|(name, _)| name.clone())
@@ -2264,7 +2264,7 @@ impl ArrayCompiled {
                 .var_shapes
                 .get(name)
                 .ok_or_else(|| SimulateError::InvalidInitialCondition { name: name.into() })?;
-            let len = shape.shape.iter().product::<usize>().max(1);
+            let len = shape.shape.iter().product::<usize>();
             if values.len() != len {
                 return Err(SimulateError::InvalidFieldInitialCondition {
                     name: name.into(),
@@ -2412,7 +2412,7 @@ impl ArrayCompiled {
                 let Some(vs) = self.var_shapes.get(w) else {
                     continue;
                 };
-                let n = vs.shape.iter().copied().product::<usize>().max(1);
+                let n = vs.shape.iter().copied().product::<usize>();
                 for slot in vs.flat_offset..vs.flat_offset + n {
                     if let Some(&v) = field_ic_map.get(&slot) {
                         ic_vec[slot] = v;
@@ -2498,7 +2498,7 @@ impl ArrayCompiled {
         for name in initial_conditions.keys() {
             if let Some(vs) = self.var_shapes.get(name) {
                 // A whole-variable key sets every element.
-                let n = vs.shape.iter().copied().product::<usize>().max(1);
+                let n = vs.shape.iter().copied().product::<usize>();
                 out.entry(name.clone()).or_default().extend(0..n);
                 continue;
             }
@@ -2506,7 +2506,7 @@ impl ArrayCompiled {
                 continue;
             };
             for (var, vs) in &self.var_shapes {
-                let n = vs.shape.iter().copied().product::<usize>().max(1);
+                let n = vs.shape.iter().copied().product::<usize>();
                 if (vs.flat_offset..vs.flat_offset + n).contains(&slot) {
                     out.entry(var.clone())
                         .or_default()
@@ -2594,7 +2594,7 @@ impl ArrayCompiled {
             let Some(vs) = self.var_shapes.get(&w) else {
                 continue;
             };
-            let n = vs.shape.iter().copied().product::<usize>().max(1);
+            let n = vs.shape.iter().copied().product::<usize>();
             let guess = self.init_guesses.get(&w).and_then(|g| {
                 crate::simulate_array::eval_buildtime_values(g, &self.index_sets, params).ok()
             });
@@ -3360,7 +3360,7 @@ impl ObservedRows {
     /// How many trajectory rows this observed contributes (1 for a scalar, 0
     /// for an array with an empty axis).
     fn n_rows(&self) -> usize {
-        self.shape.iter().product()
+        self.shape.iter().product::<usize>()
     }
 
     /// The row names, in the order [`ObservedRows::n_rows`] counts them.

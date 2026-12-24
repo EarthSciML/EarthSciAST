@@ -44,6 +44,7 @@
 //! can demand one with [`reject_unlowered_operators`].
 
 use crate::binders::Binders;
+use crate::flatten_refs::for_each_symbol_position;
 use crate::operator_refs::InstanceLiterals;
 use crate::types::HasSubsystems;
 use crate::types::{
@@ -1126,9 +1127,8 @@ pub fn flatten_with_options(
 /// or independent variable no scoped path can carry
 /// ([`crate::structural::declaration_name_errors`], esm-spec §4.9.1.3,
 /// §4.9.1.5, §4.9.1.6), a model and a reaction system sharing a key
-/// (§4.9.1.4), a reference relative to its component that is not declared
-/// below it, or a reference in an equation, an `update` rule or a bound that
-/// resolves nowhere (§4.6, §6.3.2; namespacing would prefix either into an
+/// (§4.9.1.4), or a reference in an equation, a reaction rate, an `update` rule or
+/// a bound that resolves nowhere (§4.6, §6.3.2; namespacing would carry it as an
 /// undeclared name). A loaded document is refused at load for the first two
 /// already, so those cover one built in code.
 pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
@@ -1148,7 +1148,7 @@ pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
         });
     }
     match crate::structural::unresolved_local_reference(file)
-        .or_else(|| crate::structural::undefined_model_reference(file))
+        .or_else(|| crate::structural::unresolved_reference(file))
     {
         Some(finding) => Err(FlattenError::Structural(Box::new(finding))),
         None => Ok(()),
@@ -3255,7 +3255,7 @@ fn extract_field_ics(
             .and_then(|v| v.shape.as_ref())
             .and_then(|sets| sets.iter().map(|s| size(s)).collect::<Option<Vec<_>>>())
             .unwrap_or_default();
-        let n = ext.iter().product::<usize>().max(1);
+        let n = ext.iter().product::<usize>();
         let mut mine = vec![false; n];
         crate::initialization::mark_coverage(rhs, &ext, &size, &mut mine);
         let seen = covered
@@ -3892,6 +3892,8 @@ struct SystemBlock {
     /// beside it.
     parameters: IndexMap<String, ModelVariable>,
     observed_vars: IndexMap<String, ModelVariable>,
+    /// Every unknown, whichever map holds it, in declaration order.
+    declared_unknowns: indexmap::IndexSet<String>,
     /// The equations this block holds, each with its contribution list. Which
     /// block an equation sits in is its slot owner (§4.7.1 step 4), not its
     /// provenance: a reattributed equation moves here with its list.
@@ -3911,6 +3913,7 @@ fn build_model_block(
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
     let mut observed_vars = IndexMap::new();
+    let mut declared_unknowns = indexmap::IndexSet::new();
 
     // The component's own declared names — the gate for namespacing the
     // plain-string references a `join` clause carries (§5.5.6).
@@ -3979,6 +3982,7 @@ fn build_model_block(
             //     exactly as filing an algebraic unknown outside
             //     `state_variables` did before 45fa534a0.
             VariableType::Unknown => {
+                declared_unknowns.insert(namespaced.clone());
                 if class.is_observed(var_name) {
                     if !class.is_inlined(var_name) {
                         state_vars.insert(namespaced.clone(), cloned.clone());
@@ -4005,7 +4009,7 @@ fn build_model_block(
         .map(|eq| {
             FlatEq::authored(
                 Equation {
-                    lhs: ns.expr(&eq.lhs),
+                    lhs: ns.lhs(&eq.lhs, &eq.rhs),
                     rhs: ns.rhs(&eq.lhs, &eq.rhs),
                     comment: eq.comment.clone(),
                 },
@@ -4047,6 +4051,7 @@ fn build_model_block(
         state_vars,
         parameters,
         observed_vars,
+        declared_unknowns,
         equations,
         guesses,
         continuous_events,
@@ -4076,6 +4081,7 @@ fn build_model_block(
             independent,
         )?;
         block.state_vars.extend(sub_block.state_vars);
+        block.declared_unknowns.extend(sub_block.declared_unknowns);
         block.parameters.extend(sub_block.parameters);
         block.observed_vars.extend(sub_block.observed_vars);
         block.equations.extend(sub_block.equations);
@@ -4095,6 +4101,7 @@ fn build_reaction_block(
 ) -> Result<SystemBlock, FlattenError> {
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
+    let mut declared_unknowns = indexmap::IndexSet::new();
 
     // Document order (see [`build_model_block`]).
     for (species_name, species) in &rs.species {
@@ -4119,6 +4126,7 @@ fn build_reaction_block(
         if species.constant == Some(true) {
             parameters.insert(namespaced, var);
         } else {
+            declared_unknowns.insert(namespaced.clone());
             state_vars.insert(namespaced, var);
         }
     }
@@ -4169,7 +4177,7 @@ fn build_reaction_block(
         .iter()
         .chain(rs.constraint_equations.iter().flatten())
         .map(|eq| Equation {
-            lhs: ns.expr(&eq.lhs),
+            lhs: ns.lhs(&eq.lhs, &eq.rhs),
             rhs: ns.rhs(&eq.lhs, &eq.rhs),
             comment: eq.comment.clone(),
         })
@@ -4230,6 +4238,7 @@ fn build_reaction_block(
         state_vars,
         parameters,
         observed_vars,
+        declared_unknowns,
         equations,
         guesses: IndexMap::new(),
         continuous_events,
@@ -4243,6 +4252,7 @@ fn build_reaction_block(
             independent,
         )?;
         block.state_vars.extend(sub_block.state_vars);
+        block.declared_unknowns.extend(sub_block.declared_unknowns);
         block.parameters.extend(sub_block.parameters);
         block.equations.extend(sub_block.equations);
         block.continuous_events.extend(sub_block.continuous_events);
@@ -4342,7 +4352,55 @@ impl<'a> Namespacer<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Expr {
-        self.scoped(expr, 0)
+        self.rooted(expr, 0)
+    }
+
+    /// The whole expression `expr` in `scope`. The lift's loop goes around
+    /// all of it, so a stencil's loop symbol is one outside the stencil too.
+    fn rooted(&mut self, expr: &Expr, scope: usize) -> Expr {
+        let mut loops = HashSet::new();
+        self.stencil_loops(expr, false, &mut HashSet::new(), &mut loops);
+        let scope = self.extend_scope(scope, loops.into_iter().collect());
+        self.scoped(expr, scope)
+    }
+
+    /// An equation's left-hand side `lhs`. In a bare-index definition
+    /// `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds
+    /// the subscripts (esm-spec §6.3.1), so they are loop symbols and stay as
+    /// written; `V` is a variable whatever its name. A right-hand side that
+    /// is a reference binds what its definition's body binds, and a subscript
+    /// name the component does not declare can only be a loop symbol.
+    fn lhs(&mut self, lhs: &Expr, rhs: &Expr) -> Expr {
+        let Expr::Operator(node) = lhs else {
+            return self.expr(lhs);
+        };
+        if node.op != "index" || node.args.is_empty() {
+            return self.expr(lhs);
+        }
+        let mut symbols: Vec<String> = Vec::new();
+        if let Expr::Operator(body) = rhs {
+            if crate::faq::is_faq_op(&body.op) {
+                body.for_each_binder(Binders::OUTPUT_IDX, |n| symbols.push(n.to_string()));
+            } else if let Some(bound) = self
+                .refs
+                .zip(body.name.as_ref())
+                .and_then(|(r, n)| r.captures.get(n))
+                && body.op == crate::operator_refs::APPLY_OP
+            {
+                symbols.extend(bound.iter().cloned());
+            }
+        }
+        for_each_symbol_position(node, &HashMap::new(), &mut |n| {
+            if !self.locals.contains(n) {
+                symbols.push(n.to_string());
+            }
+        });
+        let scope = self.extend_scope(0, symbols);
+        let mut out = (**node).clone();
+        out.args = std::iter::once(self.lhs(&node.args[0], rhs))
+            .chain(node.args[1..].iter().map(|s| self.scoped(s, scope)))
+            .collect();
+        Expr::operator(out)
     }
 
     /// An equation's right-hand side `rhs`. A `faq` left-hand side (the
@@ -4353,7 +4411,7 @@ impl<'a> Namespacer<'a> {
             Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => self.child_scope(0, node),
             _ => 0,
         };
-        self.scoped(rhs, scope)
+        self.rooted(rhs, scope)
     }
 
     /// The scope `parent` extended by the loop symbols `node` binds.
@@ -4361,6 +4419,46 @@ impl<'a> Namespacer<'a> {
         let mut names: Vec<String> = Vec::new();
         node.for_each_binder(Binders::SCOPE, |n| names.push(n.to_string()));
         self.extend_scope(parent, names)
+    }
+
+    /// Collect into `loops` the loop symbols of the operator `makearray`s in
+    /// `e`: the names their values read in a subscript, which the pointwise
+    /// lift binds later (esm-libraries-spec §4.7.5 step 2), and those passed to
+    /// a reference that reads them so. `inside` says that `e` is in a value.
+    /// Each shared subtree is visited once inside and once outside.
+    fn stencil_loops(
+        &self,
+        e: &Expr,
+        inside: bool,
+        seen: &mut HashSet<(*const ExpressionNode, bool)>,
+        loops: &mut HashSet<String>,
+    ) {
+        let Expr::Operator(node) = e else { return };
+        if !seen.insert((std::sync::Arc::as_ptr(node), inside)) {
+            return;
+        }
+        if node.op == crate::operator_refs::APPLY_OP || (inside && node.op == "index") {
+            loops.extend(self.undeclared_symbols(node));
+        }
+        let inside = inside
+            || (node.op == "makearray" && node.output_idx.as_ref().is_none_or(Vec::is_empty));
+        node.for_each_child(&mut |c| self.stencil_loops(c, inside, seen, loops));
+    }
+
+    /// The names at `node`'s symbol positions ([`for_each_symbol_position`])
+    /// that the component does not declare. A declared name is a variable, and
+    /// so is a dotted one.
+    fn undeclared_symbols(&self, node: &ExpressionNode) -> Vec<String> {
+        let added = self.refs.and_then(|r| r.bind_added(node));
+        let none = HashMap::new();
+        let symbols = self.refs.map_or(&none, |r| &r.symbols);
+        let mut names = Vec::new();
+        for_each_symbol_position(added.as_ref().unwrap_or(node), symbols, &mut |n| {
+            if !n.contains('.') && !self.locals.contains(n) {
+                names.push(n.to_string());
+            }
+        });
+        names
     }
 
     /// The scope `parent` extended by `names`.
@@ -4418,6 +4516,10 @@ impl<'a> Namespacer<'a> {
         // and contracted indices of an `faq`, and an `integral` binds its
         // `int_var`.
         let mut child = self.child_scope(scope, node);
+        if crate::faq::is_faq_op(&node.op) {
+            // The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
+            child = self.extend_scope(child, self.undeclared_symbols(node));
+        }
         // A name a reference binds that its body binds as a loop symbol is
         // that loop symbol where the body reads it, not a variable here.
         if node.op == crate::operator_refs::APPLY_OP
@@ -6003,10 +6105,16 @@ fn apply_couple(
     if let Some(targets) = targets {
         // A new bare definition removes its unknown from the solved-for vector.
         // Retain the other states in declaration order in one pass per block.
+        // The new observed takes its declared place (§4.7.5 step 4).
         for (block, names) in targets.promoted {
-            per_system[block]
+            let block = &mut per_system[block];
+            block
                 .state_vars
                 .retain(|name, _| !names.contains(name.as_str()));
+            let declared = &block.declared_unknowns;
+            block
+                .observed_vars
+                .sort_by_cached_key(|name, _| declared.get_index_of(name));
         }
     }
     if !new_equations.is_empty() {
@@ -6015,6 +6123,7 @@ fn apply_couple(
             state_vars: IndexMap::new(),
             parameters: IndexMap::new(),
             observed_vars: IndexMap::new(),
+            declared_unknowns: indexmap::IndexSet::new(),
             equations: new_equations,
             guesses: IndexMap::new(),
             continuous_events: Vec::new(),
@@ -6107,7 +6216,7 @@ impl<'a> ConnectorTargets<'a> {
 /// here — the term is used verbatim, exactly as the Python oracle uses it.
 ///
 /// The target's TENDENCY is its LAST `D(to, t)` equation and its DEFINITION its
-/// LAST bare `to ~ …` equation, in document order (esm-spec §10.3,
+/// LAST equation defining it, bare or indexed, in document order (esm-spec §10.3,
 /// esm-libraries-spec §4.7.2). `transform` selects what the term does:
 ///
 /// * `additive` (also an absent, empty or unrecognised transform) appends the
@@ -6119,8 +6228,8 @@ impl<'a> ConnectorTargets<'a> {
 ///   [`FlattenError::CoupleMultiplicativeNoTendency`];
 /// * `replacement` needs an unknown (state or observed) some component declares,
 ///   that has no tendency and that no implicit equation mentions, else
-///   [`FlattenError::CoupleReplacementNotAlgebraic`]. A definition's list
-///   becomes the one term; an unknown with no definition gains `to ~ term` in
+///   [`FlattenError::CoupleReplacementNotAlgebraic`]. A definition, bare
+///   or indexed (§6.3.1), becomes `to ~ term`; an unknown with no definition gains `to ~ term` in
 ///   the declaring component and becomes an observed.
 ///
 /// Every check is keyed on the equations as they stand, so an equation an
@@ -6187,17 +6296,21 @@ fn inject_connector_term<'a>(
     };
 
     if transform == Some("replacement") {
-        if let Some((b, i)) = targets.definitions.get(target).copied() {
-            per_system[b].equations[i].set_contributions(vec![authored]);
-            return Ok(());
-        }
-        // The new definition has a bare LHS, so it is inlined even if shaped.
+        // The definition written has a bare LHS, so its target is inlined even
+        // if shaped.
         let b = owner.expect("checked above");
         let owner = &mut per_system[b];
         if let Some(var) = owner.state_vars.get(target).cloned() {
             owner.observed_vars.insert(target.to_string(), var);
             targets.promoted.entry(b).or_default().insert(target);
         }
+        if let Some((b, i)) = targets.definitions.get(target).copied() {
+            let definition = &mut per_system[b].equations[i];
+            definition.set_contributions(vec![authored]);
+            definition.eq.lhs = Expr::Variable(target.to_string());
+            return Ok(());
+        }
+        let owner = &mut per_system[b];
         targets
             .definitions
             .insert(target, (b, owner.equations.len()));
@@ -8666,7 +8779,8 @@ mod tests {
             reduce: Some("+".to_string()),
             ..Default::default()
         });
-        let out = namespace_expr(&aggregate, "sys", &HashSet::new(), &HashSet::new());
+        let locals = HashSet::from(["w".to_string(), "region".to_string()]);
+        let out = namespace_expr(&aggregate, "sys", &HashSet::new(), &locals);
         match out {
             Expr::Operator(node) => {
                 assert_eq!(node.args[0], Expr::Variable("sys.w".to_string()));

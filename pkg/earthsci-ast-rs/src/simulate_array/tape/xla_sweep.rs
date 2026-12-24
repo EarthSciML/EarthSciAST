@@ -493,7 +493,7 @@ impl Emitter<'_> {
         for pc in b0..b1 {
             let src_state = |s: &SrcRef| match s {
                 SrcRef::State(ix) => Some(Operand::State(*ix)),
-                SrcRef::Slot(_) => None,
+                SrcRef::Slot(_) | SrcRef::Const(_) => None,
             };
             match &prog.instrs[pc] {
                 Instr::Bin { a, b, .. } => {
@@ -560,6 +560,7 @@ impl Emitter<'_> {
                     let src_shape: DimU = match src {
                         SrcRef::Slot(s) => prog.tables.slots[*s as usize].shape.clone(),
                         SrcRef::State(ix) => prog.state_vars[*ix as usize].shape.clone(),
+                        SrcRef::Const(d) => prog.tables.const_data[*d as usize].shape.clone(),
                     };
                     match &sp.kind {
                         ScalarReadKind::SelfRead { sweep } => {

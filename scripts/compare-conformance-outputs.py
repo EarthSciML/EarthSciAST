@@ -323,6 +323,7 @@ def check_pins(
                     )
                 )
             failures.extend(_check_pinned_names(language, entry["id"], pin, record))
+            failures.extend(_check_pinned_references(language, entry["id"], pin, record))
             if missing_schema:
                 failures.append(
                     Failure(
@@ -372,6 +373,43 @@ def _check_pinned_names(
                     note="message does not name the variable by its qualified name",
                 )
             )
+    return failures
+
+
+def _check_pinned_references(
+    language: str, item: str, pin: dict[str, Any], record: dict[str, Any]
+) -> list[Failure]:
+    """§7.1.3 (i): a finding about a name that does not resolve carries it in
+    `details` under the key its pin uses, `variable` or, at a coupling endpoint,
+    `reference`.
+
+    A finding that was not emitted at all is `check_pins`'s failure, not this one.
+    """
+    failures: list[Failure] = []
+    for want in pin.get("structural_errors") or []:
+        key = (want.get("code"), want.get("path"))
+        if key[0] not in ("undefined_variable", "unresolved_scoped_ref"):
+            continue
+        pinned = want.get("details") or {}
+        emitted = [
+            e.get("details") or {}
+            for e in record.get("structural_errors") or []
+            if (e.get("code"), e.get("path")) == key
+        ]
+        for field in ("variable", "reference"):
+            if field not in pinned or not emitted:
+                continue
+            if not any(details.get(field) == pinned[field] for details in emitted):
+                failures.append(
+                    Failure(
+                        "pins",
+                        language,
+                        item,
+                        expected=f"[{key[0]}] @ {key[1]} with details.{field} = {pinned[field]!r}",
+                        actual=emitted,
+                        note="details do not name the unresolved reference",
+                    )
+                )
     return failures
 
 

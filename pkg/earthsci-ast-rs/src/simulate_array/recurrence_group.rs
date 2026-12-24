@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::causal_self_read::peers_read_at_cell;
 use crate::compile_error::CompileError;
 use crate::types::{Equation, Expr, ExpressionNode, IndexSet, Model, ModelVariable, RangeSpec};
 
@@ -184,38 +185,35 @@ fn stack_reads(
     }
 }
 
-/// Does `e` read member `peer` at the cell being written — `index(peer, k…)`
-/// with every index the bare frame symbol of its axis?
-fn reads_same_cell(e: &Expr, peer: &str, idx_names: &[String]) -> bool {
-    let Expr::Operator(node) = e else {
-        return false;
-    };
-    if node.op == "index"
-        && matches!(node.args.first(), Some(Expr::Variable(v)) if v == peer)
-        && node.args.len() == idx_names.len() + 1
-        && node.args[1..]
-            .iter()
-            .zip(idx_names)
-            .all(|(a, n)| matches!(a, Expr::Variable(v) if v == n))
-    {
-        return true;
+/// The bounds a range proves for its symbol, for the coefficient walk.
+fn symbol_bounds(spec: &RangeSpec, index_sets: &HashMap<String, IndexSet>) -> Option<(i64, i64)> {
+    match frame_range(Some(spec), index_sets) {
+        FrameRange::Bounds(lo, hi) => Some((lo, hi)),
+        FrameRange::Authored(_) => None,
     }
-    node.any_child(&mut |c| reads_same_cell(c, peer, idx_names))
 }
 
 /// The members in the order §4.3.1.2 fixes for the member axis: a member that
 /// another reads at the cell being written comes before it (rule 1), ties in
 /// equation order. The validator rejects a cycle among such reads; one that
 /// reached the build anyway is refused here rather than ordered arbitrarily.
-fn order_within_cell(members: Vec<Member>) -> Result<Vec<Member>, CompileError> {
+///
+/// Which reads are same-cell is the validator's coefficient walk, not the
+/// spelling of the index: `index(V, k + 1 - 1)` names the cell being written as
+/// surely as `index(V, k)` does.
+fn order_within_cell(
+    members: Vec<Member>,
+    index_sets: &HashMap<String, IndexSet>,
+) -> Result<Vec<Member>, CompileError> {
     let n = members.len();
-    let deps: Vec<Vec<usize>> = (0..n)
-        .map(|i| {
+    let names: Vec<&str> = members.iter().map(|m| m.var.as_str()).collect();
+    let bounds = |spec: &RangeSpec| symbol_bounds(spec, index_sets);
+    let deps: Vec<Vec<usize>> = members
+        .iter()
+        .map(|m| {
+            let read = peers_read_at_cell(&m.body, &names, &m.idx_names, &m.ranges, &bounds);
             (0..n)
-                .filter(|&j| {
-                    j != i
-                        && reads_same_cell(&members[i].body, &members[j].var, &members[i].idx_names)
-                })
+                .filter(|&j| names[j] != m.var && read.contains(names[j]))
                 .collect()
         })
         .collect();
@@ -228,7 +226,7 @@ fn order_within_cell(members: Vec<Member>) -> Result<Vec<Member>, CompileError> 
                 format!(
                     "the members of the recurrence group {:?} read one another at the cell \
                      being written in a cycle (esm-spec §4.3.1.2 rule 1).",
-                    members.iter().map(|m| m.var.as_str()).collect::<Vec<_>>()
+                    names
                 ),
             ));
         };
@@ -346,7 +344,7 @@ fn lower_one_group(
             format!("the recurrence group {group:?} has a member with no defining `faq` equation"),
         ));
     }
-    let members = order_within_cell(members)?;
+    let members = order_within_cell(members, index_sets)?;
     let first = &members[0];
     let frame_of = |m: &Member| -> Vec<FrameRange> {
         m.idx_names

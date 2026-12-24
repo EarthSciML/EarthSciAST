@@ -661,22 +661,60 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
     // Follow a parameter to its reads, carrying the nearest binder of the
     // name its argument would read after substitution. When a parameter is
     // forwarded, the nested callee's scope applies to the binding expression.
-    fn any_read(
+    type Captures = HashSet<Option<bool>>;
+    // Instances owns the specialized bodies for the duration of the walk.
+    type CaptureMemo = HashMap<
+        (
+            *const crate::operator_refs::CallInstance,
+            String,
+            String,
+            Option<bool>,
+        ),
+        Captures,
+    >;
+
+    fn instance_captures(
+        callee: &crate::operator_refs::CallInstance,
+        param: &str,
+        sym: &str,
+        capture: Option<bool>,
+        ops: &crate::operator_refs::Instances,
+        memo: &mut CaptureMemo,
+    ) -> Captures {
+        let key = (
+            std::ptr::from_ref(callee),
+            param.to_owned(),
+            sym.to_owned(),
+            capture,
+        );
+        if let Some(saved) = memo.get(&key) {
+            return saved.clone();
+        }
+        let found = read_captures(&callee.body, param, sym, capture, ops, memo);
+        memo.insert(key, found.clone());
+        found
+    }
+
+    fn read_captures(
         expr: &Expr,
         param: &str,
         sym: &str,
         capture: Option<bool>,
         ops: &crate::operator_refs::Instances,
-        test: &mut dyn FnMut(Option<bool>) -> bool,
-    ) -> bool {
+        memo: &mut CaptureMemo,
+    ) -> Captures {
+        let mut states = Captures::new();
         let node = match expr {
-            Expr::Variable(name) => return name == param && test(capture),
+            Expr::Variable(name) if name == param => {
+                states.insert(capture);
+                return states;
+            }
             Expr::Operator(node) => node,
-            _ => return false,
+            _ => return states,
         };
         let bound = node.binders(Binders::SCOPE);
         if bound.contains(&param) {
-            return false;
+            return states;
         }
         let capture = if bound.contains(&sym) {
             Some(is_stepped(node, sym))
@@ -686,14 +724,20 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
         if let Some(r) = crate::operator_refs::reference_node(node)
             && let Ok(callee) = ops.instance_of_node(node)
         {
-            return r.bindings.iter().any(|(p, binding)| {
-                free_names(binding, Binders::SCOPE).contains(param)
-                    && any_read(&callee.body, p, sym, capture, ops, &mut |capture| {
-                        any_read(binding, param, sym, capture, ops, test)
-                    })
+            for (p, binding) in r.bindings {
+                if !free_names(binding, Binders::SCOPE).contains(param) {
+                    continue;
+                }
+                for state in instance_captures(&callee, p, sym, capture, ops, memo) {
+                    states.extend(read_captures(binding, param, sym, state, ops, memo));
+                }
+            }
+        } else {
+            node.for_each_child(&mut |child| {
+                states.extend(read_captures(child, param, sym, capture, ops, memo));
             });
         }
-        node.any_child(&mut |child| any_read(child, param, sym, capture, ops, test))
+        states
     }
 
     fn check<'a>(
@@ -701,6 +745,7 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
         scope: &mut Vec<(&'a str, bool)>,
         definition_steps: &HashSet<String>,
         ops: &crate::operator_refs::Instances,
+        memo: &mut CaptureMemo,
         refusals: &mut std::collections::BTreeSet<String>,
     ) {
         let Expr::Operator(node) = expr else { return };
@@ -723,9 +768,11 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
                     let literal_step = literal && caller_steps;
                     if literal_step
                         || ops.instance_of_node(node).is_ok_and(|callee| {
-                            any_read(&callee.body, param, &sym, None, ops, &mut |capture| {
-                                capture.is_some_and(|stepped| stepped || caller_steps)
-                            })
+                            instance_captures(&callee, param, &sym, None, ops, memo)
+                                .into_iter()
+                                .any(|capture| {
+                                    capture.is_some_and(|stepped| stepped || caller_steps)
+                                })
                         })
                     {
                         refusals.insert(format!(
@@ -742,17 +789,21 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
                 }
             }
         }
-        node.for_each_child(&mut |child| check(child, scope, definition_steps, ops, refusals));
+        node.for_each_child(&mut |child| {
+            check(child, scope, definition_steps, ops, memo, refusals)
+        });
         scope.truncate(depth);
     }
 
     let mut refusals = std::collections::BTreeSet::new();
+    let mut memo = CaptureMemo::new();
     let mut check_root = |root: &Expr| {
         check(
             root,
             &mut Vec::new(),
             &definition_steps,
             &instances,
+            &mut memo,
             &mut refusals,
         );
     };
@@ -1206,6 +1257,27 @@ mod tests {
 
     fn lowered(json: serde_json::Value) -> Result<Expr, CompileError> {
         with_stepped_ranges_lowered(&expr(json)).map(std::borrow::Cow::into_owned)
+    }
+
+    #[test]
+    fn shared_forwarding_chain_has_no_capture() {
+        use serde_json::json;
+        let mut definitions = HashMap::new();
+        let call = |i, arg| json!({"op":"apply_operator", "args":[], "name":format!("f{i}"), "bindings":{"x":arg}});
+        let mut body = json!("x");
+        for i in (0..26).rev() {
+            definitions.insert(format!("f{i}"), json!({"params":["x"], "body":body}));
+            let next = call(i, "x");
+            body = json!({"op":"ifelse", "args":[1, next, next]});
+        }
+        let ops = crate::operator_refs::OperatorRegistry::from_json(definitions.iter());
+        let model: Model = serde_json::from_value(json!({
+            "variables":{"s":{"type":"unknown"}},
+            "equations":[{"lhs":"s","rhs":{"op":"faq","args":[],"output_idx":[],
+                "ranges":{"k":[1,2,5]},"expr":call(0,"k")}}]
+        }))
+        .unwrap();
+        refuse_stepped_symbols_in_bindings(&model, &[], &ops).unwrap();
     }
 
     #[test]

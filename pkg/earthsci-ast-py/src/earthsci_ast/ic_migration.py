@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from .errors import ParseError
+from .json_walk import pointer_token
 
 __all__ = [
     "DeprecatedFieldError",
@@ -52,10 +53,6 @@ class IcInvalidArgumentError(ParseError):
     ``ic`` is neither a variable reference nor ``D`` of one."""
 
     code = "ic_invalid_argument"
-
-
-def _token(s: str) -> str:
-    return s.replace("~", "~0").replace("/", "~1")
 
 
 def _is_node(x: Any) -> bool:
@@ -199,7 +196,7 @@ def _migrate_model(root: dict, model: dict, at: str, sites: list[str], old: bool
     if isinstance(subs, dict):
         for name, sub in subs.items():
             if isinstance(sub, dict) and "ref" not in sub:
-                _migrate_model(root, sub, f"{at}/subsystems/{_token(name)}", sites, old)
+                _migrate_model(root, sub, f"{at}/subsystems/{pointer_token(name)}", sites, old)
     params = _local_of_type(model, "parameter")
     equations = model.get("equations")
     if old and params and isinstance(equations, list):
@@ -285,7 +282,7 @@ def migrate_initialization_equations(doc: Any) -> list[str]:
     if isinstance(models, dict):
         for name, model in models.items():
             if isinstance(model, dict) and "ref" not in model:
-                _migrate_model(doc, model, f"/models/{_token(name)}", sites, old)
+                _migrate_model(doc, model, f"/models/{pointer_token(name)}", sites, old)
     return sites
 
 
@@ -312,7 +309,7 @@ def _check(e: Any, at: str) -> None:
                 )
         for k, v in e.items():
             if isinstance(v, (dict, list)):
-                _check(v, f"{at}/{_token(str(k))}")
+                _check(v, f"{at}/{pointer_token(k)}")
     elif isinstance(e, list):
         for i, v in enumerate(e):
             if isinstance(v, (dict, list)):
@@ -338,7 +335,7 @@ def _ic_parameters(root: dict, model: dict, e: Any, at: str) -> None:
                 )
         for k, v in e.items():
             if isinstance(v, (dict, list)):
-                _ic_parameters(root, model, v, f"{at}/{_token(str(k))}")
+                _ic_parameters(root, model, v, f"{at}/{pointer_token(k)}")
     elif isinstance(e, list):
         for i, v in enumerate(e):
             if isinstance(v, (dict, list)):
@@ -350,9 +347,9 @@ def _check_model_parameters(root: dict, model: dict, at: str) -> None:
         if k == "subsystems" and isinstance(v, dict):
             for name, sub in v.items():
                 if isinstance(sub, dict) and "ref" not in sub:
-                    _check_model_parameters(root, sub, f"{at}/subsystems/{_token(name)}")
+                    _check_model_parameters(root, sub, f"{at}/subsystems/{pointer_token(name)}")
         elif isinstance(v, (dict, list)):
-            _ic_parameters(root, model, v, f"{at}/{_token(str(k))}")
+            _ic_parameters(root, model, v, f"{at}/{pointer_token(k)}")
 
 
 def check_ic_arguments(doc: Any) -> None:
@@ -365,4 +362,4 @@ def check_ic_arguments(doc: Any) -> None:
     if isinstance(models, dict):
         for name, model in models.items():
             if isinstance(model, dict) and "ref" not in model:
-                _check_model_parameters(doc, model, f"/models/{_token(name)}")
+                _check_model_parameters(doc, model, f"/models/{pointer_token(name)}")

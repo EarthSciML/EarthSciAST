@@ -115,7 +115,14 @@ runs:
     - name: Install EarthSciAST.jl
       if: ${{ inputs.participant == 'julia' }}
       shell: bash
-      run: julia --project=pkg/EarthSciAST.jl -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+      run: |
+        julia --project="$RUNNER_TEMP/esm-gate-julia" -e '
+          using Pkg
+          Pkg.develop(path="pkg/EarthSciAST.jl")
+          Pkg.add(Pkg.PackageSpec(name="JSON", version="1"))
+          Pkg.precompile()
+        '
+        echo "ESM_GATE_JULIA_PROJECT=$RUNNER_TEMP/esm-gate-julia" >> "$GITHUB_ENV"
 
     # ---------------------------------------------------------------- python
     - name: Set up Python

@@ -53,7 +53,7 @@ pub(crate) fn absolute_tolerance_warnings(file: &EsmFile, warnings: &mut Vec<Val
     }
 
     for (name, model) in file.models.iter().flatten() {
-        let pointer = format!("/models/{}", crate::inline_test_checks::pointer_token(name));
+        let pointer = format!("/models/{}", crate::json_visit::pointer_token(name));
         for child in component_tree(model, name, &pointer, TreeOrder::Declared) {
             check(
                 child.component.tests.as_deref(),
@@ -66,7 +66,7 @@ pub(crate) fn absolute_tolerance_warnings(file: &EsmFile, warnings: &mut Vec<Val
     for (name, system) in file.reaction_systems.iter().flatten() {
         let pointer = format!(
             "/reaction_systems/{}",
-            crate::inline_test_checks::pointer_token(name)
+            crate::json_visit::pointer_token(name)
         );
         for child in component_tree(system, name, &pointer, TreeOrder::Declared) {
             check(

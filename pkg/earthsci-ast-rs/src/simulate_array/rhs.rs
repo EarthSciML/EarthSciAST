@@ -145,7 +145,7 @@ pub(super) fn refill_state_arrays(
     state: &[f64],
 ) {
     for (name, vs) in var_shapes {
-        let total = vs.shape.iter().copied().product::<usize>().max(1);
+        let total = vs.shape.iter().copied().product::<usize>();
         let block = &state[vs.flat_offset..vs.flat_offset + total];
         let arr = state_arrays
             .get_mut(name)
@@ -448,7 +448,7 @@ fn first_cycle_among(
 pub(super) fn build_state_arrays(var_shapes: &IndexMap<String, VarShape>, state: &[f64]) -> ArrMap {
     let mut state_arrays: ArrMap = ArrMap::default();
     for (name, vs) in var_shapes {
-        let total = vs.shape.iter().copied().product::<usize>().max(1);
+        let total = vs.shape.iter().copied().product::<usize>();
         let block = &state[vs.flat_offset..vs.flat_offset + total];
         if vs.shape.is_empty() {
             state_arrays.insert(name.clone(), ArrayD::from_elem(IxDyn(&[]), block[0]));
@@ -575,7 +575,7 @@ fn materialize_observed(
 
             stats.obs_scalar_rules += 1;
             let padded_origin: Vec<i64> = vec![1i64; padded_shape.len()];
-            let total = padded_shape.iter().copied().product::<usize>().max(1);
+            let total = padded_shape.iter().copied().product::<usize>();
             let mut buf = vec![0.0f64; total];
             {
                 // Scoped so the context's read borrow of `dst` releases before
@@ -763,6 +763,9 @@ fn evaluate_rhs_per_cell(
                 ) else {
                     return;
                 };
+                if contract_names.is_empty() && !output_idx_names.is_empty() {
+                    super::eval::plan_invariant_gathers(body, output_idx_names, &mut ctx);
+                }
                 FaqCells::new(
                     output_idx_names,
                     output_ranges,

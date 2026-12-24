@@ -2200,8 +2200,7 @@ fn an_all_empty_makearray_builds_lanes_equal_to_the_interpreter() {
 
 /// An array `faq` whose `args` name only its operand arrays (esm-spec
 /// §4.3.1) builds lanes, equal to the whole-domain program. `args` holding
-/// anything else is a structured lane refusal, not a wrong value or a panic,
-/// except on a `faq` that is the whole right-hand side.
+/// anything else is a structured lane refusal, not a wrong value or a panic.
 #[test]
 fn an_array_faq_carrying_args_builds_lanes_only_for_operand_names() {
     let n = 3;
@@ -2220,15 +2219,9 @@ fn an_array_faq_carrying_args_builds_lanes_only_for_operand_names() {
     let kind = || LaneKind::Cells {
         sets: vec!["x".to_string()],
     };
-    // At the top of the right-hand side the `faq` is the equation's own loop,
-    // and its operand list is not read.
-    for args in [json!(["u"]), json!([2.0])] {
-        let prog = program(&doc_with(faq(args)), Compiler::Native);
-        let lanes = prog
-            .lanes(kind(), 2)
-            .expect("an operand list is no obstacle");
-        assert_lanes_match(&prog, &lanes, &[n], 0.5);
-    }
+    let prog = program(&doc_with(faq(json!(["u"]))), Compiler::Native);
+    let lanes = prog.lanes(kind(), 2).expect("aligned whole RHS");
+    assert_lanes_match(&prog, &lanes, &[n], 0.5);
     let twice = |args| json!({"op": "*", "args": [2.0, faq(args)]});
     let prog = program(&doc_with(twice(json!(["u"]))), Compiler::Native);
     let lanes = prog

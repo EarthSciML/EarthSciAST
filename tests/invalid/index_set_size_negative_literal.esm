@@ -1,0 +1,78 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "IndexSetSizeNegativeLiteral",
+    "description": "An interval index set written with a negative size (esm-spec §9.7.6 \"Index-set size\"). The set's name holds a `/`, which the JSON pointer escapes.",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "index_sets",
+      "metaparameters"
+    ]
+  },
+  "index_sets": {
+    "x/cell": {
+      "kind": "interval",
+      "size": -2
+    }
+  },
+  "models": {
+    "Leaf": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x/cell"
+          ],
+          "default": 1.0
+        },
+        "total": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "u"
+            ]
+          }
+        },
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "faq",
+            "args": [
+              "u"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "x/cell"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "u",
+                "i"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

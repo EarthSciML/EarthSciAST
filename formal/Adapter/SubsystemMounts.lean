@@ -497,7 +497,10 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
       registries := nextRegistries
       updates := updates ++ mounted
     resolved := updateEntries resolved key components
-  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes.entries values (strict := target.isNone))
+  -- A mount leaves an axis it cannot size to its host; a root operator library is
+  -- generic, so its sizes stay open (§9.7.6).
+  let strict := target.isNone && (get closed "operators").isNone
+  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes.entries values strict)
   let hasAxes := (get resolved "index_sets").isSome || !folded.isEmpty
   resolved := updateEntries resolved "data_sources" registries.sources.entries
   let withAxes := updateEntries resolved "index_sets" (appendVisible folded inheritedAxes)
@@ -523,6 +526,8 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let .str ref := ref | throw (readError s!"{name}: ref must be a string")
     if (get node "url_substitutions").isSome then
       throw (readError s!"{name}: url_substitutions are unavailable in the rewrite adapter")
+    if ((get node "lift_over").map Imports.strings).any (!·.isEmpty) then
+      liftResult (.error ⟨"unsupported_construct", s!"{name}: lift_over at a mount"⟩)
     let source ← resolveRef env.source ref
     if env.stack.contains source.identity then
       throw (readError (" → ".intercalate (env.stack.reverse ++ [source.identity])))

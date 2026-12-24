@@ -875,6 +875,41 @@ describe('spec-sanctioned constructs the checker used to reject', () => {
     expect(bad.structural_errors.some((e) => e.code === 'unresolved_scoped_ref')).toBe(true)
   })
 
+  it('keeps a free rate name visible beside a FAQ that binds it', () => {
+    const sum = {
+      op: 'faq',
+      args: [],
+      output_idx: [],
+      ranges: { k: [1, 2] },
+      expr: { op: 'index', args: ['A', 'k'] },
+    }
+    const result = validate({
+      esm: '2.7.0',
+      metadata: { name: 'RateScope' },
+      reaction_systems: {
+        Chem: {
+          species: { A: { units: '1' } },
+          parameters: {},
+          reactions: [
+            {
+              id: 'r1',
+              substrates: [{ species: 'A', stoichiometry: 1 }],
+              products: null,
+              rate: { op: '+', args: ['k', sum] },
+            },
+          ],
+        },
+      },
+    })
+    expect(result.structural_errors).toContainEqual(
+      expect.objectContaining({
+        code: 'undefined_parameter',
+        path: '/reaction_systems/Chem/reactions/0/rate',
+        details: { variable: 'k', reaction_id: 'r1' },
+      }),
+    )
+  })
+
   it('(d) allows a scoped reference in a reaction rate', () => {
     // Fixture: events_cross_system.esm — an Arrhenius rate reading another
     // system's temperature.
@@ -1749,7 +1784,7 @@ describe('references one level down (esm-spec §4.6)', () => {
     [
       'scoped_ref_local_head_no_fallback_nested.esm',
       'unresolved_scoped_ref',
-      { reference: 'B.k', equation_index: 0 },
+      { variable: 'B.k', equation_index: 0 },
     ],
   ])('%s is reported at the subsystem equation', (file, code, details) => {
     const result = validate(loadFixture('invalid', file))

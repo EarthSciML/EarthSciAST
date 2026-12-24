@@ -1,0 +1,311 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "RecurrenceGroupSameCellSpellings",
+    "description": "A recurrence GROUP whose same-cell reads between members are not spelled as the bare frame symbol (esm-spec 4.3.1.2 rule 1). A read's lag comes from the coefficient walk over the canonical form of its index (4.3.1.1), so index(b, k + 1 - 1) and index(a, k + 0) read the cell being written exactly as index(a, k) does. c[k] = b[k + 1 - 1] + a[k + 0] and b[k] = 2*a[k + 0] are both declared before the members they read, and a[k] = a[k-1] + c[k-1]: within each cell the order is a, b, c, the reverse of the equation order. By hand: b[k] = 2*a[k] and c[k] = 3*a[k], so a[k] = 4*a[k-1] from a[1] = 1, which gives a = 1, 4, 16, 64, b = 2, 8, 32, 128 and c = 3, 12, 48, 192, all exact.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "recurrence",
+      "recurrence-group",
+      "same-cell",
+      "order"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "RecurrenceGroupSameCellSpellings": {
+      "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+      },
+      "variables": {
+        "c": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "units": "1",
+          "description": "b plus a, both at the cell being written."
+        },
+        "b": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "units": "1",
+          "description": "twice a at the cell being written."
+        },
+        "a": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "units": "1",
+          "description": "1 at the first cell, then a plus c one cell back."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "c",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "b",
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "+",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        },
+                        1
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    {
+                      "op": "+",
+                      "args": [
+                        "k",
+                        0
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    {
+                      "op": "+",
+                      "args": [
+                        "k",
+                        0
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                },
+                1.0,
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        {
+                          "op": "-",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        {
+                          "op": "-",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "same_cell_reads_by_lag_not_by_spelling",
+          "description": "Within each cell a is evaluated before b, and b before c, although every same-cell read is spelled with an offset that cancels.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "a",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "a",
+              "time": 0.0,
+              "expected": 4.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "a",
+              "time": 0.0,
+              "expected": 16.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "a",
+              "time": 0.0,
+              "expected": 64.0,
+              "coords": {
+                "lev": 4
+              }
+            },
+            {
+              "variable": "b",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "b",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "b",
+              "time": 0.0,
+              "expected": 32.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "b",
+              "time": 0.0,
+              "expected": 128.0,
+              "coords": {
+                "lev": 4
+              }
+            },
+            {
+              "variable": "c",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "c",
+              "time": 0.0,
+              "expected": 12.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "c",
+              "time": 0.0,
+              "expected": 48.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "c",
+              "time": 0.0,
+              "expected": 192.0,
+              "coords": {
+                "lev": 4
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

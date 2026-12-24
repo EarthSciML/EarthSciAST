@@ -143,9 +143,10 @@ impl<'a> CartesianTuples<'a> {
 // [`lookup_slot`] are the three directions, and they agree with each other by
 // construction: `lookup_slot(slot_name(k)) == Some(k)`.
 
-/// Slots in one variable's range (`max(1)`: a 0-D state owns one slot).
+/// Slots in one variable's range: one for a 0-D state, none for an array over an
+/// index set of size 0.
 fn var_slot_count(vs: &VarShape) -> usize {
-    vs.shape.iter().copied().product::<usize>().max(1)
+    vs.shape.iter().copied().product::<usize>()
 }
 
 /// Append `[i,j,...]` for column-major cell `flat` of `vs` (1-based, from the
@@ -593,7 +594,7 @@ mod slot_layout_tests {
         let mut m = IndexMap::new();
         let mut off = 0;
         for (name, shape) in [("s", vec![]), ("M.u", vec![3, 2]), ("v", vec![4])] {
-            let n = shape.iter().product::<usize>().max(1);
+            let n = shape.iter().product::<usize>();
             m.insert(
                 name.to_string(),
                 VarShape {
