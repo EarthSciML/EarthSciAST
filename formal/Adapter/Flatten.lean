@@ -309,7 +309,7 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) (tree : Json)
     if name == "const" then
       unless args.isEmpty && (get tree "value").isSome do throw (invalid "const requires a value and no args")
       return tree
-    if !(Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
+    if !(name == Rewrite.appliedNameOp || Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
     -- §11.4.3: an initialization equation may read a starting value anywhere.
     if name == "ic" && context == .initialization then
       let [.str target] := args | throw (unsupported "ic requires a scalar variable")
@@ -349,10 +349,12 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) (tree : Json)
         return (key, .arr (← clauses.mapM (mapJoin f own)))
       -- An application's arguments are read at its site, and may be written over
       -- its body's loop symbols (§4.2, `argmin`).
-      if key == Rewrite.valueArgumentsField then
-        let .arr items := value | throw (invalid s!"{name}: {key} must be an array")
+      if key == Rewrite.applicationField then
+        let .obj roles := value | throw (invalid s!"{name}: {key} must be an object")
         let bound := loopsIn (.obj (fields.filter (·.1 != key))) ++ bound
-        return (key, .arr (← items.mapM (mapExpr f context · bound)))
+        return (key, .obj (← roles.mapM fun (role, arguments) => do
+          let .arr items := arguments | throw (invalid s!"{name}: {role} must be an array")
+          return (role, .arr (← items.mapM (mapExpr f context · bound)))))
       return (key, value)
     return .obj mapped
   | _ => throw (unsupported "non-scalar expression")
@@ -715,6 +717,8 @@ private def readEquations (names : Esm.Flatten.Registry) (component : Component)
   component.payload.equations.mapM fun equation => do
     let some lhs := get equation "lhs" | throw (invalid s!"{owner}: missing equation lhs")
     let some rhs := get equation "rhs" | throw (invalid s!"{owner}: missing equation rhs")
+    -- A left-hand side is a value only in `rhs ~ ic(x)`.
+    let lhs := if opName rhs == some "ic" then lhs else Rewrite.appliedName lhs
     let equation : Equation :=
       ⟨owner, rootOf owner, lhs, rhs, [(rhs, [.obj [("component", .str owner)]])], none⟩
     unless equation.mentionsIc do
@@ -1451,6 +1455,7 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
   let targets := equations.map fun equation => scalarTarget equation.lhs "D"
   let shapes := { shapes with
     applications := true
+    unread := true
     shapes := lift.grids.foldl (init := shapes.shapes) fun shapes (name, grid) => shapes.insert name (some grid.axes)
     definitions := Std.HashMap.ofList (lifted.filterMap fun equation => (string? equation.lhs).map (·, equation.rhs)) }
   let settle (expr : Json) : Except Failure Json := (Shapes.settle shapes [] expr).run' {}
@@ -1462,9 +1467,9 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
     let equation ← match grid with
       | none => pure equation
       | some grid => do
-        let terms ← equation.contributions.mapM fun (expr, origins) =>
-          return (← (Lift.cell shapes grid false [] expr).run' {}, origins)
-        pure ({ equation with grid := some grid }.withTerms terms)
+        -- The contributions collapse into the one `faq` (§9.6.11).
+        let body ← (Lift.cell shapes grid false [] equation.rhs).run' {}
+        pure (equation.withTerms [(grid.wrap body, unionOrigins equation.contributions [])])
     -- A declared scalar's equation is never lifted, so an application in it stands (§9.6.11).
     let scalar := name.any fun name => shapes.shapes[name]? == some (some [])
     let settle := if scalar then pure ∘ Shapes.unmarked else settle
