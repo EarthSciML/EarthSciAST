@@ -120,7 +120,7 @@ The operator registry. **To add (or re-classify) an operator, edit this table**
 hand:
 
 - `_WS4_FOLDABLE_ELEMENTWISE_OPS` (src/tree_walk/build_equation_prep.jl) — elementwise
-  ops the array-observed fold may inline; every member MUST have a scalar
+  ops an array definition may have at its top; every member MUST have a scalar
   arm in `_eval_node_op` (see the invariant comment at its definition site).
 - `_CSE_OPAQUE_OPS` (src/tree_walk/scalar_cse.jl) — ops `_compile` handles
   specially; CSE never hoists through them.

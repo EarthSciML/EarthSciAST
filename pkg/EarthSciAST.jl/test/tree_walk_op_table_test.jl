@@ -2,7 +2,7 @@
 #
 # The evaluator carries several parallel op ladders: the scalar
 # `_eval_node_op`, its access-kernel twin `_eval_acc_op`, and the build-time
-# whitelists `_WS4_FOLDABLE_ELEMENTWISE_OPS` (elementwise array-observed fold)
+# whitelists `_WS4_FOLDABLE_ELEMENTWISE_OPS` (elementwise array definitions)
 # and `_STENCIL_ELEMENTWISE_OPS` (symbolic stencil fast path). The MECHANICAL
 # arms (unary elementwise / comparisons / fixed-2-ary / n-ary min-max) are now
 # GENERATED from the op-registry tables, and the setup-geometry scalar ladder
@@ -11,8 +11,8 @@
 # fails CI:
 #
 #   * every op in `_WS4_FOLDABLE_ELEMENTWISE_OPS` has a scalar eval arm
-#     (otherwise the WS4 fold converts a build-time UNSUPPORTED_SHAPE error
-#     into a runtime UNSUPPORTED_OP after folding);
+#     (otherwise storing the definition turns a build-time UNSUPPORTED_SHAPE
+#     error into a runtime UNSUPPORTED_OP);
 #   * every op in `_STENCIL_ELEMENTWISE_OPS` has BOTH a scalar and an
 #     access-kernel eval arm (the stencilizer compiles whitelisted ops into
 #     spines evaluated by `_eval_acc_op`);

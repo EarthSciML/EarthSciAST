@@ -60,6 +60,29 @@ end
         end
     end
 
+    @testset "an operation outside its domain, in an elementwise definition" begin
+        # `y = acosh(x)` raises here for an element below 1 (esm-spec §4.2
+        # leaves it to the binding), whether or not a reader takes the element.
+        nodes = Dict("i" => Dict("from" => "nodes"))
+        function doc(last)
+            vars = Dict(
+                "s" => Dict("type" => "unknown", "shape" => ["nodes"], "default" => 0.0),
+                "x" => Dict("type" => "parameter", "shape" => ["nodes"], "default" => [1.0, 2.0, 3.0, last]),
+                "y" => Dict("type" => "unknown", "shape" => ["nodes"])
+            )
+            read = jfaq(jop("ifelse", jop("<=", "i", 3), jidx("y", "i"), 0.0), ("i",), nodes)
+            eqs = [
+                Dict("lhs" => "y", "rhs" => jop("acosh", "x")),
+                Dict("lhs" => jfaq(jD(jidx("s", "i")), ("i",), nodes), "rhs" => read),
+            ]
+            return jdoc(vars, eqs; index_sets = Dict("nodes" => Dict("kind" => "interval", "size" => 4)))
+        end
+        for compiler in (:native, :interpreter)
+            @test _aow_du(doc(4.0), compiler)[2] ≈ [acosh(1.0), acosh(2.0), acosh(3.0), 0.0]
+            @test_throws DomainError _aow_du(doc(0.5), compiler)
+        end
+    end
+
     @testset "the producer's own guard protects the read" begin
         path = joinpath(_AOW_DIR, "guard_in_definition_data.esm")
         _, du_native = _aow_du(path, :native)

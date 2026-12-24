@@ -65,6 +65,16 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         inline = [Dict("lhs" => "w", "rhs" => jfaq(jidx("q", "p"), ["p"], Dict("p" => [1, 4])))]
         @test du("w", N; vars = u, eqs = inline) == col
         @test du("w", NL; vars = u, eqs = inline) == repeat(col, 1, 3)
+        # An axis over a range has one element per value of the range, numbered
+        # from 1 (esm-spec §4.3.1).
+        for (range, values) in ([1, 2, 7] => 1:2:7, [5, 8] => 5:8, [7, -2, 1] => 7:-2:1)
+            over = jfaq(jop("*", 10.0, "p"), ["p"], Dict("p" => range))
+            @test du(over, N) == 20.0 .* values
+            @test du("w", NL; vars = u, eqs = [Dict("lhs" => "w", "rhs" => over)]) == repeat(20.0 .* values, 1, 3)
+        end
+        # One element repeats, with the range's own value.
+        boxes = [jfaq(jop("*", 10.0, "j"), ["k", "j"], Dict("k" => _EOA_IS["k"], "j" => [n, n])) for n in 1:3]
+        @test du(jop("+", boxes...), NL) == fill(120.0, 4, 3)
         transposed = Dict("op" => "transpose", "args" => Any["s"], "perm" => [1, 0])
         @test du(Dict("op" => "transpose", "args" => Any[transposed]), NL) == [2 * (10.0 * i + j) for i in 1:4, j in 1:3]
         state = Dict("w" => Dict("type" => "unknown", "default" => 1.5))
@@ -90,8 +100,13 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         whole(def, shape; kw...) = du(nothing, shape; def, kw...)
         @test whole(total, NL) == fill(10.0, 4, 3)
         @test whole(jidx("q", 3), NL) == fill(3.0, 4, 3)
-        @test whole(jop("*", 1.0, jidx("q", 3)), N) == fill(3.0, 4)
         @test whole(_eoa_call("sq", "x" => 3.0), N; operators = sq) == fill(9.0, 4)
+    end
+    @testset "`1.0 * q[2]` and `2.0 * q[2]` both fill the declared shape" begin
+        for factor in (1.0, 2.0), shape in (N, NL)
+            sz = shape == N ? (4,) : (4, 3)
+            @test du(nothing, shape; def = jop("*", factor, jidx("q", 2))) == fill(2.0 * factor, sz)
+        end
     end
     @testset "a scalar definition a start value reads" begin
         total = jfaq(jidx("q", "k"), [], Dict("k" => Dict("from" => "nodes")))
