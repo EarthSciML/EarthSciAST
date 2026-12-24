@@ -220,12 +220,12 @@ export interface ExpressionSite {
 }
 
 /**
- * A group of expression positions that share ONE binder scope.
+ * The expression positions checked together.
  *
- * An equation is a single scope holding its `lhs` AND `rhs`, because a binder
- * introduced on one side is visible on the other: the aggregate-IR form
- * `aggregate(output_idx:[i], D(index(u,i))) ~ aggregate(output_idx:[i], k*index(u,i))`
- * binds `i` across the whole relation. Every other position (an observed
+ * An equation is a single scope holding its `lhs` then its `rhs`, because some
+ * symbols cross the equals sign (`siteBinders`, validate/expr-utils.ts): the `i`
+ * of `index(y, i) ~ 2 * index(x, i)` is bound on the right too. Every other
+ * position (an observed
  * variable's `expression`, an event condition, an affect RHS, a solver guess) is
  * its own scope of one.
  */

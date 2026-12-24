@@ -11,7 +11,11 @@
 //! * `bindings` keys — the formal parameters of an `apply_expression_template`;
 //! * bare `index` subscripts — the names in `index(A, i, j)` after the array
 //!   head. Only a BARE name counts; a subscript expression (`i + 1`) is a use
-//!   of a symbol bound elsewhere.
+//!   of a symbol bound elsewhere;
+//! * grid indices — the bare `index` subscripts anywhere under a `makearray`
+//!   that no node between them scopes. A stencil writes its grid indices only
+//!   as subscripts, so the `i` of `index(u, i)` in one value is the `i` of
+//!   `index(u, i + 1)` in another.
 
 use std::collections::HashSet;
 use std::hash::BuildHasher;
@@ -28,6 +32,7 @@ impl Binders {
     pub(crate) const INT_VAR: Binders = Binders(4);
     pub(crate) const BINDINGS: Binders = Binders(8);
     pub(crate) const INDEX_SUBSCRIPTS: Binders = Binders(16);
+    pub(crate) const GRID_INDICES: Binders = Binders(32);
 
     /// A `faq`'s loop symbols: `ranges` keys and `output_idx` entries.
     pub(crate) const LOOP: Binders = Self::RANGES.with(Self::OUTPUT_IDX);
@@ -37,8 +42,10 @@ impl Binders {
     /// [`Self::SCOPE`] plus a template application's parameter names: every
     /// name a node binds for its body.
     pub(crate) const BODY: Binders = Self::SCOPE.with(Self::BINDINGS);
-    /// [`Self::BODY`] plus bare `index` subscripts.
-    pub(crate) const ALL: Binders = Self::BODY.with(Self::INDEX_SUBSCRIPTS);
+    /// [`Self::BODY`] plus bare `index` subscripts and grid indices.
+    pub(crate) const ALL: Binders = Self::BODY
+        .with(Self::INDEX_SUBSCRIPTS)
+        .with(Self::GRID_INDICES);
 
     pub(crate) const fn with(self, other: Binders) -> Binders {
         Binders(self.0 | other.0)
@@ -52,7 +59,7 @@ impl Binders {
 impl ExpressionNode {
     /// Call `f` on every name of the given kinds this node binds, in field
     /// order (`ranges`, `output_idx`, `int_var`, `bindings`, `index`
-    /// subscripts). A name bound in two fields is visited twice.
+    /// subscripts, grid indices). A name bound in two fields is visited twice.
     pub(crate) fn for_each_binder<'a>(&'a self, kinds: Binders, mut f: impl FnMut(&'a str)) {
         if kinds.has(Binders::RANGES)
             && let Some(r) = &self.ranges
@@ -85,6 +92,9 @@ impl ExpressionNode {
                 }
             }
         }
+        if kinds.has(Binders::GRID_INDICES) && self.op == "makearray" {
+            free_subscripts(self, &mut Vec::new(), &mut HashSet::new(), &mut f);
+        }
     }
 
     /// The names of the given kinds this node binds, see
@@ -114,6 +124,32 @@ impl ExpressionNode {
     }
 }
 
+/// Call `f` on every bare `index` subscript under `node` that no node between
+/// them scopes ([`Binders::SCOPE`]).
+fn free_subscripts<'a>(
+    node: &'a ExpressionNode,
+    bound: &mut Vec<&'a str>,
+    seen: &mut HashSet<(*const ExpressionNode, Vec<&'a str>)>,
+    f: &mut dyn FnMut(&'a str),
+) {
+    if !seen.insert((std::ptr::from_ref(node), bound.clone())) {
+        return;
+    }
+    let depth = bound.len();
+    node.for_each_binder(Binders::SCOPE, |n| bound.push(n));
+    node.for_each_binder(Binders::INDEX_SUBSCRIPTS, |n| {
+        if !bound.contains(&n) {
+            f(n);
+        }
+    });
+    node.for_each_child(&mut |child| {
+        if let Expr::Operator(child) = child {
+            free_subscripts(child, bound, seen, f);
+        }
+    });
+    bound.truncate(depth);
+}
+
 /// Every name of the given kinds bound anywhere in `expr`, at any depth, added
 /// to `out`. Not scoped: the union over the whole subtree.
 pub(crate) fn collect_binders<S: BuildHasher>(
@@ -121,19 +157,8 @@ pub(crate) fn collect_binders<S: BuildHasher>(
     kinds: Binders,
     out: &mut HashSet<String, S>,
 ) {
-    collect_binders_with(expr, kinds, out, |_| {});
-}
-
-/// Collect binders and inspect each distinct operator in the same traversal.
-pub(crate) fn collect_binders_with<S: BuildHasher>(
-    expr: &Expr,
-    kinds: Binders,
-    out: &mut HashSet<String, S>,
-    mut visit: impl FnMut(&ExpressionNode),
-) {
     for_each_distinct_expr(expr, &mut |expr| {
         if let Expr::Operator(node) = expr {
-            visit(node);
             node.for_each_binder(kinds, |n| {
                 if !out.contains(n) {
                     out.insert(n.to_string());
@@ -168,14 +193,16 @@ pub(crate) fn for_each_distinct_expr<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a 
 /// ([`ExpressionNode::for_each_child`]). A name is visited once per free
 /// occurrence.
 pub(crate) fn for_each_free_name<'a>(expr: &'a Expr, kinds: Binders, f: &mut impl FnMut(&'a str)) {
-    let mut bound: Vec<&'a str> = Vec::new();
-    walk_free(expr, kinds, &mut bound, f);
+    walk_free(expr, kinds, &mut Vec::new(), &mut |_, _| true, f);
 }
 
+/// `enter` gets each node with the names bound around it, and says whether to
+/// walk the node.
 fn walk_free<'a>(
     expr: &'a Expr,
     kinds: Binders,
     bound: &mut Vec<&'a str>,
+    enter: &mut impl FnMut(&'a std::sync::Arc<ExpressionNode>, &[&'a str]) -> bool,
     f: &mut impl FnMut(&'a str),
 ) {
     match expr {
@@ -185,9 +212,12 @@ fn walk_free<'a>(
             }
         }
         Expr::Operator(node) => {
+            if !enter(node, bound) {
+                return;
+            }
             let depth = bound.len();
             node.for_each_binder(kinds, |n| bound.push(n));
-            node.for_each_child(&mut |child| walk_free(child, kinds, bound, f));
+            node.for_each_child(&mut |child| walk_free(child, kinds, bound, enter, f));
             bound.truncate(depth);
         }
         Expr::Number(_) | Expr::Integer(_) => {}
@@ -197,12 +227,36 @@ fn walk_free<'a>(
 /// The names `expr` reads free with respect to `kinds`, see
 /// [`for_each_free_name`].
 pub(crate) fn free_names(expr: &Expr, kinds: Binders) -> HashSet<String> {
+    free_names_visiting(expr, kinds, &mut |_, _| {})
+}
+
+/// [`free_names`], handing each node to `visit` with the names bound around it.
+/// A shared subtree is walked once per list of names bound around it.
+pub(crate) fn free_names_visiting(
+    expr: &Expr,
+    kinds: Binders,
+    visit: &mut impl FnMut(&ExpressionNode, &[&str]),
+) -> HashSet<String> {
     let mut out = HashSet::new();
-    for_each_free_name(expr, kinds, &mut |n| {
-        if !out.contains(n) {
-            out.insert(n.to_string());
-        }
-    });
+    let mut seen = HashSet::new();
+    walk_free(
+        expr,
+        kinds,
+        &mut Vec::new(),
+        &mut |node, bound| {
+            let shared = std::sync::Arc::strong_count(node) > 1;
+            if shared && !seen.insert((std::sync::Arc::as_ptr(node), bound.to_vec())) {
+                return false;
+            }
+            visit(node, bound);
+            true
+        },
+        &mut |n| {
+            if !out.contains(n) {
+                out.insert(n.to_string());
+            }
+        },
+    );
     out
 }
 

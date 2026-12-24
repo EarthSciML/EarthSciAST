@@ -138,15 +138,15 @@ func boundReferences(b *VariableBound) []string {
 		return []string{*b.Ref}
 	case b.Expr != nil:
 		refs := map[string]bool{}
-		collectBoundReferences(b.Expr, nil, refs)
+		collectUnboundReferences(b.Expr, nil, refs)
 		return sortedKeysOfSet(refs)
 	}
 	return nil
 }
 
-// collectBoundReferences reads the same expression fields as FreeVariables,
+// collectUnboundReferences reads the same expression fields as FreeVariables,
 // with each node's binders in scope only under that node.
-func collectBoundReferences(expr Expression, bound map[string]int, refs map[string]bool) {
+func collectUnboundReferences(expr Expression, bound map[string]int, refs map[string]bool) {
 	switch v := expr.(type) {
 	case string:
 		if bound[v] == 0 {
@@ -155,7 +155,7 @@ func collectBoundReferences(expr Expression, bound map[string]int, refs map[stri
 		return
 	case []any:
 		for _, child := range v {
-			collectBoundReferences(child, bound, refs)
+			collectUnboundReferences(child, bound, refs)
 		}
 		return
 	}
@@ -171,7 +171,7 @@ func collectBoundReferences(expr Expression, bound map[string]int, refs map[stri
 		bound[name]++
 	}
 	_, _ = mapExprChildren(node, func(child Expression) (Expression, error) {
-		collectBoundReferences(child, bound, refs)
+		collectUnboundReferences(child, bound, refs)
 		return child, nil
 	})
 	for _, name := range []*string{node.Wrt, node.Dim} {

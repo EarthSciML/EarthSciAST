@@ -6,7 +6,6 @@
 
 import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { ERROR_CODES } from '../errors.js'
-import { forEachUnboundName } from '../expression.js'
 import { icNodes } from '../initialization.js'
 import { componentOf, qualifiedName } from '../json-pointer.js'
 import {
@@ -23,11 +22,10 @@ import {
 import type { EsmFile, ReactionSystem, Expression } from '../types.js'
 import type { StructuralError } from './types.js'
 import {
-  collectIndexSymbols,
-  extractVariableReferences,
-  indexSymbolsAt,
   qualifiedReference,
   resolveScopedReference,
+  siteBinders,
+  unboundReferences,
 } from './expr-utils.js'
 import { forEachExpressionScope } from '../traverse.js'
 import { formatExpectedRateUnits } from './unit-format.js'
@@ -295,12 +293,7 @@ export function validateReactionReferenceIntegrity(
     ...Object.keys(esmFile.index_sets || {}),
     ...implicitNames,
   ])
-  const report = (
-    varRef: string,
-    path: string,
-    bound?: ReadonlySet<string>,
-    rateOf?: string,
-  ): void => {
+  const report = (varRef: string, path: string, rateOf?: string): void => {
     const details = {
       variable: varRef,
       ...(rateOf === undefined ? {} : { reaction_id: rateOf }),
@@ -313,7 +306,7 @@ export function validateReactionReferenceIntegrity(
         message: `Scoped reference "${varRef}" cannot be resolved`,
         details,
       })
-    } else if (!declared.has(varRef) && !bound?.has(varRef)) {
+    } else if (!declared.has(varRef)) {
       const name = qualifiedName(path, varRef)
       errors.push({
         path,
@@ -332,15 +325,8 @@ export function validateReactionReferenceIntegrity(
   }
 
   ;(reactionSystem.reactions ?? []).forEach((reaction, i) => {
-    const references = new Set<string>()
-    forEachUnboundName(
-      reaction.rate,
-      (name) => references.add(name),
-      // Qualified names always require resolution, even in index positions.
-      (node) => indexSymbolsAt(node).filter((name) => !name.includes('.')),
-    )
-    for (const varRef of references) {
-      report(varRef, `${systemPath}/reactions/${i}/rate`, undefined, reaction.id)
+    for (const varRef of unboundReferences(reaction.rate)) {
+      report(varRef, `${systemPath}/reactions/${i}/rate`, reaction.id)
     }
   })
 
@@ -349,18 +335,15 @@ export function validateReactionReferenceIntegrity(
     reactionSystem,
     systemPath,
     (scope) => {
-      const bound = new Set<string>()
-      for (const site of scope) {
-        for (const symbol of collectIndexSymbols(site.expr)) bound.add(symbol)
-      }
-      for (const site of scope) {
+      const bound = siteBinders(scope)
+      scope.forEach((site, i) => {
         const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(site.path)
         if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
-        for (const varRef of extractVariableReferences(site.expr)) {
+        for (const varRef of unboundReferences(site.expr, bound[i])) {
           if (isReference && referenceNames?.has(varRef)) continue
-          report(varRef, site.path, bound)
+          report(varRef, site.path)
         }
-      }
+      })
     },
     equationsOnly,
   )

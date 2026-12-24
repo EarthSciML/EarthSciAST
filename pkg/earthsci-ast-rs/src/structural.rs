@@ -346,45 +346,11 @@ impl<'a> ModelCtx<'a> {
         idx: usize,
         errs: &mut Vec<StructuralError>,
     ) {
-        self.check_refs_bound(expr, path, idx, &HashSet::new(), errs);
+        self.check_refs_seen(expr, path, idx, &HashSet::new(), errs, &mut self.ref_walk());
     }
 
-    /// [`Self::check_refs`] with `bound` — binders the surrounding construct
-    /// (the other side of an equation) introduces — also in scope.
-    fn check_refs_bound(
-        &self,
-        expr: &crate::Expr,
-        path: &str,
-        idx: usize,
-        bound: &HashSet<String>,
-        errs: &mut Vec<StructuralError>,
-    ) {
-        // Any binder introduced ANYWHERE in this expression is in scope
-        // throughout it (a `makearray` binds its grid indices for every
-        // value; see `collect_bound_symbols`). Seed those before the descent,
-        // which then adds nested binders on top per node.
-        // The binders are layered over the declared set rather than joined to
-        // a copy of it, which would make this check quadratic in the
-        // equation count.
-        let mut binders: HashSet<String> = bound.clone();
-        collect_bound_symbols(expr, &mut binders);
-        self.check_refs_with(expr, path, idx, &binders, errs);
-    }
-
-    /// [`Self::check_refs_bound`] with every binder of `expr` already in
-    /// `binders`.
-    fn check_refs_with(
-        &self,
-        expr: &crate::Expr,
-        path: &str,
-        idx: usize,
-        binders: &HashSet<String>,
-        errs: &mut Vec<StructuralError>,
-    ) {
-        self.check_refs_seen(expr, path, idx, binders, errs, &mut self.ref_walk());
-    }
-
-    /// [`Self::check_refs_with`], noting what the walk met in `seen`.
+    /// [`Self::check_refs`] with the names of `binders` also in scope, noting
+    /// what the walk met in `seen`.
     fn check_refs_seen(
         &self,
         expr: &crate::Expr,
@@ -569,23 +535,11 @@ impl<'a> ModelCtx<'a> {
             let eq_path = format!("{}/initialization_equations/{eq_idx}", self.model_path);
             // The pointer is the containing expression FIELD (§7.1.2) — `.../<eq>/lhs`
             // or `.../<eq>/rhs` — not the whole equation.
-            // A binder either side introduces is in scope on both: an indexed
-            // definition `w[k+1] ~ faq{k}(…)` subscripts its LHS with the
-            // RHS's loop index.
-            let mut eq_bound = CONVENTIONAL_COORDINATE_NAMES
-                .map(str::to_string)
-                .into_iter()
-                .collect();
-            collect_bound_symbols(&equation.lhs, &mut eq_bound);
-            collect_bound_symbols(&equation.rhs, &mut eq_bound);
-            for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
-                self.check_refs_bound(
-                    expr,
-                    &format!("{eq_path}/{field}"),
-                    eq_idx,
-                    &eq_bound,
-                    errors,
-                );
+            for (field, expr, mut binders) in sides_with_binders(equation) {
+                binders.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
+                let path = format!("{eq_path}/{field}");
+                let seen = &mut self.ref_walk();
+                self.check_refs_seen(expr, &path, eq_idx, &binders, errors, seen);
             }
         }
     }
@@ -638,13 +592,10 @@ impl<'a> ModelCtx<'a> {
                         );
                         scope
                     });
-                let mut binders = HashSet::new();
-                collect_bound_symbols(reference, &mut binders);
                 let is_declared = |name: &str| self.defined_vars.declares(name);
-                let declared = NameScope::Set(&is_declared);
                 references_in_scope(
                     reference,
-                    &NameScope::WithSet(&declared, &binders),
+                    &NameScope::Set(&is_declared),
                     self.system_refs,
                     local_scoped,
                     &format!(
@@ -747,40 +698,16 @@ impl<'a> ModelCtx<'a> {
         // `.../equations/<i>/rhs`, not at the whole equation. (Dimensional
         // findings stay at the equation level — an inconsistency is a
         // property of the equation, not of one side.)
-        // A binder either side introduces is in scope on both: an indexed
-        // definition `w[k+1] ~ faq{k}(…)` subscripts its LHS with the
-        // RHS's loop index.
-        // Most equations bind nothing, and then the binders of both sides are
-        // the empty set: walk once on that assumption, and collect the binders
-        // and walk again only when the walk meets a binding node (or an `enum`
-        // node, whose subtree it does not enter).
-        let mut eq_bound = HashSet::new();
-        if crate::initialization::is_initialization_equation(equation) {
-            eq_bound.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
-        }
-        let mut found = Vec::new();
+        let coordinates = crate::initialization::is_initialization_equation(equation);
         let mut seen = self.ref_walk();
-        for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
+        for (field, expr, mut binders) in sides_with_binders(equation) {
+            if coordinates {
+                binders.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
+            }
             let path = format!("{eq_path}/{field}");
-            self.check_refs_seen(expr, &path, eq_idx, &eq_bound, &mut found, &mut seen);
+            self.check_refs_seen(expr, &path, eq_idx, &binders, errors, &mut seen);
         }
-        if !seen.binder && !seen.enum_node {
-            errors.append(&mut found);
-            return seen.faq;
-        }
-        let lhs_has_faq = collect_bound_symbols_noting_faq(&equation.lhs, &mut eq_bound);
-        let rhs_has_faq = collect_bound_symbols_noting_faq(&equation.rhs, &mut eq_bound);
-        // `eq_bound` holds every binder of both sides already.
-        for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
-            self.check_refs_with(
-                expr,
-                &format!("{eq_path}/{field}"),
-                eq_idx,
-                &eq_bound,
-                errors,
-            );
-        }
-        lhs_has_faq || rhs_has_faq
+        seen.faq
     }
 
     /// Static `faq`-node constraints (RFC semiring-faq-unified-ir): an
@@ -2655,20 +2582,7 @@ fn lhs_name_errors_in(
                 details: serde_json::json!({ "variable": name }),
             });
         }
-        // The bare-index definition `index(V, k) ~ faq{k}(…)`, and no other
-        // left-hand side, takes its subscripts from the right-hand side's
-        // `output_idx`. An integer entry is written as a number, which names
-        // no subscript.
-        let bound: HashSet<String> = match &eq.rhs {
-            crate::Expr::Operator(n) if n.op == "faq" && is_bare_index(lhs) => n
-                .output_idx
-                .iter()
-                .flatten()
-                .filter(|s| !is_integer_literal(s))
-                .cloned()
-                .collect(),
-            _ => HashSet::new(),
-        };
+        let bound = rhs_output_idx(eq);
         let mut free: Vec<String> = Vec::new();
         collect_free_lhs_subscripts(lhs, &bound, &names, &mut free);
         let subject = lhs_subject_name(lhs);
@@ -2768,6 +2682,54 @@ fn is_bare_index(lhs: &crate::Expr) -> bool {
         },
         _ => false,
     }
+}
+
+/// The right-hand side's `output_idx` when `eq` is the bare-index definition
+/// `index(V, k) ~ faq{k}(…)`, the one form whose left-hand subscripts come from
+/// there (esm-spec §6.3.1). An integer entry is written as a number, which
+/// names no subscript.
+fn rhs_output_idx(eq: &crate::Equation) -> HashSet<String> {
+    match &eq.rhs {
+        crate::Expr::Operator(n) if n.op == "faq" && is_bare_index(&eq.lhs) => n
+            .output_idx
+            .iter()
+            .flatten()
+            .filter(|s| !is_integer_literal(s))
+            .cloned()
+            .collect(),
+        _ => HashSet::new(),
+    }
+}
+
+/// The index symbols a left-hand side binds around the variable it defines or
+/// differentiates: the loop symbols of `faq{i}(y[i])`, the subscripts of
+/// `index(y, i)`, under a `D` or not. They are in scope on the right-hand side.
+fn lhs_target_symbols(lhs: &crate::Expr) -> HashSet<String> {
+    let mut symbols = HashSet::new();
+    let mut target = Some(lhs);
+    while let Some(crate::Expr::Operator(node)) = target {
+        target = match node.op.as_str() {
+            "D" => node.args.first(),
+            "faq" => node.expr.as_deref(),
+            "index" => None,
+            _ => break,
+        };
+        node.for_each_binder(Binders::LOOP.with(Binders::INDEX_SUBSCRIPTS), |n| {
+            symbols.insert(n.to_string());
+        });
+    }
+    symbols
+}
+
+/// The two sides of `eq`, each with its field name and the symbols in scope
+/// there before its own nodes bind any. A node binds its symbols inside itself
+/// only (esm-spec §4.3.1); [`lhs_target_symbols`] and [`rhs_output_idx`] are
+/// what crosses the equals sign.
+fn sides_with_binders(eq: &crate::Equation) -> [(&'static str, &crate::Expr, HashSet<String>); 2] {
+    [
+        ("lhs", &eq.lhs, rhs_output_idx(eq)),
+        ("rhs", &eq.rhs, lhs_target_symbols(&eq.lhs)),
+    ]
 }
 
 /// Whether an `output_idx` entry is a canonical integer, which the typed
@@ -3629,18 +3591,9 @@ fn observed_dependency_graph(
             // Dotted names too: a flattened system's own observeds are
             // qualified (`M.a`), and keeping only this model's observeds below
             // leaves out a scoped reference to another component.
-            let mut free = HashSet::new();
-            crate::binders::collect_symbols(rhs, &mut free);
-            crate::operator_refs::for_each_reference(rhs, &mut |r| {
-                if let Some(d) = operators.resolve(&r) {
-                    free.extend(d.reads(operators).free.iter().cloned());
-                }
-            });
-            let mut bound = HashSet::new();
-            collect_bound_symbols(rhs, &mut bound);
-            let mut deps: std::collections::BTreeSet<String> = free
+            let mut deps: std::collections::BTreeSet<String> = referenced_names(rhs, operators)
                 .into_iter()
-                .filter(|s| !bound.contains(s) && observed.contains(s.as_str()))
+                .filter(|s| observed.contains(s.as_str()))
                 .collect();
             // esm-spec §4.3.1.1: a well-founded causal self-read is an ORDERING
             // within one variable, not a dependency between two, so `V → V` is
@@ -5210,26 +5163,27 @@ impl<'a> ReactionScope<'a> {
         }
     }
 
-    /// Check the references of `expr`, the site at `path`, against `names`
-    /// and the symbols the expression binds.
+    /// Check the references of `expr`, the site at `path`, against `names`,
+    /// with the names of `binders` also in scope.
     fn check(
         &self,
         expr: &crate::Expr,
         names: &HashSet<String>,
+        binders: &HashSet<String>,
         path: &str,
         index: usize,
         errors: &mut Vec<StructuralError>,
     ) {
-        let mut scope = names.clone();
-        collect_bound_symbols(expr, &mut scope);
-        validate_expression_references_with_systems(
+        let is_declared = |name: &str| names.contains(name);
+        references_in_scope(
             expr,
-            &scope,
+            &NameScope::WithSet(&NameScope::Set(&is_declared), binders),
             self.system_refs,
             &self.local,
             path,
             index,
             errors,
+            &mut RefWalkSeen::default(),
         );
     }
 
@@ -5241,7 +5195,15 @@ impl<'a> ReactionScope<'a> {
         for (i, reaction) in rs.reactions.iter().enumerate() {
             let mut found = Vec::new();
             let path = format!("{}/reactions/{i}/rate", self.pointer);
-            self.check(&reaction.rate, &self.rate_names, &path, i, &mut found);
+            let unbound = HashSet::new();
+            self.check(
+                &reaction.rate,
+                &self.rate_names,
+                &unbound,
+                &path,
+                i,
+                &mut found,
+            );
             for mut e in found {
                 let name = e.details["variable"]
                     .as_str()
@@ -5263,9 +5225,9 @@ impl<'a> ReactionScope<'a> {
             }
         }
         for (i, eq) in rs.constraint_equations.iter().flatten().enumerate() {
-            for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
+            for (side, expr, binders) in sides_with_binders(eq) {
                 let path = format!("{}/constraint_equations/{i}/{side}", self.pointer);
-                self.check(expr, &self.names, &path, i, errors);
+                self.check(expr, &self.names, &binders, &path, i, errors);
             }
         }
     }
@@ -5481,7 +5443,7 @@ fn validate_reaction_component(
             let at = format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}");
             if let Some(expression) = &assertion.expression {
                 let path = format!("{at}/expression");
-                scope.check(expression, &scope.names, &path, 0, errors);
+                scope.check(expression, &scope.names, &HashSet::new(), &path, 0, errors);
             }
             if let Some(crate::types::AssertionReference::Expression(reference)) =
                 &assertion.reference
@@ -5493,7 +5455,8 @@ fn validate_reaction_component(
                     ));
                     names
                 });
-                scope.check(reference, names, &format!("{at}/reference"), 0, errors);
+                let path = format!("{at}/reference");
+                scope.check(reference, names, &HashSet::new(), &path, 0, errors);
             }
         }
     }
@@ -5772,28 +5735,6 @@ fn reaction_rate_units_str(rate: &crate::Expr, rs: &crate::ReactionSystem) -> St
         }
     }
     String::new()
-}
-
-/// Collect every binder-introduced symbol anywhere in an expression subtree —
-/// every [`Binders::ALL`] kind: `index` element positions, `output_idx`/`ranges`
-/// keys, integral vars and template `bindings`. Per-node scoping alone binds a
-/// symbol only for the subtree UNDER the node that introduces it, which is too
-/// narrow for a `makearray` stencil: it binds the grid indices `i`/`j` for ALL
-/// its `values`, yet an index spelled `i + 1` in one value is a USE of the `i`
-/// bound (as a bare `index` position) in another. Scanning the whole expression
-/// once and holding the union in scope throughout it matches Go
-/// `collectBoundSymbols` / TS `collectIndexSymbols`.
-fn collect_bound_symbols(expr: &crate::Expr, out: &mut HashSet<String>) {
-    crate::binders::collect_binders(expr, Binders::ALL, out);
-}
-
-/// [`collect_bound_symbols`], also returning whether a `faq` node was reached.
-fn collect_bound_symbols_noting_faq(expr: &crate::Expr, out: &mut HashSet<String>) -> bool {
-    let mut faq = false;
-    crate::binders::collect_binders_with(expr, Binders::ALL, out, |node| {
-        faq |= node.op == "faq";
-    });
-    faq
 }
 
 /// Which half of a scoped reference `<system>.<name>` failed to resolve against
@@ -6098,27 +6039,6 @@ pub(crate) fn subsystem_reference_units<C: MemberUnits>(
     out
 }
 
-pub(crate) fn validate_expression_references_with_systems<S: std::hash::BuildHasher>(
-    expr: &crate::Expr,
-    defined_vars: &HashSet<String, S>,
-    system_refs: &HashMap<String, SystemInfo>,
-    local_scoped: &LocalScope,
-    base_path: &str,
-    equation_index: usize,
-    errors: &mut Vec<StructuralError>,
-) {
-    references_in_scope(
-        expr,
-        &NameScope::Set(&|name: &str| defined_vars.contains(name)),
-        system_refs,
-        local_scoped,
-        base_path,
-        equation_index,
-        errors,
-        &mut RefWalkSeen::default(),
-    );
-}
-
 /// The names in scope at one point of an expression: a declared set, with the
 /// index symbols bound on the way down layered over it, so entering a binding
 /// node does not copy the declared set.
@@ -6173,16 +6093,12 @@ impl NameScope<'_> {
     }
 }
 
-/// [`validate_expression_references_with_systems`] over a [`NameScope`].
-/// What a [`references_in_scope`] walk met besides references: a node that
-/// binds index symbols, a `faq` node (or an operator reference, whose
-/// definition's body may hold one), an `enum` node (whose subtree it skips).
+/// What a [`references_in_scope`] walk met besides references: a `faq` node
+/// (or an operator reference, whose definition's body may hold one).
 /// `operators` is the registry the walk reads references through.
 #[derive(Default)]
 struct RefWalkSeen<'r> {
-    binder: bool,
     faq: bool,
-    enum_node: bool,
     operators: Option<&'r crate::operator_refs::OperatorRegistry>,
     scope_ids: HashMap<Vec<String>, usize>,
     valid_shared: HashSet<(*const crate::ExpressionNode, usize)>,
@@ -6371,9 +6287,8 @@ fn check_expression_references(
                         );
                     }
                 });
-                // A bare `index` subscript anywhere in an expression counts
-                // as a binder in scope throughout it ([`collect_bound_symbols`]),
-                // and so it does when the expansion would put it there.
+                // A bare `index` subscript is an index symbol, not a reference
+                // ([`Binders::ALL`]), and so is one the expansion puts there.
                 for n in reads
                     .free
                     .iter()
@@ -6411,7 +6326,6 @@ fn check_expression_references(
             // references. Reading them as variables reported every `enum` use
             // as two undefined variables.
             if op_node.op == "enum" {
-                seen.enum_node = true;
                 return;
             }
             seen.faq |= op_node.op == "faq";
@@ -6424,7 +6338,6 @@ fn check_expression_references(
             // for the descent so a bound loop index is not flagged as
             // undefined.
             let bound = op_node.binders(Binders::ALL);
-            seen.binder |= !bound.is_empty();
             seen.with_binders(defined_vars, &bound, |scope, seen| {
                 op_node.for_each_child(&mut |child| {
                     references_in_scope(
@@ -6745,29 +6658,21 @@ fn validate_event_ref_expression<D: DeclaredLookup + ?Sized>(
     path: &str,
     errors: &mut Vec<StructuralError>,
 ) {
-    match expr {
-        crate::Expr::Variable(var_name) => {
-            if !defined_vars.declares(var_name) {
-                errors.push(StructuralError {
-                    path: path.to_string(),
-                    code: StructuralErrorCode::UndefinedVariable,
-                    message: format!(
-                        "Variable \"{}\" referenced in event expression is not declared",
-                        named(var_name)
-                    ),
-                    details: serde_json::json!({ "variable": var_name }),
-                });
-            }
-        }
-        crate::Expr::Operator(op_node) => {
-            op_node.for_each_child(&mut |arg| {
-                validate_event_ref_expression(arg, defined_vars, named, path, errors)
+    // A bare subscript is an index symbol, a qualified name always a reference.
+    let references = crate::binders::free_names(expr, Binders::ALL);
+    crate::binders::for_each_free_name(expr, Binders::BODY, &mut |name| {
+        if (name.contains('.') || references.contains(name)) && !defined_vars.declares(name) {
+            errors.push(StructuralError {
+                path: path.to_string(),
+                code: StructuralErrorCode::UndefinedVariable,
+                message: format!(
+                    "Variable \"{}\" referenced in event expression is not declared",
+                    named(name)
+                ),
+                details: serde_json::json!({ "variable": name }),
             });
         }
-        crate::Expr::Number(_) | crate::Expr::Integer(_) => {
-            // Numbers are always valid
-        }
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -6935,10 +6840,9 @@ pub(crate) fn message_name(esm_file: &EsmFile, component: &str, name: &str) -> S
     scoped_reading(heads.as_ref(), component, name)
 }
 
-/// Every name in `expr` that a reference may resolve through: the free bare
-/// symbols ([`collect_bare_symbols`], the §4.9.6 walk, minus the binders
-/// [`collect_bound_symbols`] finds) and every dotted reference, descending
-/// every Expression child.
+/// Every name in `expr` that a reference may resolve through: the bare names no
+/// enclosing node binds ([`Binders::ALL`]) and every dotted reference,
+/// descending every Expression child.
 ///
 /// An operator reference also reads, at its site, the names its definition's
 /// body reads free (esm-spec §9.6.4 rule 2), read through `operators`
@@ -6947,31 +6851,24 @@ pub(crate) fn referenced_names(
     expr: &crate::Expr,
     operators: &crate::operator_refs::OperatorRegistry,
 ) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut bound = HashSet::new();
-    let mut definition_names = HashSet::new();
-    crate::binders::for_each_distinct_expr(expr, &mut |expr| match expr {
-        crate::Expr::Variable(name) => {
-            if !names.contains(name) {
-                names.insert(name.clone());
-            }
+    let mut read_by_definitions = HashSet::new();
+    let mut names = crate::binders::free_names_visiting(expr, Binders::ALL, &mut |node, bound| {
+        if let Some(reference) = crate::operator_refs::reference_node(node)
+            && let Some(definition) = operators.resolve(&reference)
+        {
+            let reads = definition.reads(operators);
+            let read = reads.free.difference(&reads.index_subscripts);
+            read_by_definitions.extend(read.filter(|n| !bound.contains(&n.as_str())).cloned());
         }
-        crate::Expr::Operator(node) => {
-            node.for_each_binder(Binders::ALL, |n| {
-                if !bound.contains(n) {
-                    bound.insert(n.to_string());
-                }
-            });
-            if let Some(reference) = crate::operator_refs::reference_node(node)
-                && let Some(definition) = operators.resolve(&reference)
-            {
-                definition_names.extend(definition.reads(operators).free.iter().cloned());
-            }
-        }
-        _ => {}
     });
-    names.retain(|n| n.contains('.') || !bound.contains(n));
-    names.extend(definition_names);
+    names.extend(read_by_definitions);
+    crate::binders::for_each_distinct_expr(expr, &mut |expr| {
+        if let crate::Expr::Variable(name) = expr
+            && name.contains('.')
+        {
+            names.insert(name.clone());
+        }
+    });
     names
 }
 
@@ -7281,6 +7178,22 @@ mod dependency_order_tests {
             .expect("the shared reference resolves in the leaf");
     }
 
+    /// The reference findings of `expr` when nothing is declared.
+    fn undeclared_references(expr: &crate::Expr) -> Vec<StructuralError> {
+        let mut errors = Vec::new();
+        references_in_scope(
+            expr,
+            &NameScope::Set(&|_| false),
+            &HashMap::new(),
+            &LocalScope::document(),
+            "/rhs",
+            0,
+            &mut errors,
+            &mut RefWalkSeen::default(),
+        );
+        errors
+    }
+
     #[test]
     fn a_shared_rhs_can_be_checked_under_equivalent_binders() {
         let mut rhs = crate::Expr::Variable("i".into());
@@ -7299,16 +7212,7 @@ mod dependency_order_tests {
                 ..Default::default()
             });
         }
-        let mut errors = Vec::new();
-        validate_expression_references_with_systems(
-            &rhs,
-            &HashSet::new(),
-            &HashMap::new(),
-            &LocalScope::document(),
-            "/rhs",
-            0,
-            &mut errors,
-        );
+        let errors = undeclared_references(&rhs);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
@@ -7330,16 +7234,7 @@ mod dependency_order_tests {
             args: vec![bound, shared.clone(), shared],
             ..Default::default()
         });
-        let mut errors = Vec::new();
-        validate_expression_references_with_systems(
-            &rhs,
-            &HashSet::new(),
-            &HashMap::new(),
-            &LocalScope::document(),
-            "/rhs",
-            0,
-            &mut errors,
-        );
+        let errors = undeclared_references(&rhs);
         assert_eq!(errors.len(), 2);
         assert!(errors.iter().all(|error| {
             matches!(error.code, StructuralErrorCode::UndefinedVariable)

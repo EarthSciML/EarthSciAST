@@ -31,6 +31,15 @@ function _is_bare_index(e)::Bool
     return head isa VarExpr || _is_bare_index(head)
 end
 
+# The right-hand faq's `output_idx` when `eq` is a bare-index definition, the one
+# form whose left-hand subscripts come from there.
+function _rhs_output_idx(eq)::Vector{String}
+    rhs = eq.rhs
+    rhs isa OpExpr && _is_faq_op(rhs.op) && rhs.output_idx !== nothing && _is_bare_index(eq.lhs) ||
+        return String[]
+    return String[x for x in rhs.output_idx if x isa AbstractString]
+end
+
 # Free string subscripts of `index` nodes in `e`: not bound by an enclosing faq
 # (or by `bound`), and not in `names` (the declared variables, the
 # metaparameters and the independent variable).
@@ -100,13 +109,7 @@ function _check_equation_lhs_names!(
                 )
             end
         end
-        rhs = eq.rhs
-        rb = Set{String}()
-        if rhs isa OpExpr && _is_faq_op((rhs::OpExpr).op) && (rhs::OpExpr).output_idx !== nothing &&
-                _is_bare_index(lhs)
-            foreach(x -> x isa AbstractString && push!(rb, String(x)), (rhs::OpExpr).output_idx)
-        end
-        free = unique!(_free_lhs_index_symbols!(String[], lhs, rb, names))
+        free = unique!(_free_lhs_index_symbols!(String[], lhs, Set{String}(_rhs_output_idx(eq)), names))
         for sym in free
             _report!(
                 errors, ERROR_CODES.UNBOUND_INDEX_SYMBOL,

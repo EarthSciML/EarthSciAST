@@ -1183,10 +1183,11 @@ func recurrenceGroups(model *Model, file *ESMFile) []map[string]bool {
 		if states[name] {
 			continue
 		}
-		bound := expressionBoundSymbols(rhs)
+		refs := map[string]bool{}
+		collectUnboundReferences(rhs, nil, refs)
 		succ := map[string]bool{}
-		for ref := range FreeVariables(rhs) {
-			if bound[ref] || states[ref] {
+		for ref := range refs {
+			if states[ref] {
 				continue
 			}
 			if _, isDef := defs[ref]; !isDef {

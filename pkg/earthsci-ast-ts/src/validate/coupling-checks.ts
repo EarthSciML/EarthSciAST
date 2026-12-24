@@ -20,12 +20,11 @@ import type {
 } from '../types.js'
 import type { StructuralError } from './types.js'
 import {
-  collectIndexSymbols,
-  extractVariableReferences,
   isInlineModel,
   resolveScopedReference,
   scopedNameFrom,
   splitScopedRef,
+  unboundReferences,
 } from './expr-utils.js'
 import { isExpressionLike } from '../traverse.js'
 import { unboundNames } from '../expression.js'
@@ -953,8 +952,7 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
     const component = inlineModelAt(esmFile, scopedName.slice(0, scopedName.lastIndexOf('.')))
     if (component === undefined) continue
     const path = `${updatePath}/from/unit_conversion`
-    const bound = collectIndexSymbols(conversion as Expression)
-    for (const ref of extractVariableReferences(conversion as Expression)) {
+    for (const ref of unboundReferences(conversion as Expression)) {
       if (ref.includes('.')) {
         if (!resolveScopedReference(ref, esmFile, component)) {
           errors.push({
@@ -964,11 +962,7 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
             details: { variable: ref },
           })
         }
-      } else if (
-        !Object.hasOwn(component.variables ?? {}, ref) &&
-        !declaredIndexSets.has(ref) &&
-        !bound.has(ref)
-      ) {
+      } else if (!Object.hasOwn(component.variables ?? {}, ref) && !declaredIndexSets.has(ref)) {
         errors.push({
           path,
           code: ERROR_CODES.UNDEFINED_VARIABLE,

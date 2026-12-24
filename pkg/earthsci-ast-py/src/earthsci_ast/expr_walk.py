@@ -20,14 +20,14 @@ variable names decide how to treat bound symbols.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from typing import Any, Callable
 
 from .esm_types import EXPR_CHILD_SPEC, Expr, ExprNode
 from .json_walk import iter_child_values
 
-__all__ = ["iter_children", "iter_free_names", "any_child", "map_children", "walk"]
+__all__ = ["iter_children", "iter_free_names", "loop_symbols", "any_child", "map_children", "walk"]
 
 # The child-bearing ExprNode fields and their codec kinds, in canonical visit
 # order — read from the SINGLE ExprNode field declaration (``EXPR_CHILD_SPEC`` in
@@ -56,34 +56,52 @@ def iter_children(node: ExprNode) -> Iterator[Expr]:
             yield from child
 
 
-def iter_free_names(expr: Expr | dict[str, Any]) -> Iterator[str]:
-    """Yield every variable reference in ``expr`` that no enclosing node binds,
-    once per occurrence. The binders are a ``faq`` / ``makearray`` loop symbol
-    (``output_idx``, a ``ranges`` key) and an ``integral``'s integration
-    variable; a node that binds a name shadows it for its whole subtree.
-    Raw expressions are accepted for structural validation before parsing."""
-    yield from _free_names(expr, frozenset())
+def loop_symbols(node: ExprNode | dict[str, Any]) -> list[str]:
+    """The symbols ``node`` binds for its children: a ``faq`` / ``makearray``
+    loop symbol (``output_idx``, a ``ranges`` key) and an ``integral``'s
+    integration variable."""
+    if isinstance(node, dict):
+        output_idx, ranges, var = node.get("output_idx"), node.get("ranges"), node.get("var")
+    else:
+        output_idx, ranges, var = node.output_idx, node.ranges, node.var
+    return [b for b in (*(output_idx or []), *(ranges or {}), var) if isinstance(b, str)]
 
 
-def _free_names(expr: Expr | dict[str, Any], bound: frozenset[str]) -> Iterator[str]:
+def iter_free_names(
+    expr: Expr | dict[str, Any],
+    bound: Iterable[str] = (),
+    *,
+    binders: Callable[[ExprNode | dict[str, Any]], Iterable[str]] = loop_symbols,
+    seen: set[tuple[int, frozenset[str]]] | None = None,
+) -> Iterator[str]:
+    """Yield every variable reference in ``expr`` that neither ``bound`` nor an
+    enclosing node binds, once per occurrence. ``binders`` gives the names a node
+    binds; it shadows them for its whole subtree.
+    Raw expressions are accepted for structural validation before parsing.
+    With ``seen``, a node object that occurs again under the same bound names is
+    skipped, so an expression that shares subtrees is walked once."""
+    yield from _free_names(expr, frozenset(bound), binders, seen)
+
+
+def _free_names(expr, bound: frozenset[str], binders, seen) -> Iterator[str]:
     if isinstance(expr, str):
         if expr not in bound:
             yield expr
         return
     if isinstance(expr, dict) and "op" in expr and expr["op"] != "enum":
-        output_idx, ranges, var = expr.get("output_idx"), expr.get("ranges"), expr.get("var")
         children = (child for _, child in iter_child_values(expr))
     elif isinstance(expr, ExprNode) and expr.op != "enum":
-        output_idx, ranges, var = expr.output_idx, expr.ranges, expr.var
         children = iter_children(expr)
     else:
         return
-    binds = [*(output_idx or []), *(ranges or {})]
-    if var is not None:
-        binds.append(var)
-    inner = bound.union(b for b in binds if isinstance(b, str)) if binds else bound
+    if seen is not None:
+        key = (id(expr), bound)
+        if key in seen:
+            return
+        seen.add(key)
+    inner = bound.union(binders(expr))
     for child in children:
-        yield from _free_names(child, inner)
+        yield from _free_names(child, inner, binders, seen)
 
 
 def mentions_free(expr: Expr, name: str) -> bool:

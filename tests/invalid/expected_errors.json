@@ -5591,5 +5591,43 @@
     "resolver_only": true,
     "resolver_error_code": "metaparameter_unbound",
     "notes": "The interval size `G - 3` names no declared metaparameter. A root document cannot leave it open, with or without other import machinery (esm-spec \u00a79.7.6)."
+  },
+  "undefined_variable_beside_faq_binder.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.k' referenced in equation is not declared",
+        "details": {
+          "variable": "k",
+          "equation_index": 0,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.k"
+        ]
+      }
+    ],
+    "is_valid": false
+  },
+  "undefined_parameter_beside_faq_binder.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/R/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "Parameter 'R.k' referenced in rate expression is not declared",
+        "details": {
+          "variable": "k",
+          "reaction_id": "r",
+          "expected_in": "parameters"
+        },
+        "names": [
+          "R.k"
+        ]
+      }
+    ],
+    "is_valid": false
   }
 }

@@ -22,7 +22,9 @@ import type { Expr } from '../expression.js'
 import type { StructuralError } from './types.js'
 import {
   extractVariableReferences,
-  collectIndexSymbols,
+  rhsOutputIdx,
+  siteBinders,
+  unboundReferences,
   lhsAssignmentTarget,
   countDerivatives,
   writesArrayPart,
@@ -592,9 +594,8 @@ export function validateArrayDefaults(
  *
  *   - {@link forEachExpressionScope} (traverse.ts) enumerates WHICH expressions
  *     the component has and the JSON Pointer each one lives at;
- *   - `extractVariableReferences` / `collectIndexSymbols` descend INSIDE one
- *     expression through `forEachChild` (expression.ts), so every
- *     expression-bearing sidecar — `expr`, `filter`, `key`, `lower`, `upper`,
+ *   - `unboundReferences` descends INSIDE one expression through `forEachChild`
+ *     (expression.ts), so every expression-bearing sidecar — `expr`, `filter`, `key`, `lower`, `upper`,
  *     `values`, `axes`, `bindings` — is visited, not just `args`.
  *
  * Adding a new expression position to the format now means teaching ONE
@@ -699,7 +700,7 @@ export function validateReferenceIntegrity(
   const checkExpression = (
     expr: Expression,
     sitePath: string,
-    boundSymbols: Set<string>,
+    boundSymbols: ReadonlySet<string>,
     coordinatesInScope: boolean,
   ): void => {
     const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(sitePath)
@@ -709,7 +710,7 @@ export function validateReferenceIntegrity(
     if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
     const indexSets = esmFile.index_sets ?? undefined
     let icArguments: Set<string> | undefined
-    for (const varRef of extractVariableReferences(expr, indexSets)) {
+    for (const varRef of unboundReferences(expr, boundSymbols, indexSets)) {
       // Inline reference solutions may read index-set names as coordinates (§6.6.5).
       if (
         isReference &&
@@ -751,10 +752,9 @@ export function validateReferenceIntegrity(
           })
         }
         // `isDeclared` checks the COMPLETE declaration-site union (see
-        // `referenceScopeIndex`); `boundSymbols` adds the binders in scope HERE.
+        // `referenceScopeIndex`).
       } else if (
         !isDeclared(varRef) &&
-        !boundSymbols.has(varRef) &&
         !(coordinatesInScope && INITIALIZATION_COORDINATE_NAMES.has(varRef))
       ) {
         // Local reference
@@ -774,16 +774,6 @@ export function validateReferenceIntegrity(
   // the field it lives in, so the error names the SIDECAR at fault and not just
   // the enclosing model.
   const checkScope = (scope: ExpressionScope): void => {
-    // Binder-introduced index / contraction symbols (aggregate ranges and
-    // output indices, `index` element positions, template binding names) are
-    // iteration positions, not declared variables — collect them so they are not
-    // flagged as undefined references. The scope is the unit: an equation's two
-    // sides share one binder scope, so an `i` bound on the LHS is in scope on
-    // the RHS.
-    const boundSymbols = new Set<string>()
-    for (const site of scope) {
-      for (const symbol of collectIndexSymbols(site.expr)) boundSymbols.add(symbol)
-    }
     // esm-spec §4.9.1 clause (iii), §11.4.3: an initialization equation — any
     // equation that mentions `ic`, on either side — may read a conventional
     // coordinate name undeclared.
@@ -792,9 +782,10 @@ export function validateReferenceIntegrity(
       scope[0]!.path.endsWith('/lhs') &&
       scope[1]!.path.endsWith('/rhs') &&
       isInitializationEquation({ lhs: scope[0]!.expr, rhs: scope[1]!.expr })
-    for (const site of scope) {
-      checkExpression(site.expr, site.path, boundSymbols, coordinatesInScope)
-    }
+    const bound = siteBinders(scope)
+    scope.forEach((site, i) => {
+      checkExpression(site.expr, site.path, bound[i]!, coordinatesInScope)
+    })
   }
   forEachExpressionScope(model, modelPath, checkScope, equationsAndUpdatesOnly)
 
@@ -802,7 +793,7 @@ export function validateReferenceIntegrity(
   // `when` and the value `expression` — are read in the scope of the component
   // that declares the variable, by the same first-segment rule as its equations
   // (esm-spec §4.6 "References inside a component", Q-150; the §4.9.5 table).
-  // Each is its own binder scope. A `from` binding's `unit_conversion` is
+  // A `from` binding's `unit_conversion` is
   // checked by `validateDataSourceExpressions`, in the same scope.
   for (const [name, variable] of Object.entries(model.variables ?? {})) {
     const array = Array.isArray(variable.update)
@@ -814,7 +805,7 @@ export function validateReferenceIntegrity(
         [expression, 'expression'],
       ] as const) {
         if (expr === undefined || expr === null) continue
-        checkExpression(expr, `${base}/${field}`, collectIndexSymbols(expr), false)
+        checkExpression(expr, `${base}/${field}`, new Set(), false)
       }
     })
   }
@@ -1821,26 +1812,6 @@ function lhsFreeSymbols(
   }
   for (const a of n.args ?? []) lhsFreeSymbols(a, bound, declared, out)
   if (n.expr !== undefined) lhsFreeSymbols(n.expr, bound, declared, out)
-}
-
-/** Whether a left-hand side is a gather `index(V, …)` of a named variable,
- * nested gathers included. */
-function isBareIndex(lhs: unknown): boolean {
-  if (typeof lhs !== 'object' || lhs === null) return false
-  const n = lhs as { op?: string; args?: unknown[] }
-  const head = n.args?.[0]
-  return n.op === 'index' && (typeof head === 'string' || isBareIndex(head))
-}
-
-/** The `output_idx` of the right-hand `faq` when `lhs` is a bare-index
- * definition, the one form that takes its subscripts from there. */
-function rhsOutputIdx(lhs: unknown, rhs: unknown): Set<string> {
-  const out = new Set<string>()
-  if (typeof rhs !== 'object' || rhs === null || !('op' in rhs)) return out
-  const n = rhs as { op: string; output_idx?: unknown[] }
-  if (n.op !== 'faq' || !isBareIndex(lhs)) return out
-  for (const x of n.output_idx ?? []) if (typeof x === 'string') out.add(x)
-  return out
 }
 
 /** The declared type of `name` as a local variable, or as a scoped reference

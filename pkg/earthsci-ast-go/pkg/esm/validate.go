@@ -660,20 +660,14 @@ func (s *structuralScan) validateDuplicateNodeIDs() {
 
 // validateEquationRefs checks reference integrity of BOTH sides of an equation.
 //
-// Binder-introduced symbols are collected across the WHOLE equation — both sides
-// — and are in scope on both, mirroring TS `validateReferenceIntegrity`. The
-// array-form IR routinely binds an index on one side and uses it on the other:
-// the LHS `aggregate(output_idx:["i"], expr: D(index(u,i)))` binds `i` for an RHS
-// that spells `index(u, i)` inside a makearray value. Scoping the binders
-// per-NODE could not see across that boundary and reported the loop index as an
-// undefined variable.
+// A `faq` binds its loop symbols inside itself only (esm-spec §4.3.1). Two rules
+// cross the equals sign: the symbols the left-hand side's target binds are in
+// scope on the right (lhsTargetSymbols), and a bare-index definition
+// `index(V, k) ~ faq{k}(…)` takes its subscripts from the right-hand side's
+// `output_idx` (rhsOutputIdx, esm-spec §6.3.1).
 func (s *structuralScan) validateEquationRefs(eq Equation, allVars referenceScope, eqPath, currentSystem string) {
-	scope := allVars
-	if bound := equationBoundSymbols(eq); len(bound) > 0 {
-		scope = allVars.with(bound)
-	}
-	s.validateExpressionVariables(eq.LHS, scope, eqPath+"/lhs", currentSystem)
-	s.validateExpressionVariables(eq.RHS, scope, eqPath+"/rhs", currentSystem)
+	s.validateExpressionVariables(eq.LHS, allVars.with(rhsOutputIdx(eq.LHS, eq.RHS)), eqPath+"/lhs", currentSystem)
+	s.validateExpressionVariables(eq.RHS, allVars.with(lhsTargetSymbols(eq.LHS)), eqPath+"/rhs", currentSystem)
 	// A declared `const` unit string that does not resolve is a defect at the
 	// containing expression field (esm-spec §4.8.5 item 2).
 	for _, side := range []struct {
@@ -714,14 +708,6 @@ func unresolvableConstUnits(expr Expression) []string {
 		return nil
 	})
 	return out
-}
-
-// expressionBoundSymbols returns every binder-introduced symbol a single
-// expression tree scopes (the per-equation form is equationBoundSymbols).
-func expressionBoundSymbols(expr Expression) map[string]bool {
-	bound := map[string]bool{}
-	collectBoundSymbols(expr, bound)
-	return bound
 }
 
 // validateGuesses checks reference integrity of a model's `guesses` block: the
@@ -1189,16 +1175,12 @@ func (s *structuralScan) validateModelReferences(modelName string, model *Model,
 
 // validateVariableUpdateRefs checks the references in every variable
 // `update` expression of model, the component whose scoped name is system,
-// against scope plus the symbols the expression binds itself.
+// against scope.
 func (s *structuralScan) validateVariableUpdateRefs(model *Model, scope referenceScope, basePath, system string) {
 	for _, varName := range sortedKeys(model.Variables) {
 		variable := model.Variables[varName]
 		for _, site := range VariableExprSites(&variable) {
-			siteScope := scope
-			if bound := expressionBoundSymbols(site.Expr); len(bound) > 0 {
-				siteScope = scope.with(bound)
-			}
-			s.validateExpressionVariables(site.Expr, siteScope,
+			s.validateExpressionVariables(site.Expr, scope,
 				fmt.Sprintf("%s/variables/%s%s", basePath, escapeJSONPointerSegment(varName), site.Path), system)
 		}
 	}
@@ -1445,32 +1427,32 @@ func (s *structuralScan) creditCoordinateNames(allVars map[string]bool) {
 	}
 }
 
-// equationBoundSymbols returns every binder-introduced symbol an equation
-// scopes, collected across BOTH sides (aggregate `output_idx` / `ranges` keys,
-// `index` element positions, integral integration
-// variables, apply_operator parameter names). Mirrors TS
-// `collectIndexSymbols` applied to lhs ∪ rhs.
-func equationBoundSymbols(eq Equation) map[string]bool {
-	bound := map[string]bool{}
-	collectBoundSymbols(eq.LHS, bound)
-	collectBoundSymbols(eq.RHS, bound)
-	return bound
-}
-
-// collectBoundSymbols accumulates the binder symbols of every operator node in
-// an expression tree, descending through every expression-bearing field.
-func collectBoundSymbols(expr Expression, bound map[string]bool) {
-	node, ok := asExprNode(expr)
-	if !ok {
-		return
+// lhsTargetSymbols returns the index symbols an equation's left-hand side binds
+// around the variable it defines or differentiates: the loop symbols of
+// `faq{i}(y[i])`, the subscripts of `index(y, i)`, under a `D` or not. They are
+// in scope on the right-hand side.
+func lhsTargetSymbols(lhs Expression) map[string]bool {
+	symbols := map[string]bool{}
+	for {
+		node, ok := asExprNode(lhs)
+		if !ok {
+			return symbols
+		}
+		switch {
+		case node.Op == OpDerivative && len(node.Args) > 0:
+			lhs = node.Args[0]
+			continue
+		case node.Op == "faq":
+			lhs = node.Expr
+		case node.Op == "index":
+			lhs = nil
+		default:
+			return symbols
+		}
+		for _, symbol := range boundIndexSymbols(node) {
+			symbols[symbol] = true
+		}
 	}
-	for _, sym := range boundIndexSymbols(node) {
-		bound[sym] = true
-	}
-	_, _ = mapExprChildren(node, func(child Expression) (Expression, error) {
-		collectBoundSymbols(child, bound)
-		return child, nil
-	})
 }
 
 // referenceScope layers local binders over declarations without copying them.
@@ -1569,12 +1551,13 @@ func (s *structuralScan) validateExprNodeChildren(node ExprNode, allVars referen
 // not mis-reported as an undefined variable.
 //
 // Mirrors Rust `bound_index_symbols` (src/structural.rs) and TS
-// `collectIndexSymbols` (validate/expr-utils.ts). Binder sources:
+// `indexSymbolsAt` (validate/expr-utils.ts). Binder sources:
 //
 //   - OutputIdx     — aggregate surviving (free) index names
 //   - Ranges keys   — aggregate contraction loop variables
 //   - Var           — the integral integration variable
 //   - Args[1:]      — `index(array, i, j, …)` element positions (bare names)
+//   - Values        — a makearray's grid indices (collectFreeSubscripts)
 //   - Bindings keys — apply_operator formal parameter names
 func boundIndexSymbols(node ExprNode) []string {
 	var syms []string
@@ -1598,11 +1581,37 @@ func boundIndexSymbols(node ExprNode) []string {
 				syms = append(syms, name)
 			}
 		}
+	case "makearray":
+		// A stencil's grid indices are written only as subscripts: the `i` of
+		// `index(u, i)` in one value is the `i` of `index(u, i + 1)` in another.
+		symbols := map[string]bool{}
+		collectFreeSubscripts(node, nil, symbols)
+		for symbol := range symbols {
+			syms = append(syms, symbol)
+		}
 	}
 	for k := range node.Bindings {
 		syms = append(syms, k)
 	}
 	return syms
+}
+
+// collectFreeSubscripts adds to out each bare `index` subscript under node that
+// no `faq` or `integral` between them binds.
+func collectFreeSubscripts(node ExprNode, bound map[string]bool, out map[string]bool) {
+	bound = expressionBoundNames(node, bound)
+	if node.Op == "index" {
+		for _, arg := range node.Args[min(1, len(node.Args)):] {
+			if name, ok := arg.(string); ok && !bound[name] {
+				out[name] = true
+			}
+		}
+	}
+	for _, child := range exprRefChildren(node) {
+		if inner, ok := asExprNode(child.Child); ok {
+			collectFreeSubscripts(inner, bound, out)
+		}
+	}
 }
 
 // rawExprNode normalizes a raw decoded-JSON object (map[string]any) that

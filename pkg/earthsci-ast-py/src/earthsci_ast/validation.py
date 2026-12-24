@@ -1150,7 +1150,7 @@ def _validate_rate_expression(
         reaction_path: Path to the reaction for error reporting
         structural_errors: List to append validation errors to
     """
-    from .expression import free_variables
+    from .structural_checks import unbound_references
 
     if isinstance(rate_expr, str):
         # Simple parameter reference. A SCOPED one (`Other.k`) names a symbol in
@@ -1177,7 +1177,7 @@ def _validate_rate_expression(
     else:
         # Complex expression - parse and validate all variables
         try:
-            referenced_vars = free_variables(rate_expr)
+            referenced_vars = set(unbound_references(rate_expr))
 
             # Check that all referenced variables are declared parameters or species
             for var in referenced_vars:
@@ -1394,10 +1394,9 @@ def _validate_ambiguous_assertion_parameters(
     from .inline_tests import _param_scope_with_aliases, _resolve_asserted_name
     from .simulation_common import dotted_suffixes
     from .structural_checks import (
-        _expression_bound_symbols,
-        _walk_expression_strings,
         _wire_expression,
         declared_scoped_members,
+        unbound_references,
     )
     from .template_imports import ExpressionTemplateError
 
@@ -1417,8 +1416,7 @@ def _validate_ambiguous_assertion_parameters(
             for i, test in enumerate(getattr(component, "tests", None) or []):
                 for j, assertion in enumerate(test.assertions):
                     expr = _wire_expression(assertion.reference)
-                    refs = {expr} if isinstance(expr, str) else set(_walk_expression_strings(expr))
-                    candidates = (refs & ambiguous) - _expression_bound_symbols(expr)
+                    candidates = ambiguous.intersection(unbound_references(expr))
                     if not candidates:
                         continue
                     if needs_effective_scope:

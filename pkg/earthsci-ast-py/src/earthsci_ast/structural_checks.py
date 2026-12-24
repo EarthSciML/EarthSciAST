@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import partial
 from typing import Any
 
@@ -85,6 +85,8 @@ from .index_alignment import (
     faq_bare_array_operands,
     faq_bare_exempt_names,
 )
+from .esm_types import ExprNode
+from .expr_walk import iter_children, iter_free_names, loop_symbols
 from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
@@ -222,21 +224,6 @@ def _implicit_document_symbols(data: dict[str, Any]) -> set[str]:
     return symbols
 
 
-# Pint-compatible unit aliases for normalizing
-# The raw-dict expression child-field set lives in ONE place now — the shared
-# combinator ``json_walk.iter_child_values`` (the dict-form counterpart of
-# ``expr_walk.iter_children``). The three reference-integrity walkers below
-# descend through it instead of each re-listing ``lower``/``upper``/``expr``/
-# ``filter``/``key`` + ``args``/``values``/``axes``/``bindings``/``regions`` by
-# hand. Each keeps its own LEAF logic; where a walker historically visited a
-# strict SUBSET of that set it filters the combinator's yielded field names to
-# preserve its exact traversal.
-
-
-# Fields that BIND index/integration symbols for a node's body (esm-spec §5;
-# expr_walk.py's module docstring). A symbol introduced here is a bound
-# variable of the aggregate/makearray/integral, not a reference to a declared
-# model symbol, so reference checks must not flag it as undefined.
 def _already_seen(expr: dict | list, seen: set[int] | None) -> bool:
     if seen is None:
         return False
@@ -266,85 +253,80 @@ def _bare_string_leaves(expr, seen: set[int] | None = None) -> set[str]:
     return out
 
 
-def _expression_bound_symbols(expr, seen: set[int] | None = None) -> set[str]:
-    """Collect every index/integration symbol BOUND anywhere in ``expr``.
-
-    Explicit binders live in ``ranges`` (dict keys), ``output_idx`` (string
-    entries), ``wrt`` (derivative variable) and ``var`` (integral variable).
-    A ``makearray`` stencil lowered from a spatial-``D`` template, however, carries
-    NO explicit binder field once round-tripped — its loop symbols (``i``/``j``)
-    appear only as the COORDINATE arguments of the ``index`` ops in its region
-    bodies (``index(field, i + 1, j)``). Those coordinate symbols are therefore
-    also treated as bound. Used by :func:`_check_variable_references` to avoid
-    flagging a contracted/loop index symbol as an undefined variable once the
-    walker descends into aggregate/makearray bodies."""
-    bound: set[str] = set()
-    if not isinstance(expr, dict) or _already_seen(expr, seen):
-        return bound
-    ranges = expr.get("ranges")
-    if isinstance(ranges, dict):
-        bound.update(ranges.keys())
-    output_idx = expr.get("output_idx")
-    if isinstance(output_idx, list):
-        bound.update(s for s in output_idx if isinstance(s, str))
-    for binder_field in ("wrt", "var"):
-        sym = expr.get(binder_field)
-        if isinstance(sym, str):
-            bound.add(sym)
-    if expr.get("op") == "index":
-        # Coordinate positions (everything after the indexed field) are index
-        # expressions over loop symbols, never top-level declared references.
-        for coord in (expr.get("args", []) or [])[1:]:
-            bound |= _bare_string_leaves(coord, set() if seen is not None else None)
-    # Recurse into every child (args, single-child slots, values, axes,
-    # `apply_expression_template` bindings values — free-variable TARGETS whose
-    # bound symbols must stay visible, §10.10.2 — and makearray region bounds)
-    # via the shared child combinator: a binder introduced deeper in the tree is
-    # bound here too.
-    for _field_name, child in iter_child_values(expr):
-        bound |= _expression_bound_symbols(child, seen)
-    return bound
+def _index_symbols(node) -> list[str]:
+    """The names ``node`` binds for its children, as every reference check reads
+    them: its loop symbols, the bare positions of ``index(A, i, j)``, and a
+    ``makearray``'s grid indices. A stencil lowered from a spatial-``D`` template
+    writes those only as subscripts, so the ``i`` of ``index(u, i)`` in one value
+    is the ``i`` of ``index(u, i + 1)`` in another. A qualified name is always a
+    reference."""
+    symbols = loop_symbols(node)
+    op, args = (
+        (node.get("op"), node.get("args")) if isinstance(node, dict) else (node.op, node.args)
+    )
+    if op == "index":
+        symbols.extend(a for a in (args or [])[1:] if isinstance(a, str))
+    elif op == "makearray":
+        symbols.extend(_free_subscripts(node, frozenset(), set()))
+    return [s for s in symbols if "." not in s]
 
 
-def _walk_expression_strings(expr, seen: set[int] | None = None) -> list[str]:
-    """Recursively collect string leaves from EVERY child-expression slot of an
-    op-expression node, not just ``args``.
+def _free_subscripts(node, bound: frozenset[str], seen: set) -> Iterator[str]:
+    """The bare ``index`` subscripts under ``node`` that no loop symbol between
+    them binds."""
+    if isinstance(node, dict):
+        op, args = node.get("op"), node.get("args")
+        children = [child for _, child in iter_child_values(node)]
+    elif isinstance(node, ExprNode):
+        op, args, children = node.op, node.args, list(iter_children(node))
+    else:
+        return
+    key = (id(node), bound)
+    if key in seen:
+        return
+    seen.add(key)
+    bound = bound.union(loop_symbols(node))
+    if op == "index":
+        yield from (a for a in (args or [])[1:] if isinstance(a, str) and a not in bound)
+    for child in children:
+        yield from _free_subscripts(child, bound, seen)
 
-    Earlier this descended only ``args`` and silently skipped the nested
-    single-expression fields (``expr``/``filter``/``key``/``lower``/``upper``)
-    and the ``values`` list — so references hidden in aggregate bodies,
-    ``filter`` predicates, integral bounds, ``distinct`` ``key`` terms, and
-    ``makearray`` value lists were invisible to the reference checks. It now visits the full child-field set
-    the sibling walkers (and :mod:`earthsci_ast.expr_walk`) use. Bound index
-    symbols surfaced from aggregate bodies are filtered by the caller via
-    :func:`_expression_bound_symbols`."""
-    result: list[str] = []
-    if not (isinstance(expr, dict) and "op" in expr) or _already_seen(expr, seen):
-        return result
-    if expr.get("op") == "enum":
-        # `enum`'s two args are STRING LITERALS -- an enum name and a symbol
-        # (esm-spec §4.5) -- not variable references. They are checked by the
-        # load-time lowering pass (`unknown_enum` / `unknown_enum_symbol`),
-        # which is the only thing that can check them. Collecting them here
-        # made every `enum` op outside an `index` coordinate position (where
-        # `_expression_bound_symbols` already masks bare strings) report two
-        # bogus `undefined_variable` findings -- so an `enum` under `+` did
-        # not load at all.
-        return result
-    # Descend the full child set — args, the single-child slots, values, axes,
-    # `apply_expression_template` bindings values (free-variable targets,
-    # §10.10.2), and makearray `[[lo, hi], …]` region bounds — via the shared
-    # combinator, preserving the historical visit ORDER so the order of the
-    # collected references (and hence of any `undefined_variable` findings) is
-    # unchanged. Nested dicts re-apply the `op` guard on recursion; a reference
-    # hidden in a region bound (e.g. metaparameter `N` in `[[2, N - 1]]`) is a
-    # reference like any other.
-    for _field_name, child in iter_child_values(expr):
-        if isinstance(child, str):
-            result.append(child)
-        elif isinstance(child, dict):
-            result.extend(_walk_expression_strings(child, seen))
-    return result
+
+def unbound_references(expr, bound: Iterable[str] = (), *, seen: set | None = None):
+    """Every name ``expr`` reads that must be declared, once per occurrence: those
+    neither ``bound`` nor an enclosing node binds (:func:`_index_symbols`). A
+    ``faq`` binds its symbols inside itself only (esm-spec §4.3.1), so the ``k``
+    of ``k + faq{k}(…)`` is read. ``seen`` is :func:`iter_free_names`'s."""
+    return iter_free_names(expr, bound, binders=_index_symbols, seen=seen)
+
+
+def _equation_binders(eq: dict[str, Any]) -> dict[str, set[str]]:
+    """The symbols in scope on each side of ``eq`` before its own nodes bind any.
+    The right-hand side sees the symbols the left-hand side binds around the
+    variable it defines or differentiates (``faq{i}(y[i])``, ``index(y, i)``,
+    under a ``D`` or not); a bare-index definition's left-hand side sees the
+    right-hand side's ``output_idx`` (esm-spec §6.3.1)."""
+    target, symbols = eq.get("lhs"), set()
+    while isinstance(target, dict):
+        op, args = target.get("op"), target.get("args") or [None]
+        if op in ("faq", "index"):
+            symbols.update(_index_symbols(target))
+        if op == "D":
+            target = args[0]
+        elif op == "faq":
+            target = target.get("expr")
+        else:
+            break
+    return {"lhs": _rhs_output_idx(eq), "rhs": symbols}
+
+
+def _rhs_output_idx(eq: dict[str, Any]) -> set[str]:
+    """The right-hand ``faq``'s ``output_idx`` when ``eq`` is a bare-index
+    definition, the one form whose left-hand subscripts come from there."""
+    lhs, rhs = eq.get("lhs"), eq.get("rhs")
+    if not (isinstance(rhs, dict) and rhs.get("op") == "faq" and _is_bare_index(lhs)):
+        return set()
+    return {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
 
 
 # The value-invention / index-set-producing semirings (RFC semiring-faq-unified-ir
@@ -1291,7 +1273,7 @@ def _is_observed_cycle_self_edge_exempt(var: str, rhs: Any, *, array_shaped: boo
     widened here for exactly one reason: **the two walks must see the same
     tree.**
 
-    The edge ``V -> V`` is manufactured by :func:`_walk_expression_strings`,
+    The edge ``V -> V`` is manufactured by :func:`unbound_references`,
     which descends the FULL canonical child set (:func:`iter_child_values` —
     ``args``, the single-child slots, ``values``, ``axes``, ``bindings``,
     ``regions``). ``find_self_reads``, which candidacy is built on, descends the
@@ -1338,13 +1320,8 @@ def _observed_definition_reads(var: str, rhs: Any, variables: dict[str, Any]) ->
     model) and §4.9.7 ``circular_dependency`` (the whole document), so the two
     cannot disagree about what a definition reads.
 
-    Free names of the RHS: every string leaf the reference walker reaches, minus
-    the index/integration symbols the expression itself binds. Subtracting the
-    binders BEFORE intersecting with a node set is what stops a loop symbol that
-    happens to share a name with an observed from manufacturing an edge. A
-    top-level bare string RHS (``a ~ b``, the alias form) is a reference in its
-    own right, and :func:`_walk_expression_strings` only descends op-nodes, so
-    it is added here.
+    Free names of the RHS (:func:`unbound_references`), so a loop symbol that
+    happens to share a name with an observed manufactures no edge.
 
     The SELF-EDGE of a §4.3.1.1 causal self-reference is dropped: a causal
     self-read is an ORDERING WITHIN one variable — the sweep publishes each cell
@@ -1362,10 +1339,7 @@ def _observed_definition_reads(var: str, rhs: Any, variables: dict[str, Any]) ->
     ``x ~ x + 1``, or a bare ``s ~ s + 1`` over an array, has no axis to fold
     along, can never be a recurrence, and IS a cycle of length one that
     ``observed_cycle`` must report."""
-    names = set(_walk_expression_strings(rhs))
-    if isinstance(rhs, str):
-        names.add(rhs)
-    names -= _expression_bound_symbols(rhs)
+    names = set(unbound_references(rhs))
     if var in names and _is_observed_cycle_self_edge_exempt(
         var, rhs, array_shaped=bool(_field(variables.get(var), "shape"))
     ):
@@ -2079,14 +2053,12 @@ def _check_variable_references(
     invisible — a silent FALSE NEGATIVE that no fixture pinned. The
     expression-bearing sites are enumerated by :func:`_model_expression_sites`.
 
-    Within an expression, the walker (:func:`_walk_expression_strings`) descends
-    the full child-field set — ``args``, ``expr``, ``axes``, ``lower``, ``upper``,
+    Within an expression, the walker (:func:`unbound_references`) descends the
+    full child-field set — ``args``, ``expr``, ``axes``, ``lower``, ``upper``,
     ``filter``, ``key``, ``values``, ``bindings``, ``regions`` — so a reference
     hidden in an aggregate body, a filter predicate, an integral bound, a Skolem
-    key or a ``makearray`` region bound is visible here. Index symbols BOUND by
-    the expression's own aggregate/makearray/integral nodes are collected via
-    :func:`_expression_bound_symbols` and skipped: they are binders, not
-    references (esm-spec §5).
+    key or a ``makearray`` region bound is visible here. A symbol is a binder,
+    not a reference, inside the node that introduces it (esm-spec §4.3.1).
     """
     global_symbols = tables["global_symbols"]
     coupled = coupling_named_components(data)
@@ -2119,7 +2091,7 @@ def _check_variable_references(
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
         literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
-        for location, expr, check_bare, phrase, extra in sites:
+        for location, expr, check_bare, phrase, extra, *bound in sites:
             if phrase == "assertion reference expression":
                 # The assertion runner binds standalone aliases in the resolved
                 # tree. A pending mount can also supply aliases in expressions.
@@ -2133,15 +2105,10 @@ def _check_variable_references(
                 if not _contains_template_reference(expr):
                     continue
                 expr = template_sites(expr, m, location)
-            bound_symbols = _expression_bound_symbols(
-                expr, set() if template_sites is not None else None
-            )
             if literal_map and template_sites is None:
                 expr = _strip_literal_bindings(expr, literal_map)
-            refs = (
-                [expr]
-                if isinstance(expr, str)
-                else _walk_expression_strings(expr, set() if template_sites is not None else None)
+            refs = unbound_references(
+                expr, *bound, seen=set() if template_sites is not None else None
             )
             for ref in refs:
                 # `_var` is the reserved operator placeholder (spec §6.4): in an
@@ -2151,12 +2118,6 @@ def _check_variable_references(
                 # nesting depth — not merely in the top-level `D(_var)` position
                 # but also nested, as in the advection idiom `D(_var, wrt: x)`.
                 if ref == "_var":
-                    continue
-                # A symbol BOUND by an aggregate/makearray/integral in this
-                # expression (a contracted index like `i`/`j`/`e`, or an
-                # integration variable) is a binder, not a reference. It is in
-                # scope inside the construct that introduces it.
-                if ref in bound_symbols:
                     continue
                 if phrase == "assertion reference expression":
                     # The build resolves owner-relative and globally unique
@@ -2604,7 +2565,9 @@ def _lhs_is_closed_definition(lhs: Any, declared: set) -> bool:
 
 def _model_expression_sites(m: dict[str, Any], mname: str):
     """Every EXPRESSION-BEARING field of a model, as
-    ``(location, expression, check_bare_names, phrase)``.
+    ``(location, expression, check_bare_names, phrase, details)``. An equation
+    side carries a sixth item, the symbols in scope there before the expression
+    binds any (:func:`_equation_binders`).
 
     This is the ONE shared traversal esm-spec §4.9.5 prescribes. Reference
     integrity applies to every field that CARRIES an expression, not just
@@ -2638,6 +2601,7 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
         # The exemption that remains is the operator-composed shape, whose LHS
         # names no local variable and whose RHS is coupled in from elsewhere.
         closed = _lhs_is_closed_definition(lhs, declared)
+        binders = _equation_binders(eq)
         if is_initial_condition(eq):
             # An initialization equation (esm 2.5.0, esm-spec §11.4.3; a
             # deprecated `initialization_equations` entry is rewritten into one
@@ -2650,6 +2614,7 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                         True,
                         "initialization equation",
                         {},
+                        binders[side],
                     )
             continue
         for side in ("lhs", "rhs"):
@@ -2660,6 +2625,7 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                     closed and side == "rhs",
                     None,
                     {"equation_index": i, "expected_in": "variables"},
+                    binders[side],
                 )
 
     # A parameter's `update` carries expression positions (esm-spec §5.4): the
@@ -2706,6 +2672,7 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
     for i, eq in enumerate(m.get("initialization_equations", []) or []):
         if not isinstance(eq, dict):
             continue
+        binders = _equation_binders(eq)
         for side in ("lhs", "rhs"):
             if side in eq:
                 yield (
@@ -2714,6 +2681,7 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                     True,
                     "initialization equation",
                     {},
+                    binders[side],
                 )
 
     yield from _event_expression_sites(m, f"models/{mname}")
@@ -2795,6 +2763,7 @@ def _reaction_system_expression_sites(
     for i, eq in enumerate(rs.get("constraint_equations", []) or []):
         if not isinstance(eq, dict):
             continue
+        binders = _equation_binders(eq)
         for side in ("lhs", "rhs"):
             if side in eq:
                 yield (
@@ -2803,6 +2772,7 @@ def _reaction_system_expression_sites(
                     True,
                     None,
                     {"equation_index": i, "expected_in": "variables"},
+                    binders[side],
                 )
     yield from _event_expression_sites(rs, location)
     yield from _test_reference_sites(rs, location)
@@ -2897,8 +2867,6 @@ def _check_coupling_expressions(
     independent = _independent_variable(data)
 
     def check(expr, pointer: str, what: str) -> None:
-        from .expr_walk import iter_free_names
-
         for ref in iter_free_names(expr):
             if "." not in ref:
                 if ref != independent:
@@ -4254,11 +4222,7 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                         {"variable": base},
                     )
                 )
-            rhs = eq.get("rhs")
-            bound = set()
-            if isinstance(rhs, dict) and rhs.get("op") == "faq" and _is_bare_index(lhs):
-                bound = {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
-            free = _lhs_free_index_symbols(lhs, bound, names)
+            free = _lhs_free_index_symbols(lhs, _rhs_output_idx(eq), names)
             defining = _lhs_defined_name(lhs) if free else None
             for sym in free:
                 what = f" (defining '{qualify(defining)}')" if defining else ""

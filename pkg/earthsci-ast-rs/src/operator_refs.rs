@@ -99,9 +99,10 @@ pub struct DefinitionReads {
     /// `_tpl_scope_binders`).
     pub binders: BTreeSet<String>,
     /// The names the body, or a body it references, spells as a bare `index`
-    /// subscript (`index(f, i, j)`): a check that takes every bare subscript
-    /// of an expression for a binder in scope throughout it (as the
-    /// undeclared-name check does) reads these as bound at the site.
+    /// subscript (`index(f, i, j)`) that no loop symbol around it binds: a
+    /// check that takes a bare subscript for an index symbol rather than a
+    /// reference (as the undeclared-name check does) leaves these out of
+    /// [`Self::free`].
     pub index_subscripts: BTreeSet<String>,
     /// The names the expansion reads as the base of an `index` (`index(a,
     /// …)`): free names, and params whose binding is substituted there (the
@@ -466,7 +467,7 @@ fn body_reads(
     if node.op == "index" {
         out.index_subscripts
             .extend(node.args.iter().skip(1).filter_map(|a| match a {
-                Expr::Variable(s) => Some(s.clone()),
+                Expr::Variable(s) if !bound.contains(s) => Some(s.clone()),
                 _ => None,
             }));
         if let Some(Expr::Variable(base)) = node.args.first()
@@ -497,8 +498,12 @@ fn body_reads(
                         out.free.insert(n.clone());
                     }
                 }
-                out.index_subscripts
-                    .extend(cr.index_subscripts.iter().cloned());
+                out.index_subscripts.extend(
+                    cr.index_subscripts
+                        .iter()
+                        .filter(|s| !bound.contains(s))
+                        .cloned(),
+                );
                 // The callee's index bases, read here: its free ones as they
                 // are, its params through the bare names bound to them.
                 for (set, mine) in [
@@ -1870,7 +1875,7 @@ mod tests {
         // `S` is a literal (an index-set name), `w` a free name, `k` a loop symbol.
         assert_eq!(reads.params.iter().collect::<Vec<_>>(), ["v"]);
         assert_eq!(reads.free.iter().collect::<Vec<_>>(), ["w"]);
-        assert!(reads.binders.contains("k") && reads.index_subscripts.contains("k"));
+        assert!(reads.binders.contains("k") && reads.index_subscripts.is_empty());
         let outer = r.get("outer").unwrap().reads(&r);
         assert_eq!(outer.params.iter().collect::<Vec<_>>(), ["a"]);
         assert_eq!(outer.free.iter().collect::<Vec<_>>(), ["w"]);
