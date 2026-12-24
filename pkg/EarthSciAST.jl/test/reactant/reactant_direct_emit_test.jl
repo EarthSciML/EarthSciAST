@@ -1687,6 +1687,28 @@ end
         @test get(d.stats, :reduce, 0) == 1
     end
 
+    @testset "scalar counted contraction skips a guarded out-of-bounds gather" begin
+        n = 8
+        table = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:(n - 1)))
+        weight = _de_o("ifelse", _de_o(">", "k", 1), _de_ix(table, _de_o("-", "k", 1)), 0)
+        rhs = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+            "expr" => _de_o("*", "k", weight, "x")
+        )
+        doc = _de_doc(
+            "GuardedGather", Dict("x" => _de_state(), "y" => _de_state()),
+            [Dict("lhs" => _de_Dt("x"), "rhs" => 0.0), Dict("lhs" => _de_Dt("y"), "rhs" => rhs)]
+        )
+        ics = Dict("M.x" => 2.0)
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test any(entry -> last(entry).kind === ESM_DE._NK_CONTRACTION_LOOP, fo.rhs.rhs_list)
+        options = EXT_DE.DirectEmitOptions(; read = :always, reduce_min = n)
+        d, _ = _de_compare("scalar contraction with a guarded gather", fo, fi!, p, [(u0, 0.0)]; options)
+        @test get(d.stats, :counted_reduce_box, 0) == 1
+    end
+
     @testset "`log10`" begin
         fo, u0, p, _, _ = EarthSciAST.Internal.build(_de_log10doc(); form = :oop)
         fi!, _, _, _, _ = EarthSciAST.Internal.build(_de_log10doc())
