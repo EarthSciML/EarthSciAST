@@ -217,6 +217,8 @@ mutable struct _LaneSpec <: _RangeSpec
     frame::Union{Nothing, _LaneFrame}
     # Variables declared without a shape, before the program's shape promotion.
     unshaped::Set{String}
+    # Mixed producers and their elementwise dependents stay demand-driven.
+    inline_observed::Set{String}
     # The active lanes of a call (`_lane_geometry!`): the slot layouts of the
     # sections being emitted that run on every call, innermost last (empty
     # outside them, where nothing follows the active lanes); the lane of each
@@ -233,7 +235,7 @@ end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
-    args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
+    args..., Set{String}(), Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch()
 )
 
@@ -2487,15 +2489,29 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         return
     end
     foreach(visit, sort!(collect(names)))
+    shapes = Dict{String, Vector{String}}(
+        k => String[v.shape...] for (k, v) in model.variables if _is_array_shape(v.shape)
+    )
+    arrayvars = Set{String}(keys(shapes))
+    # Anonymous axes align positionally across elementwise operands.
+    anonymous = Dict{Tuple{Int, Int}, String}()
     for n in order
         haskey(axes, n) && continue
         r = _range_faq_output_sets(
             spec, model.equations[defs[n]].rhs, axes, extent, model.variables[n].shape,
-            n, index_sets
+            n, index_sets, anonymous
         )
-        r === nothing && (r = _range_lift_downstream(model, n, model.equations[defs[n]].rhs, axes, found))
-        r === nothing && continue
-        axes[n] = r[1]
+        if r === nothing
+            model.variables[n].shape === nothing || continue
+            rhs = model.equations[defs[n]].rhs
+            refs = _referenced_var_names(rhs)
+            any(r -> haskey(found, r), refs) || continue
+            r = _range_lift_downstream(rhs, shapes, arrayvars)
+            r === nothing && continue
+            any(in(spec.inline_observed), refs) && push!(spec.inline_observed, n)
+        end
+        axes[n] = shapes[n] = r[1]
+        push!(arrayvars, n)
         found[n] = r
     end
     isempty(found) && return model
@@ -2513,17 +2529,11 @@ end
 # elementwise definition `rhs` reads an observed the pass has just shaped
 # (`found`), or `nothing`. Shape promotion saw that observed without a shape,
 # so it could neither shape nor lift what reads it.
-function _range_lift_downstream(model, n, rhs, axes, found)
-    model.variables[n].shape === nothing || return nothing
-    any(r -> haskey(found, r), _referenced_var_names(rhs)) || return nothing
+function _range_lift_downstream(rhs, shapes, arrayvars)
     _contains_template_reference(rhs) && return nothing
-    shapes = Dict{String, Vector{String}}(
-        k => String[v.shape...] for (k, v) in model.variables if _is_array_shape(v.shape)
-    )
-    merge!(shapes, axes)
     shape = _infer_expr_shape(rhs, shapes)
     isempty(shape) && return nothing
-    lifted = _lift_to_faq(rhs, shape, Set{String}(keys(shapes)), shapes)
+    lifted = _lift_to_faq(rhs, shape, arrayvars, shapes)
     return shape, lifted
 end
 
@@ -2534,7 +2544,7 @@ end
 # the promoted shape `promoted` (`x__r`) and its range, as Rust's
 # `faq_output_sets` leaves it anonymous without obscuring the named axes; with
 # no promoted shape, mixed ranges can supply a new anonymous axis.
-function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted, name, index_sets)
+function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted, name, index_sets, anonymous)
     (body isa OpExpr && _is_faq_op((body::OpExpr).op)) || return nothing
     F = body::OpExpr
     outs = _output_idx_strings(F)
@@ -2586,11 +2596,14 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted, n
             push!(sets, axis)
             mixed && (newr[o] = Any[1, hi])
         elseif mixed
-            anon = string(name, "__", o)
-            while haskey(index_sets, anon)
-                anon *= "_"
+            anon = get!(anonymous, (d, hi)) do
+                key = string(name, "__", o)
+                while haskey(index_sets, key)
+                    key *= "_"
+                end
+                index_sets[key] = IndexSet("interval"; size = hi)
+                key
             end
-            index_sets[anon] = IndexSet("interval"; size = hi)
             push!(sets, anon)
             newr[o] = Any[1, hi]
         else
@@ -2598,6 +2611,7 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted, n
         end
     end
     any(s -> haskey(spec.ext, s), sets) || return nothing
+    mixed && push!(spec.inline_observed, name)
     return sets, reconstruct(F; ranges = newr)
 end
 

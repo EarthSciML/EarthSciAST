@@ -613,6 +613,57 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         end
     end
 
+    @testset "mixed operands align their inline columns by position" begin
+        vars = Dict(
+            "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+            (n => Dict("type" => "unknown") for n in ("a", "b", "total"))...
+        )
+        operand(name, col, op) = Dict(
+            "lhs" => name, "rhs" => _cp_faq(
+                ["k", col], Dict("k" => Dict("from" => "lev"), col => Any[1, 4]),
+                Dict("op" => op, "args" => Any[_cp_ix("x", "k"), col])
+            )
+        )
+        doc = _cp_model(
+            ["lev" => _CP_NLEV], vars, Any[
+                operand("a", "e", "*"), operand("b", "j", "+"),
+                Dict("lhs" => "total", "rhs" => Dict("op" => "+", "args" => ["a", "b"])),
+                _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("total", "k", 3)),
+            ]
+        )
+        _cp_check_levels(doc)
+    end
+
+    @testset "sparse mixed gathers do not fill every column per chunk" begin
+        for n in (4, 16)
+            doc = _cp_model(
+                ["lev" => n],
+                Dict(
+                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                    "pair" => Dict("type" => "unknown")
+                ),
+                Any[
+                    Dict(
+                        "lhs" => "pair", "rhs" => _cp_faq(
+                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => Any[1, 1, n]),
+                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
+                        )
+                    ),
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("pair", "k", 1)),
+                ]
+            )
+            prob = esm_problem(doc, (0.0, 1.0))
+            prog = rhs_program(prob)
+            cp = cell_program(prog, ["lev"]; chunk = 3)
+            @test cp.lanes.f!.observed === nothing
+            u = Float64.(1:n)
+            du = fill(NaN, n)
+            rhs!(du, cp, rhs_workspace(cp), u, Float64[], prob.p, 0.0,
+                default_forcing_set(prog), reshape(Int32.(1:n), 1, :))
+            @test du == u
+        end
+    end
+
     @testset "an inline loop named like the level set remains independent" begin
         for column in 1:_CP_NLEV
             doc = _cp_model(
