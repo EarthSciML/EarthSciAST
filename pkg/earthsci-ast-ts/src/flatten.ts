@@ -85,6 +85,7 @@ import {
 import { substitute } from './substitute.js'
 import { isElementwiseNode } from './op-registry.js'
 import {
+  cellsSet,
   ForeignSetError,
   mismatchDetails,
   mismatchMessage,
@@ -3257,11 +3258,13 @@ function collectFieldIcs(flat: FlattenedSystem): void {
  * The value of an initial condition of `name` with its aggregations in
  * `name`'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
  * sets name, and repeated along the others and along singletons, as in an
- * equation's right-hand side.
+ * equation's right-hand side. An array written out in place that is shorter than
+ * `name` becomes an aggregation over the cells it sets.
  */
 function placeInitialValue(flat: FlattenedSystem, name: string, value: Expression): Expression {
   const shape = (flat.stateVariables[name] ?? flat.observedVariables[name])?.shape
-  return Array.isArray(shape) && shape.length > 0 ? placeForUnknown(value, name, shape) : value
+  if (!Array.isArray(shape) || shape.length === 0) return value
+  return placeForUnknown(cellsSet(value, shape, indexSetExtents(flat)), name, shape)
 }
 
 /**
@@ -4279,6 +4282,17 @@ function checkFlattenedBalance(flat: FlattenedSystem): void {
   checkShapeCovers(flat, unknowns)
 }
 
+/** The extent of each index set of `flat` that has one. */
+function indexSetExtents(flat: FlattenedSystem): Map<string, number> {
+  const extents = new Map<string, number>()
+  for (const [name, set] of Object.entries(flat.indexSets)) {
+    const { members } = set as { members?: unknown }
+    const size = intervalSize(set) ?? (Array.isArray(members) ? members.length : undefined)
+    if (size !== undefined) extents.set(name, size)
+  }
+  return extents
+}
+
 /**
  * Refuse an `output_idx` that names a symbol twice (`repeated_output_index`,
  * esm-spec §4.3.1), and a definition, a `D(u)` right-hand side or an explicit
@@ -4316,12 +4330,7 @@ function checkShapeCovers(
       symbol,
     })
   }
-  const extents = new Map<string, number>()
-  for (const [name, set] of Object.entries(flat.indexSets)) {
-    const { members } = set as { members?: unknown }
-    const size = intervalSize(set) ?? (Array.isArray(members) ? members.length : undefined)
-    if (size !== undefined) extents.set(name, size)
-  }
+  const extents = indexSetExtents(flat)
   for (const [name, value, target] of written) {
     const shape = unknowns.get(name)?.shape ?? []
     // Placing by name refuses an index set the shape lacks. An initial condition

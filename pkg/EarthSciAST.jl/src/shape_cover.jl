@@ -56,11 +56,11 @@ The value path is `rhs` itself, the operands of its elementwise operators, and
 the body of a definition it applies. An aggregation over distinct index sets is
 placed by name (esm-spec §4.3.4 rule 1), so it covers the shape in any order and
 repeats along the axes it leaves out; one the shape lacks is refused where it is
-placed ([`_place_named_producers`](@ref)). Any other is placed by position. As
-the whole right-hand side it has the declared extents, or for an initial
-condition (`initial`) lies within them, a singleton output index repeating along
-its axis; as an operand it may also have one element on an axis or leave out
-trailing axes (§4.3.4 rule 2).
+placed ([`_place_named_producers`](@ref)). Any other array, a `makearray` and a
+literal one included, is placed by position. As the whole right-hand side it has
+the declared extents, or for an initial condition (`initial`) lies within them, a
+singleton output index repeating along its axis; as an operand it may also have
+one element on an axis or leave out trailing axes (§4.3.4 rule 2).
 """
 function _shape_cover_mismatch(rhs::ASTExpr, shape, initial::Bool, size, ctx)
     (shape === nothing || isempty(shape)) && return nothing
@@ -84,6 +84,9 @@ function _shape_cover_mismatch(rhs::ASTExpr, shape, initial::Bool, size, ctx)
             spans = _producer_spans(e, axes, size, call)
             return spans === nothing ? nothing : _compare_spans(spans, declared, initial, operand)
         end
+        covered = _assembled_extents(e)
+        covered === nothing ||
+            return _compare_spans(Any[(1, n) for n in covered], declared, initial, operand)
         _is_elementwise_node(e) || return nothing
         for a in e.args
             m = find(a, true, call)
@@ -92,6 +95,47 @@ function _shape_cover_mismatch(rhs::ASTExpr, shape, initial::Bool, size, ctx)
         return nothing
     end
     return find(rhs, false, nothing)
+end
+
+# The extents of an array written out in place, a `makearray` (esm-spec §4.3.2) or
+# a literal array: it covers `1:n` on each axis. `nothing` for any other node, a
+# scalar literal, and extents that are not known yet.
+function _assembled_extents(e::ASTExpr)
+    e isa OpExpr || return nothing
+    extents = e.op == "makearray" ? _makearray_extents(e) :
+        e.op == "const" ? _literal_extents(e.value) : nothing
+    return extents === nothing || isempty(extents) ? nothing : extents
+end
+
+# The extents of a literal array's nested lists, `nothing` when ragged.
+function _literal_extents(value)
+    value isa AbstractArray || return Int[]
+    ndims(value) == 1 || return collect(Int, size(value))
+    inner = [_literal_extents(item) for item in value]
+    any(ext -> ext === nothing || ext != first(inner), inner) && return nothing
+    return isempty(inner) ? [0] : Int[length(value); first(inner)]
+end
+
+"""
+    _cells_set(value, axes, size) -> ASTExpr
+
+`value`, the whole right-hand side of an initial condition, as an aggregation
+over the cells it covers when it is a literal array, or a `makearray` that is
+shorter than `axes`: it sets those cells (esm-spec §11.4.3), as an aggregation
+over inline intervals does.
+"""
+function _cells_set(value::ASTExpr, axes::Vector{String}, size)
+    covered = _assembled_extents(value)
+    (covered === nothing || length(covered) != length(axes)) && return value
+    # The build reads no whole literal array as an initial condition.
+    value.op == "const" ||
+        any(((n, axis),) -> n < something(size(axis), n), zip(covered, axes)) || return value
+    syms = ["_$(d)_$axis" for (d, axis) in enumerate(axes)]
+    return OpExpr(
+        "faq", ASTExpr[]; output_idx = Any[syms...],
+        ranges = Dict{String, Any}(s => [1, n] for (s, n) in zip(syms, covered)),
+        expr_body = OpExpr("index", ASTExpr[value, (VarExpr(s) for s in syms)...])
+    )
 end
 
 # The positions the `faq` `e` covers on each output axis: `(lo, hi)`,
@@ -235,23 +279,30 @@ function _shape_cover_refusal(flat::FlattenedSystem)
 end
 
 """
-    _place_initial_value(e, name, shape) -> ASTExpr
+    _place_initial_value(e, name, shape, sizes) -> ASTExpr
 
 The value of an initial condition of `name` with its aggregations in `name`'s
 frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index sets name, and
 repeated along the others and along singletons, as in an equation's right-hand
-side. Done at flatten, so that every reader of the system sees one box per axis.
+side. An array written out in place becomes an aggregation over the cells it sets
+([`_cells_set`](@ref)); `sizes` holds the index-set sizes. Done at flatten, so
+that every reader of the system sees one box per axis.
 """
-_place_initial_value(e::ASTExpr, name, shape) =
-    shape === nothing ? e : _place_named_producers(e, String(name), collect(String, shape))
+function _place_initial_value(e::ASTExpr, name, shape, sizes)
+    (shape === nothing || isempty(shape)) && return e
+    axes = collect(String, shape)
+    return _place_named_producers(
+        _cells_set(e, axes, s -> get(sizes, s, nothing)), String(name), axes
+    )
+end
 
 # An equation of the initialization system in solved form (`ic(u) ~ e`, `e`
 # reading starting values), with `e` in `u`'s frame too.
-function _place_solved_form(eq::Equation, role, shape_of)
+function _place_solved_form(eq::Equation, role, shape_of, sizes)
     role.target === nothing && return eq
     flipped = _ic_lhs_variable(eq.lhs) != role.target
     value = flipped ? eq.lhs : eq.rhs
-    placed = _place_initial_value(value, role.target, shape_of(role.target))
+    placed = _place_initial_value(value, role.target, shape_of(role.target), sizes)
     placed === value && return eq
     return flipped ? Equation(placed, eq.rhs; _comment = eq._comment) :
         Equation(eq.lhs, placed; _comment = eq._comment)

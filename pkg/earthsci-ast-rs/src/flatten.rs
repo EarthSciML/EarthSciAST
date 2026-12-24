@@ -3290,10 +3290,12 @@ fn index_set_extent(index_sets: &IndexMap<String, IndexSet>, name: &str) -> Opti
 /// The value `value` of an initial condition of `name` with its aggregations in
 /// `name`'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
 /// sets name, and repeated along the others and along singletons, as in an
-/// equation's right-hand side. Done here, so that every reader of the
-/// flattened system sees one box per axis.
+/// equation's right-hand side. An array written out in place that is shorter
+/// than `name` becomes an aggregation over the cells it sets. Done here, so
+/// that every reader of the flattened system sees one box per axis.
 fn place_initial_value(
     variables: &IndexMap<String, ModelVariable>,
+    index_sets: &IndexMap<String, IndexSet>,
     name: &str,
     value: &Expr,
 ) -> Result<Expr, FlattenError> {
@@ -3301,6 +3303,10 @@ fn place_initial_value(
     let Some(shape) = shape.filter(|s| !s.is_empty()) else {
         return Ok(value.clone());
     };
+    let size = |set: &str| index_set_extent(index_sets, set);
+    if let Some(cells) = crate::shape_cover::cells_set(value, shape, &size) {
+        return Ok(cells);
+    }
     match crate::shape_cover::place_in_frame(value, shape) {
         Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
         Err(foreign) => Err(FlattenError::Structural(Box::new(
@@ -3419,7 +3425,7 @@ fn extract_field_ics(
         if let Some((u, e)) = crate::initialization::explicit_form(&fe.eq)
             && !parts.observed_variables.contains_key(u)
         {
-            let placed = place_initial_value(&parts.state_variables, u, e)?;
+            let placed = place_initial_value(&parts.state_variables, index_sets, u, e)?;
             parts.field_ics.push((u.to_string(), placed));
             continue;
         }
@@ -3447,7 +3453,7 @@ fn extract_field_ics(
             } else {
                 &parts.state_variables
             };
-            let placed = place_initial_value(variables, u, value)?;
+            let placed = place_initial_value(variables, index_sets, u, value)?;
             *(if k == 0 { &mut eq.rhs } else { &mut eq.lhs }) = placed;
         }
         parts.initialization_equations.push(eq);

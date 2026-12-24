@@ -199,6 +199,12 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
         "InitialConditionSomeCells"
     ),
     tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_solved",
+        "conformance/declared_shape_cover/fixtures/initial_condition_solved.esm",
+        "InitialConditionSolved"
+    ),
+    tier_doc!(
         "scalar_operator_semantics",
         "scalar_operator_semantics",
         "conformance/scalar_operator_semantics/fixtures/scalar_operator_semantics.esm",

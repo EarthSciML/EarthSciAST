@@ -126,6 +126,45 @@ function spanOf(sym: unknown, node: Faq, extents: ReadonlyMap<string, number>): 
     : [1, extent]
 }
 
+/** The extents of a literal array's nested lists, `undefined` when ragged. */
+function literalExtents(value: unknown): number[] | undefined {
+  if (!Array.isArray(value)) return []
+  const inner = value.map(literalExtents)
+  const [first = []] = inner
+  const same = (e: number[] | undefined): boolean =>
+    e !== undefined && e.length === first.length && e.every((n, d) => n === first[d])
+  return inner.every(same) ? [value.length, ...first] : undefined
+}
+
+/** The extents `makearray` regions assemble, `undefined` when not known yet. */
+function regionExtents(regions: unknown): number[] | undefined {
+  const extents: number[] = []
+  for (const region of regions as unknown[][][]) {
+    const pairs = region.map((pair) => pair.map((b) => numericValue(b as Expr)))
+    if (!pairs.flat().every((b) => b !== undefined && Number.isInteger(b))) return undefined
+    if (extents.length === 0) extents.push(...pairs.map(() => 0))
+    if (pairs.length !== extents.length) return undefined
+    if (pairs.some(([lo, hi]) => hi! < lo!)) continue
+    pairs.forEach(([, hi], d) => {
+      extents[d] = Math.max(extents[d]!, hi!)
+    })
+  }
+  return extents
+}
+
+/**
+ * The extents of an array written out in place, a `makearray` (esm-spec §4.3.2)
+ * or a literal array: it covers `1 … n` on each axis. `undefined` for any other
+ * node, a scalar literal, and extents that are not known yet.
+ */
+function assembledExtents(node: ExpressionNode): number[] | undefined {
+  const { op, regions, value } = node as { op: string; regions?: unknown; value?: unknown }
+  let extents: number[] | undefined
+  if (op === 'makearray' && Array.isArray(regions)) extents = regionExtents(regions)
+  if (op === 'const') extents = literalExtents(value)
+  return extents === undefined || extents.length === 0 ? undefined : extents
+}
+
 /** The spans of an aggregation placed by position, or `undefined` for one that is not. */
 function aggregationSpans(
   node: Faq,
@@ -155,11 +194,12 @@ function aggregationSpans(
  * The value path is `rhs` itself and the operands of its elementwise operators.
  * An aggregation over distinct index sets is placed by name (esm-spec §4.3.4
  * rule 1), so it covers the shape in any order and repeats along the axes it
- * leaves out; one the shape lacks is refused where it is placed. Any other is
- * placed by position. As the whole right-hand side it has the declared extents,
- * or for an initial condition lies within them, a singleton output index
- * repeating along its axis; as an operand it may also have one element on an
- * axis or leave out trailing axes (§4.3.4 rule 2).
+ * leaves out; one the shape lacks is refused where it is placed. Any other
+ * array, a `makearray` and a literal one included, is placed by position. As the
+ * whole right-hand side it has the declared extents, or for an initial condition
+ * lies within them, a singleton output index repeating along its axis; as an
+ * operand it may also have one element on an axis or leave out trailing axes
+ * (§4.3.4 rule 2).
  */
 export function shapeMismatch(
   rhs: Expression,
@@ -178,8 +218,10 @@ export function shapeMismatch(
   }
   const find = (e: Expr, operand: boolean): ShapeMismatch | undefined => {
     if (!isExprNode(e)) return undefined
-    if (e.op === 'faq') {
-      const spans = aggregationSpans(e as Faq, shape, extents)
+    const assembled = assembledExtents(e as ExpressionNode)
+    if (e.op === 'faq' || assembled !== undefined) {
+      const spans =
+        assembled?.map((n): Span => [1, n]) ?? aggregationSpans(e as Faq, shape, extents)
       if (spans === undefined) return undefined
       const fits = spans.length === shape.length || (operand && spans.length < shape.length)
       if (fits && !spans.some((span, d) => differs(span, declared[d], operand))) return undefined
@@ -270,6 +312,30 @@ export function placeInFrame(expr: Expression, axes: readonly string[]): Express
   const args = expr.args.map((arg) => placeInFrame(arg, axes))
   if (args.every((arg, i) => arg === expr.args![i])) return expr
   return { ...expr, args } as Expression
+}
+
+/**
+ * `value`, the whole right-hand side of an initial condition, as an aggregation
+ * over the cells it covers when it is an array written out in place that is
+ * shorter than `axes`: it sets those cells (esm-spec §11.4.3), as an aggregation
+ * over inline intervals does.
+ */
+export function cellsSet(
+  value: Expression,
+  axes: readonly string[],
+  extents: ReadonlyMap<string, number>,
+): Expression {
+  const covered = isExprNode(value) ? assembledExtents(value as ExpressionNode) : undefined
+  if (covered === undefined || covered.length !== axes.length) return value
+  if (covered.every((n, d) => n >= (extents.get(axes[d]!) ?? n))) return value
+  const syms = axes.map((axis, d) => `_${d + 1}_${axis}`)
+  return {
+    op: 'faq',
+    args: [],
+    output_idx: syms,
+    ranges: Object.fromEntries(syms.map((sym, d) => [sym, [1, covered[d]]])),
+    expr: { op: 'index', args: [value, ...syms] },
+  } as unknown as Expression
 }
 
 function aggregationInFrame(node: Faq, axes: readonly string[]): Expression {

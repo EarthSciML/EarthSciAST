@@ -624,6 +624,15 @@ class ShapeCoverError(FlattenError):
         self.details = details
 
 
+def _index_set_extents(flat: FlattenedSystem) -> dict[str, int]:
+    """The extent of each index set of ``flat`` that has one."""
+    return {
+        name: extent
+        for name, entry in (flat.index_sets or {}).items()
+        if (extent := index_set_extent(entry)) is not None
+    }
+
+
 def _check_shape_covers(flat: FlattenedSystem) -> None:
     """Refuse an ``output_idx`` that names a symbol twice, and a definition, a
     ``D(u)`` right-hand side or an explicit initial condition that does not
@@ -664,11 +673,7 @@ def _check_shape_covers(flat: FlattenedSystem) -> None:
                 written.append((name, value, shape_cover.INITIAL))
                 break
     unknowns = {**flat.observed_variables, **flat.state_variables}
-    extents = {
-        name: extent
-        for name, entry in (flat.index_sets or {}).items()
-        if (extent := index_set_extent(entry)) is not None
-    }
+    extents = _index_set_extents(flat)
     for name, value, target in written:
         shape = unknowns[name].shape if name in unknowns else None
         found = shape_cover.mismatch(value, shape, target, extents)
@@ -3944,16 +3949,17 @@ def _place_initial_value(flat: FlattenedSystem, name: str, value: Expr) -> Expr:
     """The value of an initial condition of ``name`` with its aggregations in
     ``name``'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
     sets name, and repeated along the others and along singletons, as in an
-    equation's right-hand side. Done here, so that every reader of the
-    flattened system sees one box per axis."""
-    from .shape_cover import ForeignSetError, place_in_frame
+    equation's right-hand side. An array written out in place that is shorter
+    than ``name`` becomes an aggregation over the cells it sets. Done here, so
+    that every reader of the flattened system sees one box per axis."""
+    from .shape_cover import ForeignSetError, cells_set, place_in_frame
 
     var = flat.state_variables.get(name) or flat.observed_variables.get(name)
     shape = list(getattr(var, "shape", None) or [])
     if not shape or not all(isinstance(axis, str) for axis in shape):
         return value
     try:
-        return place_in_frame(value, shape)
+        return place_in_frame(cells_set(value, shape, _index_set_extents(flat)), shape)
     except ForeignSetError as e:
         raise ShapeCoverError(
             ARRAY_SHAPE_MISMATCH,

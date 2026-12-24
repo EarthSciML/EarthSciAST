@@ -69,11 +69,11 @@ impl Mismatch {
 ///   §4.3.4 rule 1), so it covers the shape in any order and repeats along the
 ///   axes it leaves out, and one the shape lacks is refused where it is placed
 ///   ([`place_in_frame`]);
-/// * any other aggregation is placed by position. As the whole right-hand
-///   side it has the declared extents, or for an initial condition lies
-///   within them, a singleton output index repeating along its axis; as an
-///   operand it may also have one element on an axis or leave out trailing
-///   axes (§4.3.4 rule 2).
+/// * any other aggregation, a `makearray` and a literal array are placed by
+///   position. As the whole right-hand side one has the declared extents, or
+///   for an initial condition lies within them, a singleton output index
+///   repeating along its axis; as an operand it may also have one element on an
+///   axis or leave out trailing axes (§4.3.4 rule 2).
 pub(crate) fn mismatch(
     rhs: &Expr,
     shape: &[String],
@@ -93,6 +93,42 @@ pub(crate) fn mismatch(
         operators,
     }
     .find(rhs, false, None)
+}
+
+/// The extents of an array written out in place, a `makearray` (esm-spec
+/// §4.3.2) or a literal array: it covers `1 ..= n` on each axis. `None` for any
+/// other node, a scalar literal, and extents that are not known yet.
+fn assembled_extents(node: &ExpressionNode) -> Option<Vec<i64>> {
+    let extents = match node.op.as_str() {
+        "makearray" => crate::types::makearray_extent(node.regions.as_deref()?).ok()?,
+        "const" => {
+            let array = node.value.as_ref()?.array()?;
+            array.shape().iter().map(|n| *n as i64).collect()
+        }
+        _ => return None,
+    };
+    (!extents.is_empty()).then_some(extents)
+}
+
+/// `value`, the whole right-hand side of an initial condition, as an
+/// aggregation over the cells it covers when it is an array written out in
+/// place that is shorter than `axes`: it sets those cells (esm-spec §11.4.3),
+/// as an aggregation over inline intervals does. `None` otherwise.
+pub(crate) fn cells_set(
+    value: &Expr,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<Expr> {
+    let Expr::Operator(node) = value else {
+        return None;
+    };
+    let covered = assembled_extents(node).filter(|c| c.len() == axes.len())?;
+    let shorter = |(n, axis): (&i64, &String)| set_size(axis).is_some_and(|size| *n < size);
+    if !covered.iter().zip(axes).any(shorter) {
+        return None;
+    }
+    let covered: Vec<(i64, i64)> = covered.iter().map(|n| (1, *n)).collect();
+    Some(read_over(value, axes, &covered))
 }
 
 /// `value`, an initial condition that is a reference to a definition computing
@@ -120,17 +156,21 @@ pub(crate) fn cells_set_by_reference(
     let Expr::Operator(node) = &body else {
         return None;
     };
-    if !crate::faq::is_faq_op(&node.op) {
-        return None;
-    }
-    let covered: Vec<(i64, i64)> = search
-        .spans(&body, node)?
-        .into_iter()
-        .map(|span| match span {
-            Span::Known(lo, hi) => Some((lo, hi)),
-            Span::Repeats | Span::Unknown => None,
-        })
-        .collect::<Option<_>>()?;
+    let covered: Vec<(i64, i64)> = if crate::faq::is_faq_op(&node.op) {
+        search
+            .spans(&body, node)?
+            .into_iter()
+            .map(|span| match span {
+                Span::Known(lo, hi) => Some((lo, hi)),
+                Span::Repeats | Span::Unknown => None,
+            })
+            .collect::<Option<_>>()?
+    } else {
+        assembled_extents(node)?
+            .into_iter()
+            .map(|n| (1, n))
+            .collect()
+    };
     if covered.len() != axes.len() {
         return None;
     }
@@ -227,6 +267,10 @@ impl Search<'_> {
         }
         if crate::faq::is_faq_op(&node.op) {
             return self.aggregation(e, node, operand);
+        }
+        if let Some(extents) = assembled_extents(node) {
+            let spans: Vec<Span> = extents.iter().map(|n| Span::Known(1, *n)).collect();
+            return self.compare(&spans, operand);
         }
         if crate::op_registry::is_elementwise_node(node) {
             return node.args.iter().find_map(|a| self.find(a, true, call));

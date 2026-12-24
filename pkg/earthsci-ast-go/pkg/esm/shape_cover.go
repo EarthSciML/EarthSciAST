@@ -128,6 +128,92 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64) (spa
 	return spans, true
 }
 
+// literalExtents returns the extents of a literal array's nested lists; ok is
+// false when it is ragged.
+func literalExtents(value any) (extents []int64, ok bool) {
+	items, isList := value.([]any)
+	if !isList {
+		return nil, true
+	}
+	var inner []int64
+	for i, item := range items {
+		ext, rectangular := literalExtents(item)
+		if !rectangular || (i > 0 && !slices.Equal(ext, inner)) {
+			return nil, false
+		}
+		inner = ext
+	}
+	return append([]int64{int64(len(items))}, inner...), true
+}
+
+// assembledExtents returns the extents of an array written out in place, a
+// `makearray` (esm-spec §4.3.2) or a literal array: it covers `1 … n` on each
+// axis. nil for any other node, a scalar literal, and extents that are not known
+// yet.
+func assembledExtents(node ExprNode) []int64 {
+	switch node.Op {
+	case "const":
+		extents, _ := literalExtents(node.Value)
+		return extents
+	case "makearray":
+		for _, region := range node.Regions {
+			for _, pair := range region {
+				for _, bound := range pair {
+					if _, folded := integerLiteral(bound); !folded {
+						return nil
+					}
+				}
+			}
+		}
+		var extents []int64
+		for _, n := range makearrayExtents(node) {
+			extents = append(extents, int64(n))
+		}
+		return extents
+	}
+	return nil
+}
+
+// cellsSet is value, the whole right-hand side of an initial condition, as an
+// aggregation over the cells it covers when it is an array written out in place
+// that is shorter than axes: it sets those cells (esm-spec §11.4.3), as an
+// aggregation over inline intervals does.
+func cellsSet(value Expression, axes []string, extents map[string]int64) Expression {
+	node, ok := asExprNode(value)
+	if !ok {
+		return value
+	}
+	covered := assembledExtents(node)
+	shorter := false
+	for d := 0; len(covered) == len(axes) && d < len(axes); d++ {
+		n, known := extents[axes[d]]
+		shorter = shorter || (known && covered[d] < n)
+	}
+	if !shorter {
+		return value
+	}
+	outputs := make([]any, len(axes))
+	ranges := map[string]any{}
+	for d, axis := range axes {
+		sym := fmt.Sprintf("_%d_%s", d+1, axis)
+		outputs[d] = sym
+		ranges[sym] = []any{int64(1), covered[d]}
+	}
+	read := ExprNode{Op: "index", Args: append([]any{value}, outputs...)}
+	return ExprNode{Op: opAggregate, Args: []any{}, OutputIdx: outputs, Ranges: ranges, Expr: read}
+}
+
+// indexSetExtents gives the extent of each index set that has one.
+func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
+	extents := intervalSizes(flat.IndexSets)
+	for _, s := range flat.IndexSets {
+		if s.Set.Kind == "categorical" {
+			extents[s.Name] = int64(len(s.Set.Members))
+		}
+	}
+	return extents
+}
+
 // findShapeMismatch returns the first array on the value path of rhs whose
 // extents are not those of the declared shape, nil when there is none or an
 // extent is unknown. extents gives each index set's.
@@ -135,11 +221,12 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64) (spa
 // The value path is rhs itself and the operands of its elementwise operators.
 // An aggregation over distinct index sets is placed by name (esm-spec §4.3.4
 // rule 1), so it covers the shape in any order and repeats along the axes it
-// leaves out; one the shape lacks is refused where it is placed. Any other is
-// placed by position. As the whole right-hand side it has the declared extents,
-// or for an initial condition lies within them, a singleton output index
-// repeating along its axis; as an operand it may also have one element on an
-// axis or leave out trailing axes (§4.3.4 rule 2).
+// leaves out; one the shape lacks is refused where it is placed. Any other
+// array, a `makearray` and a literal one included, is placed by position. As the
+// whole right-hand side it has the declared extents, or for an initial condition
+// lies within them, a singleton output index repeating along its axis; as an
+// operand it may also have one element on an axis or leave out trailing axes
+// (§4.3.4 rule 2).
 func findShapeMismatch(rhs Expression, shape []string, target coverTarget, extents map[string]int64) *shapeMismatch {
 	if len(shape) == 0 {
 		return nil
@@ -193,6 +280,13 @@ func findShapeMismatch(rhs Expression, shape []string, target coverTarget, exten
 				return compare(spans, operand)
 			}
 			return nil
+		}
+		if covered := assembledExtents(node); covered != nil {
+			spans := make([]axisSpan, len(covered))
+			for d, n := range covered {
+				spans[d] = axisSpan{lo: 1, hi: n, known: true}
+			}
+			return compare(spans, operand)
 		}
 		if !isElementwiseNode(node) {
 			return nil
@@ -261,12 +355,7 @@ func checkShapeCovers(flat *FlattenedSystem) error {
 		}
 	}
 
-	extents := intervalSizes(flat.IndexSets)
-	for _, s := range flat.IndexSets {
-		if s.Set.Kind == "categorical" {
-			extents[s.Name] = int64(len(s.Set.Members))
-		}
-	}
+	extents := flat.indexSetExtents()
 	check := func(name string, value Expression, target coverTarget) error {
 		shape := flat.declaredShape(name)
 		// Placing by name refuses an index set the shape lacks. An initial
@@ -330,13 +419,14 @@ func (flat *FlattenedSystem) declaredShape(name string) []string {
 // placeInitialValue is the value of an initial condition of name with its
 // aggregations in name's frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes
 // their index sets name, and repeated along the others and along singletons, as
-// in an equation's right-hand side.
+// in an equation's right-hand side. An array written out in place that is
+// shorter than name becomes an aggregation over the cells it sets.
 func placeInitialValue(flat *FlattenedSystem, name string, value Expression) (Expression, error) {
 	shape := flat.declaredShape(name)
 	if len(shape) == 0 {
 		return value, nil
 	}
-	return placeInFrame(value, name, shape)
+	return placeInFrame(cellsSet(value, shape, flat.indexSetExtents()), name, shape)
 }
 
 // placeInFrame is expr with each aggregation on its value path put in the frame

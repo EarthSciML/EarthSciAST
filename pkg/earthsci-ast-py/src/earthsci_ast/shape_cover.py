@@ -22,6 +22,7 @@ from .classification import _args, _op, _slot
 from .esm_types import ExprNode
 from .expr_walk import walk
 from .index_alignment import ELEMENTWISE_OPS
+from .index_ranges import makearray_extents
 
 #: What a right-hand side gives values to: every element of the unknown (a
 #: definition, or ``D(u)``), or the elements an initial condition sets, which
@@ -128,6 +129,29 @@ def _aggregation_spans(node: Any, shape: list[str], extents: dict[str, int]) -> 
     return [_span(sym, ranges, extents) for sym in outputs]
 
 
+def _literal_extents(value: Any) -> list[int] | None:
+    """The extents of a literal array's nested lists, ``None`` when ragged."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    inner = [_literal_extents(item) for item in value]
+    if any(ext is None or ext != inner[0] for ext in inner):
+        return None
+    return [len(value), *(inner[0] or [] if inner else [])]
+
+
+def assembled_extents(node: Any) -> list[int] | None:
+    """The extents of an array written out in place, a ``makearray`` (esm-spec
+    §4.3.2) or a literal array: it covers ``1 … n`` on each axis. ``None`` for
+    any other node, a scalar literal, and extents that are not known yet."""
+    op = _op(node)
+    if op == "makearray":
+        regions = _slot(node, "regions", "regions") or []
+        if any(type(b) is not int for region in regions for pair in region for b in pair):
+            return None
+        return makearray_extents(regions) or None
+    return _literal_extents(_slot(node, "value", "value")) or None if op == "const" else None
+
+
 def _arrays(
     rhs: Any, shape: list[str], extents: dict[str, int]
 ) -> Iterator[tuple[list[Span], bool]]:
@@ -142,6 +166,8 @@ def _arrays(
             spans = _aggregation_spans(node, shape, extents)
             if spans is not None:
                 yield spans, operand
+        elif (extents_here := assembled_extents(node)) is not None:
+            yield [(1, n) for n in extents_here], operand
         elif op in ELEMENTWISE_OPS:
             stack.extend((arg, True) for arg in reversed(_args(node)))
 
@@ -153,8 +179,8 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
 
     An aggregation over distinct index sets is placed by name (esm-spec §4.3.4
     rule 1), so it covers the shape in any order and repeats along the axes it
-    leaves out; one the shape lacks is refused where it is placed. Any other is
-    placed by position.
+    leaves out; one the shape lacks is refused where it is placed. Any other
+    array, a ``makearray`` and a literal one included, is placed by position.
     As the whole right-hand side it has the declared extents, or for an initial
     condition lies within them, a singleton output index repeating along its
     axis; as an operand it may also have one element on an axis or leave out
@@ -292,3 +318,24 @@ def _in_frame(node: ExprNode, axes: list[str], by_name: bool) -> ExprNode:
             ranges[sym] = {"from": axis}
         output_idx.append(sym)
     return replace(node, output_idx=output_idx, ranges=ranges)
+
+
+def cells_set(value: Any, axes: list[str], extents: dict[str, int]) -> Any:
+    """``value``, the whole right-hand side of an initial condition, as an
+    aggregation over the cells it covers when it is an array written out in
+    place (:func:`assembled_extents`) that is shorter than ``axes``: it sets
+    those cells (esm-spec §11.4.3), as an aggregation over inline intervals
+    does."""
+    covered = assembled_extents(value) if isinstance(value, ExprNode) else None
+    if covered is None or len(covered) != len(axes):
+        return value
+    if all(n >= extents.get(axis, n) for n, axis in zip(covered, axes, strict=True)):
+        return value
+    syms = [f"_{d}_{axis}" for d, axis in enumerate(axes, start=1)]
+    return ExprNode(
+        op="faq",
+        args=[],
+        output_idx=list(syms),
+        ranges={sym: [1, n] for sym, n in zip(syms, covered, strict=True)},
+        expr=ExprNode(op="index", args=[value, *syms]),
+    )

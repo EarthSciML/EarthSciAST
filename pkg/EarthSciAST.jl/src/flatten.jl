@@ -794,12 +794,13 @@ function _extract_field_ics!(
         if r.kind === :explicit
             # The entry leaves `equations` and its contributions together;
             # `field_ics` carries none.
-            push!(ics, r.target => _place_initial_value(r.oriented.rhs, r.target, shape_of(r.target)))
+            value = _place_initial_value(r.oriented.rhs, r.target, shape_of(r.target), sizes)
+            push!(ics, r.target => value)
         elseif r.kind === :system
             # Every other initialization equation (esm-spec §11.4.3), `ic(y) ~ e`
             # of an observed `y` included, leaves `equations` for
             # `initialization_equations` (esm-libraries-spec §4.7.5).
-            push!(init, _place_solved_form(fe.eq, r, shape_of))
+            push!(init, _place_solved_form(fe.eq, r, shape_of, sizes))
         else
             push!(remaining, fe)
         end
