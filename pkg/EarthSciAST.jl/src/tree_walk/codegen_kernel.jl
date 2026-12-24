@@ -762,6 +762,11 @@ _cg_tblread(side::Symbol, i) = :(_table_slot($(_cg_tblvec(side)), $i))
     end
 end
 
+@noinline function _cg_ghost_slot_read(v::AbstractVector, tb, addr::Int)
+    @inbounds s = tb[addr]
+    return s == 0 ? 0.0 : _table_slot(v, s)
+end
+
 # A large frozen table can repeat a short block. Keep the block in the native
 # program and mask the linear index so the hot loop streams only state/output.
 # Compare bits so a signed zero or a distinct NaN still prevents folding.
@@ -841,7 +846,11 @@ function _cg_fetch(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc, key = nothing)
         tb = _cg_tabh!(ctx, _cg_run_tbl(a.conn, _cg_affine_conn(a.conn)))
         ctx.nest.tblread = true
         mode == -2 && !shared && return _cg_tblread(side, :($tb[$addr]))
-        ctx.nest.tblcall && return :(_cg_slot_read($(_cg_tblvec(side)), $tb, $cb, $addr))
+        if ctx.nest.tblcall
+            v = _cg_tblvec(side)
+            shared || return :(_cg_ghost_slot_read($v, $tb, $addr))
+            return :(_cg_slot_read($v, $tb, $cb, $addr))
+        end
         # Exactly `_fetch`'s ghost test: slot 0 ⇒ the ghost literal 0.0.
         ghost = :(
             let $s = $tb[$addr]
@@ -3009,16 +3018,30 @@ end
 # section (no position in the section's sub-function tuple), so one template
 # instance has one content id, and Julia compiles it once per process however
 # many sections call it.
-function _cg_embed_call_fns(defs, idx::Dict{Symbol, Int}, heights::Vector{Int})
+function _cg_embed_call_fns(defs, idx::Dict{Symbol, Int}, heights::Vector{Int}, left)
     embed = Dict{Symbol, Any}()
-    order = sort!([k for k in eachindex(defs) if heights[k] > 0]; by = k -> heights[k])
-    for k in order
-        name, params, fb = defs[k]
-        left = Ref(0)
-        def = Expr(:function, Expr(:tuple, params..., _CG_FNS), _cg_calls_by_value(fb, idx, left, embed))
-        embed[name] = _cg_subfn_list(Expr[def], Int[heights[k]])[1]
+    fns = Vector{Any}(undef, length(defs))
+    # Each registration copies the registry. Batch independent callees by
+    # height, then lower ordinary helpers (height zero) with all callees known.
+    levels = [Int[] for _ in 1:(maximum(heights; init = 0) + 1)]
+    for (k, h) in enumerate(heights)
+        push!(levels[h == 0 ? end : h], k)
     end
-    return embed
+    for ks in levels
+        isempty(ks) && continue
+        batch = Expr[]
+        for k in ks
+            _, params, fb = defs[k]
+            body = _cg_calls_by_value(fb, idx, left, embed)
+            push!(batch, Expr(:function, Expr(:tuple, params..., _CG_FNS), body))
+        end
+        instances = _cg_subfn_list(batch, heights[ks])
+        for (i, k) in enumerate(ks)
+            fns[k] = instances[i]
+            heights[k] > 0 && (embed[defs[k][1]] = instances[i])
+        end
+    end
+    return embed, fns
 end
 
 # Choose the transport of a finished generated function `ex`, `function (…,
@@ -3026,7 +3049,7 @@ end
 # definitions and whose `tabs` argument packs `ngrp` tab groups. Returns `(ex,
 # nothing)` to keep the inner definitions, or `(ex′, fns)`: `ex′` reads the
 # sub-function tuple from `tabs[ngrp + 1]` and calls `_cgfns.fns[k]`, and `fns` are
-# the sub-functions' own definitions, in that tuple's order (`_cg_pack_fns`).
+# definitions or already registered instances, in tuple order (`_cg_pack_fns`).
 # `by_value` fixes the choice instead (a second generated function that shares
 # the first one's `tabs`, and so must take the transport the first one took).
 function _cg_split_transport(ex::Expr, ngrp::Int; by_value::Union{Nothing, Bool} = nothing)
@@ -3051,12 +3074,16 @@ function _cg_split_transport(ex::Expr, ngrp::Int; by_value::Union{Nothing, Bool}
     something(by_value, _cg_carry_by_value() || any(d -> _cg_is_call_fn(d[1]), defs)) ||
         return (ex, nothing)
     heights = _cg_call_heights(defs)
-    embed = all(iszero, heights) ? nothing : _cg_embed_call_fns(defs, idx, heights)
     left = Ref(0)
-    fns = Expr[
-        Expr(:function, Expr(:tuple, params..., _CG_FNS), _cg_calls_by_value(fb, idx, left, embed))
-            for (_, params, fb) in defs
-    ]
+    if all(iszero, heights)
+        embed = nothing
+        fns = Expr[
+            Expr(:function, Expr(:tuple, params..., _CG_FNS), _cg_calls_by_value(fb, idx, left))
+                for (_, params, fb) in defs
+        ]
+    else
+        embed, fns = _cg_embed_call_fns(defs, idx, heights, left)
+    end
     stmts = Any[:(local $(_CG_FNS) = tabs[$(ngrp + 1)])]
     for s in rest
         push!(stmts, _cg_calls_by_value(s, idx, left, embed))
@@ -3065,9 +3092,7 @@ function _cg_split_transport(ex::Expr, ngrp::Int; by_value::Union{Nothing, Bool}
     # at a definition the by-value form does not have.
     left[] == 0 || error("codegen: an emitted sub-function is referenced other than by a call")
     _tally_cascade!(:cg_split_by_value)
-    # The heights travel with the definitions only when a call function is
-    # among them (`_cg_pack_fns`).
-    return (Expr(:function, ex.args[1], Expr(:block, stmts...)), all(iszero, heights) ? fns : (fns, heights))
+    return (Expr(:function, ex.args[1], Expr(:block, stmts...)), fns)
 end
 
 _cg_is_call_fn(name::Symbol) = startswith(String(name), "_cghtc")
@@ -3412,8 +3437,7 @@ end
 # statically.
 _cg_pack_fns(tabpack::Tuple, ::Nothing) = tabpack
 _cg_pack_fns(tabpack::Tuple, fns::Vector{Expr}) = (tabpack..., _CGFns(_cg_subfns(fns)))
-_cg_pack_fns(tabpack::Tuple, fh::Tuple{Vector{Expr}, Vector{Int}}) =
-    (tabpack..., _CGFns(_cg_subfns(fh[1], fh[2])))
+_cg_pack_fns(tabpack::Tuple, fns::Vector{Any}) = (tabpack..., _CGFns(Tuple(fns)))
 
 """
     _cg_finish(ctx, args, stmts...; pre = (), by_value = nothing) -> (f, fns)

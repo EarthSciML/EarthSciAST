@@ -462,6 +462,8 @@ end
     @test ESM._cg_slot_read(v, tb, 1, 1) === 20.0
     @test ESM._cg_slot_read(v, tb, -1, 2) === 0.0
     @test ESM._cg_slot_read(v, tb, -1, 3) === 10.0
+    @test ESM._cg_ghost_slot_read(v, tb, 2) === 0.0
+    @test ESM._cg_ghost_slot_read(v, tb, 3) === 10.0
 end
 
 # Geometry locals (`_cg_geo!`) read their tab without a bounds check, even
@@ -633,8 +635,11 @@ end
     compiled = [Base.unwrap_unionall(x.specTypes) for m in methods(Base.collect_to_with_first!) for x in Base.specializations(m)]
     @test !any(c -> any(T -> T isa Type && T <: ESM._CGSubFnH, c.parameters), compiled)
     GC.@preserve f1 f2 f3 begin
-        # Bit-identical to the nests written into the section, and no call boxes.
-        fd, _, pd = _bs_build(two(6), Dict("M.u" => 1.0, "M.a" => 1.0); transport = "definition")
+        # The interpreter is independent of nest extraction on every Julia version.
+        fd, _, pd, _, _, report = ESM.Internal.build(
+            two(6); initial_conditions = Dict("M.u" => 1.0, "M.a" => 1.0), compiler = :interpreter
+        )
+        @test get(report.counts, :cg_shared_nest, 0) == 0
         for k in 1:3
             u = _bs_probe(length(u2), k)
             @test _bs_same(_bs_du(f2, u, p2, 0.7), _bs_du(fd, u, pd, 0.7))
@@ -642,4 +647,23 @@ end
         @test _bs_same(_bs_jacobian(f2, u2, p2), _bs_jacobian(fd, u2, pd))
         @test _bs_alloc(f2, copy(u2), p2) == 0
     end
+end
+
+@testset "packing embedded callees reuses their registration" begin
+    ex = :(
+        function (x, tabs)
+            @noinline function _cghtc1(x)
+                return x + 1
+            end
+            @noinline function _cghtc2(x)
+                return x + 2
+            end
+            return _cghtc1(x) + _cghtc2(x)
+        end
+    )
+    _, fns = ESM._cg_split_transport(Base.remove_linenums!(ex), 0; by_value = true)
+    snapshot = ESM._CG_SUBFN_TABLE.defs
+    tabs = ESM._cg_pack_fns((), fns)
+    @test ESM._CG_SUBFN_TABLE.defs === snapshot
+    @test length(only(tabs).fns) == 2
 end
