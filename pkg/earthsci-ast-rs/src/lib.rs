@@ -458,11 +458,11 @@ pub use problem::{
 };
 // Range-restricted and operator-restricted right-hand sides (API_SPEC §5.8).
 pub use simulate_array::range::{
-    AxisCut, CellProgram, CellWorkspace, Decomposition, ForcingSet, ForcingSlot, HaloReport,
-    LaneBlock, LaneInputs, LaneKind, LaneLayout, LaneProgram, LaneSlots, ParamSlot, RhsError,
-    RhsOptions, RhsProgram, RhsSelection, RhsWorkspace, SlotKind, StateBlock, TileBlock, TileBox,
-    TileLayout, TileProgram, forcing_from_sample, rhs_program, rhs_program_compiled,
-    rhs_program_with_options,
+    AxisCut, AxisRead, CellElements, CellProgram, CellWorkspace, Decomposition, ElementRead,
+    ElementReads, ForcingSet, ForcingSlot, HaloReport, LaneBlock, LaneInputs, LaneKind, LaneLayout,
+    LaneProgram, LaneSlots, ParamSlot, ReadAt, ReadKind, ReadRun, RhsError, RhsOptions, RhsProgram,
+    RhsSelection, RhsWorkspace, SlotKind, StateBlock, TileBlock, TileBox, TileLayout, TileProgram,
+    forcing_from_sample, rhs_program, rhs_program_compiled, rhs_program_with_options,
 };
 // A program as a fragment of a caller's own XLA computation
 // (`RhsProgram::xla_fragment`; Rust only, API_SPEC §5.8).

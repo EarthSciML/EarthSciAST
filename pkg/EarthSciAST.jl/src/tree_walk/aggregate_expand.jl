@@ -356,9 +356,40 @@ _contracted_index_names(ranges_dict, output_idx) =
 # `pred` holds for `e` or a node under it reached through its operands alone
 # (`_operands`: `args`, or a template call's arguments). The walk for a
 # subscript or a range bound, which is integer arithmetic over names with no
-# expression-bearing field but its operands.
-_args_any(pred::P, e::ASTExpr) where {P} =
-    pred(e)::Bool || (e isa OpExpr && _anyof(a -> _args_any(pred, a), _operands(e::OpExpr)))
+# expression-bearing field but its operands. A node with several parents is
+# visited once (`_seen_below`).
+function _args_any(pred::P, e::ASTExpr, seen = nothing) where {P}
+    pred(e)::Bool && return true
+    e isa OpExpr || return false
+    operands = _operands(e)
+    seen = _seen_below(seen, operands)
+    for a in operands
+        _seen_before!(seen, a) && continue
+        _args_any(pred, a, seen) && return true
+    end
+    return false
+end
+
+# The set of operation nodes a walk of a subscript has visited, for a node with
+# these `operands`. It starts at the first node with two operations among its
+# operands: above it there is one path, so no node can be met twice, and the
+# usual subscript (`i + 1`) allocates nothing.
+_seen_below(seen::Base.IdSet{OpExpr}, _) = seen
+function _seen_below(::Nothing, operands)
+    n = 0
+    for a in operands
+        n += a isa OpExpr
+    end
+    return n > 1 ? Base.IdSet{OpExpr}() : nothing
+end
+# Whether the walk has met `a`; it has from now on.
+_seen_before!(::Nothing, _) = false
+function _seen_before!(seen::Base.IdSet{OpExpr}, a)
+    a isa OpExpr || return false
+    a in seen && return true
+    push!(seen, a)
+    return false
+end
 
 _ast_reads(e::ASTExpr, name::AbstractString) =
     _args_any(x -> x isa VarExpr && (x::VarExpr).name == name, e)
