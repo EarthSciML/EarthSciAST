@@ -45,7 +45,7 @@ function _cdf_du(doc, compiler, program_build)
     end
 end
 
-function _cdf_check(doc, expected)
+function _cdf_check(doc, @nospecialize(expected))
     for program_build in (false, true)
         native = _cdf_du(doc, :native, program_build)
         interp = _cdf_du(doc, :interpreter, program_build)
