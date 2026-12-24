@@ -42,7 +42,8 @@ import Dates
 using EarthSciAST: _record_shapes, _record_axis_verdict, _written_records_per_sample
 
 # Explicit imports so we can add the extension methods to these generics.
-import EarthSciAST: provider_refresh_times, provider_sample, provider_supports_selection
+import EarthSciAST: provider_refresh_times, provider_sample, provider_sample_times,
+    provider_supports_selection
 import EarthSciAST: provider_gate_spec, provider_extent_metaparameter
 import EarthSciAST: providers_from_document
 import EarthSciAST: build_zarr_sink, sink_output_times, sink_open!, sink_write!,
@@ -53,6 +54,25 @@ import EarthSciIO
 # default `provider_is_const` — `isempty(provider_refresh_times(p))` — report true
 # with no extra method).
 provider_refresh_times(p::EarthSciIO.Provider) = EarthSciIO.refresh_times(p)
+
+# The anchors of the records `EarthSciIO.sample_at(p, t)` holds, in record
+# order, on the same clock as provider_refresh_times. Empty for CONST.
+function _record_anchors(p::EarthSciIO.Provider, t::Float64)
+    EarthSciIO.is_const(p) && return Float64[]
+    if p.records_per_sample == 2
+        if p.plan === nothing
+            # The bracket coordinate converts explicit CF ticks to Unix seconds.
+            ticks = EarthSciIO._sample_url_times(p, t)
+            length(ticks) == 1 && push!(ticks, first(ticks))
+            return ticks
+        end
+        # Only the resolved temporal bracket reveals a missing successor file.
+        return EarthSciIO.sample_at(p, t).coords[p.time_dim].data
+    end
+    return Float64[EarthSciIO._sample_anchor(p, t)]
+end
+
+provider_sample_times(p::EarthSciIO.Provider, t::Real) = _record_anchors(p, Float64(t))
 
 # Capability bridge: whether this provider can push a projection down (true for a
 # store-backed zarr provider, false for a whole-file reader). The generic default
@@ -256,15 +276,11 @@ end
 RecordTable(loader, provider, columns, require_finite; extent_only = false) =
     RecordTable(loader, provider, columns, require_finite, extent_only, nothing, nothing)
 
-# The record anchor (Unix seconds) the source is in at instant `u`: the last
-# refresh anchor at or before it, `nothing` for a const source. An instant
-# before the first anchor maps to itself, so the decode then raises
-# EarthSciIO's own "precedes the first refresh time" error.
-function _record_anchor(p::EarthSciIO.Provider, u::Float64)
-    EarthSciIO.is_const(p) && return nothing
-    i = searchsortedlast(p.times, u)
-    return i >= 1 ? p.times[i] : u
-end
+# The record anchor (Unix seconds) the source is in at instant `u`: the
+# anchor at or before it that the sampler reads, whether or
+# not it is inside the run window, `nothing` for a const source.
+_record_anchor(p::EarthSciIO.Provider, u::Float64) =
+    EarthSciIO.is_const(p) ? nothing : EarthSciIO._sample_anchor(p, u)
 
 # One numeric EarthSciIO column widened to Float64. A TEXT column with no
 # `codes` map is a modelling mistake, not a silent drop: a model forcing must be
@@ -778,6 +794,17 @@ function provider_sample(p::DeclaredProvider, t::Real; selection = nothing)
         _AxisSelect[ax isa _FixedAxis ? _FixedAxis(0) : _AllAxis() for ax in p.select] :
         p.select
     return _convert_units(p, _apply_declared_select(p.key, arr, axes))
+end
+
+# The anchors, on the model clock, of the records the sample at model time `t`
+# holds: a record-table column's from its table's decode anchor, any other
+# source's from what `_sample_inner` reads at `origin + t`.
+function provider_sample_times(p::DeclaredProvider, t::Real)
+    _is_const(p) && return Float64[]
+    u = p.origin + Float64(t)
+    anchors = p.table === nothing ? _record_anchors(p.inner, u) :
+        Float64[_record_anchor(p.table.provider, u)]
+    return anchors .-= p.origin
 end
 
 # The record at model time `t` before the declared select's engine-side part:
