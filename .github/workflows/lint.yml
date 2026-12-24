@@ -39,24 +39,16 @@ jobs:
     uses: EarthSciML/.github/.github/workflows/lint.yml@main
     with:
       rust-dirs: '["pkg/earthsci-ast-rs", "pkg/earthsci-narrative", "pkg/earthsci-typst-plugin"]'
-      # Every earthsci-ast-rs workspace feature (the library's and the `esm`
-      # tool's, cli/) except `xla`, whose build script needs a
-      # separately fetched xla_extension (tested and linted in
-      # xla-backends.yml); plus the aarch64 SIMD paths, which the host build
-      # does not compile. Those live in
-      # the library, so that run lints `--lib` only: its tests and benches pull
-      # in dev-dependencies with C build scripts (criterion's `alloca`), and the
-      # runner has no aarch64 C compiler. The `esm` tool is also linted with
-      # the integrator backend alone (`--bins`: the library's tests need
-      # `solve`), so neither backend's code leans on the other's; that build
-      # lives here rather than in rust-tests, off that job's critical path.
+      # The release omits the CLI integrator feature while EarthSciIntegrator
+      # depends on an older earthsci-ast. XLA is linted in xla-backends.yml.
+      # The aarch64 run checks the library's SIMD paths without compiling
+      # native-only test and benchmark dependencies that need a C compiler.
       # The Typst plugin only builds for wasm32
       # (its .cargo/config.toml sets the target).
       # Use separate feature flags because the shared workflow uses args in
       # the cache key, and GitHub cache keys cannot contain commas.
       rust-clippy: >-
-        [{"dir": "pkg/earthsci-ast-rs", "args": "--features conformance-adapters --features wasm --features benchmarks --features esio --features integrator"},
-         {"dir": "pkg/earthsci-ast-rs", "targets": "--bins", "args": "--no-default-features --features integrator"},
+        [{"dir": "pkg/earthsci-ast-rs", "args": "--features conformance-adapters --features wasm --features benchmarks --features esio"},
          {"dir": "pkg/earthsci-ast-rs", "target": "aarch64-unknown-linux-gnu", "targets": "--lib"},
          {"dir": "pkg/earthsci-narrative"},
          {"dir": "pkg/earthsci-typst-plugin", "target": "wasm32-unknown-unknown"}]

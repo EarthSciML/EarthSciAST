@@ -6,6 +6,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"/{scripts,pkg/plugin/.cargo,typst/earthsci-spike,typst/packages/preview/test/1}
 cp scripts/build-docs-wasm.sh "$work/scripts/"
+# The tiny crate has no browser dependency graph to validate.
+printf '#!/bin/sh\nexit 0\n' >"$work/scripts/check-browser-wasm-deps.sh"
+chmod +x "$work/scripts/check-browser-wasm-deps.sh"
 cp pkg/earthsci-typst-plugin/build.sh "$work/pkg/plugin/"
 cp pkg/earthsci-typst-plugin/.cargo/config.toml "$work/pkg/plugin/.cargo/"
 cd "$work"

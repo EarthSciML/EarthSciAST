@@ -381,6 +381,15 @@ end
 # test/mtk/, test/reactant/runtests.jl (the XLA CI workflow) for test/reactant/,
 # test/integrator/runtests.jl (conformance-testing.yml's `julia-integrator`
 # job) for test/integrator/.
+
+# Files in test/ that another suite runs on purpose, so test/runtests.jl must
+# not name them. Each entry says where it runs.
+const _PRELUDE_RUN_ELSEWHERE = [
+    # The `julia-checks` CI job, in test/invalidations/Project.toml, where the
+    # package's precompile workload is on.
+    "invalidations_test.jl",
+]
+
 @testset "runtests.jl names every test file: $(suite)" for (suite, dir, at_least) in (
         ("test/", _PRELUDE_TEST_DIR, 100),
         ("test/mtk/", _PRELUDE_MTK_DIR, 10),
@@ -392,10 +401,60 @@ end
     @test length(named) > at_least                 # the driver was really read
     files = sort!(filter(f -> endswith(f, "_test.jl"), readdir(dir)))
     @test length(files) > at_least                 # the sweep is not vacuous
+    dir == _PRELUDE_TEST_DIR && setdiff!(files, _PRELUDE_RUN_ELSEWHERE)
     orphans = [f for f in files if !(f in named)]
     @test isempty(orphans) || error(
         "$(length(orphans)) test file(s) are never included by $(suite)runtests.jl, " *
             "so CI never runs them:\n" *
             join(("  " * f for f in orphans), "\n")
     )
+end
+
+# ── …once, with a class ─────────────────────────────────────────────────────
+#
+# test/runtests.jl gives each file outside the `:contract` group a class,
+# `:fixture` or `:private` (its header defines them), which `ESM_TEST_SCOPE`
+# selects on. The table is evaluated on its own, without running the driver.
+@testset "runtests.jl lists each test file once, with a class" begin
+    driver = Meta.parseall(read(joinpath(_PRELUDE_TEST_DIR, "runtests.jl"), String))
+    table = only(
+        e.args[1].args[2] for e in driver.args
+            if Meta.isexpr(e, :const) && e.args[1].args[1] === :GROUPS
+    )
+    groups = Core.eval(Module(), table)
+    entries = [group => entry for (group, list) in groups for entry in list]
+    name(entry) = entry isa Pair ? first(entry) : entry
+    listed = [name(entry) for (_, entry) in entries]
+
+    @test [f for f in unique(listed) if count(==(f), listed) > 1] == String[]
+    files = filter(f -> endswith(f, "_test.jl"), readdir(_PRELUDE_TEST_DIR))
+    @test issubset(_PRELUDE_RUN_ELSEWHERE, files)
+    @test sort(listed) == sort(setdiff(files, _PRELUDE_RUN_ELSEWHERE))
+    unclassified = [
+        name(entry) for (group, entry) in entries
+            if group === :contract ? entry isa Pair : !(entry isa Pair && last(entry) in (:fixture, :private))
+    ]
+    @test unclassified == String[]
+
+    # The ceiling list names files of the suite.
+    slow = [strip(first(split(l, '#'))) for l in eachline(joinpath(_PRELUDE_TEST_DIR, "slow_files.txt"))]
+    @test setdiff(filter(!isempty, slow), listed, ["threaded_checks.jl"]) == []
+end
+
+@testset "SnoopCompileCore belongs to the invalidation suite" begin
+    @test !occursin("SnoopCompileCore", read(joinpath(_PRELUDE_PKG_DIR, "Project.toml"), String))
+    packages = Set{Symbol}()
+    _declared_packages!(packages, joinpath(_PRELUDE_TEST_DIR, "invalidations", "Project.toml"))
+    @test :SnoopCompileCore in packages
+end
+
+include("test_times.jl")
+
+@testset "threaded checks contribute only wall time" begin
+    local_file = TestTimes.FileTime(:build, "local.jl", :private, 10, 5, 1, 2, (4, 0, 0, 0))
+    child = TestTimes.FileTime(:threaded, "threaded_checks.jl", :private, 50, 1, 0, 1, (1, 0, 0, 0))
+    @test split(TestTimes._row(child), '\t')[4:end] == ["50.0"; fill("N/A", 7)]
+    summary = sprint(TestTimes._summary, [local_file, child], String[])
+    @test occursin("1.0 min: 50% compiling, 20% collecting garbage", summary)
+    @test occursin("50.0 | N/A | N/A | N/A | N/A |", summary)
 end

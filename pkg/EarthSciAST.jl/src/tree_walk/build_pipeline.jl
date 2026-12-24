@@ -170,10 +170,6 @@ function _build_lower_and_classify(
         array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
         include_initialization, fill_only = fill_only_vars
     )
-    spec = _range_spec_now()
-    if spec isa _LaneSpec
-        setdiff!(mat_array_vars, setdiff(spec.sparse_observed, call_array_vars))
-    end
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by
     # one another — so it is materialized whatever the compiler, and whether or
