@@ -32,6 +32,14 @@ using Test
 include("test_times.jl")
 include("threaded_checks.jl")
 
+# Every package of the test target is loaded before the first file runs. A
+# package loaded part-way through invalidates code the earlier files compiled,
+# and the later files compile it again.
+import Pkg
+for name in Pkg.TOML.parsefile(joinpath(dirname(@__DIR__), "Project.toml"))["targets"]["test"]
+    @eval import $(Symbol(name))
+end
+
 const GROUPS = [
     # invalidations_test.jl is not here: it measures the package with its
     # precompile workload on, so CI's `julia-checks` job runs it in an environment
