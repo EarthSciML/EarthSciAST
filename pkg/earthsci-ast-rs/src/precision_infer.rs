@@ -748,7 +748,7 @@ fn key_uses<'a>(
         if isolated_model.is_some_and(|selected| selected != name) {
             continue;
         }
-        let pointer = format!("/models/{}", name.replace('~', "~0").replace('/', "~1"));
+        let pointer = format!("/models/{}", crate::json_visit::pointer_token(name));
         for component in component_tree(model, name, &pointer, TreeOrder::Declared) {
             let model = component.component;
             for (name, var) in &model.variables {
@@ -791,7 +791,7 @@ fn key_uses<'a>(
     {
         let pointer = format!(
             "/reaction_systems/{}",
-            name.replace('~', "~0").replace('/', "~1")
+            crate::json_visit::pointer_token(name)
         );
         for component in component_tree(system, name, &pointer, TreeOrder::Declared) {
             let system = component.component;

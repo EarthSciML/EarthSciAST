@@ -115,7 +115,13 @@ from .esm_types import (
     _sum_entries,
 )
 from .ic_migration import check_ic_arguments, migrate_initialization_equations
-from .json_walk import ExpressionTemplateError, decode_document, expand_ref_env, read_ref_text
+from .json_walk import (
+    ExpressionTemplateError,
+    decode_document,
+    expand_ref_env,
+    pointer_token,
+    read_ref_text,
+)
 from .mount_lift import LIFT_OVER_KEY, MountLiftError, lift_component, read_lift_axes
 from .precision import _omitted_precision
 
@@ -165,8 +171,7 @@ def _check_lift_edge_schema(doc: Any) -> None:
         for name, component in entries.items():
             if not isinstance(component, dict):
                 continue
-            key = name.replace("~", "~0").replace("/", "~1")
-            pointer = f"{path}/{key}"
+            pointer = f"{path}/{pointer_token(name)}"
             if _is_ref_entry(component) and LIFT_OVER_KEY in component:
                 try:
                     read_lift_axes(component[LIFT_OVER_KEY], pointer)
@@ -2624,7 +2629,10 @@ def _merge_subsystem_index_sets(
     importer."""
     if not isinstance(loaded_index_sets, dict):
         return
-    from .lower_expression_templates import ExpressionTemplateError
+    from .lower_expression_templates import (
+        ExpressionTemplateError,
+        reject_negative_index_set_sizes,
+    )
     from .template_imports import fold_mount_contribution
 
     for n, decl in loaded_index_sets.items():
@@ -2634,6 +2642,7 @@ def _merge_subsystem_index_sets(
         # comparing, or two identical declarations collide (issue #198) and a
         # contribution the leaf could not size is published still symbolic.
         decl = fold_mount_contribution(decl, root_env or {})
+        reject_negative_index_set_sizes({n: decl})
         if n in registry:
             if not _index_set_deep_equal(registry[n], decl):
                 raise ExpressionTemplateError(
@@ -2795,7 +2804,9 @@ def _resolve_subsystems_generic(
             # leaf) carry it with their code; an error raised deeper inside the
             # leaf keeps its own code and pointer.
             kind = "reaction_systems" if isinstance(component, ReactionSystem) else "models"
-            mount_pointer = f"/{kind}/{component.name}/subsystems/{sub_name}"
+            mount_pointer = (
+                f"/{kind}/{pointer_token(component.name)}/subsystems/{pointer_token(sub_name)}"
+            )
             try:
                 ref_data, new_base, leaf_env, forward, templates = _load_ref_data(
                     ref_str,
@@ -3379,7 +3390,7 @@ def _resolve_toplevel_mount(
     """
     ref_str = edge["ref"]
     where = f"top-level {form.noun} ref '{ref_str}'"
-    pointer = f"/{form.block}/{name}"
+    pointer = f"/{form.block}/{pointer_token(name)}"
 
     # Circular reference detection. Seed the chain with this ref so a
     # subsystem inside the referenced file that points back is caught.
@@ -4146,7 +4157,7 @@ def _find_op(node: object, op: str, at: str = "") -> str | None:
         if node.get("op") == op:
             return at
         for key, child in node.items():
-            hit = _find_op(child, op, f"{at}/{key}")
+            hit = _find_op(child, op, f"{at}/{pointer_token(key)}")
             if hit is not None:
                 return hit
     elif isinstance(node, list):
@@ -4169,7 +4180,7 @@ def _find_special_function(node: object, at: str = "") -> tuple[str, str] | None
         if isinstance(op, str) and op in SPECIAL_FUNCTION_OPS:
             return at, op
         for key, child in node.items():
-            hit = _find_special_function(child, f"{at}/{key}")
+            hit = _find_special_function(child, f"{at}/{pointer_token(key)}")
             if hit is not None:
                 return hit
     elif isinstance(node, list):
@@ -4214,11 +4225,6 @@ class EsmDeprecationWarning(UserWarning):
     """
 
 
-def _pointer_token(name: object) -> str:
-    """One JSON-Pointer reference token (RFC 6901 escaping)."""
-    return str(name).replace("~", "~0").replace("/", "~1")
-
-
 def deprecated_records_per_sample_sites(file: EsmFile) -> list[str]:
     """The JSON pointers at which a loaded document writes the deprecated
     ``records_per_sample`` (esm-spec §8.3, §8.5.1; removed at esm 3.0.0),
@@ -4234,7 +4240,7 @@ def deprecated_records_per_sample_sites(file: EsmFile) -> list[str]:
     for sname, source in (file.data_sources or {}).items():
         temporal = getattr(source, "temporal", None)
         if temporal is not None and getattr(temporal, "records_per_sample", None) is not None:
-            sites.append(f"/data_sources/{_pointer_token(sname)}/temporal/records_per_sample")
+            sites.append(f"/data_sources/{pointer_token(sname)}/temporal/records_per_sample")
 
     def walk(model: Any, pointer: str) -> None:
         if isinstance(model, ReactionSystem):
@@ -4256,16 +4262,16 @@ def deprecated_records_per_sample_sites(file: EsmFile) -> list[str]:
                 binding = getattr(rule, "from_source", None)
                 if binding is not None and getattr(binding, "records_per_sample", None) is not None:
                     sites.append(
-                        f"{pointer}/{section}/{_pointer_token(vname)}/update{suffix}"
+                        f"{pointer}/{section}/{pointer_token(vname)}/update{suffix}"
                         "/from/records_per_sample"
                     )
         for sub_name, sub in (getattr(model, "subsystems", None) or {}).items():
-            walk(sub, f"{pointer}/subsystems/{_pointer_token(sub_name)}")
+            walk(sub, f"{pointer}/subsystems/{pointer_token(sub_name)}")
 
     for mname, model in (file.models or {}).items():
-        walk(model, f"/models/{_pointer_token(mname)}")
+        walk(model, f"/models/{pointer_token(mname)}")
     for rname, rs in (file.reaction_systems or {}).items():
-        walk(rs, f"/reaction_systems/{_pointer_token(rname)}")
+        walk(rs, f"/reaction_systems/{pointer_token(rname)}")
     return sorted(sites)
 
 
@@ -4314,7 +4320,7 @@ def _find_removed(node: object, at: str = "") -> tuple[str, str, str] | None:
         if "function_tables" in node:
             return ("field", "function_tables", f"{at}/function_tables")
         for key, child in node.items():
-            hit = _find_removed(child, f"{at}/{key}")
+            hit = _find_removed(child, f"{at}/{pointer_token(key)}")
             if hit is not None:
                 return hit
     elif isinstance(node, list):
@@ -4430,7 +4436,7 @@ def _old_spellings_walk(
         if not namemap:
             for old, new in _DEPRECATED_FIELDS:
                 if _rename_field_inplace(node, old, new):
-                    fsites.append(f"{at}/{_pointer_token(new)} ({old})")
+                    fsites.append(f"{at}/{pointer_token(new)} ({old})")
             op = node.get("op")
             if isinstance(op, str):
                 if op == _OLD_APPLY_OP:
@@ -4458,7 +4464,7 @@ def _old_spellings_walk(
             if not isinstance(v, (dict, list)):
                 continue
             ks = str(k)
-            here = f"{at}/{_pointer_token(ks)}"
+            here = f"{at}/{pointer_token(ks)}"
             if not namemap and ks == "operators" and isinstance(v, dict):
                 # A definition block: each entry's own params decide a `D` whose
                 # `wrt` names one of them (decided per instance, §9.6.4 rule 3).
@@ -4473,7 +4479,7 @@ def _old_spellings_walk(
                     )
                     _old_spellings_walk(
                         dv,
-                        f"{here}/{_pointer_token(dn)}",
+                        f"{here}/{pointer_token(dn)}",
                         False,
                         P,
                         name_maps,
@@ -4619,7 +4625,7 @@ def _rewrite_deprecated(node: object, at: str, sites: list[str]) -> None:
             node["fn"] = "-"
             sites.append(f"{at} (broadcast fn neg)")
         for key, child in node.items():
-            _rewrite_deprecated(child, f"{at}/{_pointer_token(key)}", sites)
+            _rewrite_deprecated(child, f"{at}/{pointer_token(key)}", sites)
     elif isinstance(node, list):
         for i, child in enumerate(node):
             _rewrite_deprecated(child, f"{at}/{i}", sites)
@@ -4659,7 +4665,7 @@ def _pde_system_kind_sites(models: object, at: str, sites: list[str]) -> None:
     for name, model in models.items():
         if not isinstance(model, dict):
             continue
-        here = f"{at}/{_pointer_token(name)}"
+        here = f"{at}/{pointer_token(name)}"
         if model.get("system_kind") == "pde":
             sites.append(f"{here}/system_kind")
         _pde_system_kind_sites(model.get("subsystems"), f"{here}/subsystems", sites)

@@ -69,6 +69,11 @@ against a reshaped row, and a `concat` whose joined-axis subscript is literal.
 Every source value is distinct, so a wrong axis order, element order or operand
 reads a different number.
 
+`fixtures/empty_index_set.esm` is authored here: states, elementwise results and
+a transpose over an index set of size 0 have no cells, a reduction over it is the
+identity of its operation, and a state laid out after the empty ones keeps its
+own values.
+
 `fixtures/computed_array_argument.esm` is also authored here: a definition's
 array parameter bound to a COMPUTED array — a `makearray` whose interior region is
 an array-valued application (face fluxes, zero at both walls), and an

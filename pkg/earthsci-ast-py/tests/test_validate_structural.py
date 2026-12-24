@@ -1635,6 +1635,8 @@ class TestReferencesInsideAComponent:
             "scoped_ref_local_head_no_fallback_nested.esm",
             "undefined_variable_in_subsystem.esm",
             "undefined_variable_parent_name_in_subsystem.esm",
+            "undefined_names_in_reaction_subsystem.esm",
+            "unresolved_scoped_ref_in_reaction_rate.esm",
         ],
     )
     def test_a_subsystem_equation_is_read_in_its_own_scope(self, fixture):
@@ -2515,3 +2517,50 @@ class TestTemplateLibraryRoundTrip:
             (e.code, e.path) for e in result.structural_errors + result.schema_errors
         ]
         assert json.loads(to_json(load_string(emitted))) == json.loads(emitted)
+
+
+@pytest.mark.parametrize(
+    "rhs",
+    [
+        {"op": "f", "args": ["s"]},
+        {"op": "apply_operator", "args": [], "name": "f", "bindings": {"p": "s"}},
+    ],
+    ids=["by_name", "by_reference"],
+)
+@pytest.mark.parametrize(("symbol", "codes"), [("k", []), ("m", ["undefined_variable"])])
+def test_shifted_subscript_of_a_called_definition(rhs, symbol, codes):
+    """``w[k+1] ~ f(s)`` takes ``k`` from the ``faq`` in the body of ``f``."""
+    document = {
+        "esm": "2.7.0",
+        "metadata": {"name": "called_definition"},
+        "index_sets": {"cell": {"kind": "interval", "size": 3}},
+        "models": {
+            "M": {
+                "variables": {
+                    "w": {"type": "unknown", "units": "1", "shape": ["cell"]},
+                    "s": {"type": "parameter", "units": "1", "default": 2},
+                },
+                "operators": {
+                    "f": {
+                        "defines": "f",
+                        "params": ["p"],
+                        "body": {
+                            "op": "faq",
+                            "args": [],
+                            "output_idx": [symbol],
+                            "ranges": {symbol: [1, 2]},
+                            "expr": {"op": "*", "args": ["p", symbol]},
+                        },
+                    }
+                },
+                "equations": [
+                    {
+                        "lhs": {"op": "index", "args": ["w", {"op": "+", "args": ["k", 1]}]},
+                        "rhs": rhs,
+                    }
+                ],
+            }
+        },
+    }
+    result = validate_text(json.dumps(document))
+    assert [error.code for error in result.structural_errors] == codes

@@ -1,0 +1,151 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "description": "Folds of a quotient under floor at the edges of the signed 64-bit subscript range (esm-libraries-spec \u00a72.5.14, \"Simplification\").",
+    "license": "MIT",
+    "name": "SimplificationRoundedRange",
+    "tags": [
+      "conformance",
+      "simplification"
+    ]
+  },
+  "models": {
+    "M": {
+      "equations": [
+        {
+          "lhs": "top_in_range",
+          "rhs": {
+            "args": [
+              9.223372036854775e+18
+            ],
+            "op": "floor"
+          }
+        },
+        {
+          "lhs": "top_out_of_range_kept",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  9.223372036854776e+18,
+                  1
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "floor"
+          }
+        },
+        {
+          "lhs": "bottom_in_range",
+          "rhs": {
+            "args": [
+              -9.223372036854776e+18
+            ],
+            "op": "floor"
+          }
+        },
+        {
+          "lhs": "bottom_out_of_range_kept",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  -9.223372036854778e+18,
+                  1
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "floor"
+          }
+        },
+        {
+          "lhs": "result_out_of_range_kept",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  -9.223372036854776e+18,
+                  -1
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "floor"
+          }
+        },
+        {
+          "lhs": "operand_out_of_range_kept",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  1.8446744073709552e+19,
+                  4
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "floor"
+          }
+        },
+        {
+          "lhs": "int_not_binary64_kept",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  4611686018427387907,
+                  2
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "floor"
+          }
+        }
+      ],
+      "variables": {
+        "bottom_in_range": {
+          "description": "floor(-2^63 / 1) folds: -2^63 is the smallest signed 64-bit integer.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "bottom_out_of_range_kept": {
+          "description": "floor((-2^63 - 2048) / 1), the nearest double below -2^63, is kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "int_not_binary64_kept": {
+          "description": "floor((2^62 + 3) / 2) is kept: binary64 division would give the in-range result 2^61, but the exact rounded quotient is 2^61 + 1.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "operand_out_of_range_kept": {
+          "description": "floor(2^64 / 4) is kept: the quotient 2^62 is in range but the operand 2^64 is not.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "result_out_of_range_kept": {
+          "description": "floor(-2^63 / -1) is kept: its operands are in range but the quotient 2^63 is not.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "top_in_range": {
+          "description": "floor((2^63 - 1024) / 1), the largest double below 2^63, folds: operand and result are in signed 64-bit range.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "top_out_of_range_kept": {
+          "description": "floor(2^63 / 1) is kept: 2^63 is outside signed 64-bit range.",
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}

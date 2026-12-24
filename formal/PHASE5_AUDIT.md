@@ -77,10 +77,10 @@ are refused, `unsupported_construct` or `unlowered_operator`, never written.
 
 `.github/workflows/formal.yml` scores the model, through `esm-lean`, on:
 
-- `scripts/run-lean-flatten-conformance.py`: 62 of the 78 shared cases of
-  `tests/conformance/flatten/cases.json` and its 25 refusals, 8 of the 9
+- `scripts/run-lean-flatten-conformance.py`: 122 of the 141 shared cases of
+  `tests/conformance/flatten/cases.json` and its 34 refusals, 9 of the 10
   `tests/conformance/flatten_wire` goldens, the mount, data-source and
-  observed-cycle checks, 50 documents of `tests/invalid` whose expected code
+  observed-cycle checks, 52 documents of `tests/invalid` whose expected code
   the flattener reaches, and focused checks for coupling, region covers, join
   names, index-set diagnostics and scoped initialization. The runner lists each
   case it does not score with its reason and the code Lean refuses it with, and
@@ -101,9 +101,10 @@ are refused, `unsupported_construct` or `unlowered_operator`, never written.
 
 Not scored against Lean: `mount_element_type` (Lean matches all 15 `loads` and
 3 `load_errors` by probe, but no script compares them), `term_provenance`
-beyond the shared cases the flatten runner scores, and the 16 shared flatten
-cases it lists: nine keep an operator no definition lowers (`grad`, `integral`),
-five carry events, one carries `guesses` and one a registered update handler.
+beyond the shared cases the flatten runner scores, and the 19 shared flatten
+cases it lists: eleven keep an operator no definition lowers (`grad`, `integral`),
+five carry events, one carries `guesses`, one a registered update handler and one
+a `couple` equation written element by element.
 
 ## Status groups
 
@@ -148,7 +149,7 @@ variables in the flattener, the cadence partition, the build-time initialization
 | `conf.5.15.1.ambiguous-key-carries-candidates` | An ambiguous override key carries every candidate and is distinguishable from unknown. | 3 | `Adapter/Static.lean` `environment` resolves a key only as a local parameter name or `<Model>.`-prefixed; there is no ambiguous class (single model, no subsystems in static mode). Unknown keys are "unknown parameter override …". |
 | `conf.5.18.2b.mount-element-type-round-trips` | Written per-variable `element_type` fields survive load → emit. | 1 | `esm-lean canon` is a field-preserving JSON emit (`Adapter/Doc.lean`); `doc-corpus.py` round-trips every corpus file through Markdown and Typst back to that canonical form, which includes the authored `element_type` fields of `tests/conformance/mount_element_type/*.esm` (checked: `canon leaf_f32.esm` keeps `"element_type":"Float32"`). The JSON emit's own identity on these fields is not separately asserted. |
 | `conf.5.18.2b.mount-writes-element-type` | Mount splicing writes a leaf's `element_type` onto exactly the variables that declare none, when it differs from the mounter's precision, through nested mounts. | 1 | `SubsystemMounts.carryPrecision` / `loadNode` (`Adapter/SubsystemMounts.lean`), `rootPrecision` for pre-2.4 roots, `element_type_uncarried` for reaction systems; the refusal now says the mounting document's precision and the `domain.element_type` remedy. Scored: `formal/scripts/test_mount_element_type.py` (all 15 `loads` entries, all 3 `load_errors` with their codes and the `load_error_contains` text). |
-| `conf.5.19.5.cycle-handling-unweakened` | Only a recurrence candidate's self-edge is dropped; multi-variable observed cycles are still rejected, never with a recurrence code. | 1 | Holds because the model admits no recurrence at all (PHASE3_AUDIT conf.5.19.*: every self-read is `observed_cycle`). Multi-variable cycles: `Adapter/Flatten.lean` `checkObservedCycles`/`visitObserved` (scored: `check_observed_cycles` in `run-lean-flatten-conformance.py`, `observed_cycle` "M.p → M.x → M.p" and `circular_dependency`); `Adapter/Static.lean` `resolve` (`observed_cycle`). No recurrence code exists in the model. |
+| `conf.5.19.5.cycle-handling-unweakened` | Only a recurrence candidate's self-edge is dropped; multi-variable observed cycles are still rejected, never with a recurrence code. | 1 | `Esm/Expr/Recurrence/Admission.lean` `analyse` hands a self-edge or component to the recurrence check only when it is a candidate; every other cycle is `observed_cycle` (`P-recurrence-cycle-gated-on-candidacy`). Scored: `formal/scripts/test_recurrences.py` (four `tests/invalid` cycles, scalar `x ~ x + 1`, bare `s ~ s + 1`). The flattener has its own check, `Adapter/Flatten.lean` `checkObservedCycles`/`visitObserved` (scored: `check_observed_cycles` in `run-lean-flatten-conformance.py`), and gives no recurrence code. |
 | `conf.5.21.3.explicit-zero-stops-fallthrough` | Per-field tolerance resolution: a 0 bound stops the fallthrough; only absent/null falls through. | 3 | Not modelled: the Lean static adapter returns values only; tolerances are resolved by the Python harness (`run-inline-tests-conformance.py` `authored_assertions`), not by the model. |
 | `conf.5.25.3.order-independence` | Permuting a component's `tests` does not change any actual or which assertions are reported. | 2 | `Static.evalRequest` looks each test up by `id` and evaluates each assertion independently (`Adapter/Static.lean`), so order cannot matter. No scored permutation check. |
 | `conf.5.27.1.asserted-component-declares` | An assertion's variable resolves only to an observed the asserted component declares. | 2 | `Static.evaluateRequests` builds the model from `models.<name>` only and `localName` strips only that component's own prefix, so a sibling's field is never found (fails with an unbound-name error). Not scored (`scoped_assertion_variable` tier not run against Lean). |

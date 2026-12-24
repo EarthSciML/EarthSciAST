@@ -1,0 +1,51 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "IndexSetSizeUndeclaredMetaparameter",
+    "description": "The size of `x` is `G - 3`, and no metaparameter `G` is declared. A root document has no enclosing scope that could close it, so the load is refused with `metaparameter_unbound` (esm-spec §9.7.6, §9.6.6), though the document has no operators, imports or metaparameters of its own.",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "invalid",
+      "index_sets",
+      "metaparameters"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": {
+        "op": "-",
+        "args": [
+          "G",
+          3
+        ]
+      }
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  }
+}

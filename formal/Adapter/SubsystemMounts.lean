@@ -521,7 +521,10 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
       registries := nextRegistries
       updates := updates ++ mounted
     resolved := updateEntries resolved key components
-  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes.entries values (strict := target.isNone))
+  -- A mount leaves an axis it cannot size to its host; a root operator library is
+  -- generic, so its sizes stay open (§9.7.6).
+  let strict := target.isNone && (get closed "operators").isNone
+  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes.entries values strict)
   let hasAxes := (get resolved "index_sets").isSome || !folded.isEmpty
   resolved := updateEntries resolved "data_sources" registries.sources.entries
   let withAxes := updateEntries resolved "index_sets" (appendVisible folded inheritedAxes)

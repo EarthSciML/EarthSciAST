@@ -181,6 +181,8 @@ var transformingFixtures = map[string]string{
 	// Metaparameter close+fold (esm-spec §9.7.1): symbolic extents such as
 	// `"size": "N"` are folded to their integer values at load.
 	"data_sources_ingest_and_select.esm":    "metaparameter folding (N_REC/N_POP/N_SRC -> integers)",
+	"index_set_size_zero_folded.esm":        "metaparameter folding (N -> integer)",
+	"index_set_size_open_library.esm":       "metaparameter folding (N -> integer)",
 	"makearray_empty_region_min_extent.esm": "metaparameter folding (N -> integer)",
 	"template_import_lib.esm":               "metaparameter folding (N -> integer)",
 	"template_import_faq_axis_lib.esm":      "metaparameter folding (NLEV -> integer)",

@@ -2305,6 +2305,35 @@ fn a_subsystem_reference_it_does_not_declare_is_refused() {
     }
 }
 
+/// A reaction system's references are read as a model's are, at every depth
+/// (esm-spec §4.6, §4.9.5): a rate that reads its own subsystem flattens, and
+/// a name that resolves nowhere is refused with the code validate gives it.
+#[test]
+fn a_reaction_system_reference_is_resolved_as_a_models_is() {
+    let load = |rel: &str| {
+        earthsci_ast::load_path(common::repo_tests_dir().join(rel))
+            .unwrap_or_else(|e| panic!("{rel} loads: {e}"))
+    };
+    let flat = flatten(&load("valid/reaction_rate_reads_subsystem.esm")).expect("flattens");
+    assert_eq!(flat.equations.len(), 4);
+    for (fixture, code, path) in [
+        (
+            "undefined_names_in_reaction_subsystem.esm",
+            "undefined_parameter",
+            "/reaction_systems/Chem/subsystems/Slow/reactions/0/rate",
+        ),
+        (
+            "unresolved_scoped_ref_in_reaction_rate.esm",
+            "unresolved_scoped_ref",
+            "/reaction_systems/Chem/reactions/0/rate",
+        ),
+    ] {
+        let err = flatten(&load(&format!("invalid/{fixture}"))).expect_err(fixture);
+        assert_eq!(err.code(), Some(code), "{fixture}: {err}");
+        assert!(err.to_string().contains(path), "{fixture}: {err}");
+    }
+}
+
 #[test]
 fn couple_replacement_refuses_a_target_read_only_by_an_implicit_join() {
     let join = json!({

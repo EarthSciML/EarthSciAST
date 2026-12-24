@@ -408,6 +408,243 @@ function _rrc_selection_ok(c, prob, full_selections)
     return
 end
 
+# ---- element reads ----
+
+# The program of case `c`, its array parameters as forcing slots, so that a
+# test can change them.
+function _rrc_reads_op(c; metaparameters = get(c, :metaparameters, (;)))
+    prob = RRC.esm_problem(
+        joinpath(_RRC_DIR, String(c.document)), (0.0, 1.0);
+        metaparameters = Dict{String, Int}(String(k) => Int(v) for (k, v) in pairs(metaparameters)),
+        compiler = :native, program_build = true, runtime_array_parameters = true
+    )
+    prog = RRC.rhs_program(prob)
+    haskey(c, :selection) || return RRC.select(prog; writes = :all, terms = :all), prob.p
+    op = RRC.select(
+        prog; writes = _rrc_writes(c.selection.writes), terms = _rrc_terms(c.selection.terms)
+    )
+    return op, prob.p
+end
+
+# Whole-domain inputs a test can change elements of: per state and array
+# parameter, its elements in column-major order.
+struct _RRCInputs
+    op::Any
+    p::Any
+    ws::Any
+    extents::Dict{String, Vector{Int}}
+    where_::Dict{String, Tuple{Symbol, Int}}      # (:u | :aux, base) or (:forcing, slot)
+end
+
+function _RRCInputs(op, p)
+    L = RRC.tile_layout(op)
+    extents = _rrc_extents(op)
+    where_ = Dict{String, Tuple{Symbol, Int}}()
+    foreach(b -> where_[b.name] = (:u, b.base), L.u)
+    foreach(b -> where_[b.name] = (:aux, b.base), L.aux)
+    for (k, s) in enumerate(RRC.forcing_slots(op))
+        isempty(s.shape) && continue
+        extents[s.name] = s.shape
+        where_[s.name] = (:forcing, k)
+    end
+    return _RRCInputs(op, p, RRC.rhs_workspace(op), extents, where_)
+end
+
+# The generated state of trial `seed` (0: the manifest's).
+function _rrc_trial(x::_RRCInputs, seed)
+    L = RRC.tile_layout(x.op)
+    u, aux = zeros(L.n_u), zeros(L.n_aux)
+    for (blocks, buf) in ((L.u, u), (L.aux, aux)), b in blocks
+        hash = _rrc_fnv1a32(b.name)
+        for k in 1:prod(x.extents[b.name]; init = 1)
+            buf[b.base + k - 1] = 0.5 + _rrc_h(hash, k + 1000 * seed)
+        end
+    end
+    fs = RRC.default_forcing_set(x.op)
+    return (; u, aux, forcing = Dict(k => copy(b) for (k, b) in enumerate(fs.bufs)))
+end
+
+function _rrc_change!(f, x::_RRCInputs, v, name, at)
+    kind, base = x.where_[name]
+    buf = kind === :forcing ? v.forcing[base] : getfield(v, kind)
+    off = kind === :forcing ? 0 : base - 1
+    for k in at
+        buf[off + k] = f(buf[off + k])
+    end
+    return v
+end
+
+function _rrc_rhs(x::_RRCInputs, v)
+    fs = RRC.default_forcing_set(x.op)
+    isempty(v.forcing) || (fs = RRC.forcing_set(x.op, [v.forcing[k] for k in 1:length(v.forcing)]))
+    du = fill(NaN, RRC.tile_layout(x.op).n_u)
+    RRC.rhs!(du, x.op, x.ws, v.u, v.aux, x.p, 0.0, fs)
+    return du
+end
+
+_rrc_only_output(r, output) = RRC.ElementReads(
+    filter(e -> e.output == output, r.reads), r.evaluations, r.output_sets,
+    r.output_extents, r.extents
+)
+
+# The report's elements at one cell, listed out, with whether they are exact.
+function _rrc_listed(r, x::_RRCInputs, sets, cell)
+    got = RRC.reads_at_cells(r, sets, reshape(Int32.(collect(Int, cell)), length(sets), 1))
+    return Dict(
+        n => (something(e.at, 1:prod(x.extents[n]; init = 1)), e.exact) for (n, e) in got
+    )
+end
+
+function _rrc_element_reads(c)
+    op, p = _rrc_reads_op(c)
+    x = _RRCInputs(op, p)
+    output = String(c.output)
+    report = _rrc_only_output(RRC.element_reads(op), output)
+    sets = String[String(s) for s in c.sets]
+    b = only(b for b in RRC.tile_layout(op).u if b.name == output)
+    trials = [_rrc_trial(x, seed) for seed in 0:5]
+    base = [_rrc_rhs(x, v) for v in trials]
+    all_exact = true
+    for want in c.cells
+        cell = Int.(collect(want.cell))
+        got = _rrc_listed(report, x, sets, cell)
+        expected = Dict{String, Vector{Int}}()
+        for (n, at) in pairs(want.reads)
+            n = String(n)
+            L = LinearIndices(Tuple(x.extents[n]))
+            ks = at == "every" ? collect(1:length(L)) :
+                sort!(Int[isempty(g) ? 1 : L[Int.(collect(g))...] for g in at])
+            isempty(ks) || (expected[n] = ks)
+        end
+        @test Dict(n => collect(at) for (n, (at, _)) in got) == expected
+        # Where the elements are exactly those read, each one matters: a
+        # change of it changes the output in one of a few trial states.
+        slot = RRC._tile_slot(b, Tuple(cell))
+        for (n, (at, exact)) in got
+            all_exact &= exact
+            exact || continue
+            for k in at
+                @test any(eachindex(trials)) do s
+                    v = _rrc_change!(z -> z + 0.3125, x, deepcopy(trials[s]), n, k)
+                    _rrc_bits(_rrc_rhs(x, v)[slot]) != _rrc_bits(base[s][slot])
+                end
+            end
+        end
+    end
+    @test all_exact == c.exact
+    return
+end
+
+# Every element of every output: with every state element and every array
+# parameter element the report does not list set to NaN, the output keeps its
+# bits.
+function _rrc_unread_elements_do_not_matter(op, p, report)
+    x = _RRCInputs(op, p)
+    base = _rrc_trial(x, 0)
+    G = _rrc_rhs(x, base)
+    checked = 0
+    for b in RRC.tile_layout(op).u
+        own = _rrc_only_output(report, b.name)
+        for g in CartesianIndices(Tuple(b.storage))
+            read = _rrc_listed(own, x, b.sets, Tuple(g))
+            v = deepcopy(base)
+            for (n, ext) in x.extents
+                have = haskey(read, n) ? Set(read[n][1]) : Set{Int}()
+                _rrc_change!(_ -> NaN, x, v, n, (k for k in 1:prod(ext; init = 1) if !(k in have)))
+            end
+            slot = isempty(b.storage) ? b.base : RRC._tile_slot(b, Tuple(g))
+            same = _rrc_bits(_rrc_rhs(x, v)[slot]) == _rrc_bits(G[slot])
+            same || @info "an unlisted element is read" output = b.name cell = Tuple(g) read
+            @test same
+            checked += 1
+        end
+    end
+    return checked
+end
+
+# How far `r` reaches along each cut or face set, as `halo` reports it.
+function _rrc_reach(r, op, dec)
+    m = RRC._axis_model(op, dec)
+    sets = Dict(
+        b.name => b.sets for b in vcat(RRC.tile_layout(op).u, RRC.tile_layout(op).aux)
+    )
+    out = Dict{Tuple{String, String}, Tuple{Int, Int}}()
+    for e in r.reads
+        e.kind === :state || continue
+        for (d, s) in enumerate(sets[e.variable])
+            haskey(m.cut, s) || continue
+            axis = m.cut[s][1]
+            lo, hi = get(out, (e.variable, s), (0, 0))
+            o = findfirst(t -> haskey(m.cut, t) && m.cut[t][1] == axis, sets[e.output])
+            if o !== nothing
+                a = e.axes[d]
+                @test a.kind !== :every
+                deltas = if a.kind === :runs
+                    @test a.axis == o
+                    [(q.kind === :offset ? q.at : q.at - x) for q in a.runs for x in q.lo:q.hi]
+                else
+                    [g - x for xs in e.cells[o] for x in xs for gs in a.ranges for g in gs]
+                end
+                for k in deltas
+                    k = RRC._wrap_offset(m, axis, k)
+                    lo, hi = max(lo, -k), max(hi, k)
+                end
+            end
+            out[(e.variable, s)] = (lo, hi)
+        end
+    end
+    return out
+end
+
+# Every program of the suite, whatever its cases are about: the element-read
+# report never refuses, an element it does not list never matters, and it
+# reaches as far as `halo` says wherever `halo` gives an answer.
+function _rrc_element_reads_of_every_case(cases)
+    seen = Set{Any}()
+    checked = halos = 0
+    for c in cases
+        String(c.kind) in ("selection_error", "element_reads_cost") && continue
+        key = Tuple(
+            JSON3.write(get(c, k, nothing))
+                for k in (:document, :metaparameters, :selection, :decomposition)
+        )
+        key in seen && continue
+        push!(seen, key)
+        @testset "$(c.id)" begin
+            op, p = _rrc_reads_op(c)
+            report = RRC.element_reads(op)
+            checked += _rrc_unread_elements_do_not_matter(op, p, report)
+            if haskey(c, :decomposition) && String(c.kind) != "halo_error"
+                dec = _rrc_dec(c.decomposition)
+                h = try
+                    RRC.halo(op, dec)
+                catch err
+                    err isa RRC.EarthSciASTError || rethrow()
+                    nothing
+                end
+                if h !== nothing
+                    @test _rrc_reach(report, op, dec) == h
+                    halos += 1
+                end
+            end
+        end
+    end
+    @info "element reads of every case" checked halos
+    return
+end
+
+# The subscript evaluations of the report follow the lengths of the axes,
+# whatever the number of cells: each grid takes `work` times the first's.
+function _rrc_element_reads_cost(c)
+    counts = map(c.grids) do g
+        op, _ = _rrc_reads_op(c; metaparameters = (; NX = g.NX, NY = g.NY))
+        RRC.element_reads(op).evaluations
+    end
+    @test first(counts) > 0
+    @test counts == [first(counts) * Int(g.work) for g in c.grids]
+    return
+end
+
 @testset "range_restricted_rhs conformance (§5.50)" begin
     manifest = JSON3.read(read(joinpath(_RRC_DIR, "manifest.json"), String))
     @test manifest.compiler == "native"
@@ -456,6 +693,10 @@ end
                 _rrc_selection_ok(c, prob, full_selections)
             elseif k == "lanes"
                 _rrc_lanes(c, prob, full_selections)
+            elseif k == "element_reads"
+                _rrc_element_reads(c)
+            elseif k == "element_reads_cost"
+                _rrc_element_reads_cost(c)
             elseif k == "lanes_error"
                 op = _rrc_op(c, prob, full_selections)
                 _rrc_expect_error(c) do
@@ -465,6 +706,11 @@ end
                 @test k == "a case kind this binding recognizes"
             end
         end
+    end
+    @testset "element reads of every case" begin
+        _rrc_element_reads_of_every_case(
+            [c for c in manifest.cases if pick === nothing || String(c.id) in pick]
+        )
     end
     if pick === nothing || "observed_chain" in pick
         @testset "observed chain uses a cached full selection" begin

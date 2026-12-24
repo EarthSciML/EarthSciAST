@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::json_visit::pointer_token;
 use crate::structural::{LoadTimeExtents, independent_variable, message_name};
 use crate::types::HasSubsystems;
 use crate::validate::{StructuralError, StructuralErrorCode};
@@ -115,11 +116,6 @@ fn strip_element_suffix(name: &str) -> (&str, bool) {
         return (&name[..open], true);
     }
     (name, false)
-}
-
-/// Escape one JSON Pointer reference token (RFC 6901).
-pub(crate) fn pointer_token(key: &str) -> String {
-    key.replace('~', "~0").replace('/', "~1")
 }
 
 /// The document's declared names qualified as a flatten qualifies them
@@ -237,7 +233,7 @@ pub(crate) fn validate_inline_tests(esm_file: &EsmFile, errors: &mut Vec<Structu
             let tests = model.tests.as_deref().unwrap_or(&[]);
             check_tests(
                 tests,
-                &format!("/models/{name}"),
+                &format!("/models/{}", pointer_token(name)),
                 esm_file,
                 name,
                 &shapes,
@@ -259,7 +255,7 @@ pub(crate) fn validate_inline_tests(esm_file: &EsmFile, errors: &mut Vec<Structu
             let tests = rs.tests.as_deref().unwrap_or(&[]);
             check_tests(
                 tests,
-                &format!("/reaction_systems/{name}"),
+                &format!("/reaction_systems/{}", pointer_token(name)),
                 esm_file,
                 name,
                 &shapes,

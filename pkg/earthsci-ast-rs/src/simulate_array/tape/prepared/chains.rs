@@ -43,8 +43,20 @@ pub(in crate::simulate_array::tape) struct CompactPlan {
     pub(in crate::simulate_array::tape) mask: SlotId,
     /// The gather's position table.
     pub(in crate::simulate_array::tape) table: u32,
-    /// The product's other operand, when it is a tuple slot.
-    pub(in crate::simulate_array::tape) w: Option<SlotId>,
+    /// The product's other operand, when it is a tuple slot or a constant
+    /// tuple payload.
+    pub(in crate::simulate_array::tape) w: Option<SrcRef>,
+}
+
+impl CompactPlan {
+    /// The weight's slot, when a slot holds it (a constant payload never
+    /// changes, so nothing refreshes on it).
+    pub(in crate::simulate_array::tape) fn w_slot(&self) -> Option<SlotId> {
+        match self.w {
+            Some(SrcRef::Slot(s)) => Some(s),
+            _ => None,
+        }
+    }
 }
 
 /// How a slot is addressed by the chain's workers.
@@ -143,7 +155,8 @@ fn compact_plan(prog: &TapeProgram, ch: &SegChain, per_call: &[bool]) -> Option<
     let w = match w {
         Operand::Lit(_) | Operand::Param(_) | Operand::Time => None,
         Operand::Slot(s) if prog.tables.slots[*s as usize].scalar => None,
-        Operand::Slot(s) if !per_call[*s as usize] => Some(*s),
+        Operand::Slot(s) if !per_call[*s as usize] => Some(SrcRef::Slot(*s)),
+        Operand::Const(d) => Some(SrcRef::Const(*d)),
         _ => return None,
     };
     Some(CompactPlan {
@@ -275,6 +288,8 @@ fn tuple_instr(prog: &TapeProgram, ins: &Instr, n_pairs: usize, t: &mut Touches)
             let sh = &prog.state_vars[*ix as usize].shape;
             sh.is_empty() || sh[..] == [n_pairs]
         }
+        // Read in place, never written: nothing for the workers to share.
+        Operand::Const(d) => prog.tables.const_data[*d as usize].shape[..] == [n_pairs],
         Operand::Slot(s) if prog.tables.slots[*s as usize].scalar => {
             t.push((*s, Class::Any, false));
             true
@@ -289,7 +304,7 @@ fn tuple_instr(prog: &TapeProgram, ins: &Instr, n_pairs: usize, t: &mut Touches)
         Instr::TableGather { src, out, .. } => {
             match src {
                 SrcRef::Slot(s) => t.push((*s, Class::Any, false)),
-                SrcRef::State(_) => {}
+                SrcRef::State(_) | SrcRef::Const(_) => {}
             }
             *out
         }
@@ -362,7 +377,7 @@ fn cell_group(fs: &FusedSpec, n_out: usize, t: &mut Touches) -> bool {
 fn disjoint(prog: &TapeProgram, slot_off: &[usize], touches: &Touches) -> bool {
     let range = |s: SlotId| {
         let off = slot_off[s as usize];
-        (off != usize::MAX).then(|| (off, off + prog.tables.slots[s as usize].elems().max(1)))
+        (off != usize::MAX).then(|| (off, off + prog.tables.slots[s as usize].elems()))
     };
     for (i, &(s, cs, ws)) in touches.iter().enumerate() {
         let Some((a0, a1)) = range(s) else { continue };

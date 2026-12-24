@@ -5355,7 +5355,7 @@ pub(super) fn eval_faq(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         .map(|(lo, hi)| (hi - lo + 1) as usize)
         .collect();
     let origin: DimI = ranges.iter().map(|(lo, _)| *lo).collect();
-    let total = shape.iter().copied().product::<usize>().max(1);
+    let total = shape.iter().copied().product::<usize>();
 
     // ---- Forward prefix scan (O(N) instead of the O(N²) triangle) -----------
     // A cumulative reduction (esm-spec §4.3.1) reaches here as a full triangular

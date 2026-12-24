@@ -3,13 +3,21 @@ import Adapter.Templates
 import Adapter.ValueInvention
 import Esm.Units.Grammar
 import Esm.Expr.ShapeConformance
+import Esm.Expr.Binary32
+import Esm.Expr.Recurrence.Admission
+import Esm.Expr.Recurrence.Sweep
 
 /-! `esm-lean static-assertions <document.esm> <model>` reads a JSON array of
 `{test_id, assertion_idx}` requests on stdin, and returns the values in that
 order as binary64 bit patterns. Each value comes from `Esm.Expr.eval` on the
 model's parsed equations at the assertion's time and parameter overrides.
 This covers binary64 scalar and shaped parameters and observations whose
-values require no solve or angle-unit conversion. -/
+values require no solve or angle-unit conversion, and recurrences (esm-spec
+§4.3.1.1, §4.3.1.2), whose members may be binary32.
+
+`esm-lean recurrences` reads a JSON array of documents on stdin and reports the
+recurrences of each, or the `(code, path)` of its first recurrence or
+`observed_cycle` defect. -/
 
 namespace Adapter.Static
 
@@ -35,9 +43,11 @@ private def hasInexactJoinInteger (value : Json) : Bool :=
   | .arr cells => cells.any inexact
   | cell => inexact cell
 
-private def checkPrecision (location : String) (decl : Json) : Except String Unit := do
-  if (decl.getObjValAs? String "element_type").toOption == some "Float32" then
-    throw s!"float32_unsupported: {location} declares Float32"
+private def isFloat32 (decl : Json) : Bool :=
+  (decl.getObjValAs? String "element_type").toOption == some "Float32"
+
+private def refuseFloat32 {β : Type} (location : String) : Except String β :=
+  throw s!"float32_unsupported: {location} declares Float32"
 
 private def checkAngleUnit (location : String) (decl : Json) : Except String Unit := do
   if let .ok units := decl.getObjValAs? String "units" then
@@ -143,19 +153,46 @@ private partial def alignNamed (shapes : Shapes) (targetAxes : Option (List Stri
       (← alignNamed localShapes none body) args
   | _ => pure ast
 
-private def lowerExpression (scope : Joins.Scope) (name : String) (expression : Json) :
+private abbrev TemplateScope := List (String × Template)
+
+/-- The bodies of a component's own templates, as written. -/
+private def templateBodies (component : Json) : List (String × Json) :=
+  ["operators", "expression_templates"].flatMap fun field =>
+    match component.getObjVal? field >>= (·.getObj?) with
+    | .ok entries => entries.toArray.toList.map fun (name, entry) => (name, entry.getObjValD "body")
+    | .error _ => []
+
+/-- A component's own match-less templates (§9.6.1). A rewrite rule is refused. -/
+private def templateScope (component : Json) : Except String TemplateScope := do
+  let mut scope := []
+  for field in ["operators", "expression_templates"] do
+    if let .ok entries := component.getObjVal? field then
+      for (name, entry) in (← entries.getObj?).toArray do
+        for (key, _) in (← entry.getObj?).toArray do
+          unless ["params", "body", "description"].contains key do
+            unsupported s!"template {name} has the field {key}"
+        checkConstantUnits s!"template {name}" (entry.getObjValD "body")
+        scope := (name, ← Templates.templateOf entry) :: scope
+  return scope
+
+/-- A definition as authored, with its template references expanded (§9.6.4). -/
+private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (expression : Json) :
     Except String Ast := do
-  alignNamed scope.shapes (scope.shapes.lookup name)
-    (← Templates.astOf expression (some (Joins.resolve scope)))
+  let ast ← Templates.astOf expression (some (Joins.resolve scope))
+  (expandRefs templates 64 ast).mapError fun err => Templates.errorString (.expand err)
+
+private def lowerExpression (scope : Joins.Scope) (name : String) (ast : Ast) :
+    Except String Ast :=
+  alignNamed scope.shapes (scope.shapes.lookup name) ast
 
 private def operation (node : Json) : String :=
   (node.getObjValAs? String "op").toOption.getD ""
 
-private partial def variableHead (node : Json) : Option String := do
+private partial def variableHead (node : Json) (throughDerivative : Bool := false) : Option String := do
   if let .ok name := node.getStr? then return name
-  if operation node != "index" then none
+  if operation node != "index" && !(throughDerivative && operation node == "D") then none
   let args ← (node.getObjValD "args").getArr?.toOption
-  variableHead (← args[0]?)
+  variableHead (← args[0]?) throughDerivative
 
 private def differentialTarget (lhs : Json) : Option String := do
   let lhs := if operation lhs == "faq" then lhs.getObjValD "expr" else lhs
@@ -173,33 +210,76 @@ private def indexedTarget (node : Json) : Except String (String × List String) 
 private def outputSymbols (node : Json) : Except String (List String) := do
   (← (← node.getObjVal? "output_idx").getArr?).toList.mapM (·.getStr?)
 
-/-- The string subscripts of an `index` chain, outermost first. -/
+/-- The names an expression reads that no node inside it binds. -/
+private partial def freeNames (bound : List String) : Json → List String
+  | .str name => if bound.contains name then [] else [name]
+  | node@(.obj _) =>
+    let ranges := ((node.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList)).getD []
+    let bound := (outputSymbols node).toOption.getD [] ++ ranges.map Prod.fst ++
+      (node.getObjValAs? String "var").toOption.toList ++ bound
+    let lists := ["args", "values"].flatMap fun key =>
+      ((node.getObjValD key).getArr?.toOption.getD #[]).toList
+    let ranges := ranges.flatMap fun (_, range) => (range.getArr?.toOption.getD #[]).toList
+    let single := ["expr", "filter", "key", "lower", "upper"].map node.getObjValD
+    (lists ++ ranges ++ single).flatMap (freeNames bound)
+  | _ => []
+
+/-- The names free in the subscripts of an `index` chain, outermost first. -/
 private partial def subscriptSymbols (node : Json) : List String :=
   match operation node == "index", (node.getObjValD "args").getArr? with
   | true, .ok args =>
-    let here := args.toList.drop 1 |>.filterMap fun arg => arg.getStr?.toOption
-    here ++ (args[0]?.map subscriptSymbols).getD []
+    (args.toList.drop 1).flatMap (freeNames []) ++ (args[0]?.map subscriptSymbols).getD []
   | _, _ => []
+
+/-- CONFORMANCE §5.36.2: a subscript symbol of a left-hand side that nothing
+binds makes the document invalid. -/
+private def checkSubscripts (bound : List String) (target : Json) : Except String Unit := do
+  if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
+    throw s!"unbound_index_symbol: {(variableHead target (throughDerivative := true)).getD symbol} ({symbol})"
+
+/-- A derivative takes no subscript from its right-hand side (esm-spec §6.3.1):
+only a `faq` around it, or a declaration, binds one. -/
+private def checkDerivativeSubscripts (declared : List String) (lhs : Json) : Except String Unit := do
+  let wrapped := operation lhs == "faq"
+  let derivative := if wrapped then lhs.getObjValD "expr" else lhs
+  let bound := if wrapped then
+      (outputSymbols lhs).toOption.getD [] ++
+        ((lhs.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList.map Prod.fst)).getD []
+    else []
+  if let some target := (derivative.getObjValD "args").getArr?.toOption.bind (·[0]?) then
+    checkSubscripts (bound ++ declared) target
+
+/-- The output indices of the `faq` that `node` denotes: its own, or through a
+call those of the definition's body (esm-spec §9.6.4 rule 2) with the bound names
+in place of its parameters. None when `node` denotes no `faq`, or calls nest
+deeper than `fuel`. -/
+private def denotedOutputs (bodies : List (String × Json)) : (fuel : Nat) → Json → Option (List String)
+  | 0, _ => none
+  | fuel + 1, node => do
+    if operation node == "faq" then return ← (outputSymbols node).toOption
+    guard (["apply_operator", "apply_expression_template"].contains (operation node))
+    let body ← bodies.lookup (← (node.getObjValAs? String "name").toOption)
+    let bindings := node.getObjValD "bindings"
+    return (← denotedOutputs bodies fuel body).map fun symbol =>
+      (bindings.getObjValAs? String symbol).toOption.getD symbol
 
 /-- Lower a pointwise definition to the array expression it denotes. A bare
 `index` takes its range from the RHS FAQ; a shelled LHS can bind a cell RHS. -/
-private def staticDefinition (declared : List String) (lhs rhs : Json) :
+private def staticDefinition (bodies : List (String × Json)) (declared : List String) (lhs rhs : Json) :
     Except String (Option (String × Json)) := do
   if let .ok name := lhs.getStr? then return some (name, rhs)
   let wrapped := operation lhs == "faq"
   let target := if wrapped then lhs.getObjValD "expr" else lhs
   if operation target != "index" then return none
+  let rhsOutputs := denotedOutputs bodies 64 rhs
   if !wrapped then
-    -- CONFORMANCE §5.36.2: a subscript symbol that nothing binds (not the
-    -- right-hand faq's output_idx, not a declaration) makes the document invalid.
-    let bound := (outputSymbols rhs).toOption.getD [] ++ declared
-    if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
-      throw s!"unbound_index_symbol: {(variableHead target).getD symbol} ({symbol})"
+    let outputs := if (variableHead target).isSome then rhsOutputs.getD [] else []
+    checkSubscripts (outputs ++ declared) target
   let (name, symbols) ← match indexedTarget target with
     | .ok result => pure result
     | .error message =>
       throw s!"indexed_definition_unsupported_form: {(variableHead target).getD message}"
-  let rhsIsArray := operation rhs == "faq" && (outputSymbols rhs).toOption == some symbols
+  let rhsIsArray := rhsOutputs == some symbols
   if !wrapped then
     unless rhsIsArray do throw s!"indexed_definition_unsupported_form: {name}"
     return some (name, rhs)
@@ -209,6 +289,41 @@ private def staticDefinition (declared : List String) (lhs rhs : Json) :
   let ranges ← lhs.getObjVal? "ranges"
   return some (name, Json.mkObj [("op", .str "faq"), ("args", .arr #[]),
     ("output_idx", .arr (symbols.toArray.map Json.str)), ("ranges", ranges), ("expr", rhs)])
+
+private def recurrenceDefinitions (shapes : Shapes) (equations : List (String × Except String Ast)) :
+    List Recurrence.Definition :=
+  equations.filterMap fun (name, rhs) =>
+    rhs.toOption.map fun rhs => ⟨name, ((shapes.lookup name).getD []).length, rhs⟩
+
+/-- The model's recurrences, or its first `observed_cycle` or `recurrence_*`
+defect as `code: path: detail`. `positions` gives each definition's place in the
+document's equations. -/
+private def readRecurrences (modelName : String) (extent : String → Option Nat)
+    (positions : List (String × Nat)) (definitions : List Recurrence.Definition) :
+    Except String (List Recurrence.Plan) :=
+  match Recurrence.analyse extent definitions with
+  | .ok plans => pure plans
+  | .error (.observedCycle names) =>
+    throw s!"observed_cycle: /models/{modelName}: {", ".intercalate names}"
+  | .error (.refused ⟨owner, none, detail⟩) => unsupported s!"{owner}: {detail}"
+  | .error (.refused ⟨owner, some rejection, detail⟩) =>
+    throw s!"{rejection.code}: /models/{modelName}/equations/{(positions.lookup owner).getD 0}/rhs: {detail}"
+
+/-- The evaluator runs one precision at a time. A binary32 variable is accepted
+as the member of a recurrence that reads no variable but its own, all of them
+binary32, and that no other definition reads. -/
+private def checkFloat32 (float32 declared : List String) (plans : List Recurrence.Plan)
+    (extent : String → Option Nat) (definitions : List Recurrence.Definition) :
+    Except String Unit := do
+  for name in float32 do
+    let group := (plans.map fun plan => plan.members.map (·.definition.name)).find? (·.contains name)
+    let some group := group | refuseFloat32 s!"variable {name}"
+    unless group.all float32.contains do refuseFloat32 s!"variable {name}"
+    for d in definitions do
+      let read := (Recurrence.reads extent d).map (·.name) |>.filter declared.contains
+      if group.contains d.name then
+        unless read.all group.contains do refuseFloat32 s!"variable {name}"
+      else if read.contains name then refuseFloat32 s!"variable {name}"
 
 structure Model where
   name : String
@@ -224,16 +339,20 @@ structure Model where
   equations : List (String × Except String Ast)
   inexactConstantColumns : List String
   invention : ValueInvention.Plan
+  recurrences : List Recurrence.Plan
+  /-- Recurrence members swept in binary32 (`checkFloat32`). -/
+  float32 : List String
   deriving Inhabited
 
 def readModel (doc component : Json) (modelName : String) : Except String Model := do
   for field in ["coupling", "subsystems"] do
     if (doc.getObjVal? field).isOk then unsupported s!"document uses {field}"
-  for field in ["events", "operators", "operator_imports", "expression_templates",
-      "expression_template_imports", "subsystems"] do
+  for field in ["events", "operator_imports", "expression_template_imports", "subsystems"] do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
+  let templates ← templateScope component
+  let bodies := templateBodies component
   let domain := doc.getObjValD "domain"
-  checkPrecision "domain.element_type" domain
+  if isFloat32 domain then refuseFloat32 "domain.element_type"
   let independent := (domain.getObjValAs? String "independent_variable").toOption.getD "t"
   let sets := (doc.getObjVal? "index_sets").toOption.getD (component.getObjValD "index_sets")
   let axes := sizedAxes sets
@@ -243,6 +362,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   let vars ← (← component.getObjVal? "variables").getObj?
   let mut parameters := []
   let mut shapes := []
+  let mut float32 := []
   for (name, decl) in vars.toArray do
     let field := decl.getObjValD "shape"
     let shape ← if field.isNull then pure [] else (← field.getArr?).toList.mapM (·.getStr?)
@@ -250,7 +370,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
     -- Inline array data is only a shaped variable's value (esm-spec §6.3).
     if shape.isEmpty && (decl.getObjValD "default" matches .arr _) then
       throw s!"array_default_without_shape: {name}"
-    checkPrecision s!"variable {name}" decl
+    if isFloat32 decl then float32 := name :: float32
     checkAngleUnit s!"variable {name}" decl
     if (decl.getObjValAs? String "type").toOption == some "parameter" then
       if (decl.getObjVal? "update").isOk then unsupported s!"parameter {name} has an update"
@@ -258,14 +378,16 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   let declared := vars.toArray.toList.map Prod.fst ++
     ((doc.getObjValD "metaparameters").getObj?.toOption.map (·.toArray.toList.map Prod.fst)).getD []
   let mut equations := []
+  let mut positions := []
   let mut producers := []
   let mut differentialStates := []
-  for eq in (← (← component.getObjVal? "equations").getArr?) do
+  for (eq, position) in (← (← component.getObjVal? "equations").getArr?).zipIdx do
     let lhs ← eq.getObjVal? "lhs"
     if let some name := differentialTarget lhs then
+      checkDerivativeSubscripts declared lhs
       differentialStates := name :: differentialStates
     let rhs ← eq.getObjVal? "rhs"
-    if let some (name, expr) ← staticDefinition declared lhs rhs then
+    if let some (name, expr) ← staticDefinition bodies declared lhs rhs then
       if equations.any (fun e => e.1 == name) || producers.any (fun e => e.1 == name) then
         throw s!"multiple equations for {name}"
       unless ((← (Json.obj vars).getObjVal? name).getObjValAs? String "type").toOption == some "unknown" do
@@ -275,6 +397,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
         producers := (name, expr) :: producers
       else
         equations := (name, expr) :: equations
+        positions := (name, position) :: positions
   -- A variable whose shape is a ragged set holds one value per slot position
   -- (CONFORMANCE §5.5.8): the width of the set's padded `values` factor.
   let slotWidths := ((sets.getObj?.toOption.map (·.toArray.toList)).getD []).filterMap
@@ -287,8 +410,14 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
     if operation expr == "const" then some name else none
   let nonconstant := Joins.nonconstantColumns sets (independent :: differentialStates) equations
   let joinScope : Joins.Scope := ⟨sets, shapes, declaredData, nonconstant⟩
-  let loweredEquations := equations.reverse.map fun (name, rhs) =>
-    (name, lowerExpression joinScope name rhs)
+  let authored := equations.reverse.map fun (name, rhs) =>
+    (name, readExpression joinScope templates rhs)
+  let definitions := recurrenceDefinitions shapes authored
+  let extent := fun set => sizes.lookup set
+  let recurrences ← readRecurrences modelName extent positions definitions
+  checkFloat32 float32 (vars.toArray.toList.map Prod.fst) recurrences extent definitions
+  let loweredEquations := authored.map fun (name, rhs) =>
+    (name, do lowerExpression joinScope name (← rhs))
   let invention ← ValueInvention.read sets (.obj vars) (producers.reverse.map Prod.snd)
   return {
     name := modelName
@@ -304,7 +433,9 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
     inexactConstantColumns := equations.filterMap fun (name, expr) =>
       if operation expr == "const" && hasInexactJoinInteger (expr.getObjValD "value") then
         some name else none
-    invention }
+    invention
+    recurrences
+    float32 }
 
 private def Model.shape (model : Model) (name : String) : List String :=
   (model.shapes.lookup name).getD []
@@ -370,8 +501,24 @@ private def environment (model : Model) (atTime : Float) (overrides : Json) :
     pending := next.reverse
   return (sizes, env)
 
+/-- The finished arrays of a recurrence, swept in the precision its members
+declare. Extents a binary32 index could not count are refused. -/
+private def sweepRecurrence (model : Model) (plan : Recurrence.Plan) (env : Env Float) :
+    Except String (Except EvalError (List (String × Val Float))) := do
+  let members ← plan.members.mapM fun m => do
+    let some rhs := model.equations.lookup m.definition.name
+      | unsupported s!"{m.definition.name} has no static definition"
+    return (m.definition.name, ← rhs)
+  if members.any (fun m => model.float32.contains m.1) then
+    if model.sizes.any (·.2 > 2 ^ 24) then unsupported "binary32 recurrence over a large index set"
+    let narrow := env.map fun (name, value) => (name, value.mapNumbers Float.toFloat32)
+    return (Recurrence.evaluate plan.extents plan.axis members narrow).map
+      (·.map fun (name, value) => (name, value.mapNumbers Float32.toFloat))
+  return Recurrence.evaluate plan.extents plan.axis members env
+
 /-- Resolve dependencies only when the AST evaluator reads them, preserving
-lazy branches and surfacing a fault in a dependency at the requesting assertion. -/
+lazy branches and surfacing a fault in a dependency at the requesting assertion.
+The members of a recurrence group are computed together. -/
 private partial def resolve (model : Model) (visiting : List String) (env : Env Float)
     (name : String) : Except String (Val Float × Env Float) := do
   if let some value := env.lookup name then return (value, env)
@@ -379,19 +526,23 @@ private partial def resolve (model : Model) (visiting : List String) (env : Env 
     unsupported s!"requires integrated state {name}"
   if visiting.contains name then throw s!"observed_cycle: {name}"
   let some rhs := model.equations.lookup name | unsupported s!"{name} has no static definition"
-  let result := Esm.Expr.eval (← rhs) env
+  let plan := model.recurrences.find? fun plan => plan.members.any (·.definition.name == name)
+  let (computing, result) ← match plan with
+    | some plan => pure (plan.members.map (·.definition.name), ← sweepRecurrence model plan env)
+    | none => pure ([name], (Esm.Expr.eval (← rhs) env).map fun value => [(name, value)])
   match result with
   | .error (.unbound dep) =>
     if (env.lookup dep).isNone &&
         ((model.equations.lookup dep).isSome || model.differentialStates.contains dep) then
-      let (_, extended) ← resolve model (name :: visiting) env dep
+      let (_, extended) ← resolve model (computing ++ visiting) env dep
       resolve model visiting extended name
     else
       throw (Templates.errorString (.eval (.unbound dep)))
   | _ =>
-    let value ← evalResult result
-    let value ← conformShape "array_shape_mismatch" name (model.shapes.lookup name) model.sizes value
-    return (value, (name, value) :: env)
+    let values ← (← evalResult result).mapM fun (name, value) => do
+      return (name, ← conformShape "array_shape_mismatch" name (model.shapes.lookup name) model.sizes value)
+    let some value := values.lookup name | unsupported s!"{name} has no static definition"
+    return (value, values ++ env)
 
 def Model.value (model : Model) (name : String) (atTime : Float) (overrides : Json) :
     Except String (Val Float) := do
@@ -522,6 +673,41 @@ def batch : List String → IO UInt32
     return 0
   | _ => do
     IO.eprintln "usage: esm-lean static-assertions-jsonl <model>"
+    return 2
+
+/-- The recurrences of every model of a document, or its first defect. -/
+private def recurrenceReport (doc : Json) : Except String Json := do
+  let mut reports := []
+  for (name, component) in (← (← doc.getObjVal? "models").getObj?).toArray do
+    let model ← readModel doc component name
+    for plan in model.recurrences do
+      let axis := fun (m : Recurrence.Member) => m.frame.symbols.getD plan.axis ""
+      reports := (match plan.members with
+        | [m] =>
+          let (lag, proven) := m.lagReport
+          Json.mkObj [("var", .str m.definition.name), ("axis", .str (axis m)),
+            ("max_lag", toJson lag), ("lag_proven", .bool proven)]
+        | members => Json.mkObj [("group", toJson (members.map (·.definition.name))),
+            ("axis", toJson (members.head?.map axis))]) :: reports
+  return .arr reports.reverse.toArray
+
+def recurrences : List String → IO UInt32
+  | [] => do
+    let input ← (← IO.getStdin).readToEnd
+    match (Json.parse input).bind Json.getArr? with
+    | .error message => IO.eprintln message; return 1
+    | .ok documents =>
+      let reports := documents.map fun doc => match recurrenceReport doc with
+        | .ok report => Json.mkObj [("recurrences", report)]
+        | .error message =>
+          let (code, path) := match message.splitOn ": " with
+            | code :: path :: _ => (code, if path.startsWith "/" then some path else none)
+            | _ => (message, none)
+          Json.mkObj [("code", .str code), ("path", toJson path), ("message", .str message)]
+      IO.println (Json.arr reports).compress
+      return 0
+  | _ => do
+    IO.eprintln "usage: esm-lean recurrences < <documents.json>"
     return 2
 
 end Adapter.Static

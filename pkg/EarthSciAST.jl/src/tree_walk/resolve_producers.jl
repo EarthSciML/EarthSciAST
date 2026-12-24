@@ -548,6 +548,16 @@ _is_int_lit(e, v) = e isa IntExpr && e.value == v
 # rather than a table of slots. Only through `+`, `-`, `*`, `min` and `max`.
 function _unround_bound_subscript(e::ASTExpr, rc::_ResolveCtx)
     e isa OpExpr || return e
+    memo = _is_symbolic(rc) ? rc.memo : nothing
+    memo === nothing && return _unround_bound_subscript_op(e, rc)
+    unrounded = memo.unrounded
+    unrounded === nothing && (unrounded = memo.unrounded = IdDict{OpExpr, ASTExpr}())
+    return get!(unrounded, e) do
+        _unround_bound_subscript_op(e, rc)
+    end
+end
+
+function _unround_bound_subscript_op(e::OpExpr, rc::_ResolveCtx)
     x = _rounded_operand(e)
     if x !== nothing
         return _is_exact_int_subscript(x) && !_producer_runtime_subscript(x, rc) ? x : e
@@ -569,8 +579,10 @@ end
 
 # `_is_exact_int_subscript`, collecting into `names` (when given) every name
 # read as a value (not only in a condition): the parameters of a template body
-# whose bindings must be exact too.
-function _exact_int_value(e::ASTExpr, names)::Bool
+# whose bindings must be exact too. A node with several parents is visited once
+# (`_seen_below`): the walk ends at the first inexact one, so one met before was
+# exact, and its names are collected.
+function _exact_int_value(e::ASTExpr, names, seen = nothing)::Bool
     e isa IntExpr && return true
     if e isa VarExpr
         names === nothing || push!(names, (e::VarExpr).name)
@@ -578,31 +590,38 @@ function _exact_int_value(e::ASTExpr, names)::Bool
     end
     e isa OpExpr || return false
     o = e::OpExpr
-    _tpl_is_call(o) && return _is_exact_int_call(o, names)
+    _tpl_is_call(o) && return _is_exact_int_call(o, names, seen)
     # A sum of such subscripts over a reduction. Not a minimum or maximum: over
     # an empty or fully filtered range it is the reduction's identity, an
     # infinity. (A run-time subscript needs no exactness, `rounded` above, so
     # the first level where a condition holds, `min` over `k` filtered, is read
     # there.)
     if _is_faq_op(o.op) && !_is_array_producer(o) && o.expr_body !== nothing && o.join_gates === nothing
-        return o.reduce == "+" && o.semiring === nothing && _exact_int_value(o.expr_body, names)
+        return o.reduce == "+" && o.semiring === nothing && _exact_int_value(o.expr_body, names, seen)
     end
     (o.expr_body === nothing && o.ranges === nothing) || return false
     # `ifelse` picks one of two such subscripts, whatever its condition.
     o.op == "ifelse" && length(o.args) == 3 &&
-        return _exact_int_value(o.args[2], names) && _exact_int_value(o.args[3], names)
+        return _exact_int_values((o.args[2], o.args[3]), names, seen)
     if o.op in ("floor", "ceil") && length(o.args) == 1
         quotient = only(o.args)
         if quotient isa OpExpr && quotient.op == "/" && length(quotient.args) == 2
             numerator, divisor = quotient.args
-            return divisor isa IntExpr && !iszero(divisor.value) && _exact_int_value(numerator, names)
+            return divisor isa IntExpr && !iszero(divisor.value) && _exact_int_value(numerator, names, seen)
         end
-        return _exact_int_value(quotient, names)
+        return _exact_int_value(quotient, names, seen)
     end
     o.op in ("+", "-", "*", "min", "max") || return false
-    return all(a -> _exact_int_value(a, names), o.args)
+    return _exact_int_values(o.args, names, seen)
 end
-function _is_exact_int_call(o::OpExpr, names)::Bool
+function _exact_int_values(operands, names, seen)::Bool
+    seen = _seen_below(seen, operands)
+    for a in operands
+        _seen_before!(seen, a) || _exact_int_value(a, names, seen) || return false
+    end
+    return true
+end
+function _is_exact_int_call(o::OpExpr, names, seen)::Bool
     _tpl_is_elem(o) && return false
     ct = _call_table()
     ct === nothing && return false
@@ -618,10 +637,11 @@ function _is_exact_int_call(o::OpExpr, names)::Bool
     # A binding read as a value must be exact too; one read only in a
     # condition or a filter need not be.
     b = o.bindings === nothing ? Dict{String, ASTExpr}() : o.bindings
+    seen = _seen_below(seen, values(b))
     for (k, v) in b
         s = startswith(k, _TPL_FREE) ? k : _TPL_ARG * k
         s in params || continue
-        _exact_int_value(v, names) || return false
+        _seen_before!(seen, v) || _exact_int_value(v, names, seen) || return false
     end
     return true
 end

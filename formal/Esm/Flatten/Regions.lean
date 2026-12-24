@@ -7,10 +7,10 @@ Each equation that writes an arrayed unknown writes a region of its index space,
 read off the equation's left-hand side (`Target.region`): the whole variable,
 one element, or the grid a `faq` sweeps, whose ranges may have a step. The
 unknown balances when the regions cover its index space exactly once. `cover`
-decides that without enumerating the space: along each axis the grids over an
+decides that without trying every index: along each axis the grids over an
 element change only where a grid starts or ends and otherwise repeat with the
-least common multiple of the steps, so one representative index for each such
-run is enough. -/
+least common multiple of the steps, so one period of each such run is enough. The
+work follows the number of grids and of indices tried, not their product. -/
 
 namespace Esm.Flatten.Regions
 
@@ -250,111 +250,433 @@ theorem dvd_period : ∀ (grids : List Grid) (axis : Axis) (grid : Grid), axis :
     · cases same; exact Nat.dvd_lcm_left ..
     · exact Nat.dvd_trans (dvd_period grids axis grid later) (Nat.dvd_lcm_right ..)
 
-/-- The indices of `[lo, hi]` where the grids over an index stop repeating: `lo`,
-each grid's start and the index after each grid's stop. -/
-def breaks (lo hi : Int) (grids : List Grid) : List Int :=
-  (lo :: grids.flatMap fun
-    | axis :: _ => [axis.start, axis.stop + 1]
-    | [] => []).filter fun i => decide (lo ≤ i) && decide (i ≤ hi)
+/-- The first index from `lo` on where the axis would be written if it never stopped. -/
+def Axis.next (axis : Axis) (lo : Int) : Int :=
+  if lo ≤ axis.start then axis.start else lo + (axis.start - lo) % ((axis.skip + 1 : Nat) : Int)
 
-theorem mem_breaks {lo hi i : Int} {grids : List Grid} :
-    i ∈ breaks lo hi grids ↔ (lo ≤ i ∧ i ≤ hi) ∧
-      (i = lo ∨ ∃ axis grid, axis :: grid ∈ grids ∧ (i = axis.start ∨ i = axis.stop + 1)) := by
-  simp only [breaks, List.mem_filter, List.mem_cons, List.mem_flatMap, Bool.and_eq_true,
-    decide_eq_true_eq]
-  rw [and_comm]
-  refine and_congr_right fun _ => or_congr_right ?_
+theorem Axis.next_least {axis : Axis} {lo i : Int} (low : lo ≤ i) (holds : axis.holds i = true) :
+    axis.next lo ≤ i ∧ ((axis.skip + 1 : Nat) : Int) ∣ i - axis.next lo := by
+  obtain ⟨⟨above, _⟩, multiple⟩ := Axis.holds_iff.1 holds
+  unfold Axis.next
+  split
+  · exact ⟨above, multiple⟩
+  · generalize step_ : ((axis.skip + 1 : Nat) : Int) = step at *
+    have positive : 0 < step := by omega
+    have same : (axis.start - lo) % step = (i - lo) % step := by
+      obtain ⟨k, multiple⟩ := multiple
+      rw [show i - lo = axis.start - lo + step * k by omega, Int.add_mul_emod_self_left]
+    have least := emod_le_self (a := i - lo) (b := step) (by omega) positive
+    have split_ := Int.mul_ediv_add_emod (i - lo) step
+    exact ⟨by omega, (i - lo) / step, by omega⟩
+
+theorem Axis.holds_of_next {axis : Axis} {lo i : Int} (above : axis.next lo ≤ i)
+    (multiple : ((axis.skip + 1 : Nat) : Int) ∣ i - axis.next lo) (below : i ≤ axis.stop) :
+    axis.holds i = true := by
+  rw [Axis.holds_iff]
+  unfold Axis.next at above multiple
+  split at above
+  · rename_i first
+    rw [ite_eq_left first] at multiple
+    exact ⟨⟨above, below⟩, multiple⟩
+  · rename_i later
+    rw [ite_eq_right later] at multiple
+    generalize step_ : ((axis.skip + 1 : Nat) : Int) = step at *
+    have := Int.emod_nonneg (axis.start - lo) (by omega : step ≠ 0)
+    have split_ := Int.mul_ediv_add_emod (axis.start - lo) step
+    obtain ⟨k, multiple⟩ := multiple
+    refine ⟨⟨by omega, below⟩, k - (axis.start - lo) / step, ?_⟩
+    rw [Int.mul_sub]
+    omega
+
+/-- Prepend a grid to `count` buckets, `step` apart from `first` on. -/
+private def addEvery (grid : Grid) (step : Nat) : Nat → Nat → Array (List Grid) → Array (List Grid)
+  | _, 0, table => table
+  | first, count + 1, table =>
+    addEvery grid step (first + step) count (table.modify first (grid :: ·))
+
+private theorem addEvery_eq (grid : Grid) (step : Nat) (positive : 0 < step) (count first k : Nat)
+    (table : Array (List Grid)) :
+    (addEvery grid step first count table)[k]? =
+      if first ≤ k ∧ k < first + count * step ∧ step ∣ k - first
+        then table[k]?.map (grid :: ·) else table[k]? := by
+  induction count generalizing first table with
+  | zero => simp [addEvery]; omega
+  | succ count ih =>
+    rw [addEvery, ih, Array.getElem?_modify, Nat.succ_mul]
+    by_cases here : first = k
+    · subst here
+      have never : ¬ first + step ≤ first := by omega
+      have some_ : 0 < count * step + step := by omega
+      simp [never, some_]
+    · by_cases later : first + step ≤ k
+      · have same : step ∣ k - (first + step) ↔ step ∣ k - first := by
+          rw [show k - first = k - (first + step) + step by omega]
+          exact (Nat.dvd_add_left (Nat.dvd_refl _)).symm
+        simp only [here, ite_false, same]
+        congr 1
+        simp only [eq_iff_iff]
+        constructor <;> rintro ⟨_, _, h⟩ <;> exact ⟨by omega, by omega, h⟩
+      · have outside : ¬ (first ≤ k ∧ k < first + (count * step + step) ∧ step ∣ k - first) := by
+          rintro ⟨low, _, multiple⟩
+          have := Nat.le_of_dvd (by omega) multiple
+          omega
+        simp [here, outside, later]
+
+/-- How many indices of `[lo, hi]` the axis holds. -/
+private def Axis.count (axis : Axis) (lo hi : Int) : Nat :=
+  ((min hi axis.stop - axis.next lo) / ((axis.skip + 1 : Nat) : Int) + 1).toNat
+
+/-- The slices at the `width` indices from `lo` on. Each grid is visited once and
+then once for each index it holds. -/
+private def buckets (lo : Int) (width : Nat) (grids : List Grid) : Array (List Grid) :=
+  grids.foldr (fun grid table => match grid with
+    | [] => table
+    | axis :: rest => addEvery rest (axis.skip + 1) (axis.next lo - lo).toNat
+        (axis.count lo (lo + width - 1)) table) (Array.replicate width [])
+
+private theorem Axis.le_next (axis : Axis) (lo : Int) : lo ≤ axis.next lo := by
+  unfold Axis.next
+  split
+  · assumption
+  · have := Int.emod_nonneg (axis.start - lo) (by omega : ((axis.skip + 1 : Nat) : Int) ≠ 0)
+    omega
+
+private theorem bucket_eq (lo : Int) (width k : Nat) (bound : k < width) (grids : List Grid) :
+    (buckets lo width grids)[k]? = some (slice (lo + k) grids) := by
+  induction grids with
+  | nil => simp [buckets, slice, bound]
+  | cons grid more ih =>
+    match grid with
+    | [] => exact ih
+    | axis :: rest =>
+      have same : ((axis.next lo - lo).toNat ≤ k ∧
+          k < (axis.next lo - lo).toNat + axis.count lo (lo + width - 1) * (axis.skip + 1) ∧
+          axis.skip + 1 ∣ k - (axis.next lo - lo).toNat) ↔ axis.holds (lo + k) = true := by
+        have low := axis.le_next lo
+        have shift (above : (axis.next lo - lo).toNat ≤ k) :
+            ((k - (axis.next lo - lo).toNat : Nat) : Int) = lo + k - axis.next lo := by omega
+        have split_ := Int.mul_ediv_add_emod (min (lo + width - 1) axis.stop - axis.next lo)
+          ((axis.skip + 1 : Nat) : Int)
+        have small := Int.emod_lt_of_pos (min (lo + width - 1) axis.stop - axis.next lo)
+          (by omega : (0 : Int) < ((axis.skip + 1 : Nat) : Int))
+        have nonneg := Int.emod_nonneg (min (lo + width - 1) axis.stop - axis.next lo)
+          (by omega : ((axis.skip + 1 : Nat) : Int) ≠ 0)
+        unfold Axis.count
+        generalize (min (lo + width - 1) axis.stop - axis.next lo) / ((axis.skip + 1 : Nat) : Int) = q at *
+        constructor
+        · rintro ⟨above, below, multiple⟩
+          have multiple := Int.natCast_dvd_natCast.2 multiple
+          rw [shift above] at multiple
+          refine Axis.holds_of_next (by omega) multiple ?_
+          obtain ⟨m, multiple⟩ := multiple
+          generalize step_ : ((axis.skip + 1 : Nat) : Int) = step at *
+          have less : m < (q + 1).toNat := by
+            by_contra more
+            have := Int.mul_le_mul_of_nonneg_left (by omega : ((q + 1).toNat : Int) ≤ m)
+              (by omega : 0 ≤ step)
+            have below := Int.ofNat_lt.2 below
+            rw [Int.natCast_add, Int.natCast_mul, step_, Int.mul_comm] at below
+            omega
+          have : 0 ≤ m := by
+            by_contra negative
+            have := Int.mul_le_mul_of_nonneg_left (by omega : m ≤ -1) (by omega : 0 ≤ step)
+            omega
+          have := Int.mul_le_mul_of_nonneg_left (by omega : m ≤ q) (by omega : 0 ≤ step)
+          omega
+        · intro holds
+          obtain ⟨above, multiple⟩ := Axis.next_least (by omega : lo ≤ lo + (k : Int)) holds
+          have stop := (Axis.holds_iff.1 holds).1.2
+          have above' : (axis.next lo - lo).toNat ≤ k := by omega
+          refine ⟨above', ?_, Int.natCast_dvd_natCast.1 (by rw [shift above']; exact multiple)⟩
+          obtain ⟨m, multiple⟩ := multiple
+          generalize step_ : ((axis.skip + 1 : Nat) : Int) = step at *
+          have mLow : 0 ≤ m := by
+            by_contra negative
+            have := Int.mul_le_mul_of_nonneg_left (by omega : m ≤ -1) (by omega : 0 ≤ step)
+            omega
+          have mHigh : m ≤ q := by
+            by_contra more
+            have := Int.mul_le_mul_of_nonneg_left (by omega : q + 1 ≤ m) (by omega : 0 ≤ step)
+            rw [Int.mul_add] at this
+            omega
+          have := Int.mul_le_mul_of_nonneg_left (by omega : m + 1 ≤ ((q + 1).toNat : Int))
+            (by omega : 0 ≤ step)
+          rw [Int.mul_add] at this
+          apply Int.ofNat_lt.1
+          rw [Int.natCast_add, Int.natCast_mul, step_, Int.mul_comm _ step]
+          omega
+      simp only [buckets, slice] at ih ⊢
+      simp only [List.foldr_cons, List.filterMap_cons, addEvery_eq _ _ (Nat.succ_pos _), ih, same]
+      split <;> rfl
+
+/-- `result` is what trying `visit` on the slice at each index of `[lo, hi]`
+finds: an answer it gives at one of them, or none when it gives none at any. -/
+private structure Finds (visit : Int → List Grid → Option (List Int)) (lo hi : Int)
+    (grids : List Grid) (result : Option (List Int)) : Prop where
+  sound : ∀ cell, result = some cell → ∃ i, (lo ≤ i ∧ i ≤ hi) ∧ visit i (slice i grids) = some cell
+  complete : result = none → ∀ i, lo ≤ i → i ≤ hi → visit i (slice i grids) = none
+
+section Search
+
+variable {visit : Int → List Grid → Option (List Int)} {lo hi : Int} {grids : List Grid}
+
+private theorem Finds.append {mid : Int} {left right : Option (List Int)} (low : lo ≤ mid)
+    (high : mid ≤ hi + 1) (first : Finds visit lo (mid - 1) grids left)
+    (second : Finds visit mid hi grids right) : Finds visit lo hi grids (left <|> right) := by
   constructor
-  · rintro ⟨grid, belongs, isEnd⟩
-    match grid, isEnd with
-    | axis :: rest, isEnd => exact ⟨axis, rest, belongs, by simpa using isEnd⟩
-  · rintro ⟨axis, grid, belongs, isEnd⟩
-    exact ⟨_, belongs, by simpa using isEnd⟩
+  · intro cell found
+    cases left with
+    | some value =>
+      obtain ⟨i, bounds, here⟩ := first.sound cell (by simpa using found)
+      exact ⟨i, by omega, here⟩
+    | none =>
+      obtain ⟨i, bounds, here⟩ := second.sound cell (by simpa using found)
+      exact ⟨i, by omega, here⟩
+  · intro clean i above below
+    cases left with
+    | some value => simp at clean
+    | none =>
+      by_cases side : i < mid
+      · exact first.complete rfl i above (by omega)
+      · exact second.complete (by simpa using clean) i (by omega) below
 
-/-- One period of indices from each break, inside `[lo, hi]`, in order. -/
-def representatives (lo hi : Int) (grids : List Grid) : List Int :=
-  (((breaks lo hi grids).flatMap fun (at_ : Int) =>
-    (List.range (period grids)).map fun (n : Nat) => at_ + (n : Int)).filter (· ≤ hi)).mergeSort.dedup
+private theorem Finds.of_slices {fewer : List Grid} {result : Option (List Int)}
+    (same : ∀ i, lo ≤ i → i ≤ hi → slice i fewer = slice i grids)
+    (finds : Finds visit lo hi fewer result) : Finds visit lo hi grids result := by
+  constructor
+  · intro cell found
+    obtain ⟨i, bounds, here⟩ := finds.sound cell found
+    exact ⟨i, bounds, by rw [← same i bounds.1 bounds.2]; exact here⟩
+  · intro clean i above below
+    rw [← same i above below]
+    exact finds.complete clean i above below
 
-theorem mem_representatives {lo hi i : Int} {grids : List Grid} :
-    i ∈ representatives lo hi grids ↔
-      (∃ at_ ∈ breaks lo hi grids, ∃ n < period grids, at_ + (n : Int) = i) ∧ i ≤ hi := by
-  simp only [representatives, List.mem_dedup]
-  rw [(List.mergeSort_perm _ _).mem_iff]
-  simp
+/-- Try `width` indices from `lo` on. -/
+private def scan (visit : Int → List Grid → Option (List Int)) (lo : Int) (width : Nat)
+    (grids : List Grid) : Option (List Int) :=
+  let table := buckets lo width grids
+  (List.range width).findSome? fun (k : Nat) => visit (lo + k) (table[k]?.getD [])
 
-/-- A nonempty list of integers bounded by `x` holds a greatest one. -/
-theorem exists_greatest (x : Int) : ∀ (is : List Int) (i : Int), i ∈ is → i ≤ x →
-    ∃ r ∈ is, r ≤ x ∧ ∀ j ∈ is, j ≤ x → j ≤ r
-  | [], _, inIs, _ => by cases inIs
-  | first :: more, i, inIs, below => by
-    by_cases rest : ∃ j ∈ more, j ≤ x
-    · obtain ⟨j, inMore, jBelow⟩ := rest
-      obtain ⟨r, rIn, rBelow, greatest⟩ := exists_greatest x more j inMore jBelow
-      by_cases larger : first ≤ x ∧ r < first
-      · refine ⟨first, List.mem_cons_self .., larger.1, fun k kIn kBelow => ?_⟩
-        rcases List.mem_cons.1 kIn with rfl | kMore
-        · exact Int.le_refl _
-        · have := greatest k kMore kBelow; omega
-      · refine ⟨r, List.mem_cons_of_mem _ rIn, rBelow, fun k kIn kBelow => ?_⟩
-        rcases List.mem_cons.1 kIn with rfl | kMore
-        · by_contra bigger; exact larger ⟨kBelow, by omega⟩
-        · exact greatest k kMore kBelow
-    · rcases List.mem_cons.1 inIs with rfl | inMore
-      · refine ⟨i, List.mem_cons_self .., below, fun k kIn kBelow => ?_⟩
-        rcases List.mem_cons.1 kIn with rfl | kMore
-        · exact Int.le_refl _
-        · exact absurd ⟨k, kMore, kBelow⟩ rest
-      · exact absurd ⟨i, inMore, below⟩ rest
+private theorem scan_finds (visit : Int → List Grid → Option (List Int)) (lo : Int) (width : Nat)
+    (grids : List Grid) : Finds visit lo (lo + width - 1) grids (scan visit lo width grids) := by
+  constructor
+  · intro cell found
+    obtain ⟨k, belongs, here⟩ := List.exists_of_findSome?_eq_some found
+    have bound := List.mem_range.1 belongs
+    rw [bucket_eq lo width k bound] at here
+    exact ⟨lo + k, by omega, here⟩
+  · intro clean i above below
+    have here := List.findSome?_eq_none_iff.1 clean (i - lo).toNat (List.mem_range.2 (by omega))
+    rw [bucket_eq lo width _ (by omega), show lo + ((i - lo).toNat : Int) = i by omega] at here
+    exact here
 
-/-- Every index of an axis has a representative with the same grids over it. -/
-theorem exists_representative {lo hi x : Int} (grids : List Grid) (low : lo ≤ x) (high : x ≤ hi) :
-    ∃ r ∈ representatives lo hi grids, slice r grids = slice x grids := by
-  obtain ⟨b, bIn, bBelow, greatest⟩ := exists_greatest x (breaks lo hi grids) lo
-    (mem_breaks.2 ⟨⟨Int.le_refl _, by omega⟩, .inl rfl⟩) low
-  have bLow := (mem_breaks.1 bIn).1.1
+/-- Try `width` indices from `lo` on, as many at a time as there are grids. -/
+private def sweep (visit : Int → List Grid → Option (List Int)) (grids : List Grid)
+    (lo : Int) (width : Nat) : Option (List Int) :=
+  if width ≤ grids.length + 1 then scan visit lo width grids
+  else scan visit lo (grids.length + 1) grids <|>
+    sweep visit grids (lo + (grids.length + 1 : Nat)) (width - (grids.length + 1))
+termination_by width
+
+private theorem sweep_finds (visit : Int → List Grid → Option (List Int)) (grids : List Grid)
+    (lo : Int) (width : Nat) : Finds visit lo (lo + width - 1) grids (sweep visit grids lo width) := by
+  induction width using Nat.strongRecOn generalizing lo with
+  | ind width ih =>
+    unfold sweep
+    split
+    · exact scan_finds ..
+    · have rest := ih (width - (grids.length + 1)) (by omega) (lo + (grids.length + 1 : Nat))
+      rw [show lo + ((grids.length + 1 : Nat) : Int) + ((width - (grids.length + 1) : Nat) : Int) - 1 =
+        lo + width - 1 by omega] at rest
+      exact (scan_finds visit lo (grids.length + 1) grids).append (by omega) (by omega) rest
+
+/-- Every grid runs over all of `[lo, hi]`, so the slices repeat with `period`. -/
+private def allSpan (lo hi : Int) (grids : List Grid) : Bool :=
+  grids.all fun
+    | axis :: _ => decide (axis.start ≤ lo ∧ hi ≤ axis.stop)
+    | [] => true
+
+private theorem slice_repeats (span : allSpan lo hi grids = true) {i : Int} (low : lo ≤ i)
+    (high : i ≤ hi) : slice (lo + (i - lo) % (period grids : Int)) grids = slice i grids := by
   have positive : (0 : Int) < period grids := by exact_mod_cast period_pos grids
-  have nonneg := Int.emod_nonneg (x - b) (by omega : (period grids : Int) ≠ 0)
-  have small := Int.emod_lt_of_pos (x - b) positive
-  have atMost : (x - b) % (period grids : Int) ≤ x - b := emod_le_self (by omega) positive
-  have repeats : (period grids : Int) ∣ x - (b + (x - b) % (period grids : Int)) :=
-    ⟨(x - b) / period grids, by have := Int.mul_ediv_add_emod (x - b) (period grids); omega⟩
-  generalize (x - b) % (period grids : Int) = n at *
-  refine ⟨b + n, mem_representatives.2 ⟨⟨b, bIn, n.toNat, by omega, by omega⟩, by omega⟩,
-    List.filterMap_congr fun grid belongs => ?_⟩
+  have nonneg := Int.emod_nonneg (i - lo) (by omega : (period grids : Int) ≠ 0)
+  have atMost : (i - lo) % (period grids : Int) ≤ i - lo := emod_le_self (by omega) positive
+  have repeats : (period grids : Int) ∣ i - (lo + (i - lo) % (period grids : Int)) :=
+    ⟨(i - lo) / period grids, by have := Int.mul_ediv_add_emod (i - lo) (period grids); omega⟩
+  generalize (i - lo) % (period grids : Int) = n at *
+  refine List.filterMap_congr fun grid belongs => ?_
   match grid, belongs with
   | [], _ => rfl
   | axis :: rest, belongs =>
-    have startBelow : axis.start ≤ x → axis.start ≤ b + n := by
-      intro below
-      by_cases inside : lo ≤ axis.start
-      · have := greatest axis.start (mem_breaks.2
-          ⟨⟨inside, by omega⟩, .inr ⟨axis, rest, belongs, .inl rfl⟩⟩) below
-        omega
-      · omega
-    have stopAbove : b + n ≤ axis.stop → x ≤ axis.stop := by
-      intro above
-      by_contra beyond
-      have := greatest (axis.stop + 1) (mem_breaks.2
-        ⟨⟨by omega, by omega⟩, .inr ⟨axis, rest, belongs, .inr rfl⟩⟩) (by omega)
-      omega
-    have step : ((axis.skip + 1 : Nat) : Int) ∣ x - (b + n) :=
+    have bounds : axis.start ≤ lo ∧ hi ≤ axis.stop := by
+      simpa using List.all_eq_true.1 span _ belongs
+    have step : ((axis.skip + 1 : Nat) : Int) ∣ i - (lo + n) :=
       Int.dvd_trans (by exact_mod_cast dvd_period grids axis rest belongs) repeats
-    have same : axis.holds (b + n) = axis.holds x := by
+    have same : axis.holds (lo + n) = axis.holds i := by
       rw [Bool.eq_iff_iff, Axis.holds_iff, Axis.holds_iff]
-      have shift : x - axis.start = b + n - axis.start + (x - (b + n)) := by omega
-      rw [shift, Int.dvd_add_left step]
-      exact and_congr_left fun _ =>
-        ⟨fun h => ⟨by omega, stopAbove h.2⟩, fun h => ⟨startBelow h.1, by omega⟩⟩
+      rw [show i - axis.start = lo + n - axis.start + (i - (lo + n)) by omega, Int.dvd_add_left step]
+      exact and_congr_left fun _ => ⟨fun _ => by omega, fun _ => by omega⟩
     simp only [same]
 
-/-- The first cell of the space, axis by axis over the representatives, that is
-not written exactly once. -/
+/-- Try the first period of `[lo, hi]`, where the slices repeat. -/
+private def firstPeriod (visit : Int → List Grid → Option (List Int)) (lo hi : Int)
+    (grids : List Grid) : Option (List Int) :=
+  sweep visit grids lo (min (hi + 1 - lo).toNat (period grids))
+
+private theorem firstPeriod_finds (visit : Int → List Grid → Option (List Int))
+    (alike : ∀ i j slice cell, visit i slice = some cell → (visit j slice).isSome)
+    (lo hi : Int) (grids : List Grid) (span : allSpan lo hi grids = true) :
+    Finds visit lo hi grids (firstPeriod visit lo hi grids) := by
+  have finds := sweep_finds visit grids lo (min (hi + 1 - lo).toNat (period grids))
+  constructor
+  · intro cell found
+    obtain ⟨i, bounds, here⟩ := finds.sound cell found
+    exact ⟨i, by omega, here⟩
+  · intro clean i above below
+    have positive : (0 : Int) < period grids := by exact_mod_cast period_pos grids
+    have nonneg := Int.emod_nonneg (i - lo) (by omega : (period grids : Int) ≠ 0)
+    have small := Int.emod_lt_of_pos (i - lo) positive
+    have atMost : (i - lo) % (period grids : Int) ≤ i - lo := emod_le_self (by omega) positive
+    have first := finds.complete clean (lo + (i - lo) % (period grids : Int)) (by omega) (by omega)
+    rw [slice_repeats span above below] at first
+    cases here : visit i (slice i grids) with
+    | none => rfl
+    | some cell => simpa [first] using alike i (lo + (i - lo) % (period grids : Int)) _ cell here
+
+private theorem sweep_all (visit : Int → List Grid → Option (List Int)) (lo hi : Int)
+    (grids : List Grid) : Finds visit lo hi grids (sweep visit grids lo (hi + 1 - lo).toNat) := by
+  have finds := sweep_finds visit grids lo (hi + 1 - lo).toNat
+  constructor
+  · intro cell found
+    obtain ⟨i, bounds, here⟩ := finds.sound cell found
+    exact ⟨i, by omega, here⟩
+  · exact fun clean i above below => finds.complete clean i above (by omega)
+
+/-- Try `[lo, hi]`, or only its first period when the slices repeat. -/
+private def segment (visit : Int → List Grid → Option (List Int)) (lo hi : Int)
+    (grids : List Grid) : Option (List Int) :=
+  if allSpan lo hi grids then firstPeriod visit lo hi grids
+  else sweep visit grids lo (hi + 1 - lo).toNat
+
+private theorem segment_finds (visit : Int → List Grid → Option (List Int))
+    (alike : ∀ i j slice cell, visit i slice = some cell → (visit j slice).isSome)
+    (lo hi : Int) (grids : List Grid) : Finds visit lo hi grids (segment visit lo hi grids) := by
+  unfold segment
+  split
+  · exact firstPeriod_finds visit alike lo hi grids (by assumption)
+  · exact sweep_all visit lo hi grids
+
+/-- The grids that hold an index of `[lo, hi]` on their first axis. -/
+private def meeting (lo hi : Int) (grids : List Grid) : List Grid :=
+  grids.filter fun
+    | axis :: _ => decide (axis.next lo ≤ min hi axis.stop)
+    | [] => false
+
+private theorem slice_meeting (i : Int) (low : lo ≤ i) (high : i ≤ hi) :
+    slice i (meeting lo hi grids) = slice i grids := by
+  simp only [slice, meeting, List.filterMap_filter]
+  congr 1
+  funext grid
+  match grid with
+  | [] => rfl
+  | axis :: rest =>
+    by_cases holds : axis.holds i = true
+    · have := (Axis.next_least low holds).1
+      have := (Axis.holds_iff.1 holds).1.2
+      have : axis.next lo ≤ min hi axis.stop := by omega
+      simp [this]
+    · simp [holds]
+
+/-- Try `[lo, hi]`, divided at `cuts`. Each half keeps only the grids that hold an
+index in it, so a level of the division visits a grid at most once for each index
+it contributes. -/
+private def search (visit : Int → List Grid → Option (List Int)) :
+    Nat → Int → Int → Array Int → List Grid → Option (List Int)
+  | 0, lo, hi, _, grids => segment visit lo hi grids
+  | fuel + 1, lo, hi, cuts, grids =>
+    let half := cuts.size / 2
+    match cuts[half]? with
+    | none => segment visit lo hi grids
+    | some cut =>
+      if lo < cut ∧ cut ≤ hi then
+        search visit fuel lo (cut - 1) (cuts.extract 0 half) (meeting lo (cut - 1) grids) <|>
+          search visit fuel cut hi (cuts.extract (half + 1) cuts.size) (meeting cut hi grids)
+      else segment visit lo hi grids
+
+private theorem search_finds (visit : Int → List Grid → Option (List Int))
+    (alike : ∀ i j slice cell, visit i slice = some cell → (visit j slice).isSome)
+    (fuel : Nat) (lo hi : Int) (cuts : Array Int) (grids : List Grid) :
+    Finds visit lo hi grids (search visit fuel lo hi cuts grids) := by
+  induction fuel generalizing lo hi cuts grids with
+  | zero => exact segment_finds visit alike lo hi grids
+  | succ fuel ih =>
+    unfold search
+    dsimp only
+    split
+    · exact segment_finds visit alike lo hi grids
+    · split
+      · exact ((ih ..).of_slices slice_meeting).append (by omega) (by omega)
+          ((ih ..).of_slices slice_meeting)
+      · exact segment_finds visit alike lo hi grids
+
+/-- The indices after `lo` where a grid starts or has ended. Between two of them
+the slices repeat. -/
+private def cuts (lo hi : Int) (grids : List Grid) : Array Int :=
+  -- Collapse repeated ends before sorting too: many grids may share them.
+  ((grids.flatMap fun
+    | axis :: _ => [axis.start, axis.stop + 1]
+    | [] => []).filter fun i => decide (lo < i) && decide (i ≤ hi)).eraseReps.mergeSort.eraseReps.toArray
+
+/-- One table for the whole axis is small: its size and the number of entries are
+within the work of a balanced search, with a small minimum per grid for short
+partitions. -/
+private def dense (lo hi : Int) (grids : List Grid) : Bool :=
+  let n := grids.length
+  let budget := max 4 n.log2 * n
+  decide ((hi + 1 - lo).toNat ≤ budget) &&
+    decide (grids.foldl (fun total grid => match grid with
+      | [] => total
+      | axis :: _ => total + axis.count lo hi) 0 ≤ budget)
+
+private def searchAxis (visit : Int → List Grid → Option (List Int)) (lo hi : Int)
+    (grids : List Grid) : Option (List Int) :=
+  -- One period avoids repeating the inner search when all grids span the axis.
+  if allSpan lo hi grids then firstPeriod visit lo hi grids
+  else if dense lo hi grids then scan visit lo (hi + 1 - lo).toNat grids
+  else
+    let cuts := cuts lo hi grids
+    search visit cuts.size lo hi cuts grids
+
+private theorem searchAxis_finds (visit : Int → List Grid → Option (List Int))
+    (alike : ∀ i j slice cell, visit i slice = some cell → (visit j slice).isSome)
+    (lo hi : Int) (grids : List Grid) : Finds visit lo hi grids (searchAxis visit lo hi grids) := by
+  unfold searchAxis
+  split
+  · exact firstPeriod_finds visit alike lo hi grids (by assumption)
+  · split
+    · have finds := scan_finds visit lo (hi + 1 - lo).toNat grids
+      constructor
+      · intro cell found
+        obtain ⟨i, bounds, here⟩ := finds.sound cell found
+        exact ⟨i, by omega, here⟩
+      · exact fun clean i above below => finds.complete clean i above (by omega)
+    · exact search_finds visit alike ..
+
+end Search
+
+/-- The first cell of the space, axis by axis, that is not written exactly once. -/
 def findDefect : Box → List Grid → Option (List Int)
   | [], grids => if writes grids [] = 1 then none else some []
   | (lo, hi) :: space, grids =>
-    (representatives lo hi grids).findSome? fun i =>
-      (findDefect space (slice i grids)).map (i :: ·)
+    searchAxis (fun i active => (findDefect space active).map (i :: ·)) lo hi grids
+
+private theorem findDefect_finds (lo hi : Int) (space : Box) (grids : List Grid) :
+    Finds (fun i active => (findDefect space active).map (i :: ·)) lo hi grids
+      (findDefect ((lo, hi) :: space) grids) := by
+  rw [findDefect]
+  exact searchAxis_finds _ (fun _ _ _ _ found => by
+    obtain ⟨_, here, _⟩ := Option.map_eq_some_iff.1 found
+    simp [here]) lo hi grids
 
 /-- A cell `findDefect` names is in the space and is not written exactly once. -/
 theorem findDefect_sound : ∀ (space : Box) (grids : List Grid) (cell : List Int),
@@ -368,15 +690,11 @@ theorem findDefect_sound : ∀ (space : Box) (grids : List Grid) (cell : List In
       cases found
       exact ⟨rfl, wrong⟩
   | (lo, hi) :: space, grids, cell, found => by
-    rw [findDefect] at found
-    obtain ⟨i, inReps, inner⟩ := List.exists_of_findSome?_eq_some found
+    obtain ⟨i, bounds, inner⟩ := (findDefect_finds lo hi space grids).sound cell found
     simp only [Option.map_eq_some_iff] at inner
     obtain ⟨rest, restFound, rfl⟩ := inner
     obtain ⟨inside, wrong⟩ := findDefect_sound space (slice i grids) rest restFound
-    obtain ⟨⟨start, isBreak, _, _, rfl⟩, high⟩ := mem_representatives.1 inReps
-    have low := (mem_breaks.1 isBreak).1.1
-    exact ⟨by simp only [Box.contains, inside, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]; omega,
-      by rwa [writes_cons]⟩
+    exact ⟨by simp [Box.contains, bounds, inside], by rwa [writes_cons]⟩
 
 /-- When `findDefect` names none, every cell of the space is written once. -/
 theorem findDefect_complete : ∀ (space : Box) (grids : List Grid),
@@ -391,10 +709,8 @@ theorem findDefect_complete : ∀ (space : Box) (grids : List Grid),
     match cell, inside with
     | i :: rest, inside =>
       simp only [Box.contains, Bool.and_eq_true, decide_eq_true_eq] at inside
-      obtain ⟨r, inReps, same⟩ := exists_representative grids inside.1.1 inside.1.2
-      rw [findDefect, List.findSome?_eq_none_iff] at clean
-      have inner := clean r inReps
-      rw [Option.map_eq_none_iff, same] at inner
+      have inner := (findDefect_finds lo hi space grids).complete clean i inside.1.1 inside.1.2
+      rw [Option.map_eq_none_iff] at inner
       rw [writes_cons]
       exact findDefect_complete space (slice i grids) inner rest inside.2
 

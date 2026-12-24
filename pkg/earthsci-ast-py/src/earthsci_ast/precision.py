@@ -7,6 +7,7 @@ from typing import Any, Literal
 from .classification import in_left_hand_frame
 from .esm_types import EsmFile, ExprNode, Model, ModelVariable, ReactionSystem
 from .expr_walk import iter_children
+from .json_walk import pointer_token
 from .solver import _declared_minor
 
 # The first esm version at which a root that declares no `domain.element_type`
@@ -31,10 +32,6 @@ def precision_source(document: EsmFile, variable: ModelVariable | None = None) -
     if document.domain is not None and document.domain.element_type is not None:
         return document.domain.element_type
     return _omitted_precision(document.esm)
-
-
-def _pointer_token(name: str) -> str:
-    return name.replace("~", "~0").replace("/", "~1")
 
 
 def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
@@ -62,7 +59,7 @@ def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
         equations(scope, pointer, "initialization_equations", m.initialization_equations)
         for key, sub in (m.subsystems or {}).items():
             if isinstance(sub, Model):
-                model(f"{scope}.{key}", f"{pointer}/subsystems/{key}", sub)
+                model(f"{scope}.{key}", f"{pointer}/subsystems/{pointer_token(key)}", sub)
 
     def reaction_system(scope: str, pointer: str, rs: ReactionSystem) -> None:
         for entry in list(rs.species) + list(rs.parameters):
@@ -72,14 +69,14 @@ def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
         equations(scope, pointer, "constraint_equations", rs.constraint_equations)
         for key, sub in (rs.subsystems or {}).items():
             if isinstance(sub, ReactionSystem):
-                reaction_system(f"{scope}.{key}", f"{pointer}/subsystems/{key}", sub)
+                reaction_system(f"{scope}.{key}", f"{pointer}/subsystems/{pointer_token(key)}", sub)
 
     for name, m in (document.models or {}).items():
         if isinstance(m, Model):
-            model(name, f"/models/{_pointer_token(name)}", m)
+            model(name, f"/models/{pointer_token(name)}", m)
     for name, rs in (document.reaction_systems or {}).items():
         if isinstance(rs, ReactionSystem):
-            reaction_system(name, f"/reaction_systems/{_pointer_token(name)}", rs)
+            reaction_system(name, f"/reaction_systems/{pointer_token(name)}", rs)
 
     sites: list[tuple[str, str]] = []
     for scope, pointer, expr in expressions:

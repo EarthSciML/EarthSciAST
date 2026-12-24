@@ -7,8 +7,9 @@
  * {@link isInlineModel}.
  */
 
-import { isExprNode, forEachChild } from '../expression.js'
+import { boundLoopSymbols, forEachChild, forEachUnboundName, isExprNode } from '../expression.js'
 import type { Expr } from '../expression.js'
+import type { ExpressionScope } from '../traverse.js'
 import type {
   EsmFile,
   ExpressionNode,
@@ -30,96 +31,85 @@ export function isInlineModel(v: Model | SubsystemRef): v is Model {
 }
 
 // ---------------------------------------------------------------------------
-// Expression-tree walkers.
-//
-// These four walkers (extractVariableReferences, collectIndexSymbols,
-// countDerivatives, expressionReferencesName) share a common leaf-discrimination
-// rule via `isExprNode` (number/string/NumericLiteral leaves vs operator nodes)
-// AND a common DESCENT: every one now recurses through `forEachChild` (the
-// shared full-child walker in expression.ts), so each visits the COMPLETE set of
-// expression-bearing fields (`args`, the aggregate/integral scalar bodies
-// `expr`/`filter`/`key`/`lower`/`upper`, `makearray` `values`, and template
-// `bindings`) instead of the historical `args`-only subset.
-//
-// Descending the aggregate bodies is only sound because the bound-symbol
-// collector (collectIndexSymbols) now models EVERY binder those bodies can
-// introduce — aggregate `output_idx`/`ranges`, `index` element positions, and
-// `apply_operator` `bindings` parameter names. Every such name is a
-// scoped iteration/invention symbol, NOT a declared variable, so
-// validateReferenceIntegrity treats it as bound and does not flag it — keeping
-// emitted diagnostics byte-identical to the old `args`-only walkers on valid
-// fixtures while gaining the deeper descent. (`join` is deliberately
-// NOT an expression-child field, so `forEachChild` never descends into it and
-// its `on` operands are never surfaced as references.)
+// Expression-tree walkers. Each visits every expression-bearing child through
+// `forEachChild` (expression.ts). `join` is not one of them, so its `on` operands
+// are never surfaced as references.
 // ---------------------------------------------------------------------------
 
 /**
- * Extract all variable references from an expression, descending the full child
- * set via {@link forEachChild}. `args` are visited first (preserving the
- * historical DFS order of the previous `args`-only walker), then the remaining
- * expression-bearing fields, so any name the old walker surfaced keeps its
- * relative position; binder-introduced names newly reachable under the deeper
- * bodies are filtered out by {@link collectIndexSymbols} at the call site.
+ * Every variable name in an expression, once each in visiting order, whether or
+ * not an enclosing node binds it. {@link unboundReferences} leaves the bound ones
+ * out.
  */
-export function extractVariableReferences(
-  expr: Expression,
-  indexSets?: EsmFile['index_sets'],
-): string[] {
-  const variables: string[] = []
-
-  function visit(node: Expr): void {
-    if (typeof node === 'string') {
-      // String references are variable names
-      variables.push(node)
-    } else if (isExprNode(node)) {
-      // Operator node — recurse over every expression-bearing child.
-      forEachChild(node, (child, field, index) => {
-        // A bare integral bound can name an axis (§9.7.7). FAQ range
-        // references are structural fields and never enter this walk.
-        if (
-          indexSets !== undefined &&
-          node.op === 'integral' &&
-          index === undefined &&
-          (field === 'lower' || field === 'upper') &&
-          typeof child === 'string' &&
-          Object.hasOwn(indexSets, child)
-        ) {
-          return
-        }
-        visit(child)
-      })
-    }
-    // number / NumericLiteral leaves carry no variables
+export function extractVariableReferences(expr: Expression): string[] {
+  const variables = new Set<string>()
+  const visit = (node: Expr): void => {
+    if (typeof node === 'string') variables.add(node)
+    else if (isExprNode(node)) forEachChild(node, visit)
   }
-
   visit(expr)
-  return Array.from(new Set(variables)) // Remove duplicates
+  return [...variables]
 }
 
 /**
- * Collect the binder-introduced symbols an expression scopes — the names that
- * are iteration positions or invented values rather than declared variables, so
- * reference integrity must not flag them as undefined. Descent is the same
- * full-child walk (`forEachChild`) as {@link extractVariableReferences}, so
- * every symbol that function can surface from any nested body is captured here.
+ * The names an expression reads that must be declared, once each in visiting
+ * order: those no enclosing node binds ({@link indexSymbolsAt}) and `bound` does
+ * not hold. A node binds its symbols inside itself only (esm-spec §4.3.1), so
+ * the `k` of `k + faq{k}(…)` is read. A qualified name is always read, in an
+ * index position too.
  *
- * Binders modelled:
- *   - `faq` `output_idx` entries and `ranges` keys (loop variables);
- *   - `index(array, i, j, …)` element positions after the array head;
- *   - `apply_operator` `bindings` parameter names.
+ * With `indexSets`, a bare `integral` bound that names one of them is an axis
+ * (§9.7.7) and is left out.
  */
-export function collectIndexSymbols(expr: Expression): Set<string> {
+export function unboundReferences(
+  expr: Expression,
+  bound: ReadonlySet<string> = new Set(),
+  indexSets?: EsmFile['index_sets'],
+): string[] {
+  const references = new Set<string>()
+  forEachUnboundName(
+    expr,
+    (name, parent, field) => {
+      const axis =
+        parent?.op === 'integral' &&
+        (field === 'lower' || field === 'upper') &&
+        Object.hasOwn(indexSets ?? {}, name)
+      if (!axis) references.add(name)
+    },
+    (node) => indexSymbolsAt(node).filter((name) => !name.includes('.')),
+    bound,
+  )
+  return [...references]
+}
+
+/**
+ * The index symbols the left-hand side of an equation binds around the variable
+ * it defines or differentiates: the loop symbols of `faq{i}(y[i])`, the
+ * subscripts of `index(y, i)`, under a `D` or not. They are in scope on the
+ * right-hand side.
+ */
+function lhsTargetSymbols(lhs: Expression): Set<string> {
   const symbols = new Set<string>()
-  function visit(node: Expr): void {
-    if (!isExprNode(node)) return
-    for (const name of indexSymbolsAt(node)) symbols.add(name)
-    forEachChild(node, visit)
+  let target: Expression | undefined = lhs
+  while (target !== undefined && isExprNode(target)) {
+    if (target.op === 'D') {
+      target = target.args[0]
+      continue
+    }
+    if (target.op !== 'faq' && target.op !== 'index') break
+    for (const symbol of indexSymbolsAt(target)) symbols.add(symbol)
+    target = target.op === 'faq' ? target.expr : undefined
   }
-  visit(expr)
   return symbols
 }
 
-/** Binder names introduced by this node, excluding its descendants. */
+/**
+ * The names this node binds for its children: iteration positions rather than
+ * declared variables. They are a `faq`'s `output_idx` and `ranges` keys, an
+ * `integral`'s variable, the bare positions of `index(array, i, j, …)`, a
+ * `makearray`'s grid indices, and the parameter names of `apply_operator`
+ * `bindings`.
+ */
 export function indexSymbolsAt(node: ExpressionNode): string[] {
   const symbols: string[] = []
   // Aggregate output indices are bound loop variables.
@@ -154,12 +144,61 @@ export function indexSymbolsAt(node: ExpressionNode): string[] {
     }
   }
 
+  // A stencil's grid indices are written only as subscripts: the `i` of
+  // `index(u, i)` in one value is the `i` of `index(u, i + 1)` in another.
+  if (node.op === 'makearray') symbols.push(...freeSubscripts(node))
+
   // apply_operator bindings map its formal parameter names, which
   // are template-local and not references in the enclosing scope.
   if (node.bindings && typeof node.bindings === 'object') {
     for (const key of Object.keys(node.bindings)) symbols.push(key)
   }
   return symbols
+}
+
+/** Whether a left-hand side is a gather `index(V, …)` of a named variable,
+ * nested gathers included. */
+function isBareIndex(lhs: unknown): boolean {
+  if (typeof lhs !== 'object' || lhs === null) return false
+  const n = lhs as { op?: string; args?: unknown[] }
+  const head = n.args?.[0]
+  return n.op === 'index' && (typeof head === 'string' || isBareIndex(head))
+}
+
+/** The `output_idx` of the right-hand `faq` when `lhs` is a bare-index
+ * definition, the one form that takes its subscripts from there. */
+export function rhsOutputIdx(lhs: unknown, rhs: unknown): Set<string> {
+  const out = new Set<string>()
+  if (typeof rhs !== 'object' || rhs === null || !('op' in rhs)) return out
+  const n = rhs as { op: string; output_idx?: unknown[] }
+  if (n.op !== 'faq' || !isBareIndex(lhs)) return out
+  for (const x of n.output_idx ?? []) if (typeof x === 'string') out.add(x)
+  return out
+}
+
+/**
+ * The symbols in scope at each site of `scope` before its own nodes bind any. An
+ * equation's right-hand side sees {@link lhsTargetSymbols}, and the left-hand
+ * side of a bare-index definition sees {@link rhsOutputIdx}; any other site
+ * starts with none.
+ */
+export function siteBinders(scope: ExpressionScope): ReadonlySet<string>[] {
+  const [lhs, rhs] = scope
+  if (lhs === undefined || rhs === undefined) return scope.map(() => new Set<string>())
+  return [rhsOutputIdx(lhs.expr, rhs.expr), lhsTargetSymbols(lhs.expr)]
+}
+
+/** The bare `index` subscripts under `node` that no `faq` or `integral` binds. */
+function freeSubscripts(node: ExpressionNode, bound: readonly string[] = []): string[] {
+  const inner = [...bound, ...boundLoopSymbols(node as unknown as Record<string, unknown>)]
+  const found =
+    node.op === 'index'
+      ? node.args.slice(1).filter((a): a is string => typeof a === 'string' && !inner.includes(a))
+      : []
+  forEachChild(node, (child) => {
+    if (isExprNode(child)) found.push(...freeSubscripts(child, inner))
+  })
+  return found
 }
 
 /**

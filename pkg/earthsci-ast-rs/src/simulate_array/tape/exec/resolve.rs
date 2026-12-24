@@ -44,7 +44,7 @@ impl<'a> Slab<'a> {
             slot_off
                 .iter()
                 .zip(slots)
-                .all(|(&o, d)| o == usize::MAX || o + d.elems().max(1) <= slab.len()),
+                .all(|(&o, d)| o == usize::MAX || o + d.elems() <= slab.len()),
             "a slot lies outside the slab"
         );
         Slab {
@@ -60,11 +60,12 @@ impl<'a> Slab<'a> {
         self.slot_off
     }
 
-    /// Where slot `s` starts.
+    /// Where slot `s` starts. A slot with no elements may start at the end of
+    /// the slab.
     #[inline(always)]
     pub(super) fn slot(&self, s: SlotId) -> *mut f64 {
         let off = self.slot_off[s as usize];
-        debug_assert!(off < self.len, "slot {s} is not in the slab");
+        debug_assert!(off <= self.len, "slot {s} is not in the slab");
         self.ptr.wrapping_add(off)
     }
 
@@ -77,7 +78,7 @@ impl<'a> Slab<'a> {
     /// Where slab offset `off` (one a decoded form holds) is.
     #[inline(always)]
     pub(super) fn at(&self, off: usize) -> *mut f64 {
-        debug_assert!(off < self.len, "offset {off} is not in the slab");
+        debug_assert!(off <= self.len, "offset {off} is not in the slab");
         self.ptr.wrapping_add(off)
     }
 
@@ -194,6 +195,7 @@ pub(super) fn resolve_scalar(op: &Operand, env: &Env, slab: Slab) -> f64 {
             debug_assert!(sv.shape.is_empty(), "scalar read of array state");
             env.state[sv.flat_offset]
         }
+        Operand::Const(_) => unreachable!("a constant table is never a scalar"),
     }
 }
 
@@ -239,6 +241,18 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
                 }
             }
         }
+        Operand::Const(d) => {
+            let cd = &env.prog.tables.const_data[*d as usize];
+            Rv::V {
+                ptr: cd.values.as_ptr(),
+                strides: if cd.shape[..] == *shape {
+                    env.prep.const_rm[*d as usize].clone()
+                } else {
+                    // A narrow payload (`tape::narrow`), as for a slot.
+                    bcast_strides(&cd.shape, shape)
+                },
+            }
+        }
     }
 }
 
@@ -274,6 +288,10 @@ pub(super) fn src_base<'a>(src: &SrcRef, env: &'a Env, slab: Slab) -> (*const f6
             state_ptr(env, *ix),
             &env.prog.state_vars[*ix as usize].shape[..],
         ),
+        SrcRef::Const(d) => {
+            let cd = &env.prog.tables.const_data[*d as usize];
+            (cd.values.as_ptr(), &cd.shape[..])
+        }
     }
 }
 
@@ -294,6 +312,14 @@ pub(super) fn resolve_src<'a>(src: &SrcRef, env: &Env<'a>, slab: Slab) -> SrcVie
                 ptr: state_ptr(env, *ix),
                 shape: &sv.shape,
                 strides: &env.prep.state_rm[*ix as usize],
+            }
+        }
+        SrcRef::Const(d) => {
+            let cd = &env.prog.tables.const_data[*d as usize];
+            SrcView {
+                ptr: cd.values.as_ptr(),
+                shape: &cd.shape,
+                strides: &env.prep.const_rm[*d as usize],
             }
         }
     }

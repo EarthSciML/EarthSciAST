@@ -18,7 +18,7 @@
 //! rather than declared: `docs/content/rfcs/causal-self-reference-recurrence.md`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::operator_refs::{Instances, reference};
 use crate::types::{Expr, RangeSpec};
@@ -73,8 +73,9 @@ pub(crate) struct Affine {
 }
 
 /// The coefficient walk of esm-spec §4.3.1.1, over the canonical form of `e`
-/// (`crate::canonicalize`). An index argument the canonical form refuses, or
-/// whose walk leaves the signed 64-bit range, is not affine.
+/// (`crate::canonicalize`). An index argument the canonical form refuses is not
+/// affine, and neither is one whose walk leaves the signed 64-bit range, at a
+/// partial sum or product of a node as at its result.
 pub(crate) fn affine_in_sym(e: &Expr, sym: &str, env: &SymbolBounds) -> Option<Affine> {
     let canonical = crate::canonicalize::canonicalize(e).ok()?;
     walk_affine(&canonical, sym, env)
@@ -119,9 +120,7 @@ fn walk_affine(e: &Expr, sym: &str, env: &SymbolBounds) -> Option<Affine> {
             .iter()
             .try_fold(args[0].clone(), |acc, a| acc.add(a)),
         ("-", [a]) => a.neg(),
-        ("-", [first, rest @ ..]) => rest
-            .iter()
-            .try_fold(first.clone(), |acc, b| acc.add(&b.neg()?)),
+        ("-", [first, rest @ ..]) => rest.iter().try_fold(first.clone(), |acc, b| acc.sub(b)),
         // Every operand but at most one must be pinned; the remaining one
         // (or `1`) is scaled by the product of the pinned values.
         ("*", [_, ..]) => {
@@ -158,6 +157,17 @@ impl Affine {
         };
         Some(Affine {
             coef: self.coef.checked_add(b.coef)?,
+            konst,
+        })
+    }
+
+    fn sub(self, b: &Affine) -> Option<Affine> {
+        let konst = match self.konst.zip(b.konst) {
+            Some(((la, ha), (lb, hb))) => Some((la.checked_sub(hb)?, ha.checked_sub(lb)?)),
+            None => None,
+        };
+        Some(Affine {
+            coef: self.coef.checked_sub(b.coef)?,
             konst,
         })
     }
@@ -366,6 +376,32 @@ pub(crate) struct Fold {
     pub(crate) same_cell: Vec<String>,
 }
 
+/// What keeps a range from being a recurrence axis: a unit-step ascending
+/// interval that starts at 1 (esm-spec §4.3.1.1).
+pub(crate) enum AxisDefect {
+    Start(i64),
+    Step(i64),
+    Ragged,
+    Derived,
+}
+
+impl AxisDefect {
+    /// The refusal of recurrence axis `axis` in the definition of `var`.
+    pub(crate) fn message(&self, var: &str, axis: &str) -> String {
+        let what = match self {
+            Self::Start(lo) => format!("starts at {lo}, not 1"),
+            Self::Step(step) => format!("has step {step}, not 1"),
+            Self::Ragged => "has a ragged range, whose length depends on another index".into(),
+            Self::Derived => "has a derived range, whose members come from data".into(),
+        };
+        format!(
+            "the recurrence axis '{axis}' of the definition of '{var}' {what}. A self-read names \
+             a position of the array, counted from 1, so a recurrence folds along a range that \
+             takes 1, 2, 3, … in order (esm-spec §4.3.1.1)."
+        )
+    }
+}
+
 /// How one index argument of a causal read relates to its frame symbol,
 /// written in terms of the LAG `sym - <index expression>`, so a positive lag is
 /// an earlier position.
@@ -511,6 +547,37 @@ pub(crate) fn classify_self_reads(
     Ok(fold)
 }
 
+/// The names of `vars` that `rhs` reads at the cell being written: every index
+/// of the read has lag zero on its axis, as [`classify_self_reads`] judges it.
+/// `ranges` are the ranges of the cell frame `idx_names`.
+pub(crate) fn peers_read_at_cell<'a>(
+    rhs: &'a Expr,
+    vars: &[&str],
+    idx_names: &[String],
+    ranges: &HashMap<String, RangeSpec>,
+    bounds: &dyn Fn(&RangeSpec) -> Option<(i64, i64)>,
+) -> BTreeSet<&'a str> {
+    let frame_env: SymbolBounds = idx_names
+        .iter()
+        .filter_map(|n| Some((n.clone(), bounds(ranges.get(n)?)?)))
+        .collect();
+    collect_self_reads(rhs, vars, bounds)
+        .reads
+        .iter()
+        .filter(|read| {
+            let mut env = frame_env.clone();
+            env.extend(read.env.iter().map(|(k, v)| (k.clone(), *v)));
+            read.args.len() == idx_names.len()
+                && read
+                    .args
+                    .iter()
+                    .zip(idx_names)
+                    .all(|(arg, sym)| matches!(classify_index(arg, sym, &env), SelfIdx::Identity))
+        })
+        .map(|read| read.target)
+        .collect()
+}
+
 /// Guidance appended to the not-affine refusal of a causal self-read. The case
 /// it names is the one authors reach for: a lag read from DATA
 /// (`k - index(lag, k)`), where `lag[k]` is a value rather than a symbol with a
@@ -563,6 +630,20 @@ mod tests {
         // Leaving the signed 64-bit range is not affine.
         let big = serde_json::json!({"op": "*", "args": ["k", i64::MAX, 2]});
         assert_eq!(coef_of(big), None);
+    }
+
+    /// Every partial result of a node is bounded, in the canonical form's
+    /// operand order; the negated operand of a `-` is not one of them.
+    #[test]
+    fn partial_results_stay_in_the_signed_64_bit_range() {
+        let half = 1i64 << 62;
+        let sum = serde_json::json!({"op": "+", "args": ["k", -half, -half, -1, half, half]});
+        assert_eq!(coef_of(sum), None);
+        let back = serde_json::json!({"op": "-", "args": ["k", 1]});
+        let difference = serde_json::json!({"op": "-", "args": [back, i64::MIN, half, half]});
+        let e: Expr = serde_json::from_value(difference).expect("expression parses");
+        let a = affine_in_sym(&e, "k", &SymbolBounds::new()).expect("affine");
+        assert_eq!((a.coef, a.konst), (1, Some((-1, -1))));
     }
 
     /// The lag bounds of an n-ary `-` are the left fold's.

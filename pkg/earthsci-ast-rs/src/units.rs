@@ -18,7 +18,7 @@
 //! get_expression_dimensions`).
 
 use crate::binders::Binders;
-use crate::inline_test_checks::pointer_token;
+use crate::json_visit::pointer_token;
 use crate::types::{Equation, Expr, ExpressionNode, HasSubsystems};
 use num_bigint::BigInt;
 use num_rational::BigRational;

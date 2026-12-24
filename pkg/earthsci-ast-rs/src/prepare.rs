@@ -1773,14 +1773,11 @@ impl<'o> BuildState<'o> {
             }
             None => Spelling::Qualified,
         };
-        let (normalized, flattened, bound_inputs) = match &spelling {
+        let mut built_variables = BuiltVariables::default();
+        let (normalized, flattened) = match &spelling {
             Spelling::ModelLocal(n) => {
                 let (normalized, flat) = Self::model_alone(&mut file, n, index_sets)?;
-                (
-                    normalized,
-                    builds_alone_as_itself(&file).then_some(flat),
-                    None,
-                )
+                (normalized, builds_alone_as_itself(&file).then_some(flat))
             }
             Spelling::Qualified => {
                 let (flat, index_sets) = Self::whole_document(&file, index_sets)?;
@@ -1795,8 +1792,8 @@ impl<'o> BuildState<'o> {
                     index_sets,
                 )
                 .map_err(SimulateError::Compile)?;
-                let bound = flat.metadata.bound_inputs.clone();
-                (normalized, Some(flat), Some(bound))
+                built_variables.set_coupled(&flat);
+                (normalized, Some(flat))
             }
         };
         let NormalizedModel {
@@ -1805,10 +1802,7 @@ impl<'o> BuildState<'o> {
             shapes,
             operators,
         } = normalized;
-        let built_variables = BuiltVariables {
-            shapes: std::sync::Arc::new(shapes),
-            bound_inputs: bound_inputs.unwrap_or_default(),
-        };
+        built_variables.shapes = std::sync::Arc::new(shapes);
 
         let (param_vals, param_names) = scalar_params(&model, &spelling, &opts.problem.p)?;
         let keys = spelling.resolver(

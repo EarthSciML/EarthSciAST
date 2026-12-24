@@ -19,6 +19,7 @@
  * fully resolvable only under Node (or a host supplying its own readFile hook).
  */
 
+import { pointerToken } from './json-pointer.js'
 import type { EsmFile, Model, ReactionSystem, SubsystemRef } from './types.js'
 import {
   EsmMachineryError,
@@ -35,6 +36,7 @@ import {
   materializeComponentBlock,
   receivedTransformRefs,
   refClosure,
+  rejectNegativeIndexSetSizes,
 } from './lower-expression-templates.js'
 import { ReceivedTransforms } from './received-transforms.js'
 import { deepClone } from './object-utils.js'
@@ -256,7 +258,7 @@ export function resolveSubsystemRefsSync(
   // here; everything else recurses into its `subsystems`.
   if (file.models) {
     for (const [name, model] of Object.entries(file.models)) {
-      const pointer = `/models/${name}`
+      const pointer = `/models/${pointerToken(name)}`
       if (isTopLevelMountEdge(model)) {
         inlineTopLevelRef(
           MODEL_MOUNT,
@@ -314,7 +316,7 @@ export function resolveSubsystemRefsSync(
           resolving,
           registry,
           read,
-          `/reaction_systems/${name}`,
+          `/reaction_systems/${pointerToken(name)}`,
           meta,
           rootEnv,
           [],
@@ -329,7 +331,7 @@ export function resolveSubsystemRefsSync(
         resolving,
         [name],
         read,
-        `/reaction_systems/${name}`,
+        `/reaction_systems/${pointerToken(name)}`,
         belowComponent(meta, name),
         rootEnv,
         precision,
@@ -540,6 +542,7 @@ function mergeSubsystemIndexSets(
     // comparing, or two identical declarations collide (issue #198) and a
     // contribution the leaf could not size is published still symbolic.
     const decl = foldMountContribution(raw, rootEnv)
+    rejectNegativeIndexSetSizes({ [n]: decl })
     if (Object.prototype.hasOwnProperty.call(registry, n)) {
       if (!indexSetDeclEqual(registry[n], decl)) {
         throw new EsmMachineryError(
@@ -1062,6 +1065,7 @@ function foldNestedIndexSets(
       : {}
   for (const n of names) {
     const decl = foldMountContribution(leafRegistry[n], leafEnv)
+    rejectNegativeIndexSetSizes({ [n]: decl })
     if (Object.prototype.hasOwnProperty.call(isets, n)) {
       if (!indexSetDeclEqual(isets[n], decl)) {
         throw new EsmMachineryError(
@@ -1462,7 +1466,7 @@ function walkSubsystemRefs(
     // `resolveRefEdge` derives the cycle key, the remote/local classification
     // and the read from this one string, so they cannot disagree.
     const ref = typeof sub.ref === 'string' ? expandRefEnv(sub.ref) : sub.ref
-    const subPointer = `${pointer}/subsystems/${subName}`
+    const subPointer = `${pointer}/subsystems/${pointerToken(subName)}`
     if (ref) {
       resolveRefEdge(
         sub,

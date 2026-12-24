@@ -27,9 +27,9 @@ from .error_handling import (
     ErrorCode,
 )
 from .expr_walk import iter_free_names
+from .json_walk import pointer_token
 from .solver import _declared_minor
 from .structural_checks import (
-    _pointer_token,
     declared_scoped_members,
     observed_graph_nodes,
     observed_reads,
@@ -66,11 +66,11 @@ def _first_bound_pointer(view: dict[str, Any], expression_only: bool = False) ->
                     continue
                 for bound in _BOUNDS:
                     if bound in var and (not expression_only or isinstance(var[bound], Mapping)):
-                        return f"{pointer}/variables/{_pointer_token(name)}/{bound}"
+                        return f"{pointer}/variables/{pointer_token(name)}/{bound}"
         subsystems = model.get("subsystems")
         if isinstance(subsystems, Mapping):
             for name, sub in subsystems.items():
-                hit = walk(f"{pointer}/subsystems/{_pointer_token(name)}", sub)
+                hit = walk(f"{pointer}/subsystems/{pointer_token(name)}", sub)
                 if hit is not None:
                     return hit
         return None
@@ -78,7 +78,7 @@ def _first_bound_pointer(view: dict[str, Any], expression_only: bool = False) ->
     models = view.get("models")
     if isinstance(models, Mapping):
         for name, model in models.items():
-            hit = walk(f"/models/{_pointer_token(name)}", model)
+            hit = walk(f"/models/{pointer_token(name)}", model)
             if hit is not None:
                 return hit
     return None
@@ -207,9 +207,9 @@ def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str
     for path, model in model_nodes(document):
         if isinstance(model, Mapping) and "ref" in model:
             continue
-        pointer = "/models/" + "/subsystems/".join(_pointer_token(p) for p in path.split("."))
+        pointer = "/models/" + "/subsystems/".join(pointer_token(p) for p in path.split("."))
         for vname, var in _variables(model).items():
-            var_pointer = f"{pointer}/variables/{_pointer_token(vname)}"
+            var_pointer = f"{pointer}/variables/{pointer_token(vname)}"
             target = f"{path}.{vname}"
             own_shape = _declared_shape(var)
             for bound in _BOUNDS:

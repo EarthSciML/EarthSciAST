@@ -20,7 +20,8 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from . import op_registry
-from .classification import in_left_hand_frame, loop_symbols, observed_definitions
+from .classification import faq_loop_symbols, in_left_hand_frame, observed_definitions
+from .json_walk import pointer_token
 from .esm_types import EsmFile, Expr, ExprNode, Model, ReactionSystem
 from .expr_walk import iter_children, map_children
 
@@ -1102,7 +1103,7 @@ def first_op_with_units(view: Any) -> str | None:
             if "op" in value and "units" in value:
                 return at
             for key, child in value.items():
-                hit = find(child, f"{at}/{key}")
+                hit = find(child, f"{at}/{pointer_token(key)}")
                 if hit is not None:
                     return hit
         elif isinstance(value, list):
@@ -1805,38 +1806,57 @@ class UnitValidator:
         result = UnitValidationResult(is_valid=True)
         scoped = ScopedUnits(esm_file)
 
-        if esm_file.models:
-            self._merge_component_results(
-                esm_file.models.values(),
-                lambda m: self.validate_model(m, scoped),
-                "Model",
-                result,
-            )
-
-        if esm_file.reaction_systems:
-            self._merge_component_results(
-                esm_file.reaction_systems.values(),
-                lambda rs: self.validate_reaction_system(rs, scoped),
-                "ReactionSystem",
-                result,
-            )
+        self._merge_component_results(
+            esm_file.models, self.validate_model, scoped, "/models", "", "Model", result
+        )
+        self._merge_component_results(
+            esm_file.reaction_systems,
+            self.validate_reaction_system,
+            scoped,
+            "/reaction_systems",
+            "",
+            "ReactionSystem",
+            result,
+        )
 
         result.is_valid = len(result.errors) == 0
         return result
 
-    def _merge_component_results(self, components, validator, prefix, result):
-        """Validate each component and fold its errors/warnings/registry into
-        ``result``, prefixing every message with ``"{prefix} {name}: "``."""
-        for component in components:
-            sub = validator(component)
-            result.extend(sub, prefix=f"{prefix} {component.name}: ")
+    def _merge_component_results(
+        self, components, validator, scoped, pointer, parent, kind, result
+    ):
+        """Validate each component of ``components`` (the map at ``pointer``)
+        and its inline subsystems at any depth (esm-spec §4.8.4), and fold the
+        errors/warnings/registry into ``result``, prefixing every message with
+        ``"{kind} {dotted name}: "``."""
+        for key, component in (components or {}).items():
+            if isinstance(component, dict):
+                continue  # an unresolved {"ref": ...} edge
+            name = f"{parent}{key}"
+            path = f"{pointer}/{pointer_token(str(key))}"
+            sub = validator(component, scoped, name=name, pointer=path)
+            result.extend(sub, prefix=f"{kind} {name}: ")
             result.unit_registry.update(sub.unit_registry)
+            self._merge_component_results(
+                getattr(component, "subsystems", None),
+                validator,
+                scoped,
+                f"{path}/subsystems",
+                f"{name}.",
+                kind,
+                result,
+            )
 
     def validate_model(
-        self, model: Model, scoped: ScopedUnits | None = None
+        self,
+        model: Model,
+        scoped: ScopedUnits | None = None,
+        *,
+        name: str | None = None,
+        pointer: str | None = None,
     ) -> UnitValidationResult:
         """
-        Validate unit consistency within a model.
+        Validate unit consistency within a model, its subsystems excluded.
 
         This is the whole unit check for a model, and the only one: every
         finding carries the JSON Pointer it is reported at, and
@@ -1859,25 +1879,26 @@ class UnitValidator:
             model: The model to validate
             scoped: The containing document's :class:`ScopedUnits`; without
                 one only paths into the model's own subsystems are typed
+            name: The model's dotted path in the document (default: its name)
+            pointer: The model's JSON Pointer (default: a top-level model's)
 
         Returns:
             UnitValidationResult for the model
         """
-        from .structural_checks import _pointer_token
-
         result = UnitValidationResult(is_valid=True)
-        pointer = f"/models/{_pointer_token(str(model.name))}"
+        name = name or str(model.name)
+        pointer = pointer or f"/models/{pointer_token(name)}"
 
         # Scope the known-units registry to this component so that a variable
         # name reused in another model/reaction system cannot collide during
         # bare-name dimension lookups in _get_expression_dimension.
-        unparseable = self._enter_component(model, scoped)
+        unparseable = self._enter_component(model, scoped, name)
 
         if not model.variables:
             return result
 
         def variable_path(name: str) -> str:
-            return f"{pointer}/variables/{_pointer_token(str(name))}"
+            return f"{pointer}/variables/{pointer_token(str(name))}"
 
         # Build unit registry for this model. An unparseable unit is a HARD
         # ERROR: a string that does not denote a real unit is a defect in the
@@ -2168,7 +2189,12 @@ class UnitValidator:
         return blamed
 
     def validate_reaction_system(
-        self, rs: ReactionSystem, scoped: ScopedUnits | None = None
+        self,
+        rs: ReactionSystem,
+        scoped: ScopedUnits | None = None,
+        *,
+        name: str | None = None,
+        pointer: str | None = None,
     ) -> UnitValidationResult:
         """
         Validate unit consistency within a reaction system: its declared
@@ -2178,19 +2204,17 @@ class UnitValidator:
 
         Args:
             rs: The reaction system to validate
-            scoped: The containing document's :class:`ScopedUnits` (see
-                :meth:`validate_model`)
+            scoped, name, pointer: See :meth:`validate_model`
 
         Returns:
             UnitValidationResult for the reaction system
         """
-        from .structural_checks import _pointer_token
-
         result = UnitValidationResult(is_valid=True)
-        pointer = f"/reaction_systems/{_pointer_token(str(rs.name))}"
+        name = name or str(rs.name)
+        pointer = pointer or f"/reaction_systems/{pointer_token(name)}"
 
         # Scope the known-units registry to this component (see validate_model).
-        unparseable = self._enter_component(rs, scoped)
+        unparseable = self._enter_component(rs, scoped, name)
 
         # Register species and parameter units. An unparseable unit is a HARD
         # ERROR (see validate_model); the name is still omitted from
@@ -2199,7 +2223,7 @@ class UnitValidator:
 
         def member_path(name: str) -> str:
             member = "species" if name in species_names else "parameters"
-            return f"{pointer}/{member}/{_pointer_token(str(name))}"
+            return f"{pointer}/{member}/{pointer_token(str(name))}"
 
         for name, spelled in _declared_units(rs).items():
             if name in self.known_units:
@@ -2303,9 +2327,10 @@ class UnitValidator:
         )
 
     def _enter_component(
-        self, component: Any, scoped: ScopedUnits | None = None
+        self, component: Any, scoped: ScopedUnits | None = None, name: str | None = None
     ) -> list[tuple[str, str, UnparseableUnitError]]:
-        """Scope the typer to one model or reaction system: its own declared
+        """Scope the typer to one model or reaction system, at the dotted path
+        ``name`` in the document (default: its own name): its own declared
         units, then its scoped references (esm-spec §4.8.4). A name reused in
         another component cannot collide. Returns the declarations whose unit
         string does not parse, as ``(name, units, error)``; those names stay
@@ -2313,7 +2338,7 @@ class UnitValidator:
         from .structural_checks import resolve_in_component
 
         self.known_units = {}
-        self._qualify = partial(resolve_in_component, str(component.name), component)
+        self._qualify = partial(resolve_in_component, name or str(component.name), component)
         self._definition_findings.clear()
         self.scoped_units = (scoped or ScopedUnits(None)).for_component(component)
         self._declared_spelling = _declared_units(component)
@@ -3023,7 +3048,7 @@ class UnitValidator:
         """
         op = node.op
         if op == "faq":
-            with self._shadowing(loop_symbols(node)):
+            with self._shadowing(faq_loop_symbols(node)):
                 if node.filter is not None:
                     self._type(node.filter)
                 body = self._type(node.expr) if node.expr is not None else None
@@ -3220,8 +3245,6 @@ def dimensionless_literal_findings(esm_file: EsmFile) -> list[tuple[str, str]]:
     """
     if not PINT_AVAILABLE:
         return []
-    from .structural_checks import _pointer_token
-
     scoped = ScopedUnits(esm_file)
     out: list[tuple[str, str]] = []
 
@@ -3288,12 +3311,12 @@ def dimensionless_literal_findings(esm_file: EsmFile) -> list[tuple[str, str]]:
         for name, sub in (getattr(component, "subsystems", None) or {}).items():
             if isinstance(sub, dict):
                 continue
-            walk(f"{pointer}/subsystems/{_pointer_token(str(name))}", sub)
+            walk(f"{pointer}/subsystems/{pointer_token(str(name))}", sub)
 
     for mname, model in (esm_file.models or {}).items():
-        walk_model(f"/models/{_pointer_token(str(mname))}", model)
+        walk_model(f"/models/{pointer_token(str(mname))}", model)
     for sname, rs in (esm_file.reaction_systems or {}).items():
-        walk_reaction_system(f"/reaction_systems/{_pointer_token(str(sname))}", rs)
+        walk_reaction_system(f"/reaction_systems/{pointer_token(str(sname))}", rs)
     return out
 
 

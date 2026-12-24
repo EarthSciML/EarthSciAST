@@ -1,0 +1,93 @@
+[
+  {
+    "description": "A template call's operands are substituted: the values of an apply_operator's `bindings` map are Expression children, its keys (the template's parameter names) and `name` are not (CONFORMANCE \u00a72.2.3 rule 2)",
+    "input": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "x",
+      "bindings": {
+        "f": "x",
+        "x": "y"
+      }
+    },
+    "bindings": {
+      "x": 2
+    },
+    "expected": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "x",
+      "bindings": {
+        "f": 2,
+        "x": "y"
+      }
+    }
+  },
+  {
+    "description": "A replacement reaches a template operand nested inside another operator, and an operand that is itself an expression",
+    "input": {
+      "op": "+",
+      "args": [
+        "x",
+        {
+          "op": "apply_operator",
+          "args": [],
+          "name": "scale",
+          "bindings": {
+            "f": {
+              "op": "*",
+              "args": [
+                "x",
+                "A.k"
+              ]
+            },
+            "g": 3
+          }
+        }
+      ]
+    },
+    "bindings": {
+      "x": {
+        "op": "-",
+        "args": [
+          "a",
+          "b"
+        ]
+      },
+      "A.k": 0.5
+    },
+    "expected": {
+      "op": "+",
+      "args": [
+        {
+          "op": "-",
+          "args": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "op": "apply_operator",
+          "args": [],
+          "name": "scale",
+          "bindings": {
+            "f": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    "a",
+                    "b"
+                  ]
+                },
+                0.5
+              ]
+            },
+            "g": 3
+          }
+        }
+      ]
+    }
+  }
+]

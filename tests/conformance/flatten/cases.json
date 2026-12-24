@@ -6874,6 +6874,90 @@
       "lifted_shapes": {}
     },
     {
+      "id": "stencil_loop_symbol_outside_stencil",
+      "tier": "arrayed",
+      "fixture": "scoping/stencil_loop_symbol_outside_stencil.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Op.x",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Op"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Op.A",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            2.0,
+            3.0
+          ],
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Op"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Op.x"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "makearray", "args": [], "regions": [[[1, 2]]], "values": [{"op": "index", "args": ["Op.x", "i"]}]}, {"op": "index", "args": ["Op.A", "i"]}]},
+          "source_system": "Op",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "makearray", "args": [], "regions": [[[1, 2]]], "values": [{"op": "index", "args": ["Op.x", "i"]}]}, {"op": "index", "args": ["Op.A", "i"]}]},
+              "origins": [
+                {
+                  "component": "Op"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Op"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cell"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "expression_templates_arrhenius",
       "tier": "template_registry",
       "fixture": "valid/expression_templates_arrhenius.esm",
@@ -18074,6 +18158,159 @@
       "lifted_shapes": {}
     },
     {
+      "id": "couple_replacement_array",
+      "tier": "coupled",
+      "fixture": "conformance/flatten/fixtures/couple_replacement_array.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "A.z",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [
+        {
+          "name": "A.y",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.u",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "B.b",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "B"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["A.z"], "wrt": "t"},
+          "rhs": {"op": "index", "args": ["A.y", 2]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "index", "args": ["A.y", 2]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.u",
+          "rhs": 2,
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": 2,
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "A.y",
+          "rhs": {"op": "*", "args": ["B.b", 2]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["B.b", 2]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "B.b",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": "i", "ranges": {"i": {"from": "x"}}},
+          "source_system": "B",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": "i", "ranges": {"i": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "B"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A",
+          "B"
+        ],
+        "coupling_rules": [
+          "couple(B <-> A)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "advection_reaction_loaded_ic_bc",
       "tier": "field_ics",
       "fixture": "valid/advection_reaction_loaded_ic_bc.esm",
@@ -21386,6 +21623,180 @@
         "callbacks": []
       },
       "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "term_provenance_couple_replacement_indexed",
+      "tier": "term_provenance",
+      "fixture": "conformance/term_provenance/fixtures/couple_replacement_indexed.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Column.load",
+          "role": "state",
+          "units": "1",
+          "default": 0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Column.scale",
+          "role": "parameter",
+          "units": "1",
+          "default": 2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        },
+        {
+          "name": "Obs.p",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            1,
+            2,
+            3
+          ],
+          "shape": [
+            "levels"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Obs"
+        },
+        {
+          "name": "Obs.f",
+          "role": "parameter",
+          "units": "1",
+          "default": 4,
+          "shape": [
+            "levels",
+            "columns"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Obs"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Column.profile",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "levels"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        },
+        {
+          "name": "Column.field",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "levels",
+            "columns"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "Column.profile",
+          "rhs": {"op": "*", "args": [3, "Obs.p"]},
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Obs.p"]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Column.field",
+          "rhs": "Obs.f",
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": "Obs.f",
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Column.load"], "wrt": "t"},
+          "rhs": {"op": "index", "args": ["Column.profile", 2]},
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": {"op": "index", "args": ["Column.profile", 2]},
+              "origins": [
+                {
+                  "component": "Column"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Column",
+          "Obs"
+        ],
+        "coupling_rules": [
+          "couple(Column <-> Obs)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "levels",
+        "columns"
+      ],
       "template_registry": [],
       "field_ics": [],
       "loader_fields": [],

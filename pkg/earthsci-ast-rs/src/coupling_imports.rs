@@ -429,10 +429,7 @@ pub(crate) fn coupling_library_role_errors(
     unused
         .into_iter()
         .map(|role| StructuralError {
-            path: format!(
-                "/coupling_roles/{}",
-                crate::inline_test_checks::pointer_token(role)
-            ),
+            path: format!("/coupling_roles/{}", crate::json_visit::pointer_token(role)),
             code: StructuralErrorCode::CouplingRoleUnused,
             message: format!(
                 "role '{role}' is declared but referenced by no edge (esm-spec §10.9)"

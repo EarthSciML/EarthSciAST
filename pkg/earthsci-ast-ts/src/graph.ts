@@ -622,7 +622,7 @@ function collectGraphVariableReferences(expr: Expr, out: Set<string>): void {
   // node binds, and only then promote what is left to the caller.
   const local = new Set<string>()
   forEachChild(expr, (child) => collectGraphVariableReferences(child, local))
-  // The validator's `collectIndexSymbols` also treats every bare name in an
+  // The validator's `indexSymbolsAt` also treats every bare name in an
   // `index(A, i, j)` position as bound. Subtracting those here would hide a real
   // reference to a declared variable used as an index.
   for (const symbol of boundLoopSymbols(expr)) local.delete(symbol)

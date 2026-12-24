@@ -300,6 +300,13 @@ CASES: list[tuple[str, str, str]] = [
         "definition_symbol_shadows_variable",
         "scoping/definition_symbol_shadows_variable.esm",
     ),
+    # A stencil's loop symbol read beside the stencil too: the lift's loop goes
+    # around the whole right-hand side.
+    (
+        "arrayed",
+        "stencil_loop_symbol_outside_stencil",
+        "scoping/stencil_loop_symbol_outside_stencil.esm",
+    ),
     # --- expression templates: the merged template_registry ------------------
     # A reaction-system registry (every carried body is closed, esm-spec
     # §10.7: its free names become trailing parameters).
@@ -572,6 +579,12 @@ CASES: list[tuple[str, str, str]] = [
         "captured_free_name_caller_loop",
         "conformance/expression_templates/captured_free_name/caller_loop.esm",
     ),
+    # --- a `couple` replacement that defines an array unknown -----------------
+    (
+        "coupled",
+        "couple_replacement_array",
+        "conformance/flatten/fixtures/couple_replacement_array.esm",
+    ),
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (
@@ -661,6 +674,7 @@ CASES: list[tuple[str, str, str]] = [
             "placeholder_expansion",
             "couple_additive_tendency",
             "couple_replacement",
+            "couple_replacement_indexed",
             "couple_multiplicative",
             "variable_map",
             "pointwise_lift",

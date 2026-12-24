@@ -70,7 +70,7 @@ from itertools import product
 from typing import Any
 
 from .esm_types import EXPR_WIRE_SPEC, ExprNode
-from .expr_walk import iter_free_names
+from .expr_walk import iter_free_names, loop_symbols
 
 __all__ = [
     "SYSTEM_KINDS",
@@ -381,27 +381,20 @@ def _rhs(equation: Any) -> Any:
     return _field(equation, "rhs")
 
 
-def loop_symbols(node: Any) -> frozenset[str]:
-    """The loop symbols a ``faq`` binds: its ``output_idx`` names and ``ranges``
-    keys. Empty for any other node.
+def faq_loop_symbols(node: Any) -> frozenset[str]:
+    """The loop symbols a ``faq`` binds. Empty for any other node.
 
     On an equation's left-hand side (``faq{k}(y[k]) ~ …``, or its ``D`` form) they
     are bound over the whole equation: a bare ``k`` on the right-hand side is the
     loop index, even when the component declares a ``k`` (esm-spec §4.3)."""
-    if _op(node) != "faq":
-        return frozenset()
-    symbols = [
-        *(_slot(node, "output_idx", "output_idx") or ()),
-        *(_slot(node, "ranges", "ranges") or ()),
-    ]
-    return frozenset(s for s in symbols if isinstance(s, str))
+    return frozenset(loop_symbols(node)) if _op(node) == "faq" else frozenset()
 
 
 def in_left_hand_frame(lhs: Any, rhs: Any) -> Any:
     """The right-hand side ``rhs`` as an expression that stands by itself.
 
     In ``faq{k}(y[k]) ~ 2*k`` the left-hand side binds the ``k`` of ``2*k``
-    (:func:`loop_symbols`), so apart from its equation the right-hand side reads
+    (:func:`faq_loop_symbols`), so apart from its equation the right-hand side reads
     ``faq{k}(2*k)``. One that reads no output symbol of the left-hand side is
     returned as it is. Accepts the dict and :class:`ExprNode` spellings."""
     if _op(lhs) != "faq":

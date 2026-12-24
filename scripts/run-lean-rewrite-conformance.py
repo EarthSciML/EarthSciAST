@@ -394,6 +394,21 @@ def compare_error(adapter, fixture, diagnostic):
     check_error(actual, diagnostic)
 
 
+def check_index_set_sizes(adapter):
+    """A negative size is refused, and a root's open one; 0 and a library's open size are not."""
+    command = ("rewrite-templates", "--expanded", "--document")
+    for case in ("literal", "folded", "mounted"):
+        fixture = INVALID / f"index_set_size_negative_{case}.esm"
+        check_error(run(adapter, *command, fixture), "index_set_size_negative")
+    fixture = INVALID / "index_set_size_undeclared_metaparameter.esm"
+    check_error(run(adapter, *command, fixture), "metaparameter_unbound")
+    for case in ("zero_folded", "open_library"):
+        fixture = ROOT / "tests/valid" / f"index_set_size_{case}.esm"
+        loaded = run(adapter, *command, fixture)
+        if loaded.returncode:
+            raise AssertionError(f"{fixture.name}: {loaded.stderr.decode().strip()}")
+
+
 def check_error(actual, diagnostic):
     if actual.returncode != 1 or json.loads(actual.stderr)["code"] != diagnostic:
         raise AssertionError(f"expected {diagnostic}, got {actual.stderr.decode().strip()}")
@@ -582,6 +597,7 @@ def main():
         "variables a loop captures": check_captured_free_names,
         "top-level reaction mounts": check_reaction_mounts,
         "conflict between forwarded mount axes": check_forwarded_axis_conflict,
+        "negative index-set sizes": check_index_set_sizes,
         "shared body DAG": check_shared_bodies,
         "unused definition's imported dependency": check_imported_dependency_of_unused_definition,
         "unused symbolic import binding": check_unused_symbolic_import_binding,

@@ -1406,6 +1406,15 @@ function _resolve_template_machinery(
     )
     values = _close_document_metaparams(doc_meta, metaparameters, mounted)
     _check_metaparam_name_conflicts(root, top_templates, doc_meta, doc_isets)
+    if is_library
+        # Without loader-API bindings the load is generic: the library's
+        # metaparameters stay open (esm-spec §9.7.6), and a size that names one is
+        # not checked until it folds at a binding site.
+        env = isempty(metaparameters) ? empty(values) : values
+        _reject_negative_index_set_sizes(
+            OrderedDict{String, Any}(n => fold_mount_contribution(d, env) for (n, d) in doc_isets)
+        )
+    end
     doc_isets = _substitute_closed_metaparams!(root, top_templates, doc_isets, values)
     # `mounted_leaf` says a MOUNTING document's registry will receive these
     # index sets and close them (§4.7 "Index-set merge"), so an axis this scope

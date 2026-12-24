@@ -36,11 +36,9 @@ from .error_handling import (
     REMOVED_OP,
 )
 from .json_walk import (
-    DICT_LIST_CHILD_FIELDS,
-    DICT_MAP_CHILD_FIELDS,
-    DICT_SINGLE_CHILD_FIELDS,
     ExpressionTemplateError,
     load_ref_raw,
+    replace_child_values,
 )
 
 # Payload keys a coupling-library file MUST NOT declare (esm-spec §10.9).
@@ -103,17 +101,10 @@ def _rewrite_scoped_ref(ref: str, bind: dict[str, str]) -> str:
 def _rewrite_expr(expr: Any, fn: RefFn) -> Any:
     """Rewrite/visit every scoped reference inside an Expression tree.
 
-    Numbers pass through; strings are rewritten via ``fn``. Operator nodes recurse
-    into the FULL canonical raw-dict child set — sourced from the ONE shared slot
-    set (:data:`json_walk.DICT_SINGLE_CHILD_FIELDS` /
-    :data:`~json_walk.DICT_LIST_CHILD_FIELDS` /
-    :data:`~json_walk.DICT_MAP_CHILD_FIELDS`) rather than a hand-copied list, so
-    this rewriter can never drift from the canonical expression child slots the
-    reference walkers descend. (An earlier args-only walk let a role-scoped
-    reference inside an aggregate body / filter / key / bounds escape both
-    rewriting and the ``coupling_edge_unknown_role`` check.) An
-    ``apply_expression_template`` node's ``bindings`` VALUES are additionally
-    free-variable targets (esm-spec §10.10.2) — Expressions in their own right.
+    Numbers pass through; strings are rewritten via ``fn``. An operator node
+    recurses into every Expression child
+    (:func:`json_walk.replace_child_values`), the operands in a template call's
+    ``bindings`` among them (esm-spec §10.10.2).
     """
     if isinstance(expr, bool):
         return expr
@@ -123,25 +114,8 @@ def _rewrite_expr(expr: Any, fn: RefFn) -> Any:
         return fn(expr)
     if not _is_object(expr):
         return expr
-    node = expr
-    for k in DICT_SINGLE_CHILD_FIELDS:
-        if k in node:
-            node[k] = _rewrite_expr(node[k], fn)
-    for k in DICT_LIST_CHILD_FIELDS:
-        if isinstance(node.get(k), list):
-            node[k] = [_rewrite_expr(a, fn) for a in node[k]]
-    # ``bindings`` is the raw-dict MAP child field
-    # (:data:`json_walk.DICT_MAP_CHILD_FIELDS`): its values are free-variable-
-    # target Expressions only on an ``apply_expression_template`` node (esm-spec
-    # §10.10.2).
-    for k in DICT_MAP_CHILD_FIELDS:
-        m = node.get(k)
-        if not _is_object(m):
-            continue
-        if k == "bindings" and node.get("op") != "apply_operator":
-            continue
-        node[k] = {mk: _rewrite_expr(mv, fn) for mk, mv in m.items()}
-    return node
+    replace_child_values(expr, lambda child: _rewrite_expr(child, fn))
+    return expr
 
 
 def _rewrite_entry_in_place(entry: dict[str, Any], struct_fn: RefFn, expr_fn: RefFn) -> None:

@@ -1205,6 +1205,38 @@ end
 # ---------------------------------------------------------------------------
 
 """
+    _reject_negative_index_set_sizes(index_sets)
+
+Refuse an `interval` index set whose `size` is a negative integer with
+`index_set_size_negative` (esm-spec §9.7.6 "Index-set size"). A size of 0 is an
+empty set; one that has not folded to an integer is not checked.
+"""
+function _reject_negative_index_set_sizes(index_sets)
+    (index_sets !== nothing && _is_object(index_sets)) || return
+    for (name, decl) in pairs(index_sets)
+        size = _is_object(decl) ? _raw_get(decl, "size", nothing) : nothing
+        (size isa Integer && !(size isa Bool) && size < 0) || continue
+        path = _pointer("", "index_sets", name, "size")
+        throw(
+            ExpressionTemplateError(
+                ERROR_CODES.INDEX_SET_SIZE_NEGATIVE,
+                "$path: index set '$name' has size $size; an interval has 0 or more " *
+                    "members (esm-spec §9.7.6)";
+                path
+            )
+        )
+    end
+    return
+end
+
+# `_reject_negative_index_set_sizes` on a lowered document. A root operator
+# library is checked where its metaparameters close, which knows whether the load
+# is generic (`_resolve_template_machinery`).
+_reject_negative_index_set_sizes_in_document(doc) =
+    _is_template_library_doc(doc) ? nothing :
+    _reject_negative_index_set_sizes(_raw_get(doc, "index_sets", nothing))
+
+"""
     _validate_makearray_regions(x, path="")
 
 Post-expansion validator (esm-spec §4.3.2 / §9.6.4) of every `makearray` region
@@ -1697,6 +1729,7 @@ function _lower_expression_templates_kept(raw_data)
     if !_has_template_machinery(raw_data)
         # No expansion to run, but the §9.6.4 expanded-form validator still
         # applies — the raw tree IS the expanded form.
+        _reject_negative_index_set_sizes_in_document(raw_data)
         _validate_makearray_regions(raw_data)
         return raw_data
     end
@@ -1909,6 +1942,7 @@ function _lower_expression_templates_kept(raw_data)
     # reference-preserving form. Region bounds cannot carry template params, so
     # it runs on the reference-preserving tree AND the retained folded template
     # bodies directly.
+    _reject_negative_index_set_sizes_in_document(root)
     _validate_makearray_regions(root)
     _validate_makearray_regions_in_registries(L.named for (_, L, _) in lowerings)
 

@@ -24,9 +24,16 @@ For each entry of `manifest.json`:
 `forms.esm` holds every rule (one equation per case, named for it, its
 description saying what the rule makes of it), the cases each rule leaves as
 written (an inexact literal fold, an `ifelse` in a shape-sensitive position, a
-dropped branch holding an `id`, a condition that can fault), and an operator
+dropped branch holding an `id`, a condition that can fault), a conditional
+in a gather's subscript, decided because every operand is a loop symbol or a
+literal and kept when one is a name that could be an array, a quotient under
+`floor` in a gather's subscript that keeps its negation (an integer subscript
+reads `floor(a / b)` as one rounded division), a computed dividend over literal
+1 under `floor` and `ceil`, which drops the division, and an operator
 call whose definition body is simplified while its binding retains its
-computed form. `keeps.esm` holds rewrites the pass
+computed form. `rounded_range.esm` holds quotients under `floor` at the
+edges of the signed 64-bit range: a fold applies only when its literal operands
+and its result lie in [-2^63, 2^63). `keeps.esm` holds rewrites the pass
 does not make because they would change a value at some input (`x + 0`,
 `x * 0`, `x - x`, a negation moved out of a sum), regroup a fold, or need a
 shape.

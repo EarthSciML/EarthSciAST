@@ -12,7 +12,7 @@ from .esm_types import (
     ExprNode,
 )
 from .expr_walk import any_child, map_children
-from .json_walk import DICT_LIST_CHILD_FIELDS, DICT_SINGLE_CHILD_FIELDS
+from .json_walk import replace_child_values
 
 
 def _substitute_in_update(update, bindings: dict[str, Expr]):
@@ -119,24 +119,12 @@ def substitute(expr: Expr, bindings: dict[str, Expr]) -> Expr:
         inner = _unshadowed(expr, bindings)
         return map_children(expr, lambda child: substitute(child, inner))
     if isinstance(expr, dict):
-        # Handle dict-form expression nodes (e.g. {"op": "+", "args": ["x", "y"]}).
-        # Copy ALL keys verbatim — hand-listing keys silently dropped
-        # expr/values/filter/key/name/value/... — recursing only into the
-        # expression-bearing keys. The single-child slots and list slots come
-        # from the shared canonical field set (``json_walk.DICT_*_CHILD_FIELDS``,
-        # the dict-form mirror of expr_walk's child set) rather than being
-        # re-listed here. Order is
-        # immaterial — each field is rebuilt independently and every non-child
-        # key is preserved verbatim by the initial ``dict(expr)`` copy.
+        # A dict-form expression node (e.g. {"op": "+", "args": ["x", "y"]}):
+        # every key is kept and only the Expression children are rewritten.
         if "op" in expr:
             result = dict(expr)
             inner = _unshadowed(expr, bindings)
-            for k in DICT_SINGLE_CHILD_FIELDS:
-                if k in result:
-                    result[k] = substitute(result[k], inner)
-            for k in DICT_LIST_CHILD_FIELDS:
-                if k in result and isinstance(result[k], list):
-                    result[k] = [substitute(v, inner) for v in result[k]]
+            replace_child_values(result, lambda child: substitute(child, inner))
             return result
         # For other dicts, return unchanged
         return expr

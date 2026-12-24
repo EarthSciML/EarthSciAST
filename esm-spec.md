@@ -1814,8 +1814,15 @@ which may be unknown:
   (coefficient 0, bounds `[v, v]`): the remaining operand, or the literal `1` when
   every operand is pinned, scaled by the product of the pinned values;
 - anything else (another op, a product with two operands that are not pinned, a
-  non-integral literal) is **not affine**. So is any coefficient or bound outside the
-  signed 64-bit integer range.
+  non-integral literal) is **not affine**.
+
+Every coefficient and bound is a signed 64-bit integer, and so is every partial result
+inside one node. The operands are taken in the order the canonical form gives them, which
+sorts those of `+` and `*`. The running sum or difference starts from the first operand;
+the running product is that of the pinned values, by which the remaining operand is then
+scaled. If any of these, partial or final, is outside the signed 64-bit range, the index
+argument is not affine and a checker MUST NOT admit it, even when the final value is back
+inside the range: `k − 2^62 − 2^62 − 1 + 2^62 + 2^62` is refused although its lag is 1.
 
 The read's index argument has coefficient 1 exactly when the walk reaches its root
 with coefficient 1, and the bounds of `lag` in the table above are then the root's
@@ -1824,7 +1831,8 @@ all carry `k` with coefficient 1, while `p·k` with `p` a parameter (whatever it
 value), `−k` and `2·k` do not. The canonical form is only the input of the walk:
 the read itself is evaluated as written (§4.2). `tests/valid/recurrence_index_canonical_forms.esm`
 pins the admitted spellings, and `tests/conformance/recurrence/rejections.json`
-(`scaled_by_parameter`, `negated_frame_symbol`) the refused ones.
+(`scaled_by_parameter`, `negated_frame_symbol`, `partial_sum_outside_int64`,
+`partial_sum_in_canonical_order`, `partial_product_outside_int64`) the refused ones.
 
 That asymmetry is what keeps a binding's validator and its evaluator from
 disagreeing. A validator sees `ranges` before they are resolved against the
@@ -1853,6 +1861,17 @@ a self-read of a cell the sweep has not published cannot return a value at all
 forced the terms to be written out one per lag. The derived maximum lag is reported
 by a binding's build inspection, together with whether it was *proved* or is
 runtime-guarded; **no evaluation rule depends on either**, so neither is authored.
+
+**The frame's ranges (normative).** A recurrence definition MUST declare a range for every
+symbol of its `output_idx`: the order of the sweep is read off those ranges, so the §4.3.1
+inference of an unlisted index does not apply to it. The range of the recurrence axis MUST be
+an ascending unit-step interval that starts at 1. A self-read `index(V, k_d − 1)` names a
+position of `V`, counted from 1, and only on an axis that starts at 1 is `k_d` the
+position being written. A definition that breaks either rule is `recurrence_not_wellfounded`.
+The other axes of the frame may start elsewhere, as those of any `faq` may: a self-read's
+index there is the axis's own symbol, so it names the cell being written wherever the range
+starts. A checker judges what the document states. An index set that is not declared, or a
+start or step that is not yet an integer, it leaves to the build.
 
 **Evaluation order.** The order is the point of the construct, so it is fixed:
 
@@ -1938,7 +1957,8 @@ error, not a boundary case, and every binding MUST reject it:
 | Self-reads on two different axes, or two self-reads that disagree on the axis | `recurrence_not_wellfounded` |
 | A non-identity index at a non-recurrence axis (`index(V, k−1, j+1)`) | `recurrence_not_wellfounded` |
 | Bare `V` (not through `index`) anywhere in `V`'s own RHS | `recurrence_not_wellfounded` |
-| Recurrence axis whose range is ragged, derived, or not a unit-step ascending interval | `recurrence_not_wellfounded` |
+| Recurrence axis whose range is ragged, derived, or not a unit-step ascending interval that starts at 1 | `recurrence_not_wellfounded` |
+| An output index of the frame with no declared range | `recurrence_not_wellfounded` |
 | A self-read reachable only through a construct that cannot be restricted to one cell — a `makearray` region value, a `reshape` / `transpose` / `concat` operand | `recurrence_unsupported_form` |
 | RHS that is not a `faq` over `V`'s frame, or whose output ranges are not statically resolvable | `recurrence_unsupported_form` |
 
@@ -2005,8 +2025,9 @@ which is `a = [1, 3, 5, 11]`, `b = [2, 2, 6, 30]` over a 4-element `lev`.
 candidate's self-edge already dropped. A **strongly connected component** of two or
 more observeds is a **recurrence group candidate** when every member is an
 array-shaped unknown, every edge between two members is carried by at least one
-`index` read of the member it points to, and at least one of those reads has an
-index argument that is not a bare name — a read that can be offset along an axis.
+`index` read of the member it points to, and at least one `index` read of a member by
+a member, its reads of itself included, has an index argument that is not a bare name —
+a read that can be offset along an axis.
 A cycle closed by same-cell gathers alone (`index(x, i)` everywhere) has no axis to
 fold along, exactly as a bare `s ~ s + 1` has none, and is still an `observed_cycle`
 (`tests/invalid/observed_cycle_array_elementwise.esm`). Every edge between two members of a
@@ -2027,7 +2048,8 @@ of any member. Two rules are added:
 1. **A peer read is strictly earlier, or exactly the cell being written, acyclically.**
    A read of `W ≠ V` is either provably strictly earlier on the recurrence axis
    (`lo(lag) ≥ 1` for every value), or reads `W` at **exactly** the cell being
-   written — every index the bare frame symbol of its axis. The second kind is an
+   written — a lag of exactly 0 on every axis by the coefficient walk, whether the index
+   is the bare frame symbol or another spelling of it such as `k + 0`. The second kind is an
    ordering *within* the cell, and the same-cell reads between members must be
    **acyclic**; a cycle of them (`a` reads `b[k]`, `b` reads `a[k]`) is
    `recurrence_not_wellfounded`, reported at the first member on the cycle in
@@ -2085,7 +2107,7 @@ Fields:
 - `values`: array of expressions, same length as `regions`. Each entry fills the corresponding region. A scalar expression is broadcast across the region; an array-valued expression must match the region's shape (excluding singleton dimensions).
 - `args`: conventionally `[]` for `makearray` — the operands are carried inside `values`.
 
-**Free loop symbols.** The `values` of an operator's `makearray` may address the cell being written by name. A bare name in a subscript of an `index` inside `values` that no node binds and the component does not declare, such as the `i` of `index(u, i)`, is a loop symbol of the `makearray`; the pointwise lift (§10.5) binds it by giving the `makearray` an `output_idx`. Flattening MUST leave such a loop symbol as written. A name the component declares is that variable, and is prefixed as usual.
+**Free loop symbols.** The `values` of an operator's `makearray` may address the cell being written by name. A bare name in a subscript of an `index` inside `values` that no node binds and the component does not declare, such as the `i` of `index(u, i)`, is a loop symbol of the `makearray`; the pointwise lift (§10.5) binds it by giving the `makearray` an `output_idx`. Flattening MUST leave such a loop symbol as written. The loop of the lift goes around the whole right-hand side, so the same name read outside the `makearray`, as in `makearray(…) + index(A, i)`, is that loop symbol too. A name the component declares is that variable, and is prefixed as usual.
 
 **Overlap semantics.** Regions may overlap. When they do, **later entries overwrite earlier ones**. This matches `@makearray`'s documented behavior and is useful for expressing "default fill, then override" patterns.
 
@@ -3708,11 +3730,13 @@ expression subscript too: the `k` of `w[k+1] ~ faq{k}(…)` is bound, so such a
 document is valid and its build refuses it with
 `indexed_definition_unsupported_form` (below). A free one (`index(D(u), i) ~ …`
 with no `faq` binding `i`) makes the document invalid, with the structural
-diagnostic `unbound_index_symbol`. A right-hand side that calls an operator is
-read here as its expansion (§9.6.4 rule 2): `index(w, k) ~ big(x)` is a
-bare-index definition when the expansion of `big(x)` is a `faq` whose
-`output_idx` binds the subscripts, and is otherwise refused as the written-out
-form is.
+diagnostic `unbound_index_symbol`. So `D(index(w, k)) ~ faq{k}(…)` and
+`index(D(w), k) ~ faq{k}(…)` are invalid: neither is a bare-index definition, and
+the right-hand `output_idx` binds nothing on their left. A right-hand side that
+calls an operator is read here as its expansion (§9.6.4 rule 2):
+`index(w, k) ~ big(x)` is a bare-index definition when the expansion of `big(x)`
+is a `faq` whose `output_idx` binds the subscripts, and is otherwise refused as
+the written-out form is.
 
 An equation is written pointwise by putting a `faq` on its left-hand side. The
 `faq`'s output symbols are bound over the whole equation (§4.3 "Shadowing"), so
@@ -3941,7 +3965,8 @@ from the same declaration its `units` and `default` come from.
 `ub` on any variable, or one declaring `esm` below `2.7.0` that writes a bound
 in the expression form (an object), is rejected with
 `variable_bounds_version_too_old`, before schema validation, at the pointer of
-the first such field. The number and reference forms need only 2.1.0. The gate
+the first such field in document order (a model's own variables before its
+subsystems', a variable's `lb` before its `ub`). The number and reference forms need only 2.1.0. The gate
 reads each file's own declared version (§4.7 "Each file is held to its own
 declared `esm` version"), and saving raises the version to the floor (§4.7,
 "Save-time version floors").
@@ -6104,7 +6129,8 @@ special-case older versions to recover Option A matching. Motivation and measure
      positions), so "the §9.6.3 fixpoint on fully-concrete trees" (§9.7.6 "Ordering within
      load") is not violated by the surviving symbols; §9.7.3 registration-time body checking
      does run, being purely structural. Any check the spec states **on the folded form** —
-     `makearray_region_inverted` and `makearray_region_out_of_range` (§4.3.2), and the fold-time exact-division/overflow half of
+     `makearray_region_inverted` and `makearray_region_out_of_range` (§4.3.2),
+     `index_set_size_negative` for a size that names a metaparameter (§9.7.6), and the fold-time exact-division/overflow half of
      `metaparameter_type_error` (§9.7.6) — has no folded form to run on and is discharged at
      instantiation instead, at the binding site that supplied the values.
    - **Instantiating load** — every other load: one that supplies a **non-empty** set of
@@ -6290,6 +6316,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `metaparameter_unbound` | A metaparameter is still open at the root document's close, after edge bindings, API bindings, and defaults (§9.7.6). NOT raised on the §9.6.4-rule-5 *generic load* — an operator-library file (§9.7.1) loaded as the root with no loader-API bindings — where metaparameters stay open by design; nor at an import/subsystem edge that simply leaves a name unbound (it re-exports upward, §9.7.6 site 2). |
 | `metaparameter_type_error` | A metaparameter binding is not an integer; a fold divides inexactly or overflows 64-bit; or a metaparameter expression uses an op outside `+ - * /` (§9.7.6). |
 | `metaparameter_name_conflict` | A metaparameter name collides with a visible variable/parameter/species/index-set name, or with a loop symbol (§9.7.6). |
+| `index_set_size_negative` | An `interval` index set's `size` is a negative integer, written or folded from metaparameters, in any registry the load builds (§9.7.6 "Index-set size"). A size of 0 is legal. A size still carrying an open metaparameter is not checked until it folds at a binding site. |
 | `makearray_region_inverted` | A `makearray` region bound pair on the expanded, metaparameter-folded form has `stop < start − 1` (§4.3.2). The empty spelling `stop == start − 1` is legal and contributes no elements; anything further inverted is rejected — typically a §9.6.8 interior region instantiated below the scheme’s minimum extent. Bounds still carrying open metaparameter expressions — a library body on a §9.6.4-rule-5 generic load — are not checked until they fold at a binding site (§4.3.2). |
 | `makearray_region_out_of_range` | A non-empty `makearray` region on the expanded, metaparameter-folded form has `start < 1` on some axis (§4.3.2): positions are absolute and 1-based, so the region names positions the assembled array does not have. Checked where and when `makearray_region_inverted` is, with the same discharge for bounds still carrying open metaparameter expressions; an inverted pair is reported as `makearray_region_inverted`, and an empty region is not checked. |
 | `invalid_broadcast_fn` | A `broadcast` node's `fn` is absent, does not name a scalar operator, or is applied to an argument count that operator's §4.2 arity does not admit (§4.3.4). `broadcast` is the one op whose OPERATOR is carried as data, so no `op`-keyed check reaches it, and an unchecked `fn` is discarded silently rather than failing. Loading MUST fail. |
@@ -6484,6 +6511,7 @@ A document is valid iff `Expand(document)` (§9.6.4 rule 2) is valid. Bindings M
 | `operator_unknown_definition`, `operator_bindings_mismatch` | call site, at load | unchanged |
 | `operator_recursive_body`, `operator_body_expansion_too_deep` | §9.7.3 registration (then inlined) | §9.7.3 registration (check-only); same codes |
 | `makearray_region_inverted`, `makearray_region_out_of_range` | expanded, folded form | registration, on the composed folded body — on a §9.6.4-rule-5 *generic load* of an operator-library file there is no folded body, so bounds still carrying open metaparameter expressions are not checked until they fold at a binding site (§4.3.2, §9.7.6). Sound because region bounds cannot contain definition params — params substitute only in variable-reference and scalar-field positions (§9.6.1), and region bounds are metaparameter expressions (§9.7.6), not strings — so the check is instantiation-independent |
+| `index_set_size_negative` | folded index-set registry | unchanged — on a §9.6.4-rule-5 *generic load* of an operator-library file a size still carrying an open metaparameter is not checked until it folds at a binding site (§9.7.6) |
 | Units and shape checks | expanded form | per-instantiation, memoized on `(template id, scalar-field values, per-param unit+shape signature)` |
 | `unlowered_operator` | pre-evaluation walk of the expanded tree | the same walk on the reference-preserving tree plus each reachable definition body as §9.6.4 rule 3 rewrote it, once per instance; sound because substitution introduces no op that is not in a body or a call site's `bindings` (§9.6.3 constraint 6) |
 | `rewrite_rule_nonterminating` | fixpoint | the same bound, applied to the rewrite depth of §9.6.4 rule 3 (counted through bodies, once per instance) |
@@ -6705,6 +6733,8 @@ A top-level `metaparameters` object declares document-scoped named integers:
 `type` is required and MUST be `"integer"` (the only kind). A metaparameter name MUST NOT collide with any variable, parameter, species, or index-set name visible in the document, nor with any **loop symbol** in it — a `ranges` key or `output_idx` entry of any Expression node (the §4.9.1.1 binder definition `reserved_index_symbol` uses), in the document's expressions, its own definitions, and imported definitions (`metaparameter_name_conflict`); there is no shadowing. Loop symbols are covered because a field rule cannot protect them: inside the node that binds `i`, a bare `"i"` in the body is both the loop symbol and the spelling of a metaparameter `i`, and substitution would silently turn the loop into a constant index. An imported library is checked in its own scope, before an edge's `bindings` instantiate it, so closing the name at the edge does not bypass the check.
 
 **Admissible sites.** A *metaparameter expression* is an integer literal, a declared metaparameter name, or `{"op": <"+"|"-"|"*"|"/">, "args": [...]}` over metaparameter expressions (unary `-` allowed). Metaparameter expressions are admissible wherever the schema previously required a bare integer in a structural position: `index_sets.<name>.size` (interval kind), `faq` dense `ranges` tuple entries, `makearray` `regions` bound pairs, **and as an import-edge / subsystem-edge binding VALUE** (`operator_imports[k].bindings` / a §4.7 subsystem-ref `bindings`, below). A `data`-update `select` axis `range` bound (`start`, `stop`, `step`, §8.9) MAY also be a bare string naming a metaparameter: it is substituted with the metaparameter's closed value, exactly like an expression position, so a prefix such as `W[0:N_SRC]` follows a loader-API or edge binding of `N_SRC` rather than only its `default`. These sites fold to concrete integers at load with exact **signed** 64-bit integer arithmetic (range −2⁶³ … 2⁶³−1); `/` MUST divide exactly, and overflow is an error (`metaparameter_type_error`): an operand or intermediate result outside that range, `-(−2⁶³)` included, is overflow. A binding value's free names resolve in the **importing** document's metaparameter scope, so a child metaparameter may be *derived* from the importer's — e.g. a regridder mounted with `{"NTGT": {"op": "*", "args": ["NX", "NY"]}}` closes its target-cell count from the fire grid's `NX`/`NY` in one edge, which import renaming (name→name, §9.7.7) cannot express. In ordinary **expression positions**, a metaparameter name appears as a bare string (the variable-reference surface syntax) and is substituted as an integer literal at load; no folding happens in expression positions — `{"op": "/", "args": [360, "NLON"]}` becomes `{"op": "/", "args": [360, 144]}` and stays an AST division.
+
+**Index-set size (normative).** The `size` of an `interval` index set, written or folded, MUST NOT be negative: a negative integer is rejected at load with `index_set_size_negative`, reported at the JSON Pointer of the `size` (`/index_sets/<name>/size`). A size of 0 is legal: the set has no members, an array over it has no elements, and a `faq` ranging over it contributes nothing. The rule holds for every registry a load builds, so it covers an imported library's or a mounted document's index sets under the values its edge binds. A size that still carries an open metaparameter — on a §9.6.4-rule-5 generic load, or in a mounted document whose axis the mounting document closes (§4.7) — MUST NOT be refused before it folds at a binding site. A document with several negative sizes reports one of them.
 
 **What is NOT an expression position (normative).** Substitution is per-FIELD, not per-node: a structural string field of an Expression node holds a *name*, not a reference to a value, and MUST be copied verbatim even when a bound metaparameter spells it exactly. Four families of field are structural in this sense. (i) The **axis-naming scalars** — `wrt`, `dim` (§4.9.1), and `integral`'s integration variable `var` (§4.2), the same three the §9.7.7 rename walk rewrites through the index-set rename map — name a spatial coordinate, so with `x` bound to 3 the node `{"op": "grad", "args": ["x"], "dim": "x"}` MUST become `{"op": "grad", "args": [3], "dim": "x"}`: the `args` occurrence folds and the `dim` occurrence does not. (ii) The **node-header fields** `op`, `id` and `expect_cadence` describe the node itself rather than parameterizing whatever operator it carries; an operator NAME is not an expression position, so with `max` bound to 3 the node `{"op": "max", "args": ["k", "max"]}` MUST become `{"op": "max", "args": ["k", 3]}` — substituting the `op` slot yields a document that is not an Expression at all. (iii) The **op-parameterizing registry fields** — `reduce`, `semiring`, `fn`, `side`, `attrs`, `members` and `from_faq` — are closed-registry ids, literal enums, or (for `attrs`) named scalar attributes of an open rewrite-target op mirroring the fixed `dim`/`side`/`wrt`/`var` slots. They too hold names rather than values, so `{"op": "faq", "reduce": "max", …}` MUST keep `"reduce": "max"` while any `"max"` in its `expr` folds to 3. A `where` match-scoping block is likewise structural (§9.6.1). (iv) The **loop-symbol, reference, enum, unit and free-text fields** hold names or text wherever they appear: the loop symbols and bound index names of a `faq` node (`on`, `syms`, `output_idx`, and a dependent range's `of`), ids (`id`, `handler_id`), references to files, components, data sources and data columns (`ref`, `model`, `reaction_system`, `source`, `file_variable`, `path`, and the import-edge vocabulary `only`, `prefix`, `rename`, `rebind`, `index_set_rename`, `lift_over`), closed enums (`type`, `kind`, `system_kind`, `direction`, `hook`, `root_find`, `element_type`, `scale`, `format`, `unmapped`), units (`units`, `default_units` — unit symbols such as `m`, `s` and `K` are valid identifiers), free text (`name`, `description`, `label`, `location`, `notes`, `citation`, `doi`, `url`, `_comment`), and the declaration vocabulary of definitions and documents (`defines`, `params`, `metaparameters`, `operator_imports`, `url_substitutions`, `metadata`). With `row_id` bound to 22 — a data-column name, which the collision check does not cover — the join clause `{"on": [["row_id", "row_id"]], "syms": ["i", "j"]}` MUST stay as written; substituting it yields `{"on": [[22, 22]], "syms": ["i", "j"]}`, which is not schema-valid. (A metaparameter cannot spell a loop symbol in `syms`, `arg` or `output_idx` at all, by the collision rule above; those fields are structural regardless.) The one structural-looking field that IS an expression position is an `integral` `lower`/`upper` bound (§4.2), which substitutes like any other. This asymmetry is easy to miss because a metaparameter may not collide with a visible variable, parameter, species, or index-set name — but a `dim` value names a coordinate *structurally* (§4.9.1 clause ii), with no `index_sets` entry required, and an operator name, a reduction/semiring id, a loop symbol, a unit symbol or an enum value is in no namespace the collision check covers at all, so all four rules are reachable in a legal document.
 
@@ -7119,7 +7149,7 @@ For `couple`, `connector` defines the `ConnectorSystem` — the set of equations
 |---|---|
 | `additive` | Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one — see below |
 | `multiplicative` | Multiply existing tendency by expression. `to` MUST already have one — see below |
-| `replacement` | Replace the algebraic value of `to`: its last defining equation `to ~ g` becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
+| `replacement` | Replace the algebraic value of `to`: its last defining equation, bare (`to ~ g`) or indexed (`to[i] ~ g`, §6.3.1), becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
 
 `additive` and `multiplicative` are defined against an **existing** tendency, the right-hand side of
 the last `D(to)` equation in the flattened system. When `to` names something with no `D(to)`

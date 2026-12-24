@@ -215,6 +215,32 @@ pub trait DataProvider {
         Vec::new()
     }
 
+    /// The anchors of the source records the sample at `t` holds, in the
+    /// order of its record axis: the record at or before `t` alone for one
+    /// record per sample; that record and its successor for two (esm-spec
+    /// §8.5.1). `t` and the anchors are on the clock and in the seconds of
+    /// [`Self::refresh_times`], and the record is the one [`Self::refresh`]
+    /// delivers for `t` (or [`Self::sample`] for the time-less sample's
+    /// instant). An anchor may lie outside the run window: the record in
+    /// effect at a window start that is not an anchor is anchored before it,
+    /// and a two-record sample near the window's end holds the record past
+    /// it. A two-record sample at the source's last record holds that record
+    /// twice, and so lists its anchor twice.
+    ///
+    /// Empty for a CONST provider, which holds no timed record. The default
+    /// answers that for a provider with no refresh times and refuses any
+    /// other: a DISCRETE provider reports its anchors only by implementing
+    /// this.
+    fn sample_times(&self, _t: f64) -> Result<Vec<f64>, ProviderError> {
+        if self.refresh_times().is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(err(
+                "this provider does not report the anchors of its samples (sample_times)",
+            ))
+        }
+    }
+
     /// Whether [`Self::sample_with_selection`] pushes the selection down to
     /// the reader (fetching only what intersects it). One that cannot is
     /// sampled whole and sliced by the build, with the same result.

@@ -266,8 +266,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // `operator_imports` of an inline subsystem; plus seventeen for a subsystem
     // whose definitions stand beside those of the component around it; plus three
     // for a bare-index definition whose right-hand side is a call, and four for a
-    // transform into a component mounted inside another.
-    expect(corpus.cases.length).toBe(138)
+    // transform into a component mounted inside another; plus the two `couple`
+    // replacements of an arrayed target, whole and per element, and the loop of
+    // a stencil read outside it.
+    expect(corpus.cases.length).toBe(141)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -620,7 +622,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(doc)).toThrow(
       expect.objectContaining({
         code: 'unresolved_scoped_ref',
-        details: { reference: 'B.k', component: 'A', equation_index: 0 },
+        details: { variable: 'B.k', component: 'A', equation_index: 0 },
       }),
     )
   })
@@ -653,9 +655,31 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(doc)).toThrow(
       expect.objectContaining({
         code: 'unresolved_scoped_ref',
-        details: { reference: 'B.k', component: 'A.S', equation_index: 0 },
+        details: { variable: 'B.k', component: 'A.S', equation_index: 0 },
       }),
     )
+  })
+
+  it('reads a reaction system as a model, at every depth (esm-spec §4.6, §4.9.5)', () => {
+    expect(
+      flatten(loadMountedFixture('valid/reaction_rate_reads_subsystem.esm')).equations,
+    ).toHaveLength(4)
+    for (const [fixture, code, path] of [
+      [
+        'undefined_names_in_reaction_subsystem',
+        'undefined_parameter',
+        '/reaction_systems/Chem/subsystems/Slow/reactions/0/rate',
+      ],
+      [
+        'unresolved_scoped_ref_in_reaction_rate',
+        'unresolved_scoped_ref',
+        '/reaction_systems/Chem/reactions/0/rate',
+      ],
+    ] as const) {
+      expect(() => flatten(loadMountedFixture(`invalid/${fixture}.esm`))).toThrow(
+        expect.objectContaining({ code, message: expect.stringContaining(path) }),
+      )
+    }
   })
 
   it('refuses an undeclared bare name in a top-level model too', () => {

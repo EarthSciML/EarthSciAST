@@ -84,7 +84,7 @@ from .flatten import (
     infer_variable_shapes,
     normalize_indexed_definitions,
 )
-from .json_walk import decode_document
+from .json_walk import decode_document, pointer_token
 from .numpy_interpreter import (
     _EVALUABLE_CORE_OPS,
     JoinKeyKindError,
@@ -1922,7 +1922,7 @@ def _refuse_ic_in_reaction_system(file: EsmFile) -> None:
         for ce_idx, eq in enumerate(rs.constraint_equations or []):
             if getattr(getattr(eq, "lhs", None), "op", None) == "ic":
                 raise SimulationError(
-                    f"ic_in_reaction_system: /reaction_systems/{rs_name}/constraint_equations/"
+                    f"ic_in_reaction_system: /reaction_systems/{pointer_token(rs_name)}/constraint_equations/"
                     f"{ce_idx}: ic equation not allowed in a reaction system; a reaction "
                     f"system hosts no ic equations (a species' initial value is its "
                     f"`species.default`, or a scoped-reference ic equation in a model, "

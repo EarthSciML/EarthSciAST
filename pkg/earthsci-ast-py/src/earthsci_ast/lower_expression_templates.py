@@ -52,6 +52,7 @@ from collections.abc import Collection, Iterable, Iterator
 from typing import Any
 
 from .error_handling import (
+    INDEX_SET_SIZE_NEGATIVE,
     MAKEARRAY_REGION_INVERTED,
     MAKEARRAY_REGION_OUT_OF_RANGE,
     OPERATOR_ARITY_MISMATCH,
@@ -78,6 +79,7 @@ from .json_walk import (  # noqa: F401 — re-exported for the historical import
     _is_object,
     _rewrite_json,
     _walk_json,
+    pointer_token,
 )
 
 # ``emit_esm_string`` (the canonical Option-B byte writer) now lives next to
@@ -1685,7 +1687,7 @@ def reject_expression_templates_pre_v04(view: Any) -> None:
             continue
         for cname, comp in comps.items():
             if _is_object(comp) and "operators" in comp:
-                offences.append(f"/{compkind}/{cname}/operators")
+                offences.append(f"/{compkind}/{pointer_token(cname)}/operators")
     offences.extend(_find_apply_paths(view))
 
     if offences:
@@ -1876,6 +1878,30 @@ def library_bound_components(root: Any) -> set[str]:
 _EXPR_TEMPLATES_SKIP = frozenset({"operators"})
 
 
+def reject_negative_index_set_sizes(index_sets: Any) -> None:
+    """Refuse an ``interval`` index set whose ``size`` is a negative integer with
+    ``index_set_size_negative`` (esm-spec §9.7.6 "Index-set size"). A size of 0 is
+    an empty set; one that has not folded to an integer is not checked."""
+    if not _is_object(index_sets):
+        return
+    for name, decl in index_sets.items():
+        size = decl.get("size") if _is_object(decl) else None
+        if isinstance(size, int) and not isinstance(size, bool) and size < 0:
+            raise ExpressionTemplateError(
+                INDEX_SET_SIZE_NEGATIVE,
+                f"/index_sets/{pointer_token(name)}/size: index set '{name}' has size "
+                f"{size}; an interval has 0 or more members (esm-spec §9.7.6)",
+            )
+
+
+def _reject_negative_index_set_sizes_in_document(doc: Any) -> None:
+    """:func:`reject_negative_index_set_sizes` on a lowered document. A root
+    operator library is checked where its metaparameters close, which knows
+    whether the load is generic (``template_imports``)."""
+    if "operators" not in doc:
+        reject_negative_index_set_sizes(doc.get("index_sets"))
+
+
 def _validate_makearray_regions(x: Any, path: str = "") -> None:
     """Post-expansion validator (esm-spec §4.3.2 / §9.6.4): every ``makearray``
     region bound pair ``[start, stop]`` on the expanded, metaparameter-folded
@@ -2036,6 +2062,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
     if not _has_template_machinery(out):
         # No expansion to run, but the §9.6.4 expanded-form validators still
         # apply — the raw tree IS the expanded form.
+        _reject_negative_index_set_sizes_in_document(out)
         _validate_makearray_regions(out)
         return out
 
@@ -2141,6 +2168,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
     # reference-preserving form. Region bounds cannot carry template params, so
     # the check runs on the reference-preserving tree AND the retained folded
     # template bodies directly.
+    _reject_negative_index_set_sizes_in_document(out)
     _validate_makearray_regions(out)
     _validate_makearray_regions_in_registries(L.named for _c, L, _t in lowerings)
     return out

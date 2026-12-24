@@ -1806,6 +1806,7 @@ pub(crate) fn lower_expression_templates_visiting(
         let mut scan = UntemplatedScan::default();
         scan_without_templates(value, &JsonPath::Root(""), false, &mut scan, visit);
         if !scan.uses_apply {
+            reject_negative_index_set_sizes_in_document(value)?;
             if let Some(e) = scan.makearray {
                 return Err(e);
             }
@@ -1839,6 +1840,7 @@ pub(crate) fn lower_expression_templates_visiting(
     // the reference-preserving form. Region bounds cannot carry template
     // params, so it runs on the reference-preserving tree AND the retained
     // folded template bodies.
+    reject_negative_index_set_sizes_in_document(value)?;
     validate_makearray_regions(value, "")?;
     validate_makearray_regions_in_registries(lowerings.iter().map(|(_, _, l)| &l.named))?;
 
@@ -2399,6 +2401,42 @@ fn validate_makearray_regions_at(
             }
             Ok(())
         }
+        _ => Ok(()),
+    }
+}
+
+/// [`reject_negative_index_set_size`] over a lowered document's registry. A
+/// root operator library is checked where its metaparameters close, which knows
+/// whether the load is generic (`template_imports`).
+fn reject_negative_index_set_sizes_in_document(
+    value: &Value,
+) -> Result<(), ExpressionTemplateError> {
+    if crate::template_imports::is_template_library_doc(value) {
+        return Ok(());
+    }
+    let index_sets = value.get("index_sets").and_then(Value::as_object);
+    for (name, decl) in index_sets.into_iter().flatten() {
+        reject_negative_index_set_size(name, decl)?;
+    }
+    Ok(())
+}
+
+/// Refuse an `interval` index set whose `size` is a negative integer with
+/// `index_set_size_negative` (esm-spec §9.7.6 "Index-set size"). A size of 0 is
+/// an empty set; one that has not folded to an integer is not checked.
+pub(crate) fn reject_negative_index_set_size(
+    name: &str,
+    decl: &Value,
+) -> Result<(), ExpressionTemplateError> {
+    match decl.get("size").and_then(Value::as_i64) {
+        Some(size) if size < 0 => Err(err(
+            codes::INDEX_SET_SIZE_NEGATIVE,
+            format!(
+                "/index_sets/{}/size: index set '{name}' has size {size}; an interval has 0 or \
+                 more members (esm-spec §9.7.6)",
+                crate::json_visit::pointer_token(name)
+            ),
+        )),
         _ => Ok(()),
     }
 }

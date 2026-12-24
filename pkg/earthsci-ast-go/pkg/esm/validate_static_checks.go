@@ -170,7 +170,7 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 		if !ok {
 			continue
 		}
-		s.validateModelStaticAggregateChecks(modelName+"."+name, &sub, basePath+"/subsystems/"+name)
+		s.validateModelStaticAggregateChecks(modelName+"."+name, &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(name))
 	}
 }
 
@@ -228,14 +228,14 @@ func authoredTemplateApplications(view map[string]any) map[string]Expression {
 		subs, _ := model["subsystems"].(map[string]any)
 		for name, raw := range subs {
 			if sub, ok := raw.(map[string]any); ok {
-				visit(sub, path+"/subsystems/"+name)
+				visit(sub, path+"/subsystems/"+escapeJSONPointerSegment(name))
 			}
 		}
 	}
 	models, _ := view["models"].(map[string]any)
 	for name, raw := range models {
 		if model, ok := raw.(map[string]any); ok {
-			visit(model, "/models/"+name)
+			visit(model, "/models/"+escapeJSONPointerSegment(name))
 		}
 	}
 	if len(out) == 0 {

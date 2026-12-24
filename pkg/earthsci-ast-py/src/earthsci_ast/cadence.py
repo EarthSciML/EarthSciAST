@@ -97,9 +97,9 @@ from .classification import (
     brownian_parameters,
     constant_parameters,
     discrete_parameters,
+    faq_loop_symbols,
     in_left_hand_frame,
     inlined_unknowns,
-    loop_symbols,
     observed_definitions,
     sampled_parameters,
 )
@@ -391,7 +391,7 @@ def _children_in_scope(
 ) -> Iterator[tuple[Any, Mapping[str, Any], dict[int, str]]]:
     """Each child of ``node`` with the model as the child reads it (a ``faq``'s
     loop symbols hide the variables of their names) and the memo of that scope."""
-    scope = _shadowing(model, loop_symbols(node))
+    scope = _shadowing(model, faq_loop_symbols(node))
     memo = cache if scope is model else {}
     for child in child_exprs(node):
         yield child, scope, memo

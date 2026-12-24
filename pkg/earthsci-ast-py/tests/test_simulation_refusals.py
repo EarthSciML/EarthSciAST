@@ -13,6 +13,7 @@ one and honoured on the other.
 
 from __future__ import annotations
 
+import importlib
 import json
 
 import numpy as np
@@ -147,10 +148,9 @@ DOUBLY_DEFINED_STATE = _doc(
     }
 )
 
-#: A subsystem unknown DEFINED by the parent's equation. `flatten` reads the
-#: observed set from each component's OWN equations, so `sub.w` is filed as a
-#: state of `sub` while the equation that defines it belongs to `M` — the shape
-#: that made the array pathway integrate a frozen `-999.0` (issue #425).
+#: A subsystem unknown DEFINED by the parent's equation, so `sub.w` is observed
+#: although `sub` holds no equation for it. A build that took it for a state
+#: would integrate a frozen `-999.0` (issue #425).
 SUBSYSTEM_ALGEBRAIC_UNKNOWN = _doc(
     {
         "M": {
@@ -291,12 +291,15 @@ def test_subsystem_algebraic_unknown_is_applied_under_every_compiler(compiler):
 def test_array_build_refuses_a_driver_equation_it_cannot_apply(monkeypatch):
     """An equation whose LHS reaches no slot of ``dy`` is named at the BUILD.
 
-    Removing the reclassification leaves the bare-LHS state equation in the
-    driver set, which is the shape the per-step right-hand side cannot write into
-    `dy`.
+    Filing `sub.w` as a state, in `flatten` and in the build, leaves the bare-LHS
+    state equation in the driver set, which is the shape the per-step right-hand
+    side cannot write into `dy`.
     """
     import earthsci_ast.simulation_array as simulation_array
+    from earthsci_ast.classification import DottedTargets
 
+    flatten_module = importlib.import_module("earthsci_ast.flatten")
+    monkeypatch.setattr(flatten_module, "dotted_targets", lambda models: DottedTargets())
     monkeypatch.setattr(simulation_array, "_algebraically_defined_states", lambda flat, vi: set())
     with pytest.raises(UnsupportedConstructError) as excinfo:
         _build(SUBSYSTEM_ALGEBRAIC_UNKNOWN, "native")
@@ -390,7 +393,9 @@ def test_state_free_scalar_compile_failure_is_recorded_not_dropped(monkeypatch):
 
 def test_an_untaken_ifelse_branch_the_sympy_tier_cannot_lower_still_builds():
     """`ifelse(false, 1/0, 1)`: `false` has no SymPy lowering, and Julia and Rust
-    both answer the taken branch. The document builds and reads back."""
+    both answer the taken branch. The document builds and reads back. The
+    simplification pass would decide this all-literal conditional before the
+    SymPy tier sees it, so it is switched off here."""
     from earthsci_ast.problem import observed_field
 
     text = _doc(
@@ -416,7 +421,13 @@ def test_an_untaken_ifelse_branch_the_sympy_tier_cannot_lower_still_builds():
             }
         }
     )
-    prob = esm_problem(load_string(text), model_name="M", tspan=(0.0, 1.0), compiler="sympy")
+    prob = esm_problem(
+        load_string(text),
+        model_name="M",
+        tspan=(0.0, 1.0),
+        compiler="sympy",
+        passes="simplification=off",
+    )
     assert prob.scalar_build is None
     assert prob.scalar_build_error is not None
     assert float(np.asarray(observed_field(prob, "M.flux"))) == pytest.approx(1.0)

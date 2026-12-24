@@ -149,8 +149,9 @@ end
             _tp_check_invariant(flat, eq, cs; label = f)
                 for (eq, cs) in zip(flat.equations, equation_contributions(flat))
         ]
-        # Only `grad` without a discretization is out of the evaluator's reach.
-        f == "placeholder_expansion.esm" || @test (f, all(first, results)) == (f, true)
+        # Out of the evaluator's reach: `grad` without a discretization, and an
+        # equation over whole arrays.
+        f in ("placeholder_expansion.esm", "couple_replacement_indexed.esm") || @test (f, all(first, results)) == (f, true)
         # With three or more contributions the check must be able to see the order.
         for ((ok, disc), cs) in zip(results, equation_contributions(flat))
             (ok && length(cs) >= 3) || continue
@@ -408,7 +409,7 @@ end
                 replacement("B.z", NumExpr(4)),
             ]
         )
-        @test haskey(states, "A.x") && haskey(observeds, "A.x")
+        @test !haskey(states, "A.x") && haskey(observeds, "A.x")
         @test [fe.owner for fe in pool] == ["A", "A", "B", "B", ""]
         @test canonical_expr_json(pool[2].eq.lhs) == canonical_expr_json(x)
         @test canonical_expr_json(pool[2].eq.rhs) == canonical_expr_json(NumExpr(3))

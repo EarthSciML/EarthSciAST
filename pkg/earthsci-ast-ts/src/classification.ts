@@ -119,7 +119,7 @@ export function derivativeTarget(expr: Expression): string | undefined {
  * and crediting it here would hand a state's tendency to the units and cadence
  * passes as if it were a definition.
  */
-function baseVariableName(expr: Expression): string | undefined {
+export function baseVariableName(expr: Expression): string | undefined {
   if (typeof expr === 'string') return expr
   if (isExpressionNode(expr) && expr.op === 'index') {
     const arg = expr.args?.[0]

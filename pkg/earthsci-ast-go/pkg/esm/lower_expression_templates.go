@@ -902,6 +902,33 @@ func asInt64Strict(v any) (int64, bool) {
 	return 0, false
 }
 
+// rejectNegativeIndexSetSizes refuses an `interval` index set whose `size` is a
+// negative integer with `index_set_size_negative` (esm-spec §9.7.6 "Index-set
+// size"). A size of 0 is an empty set; one that has not folded to an integer is
+// not checked.
+func rejectNegativeIndexSetSizes(indexSets any) error {
+	registry, _ := indexSets.(map[string]any)
+	for _, name := range sortedKeys(registry) {
+		decl, _ := registry[name].(map[string]any)
+		if size, ok := asInt64Strict(decl["size"]); ok && size < 0 {
+			return newETErr(CodeIndexSetSizeNegative,
+				fmt.Sprintf("/index_sets/%s/size: index set '%s' has size %d; an interval has 0 or more members (esm-spec §9.7.6)",
+					escapeJSONPointerSegment(name), name, size))
+		}
+	}
+	return nil
+}
+
+// rejectNegativeIndexSetSizesInDocument is rejectNegativeIndexSetSizes on a
+// lowered document. A root operator library is checked where its metaparameters
+// close, which knows whether the load is generic (resolveTemplateMachinery).
+func rejectNegativeIndexSetSizesInDocument(view map[string]any) error {
+	if isTemplateLibraryDoc(view) {
+		return nil
+	}
+	return rejectNegativeIndexSetSizes(view["index_sets"])
+}
+
 // validateMakearrayRegions is the post-expansion validator (esm-spec §4.3.2 /
 // §9.6.4): every `makearray` region bound pair [start, stop] on the expanded,
 // metaparameter-folded tree must satisfy stop >= start - 1. stop == start - 1 is
@@ -1798,6 +1825,9 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 		// No expansion to run, but the §9.6.4 expanded-form validator still
 		// applies — the raw tree IS the expanded form (esm-spec §4.3.2 makearray
 		// bounds).
+		if err := rejectNegativeIndexSetSizesInDocument(view); err != nil {
+			return err
+		}
 		return validateMakearrayRegions(view, "")
 	}
 	// The consuming document's merged index_sets registry (post-§9.7.5): the
@@ -1994,6 +2024,9 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 	// Validation discharge (esm-spec §9.6.9): region bounds cannot carry
 	// template params, so the makearray check runs on the reference-preserving
 	// tree AND the retained folded template bodies.
+	if err := rejectNegativeIndexSetSizesInDocument(view); err != nil {
+		return err
+	}
 	if err := validateMakearrayRegions(view, ""); err != nil {
 		return err
 	}

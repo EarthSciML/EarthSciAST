@@ -335,8 +335,6 @@ function validate(file::EsmFile)::ValidationResult
     )
 end
 
-_pointer_token(name) = replace(String(name), "~" => "~0", "/" => "~1")
-
 """
     _unread_operator_params(data) -> Vector{Tuple{String, String}}
 
@@ -368,7 +366,7 @@ function _unread_operator_params(data::AbstractDict)
                 (p isa AbstractString && !(p in read)) || continue
                 push!(
                     sites, (
-                        "$(at)/$(_pointer_token(name))/params/$(i - 1)",
+                        _pointer(at, name, "params", i),
                         "operator definition '$(name)' never reads its parameter '$(p)': " *
                             "every binding of it is dead; drop the parameter (esm-spec §9.6.1)",
                     )
@@ -383,7 +381,7 @@ function _unread_operator_params(data::AbstractDict)
         comps isa AbstractDict || continue
         for (cname, comp) in comps
             comp isa AbstractDict || continue
-            block!("/$(kind)/$(_pointer_token(cname))/operators", get(comp, "operators", nothing))
+            block!(_pointer("", kind, cname, "operators"), get(comp, "operators", nothing))
         end
     end
     return sites
@@ -416,7 +414,7 @@ function _unspecified_keys(file::EsmFile)
         equations!(scope, pointer, "equations", m.equations)
         equations!(scope, pointer, "initialization_equations", m.initialization_equations)
         for (key, sub) in m.subsystems
-            sub isa Model && model!("$(scope).$(key)", "$(pointer)/subsystems/$(key)", sub)
+            sub isa Model && model!("$(scope).$(key)", _pointer(pointer, "subsystems", key), sub)
         end
         return nothing
     end
@@ -429,16 +427,16 @@ function _unspecified_keys(file::EsmFile)
         end
         equations!(scope, pointer, "constraint_equations", rs.constraint_equations)
         for (key, sub) in rs.subsystems
-            reaction_system!("$(scope).$(key)", "$(pointer)/subsystems/$(key)", sub)
+            reaction_system!("$(scope).$(key)", _pointer(pointer, "subsystems", key), sub)
         end
         return nothing
     end
     for (name, m) in something(file.models, Dict{String, Model}())
-        m isa Model && model!(name, "/models/$(_pointer_token(name))", m)
+        m isa Model && model!(name, _pointer("", "models", name), m)
     end
     for (name, rs) in something(file.reaction_systems, Dict{String, ReactionSystem}())
         rs isa ReactionSystem &&
-            reaction_system!(name, "/reaction_systems/$(_pointer_token(name))", rs)
+            reaction_system!(name, _pointer("", "reaction_systems", name), rs)
     end
     for (scope, pointer, expr) in exprs
         _visit_keys(expr, String[]) do key, op

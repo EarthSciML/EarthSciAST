@@ -67,7 +67,7 @@
 //!   persistent root tombstone). See the module docs there.
 
 use crate::types::{Expr, ExpressionNode};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
@@ -315,7 +315,7 @@ fn child_hash<H: Hasher>(e: &Expr, h: &mut H) {
 fn opt_child_eq(
     a: &Option<Box<Expr>>,
     b: &Option<Box<Expr>>,
-    eq: fn(&Expr, &Expr) -> bool,
+    mut eq: impl FnMut(&Expr, &Expr) -> bool,
 ) -> bool {
     match (a, b) {
         (None, None) => true,
@@ -334,14 +334,14 @@ fn opt_child_hash<H: Hasher>(e: &Option<Box<Expr>>, h: &mut H) {
     }
 }
 
-fn child_vec_eq(a: &[Expr], b: &[Expr], eq: fn(&Expr, &Expr) -> bool) -> bool {
+fn child_vec_eq(a: &[Expr], b: &[Expr], mut eq: impl FnMut(&Expr, &Expr) -> bool) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| eq(x, y))
 }
 
 fn child_map_eq(
     a: &Option<std::collections::HashMap<String, Expr>>,
     b: &Option<std::collections::HashMap<String, Expr>>,
-    eq: fn(&Expr, &Expr) -> bool,
+    mut eq: impl FnMut(&Expr, &Expr) -> bool,
 ) -> bool {
     match (a, b) {
         (None, None) => true,
@@ -380,16 +380,41 @@ fn node_eq(a: &ExpressionNode, b: &ExpressionNode) -> bool {
 /// Compare literals by their bits at every depth. Nodes with joins can only
 /// compare equal by identity since the interner does not compare joins.
 pub(crate) fn exact_expr_eq(a: &Expr, b: &Expr) -> bool {
-    match (a, b) {
-        (Expr::Operator(x), Expr::Operator(y)) => {
-            Arc::ptr_eq(x, y)
-                || (x.join.is_none() && y.join.is_none() && node_eq_by(x, y, exact_expr_eq))
+    fn compare(
+        a: &Expr,
+        b: &Expr,
+        equal: &mut FxHashSet<(*const ExpressionNode, *const ExpressionNode)>,
+    ) -> bool {
+        match (a, b) {
+            (Expr::Operator(x), Expr::Operator(y)) => {
+                if Arc::ptr_eq(x, y) {
+                    return true;
+                }
+                let pair = (Arc::as_ptr(x), Arc::as_ptr(y));
+                if equal.contains(&pair) {
+                    return true;
+                }
+                if x.join.is_some()
+                    || y.join.is_some()
+                    || !node_eq_by(x, y, |a, b| compare(a, b, equal))
+                {
+                    return false;
+                }
+                // The roots keep both nodes alive for this comparison.
+                equal.insert(pair);
+                true
+            }
+            _ => child_eq(a, b),
         }
-        _ => child_eq(a, b),
     }
+    compare(a, b, &mut FxHashSet::default())
 }
 
-fn node_eq_by(a: &ExpressionNode, b: &ExpressionNode, eq: fn(&Expr, &Expr) -> bool) -> bool {
+fn node_eq_by(
+    a: &ExpressionNode,
+    b: &ExpressionNode,
+    mut eq: impl FnMut(&Expr, &Expr) -> bool,
+) -> bool {
     let ExpressionNode {
         op,
         args,
@@ -431,23 +456,23 @@ fn node_eq_by(a: &ExpressionNode, b: &ExpressionNode, eq: fn(&Expr, &Expr) -> bo
             (Some(x), Some(y)) => const_eq(x, y),
             _ => false,
         }
-        && child_vec_eq(args, &b.args, eq)
+        && child_vec_eq(args, &b.args, &mut eq)
         && wrt == &b.wrt
         && units == &b.units
         && dim == &b.dim
         && int_var == &b.int_var
-        && opt_child_eq(lower, &b.lower, eq)
-        && opt_child_eq(upper, &b.upper, eq)
-        && opt_child_eq(expr, &b.expr, eq)
+        && opt_child_eq(lower, &b.lower, &mut eq)
+        && opt_child_eq(upper, &b.upper, &mut eq)
+        && opt_child_eq(expr, &b.expr, &mut eq)
         && output_idx == &b.output_idx
         && ranges == &b.ranges
         && reduce == &b.reduce
         && semiring == &b.semiring
-        && opt_child_eq(filter, &b.filter, eq)
+        && opt_child_eq(filter, &b.filter, &mut eq)
         && regions == &b.regions
         && match (values, &b.values) {
             (None, None) => true,
-            (Some(x), Some(y)) => child_vec_eq(x, y, eq),
+            (Some(x), Some(y)) => child_vec_eq(x, y, &mut eq),
             _ => false,
         }
         && shape == &b.shape
@@ -456,9 +481,9 @@ fn node_eq_by(a: &ExpressionNode, b: &ExpressionNode, eq: fn(&Expr, &Expr) -> bo
         && broadcast_fn == &b.broadcast_fn
         && name == &b.name
         && id == &b.id
-        && child_map_eq(bindings, &b.bindings, eq)
+        && child_map_eq(bindings, &b.bindings, &mut eq)
         && distinct == &b.distinct
-        && opt_child_eq(key, &b.key, eq)
+        && opt_child_eq(key, &b.key, &mut eq)
         // Both are author-supplied annotations with no bearing on the value a
         // node computes, but they are still emitted, so two nodes differing
         // only in one of them MUST NOT collapse to a single allocation — that

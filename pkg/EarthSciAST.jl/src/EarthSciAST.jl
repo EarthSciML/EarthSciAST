@@ -218,6 +218,7 @@ include("range/need_analysis.jl")
 include("range/tile.jl")
 include("range/lanes.jl")
 include("range/cells.jl")
+include("range/element_reads.jl")
 include("strip_expose.jl")
 include("operator_ir.jl")
 include("reference_graph.jl")
@@ -283,6 +284,7 @@ export
     infer_array_shapes,
     TermOrigin, Contribution, equation_contributions,
     # Range-restricted and public right-hand sides, strip and expose (API_SPEC §5.8)
+    element_reads, reads_at_cells, ElementReads, ElementRead, AxisRead, ReadRun, CellElements,
     rhs_program, select, halo, restrict, lanes, cell_program, tile_layout, lane_layout,
     rhs_workspace, rhs!, lane_inputs, gather_lane_inputs!, Decomposition,
     ForcingSet, ForcingSlot, ParamSlot, StateBlock, forcing_slots, forcing_set,
@@ -360,7 +362,7 @@ export
     DiscreteMaterializer,
     # Data refresh and providers (the concrete providers are in EarthSciIO)
     build_refresh_callback, RefreshBuffers, RefreshError,
-    provider_refresh_times, provider_is_const, provider_sample,
+    provider_refresh_times, provider_is_const, provider_sample, provider_sample_times,
     provider_supports_selection, provider_gate_spec, provider_is_gated,
     provider_extent_metaparameter,
     providers_from_document,

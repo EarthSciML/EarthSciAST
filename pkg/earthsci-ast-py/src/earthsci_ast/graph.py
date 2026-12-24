@@ -494,7 +494,7 @@ def _bound_index_symbols(node: ExprNode) -> list[str]:
     ``faq``'s ``ranges`` keys and ``output_idx`` entries, and an
     ``integral``'s ``var``.
 
-    Narrower than :func:`structural_checks._expression_bound_symbols`, which also
+    Narrower than :func:`structural_checks._index_symbols`, which also
     treats every bare name in an ``index(A, i, j)`` position as bound. Those
     positions are exactly where an aggregate's binders appear, and subtracting
     them THERE rather than at the binding node would hide a real reference to a

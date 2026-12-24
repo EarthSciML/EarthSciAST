@@ -23,6 +23,24 @@ function _lhs_variable(ix::_ScopedIndex, scope::String, name::String, root_name:
     return d === nothing ? nothing : d.decl
 end
 
+# Whether a left-hand side is a gather `index(V, …)` of a named variable, nested
+# gathers included: the one form whose subscripts the right side's `faq` binds.
+function _is_bare_index(e)::Bool
+    e isa OpExpr && (e::OpExpr).op == "index" && !isempty((e::OpExpr).args) || return false
+    head = (e::OpExpr).args[1]
+    return head isa VarExpr || _is_bare_index(head)
+end
+
+# The right-hand faq's `output_idx` when `eq` is a bare-index definition, the one
+# form whose left-hand subscripts come from there. The faq is read through
+# references to the operators of `registry`.
+function _rhs_output_idx(eq, registry)::Vector{String}
+    _is_bare_index(eq.lhs) || return String[]
+    rhs = _expanded_root(eq.rhs, registry)
+    rhs isa OpExpr && _is_faq_op(rhs.op) && rhs.output_idx !== nothing || return String[]
+    return String[x for x in rhs.output_idx if x isa AbstractString]
+end
+
 # Free string subscripts of `index` nodes in `e`: not bound by an enclosing faq
 # (or by `bound`), and not in `names` (the declared variables, the
 # metaparameters and the independent variable).
@@ -93,11 +111,7 @@ function _check_equation_lhs_names!(
                 )
             end
         end
-        free = unique!(_free_lhs_index_symbols!(String[], lhs, Set{String}(), names))
-        rhs = isempty(free) ? nothing : _expanded_root(eq.rhs, registry)
-        if rhs isa OpExpr && _is_faq_op(rhs.op) && rhs.output_idx !== nothing
-            setdiff!(free, rhs.output_idx)
-        end
+        free = unique!(_free_lhs_index_symbols!(String[], lhs, Set{String}(_rhs_output_idx(eq, registry)), names))
         for sym in free
             _report!(
                 errors, ERROR_CODES.UNBOUND_INDEX_SYMBOL,

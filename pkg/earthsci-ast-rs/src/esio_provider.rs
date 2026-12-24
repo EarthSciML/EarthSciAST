@@ -798,7 +798,7 @@ impl EsioProviderBuilder {
             unit_conversion: self.unit_conversion,
             time_origin: self.time_origin,
             prime: prime_instant(temporal.as_ref(), self.window),
-            time_varying: temporal.is_some(),
+            temporal,
             table_anchor: None,
             record_dim,
         })
@@ -822,8 +822,8 @@ pub struct EsioProvider {
     time_origin: f64,
     /// The instant a time-less sample reads (see [`prime_instant`]).
     prime: OffsetDateTime,
-    /// The source declares a cadence (it is not const).
-    time_varying: bool,
+    /// The source's cadence, `None` for a const source.
+    temporal: Option<earthsciio::SourceTemporal>,
     /// The record anchor a record-table column was last served at, for the
     /// `refresh` None-skip.
     table_anchor: Option<OffsetDateTime>,
@@ -885,7 +885,7 @@ impl EsioProvider {
     /// source: a reader-side select addresses the file's on-disk axes, record
     /// axis included, so the record is fetched whole and sliced engine-side.
     pub fn supports_selection(&self) -> bool {
-        self.table.is_none() && !self.time_varying && self.inner.supports_selection()
+        self.table.is_none() && !self.time_varying() && self.inner.supports_selection()
     }
 
     /// The instant model time 0 stands for, in Unix seconds (see
@@ -905,6 +905,64 @@ impl EsioProvider {
                 self.time_origin
             ))
         })
+    }
+
+    /// The source declares a cadence (it is not const).
+    fn time_varying(&self) -> bool {
+        self.temporal.is_some()
+    }
+
+    /// [`DataProvider::sample_times`](crate::provider::DataProvider::sample_times):
+    /// the anchors, in model seconds, of the records the sample at model time
+    /// `t` holds; empty for a const source.
+    ///
+    /// The record is found as the sample finds it: a record-table column by
+    /// its table's record anchor (the one its shared decode is keyed by), any
+    /// other source by the cadence anchor at or before `origin + t`, EarthSciIO's
+    /// [`SourceTemporal::record_anchor`](earthsciio::SourceTemporal::record_anchor)
+    /// on the calendar (a `P1M` source's months exactly).
+    /// For two records, read the resolved bracket because a missing successor
+    /// can cause a hold even before the declared end. The anchors use the same clock as
+    /// [`Self::model_refresh_times`].
+    ///
+    /// Refused for a `t` before the source's start, where no record is.
+    pub fn sample_times_at(&self, t: f64) -> Result<Vec<f64>, ProviderError> {
+        let Some(temporal) = &self.temporal else {
+            return Ok(Vec::new());
+        };
+        let at = self.instant(t)?;
+        if at < temporal.start {
+            return Err(err(format!(
+                "model time {t} (origin {}) precedes the source's first record, at {}",
+                self.time_origin, temporal.start
+            )));
+        }
+        let anchor = match &self.table {
+            Some((table, _)) => table
+                .anchor(at)
+                .expect("a time-varying table has a record anchor"),
+            None => temporal.record_anchor(at),
+        };
+        let mut anchors = vec![anchor];
+        if let Some(dim) = &self.record_dim {
+            let sample = self
+                .inner
+                .sample_at(at)
+                .map_err(|e| err(format!("EarthSciIO sample failed: {e}")))?;
+            let Some(ArrayData::F64(times)) = sample.coords.get(dim).map(|c| &c.field.data) else {
+                return Err(err(format!("missing EarthSciIO bracket times for {dim}")));
+            };
+            // Compare on the loader's clock, then report on the model clock.
+            anchors.push(if times[0] == times[1] {
+                anchor
+            } else {
+                temporal.next_record_anchor(anchor)
+            });
+        }
+        Ok(anchors
+            .into_iter()
+            .map(|a| esio_unix_seconds(a) - self.time_origin)
+            .collect())
     }
 
     /// A record-table column at instant `at`, keyed by the model variable it
@@ -1284,10 +1342,14 @@ mod prepare_impl {
             self.model_refresh_times()
         }
 
+        fn sample_times(&self, t: f64) -> Result<Vec<f64>, ProviderError> {
+            self.sample_times_at(t)
+        }
+
         fn primed(&self) -> bool {
             // The same condition under which `model_refresh_times` lists the
             // primed instant.
-            self.time_varying && self.table.is_none()
+            self.time_varying() && self.table.is_none()
         }
 
         fn supports_selection(&self) -> bool {
@@ -1298,7 +1360,7 @@ mod prepare_impl {
             &mut self,
             selection: &[AxisSel],
         ) -> Result<ArrayD<f64>, ProviderError> {
-            if self.table.is_some() || self.time_varying {
+            if self.table.is_some() || self.time_varying() {
                 // Never pushed (see `supports_selection`): read the record a
                 // time-less sample primes at whole, and select engine-side.
                 return self.sample_then_select(selection);
@@ -1361,7 +1423,7 @@ mod prepare_impl {
             t: f64,
             selection: &[AxisSel],
         ) -> Result<ArrayD<f64>, ProviderError> {
-            if !self.time_varying {
+            if !self.time_varying() {
                 return DataProvider::sample_with_selection(self, selection).map_err(|e| err(e.0));
             }
             let at = self.instant(t)?;
@@ -2190,7 +2252,7 @@ impl EsioProvider {
             // A const table never refreshes; a time-varying one serves the
             // column decoded at `t`'s record anchor, and nothing (None-skip)
             // when that anchor has not advanced since the last call.
-            if !self.time_varying || table.anchor(at) == self.table_anchor {
+            if !self.time_varying() || table.anchor(at) == self.table_anchor {
                 return Ok(None);
             }
             let (anchor, fields) = self.table_fields(at)?;
@@ -2225,7 +2287,7 @@ impl EsioProvider {
             .into_iter()
             .map(|unix| unix - self.time_origin)
             .collect();
-        if self.time_varying && self.table.is_none() {
+        if self.time_varying() && self.table.is_none() {
             // On EarthSciIO's own clock (`unix_seconds`), so the primed
             // instant equals a record anchor, and the model start, to the
             // bit: the anchor is matched exactly.

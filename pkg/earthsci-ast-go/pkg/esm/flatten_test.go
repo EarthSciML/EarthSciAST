@@ -805,6 +805,27 @@ func TestFlattenCouple_ReplacementReplacesTheObservedDefinition(t *testing.T) {
 	wantCouplingOnly(t, coupleOnly(t, flat, "A.obs"))
 }
 
+func TestFlattenCouple_ReplacementPromotesMultipleUnknownsInOrder(t *testing.T) {
+	file := withObserved(coupleTransformFile("A.z", "replacement"), false)
+	file.Models["A"].Variables["z"] = ModelVariable{Type: "unknown"}
+	entry := file.Coupling[0].(CouplingCouple)
+	second := entry.Connector.Equations[0]
+	second.To = "A.obs"
+	entry.Connector.Equations = append(entry.Connector.Equations, second)
+	file.Coupling[0] = entry
+
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := goVarNames(flat.StateVariables); !slices.Equal(got, []string{"A.x", "B.s"}) {
+		t.Errorf("remaining states = %v", got)
+	}
+	if got := goVarNames(flat.ObservedVariables); !slices.Equal(got, []string{"A.obs", "A.z"}) {
+		t.Errorf("observed order = %v", got)
+	}
+}
+
 // TestFlattenCouple_ReplacementDefinesAnUndefinedUnknown: an unknown with no
 // equation takes `to ~ expression`, appended to its component, and becomes an
 // observed rather than a state.

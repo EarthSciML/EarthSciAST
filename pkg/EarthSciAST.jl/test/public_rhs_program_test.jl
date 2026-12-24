@@ -343,11 +343,13 @@ end
         tables = [x for x in keys(o1) if x isa Vector{Int} && length(x) > 1]
         @test !isempty(tables) && all(x -> haskey(o2, x) && haskey(ot, x), tables)
         # What two workspaces share is arrays (data, or containers of read-only
-        # objects), never per-call state; no instance holds the template's
+        # objects) and objects with no assignable field (a build's emitted
+        # functions, held behind one reference), never per-call state; no instance holds the template's
         # state, scratch or forcing buffers; each one's caches and forcing
         # buffers are its own.
         both = [x for x in keys(o1) if haskey(o2, x)]
-        @test all(x -> !ismutable(x) || x isa Array, both)
+        fixed(x) = (T = typeof(x); fieldcount(T) > 0 && all(i -> isconst(T, i), 1:fieldcount(T)))
+        @test all(x -> !ismutable(x) || x isa Array || fixed(x), both)
         @test !any(x -> x isa PRT._WsState, both)
         kinds = prog.shared.factory.kinds
         @test !isempty(kinds) && !any(x -> haskey(kinds, x), keys(o1))

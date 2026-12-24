@@ -85,6 +85,8 @@ INVALID_DOCUMENTS = (
     "scoped_ref_local_head_no_fallback_nested.esm",
     "undefined_variable_in_subsystem.esm",
     "undefined_variable_parent_name_in_subsystem.esm",
+    "undefined_names_in_reaction_subsystem.esm",
+    "unresolved_scoped_ref_in_reaction_rate.esm",
     "unresolved_scoped_ref.esm",
     "unresolved_scoped_ref_in_variable_map_transform.esm",
     "unresolved_scoped_ref_missing_system.esm",
@@ -837,6 +839,10 @@ UNSCORED_CASES = {
     "reaction_system_continuous_event": ("unsupported_construct", EVENTS),
     "reaction_system_discrete_event": ("unsupported_construct", EVENTS),
     "parameter_cadences": ("unsupported_construct", HANDLER),
+    "term_provenance_couple_replacement_indexed": (
+        "unsupported_construct",
+        "a `couple` equation written element by element is not modelled",
+    ),
 }
 UNSCORED_WIRE_CASES = {
     "template_time_derivative_unanswered": (
@@ -855,7 +861,7 @@ REFUSAL_CODES = {
 # Refused by Lean too, but at an earlier step than the binding names.
 REFUSAL_CODES_BY_FIXTURE = {
     "coupling/coupling_resolution_edge_cases.esm": "operator_compose_no_merge",
-    "valid/template_import_lib.esm": "metaparameter_unbound",
+    "valid/template_import_lib.esm": "invalid_document",
     "conformance/expression_templates/nonterminating_rewrite/fixture.esm": "rewrite_rule_nonterminating",
 }
 

@@ -1,0 +1,108 @@
+{
+  "properties": [
+    {
+      "id": "P-recurrence-walk-sound",
+      "clauses": ["spec.4.3.1.1.recurrence-coefficient-walk", "spec.4.3.1.1.recurrence-coefficient-one"],
+      "statement": "When the coefficient walk of an index argument's canonical form gives a coefficient and bounds, the argument as written has the exact value coefficient * k plus a rest that is an integer within the bounds when they are known, for every binding that keeps each symbol with a known range inside it. Subset: arguments built from names bound to numbers, literals denoting integers of magnitude at most 2^53, and +, *, - and neg, evaluated in exact arithmetic. Says nothing about arguments the walk refuses.",
+      "lean_statement": "∀ {env : Esm.Expr.Env Esm.Closed.Num} {frame : String} {range : String → Esm.Expr.Recurrence.Bounds} {arg : Esm.Expr.Ast} {a : Esm.Expr.Recurrence.Affine}, Esm.Expr.Recurrence.IndexArithmetic env arg → Esm.Expr.Recurrence.InRange range (Esm.Expr.Recurrence.realValue env) → Esm.Expr.Recurrence.indexAffine frame range arg = some a → ∃ v : ℝ, Esm.Expr.eval arg env = .ok (.num (.fin v)) ∧ a.Describes (Esm.Expr.Recurrence.realValue env frame) v",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.indexAffine_sound"
+    },
+    {
+      "id": "P-recurrence-walk-partial-sums-fit",
+      "clauses": ["spec.4.3.1.1.recurrence-walk-partials-fit"],
+      "statement": "When the coefficient walk accepts a `+` node, or a `-` node of two or more operands, its running result has a coefficient and bounds in the signed 64-bit range after every operand from the second on, in operand order. The running product of a `*` node is scored, not proven.",
+      "lean_statement": "∀ {op : String} {first : Esm.Expr.Recurrence.Affine} {rest : List Esm.Expr.Recurrence.Affine} {out : Esm.Expr.Recurrence.Affine}, op = \"+\" ∨ op = \"-\" ∧ rest ≠ [] → Esm.Expr.Recurrence.Affine.combine op (first :: rest) = some out → ∀ n : Nat, 0 < n → n ≤ rest.length → let partialResult := (rest.take n).foldl (if op = \"+\" then Esm.Expr.Recurrence.Affine.add else Esm.Expr.Recurrence.Affine.sub) first; partialResult.checked = some partialResult",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.Affine.combine_partials_fit"
+    },
+    {
+      "id": "P-recurrence-frame-ranges",
+      "clauses": ["spec.4.3.1.1.recurrence-frame-ranges-declared", "spec.4.3.1.1.recurrence-axis-starts-at-one"],
+      "statement": "A definition that passes the well-foundedness checks, alone or as a member of a group, declares a range for every output index, and the range of the axis it folds along is a unit-step interval that starts at 1. Which code a definition that fails gets is scored, not proven.",
+      "lean_statement": "∀ {extent : String → Option Nat} {names : List String} {d : Esm.Expr.Recurrence.Definition} {m : Esm.Expr.Recurrence.Member}, Esm.Expr.Recurrence.checkMember extent names d = .ok m → .undeclared ∉ m.frame.axes ∧ ∀ position, m.axis = some position → ∃ hi, m.frame.axes[position]? = some (.interval 1 hi)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.checkMember_ranges"
+    },
+    {
+      "id": "P-recurrence-lag-table-sound",
+      "clauses": ["spec.4.3.1.1.recurrence-unproven-lag-admitted", "spec.4.3.1.1.reject-unjustified-self-read"],
+      "statement": "The row of the admitted-lag table chosen for an index argument is true of k minus the argument for every in-range binding: 0 for the same cell, at most 0 for a rejected lag, from 1 to the reported maximum for a proven lag. So a rejected lag is never strictly earlier and a proven one always is. Same subset as P-recurrence-walk-sound.",
+      "lean_statement": "∀ {env : Esm.Expr.Env Esm.Closed.Num} {frame : String} {range : String → Esm.Expr.Recurrence.Bounds} {arg : Esm.Expr.Ast} {lag : Esm.Expr.Recurrence.Lag}, Esm.Expr.Recurrence.IndexArithmetic env arg → Esm.Expr.Recurrence.InRange range (Esm.Expr.Recurrence.realValue env) → (Esm.Expr.Recurrence.indexAffine frame range arg).bind Esm.Expr.Recurrence.Lag.ofAffine = some lag → ∃ v : ℝ, Esm.Expr.eval arg env = .ok (.num (.fin v)) ∧ lag.Holds (Esm.Expr.Recurrence.realValue env frame - v) ∧ (lag ≠ .unproven none → ∃ n : ℤ, Esm.Expr.Recurrence.realValue env frame - v = n)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.lag_sound"
+    },
+    {
+      "id": "P-recurrence-proven-lag-never-faults",
+      "clauses": ["spec.4.3.1.1.reject-unjustified-self-read"],
+      "statement": "While a member is being swept and every cell of the earlier slices is published, a read the checker admits with a proven lag evaluates to a published cell on the same line along the recurrence axis whenever that cell's coordinate there is at least 1. Same subset as P-recurrence-walk-sound for its subscripts, in exact arithmetic. A read off the start of the axis still faults.",
+      "lean_statement": "∀ {d : Esm.Expr.Recurrence.Definition} {cell : Esm.Expr.Recurrence.Cell} {r : Esm.Expr.Recurrence.Read} {target : String} {axis : Nat} {most : Int}, Esm.Expr.Recurrence.admitRead d cell r = .ok ⟨target, some (axis, .earlier most)⟩ → ∀ {env : Esm.Expr.Env Esm.Closed.Num} {extents : List Nat} {position : List Int}, Esm.Expr.Recurrence.AtCell cell.frame.symbols position env → (∀ a ∈ r.args, Esm.Expr.Recurrence.IndexArithmetic env a) → Esm.Expr.Recurrence.ScopeInRange cell r env → Esm.Expr.Recurrence.InBox extents position → ∀ {read : List Int → Option (Esm.Expr.Val Esm.Closed.Num)}, env.lookup target = some (.sweep extents read) → (∀ (q : List Int) (s t : Int), Esm.Expr.Recurrence.InBox extents q → q[axis]? = some s → position[axis]? = some t → s < t → ∃ c, read q = some c) → ∃ (q : List Int) (s : Int), q[axis]? = some s ∧ Esm.Expr.Recurrence.SamePencil axis position q ∧ (1 ≤ s → ∃ c, read q = some c ∧ Esm.Expr.eval (.node \"index\" (.var r.target :: r.args)) env = .ok c)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.provenEarlier_never_faults"
+    },
+    {
+      "id": "P-recurrence-unique-solution",
+      "clauses": ["conf.5.19.2.no-reordering-path"],
+      "statement": "When the ordered sweep of a recurrence or recurrence group succeeds, its arrays satisfy every member's defining equation at every cell, with the members read from the finished arrays, and no other arrays of the same extents do. Subset (Recurrence.Covered): distinct members over one frame of distinct symbols, whose declared ranges resolve to 1..extent whatever the members are bound to; each right-hand side is one faq over the frame, with an optional filter and further contracted ranges, built from literals, names that are not members, strict operators, ifelse, gathers from a name or literal, and scalar folds (+, *, min, max) over one dense range; a read of a member has the bare frame symbol off the recurrence axis; no join, ragged range, array operator or nested array-valued query. The scalar type must hold the frame's coordinates exactly, which is proven for exact numbers and an assumption for the executable floats.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] {symbols : List String} {extents : List Nat} {axis : Nat} {members : List (String × Esm.Expr.Ast)} {env : Esm.Expr.Env α}, Esm.Expr.Recurrence.Covered symbols extents axis members env → ∀ {arrays : Esm.Expr.Env α}, Esm.Expr.Recurrence.evaluate extents axis members env = .ok arrays → Esm.Expr.Recurrence.Solves extents members env arrays ∧ ∀ other, Esm.Expr.Recurrence.Solves extents members env other → other = arrays",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.evaluate_unique_solution"
+    },
+    {
+      "id": "P-recurrence-slices-agree",
+      "clauses": ["spec.4.3.1.1.recurrence-no-reordered-path", "conf.5.19.2.no-reordering-path"],
+      "statement": "Every schedule that computes each cell once, completes slices in ascending order (and at one cell the members in within-cell order), and publishes a batch only when all of it is computed succeeds exactly when the sequential sweep does, with the same cells. Each cell uses the sequential sweep's own operations; reassociation within a cell is not covered. Subset (Recurrence.Covered): distinct members over one frame of distinct symbols, whose declared ranges resolve to 1..extent whatever the members are bound to; each right-hand side is one faq over the frame, with an optional filter and further contracted ranges, built from literals, names that are not members, strict operators, ifelse, gathers from a name or literal, and scalar folds (+, *, min, max) over one dense range; a read of a member has the bare frame symbol off the recurrence axis; no join, ragged range, array operator or nested array-valued query. The scalar type must hold the frame's coordinates exactly, which is proven for exact numbers and an assumption for the executable floats.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] {symbols : List String} {extents : List Nat} {axis : Nat} {members : List (String × Esm.Expr.Ast)} {env : Esm.Expr.Env α}, Esm.Expr.Recurrence.Covered symbols extents axis members env → ∀ {schedule : List (List Esm.Expr.Recurrence.Position)}, Esm.Expr.Recurrence.SliceBySlice extents axis members.length schedule → ∀ after : Esm.Expr.Recurrence.Store (Esm.Expr.Val α), Esm.Expr.Recurrence.sweepBatches (Esm.Expr.Recurrence.cellValue extents members env) schedule Esm.Expr.Recurrence.Store.empty = .ok after ↔ Esm.Expr.Recurrence.sweep (Esm.Expr.Recurrence.cellValue extents members env) (Esm.Expr.Recurrence.sweepOrder extents axis members.length) Esm.Expr.Recurrence.Store.empty = .ok after",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.slices_agree"
+    },
+    {
+      "id": "P-recurrence-slice-batches-admissible",
+      "clauses": ["spec.4.3.1.1.recurrence-no-reordered-path"],
+      "statement": "Computing each member's whole slice as one batch, slices ascending, is one of the schedules P-recurrence-slices-agree covers.",
+      "lean_statement": "∀ {extents : List Nat} {axis members : Nat}, axis < extents.length → Esm.Expr.Recurrence.SliceBySlice extents axis members (Esm.Expr.Recurrence.sliceBatches extents axis members)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.sliceBatches_sliceBySlice"
+    },
+    {
+      "id": "P-recurrence-unavailable-read-faults",
+      "clauses": ["conf.5.19.4.unavailable-read-not-a-number"],
+      "statement": "A complete read of a member at a cell that is not published or is outside the array is the unavailable-read error, for every scalar type: no number, zero ghost or NaN.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] {name : String} {args : List Esm.Expr.Ast} {env : Esm.Expr.Env α} {dims : List Nat} {read : List Int → Option (Esm.Expr.Val α)}, env.lookup name = some (.sweep dims read) → ∀ {values : List (Esm.Expr.Val α)} {position : List Int}, Esm.Expr.evalList args env = .ok values → Esm.Expr.gatherSubscripts values = .ok position → position.length = dims.length → read position = none → Esm.Expr.eval (.node \"index\" (.var name :: args)) env = .error .recurUnavailable",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.unavailable_read"
+    },
+    {
+      "id": "P-recurrence-value-ignores-unavailable",
+      "clauses": ["conf.5.19.4.unavailable-read-not-a-number"],
+      "statement": "A value a cell obtains from the published cells is also its value when any further cells are published, so it depended on no unavailable one: nothing was substituted for a missing cell. Subset (Recurrence.Covered): distinct members over one frame of distinct symbols, whose declared ranges resolve to 1..extent whatever the members are bound to; each right-hand side is one faq over the frame, with an optional filter and further contracted ranges, built from literals, names that are not members, strict operators, ifelse, gathers from a name or literal, and scalar folds (+, *, min, max) over one dense range; a read of a member has the bare frame symbol off the recurrence axis; no join, ragged range, array operator or nested array-valued query. The scalar type must hold the frame's coordinates exactly, which is proven for exact numbers and an assumption for the executable floats.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] {symbols : List String} {extents : List Nat} {axis : Nat} {members : List (String × Esm.Expr.Ast)} {env : Esm.Expr.Env α}, Esm.Expr.Recurrence.Covered symbols extents axis members env → ∀ p : Esm.Expr.Recurrence.Position, Esm.Expr.Recurrence.InBox extents p.1 → ∀ cells more : Esm.Expr.Recurrence.Store (Esm.Expr.Val α), (∀ q c, Esm.Expr.Recurrence.SamePencil axis p.1 q.1 → cells q = some c → more q = some c) → Esm.Expr.Recurrence.Carries (Esm.Expr.Recurrence.cellValue extents members env cells p) (Esm.Expr.Recurrence.cellValue extents members env more p)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.Covered.local"
+    },
+    {
+      "id": "P-recurrence-fault-fails-run",
+      "clauses": ["conf.5.19.4.fault-fails-run"],
+      "statement": "If the sweep reaches a cell whose body evaluates an expression that fails there, as an unavailable read does, the run has no result, whatever operators, taken ifelse branches or scalar folds surround it. Here the cell's faq has no filter and contracts no range outside the frame; the error reported is the first one evaluated, which may be another. Subset (Recurrence.Covered): distinct members over one frame of distinct symbols, whose declared ranges resolve to 1..extent whatever the members are bound to; each right-hand side is one faq over the frame, with an optional filter and further contracted ranges, built from literals, names that are not members, strict operators, ifelse, gathers from a name or literal, and scalar folds (+, *, min, max) over one dense range; a read of a member has the bare frame symbol off the recurrence axis; no join, ragged range, array operator or nested array-valued query. The scalar type must hold the frame's coordinates exactly, which is proven for exact numbers and an assumption for the executable floats.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] {symbols : List String} {extents : List Nat} {axis : Nat} {members : List (String × Esm.Expr.Ast)} {env : Esm.Expr.Env α}, Esm.Expr.Recurrence.Covered symbols extents axis members env → ∀ {before rest : List Esm.Expr.Recurrence.Position} {p : Esm.Expr.Recurrence.Position}, Esm.Expr.Recurrence.sweepOrder extents axis members.length = before ++ p :: rest → ∀ {cells : Esm.Expr.Recurrence.Store (Esm.Expr.Val α)}, Esm.Expr.Recurrence.sweep (Esm.Expr.Recurrence.cellValue extents members env) before Esm.Expr.Recurrence.Store.empty = .ok cells → ∀ {name red : String} {ranges : Esm.Expr.Ranges} {body : Esm.Expr.Ast} {args : List Esm.Expr.Ast}, members[p.2]? = some (name, .faq (symbols.map .symbol) red ranges body args) → (∀ s ∈ ranges.names, s ∈ symbols) → (∀ s ∈ Esm.Expr.implicitFaqAxes (Esm.Expr.Recurrence.memberBindings extents (members.map Prod.fst) cells ++ env) body, s.1 ∈ symbols) → ∀ {e : Esm.Expr.Ast} {env' : Esm.Expr.Env α}, Esm.Expr.Recurrence.Evaluates body (Esm.Expr.Recurrence.bindSymbols symbols p.1 (Esm.Expr.Recurrence.memberBindings extents (members.map Prod.fst) cells ++ env)) e env' → Esm.Expr.Recurrence.Fails (Esm.Expr.eval e env') → Esm.Expr.Recurrence.Fails (Esm.Expr.Recurrence.evaluate extents axis members env)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.fault_fails_run"
+    },
+    {
+      "id": "P-recurrence-cycle-gated-on-candidacy",
+      "clauses": ["conf.5.19.5.exemption-gated-on-candidacy", "spec.4.3.1.1.cycle-exemption-gated-on-candidacy"],
+      "statement": "The analysis of a model's observed definitions answers observed_cycle exactly when some self-edge or strongly connected component is not a recurrence candidate, so no defect of a candidate can produce or hide it. Covers every expression the model represents; whether candidacy itself is decided as the spec says is scored, not proven.",
+      "lean_statement": "∀ (extent : String → Option Nat) (definitions : List Esm.Expr.Recurrence.Definition), (∃ cycle, Esm.Expr.Recurrence.analyse extent definitions = .error (.observedCycle cycle)) ↔ ∃ d ∈ definitions, Esm.Expr.Recurrence.closesCycle extent definitions d = true",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.analyse_observedCycle_iff"
+    },
+    {
+      "id": "P-recurrence-canonical-example-covered",
+      "clauses": ["conf.5.19.2.no-reordering-path"],
+      "statement": "The §4.3.1.1 example s[1] = 1, s[k] = 2 * s[k-1] meets the hypotheses of the sweep theorems over an axis of any length, in exact arithmetic.",
+      "lean_statement": "∀ n : Nat, Esm.Expr.Recurrence.Covered [\"k\"] [n] 0 [(\"s\", Esm.Expr.Recurrence.doubling)] ([(Esm.Expr.setKey \"steps\", .num (.fin n))] : Esm.Expr.Env Esm.Closed.Num)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.doubling_covered"
+    }
+  ]
+}

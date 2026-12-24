@@ -460,6 +460,37 @@
    "named_exclusions": []
   },
   {
+   "id": "empty_index_set",
+   "path": "fixtures/empty_index_set.esm",
+   "model": "Probe",
+   "golden": "golden/empty_index_set.json",
+   "tags": [
+    "ode",
+    "empty-index-set",
+    "transpose"
+   ],
+   "note": "An array over an index set of size 0 has no cells and adds nothing to the state vector; a reduction over no members is the identity of its operation.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "lean_assertion_exclusions": {
+    "v": "Reading v at t=2 requires integrating its tendency. Lean evaluates only static assertions.",
+    "x": "Reading x at t=2 requires integrating 2 v. Lean evaluates only static assertions."
+   },
+   "named_exclusions": []
+  },
+  {
    "id": "left_hand_loop_symbols",
    "path": "fixtures/left_hand_loop_symbols.esm",
    "model": "M",
