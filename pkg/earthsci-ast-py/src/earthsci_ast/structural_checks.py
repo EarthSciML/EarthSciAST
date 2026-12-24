@@ -86,7 +86,7 @@ from .index_alignment import (
     faq_bare_exempt_names,
 )
 from .esm_types import ExprNode
-from .expr_walk import iter_children, iter_free_names, lift_loops, loop_symbols
+from .expr_walk import iter_children, iter_free_names, lift_loops, lift_stencils, loop_symbols
 from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
@@ -310,7 +310,17 @@ def _lifted_states(m: dict[str, Any]) -> set[str]:
         for name, v in variables.items()
         if isinstance(v, dict) and v.get("type") == "unknown" and not v.get("shape")
     }
-    return scalars if "_var" in variables else {*scalars, "_var"}
+    if "_var" not in variables:
+        scalars.add("_var")
+    lifted = set()
+    for eq in m.get("equations") or []:
+        lhs = eq.get("lhs")
+        if not isinstance(lhs, dict) or lhs.get("op") != "D":
+            continue
+        target = (lhs.get("args") or [None])[0]
+        if isinstance(target, str) and target in scalars and any(lift_stencils(eq.get("rhs"))):
+            lifted.add(target)
+    return lifted
 
 
 def _equation_binders(
@@ -331,7 +341,8 @@ def _equation_binders(
         if op == "D":
             target = args[0]
             if isinstance(target, str) and target in lifted:
-                symbols.update(lift_loops(eq.get("rhs"), lifted) or ())
+                loops = lift_loops(eq.get("rhs"), lifted) or ()
+                symbols.update(name for name in loops if "." not in name)
         elif op == "faq":
             target = target.get("expr")
         else:

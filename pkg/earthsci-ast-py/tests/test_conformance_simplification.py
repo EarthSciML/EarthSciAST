@@ -469,6 +469,28 @@ def test_validation_binds_only_the_loops_of_the_pointwise_lift(gathers, shape, o
         esm.load_string(json.dumps(doc))
 
 
+def test_lift_keeps_qualified_subscripts_visible_to_validation():
+    gather = _op("index", "x", "missing.i")
+    doc = _regression_document(_op("makearray", regions=[[[1, 2]]], values=[gather]))
+    result = esm.validate_text(json.dumps(doc))
+    assert "unresolved_scoped_ref" in {e.code for e in result.structural_errors}
+
+
+@pytest.mark.parametrize("outside", ["i", "j"])
+def test_lift_skips_gathers_of_states_without_stencils(outside):
+    total = _op("+", _op("index", "y", "j"), _op("index", "x", "i"))
+    stencil = _op("makearray", regions=[[[1, 2]]], values=[total])
+    doc = _regression_document(_op("+", stencil, outside))
+    model = doc["models"]["op"]
+    model["variables"]["y"] = {"type": "unknown", "default": 1.0}
+    model["equations"].append({"lhs": _op("D", "y", wrt="t"), "rhs": "y"})
+    if outside == "i":
+        esm.load_string(json.dumps(doc))
+    else:
+        with pytest.raises(Exception, match="Variable 'op.j' referenced in equation"):
+            esm.load_string(json.dumps(doc))
+
+
 def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
     depth = 10
 

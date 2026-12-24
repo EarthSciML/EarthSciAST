@@ -33,6 +33,7 @@ __all__ = [
     "iter_children",
     "iter_free_names",
     "lift_loops",
+    "lift_stencils",
     "loop_symbols",
     "map_children",
     "walk",
@@ -104,13 +105,18 @@ def index_arg_loop(expr: Any) -> str | None:
     return next((v for a in _op_args(expr)[1] if (v := index_arg_loop(a)) is not None), None)
 
 
+def lift_stencils(rhs: Any) -> Iterator[Any]:
+    """Operator makearrays in a raw or parsed tendency, in traversal order."""
+    return (n for n in _operator_nodes(rhs, set()) if _op_args(n)[0] == "makearray")
+
+
 def lift_loops(rhs: Any, lifted: Container[str]) -> list[str] | None:
     """The loops the pointwise lift (esm-spec §10.5) puts around the whole
     right-hand side ``rhs``, one per grid dimension, or ``None`` if it has none
     to put. They are the subscripts of the first gather of a ``lifted`` state,
     inside an operator ``makearray``, that has a loop symbol in every dimension
     of the first ``makearray``'s regions. ``rhs`` is a raw or a parsed tree."""
-    stencils = [n for n in _operator_nodes(rhs, set()) if _op_args(n)[0] == "makearray"]
+    stencils = list(lift_stencils(rhs))
     if not stencils:
         return None
     first = stencils[0]
