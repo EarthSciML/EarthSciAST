@@ -309,9 +309,11 @@ private theorem bucket_eq (lo : Int) (width k : Nat) (bound : k < width)
       simp only [List.foldr_cons, List.filterMap_cons, addRange_eq, ih, same]
       split <;> rfl
 
-/-- Bound both table size and total bucket insertions by a constant per box. -/
+/-- Bound both table size and total bucket insertions by the work of a balanced search,
+with a small minimum per box for short partitions. -/
 private def dense (lo hi : Int) (boxes : List Box) : Bool :=
-  let budget := 4 * boxes.length
+  let n := boxes.length
+  let budget := max 4 n.log2 * n
   decide ((hi + 1 - lo).toNat ≤ budget) &&
     -- When all boxes span the axis, one representative avoids repeating the inner search.
     (lo == hi || boxes.any fun

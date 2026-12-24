@@ -28,17 +28,19 @@ open Adapter.Flatten
     if (← IO.getNumHeartbeats) - start > 24 * n then
       throw (IO.userError "unit strip coverage exceeded its allocation budget")
 
--- Adjacent two-cell intervals also have linearly many distinct boundaries.
+-- Fixed-width partitions should stay within the bucket allocation budget
+-- even when the width exceeds four cells per box.
 #eval show IO Unit from do
-  for n in [2000, 20000] do
-    let pairs := (List.range n).map fun k =>
-      let i := Int.ofNat (2 * ((k * 7919) % n))
-      [(i, i + 1)]
-    let start ← IO.getNumHeartbeats
-    unless coverBoxes [(0, Int.ofNat (2 * n) - 1)] pairs == .exact do
-      throw (IO.userError "adjacent pairs should cover the interval")
-    if (← IO.getNumHeartbeats) - start > 16 * n then
-      throw (IO.userError "two-cell coverage exceeded its allocation budget")
+  for (width, budget) in [(2, 16), (5, 21)] do
+    for n in [2000, 20000] do
+      let intervals := (List.range n).map fun k =>
+        let i := Int.ofNat (width * ((k * 7919) % n))
+        [(i, i + Int.ofNat width - 1)]
+      let start ← IO.getNumHeartbeats
+      unless coverBoxes [(0, Int.ofNat (width * n) - 1)] intervals == .exact do
+        throw (IO.userError s!"adjacent {width}-cell intervals should cover the interval")
+      if (← IO.getNumHeartbeats) - start > budget * n then
+        throw (IO.userError s!"{width}-cell coverage exceeded its allocation budget")
 
 private def liftStates (states : List Lift.State) : IO Lift.Result := do
   let system : Shapes.System := {
