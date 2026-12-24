@@ -226,13 +226,6 @@ end
 _gi_ad_state_jac(f!, u, p) =
     ForwardDiff.jacobian((d, uu) -> (fill!(d, 0); f!(d, uu, p, 0.0)), zeros(length(u)), u)
 
-# A right-hand side behind an untyped field: a solver compiles once for every
-# build it is handed.
-struct _GiAnyRhs
-    f!::Any
-end
-(w::_GiAnyRhs)(du, u, p, t) = (w.f!(du, u, p, t); nothing)
-
 # Central-difference Jacobian of the TRUSTED Float64 `f!` w.r.t. the state.
 function _gi_fd_state_jac(f!, u, p, t; h = 1.0e-6)
     n = length(u)
@@ -349,7 +342,7 @@ end
             pv = collect(Float64, values(p))
             mk(v) = NamedTuple{syms}(Tuple(v))
 
-            g = ForwardDiff.gradient(
+            g = dual_gradient(
                 v -> sum(_gi_pcall(f!, u, mk(v), 0.0, eltype(v))), pv
             )
             @test eltype(g) === Float64
@@ -376,12 +369,7 @@ end
         f!, _, u0, p = rd
         u = _gi_seed(length(u0))
         D = ForwardDiff.Dual{Nothing, Float64, 1}
-        pd = NamedTuple{keys(p)}(
-            Tuple(
-                ForwardDiff.Dual{Nothing}(v, 1.0)
-                    for v in values(p)
-            )
-        )
+        pd = map(v -> seeded_dual(v, 1.0), p)
         du = zeros(D, length(u))
         f!(du, u, pd, 0.0)                              # Float64 u, Dual p, Dual du
         @test eltype(u) === Float64                     # u was NOT promoted
@@ -416,7 +404,7 @@ end
             ]
         )
         f!, _, p, _, _ = ESM.Internal.build(doc)
-        d = ForwardDiff.derivative(x -> rhs_du(f!, [x], p, 0.0)[1], -1.3)
+        d = dual_derivative(x -> rhs_du(f!, [x], p, 0.0)[1], -1.3)
         @test !isnan(d)
         @test d ≈ 2 * 2 * (-1.3)                        # d/dx (k·x²) = 2kx
     end
@@ -430,7 +418,7 @@ end
                 (-1.0, 0.0),       # below the table: flat extrapolation
                 (9.9, 0.0),
             )        # above the table: flat extrapolation
-            d = ForwardDiff.derivative(yy -> rhs_du(f!, [yy], p, 0.0)[1], y)
+            d = dual_derivative(yy -> rhs_du(f!, [yy], p, 0.0)[1], y)
             @test d ≈ want
         end
     end
@@ -444,7 +432,7 @@ end
         # `MethodError: Float64(::Dual)` or force a finite-difference fallback.
         f!, fr!, u0, p = rd
         u = _gi_seed(length(u0))
-        prob = ODEProblem(_GiAnyRhs(f!), u, (0.0, 2.0), p)
+        prob = ODEProblem(UntypedRhs(f!, p), u, (0.0, 2.0))
 
         sol = OrdinaryDiffEqRosenbrock.solve(
             prob, OrdinaryDiffEqRosenbrock.Rosenbrock23();
@@ -456,7 +444,7 @@ end
         # Against the same problem solved through the per-cell reference build
         # (a different lowering, same IR): the two trajectories must agree.
         solr = OrdinaryDiffEqRosenbrock.solve(
-            ODEProblem(_GiAnyRhs(fr!), u, (0.0, 2.0), p), OrdinaryDiffEqRosenbrock.Rosenbrock23();
+            ODEProblem(UntypedRhs(fr!, p), u, (0.0, 2.0)), OrdinaryDiffEqRosenbrock.Rosenbrock23();
             abstol = 1.0e-10, reltol = 1.0e-10
         )
         @test maximum(abs, sol.u[end] .- solr.u[end]) < 1.0e-6
