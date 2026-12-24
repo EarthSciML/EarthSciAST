@@ -561,8 +561,8 @@
           "compilers": [
             "interpreter"
           ],
-          "code": "unsupported_construct",
-          "reason": "The Lean static adapter rejects model-local operators used by every observation and tendency here. The state assertions also require integration."
+          "code": "array_shape_mismatch",
+          "reason": "The Lean static adapter expands across() but checks its faq extents [sp, lev] positionally against the declared [lev, sp] shape of x_whole. The state assertions also require integration."
         }
       ]
     },
