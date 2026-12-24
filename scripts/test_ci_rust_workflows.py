@@ -264,9 +264,13 @@ class RustWorkflows(unittest.TestCase):
         self.assertLess(steps.index(build), steps.index(gate))
         cache_hit = f"steps.{restore['id']}.outputs.cache-hit"
         build_outcome = f"steps.{build['id']}.outcome"
+        toolchain = self.step(steps, "Setup Rust (stable) for the scaling adapter")
+        self.assertTrue(toolchain["uses"].endswith("@stable"))
+        self.assertLess(steps.index(toolchain), steps.index(restore))
+        toolchain_outcome = f"steps.{toolchain['id']}.outcome"
         self.assertEqual(
             build["if"],
-            f"${{{{ !cancelled() && matrix.rust == 'stable' && {cache_hit} != 'true' }}}}",
+            f"${{{{ !cancelled() && {toolchain_outcome} == 'success' && {cache_hit} != 'true' }}}}",
         )
         self.assertEqual(
             gate["if"],

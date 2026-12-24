@@ -81,6 +81,10 @@ jobs:
       fail-fast: false
       matrix:
         binding: ${{ fromJSON(needs.plan.outputs.bindings) }}
+    env:
+      # Every Julia process here reads the CI preferences in .github/julia-ci: the
+      # leading colon keeps the default load path in front of that directory.
+      JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
     steps:
       - uses: actions/checkout@v7
       - uses: EarthSciML/earthsci.dev/.github/actions/api-extract@main
@@ -109,6 +113,7 @@ jobs:
             pkg/earthsci-narrative
             pkg/earthsci-ast-rs
             pkg/earthsci-ast-rs/wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build narrative pages
         run: cargo run --manifest-path pkg/earthsci-narrative/Cargo.toml --bin esm-narrative -- build
 

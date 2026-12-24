@@ -8,6 +8,7 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/conformance-testing.yml'
   pull_request:
     branches: [ main ]
@@ -16,6 +17,7 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/conformance-testing.yml'
   workflow_call:
     # Every checkout below is the default one: on a call that is the caller's
@@ -45,10 +47,8 @@ concurrency:
   # prefix keeps the called group distinct from any group the caller declares.
   # On a release call the commit (`github.sha`, the caller's) keeps two releases apart.
   group: conformance-${{ github.workflow }}-${{ inputs.release_validation && github.sha || github.ref }}
-  # Cancel superseded runs everywhere, main included. The julia matrix runs
-  # ~55 min, so queueing meant each push to main waited out the previous
-  # commit's full matrix before testing the code anyone actually cares about.
-  # Testing HEAD promptly beats finishing a run whose result is already stale.
+  # Cancel superseded runs everywhere, main included: testing HEAD promptly
+  # beats finishing a run whose result is already stale.
   cancel-in-progress: true
 
 env:
@@ -63,6 +63,9 @@ env:
   CONFORMANCE_MEMORY_LIMIT: '4g'
   CONFORMANCE_CPU_LIMIT: '2.0'
   CONFORMANCE_TIMEOUT: '300s'
+  # Every Julia process here reads the CI preferences in .github/julia-ci: the
+  # leading colon keeps the default load path in front of that directory.
+  JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
 
 jobs:
   # Holds a pull request's CI until a reviewer of the `pr-ci` environment
@@ -166,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.julia == 'true'
-    # Stable Julia can take over 90 minutes with a partially cached depot.
+    # A budget, not a measurement.
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -177,6 +180,10 @@ jobs:
         working-directory: pkg/EarthSciAST.jl
     env:
       JULIA_CPU_TARGET: generic
+      # The optimization level of the test process, 0 to 3. Nearly all of this
+      # suite's time is just-in-time compilation, which a low level shortens.
+      # The conformance job runs the inline-test fixtures at Julia's default, 2.
+      JULIA_TEST_OPT_LEVEL: '0'
     steps:
       - uses: actions/checkout@v7
 
@@ -196,37 +203,37 @@ jobs:
       # Depot cache: RESTORE on every run, SAVE only on `main`.
       #
       # `Pkg.test()` builds a separate environment (the `[targets] test` set)
-      # and precompiles it under its own `Base.CacheFlags` configuration
-      # (`--check-bounds=yes` before 1.13). Let Pkg.test instantiate and
-      # precompile that environment directly so we build the test dependency
-      # graph once.
+      # and precompiles it under the flags of the test process: the
+      # optimization level above, and `--check-bounds=yes` before 1.13. Let
+      # Pkg.test instantiate and precompile that environment directly so we
+      # build the test dependency graph once. Julia accepts a package image
+      # built at the requested optimization level or a higher one, so a depot
+      # saved here at level 0 is rebuilt by a job that runs at the default.
       # (That set no longer includes ModelingToolkit or Catalyst: their tests
       # run in mtk-compiler.yml's `mtk-tests` job, in an environment of their
       # own, test/mtk/Project.toml.)
       #
       # Saving only from `main` keeps the repo under GitHub's 10 GB cache
-      # budget: caches are scoped per ref, and a per-run key on every PR leg
-      # once kept 11.6 GB of julia depots in continuous LRU eviction. PR runs
-      # still restore main's depot.
+      # budget. Caches are scoped per ref and evicted least recently used
+      # first, so an entry a pull request saves serves that pull request alone
+      # and can evict one of main's that every pull request restores. The same
+      # rule holds for every large cache in this repository's workflows.
       #
       # The key carries the RESOLVED Julia version (the matrix names aliases)
       # and the ISO week. Nothing pins the dependency set — no Manifest is
       # committed — so the registry moves under a fixed Project.toml, and a key
-      # pinned to Project.toml alone was an exact hit forever: the depot saved
-      # 2026-09-16 was still being restored three weeks later, and every leg of
-      # every run recompiled ~240 packages it no longer matched. The week
-      # bounds that drift: main's first run of each week misses, falls back to
-      # the newest depot through `restore-keys`, and saves a fresh one; the
-      # old week's entry goes unread and GitHub evicts it after seven days.
+      # pinned to Project.toml alone would be an exact hit forever, on packages
+      # the resolver no longer picks. The week bounds that drift: main's first
+      # run of each week misses, falls back to the newest depot through
+      # `restore-keys`, and saves a fresh one; the old week's entry goes unread
+      # and GitHub evicts it after seven days.
       # Bump the cache version by hand to discard every depot at once.
-      - &julia-test-depot-key
-        name: Cache key
+      - name: Cache key
         id: depot-key
         run: |
           prefix="generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-"
           echo "key=julia-depot-v4-${prefix}${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
           echo "prefix=julia-depot-v4-$prefix" >> "$GITHUB_OUTPUT"
-          echo "previous=julia-depot-v3-$prefix" >> "$GITHUB_OUTPUT"
 
       - name: Restore Julia depot
         id: julia-depot
@@ -242,7 +249,6 @@ jobs:
           key: ${{ steps.depot-key.outputs.key }}
           restore-keys: |
             ${{ steps.depot-key.outputs.prefix }}
-            ${{ steps.depot-key.outputs.previous }}
 
       - &julia-precompile-mtimes
         name: Set stable mtimes for Julia precompile inputs
@@ -255,14 +261,44 @@ jobs:
           # Independent corpus builds use the interactive pool. The default
           # pool stays single-threaded for the serial compiler checks.
           JULIA_NUM_THREADS: '1,2'
-        run: julia --project=. -e 'using Pkg; Pkg.test()'
+          # What test/runtests.jl runs. On a pull request the LTS leg runs the
+          # contract group and the fixture-driven files; the other leg, and
+          # both legs on every other event, run the whole suite.
+          ESM_TEST_SCOPE: ${{ matrix.julia-version == 'lts' && github.event_name == 'pull_request' && 'fixtures' || 'all' }}
+          # Where test/runtests.jl writes its per-file timing table.
+          ESM_TEST_TIMES: ${{ runner.temp }}/julia-test-times.tsv
+        run: |
+          set -o pipefail
+          julia --project=. -e '
+            using Pkg
+            Pkg.test(; julia_args = ["-O" * ENV["JULIA_TEST_OPT_LEVEL"]])
+          ' 2>&1 | tee "$RUNNER_TEMP/julia-tests.log"
+
+      - name: Upload the per-file test times
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: julia-test-times-${{ matrix.julia-version }}
+          path: ${{ runner.temp }}/julia-test-times.tsv
+          if-no-files-found: warn
+          retention-days: 30
 
       # See the restore step above for why this is main-only. `always()` so a
-      # red suite still banks the precompile work, which is just as valid; the
-      # `cache-hit` guard makes this a no-op on every run after the week's
-      # first.
-      - name: Save Julia depot
+      # red suite, or one a newer push cancels, still banks the precompile
+      # work. Pkg announces the tests once the environment is precompiled; a
+      # run stopped before that has a partial depot, which must not take the
+      # week's key. The `cache-hit` guard makes this a no-op on every run after
+      # the week's first.
+      - name: Check that the test environment was precompiled
+        id: depot-complete
         if: ${{ always() && github.ref == 'refs/heads/main' && steps.julia-depot.outputs.cache-hit != 'true' }}
+        run: |
+          if grep -q 'Testing Running tests' "$RUNNER_TEMP/julia-tests.log"; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Julia depot
+        if: ${{ always() && steps.depot-complete.outputs.complete == 'true' }}
         uses: actions/cache/save@v6
         with:
           path: |
@@ -300,10 +336,13 @@ jobs:
         with:
           version: '1'
 
-      # This job's OWN depot cache, keyed on the environment it instantiates
-      # and the package's Project.toml, on a prefix no other job shares.
-      - name: Cache the Julia depot
-        uses: actions/cache@v6
+      # This job's OWN depot, keyed on the environment it instantiates and the
+      # package's Project.toml, and saved from main once that environment is
+      # precompiled. The `julia-checks` job restores it too.
+      - &integrator-depot
+        name: Restore the Julia depot
+        id: integrator-depot
+        uses: actions/cache/restore@v6
         with:
           path: ~/.julia
           key: ${{ runner.os }}-integrator-tests-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/test/integrator/Project.toml') }}
@@ -321,15 +360,22 @@ jobs:
         id: integrator-env
         run: julia --project=pkg/EarthSciAST.jl/test/integrator pkg/EarthSciAST.jl/test/integrator/instantiate.jl
 
+      - name: Save the Julia depot
+        if: ${{ github.ref == 'refs/heads/main' && steps.integrator-env.outputs.integrator == 'true' && steps.integrator-depot.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.julia
+          key: ${{ steps.integrator-depot.outputs.cache-primary-key }}
+
       - name: Run the EarthSciIntegrator test suite
         if: steps.integrator-env.outputs.integrator == 'true'
         run: julia --project=pkg/EarthSciAST.jl/test/integrator pkg/EarthSciAST.jl/test/integrator/runtests.jl
 
-  # The Julia checks that need ONE Julia, not a matrix: they used to ride on the
-  # 1.12 test leg, after its full suite, adding ~4 min to the leg that already
-  # ran closest to the 90-minute limit. As their own job they run beside the
-  # suite instead of after it, and they no longer wait on — or get cancelled
-  # with — a suite they do not depend on.
+  # The Julia checks that need ONE Julia, not a matrix. As their own job they
+  # run beside the suite, and neither wait on it nor get cancelled with it.
+  #
+  # This is also the one job that builds the package as a user does, with its
+  # precompile workload on, so it runs the check that needs the workload.
   julia-checks:
     runs-on: ubuntu-latest
     needs: changes
@@ -337,6 +383,9 @@ jobs:
     timeout-minutes: 30
     env:
       JULIA_CPU_TARGET: generic
+      # Julia's default load path, spelled out: without .github/julia-ci the
+      # package's precompile workload is on.
+      JULIA_LOAD_PATH: '@:@v#.#:@stdlib'
     steps:
       - uses: actions/checkout@v7
 
@@ -346,23 +395,12 @@ jobs:
         with:
           version: '1'
 
-      # Restore only: julia-tests owns this depot (same key) and saves it.
-      - *julia-test-depot-key
-
-      - name: Restore Julia depot
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.julia/artifacts
-            ~/.julia/packages
-            ~/.julia/registries
-            ~/.julia/compiled
-            ~/.julia/scratchspaces
-            ~/.julia/logs
-          key: ${{ steps.depot-key.outputs.key }}
-          restore-keys: |
-            ${{ steps.depot-key.outputs.prefix }}
-            ${{ steps.depot-key.outputs.previous }}
+      # Restore only: `julia-integrator` owns this depot and saves it. It runs
+      # at the same Julia and the same default flags as this job, and holds the
+      # solver packages the invalidation check loads. The depot julia-tests
+      # saves is built at that job's optimization level, which a process at the
+      # default level cannot use.
+      - *integrator-depot
 
       - *julia-precompile-mtimes
 
@@ -386,6 +424,25 @@ jobs:
           julia --project=pkg/EarthSciAST.jl scripts/generate-template-import-goldens.jl
           julia --project=pkg/EarthSciAST.jl scripts/generate-pushdown-goldens.jl
           git diff --exit-code -- tests/
+
+      # How much of the package's precompiled code loading the solver stack
+      # invalidates, against the limit for this Julia version. The count means
+      # something only with the workload on and at the default flags, so the
+      # regular suite skips it; the assertion keeps it from being skipped here.
+      - name: Solver stack invalidations, precompile workload on
+        if: ${{ !cancelled() }}
+        run: |
+          env=pkg/EarthSciAST.jl/test/invalidations
+          julia --project="$env" -e '
+            using Pkg
+            Pkg.develop(path="pkg/EarthSciAST.jl")
+            Pkg.precompile()
+          '
+          julia --project="$env" -e '
+            using EarthSciAST
+            @assert EarthSciAST._PRECOMPILE_WORKLOAD
+            include("pkg/EarthSciAST.jl/test/invalidations_test.jl")
+          '
 
       # The scaling tier's gates for Julia native
       # (tests/conformance/scaling/README.md): at the committed PR sizes
@@ -478,9 +535,10 @@ jobs:
 
       # Keyed on the RESOLVED Python version: `3.x` is an alias, so a key built
       # from the matrix value would keep restoring the old release's wheels.
-      - name: Cache Python dependencies
+      - name: Restore Python dependencies
+        id: pip-cache
         if: needs.changes.outputs.python_lock != 'true'
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('pkg/earthsci-ast-py/pyproject.toml') }}
@@ -511,6 +569,13 @@ jobs:
           uv sync --locked --extra dev --extra test
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
+      - name: Save Python dependencies
+        if: ${{ github.ref == 'refs/heads/main' && steps.pip-cache.outcome == 'success' && steps.pip-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
+
       - name: Run Python tests
         run: pytest tests/ -v --durations=30
 
@@ -532,6 +597,13 @@ jobs:
       fail-fast: false
       matrix:
         rust: ['stable', 'beta', '1.89.0']  # 1.89.0 = MSRV
+        # The checks that need one leg only, spread so that no leg runs long.
+        # The stable leg has the browser WASM checks.
+        include:
+          - rust: 'beta'
+            docs: true      # narrative crate tests, benchmark target, rustdoc
+          - rust: '1.89.0'
+            scaling: true   # scaling gates, built with the stable toolchain
     # Disk is the binding constraint here too, as in the `rust-xla` job in
     # xla-backends.yml, which carries the same two settings. The test step links
     # every integration-test binary against the whole crate graph, and on a dev
@@ -587,19 +659,21 @@ jobs:
       #
       # `~/.cargo/registry` + `~/.cargo/git` are a few hundred MB, do not
       # approach either limit, and save the crates.io downloads that are the
-      # part actually worth keeping. Compile time is unchanged: these builds
-      # were already cold on every run.
+      # part actually worth keeping. The downloads do not depend on the
+      # toolchain, so the legs share one entry; the stable leg saves it, because
+      # its features and the browser build need every crate the others do.
       #
       # Each workspace has a tracked lockfile, including the browser build.
-      - name: Cache Rust dependencies
-        uses: actions/cache@v6
+      - name: Restore Rust dependencies
+        id: cargo-cache
+        uses: actions/cache/restore@v6
         with:
-          path: |
+          path: &cargo-downloads |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ matrix.rust }}-${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-tests-${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-${{ matrix.rust }}-
+            ${{ runner.os }}-cargo-tests-
 
       - name: Check browser WASM dependency resolution
         if: matrix.rust == 'stable'
@@ -670,14 +744,13 @@ jobs:
         # `--all-features` has no "except" form, hence the list (`cli`/`solve`
         # arrive with the default feature set).
         #
-        # Phase 2 added a SECOND feature no CI leg can turn on: `xla`. It links
-        # a prebuilt 144 MB `xla_extension` release that has to be fetched
-        # separately (`scripts/fetch-xla-extension.sh`) and pointed at with
-        # `XLA_EXTENSION_DIR`; without it the `xla` crate's build script fails
-        # outright. So `--all-features` is spelled out on EVERY leg now, not
-        # just the MSRV one -- including the bench-check and doc steps below,
-        # which used to inherit `--all-features` precisely so they would reuse
-        # this feature resolution, and still do.
+        # No leg can turn on a second feature, `xla`: it links a prebuilt 144 MB
+        # `xla_extension` release that has to be fetched separately
+        # (`scripts/fetch-xla-extension.sh`) and pointed at with
+        # `XLA_EXTENSION_DIR`, and without it the `xla` crate's build script
+        # fails outright. So every leg spells its features out, and the
+        # benchmark and documentation steps below use the same list, to reuse
+        # this feature resolution.
         #
         # The `esm` tool's own tests (cli/tests) run in the SAME command
         # (`--workspace`), so the library compiles once, with one feature set,
@@ -691,9 +764,16 @@ jobs:
             --config 'profile.test.package.earthsci-ast.opt-level=0' \
             --features "${FEATURES_ALL:-$FEATURES}"
 
-      # Bank the native and WASM compiler entries before other profiles can
-      # evict them from the bounded cache. The build and cache must both have
-      # succeeded to publish a snapshot for the week.
+      - name: Save Rust dependencies
+        if: ${{ !cancelled() && matrix.rust == 'stable' && github.ref == 'refs/heads/main' && steps.rust-tests.outcome == 'success' && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *cargo-downloads
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      # Bank the native and WASM compiler entries. The build and cache must both
+      # have succeeded to publish a snapshot for the week.
       - name: Save Rust compiler cache
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-tests.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
         continue-on-error: true
@@ -709,17 +789,31 @@ jobs:
       # feature set; the shared target directory reuses the dependencies, and
       # one leg is enough.
       - name: Run narrative crate tests
-        if: ${{ !cancelled() && matrix.rust == 'stable' }}
+        if: ${{ !cancelled() && matrix.docs }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target
         run: cargo test --manifest-path ../earthsci-narrative/Cargo.toml
+
+      # The scaling gates time and count the code the stable compiler emits, as
+      # the scheduled sweep does, so this leg makes stable the default toolchain
+      # for them. No step after this one needs the leg's own toolchain.
+      - name: Setup Rust (stable) for the scaling adapter
+        if: ${{ !cancelled() && matrix.scaling }}
+        id: rust-scaling-toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install sccache
+        if: ${{ !cancelled() && steps.rust-scaling-toolchain.outcome == 'success' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sccache
 
       # Cache only the optimized adapter executable. The key covers Cargo
       # build inputs (including the embedded schema and stdlib), the workflow,
       # compiler and runner OS image. Fixtures are read at runtime, so changes
       # to them still run the gate.
       - name: Rust scaling adapter cache key
-        if: ${{ !cancelled() && matrix.rust == 'stable' }}
+        if: ${{ !cancelled() && steps.rust-scaling-toolchain.outcome == 'success' }}
         id: rust-scaling-key
         working-directory: .
         shell: bash
@@ -745,8 +839,7 @@ jobs:
           key: ${{ steps.rust-scaling-key.outputs.key }}
 
       # A source change invalidates the executable, but its release dependencies
-      # are reusable. A separate bounded cache keeps release entries from
-      # displacing native and WASM entries in the local sccache store.
+      # are reusable. This bounded cache holds nothing but this release build.
       - name: Restore Rust scaling compiler cache
         if: ${{ !cancelled() && steps.rust-scaling-key.outcome == 'success' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
         id: rust-scaling-compiler-cache
@@ -757,13 +850,13 @@ jobs:
           restore-keys: ${{ steps.rust-scaling-key.outputs.compiler-prefix }}
 
       - name: Build Rust scaling adapter
-        if: ${{ !cancelled() && matrix.rust == 'stable' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.rust-scaling-toolchain.outcome == 'success' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
         id: rust-scaling-build
         env:
           RUSTFLAGS: -C llvm-args=-align-loops=64
+          RUSTC_WRAPPER: sccache
           SCCACHE_DIR: ${{ runner.temp }}/earthsci-scaling-sccache
-          # The native test cache already has a server on the default port.
-          SCCACHE_SERVER_PORT: '4227'
+          SCCACHE_CACHE_SIZE: 512M
         # Keep solve enabled as in the sweep so the timed build includes the
         # constructor's initialization checks.
         run: |
@@ -803,21 +896,18 @@ jobs:
           python3 ../../tests/conformance/scaling/check.py scaling-rust.json \
             --hosted --require pr
 
-      # Check the Criterion target (#218). Stable's rustdoc reuses checked
-      # metadata. Beta reuses the linked-test graph and only builds the bench.
+      # Build the Criterion target (#218) on the linked-test graph above, so
+      # only the bench itself compiles. The shared lint's clippy run checks the
+      # same target with the stable compiler.
       - name: Check Criterion benchmark target
-        if: ${{ !cancelled() && matrix.rust != '1.89.0' }}
+        if: ${{ !cancelled() && matrix.docs }}
         run: |
-          if [ "${{ matrix.rust }}" = "stable" ]; then
-            cargo check --bench benchmarks --workspace --features "$FEATURES_ALL"
-          else
-            cargo test --locked --no-run --bench benchmarks --workspace \
-              --config 'profile.test.package.earthsci-ast.opt-level=0' \
-              --features "$FEATURES_ALL"
-          fi
+          cargo test --locked --no-run --bench benchmarks --workspace \
+            --config 'profile.test.package.earthsci-ast.opt-level=0' \
+            --features "$FEATURES_ALL"
 
       - name: Generate Rust documentation
-        if: matrix.rust == 'stable'
+        if: matrix.docs
         run: cargo doc --no-deps --workspace --features "$FEATURES_ALL"
 
       - name: Upload Cargo build timings
@@ -926,6 +1016,11 @@ jobs:
     timeout-minutes: 90
     env:
       JULIA_CPU_TARGET: generic
+      # Julia's default load path, spelled out: without .github/julia-ci the
+      # package's precompile workload is on. This job starts a fresh Julia
+      # process per producer stage, and each one would otherwise compile the
+      # build pipeline the workload provides.
+      JULIA_LOAD_PATH: '@:@v#.#:@stdlib'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The standard Julia producers share one solver and binding resolution.
       ESM_JULIA_CONFORMANCE_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/scripts/compiler_agreement_env
