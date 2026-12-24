@@ -3086,6 +3086,22 @@ fn array_rank(e: &Expr, ops: &Instances) -> Option<usize> {
     rank(e, ops, 0)
 }
 
+/// Gather bases and subscripts can themselves reference definitions.
+fn bound_element_shape(
+    sizes: &HashMap<String, i64>,
+    ops: &Instances,
+    body: &Expr,
+    depth: usize,
+    param_shape: &impl Fn(&str) -> Option<DimU>,
+) -> Option<DimU> {
+    let plan = element_plan(sizes, ops, body, depth, &|operand| {
+        crate::simulate_array::index_cell::leaf_shape(operand, param_shape, None, &|arg| {
+            bound_element_shape(sizes, ops, arg, depth, param_shape)
+        })
+    })?;
+    Some(plan.extents().into())
+}
+
 /// Resolve a definition's parameters in the caller's scope so that
 /// bare arrays participate in the same broadcast as in-place arrays.
 fn element_plan<'a>(
@@ -3117,13 +3133,12 @@ fn element_plan<'a>(
                 bound.borrow_mut().insert(param.to_string(), shape.clone());
                 shape
             };
-            let plan = element_plan(sizes, ops, &inst.body, depth + 1, &|operand| {
-                crate::simulate_array::index_cell::leaf_shape(operand, &param_shape, None)
-            });
             // An operand whose shape is not known here leaves the extents to
             // the arrays written in place, below.
-            if let Some(plan) = plan {
-                return Some(plan.extents().into());
+            if let Some(shape) =
+                bound_element_shape(sizes, ops, &inst.body, depth + 1, &param_shape)
+            {
+                return Some(shape);
             }
         }
         if array_in_place(leaf, ops) {
@@ -5165,7 +5180,7 @@ mod tests {
 
     #[test]
     fn referenced_broadcast_uses_the_bound_array_extent() {
-        let defs = json!({
+        let mut defs = json!({
             "first": {"params":["x"], "body":{
                 "op":"makearray", "args":[], "regions":[[[1,1]]],
                 "values":[{"op":"index","args":["x",1]}]}},
@@ -5174,20 +5189,29 @@ mod tests {
                     {"op":"apply_operator","name":"first","args":[],"bindings":{"x":"q"}}, "q"
                 ]}}
         });
-        let ops = Instances::new(crate::operator_refs::OperatorRegistry::from_json(
-            defs.as_object().unwrap(),
-        ));
-        let base: Expr = serde_json::from_value(json!({"op":"*", "args":[2,
-            {"op":"apply_operator","name":"sum","args":[],"bindings":{"q":"u"}}
-        ]}))
-        .unwrap();
-        let plan = element_plan(&HashMap::new(), &ops, &base, 0, &|e| match e {
-            Expr::Variable(v) if v == "u" => Some(DimU::from_slice(&[5])),
-            Expr::Integer(_) | Expr::Number(_) => Some(DimU::new()),
-            _ => None,
-        })
-        .unwrap();
-        assert_eq!(plan.extents(), &[5]);
+        let check = |defs: &serde_json::Value| {
+            let ops = Instances::new(crate::operator_refs::OperatorRegistry::from_json(
+                defs.as_object().unwrap(),
+            ));
+            let base: Expr = serde_json::from_value(json!({"op":"*", "args":[2,
+                {"op":"apply_operator","name":"sum","args":[],"bindings":{"q":"u"}}
+            ]}))
+            .unwrap();
+            let plan = element_plan(&HashMap::new(), &ops, &base, 0, &|e| match e {
+                Expr::Variable(v) if v == "u" => Some(DimU::from_slice(&[5])),
+                Expr::Integer(_) | Expr::Number(_) => Some(DimU::new()),
+                _ => None,
+            })
+            .unwrap();
+            assert_eq!(plan.extents(), &[5]);
+        };
+        check(&defs);
+        defs["next"] = json!({"params":["i"], "body":{"op":"+","args":["i",1]}});
+        let body = &mut defs["sum"]["body"];
+        *body = json!({"op":"+","args":[body.take(), {"op":"index","args":["q",
+            {"op":"apply_operator","name":"next","args":[],"bindings":{"i":1}}
+        ]}]});
+        check(&defs);
     }
 
     #[test]

@@ -34,7 +34,9 @@ impl<'a> ElementwiseCell<'a> {
         operators: Option<&OperatorRegistry>,
     ) -> Option<Self> {
         Self::with_leaf_shape(expr, &|expr| {
-            let shape = leaf_shape(expr, variable_shape, operators)?;
+            let shape = leaf_shape(expr, variable_shape, operators, &|arg| {
+                Some(ElementwiseCell::operand(arg, variable_shape, operators)?.shape)
+            })?;
             (!matches!(expr, Expr::Variable(_)) || shape.is_empty()).then_some(shape)
         })
     }
@@ -143,6 +145,7 @@ pub(super) fn leaf_shape(
     expr: &Expr,
     variable_shape: &impl Fn(&str) -> Option<DimU>,
     operators: Option<&OperatorRegistry>,
+    operand_shape: &impl Fn(&Expr) -> Option<DimU>,
 ) -> Option<DimU> {
     let empty = DimU::new;
     match expr {
@@ -168,7 +171,7 @@ pub(super) fn leaf_shape(
                 let (base, subscripts) = node.args.split_first()?;
                 let shape = match base {
                     Expr::Variable(name) => variable_shape(name)?,
-                    _ => ElementwiseCell::operand(base, variable_shape, operators)?.shape,
+                    _ => operand_shape(base)?,
                 };
                 // A full gather is a scalar barrier. A trailing slice may
                 // still carry named axes, so leave that case to its own path.
@@ -176,10 +179,7 @@ pub(super) fn leaf_shape(
                     return None;
                 }
                 for idx in subscripts {
-                    if !ElementwiseCell::operand(idx, variable_shape, operators)?
-                        .shape
-                        .is_empty()
-                    {
+                    if !operand_shape(idx)?.is_empty() {
                         return None;
                     }
                 }
