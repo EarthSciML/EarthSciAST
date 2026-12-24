@@ -268,37 +268,58 @@ private theorem search_eq (visit : Int → List Box → Option (List Int)) (n : 
       rw [ih, ih, prune, prune]
       simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, ← List.findSome?_append, List.take_append_drop]
 
-/-- Bucket unit intervals by offset, retaining the order of each slice. -/
+/-- Prepend a box to each bucket in a half-open range of offsets. -/
+private def addRange (box : Box) (start : Nat) : Nat → Array (List Box) → Array (List Box)
+  | 0, acc => acc
+  | n + 1, acc => addRange box start n (acc.modify (start + n) (box :: ·))
+
+private theorem addRange_eq (box : Box) (start n k : Nat) (acc : Array (List Box)) :
+    (addRange box start n acc)[k]? =
+      if start ≤ k ∧ k < start + n then acc[k]?.map (box :: ·) else acc[k]? := by
+  induction n generalizing acc with
+  | zero => simp [addRange]; omega
+  | succ n ih =>
+    by_cases last : start + n = k
+    · subst k
+      simp [addRange, ih, Array.getElem?_modify]
+    · have same : (start ≤ k ∧ k < start + (n + 1)) ↔ start ≤ k ∧ k < start + n := by omega
+      simp [addRange, ih, Array.getElem?_modify, last, same]
+
+/-- Bucket intervals by offset, retaining the order of each slice. -/
 private def buckets (lo : Int) (width : Nat) (boxes : List Box) : Array (List Box) :=
   boxes.foldr (fun box acc => match box with
     | [] => acc
-    | (i, _) :: rest => acc.modify (i - lo).toNat (rest :: ·)) (Array.replicate width [])
-
-private def unitAxis (lo : Int) (boxes : List Box) : Bool :=
-  boxes.all fun
-    | [] => true
-    | (i, j) :: _ => decide (lo ≤ i ∧ i = j)
+    | (i, j) :: rest =>
+      let start := (i - lo).toNat
+      addRange rest start ((j + 1 - lo).toNat - start) acc) (Array.replicate width [])
 
 private theorem bucket_eq (lo : Int) (width k : Nat) (bound : k < width)
-    (boxes : List Box) (units : unitAxis lo boxes = true) :
+    (boxes : List Box) :
     (buckets lo width boxes)[k]? = some (slice (lo + k) boxes) := by
   induction boxes with
   | nil => simp [buckets, slice, bound]
   | cons box more ih =>
-    simp only [unitAxis, List.all_cons, Bool.and_eq_true] at units
-    have rest := ih units.2
-    cases box with
-    | nil => exact rest
-    | cons pair tail =>
-      obtain ⟨i, j⟩ := pair
-      obtain ⟨low, rfl⟩ := of_decide_eq_true units.1
-      have same : (i - lo).toNat = k ↔ i ≤ lo + k ∧ lo + k ≤ i := by omega
-      simp only [buckets, slice] at rest ⊢
-      by_cases eq : i ≤ lo + k ∧ lo + k ≤ i <;> simp [Array.getElem?_modify, rest, same, eq]
+    match box with
+    | [] => exact ih
+    | (i, j) :: tail =>
+      have same : ((i - lo).toNat ≤ k ∧
+          k < (i - lo).toNat + ((j + 1 - lo).toNat - (i - lo).toNat)) ↔
+          i ≤ lo + k ∧ lo + k ≤ j := by omega
+      simp only [buckets, slice] at ih ⊢
+      simp only [List.foldr_cons, List.filterMap_cons, addRange_eq, ih, same]
+      split <;> rfl
 
-/-- Only allocate buckets when their number is bounded by the input size. -/
+/-- Bound both table size and total bucket insertions by a constant per box. -/
 private def dense (lo hi : Int) (boxes : List Box) : Bool :=
-  decide ((hi + 1 - lo).toNat ≤ boxes.length) && unitAxis lo boxes
+  let budget := 4 * boxes.length
+  decide ((hi + 1 - lo).toNat ≤ budget) &&
+    -- When all boxes span the axis, one representative avoids repeating the inner search.
+    (lo == hi || boxes.any fun
+      | [] => false
+      | (i, j) :: _ => i != lo || j != hi) &&
+    decide (boxes.foldl (fun total box => match box with
+      | [] => total
+      | (i, j) :: _ => total + (j + 1 - i).toNat) 0 ≤ budget)
 
 private def axisIndices (lo hi : Int) :=
   (List.range (hi + 1 - lo).toNat).map (fun k : Nat => lo + k)
@@ -322,15 +343,13 @@ private theorem searchAxis_eq (visit : Int → List Box → Option (List Int))
       (indicesFor lo hi boxes).findSome? fun i => visit i (slice i boxes) := by
   by_cases h : dense lo hi boxes = true
   · simp only [searchAxis, indicesFor, axisIndices, h, ite_true]
-    simp only [dense, Bool.and_eq_true] at h
-    have units := h.2
     generalize hn : List.range (hi + 1 - lo).toNat = xs
     have bounded : ∀ k ∈ xs, k < (hi + 1 - lo).toNat := by simp [← hn]
     clear hn
     induction xs with
     | nil => rfl
     | cons k xs ih =>
-      have hit := bucket_eq lo _ k (bounded k (by simp)) boxes units
+      have hit := bucket_eq lo _ k (bounded k (by simp)) boxes
       simp only [List.map_cons, List.findSome?_cons, show (lo + k - lo).toNat = k by omega,
         hit, Option.getD_some, ih (fun j hj => bounded j (by simp [hj]))]
   · simp [searchAxis, indicesFor, h, search_eq]

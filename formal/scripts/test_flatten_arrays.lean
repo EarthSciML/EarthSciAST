@@ -28,6 +28,18 @@ open Adapter.Flatten
     if (← IO.getNumHeartbeats) - start > 24 * n then
       throw (IO.userError "unit strip coverage exceeded its allocation budget")
 
+-- Adjacent two-cell intervals also have linearly many distinct boundaries.
+#eval show IO Unit from do
+  for n in [2000, 20000] do
+    let pairs := (List.range n).map fun k =>
+      let i := Int.ofNat (2 * ((k * 7919) % n))
+      [(i, i + 1)]
+    let start ← IO.getNumHeartbeats
+    unless coverBoxes [(0, Int.ofNat (2 * n) - 1)] pairs == .exact do
+      throw (IO.userError "adjacent pairs should cover the interval")
+    if (← IO.getNumHeartbeats) - start > 16 * n then
+      throw (IO.userError "two-cell coverage exceeded its allocation budget")
+
 private def liftStates (states : List Lift.State) : IO Lift.Result := do
   let system : Shapes.System := {
     shapes := Std.HashMap.ofList [("a", some ["lon", "lat"]), ("b", some ["lat", "lon"])]
