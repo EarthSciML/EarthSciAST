@@ -37,6 +37,9 @@ env:
   # The current stable release, like conformance-testing.yml's julia-tests
   # leg whose depot this restores.
   JULIA_VERSION: '1'
+  # Every Julia process here reads the CI preferences in .github/julia-ci: the
+  # leading colon keeps the default load path in front of that directory.
+  JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
   PYTHON_VERSION: '3.x'
 
 jobs:

@@ -8,6 +8,7 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/conformance-testing.yml'
   pull_request:
     branches: [ main ]
@@ -16,6 +17,7 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/conformance-testing.yml'
   workflow_call:
     # Every checkout below is the default one: on a call that is the caller's
@@ -63,6 +65,9 @@ env:
   CONFORMANCE_MEMORY_LIMIT: '4g'
   CONFORMANCE_CPU_LIMIT: '2.0'
   CONFORMANCE_TIMEOUT: '300s'
+  # Every Julia process here reads the CI preferences in .github/julia-ci: the
+  # leading colon keeps the default load path in front of that directory.
+  JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
 
 jobs:
   # Holds a pull request's CI until a reviewer of the `pr-ci` environment
@@ -325,11 +330,11 @@ jobs:
         if: steps.integrator-env.outputs.integrator == 'true'
         run: julia --project=pkg/EarthSciAST.jl/test/integrator pkg/EarthSciAST.jl/test/integrator/runtests.jl
 
-  # The Julia checks that need ONE Julia, not a matrix: they used to ride on the
-  # 1.12 test leg, after its full suite, adding ~4 min to the leg that already
-  # ran closest to the 90-minute limit. As their own job they run beside the
-  # suite instead of after it, and they no longer wait on — or get cancelled
-  # with — a suite they do not depend on.
+  # The Julia checks that need ONE Julia, not a matrix. As their own job they
+  # run beside the suite, and neither wait on it nor get cancelled with it.
+  #
+  # This is also the one job that builds the package as a user does, with its
+  # precompile workload on, so it runs the check that needs the workload.
   julia-checks:
     runs-on: ubuntu-latest
     needs: changes
@@ -337,6 +342,9 @@ jobs:
     timeout-minutes: 30
     env:
       JULIA_CPU_TARGET: generic
+      # Julia's default load path, spelled out: without .github/julia-ci the
+      # package's precompile workload is on.
+      JULIA_LOAD_PATH: '@:@v#.#:@stdlib'
     steps:
       - uses: actions/checkout@v7
 
@@ -386,6 +394,25 @@ jobs:
           julia --project=pkg/EarthSciAST.jl scripts/generate-template-import-goldens.jl
           julia --project=pkg/EarthSciAST.jl scripts/generate-pushdown-goldens.jl
           git diff --exit-code -- tests/
+
+      # How much of the package's precompiled code loading the solver stack
+      # invalidates, against the limit for this Julia version. The count means
+      # something only with the workload on and at the default flags, so the
+      # regular suite skips it; the assertion keeps it from being skipped here.
+      - name: Solver stack invalidations, precompile workload on
+        if: ${{ !cancelled() }}
+        run: |
+          env=pkg/EarthSciAST.jl/test/invalidations
+          julia --project="$env" -e '
+            using Pkg
+            Pkg.develop(path="pkg/EarthSciAST.jl")
+            Pkg.precompile()
+          '
+          julia --project="$env" -e '
+            using EarthSciAST
+            @assert EarthSciAST._PRECOMPILE_WORKLOAD
+            include("pkg/EarthSciAST.jl/test/invalidations_test.jl")
+          '
 
       # The scaling tier's gates for Julia native
       # (tests/conformance/scaling/README.md): at the committed PR sizes

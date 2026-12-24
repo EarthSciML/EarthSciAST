@@ -82,6 +82,7 @@ on:
       - 'tests/invalid/expected_errors.json'
       - 'tests/conformance/canonical/**'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/formal.yml'
   pull_request:
     paths:
@@ -150,6 +151,7 @@ on:
       - 'tests/invalid/expected_errors.json'
       - 'tests/conformance/canonical/**'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/formal.yml'
   workflow_dispatch:
   schedule:
@@ -185,6 +187,9 @@ jobs:
     timeout-minutes: 60
     env:
       JULIA_CPU_TARGET: generic
+      # Every Julia process here reads the CI preferences in .github/julia-ci: the
+      # leading colon keeps the default load path in front of that directory.
+      JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
     - uses: actions/checkout@v7
@@ -467,8 +472,9 @@ jobs:
         project="$RUNNER_TEMP/formal-difftest-julia"
         mkdir -p "$project"
         cp pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml "$project/"
-        # The static probes compile native code on demand. Disable example
-        # workloads in this temporary project.
+        # The static probes compile native code on demand. Disable every
+        # package's example workload in this temporary project; the preferences
+        # on JULIA_LOAD_PATH cover EarthSciAST's alone.
         cat >> "$project/Project.toml" <<'EOF'
 
         [extras]

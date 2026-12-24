@@ -70,6 +70,7 @@ on:
       - 'scripts/test-conformance.sh'
       - 'scripts/fetch-xla-extension.sh'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/xla-backends.yml'
   pull_request:
     branches: [ main ]
@@ -85,6 +86,7 @@ on:
       - 'scripts/test-conformance.sh'
       - 'scripts/fetch-xla-extension.sh'
       - '.github/actions/rust-compiler-cache/**'
+      - '.github/julia-ci/**'
       - '.github/workflows/xla-backends.yml'
   workflow_dispatch:
 
@@ -379,6 +381,9 @@ jobs:
       ESM_COMPILED_RHS_REACTANT_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/test/reactant
       # Share package images across hosted runners with different CPUs.
       JULIA_CPU_TARGET: generic
+      # Every Julia process here reads the CI preferences in .github/julia-ci: the
+      # leading colon keeps the default load path in front of that directory.
+      JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
     steps:
       - uses: actions/checkout@v7
 
