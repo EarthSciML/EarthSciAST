@@ -10,9 +10,18 @@ using EarthSciAST
 const ESM_AOM = EarthSciAST
 
 # One build as the positional tuple this file indexes:
-# `(f!, u0, p, tspan, var_map, stats)`. Names are flattened (`M.u[1]`).
-function _aom_build(model; kwargs...)
-    b = ESM_AOM.Internal.build(model; kwargs...)
+# `(f!, u0, p, tspan, var_map, stats, build)`. Names are flattened (`M.u[1]`).
+# Every build passes the same keyword arguments at the same types, so the build
+# pipeline compiles once for the file.
+function _aom_build(
+        model; compiler = :native, form = :inplace, index_sets = Dict{String, ESM_AOM.IndexSet}(),
+        initial_conditions = Dict{String, Float64}(), const_arrays = Dict{String, Any}(),
+        param_arrays = Dict{String, Any}()
+    )
+    b = ESM_AOM.Internal.build(
+        model; compiler, form, index_sets, initial_conditions,
+        const_arrays = Dict{String, Any}(const_arrays), param_arrays = Dict{String, Any}(param_arrays)
+    )
     return (b.f!, b.u0, b.p, b.tspan, b.var_map, b.report.stats, b)
 end
 
@@ -24,7 +33,7 @@ function _aom_build_both(model; kwargs...)
 end
 
 # du at a given state vector, from a built evaluator tuple.
-function _aom_du(built, u)
+function _aom_du(@nospecialize(built), u)
     f!, _, p, _, _, _ = built
     du = similar(u)
     f!(du, u, p, 0.0)
@@ -670,9 +679,8 @@ end
         icsC = Dict("M.u[$i,$j]" => Float64(10i + j) for i in 1:Nx, j in 1:Ny)
         kwC = (; index_sets = isetsC, initial_conditions = icsC)
 
-        bC = ESM_AOM.Internal.build(mC; kwC...)
-        facC = (bC.f!, bC.u0, bC.p, bC.tspan, bC.var_map, bC.report.stats)
-        tally = bC.report.counts
+        facC = _aom_build(mC; kwC...)
+        tally = facC[7].report.counts
         @test facC[6].n_mat_array_obs == 1              # `s` IS materialized
         # The point of the unwrap: nothing lands on the per-cell tier.
         @test get(tally, :percell_acc, 0) == 0
