@@ -1,0 +1,17 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_location_column",
+    "description": "A scalar with a dotted advisory placement tag."
+  },
+  "models": {
+    "Column": {
+      "variables": {
+        "y": { "type": "unknown", "units": "1", "default": 0, "location": "Source.cell_center" }
+      },
+      "equations": [
+        { "lhs": { "op": "D", "wrt": "t", "args": ["y"] }, "rhs": 0 }
+      ]
+    }
+  }
+}

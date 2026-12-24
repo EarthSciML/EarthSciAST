@@ -829,6 +829,14 @@ pub struct FlattenedSystem {
     /// index sets"). Empty when no lift ran.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub lifted_shapes: IndexMap<String, Vec<i64>>,
+    /// The components mounted with `lift_over` that the load kept as authored
+    /// (esm-spec §4.7, [`crate::load_document_recording_lifts`]): one entry per
+    /// list of lift axes, holding ONE cell of the components lifted over it.
+    /// The rest of this struct is then the host alone, and its expressions may
+    /// read any of [`crate::LiftedCell::variables`]. Empty (and omitted when
+    /// serialized) after any other load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifted: Vec<crate::lift_record::LiftedCell>,
     /// Provenance metadata.
     pub metadata: FlattenMetadata,
 }
@@ -1429,8 +1437,21 @@ fn check_region_cover<'e>(
 
 /// The core flattening algorithm, operating over an already-`coupling_import`-
 /// expanded [`EsmFile`] (see [`flatten_with_options`]).
-fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
+pub(crate) fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
+    flatten_with_original_maps(file, None)
+}
+
+/// A recorded host uses private targets for incoming maps and parameter
+/// stand-ins for lifted unknowns. Check the original parameter graph before
+/// resolving substitutions on that rewritten host.
+pub(crate) fn flatten_with_original_maps(
+    file: &EsmFile,
+    original_maps: Option<(&[CouplingEntry], &HashSet<String>)>,
+) -> Result<FlattenedSystem, FlattenError> {
     check_component_keys(file)?;
+    if !file.lifted_mounts.is_empty() {
+        return crate::lift_record::flatten_recorded(file);
+    }
     let has_models = file.models.as_ref().is_some_and(|m| !m.is_empty());
     let has_rs = file
         .reaction_systems
@@ -1507,7 +1528,20 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
     // which legitimately consumes one of the two spellings) cannot make a
     // well-formed endpoint look unresolvable.
     check_variable_map_endpoints(file, &per_system)?;
-    let parameter_sources = resolve_named_parameter_sources(file, &per_system)?;
+    let parameter_sources = if let Some(entries) = &file.coupling {
+        let parameters: HashSet<&str> = per_system
+            .iter()
+            .flat_map(|block| block.parameters.keys().map(String::as_str))
+            .collect();
+        if let Some((original, lifted_unknowns)) = original_maps {
+            resolve_named_parameter_sources(original, |name| {
+                parameters.contains(name) && !lifted_unknowns.contains(name)
+            })?;
+        }
+        resolve_named_parameter_sources(entries, |name| parameters.contains(name))?
+    } else {
+        IndexMap::new()
+    };
 
     // NOTE: flatten does NOT reject an undiscretized spatial operator. It used
     // to, and that was this binding's own stricter behaviour rather than the
@@ -1679,6 +1713,7 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
         template_registry,
         loader_fields,
         lifted_shapes,
+        lifted: Vec::new(),
         metadata: FlattenMetadata {
             source_systems,
             coupling_rules_applied,
@@ -2892,16 +2927,9 @@ struct ParameterSource {
 /// Resolve named replacements before rewriting and removing parameters.
 /// The first edge replacing a parameter determines its binding.
 fn resolve_named_parameter_sources(
-    file: &EsmFile,
-    per_system: &[SystemBlock],
+    entries: &[CouplingEntry],
+    is_parameter: impl Fn(&str) -> bool,
 ) -> Result<IndexMap<String, ParameterSource>, FlattenError> {
-    let Some(entries) = &file.coupling else {
-        return Ok(IndexMap::new());
-    };
-    let parameters: HashSet<&str> = per_system
-        .iter()
-        .flat_map(|block| block.parameters.keys().map(String::as_str))
-        .collect();
     let mut direct = IndexMap::new();
     for entry in entries {
         if let CouplingEntry::VariableMap {
@@ -2912,7 +2940,7 @@ fn resolve_named_parameter_sources(
             ..
         } = entry
             && from != to
-            && parameters.contains(to.as_str())
+            && is_parameter(to)
         {
             direct
                 .entry(to.as_str())

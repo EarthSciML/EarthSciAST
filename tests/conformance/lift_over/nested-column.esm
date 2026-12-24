@@ -1,0 +1,72 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_nested_column",
+    "description": "A column whose subsystem is itself lifted, over `lev`."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "subsystems": {
+        "inner": {
+          "ref": "nested-inner.esm",
+          "lift_over": [
+            "lev"
+          ]
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "a",
+              "inner.s"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "b"
+        }
+      ]
+    }
+  }
+}

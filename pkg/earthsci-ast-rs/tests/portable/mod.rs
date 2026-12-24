@@ -25,6 +25,7 @@
 
 #![allow(dead_code)]
 
+pub mod lanes;
 pub mod rhs;
 
 use earthsci_ast::{

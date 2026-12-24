@@ -167,6 +167,33 @@ impl ProgramModel {
         }
     }
 
+    /// This model with the forcing slots `arrays` as states no rule writes: a
+    /// lane program then holds one value of each per lane, as of its other
+    /// states.
+    pub(in crate::simulate_array) fn with_slots_as_states(
+        &self,
+        arrays: &[&super::ForcingSlot],
+    ) -> ProgramModel {
+        let mut m = self.keeping_rules(|_| true, |_| true);
+        for slot in arrays {
+            m.forcing_decls.shift_remove(&slot.name);
+            m.declared_forcing_shapes.shift_remove(&slot.name);
+            m.forcing_defaults.remove(&slot.name);
+            m.data_fed.retain(|(name, _)| *name != slot.name);
+            m.var_shapes.insert(
+                slot.name.clone(),
+                VarShape {
+                    shape: slot.shape.clone(),
+                    origin: vec![1; slot.shape.len()],
+                    flat_offset: m.n_states,
+                },
+            );
+            m.state_defaults.push(StateDefault::Scalar(None));
+            m.n_states += slot.len();
+        }
+        m
+    }
+
     /// An [`ArrayCompiled`] over this model with `var_shapes`, the given rules
     /// and `held`, and empty caches: the input a tape build reads.
     pub(in crate::simulate_array) fn shell(

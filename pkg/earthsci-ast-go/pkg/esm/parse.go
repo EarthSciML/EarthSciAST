@@ -148,6 +148,7 @@ func LoadPath(path string, opts ...LoadOption) (*ESMFile, error) {
 	var rootMetaEnv map[string]int64
 	var staged map[string]IndexSet
 	var mountOpts []LoadOption
+	var lifted map[string]bool
 	if rootView != nil {
 		rootMetaEnv = metaEnvFromDecls(rootView["metaparameters"], apiMeta)
 
@@ -182,6 +183,8 @@ func LoadPath(path string, opts ...LoadOption) (*ESMFile, error) {
 		// re-encode below sorts map keys, so the declaration order — the root's
 		// own and each mounted leaf's — travels down beside the text as the
 		// key-order table the inlining recovered.
+		models, _ := rootView[topLevelModelMount.section].(map[string]any)
+		lifted = liftedModels(models)
 		st, orders, ierr := inlineRootRefsRaw(rootView, prepared, basePath, apiMeta)
 		if ierr != nil {
 			return nil, fmt.Errorf("failed to resolve subsystem references: %w", ierr)
@@ -223,6 +226,10 @@ func LoadPath(path string, opts ...LoadOption) (*ESMFile, error) {
 	// resolves here. For a document that pass inlined, no `{ref}` is left and
 	// this is a no-op.
 	if err := resolveSubsystemRefsWithMeta(esmFile, basePath, rootMetaEnv, apiMeta); err != nil {
+		return nil, fmt.Errorf("failed to resolve subsystem references: %w", err)
+	}
+
+	if err := refuseResolvedSiblingReads(esmFile, lifted); err != nil {
 		return nil, fmt.Errorf("failed to resolve subsystem references: %w", err)
 	}
 

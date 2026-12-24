@@ -1,0 +1,60 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_siblings_refused_axes_host",
+    "description": "A lifted component that reads by name a component lifted over the same axes in another order: `lift_over_unsupported` in every binding, evaluated per cell or not (esm-spec 4.7, Sibling reads)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "z": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Source": {
+      "ref": "siblings-source.esm",
+      "lift_over": [
+        "x",
+        "z"
+      ]
+    },
+    "Reader": {
+      "ref": "siblings-reader.esm",
+      "lift_over": [
+        "z",
+        "x"
+      ]
+    },
+    "Shared": {
+      "variables": {
+        "prof": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            10.0,
+            100.0
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": []
+}
