@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -210,6 +211,69 @@ func TestMountLiftOverUnsupportedExpressions(t *testing.T) {
 	}
 }
 
+// esm-spec §4.7, "Constructs only an evaluation per cell accepts" and "Sibling
+// reads".
+func TestMountLiftOverRefusesWhatTheLiftedEquationsCannotExpress(t *testing.T) {
+	for _, name := range []string{"per-cell-only", "const", "siblings", "siblings-refused-axes", "siblings-bare-array", "siblings-nested", "siblings-subsystem"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadPath("../../../../tests/conformance/lift_over/" + name + "-host.esm")
+			var diagnostic DiagnosticError
+			require.ErrorAs(t, err, &diagnostic)
+			require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
+		})
+	}
+}
+
+func TestMountLiftOverRefusesInferredSiblingArray(t *testing.T) {
+	dir := t.TempDir()
+	fixtures := "../../../../tests/conformance/lift_over/"
+	reader, err := os.ReadFile(fixtures + "siblings-bare-array-reader.esm")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "siblings-bare-array-reader.esm"), reader, 0600))
+
+	host, err := os.ReadFile(fixtures + "siblings-bare-array-host.esm")
+	require.NoError(t, err)
+	var assembly map[string]any
+	require.NoError(t, json.Unmarshal(host, &assembly))
+	assembly["esm"] = "2.7.0"
+	assembly["models"].(map[string]any)["Shared"] = json.RawMessage(`{
+		"variables": {"prof": {"type": "unknown", "units": "1"}, "c": {"type": "parameter", "units": "1", "default": 1}},
+		"operators": {"profile": {"params": [], "body": {
+			"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}}, "expr": 1
+		}}},
+		"equations": [{"lhs": "prof", "rhs": {"op": "apply_operator", "args": [], "name": "profile", "bindings": {}}}]
+	}`)
+	host, err = json.Marshal(assembly)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "assembly.esm"), host, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "outer.esm"), []byte(`{
+		"esm": "2.7.0", "metadata": {"name": "outer"},
+		"models": {"Reader": {"ref": "assembly.esm", "model": "Reader"}}
+	}`), 0600))
+
+	for _, name := range []string{"assembly.esm", "outer.esm"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadPath(filepath.Join(dir, name))
+			var diagnostic DiagnosticError
+			require.ErrorAs(t, err, &diagnostic)
+			require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
+			require.ErrorContains(t, err, "Shared.prof")
+		})
+	}
+}
+
+func TestMountLiftOverReadsASiblingThatIsNotLifted(t *testing.T) {
+	file, err := LoadPath("../../../../tests/conformance/lift_over/siblings-unlifted-host.esm")
+	require.NoError(t, err)
+	r, ok := asExprNode(file.Models["Reader"].Equations[0].RHS)
+	require.True(t, ok)
+	body, err := json.Marshal(r.Expr)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{"op":"+","args":[{"op":"*","args":[
+	  {"op":"index","args":["a",%q,"k"]},{"op":"index","args":["Shared.prof","k"]}]},"Shared.c"]}`,
+		r.OutputIdx[0]), string(body))
+}
+
 func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
@@ -265,5 +329,229 @@ func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, rhs.OutputIdx, lhs.OutputIdx)
 		})
+	}
+}
+
+func TestLiftedSiblingLocation(t *testing.T) {
+	if _, err := LoadPath("../../../../tests/conformance/lift_over/siblings-location-host.esm"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// spanCall is a reference to the operator definition name.
+func spanCall(name string, bindings map[string]any) map[string]any {
+	return map[string]any{"op": "apply_operator", "args": []any{}, "name": name, "bindings": bindings}
+}
+
+// selfDependentChain is D(x) = -x, y1 = add(x, x), y2 = add(y1, y1), and so on.
+// The state x has no shape to infer, so neither has any y.
+func selfDependentChain(n int) (component map[string]any, last string) {
+	variables := map[string]any{"x": map[string]any{"type": "unknown", "units": "1", "default": 1}}
+	equations := []any{map[string]any{
+		"lhs": map[string]any{"op": "D", "args": []any{"x"}, "wrt": "t"},
+		"rhs": map[string]any{"op": "-", "args": []any{"x"}},
+	}}
+	last = "x"
+	for i := 1; i <= n; i++ {
+		y := fmt.Sprint("y", i)
+		variables[y] = map[string]any{"type": "unknown", "units": "1"}
+		equations = append(equations, map[string]any{"lhs": y, "rhs": spanCall("add", map[string]any{"a": last, "b": last})})
+		last = y
+	}
+	return map[string]any{
+		"variables": variables, "equations": equations,
+		"operators": map[string]any{"add": map[string]any{
+			"params": []any{"a", "b"}, "body": map[string]any{"op": "+", "args": []any{"a", "b"}},
+		}},
+	}, last
+}
+
+// operandChain has n definitions that each call the one before twice, with one
+// parameter bound to another scalar: 2^n tuples of names reach the innermost.
+func operandChain(n int) (component map[string]any, last string) {
+	params := make([]any, n)
+	forward, outer := map[string]any{}, map[string]any{}
+	for i := range params {
+		p := fmt.Sprint("p", i)
+		params[i], forward[p], outer[p] = p, p, "u"
+	}
+	operators := map[string]any{"s0": map[string]any{"params": params, "body": map[string]any{"op": "+", "args": params}}}
+	for i, p := range params {
+		other := maps.Clone(forward)
+		other[p.(string)] = "v"
+		operators[fmt.Sprint("s", i+1)] = map[string]any{"params": params, "body": map[string]any{"op": "+", "args": []any{
+			spanCall(fmt.Sprint("s", i), forward), spanCall(fmt.Sprint("s", i), other),
+		}}}
+	}
+	scalar := map[string]any{"type": "parameter", "units": "1", "default": 1}
+	return map[string]any{
+		"variables": map[string]any{"u": scalar, "v": scalar, "out": map[string]any{"type": "unknown", "units": "1"}},
+		"equations": []any{map[string]any{"lhs": "out", "rhs": spanCall(fmt.Sprint("s", n), outer)}},
+		"operators": operators,
+	}, "out"
+}
+
+// The check of a sibling's shape must not do twice the work for each further
+// link of a chain. Allocations stand for the work: they do not vary with the
+// load of the machine.
+func TestSiblingShapeWorkDoesNotDoubleAlongAChain(t *testing.T) {
+	for name, chain := range map[string]func(int) (map[string]any, string){
+		"self-dependent": selfDependentChain, "operands": operandChain,
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := func(n int) float64 {
+				shared, last := chain(n)
+				models := map[string]any{"Shared": shared, "Reader": map[string]any{
+					"equations": []any{map[string]any{"lhs": "r", "rhs": "Shared." + last}},
+				}}
+				return testing.AllocsPerRun(1, func() {
+					require.NoError(t, refuseLiftedSiblingReads(models, map[string]bool{"Reader": true}))
+				})
+			}
+			// Linear work grows 2 times and quadratic work 4; doubling grows 64.
+			require.Less(t, work(12), 8*work(6))
+		})
+	}
+}
+
+func TestSiblingShapesThroughReferences(t *testing.T) {
+	lev := map[string]any{"shape": []any{"lev"}}
+	table := map[string]any{"op": "faq", "output_idx": []any{"k"}, "ranges": map[string]any{"k": map[string]any{"from": "set"}}, "expr": 1}
+	operators := map[string]any{
+		"add":       map[string]any{"params": []any{"a", "b"}, "body": map[string]any{"op": "+", "args": []any{"a", "b"}}},
+		"first":     map[string]any{"params": []any{"a", "b"}, "body": "a"},
+		"table":     map[string]any{"params": []any{"set"}, "body": table},
+		"outer":     map[string]any{"params": []any{"s"}, "body": spanCall("table", map[string]any{"set": "s"})},
+		"free":      map[string]any{"params": []any{}, "body": "q"},
+		"shadow":    map[string]any{"params": []any{"q"}, "body": map[string]any{"op": "+", "args": []any{"q", spanCall("free", nil)}}},
+		"freeTable": map[string]any{"params": []any{}, "body": table},
+		"shadowSet": map[string]any{"params": []any{"set"}, "body": spanCall("freeTable", nil)},
+		"loop":      map[string]any{"params": []any{}, "body": spanCall("loop", nil)},
+	}
+	for name, test := range map[string]struct {
+		rhs  any
+		want []string
+	}{
+		"a shadowed free variable":               {spanCall("shadow", map[string]any{"q": "c"}), []string{"lev"}},
+		"a shadowed free range":                  {spanCall("shadowSet", map[string]any{"set": "lev"}), []string{"set"}},
+		"an array argument":                      {spanCall("add", map[string]any{"a": "q", "b": "c"}), []string{"lev"}},
+		"a nested reference":                     {spanCall("add", map[string]any{"a": "c", "b": spanCall("free", nil)}), []string{"lev"}},
+		"an argument that is not read":           {spanCall("first", map[string]any{"a": "c", "b": "x"}), []string{}},
+		"a range named by a parameter":           {spanCall("outer", map[string]any{"s": "lev"}), []string{"lev"}},
+		"a range bound to an expression":         {spanCall("table", map[string]any{"set": spanCall("free", nil)}), nil},
+		"an unknown argument":                    {spanCall("add", map[string]any{"a": "q", "b": "x"}), nil},
+		"a definition of itself":                 {spanCall("loop", nil), nil},
+		"a cycle that another equation resolves": {spanCall("add", map[string]any{"a": "z", "b": "c"}), []string{"lev"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shapes := siblingShapes(map[string]any{
+				"operators": operators,
+				"variables": map[string]any{"q": lev, "c": map[string]any{}, "x": map[string]any{}, "z": map[string]any{}, "out": map[string]any{}},
+				"equations": []any{
+					map[string]any{"lhs": map[string]any{"op": "D", "args": []any{"x"}, "wrt": "t"}, "rhs": "x"},
+					map[string]any{"lhs": "z", "rhs": "out"},
+					map[string]any{"lhs": "z", "rhs": spanCall("free", nil)},
+					map[string]any{"lhs": "out", "rhs": test.rhs},
+				},
+			})
+			require.Equal(t, test.want, shapes["out"])
+		})
+	}
+}
+
+func TestSiblingReverseChainWork(t *testing.T) {
+	const n = 100
+	lift := mountLift{shapes: mountLiftVariables{"y0": {"lev"}}}
+	var equations []mountLiftEquation
+	for i := n; i > 0; i-- {
+		name := fmt.Sprint("y", i)
+		lift.shapes[name] = nil
+		equations = append(equations, mountLiftEquation{map[string]any{"lhs": name, "rhs": fmt.Sprint("y", i-1)}, ""})
+	}
+	work := lift.inferShapes(equations)
+	require.Equal(t, []string{"lev"}, lift.shapes["y100"])
+	require.LessOrEqual(t, work.visits, 2*n)
+}
+
+func TestSiblingDistinctReads(t *testing.T) {
+	var args []any
+	for i := 0; i < 1024; i++ {
+		args = append(args, fmt.Sprint("x", i))
+	}
+	var reads spanReads
+	spanDefinitions{}.collect(map[string]any{"op": "+", "args": append(args, args...)}, &reads)
+	require.Len(t, reads.names.seen, len(args))
+	require.Len(t, reads.names.ordered, len(args))
+	for i, read := range reads.names.ordered {
+		require.Equal(t, args[i], read.name)
+	}
+}
+
+func TestSiblingShapeRetryOrder(t *testing.T) {
+	shapes := siblingShapes(map[string]any{
+		"variables": map[string]any{
+			"out": map[string]any{}, "a": map[string]any{}, "b": map[string]any{},
+			"q": map[string]any{"shape": []any{"lev"}},
+		},
+		"equations": []any{
+			map[string]any{"lhs": "out", "rhs": "a"},
+			map[string]any{"lhs": "out", "rhs": "b"},
+			map[string]any{"lhs": "b", "rhs": 1},
+			map[string]any{"lhs": "a", "rhs": "q"},
+		},
+	})
+	require.Equal(t, []string{"lev"}, shapes["out"])
+}
+
+// outer(q) returns q + free(), and free() reads the component's own array q.
+// Binding outer's parameter to a scalar leaves that read an array, so a lifted
+// component may not read the result by its bare name.
+func TestLiftedReadOfAShadowedFreeArrayIsRefused(t *testing.T) {
+	models := func(bound string) map[string]any {
+		return map[string]any{
+			"Shared": map[string]any{
+				"variables": map[string]any{
+					"q": map[string]any{"shape": []any{"lev"}}, "c": map[string]any{"type": "parameter"}, "out": map[string]any{},
+				},
+				"operators": map[string]any{
+					"free":  map[string]any{"params": []any{}, "body": bound},
+					"outer": map[string]any{"params": []any{"q"}, "body": map[string]any{"op": "+", "args": []any{"q", spanCall("free", nil)}}},
+				},
+				"equations": []any{map[string]any{"lhs": "out", "rhs": spanCall("outer", map[string]any{"q": "c"})}},
+			},
+			"Reader": map[string]any{"equations": []any{map[string]any{"lhs": "r", "rhs": "Shared.out"}}},
+		}
+	}
+	lifted := map[string]bool{"Reader": true}
+	require.Error(t, refuseLiftedSiblingReads(models("q"), lifted))
+	require.NoError(t, refuseLiftedSiblingReads(models("c"), lifted))
+}
+
+// An expanded definition repeats its argument by sharing it, so an expression
+// nested n deep has n nodes and 2^n paths. Inference must follow the nodes.
+func TestLiftedShapeWorkFollowsSharedNodes(t *testing.T) {
+	for _, depth := range []int{6, 12, 18, 60} {
+		var rhs any = "x"
+		for i := 0; i < depth; i++ {
+			rhs = spanCall("double", map[string]any{"a": rhs})
+		}
+		component := map[string]any{
+			"variables": map[string]any{"x": map[string]any{}, "y": map[string]any{}},
+			"operators": map[string]any{"double": map[string]any{
+				"params": []any{"a"}, "body": map[string]any{"op": "+", "args": []any{"a", "a"}},
+			}},
+			"equations": []any{
+				map[string]any{"lhs": map[string]any{"op": "D", "args": []any{"x"}, "wrt": "t"}, "rhs": rhs},
+				map[string]any{"lhs": "y", "rhs": rhs},
+			},
+		}
+		expandDocument(map[string]any{"models": map[string]any{"lift": component}})
+		lift := mountLift{shapes: mountLiftVariables{}}
+		var equations []mountLiftEquation
+		collectMountLift(component, "", lift.shapes, &equations)
+		work := lift.inferShapes(equations)
+		require.Nil(t, lift.shapes["y"])
+		// Each equation walks the shared chain once and waits only on x.
+		require.Equal(t, shapeWork{visits: 2, nodes: 2 * depth, dependencies: 2}, work)
 	}
 }

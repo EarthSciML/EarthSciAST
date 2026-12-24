@@ -1339,6 +1339,34 @@ end
         )
     end
 
+    @testset "a makearray of many overlapping regions looks its region up" begin
+        # A default over the domain with a one-cell override per cell, and the
+        # overrides alone on every other cell: the module does not grow with
+        # the regions, and each lane has the native lane program's value.
+        function module_ops(n, whole)
+            cuts = whole ? [[1:n]; [i:i for i in 1:n]] : [i:i for i in 1:2:n]
+            ma = Dict(
+                "op" => "makearray", "args" => Any[], "regions" => [Any[Any[first(c), last(c)]] for c in cuts],
+                "values" => [
+                    _op("+", _op("*", 0.5k, _ix("data", first(c))), _op("*", k, _ix("u", length(c) == 1 ? first(c) : "i")))
+                        for (k, c) in enumerate(cuts)
+                ]
+            )
+            prob = cell_problem(["u" => _ix(ma, "i")]; N = n, arrays = Dict("data" => ([sin(i) for i in 1:n], "cell")))
+            prog = rhs_program(prob)
+            fl = emit_fragment(operator_ir(prog; target = Lanes(:cells, ["cell"], 3)))
+            cells, u = Int32[n 1 2], [1.0, 2.0, 3.0]
+            p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.5)
+            args = (ConcreteRArray(u), ConcreteRArray(Float64[]), p, t, (), ConcreteRArray(cells))
+            run = Reactant.@compile fl(args...)
+            @test Array(run(args...)) ≈ native_lanes(prog, cells, u)
+            return _count_ops(Reactant.@code_hlo optimize = false fl(args...))
+        end
+        for whole in (true, false)
+            @test module_ops(64, whole) == module_ops(8, whole)
+        end
+    end
+
     @testset "constant folds stay on the host" begin
         # Σ_k w[k] * k over a long constant table reads the loop counter, so
         # the build keeps the loop and the emitter unrolls it. It folds to one

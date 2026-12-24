@@ -7,6 +7,21 @@
 
 use crate::portable;
 
+#[test]
+fn whole_columns_as_lanes() {
+    portable::lanes::check_whole_columns();
+}
+
+#[test]
+fn referenced_array_projections() {
+    portable::lanes::check_referenced_array_projections();
+}
+
+#[test]
+fn lane_forms_beyond_a_column() {
+    portable::lanes::check_forms_beyond_a_column();
+}
+
 macro_rules! scaling_family {
     ($(#[$m:meta])* $name:ident) => {
         #[test]

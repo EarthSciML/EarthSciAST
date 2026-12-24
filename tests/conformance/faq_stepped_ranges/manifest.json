@@ -1,0 +1,232 @@
+{
+  "category": "faq_stepped_ranges",
+  "runner": "inline_tests",
+  "version": "1.0",
+  "description": "What a `faq` range written [start, step, stop] (esm-spec 4.3.1) iterates: the symbol takes start, start + step, ... and never passes stop; an output axis over it has one element per value, numbered 1..n; a join key naming the symbol compares its values. Reading the three integers as [start, stop, step] fails every fixture.",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "bindings_required": [
+    "julia",
+    "python",
+    "rust"
+  ],
+  "scope_excluded": {
+    "go": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md §3, capability profiles). This is an exclusion from the CATEGORY, not from the rule.",
+    "typescript": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md §3, capability profiles). This is an exclusion from the CATEGORY, not from the rule."
+  },
+  "integrators": {
+    "julia": {
+      "algorithm": "Tsit5",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    },
+    "python": {
+      "method": "LSODA",
+      "rtol": 1e-12,
+      "atol": 1e-14
+    },
+    "rust": {
+      "solver": "Erk",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    }
+  },
+  "tolerances": {
+    "golden_rtol": 1e-12,
+    "golden_atol": 1e-12,
+    "detail": "Every state-free value is an exact small integer. The band covers the integrator's rounding in stepped_derivative_lhs."
+  },
+  "fixtures": [
+    {
+      "id": "stepped_reductions",
+      "path": "fixtures/stepped_reductions.esm",
+      "model": "SteppedReductions",
+      "golden": "golden/stepped_reductions.json",
+      "tags": [
+        "faq",
+        "stepped-range",
+        "contraction",
+        "gather",
+        "filter",
+        "nested"
+      ],
+      "note": "The values a contracted symbol takes, in the body, a gather, a filter and a nested faq that rebinds it.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "stepped_output_axes",
+      "path": "fixtures/stepped_output_axes.esm",
+      "model": "SteppedOutputAxes",
+      "golden": "golden/stepped_output_axes.json",
+      "tags": [
+        "faq",
+        "stepped-range",
+        "output-axis"
+      ],
+      "note": "The result of a stepped output axis is indexed by position; its symbol is the value.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "stepped_join_keys",
+      "path": "fixtures/stepped_join_keys.esm",
+      "model": "SteppedJoinKeys",
+      "golden": "golden/stepped_join_keys.json",
+      "tags": [
+        "faq",
+        "stepped-range",
+        "join"
+      ],
+      "note": "A key naming a stepped symbol compares its values, not its positions; one side stepped, both sides, a descending side, and against an index set.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "stepped_derivative_lhs",
+      "path": "fixtures/stepped_derivative_lhs.esm",
+      "model": "SteppedDerivativeLhs",
+      "golden": "golden/stepped_derivative_lhs.json",
+      "tags": [
+        "faq",
+        "stepped-range",
+        "derivative",
+        "indexed-lhs"
+      ],
+      "note": "An indexed derivative left-hand side writes the cells the stepped symbol names, and no others.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "Every assertion requires an integrated state."
+        }
+      ]
+    },
+    {
+      "id": "stepped_definition_body",
+      "path": "fixtures/stepped_definition_body.esm",
+      "model": "SteppedDefinitionBody",
+      "golden": "golden/stepped_definition_body.json",
+      "tags": [
+        "faq",
+        "stepped-range",
+        "definition"
+      ],
+      "note": "A stepped range whose step and stop are a definition's parameters.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The Lean static assertion checker does not evaluate a model that declares operators."
+        }
+      ]
+    },
+    {
+      "id": "stepped_ragged_parent",
+      "path": "fixtures/stepped_ragged_parent.esm",
+      "model": "SteppedRaggedParent",
+      "golden": "golden/stepped_ragged_parent.json",
+      "tags": [
+        "faq",
+        "stepped-range",
+        "ragged"
+      ],
+      "note": "The ragged row length is read at the stepped value: rows 1, 3 and 5.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unsupported_construct",
+          "reason": "Rust lowers a stepped range to its positions and rewrites each read of the symbol; a ragged range's `of` names its parent symbol and cannot hold the rewritten value, so the build refuses the document."
+        }
+      ]
+    }
+  ]
+}

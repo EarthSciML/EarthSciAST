@@ -634,4 +634,88 @@ describe('mount-edge lift_over', () => {
       expect.objectContaining({ code: 'lift_over_unsupported' }),
     )
   })
+
+  it.each([
+    'per-cell-only',
+    'const',
+    'siblings',
+    'siblings-refused-axes',
+    'siblings-bare-array',
+    'siblings-nested',
+    'siblings-subsystem',
+  ])('refuses %s, which the lifted equations cannot express', (name) => {
+    const file = loadPath(`${fixture}/${name}-host.esm`, { onUnitWarning: () => {} })
+    expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
+      expect.objectContaining({ code: 'lift_over_unsupported' }),
+    )
+  })
+
+  it.each([false, true])(
+    'refuses a bare array in a mounted sibling subsystem (outer mount %s)',
+    (outer) => {
+      const assembly = {
+        ...host,
+        index_sets: { x: interval(2), lev: interval(3) },
+        models: {
+          Reader: { ref: 'reader.esm', lift_over: ['x'] },
+          Shared: { variables: {}, equations: [], subsystems: { column: { ref: 'column.esm' } } },
+        },
+      }
+      const leaves = {
+        'assembly.esm': assembly,
+        'reader.esm': {
+          ...leaf,
+          models: {
+            Reader: {
+              variables: { y: { ...unknown, default: 0 } },
+              equations: [{ lhs: { op: 'D', args: ['y'], wrt: 't' }, rhs: 'Shared.column.prof' }],
+            },
+          },
+        },
+        'column.esm': {
+          ...leaf,
+          index_sets: { lev: interval(3) },
+          models: {
+            Col: {
+              variables: { prof: { ...parameter, shape: ['lev'], default: [1, 2, 3] } },
+              equations: [],
+            },
+          },
+        },
+      }
+      const root = outer
+        ? { ...host, models: { Reader: { ref: 'assembly.esm', model: 'Reader' } } }
+        : assembly
+      expect(() => mount(root, leaves)).toThrow(
+        expect.objectContaining({
+          code: 'lift_over_unsupported',
+          message: expect.stringContaining('Shared.column.prof'),
+        }),
+      )
+    },
+  )
+
+  it('reads a sibling that is not lifted on its own shape', () => {
+    const file = loadPath(`${fixture}/siblings-unlifted-host.esm`, { onUnitWarning: () => {} })
+    resolveSubsystemRefsSync(file, fixture)
+    const r = model(file, 'Reader').equations[0].rhs as ExpressionNode
+    const [x] = r.output_idx as string[]
+    expect(r.expr).toEqual({
+      op: '+',
+      args: [
+        {
+          op: '*',
+          args: [
+            { op: 'index', args: ['a', x, 'k'] },
+            { op: 'index', args: ['Shared.prof', 'k'] },
+          ],
+        },
+        'Shared.c',
+      ],
+    })
+  })
+})
+
+it('allows a dotted location on a lifted sibling', () => {
+  loadPath(`${fixture}/siblings-location-host.esm`, { onUnitWarning: () => {} })
 })

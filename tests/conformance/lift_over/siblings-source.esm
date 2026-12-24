@@ -1,0 +1,70 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_siblings_source",
+    "description": "The lifted sibling that siblings-reader.esm reads by name: a column `v` and a scalar `w`."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Source": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "v",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2.0,
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "a",
+                "k"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
