@@ -3066,16 +3066,26 @@ fn a_selected_xla_programs_fragment_writes_the_programs_own_du() {
 fn an_all_empty_makearray_observed_builds_lanes_equal_to_the_interpreter() {
     let (nx, nz) = (3, 4);
     let ik = || vec![json!("i"), json!("k")];
-    for (regions, subs) in [
-        (json!([[[1, 3], [2, 1]], [[5, 4], [1, 4]]]), ik()),
-        (json!([[[2, 1]], [[4, 3]]]), vec![json!("k")]),
+    for (shape, regions, subs) in [
+        (
+            json!(["none_x", "none_z"]),
+            json!([[[1, 3], [2, 1]], [[5, 4], [1, 4]]]),
+            ik(),
+        ),
+        (
+            json!(["none_z"]),
+            json!([[[2, 1]], [[4, 3]]]),
+            vec![json!("k")],
+        ),
     ] {
         let doc = model(
             json!({"x": {"kind": "interval", "size": nx},
-                   "z": {"kind": "interval", "size": nz}}),
+                   "z": {"kind": "interval", "size": nz},
+                   "none_x": {"kind": "interval", "size": 0},
+                   "none_z": {"kind": "interval", "size": 0}}),
             json!({
                 "u": {"type": "unknown", "shape": ["x", "z"], "default": 1.0},
-                "w": {"type": "unknown"}
+                "w": {"type": "unknown", "shape": shape}
             }),
             json!([
                 {"lhs": "w", "rhs": {"op": "makearray", "args": [], "regions": regions,

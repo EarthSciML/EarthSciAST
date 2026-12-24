@@ -644,15 +644,20 @@ fn explicit_initial_conditions_use_materialized_output_bounds() {
     use serde_json::json;
     let mut doc = derived_gather_doc();
     let model = &mut doc["models"]["M"];
-    model["variables"]["total"] = json!({"type": "unknown", "shape": ["members"], "default": 0});
+    model["variables"]["total"] = json!({"type": "unknown", "shape": ["cells"], "default": 0});
+    // Cell k takes the element that member k reads, so the sum over the derived
+    // range `i` has one term.
     model["equations"][1]["lhs"] = json!({"op": "ic", "args": ["total"]});
-    model["equations"][1]["rhs"]["output_idx"] = json!(["i"]);
+    let rhs = &mut model["equations"][1]["rhs"];
+    rhs["output_idx"] = json!(["k"]);
+    rhs["ranges"]["k"] = json!([1, 2]);
+    rhs["filter"] = json!({"op": "==", "args": ["i", "k"]});
     model["equations"].as_array_mut().unwrap().push(json!({
         "lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0
     }));
 
     let prob = build_derived_gather(&doc).expect("the derived range initializes two cells");
-    assert_eq!(initial_state(&prob).unwrap(), [30.0, 40.0]);
+    assert_eq!(initial_state(&prob).unwrap(), [30.0, 40.0, 0.0, 0.0]);
 }
 
 /// The derived-gather document with `total` over `cells` initialized on its
