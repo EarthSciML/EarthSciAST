@@ -206,18 +206,13 @@ _gi_pcall(f!, u, p, t, ::Type{V}) where {V} =
 # The `:native` `f!` and its `:interpreter` twin (tree_walk/const_tier.jl): the
 # same emitter with every prelude slot classified dynamic, so it refills the whole
 # prelude on every call and takes no cadence skip. That is the Float64 oracle below.
-_gi_both(doc) = (
-    ESM.Internal.build(doc).f!,
-    ESM.Internal.build(doc; compiler = :interpreter).f!,
-)
-
 # `f!` and its `p`, built once per document. The reaction-diffusion model is
 # used at one size for every derivative: ForwardDiff's chunk is part of the
 # value type `f!` is compiled for, and the generated code does not depend on N.
 const _GI_N = 8
 function _gi_built(doc)
-    f!, fo! = _gi_both(doc)
-    _, u0, p, _, _ = ESM.Internal.build(doc)
+    (; f!, u0, p) = ESM.Internal.build(doc)
+    fo! = ESM.Internal.build(doc; compiler = :interpreter).f!
     return (; f!, fo!, u0, p)
 end
 
@@ -242,6 +237,7 @@ end
     rd = _gi_built(_gi_rd(_GI_N))
     zerod = _gi_built(_gi_zerod())
     interp = _gi_built(_gi_interp())
+    tv = _gi_built(_gi_tv(64))
 
     # ---- 1. Nothing moved at Float64 ----------------------------------------
 
@@ -251,13 +247,13 @@ end
         # cadence-skip bug could go stale in — and it is itself pinned bit-identical
         # to the out-of-place emitter (tree_walk_untiered_test.jl). Agreeing with it
         # `==` means the genericity refactor changed no Float64 bit. Never `isapprox`.
-        cases = [
-            "reaction-diffusion N=16" => _gi_rd(16),
-            "reaction-diffusion N=129" => _gi_rd(129),
-            "time-varying + ifelse/trig" => _gi_tv(64),
+        builds = Any[
+            "reaction-diffusion N=16" => _gi_built(_gi_rd(16)),
+            "reaction-diffusion N=129" => _gi_built(_gi_rd(129)),
+            "time-varying + ifelse/trig" => tv,
+            "0-D with a CSE prelude" => zerod,
+            "linear template on a state" => interp,
         ]
-        builds = Any[name => _gi_built(doc) for (name, doc) in cases]
-        push!(builds, "0-D with a CSE prelude" => zerod, "linear template on a state" => interp)
         for (name, b) in builds
             @testset "$name" begin
                 fi, fo, u0, p = b
@@ -275,7 +271,7 @@ end
         # path allocates nothing. (tree_walk_allocation_test.jl pins this across a
         # wider model battery; here it is re-pinned on models that ALSO go Dual below,
         # so the two properties are asserted of the same evaluator object.)
-        for (f!, _, u0, p) in (rd, zerod, _gi_built(_gi_tv(64)), interp)
+        for (f!, _, u0, p) in (rd, zerod, tv, interp)
             u = length(u0) == 1 ? [1.5] : _gi_seed(length(u0))
             du = zero(u)
             @test rhs_alloc_bytes(f!, du, u, p, 0.0) == 0

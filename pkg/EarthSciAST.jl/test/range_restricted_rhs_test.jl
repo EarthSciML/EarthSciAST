@@ -1223,15 +1223,33 @@ end
 
 # `:cells` lanes over no index set (a model of 0-d states, which
 # EarthSciIntegrator runs under `dt_scope: cell`): each lane is the whole
-# model. The shared case `lanes_scalar_model` holds its values; here, the
-# layout and the refusal of a cell row, of which these lanes have none.
+# model. Give each lane distinct states since there are no cell coordinates
+# to distinguish them in the shared conformance case.
 @testset "lanes over no index set run a scalar model" begin
     prob = esm_problem(joinpath(_RRT_FIXTURES, "lanes_scalar_model.esm"), (0.0, 1.0))
-    lp = lanes(rhs_program(prob), :cells, String[]; chunk = 4)
+    prog = rhs_program(prob)
+    lp = lanes(prog, :cells, String[]; chunk = 4)
     LL = lane_layout(lp)
     @test isempty(LL.sets) && LL.n_u == 2 && LL.n_aux == 0
     L = 3
-    u = zeros(LL.n_u * L)
+    u = collect(1.0:(LL.n_u * L))
+    du = fill(NaN, length(u))
+    ts = [0.0, 0.4, 0.8]
+    cells = Matrix{Int32}(undef, 0, L)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, ts, default_forcing_set(lp), cells, L)
+    whole = Dict(b.name => b.offset for b in state_layout(prog))
+    ws = rhs_workspace(prog)
+    for l in 1:L
+        uw = similar(prob.u0)
+        for b in LL.u
+            uw[whole[b.name]] = u[b.offset * L + l]
+        end
+        dw = fill(NaN, length(uw))
+        rhs!(dw, prog, ws, uw, Float64[], prob.p, ts[l], default_forcing_set(prog))
+        for b in LL.u
+            @test du[b.offset * L + l] === dw[whole[b.name]]
+        end
+    end
     @test_throws DimensionMismatch rhs!(
         similar(u), lp, rhs_workspace(lp), u, Float64[], prob.p, 0.4, default_forcing_set(lp), ones(Int32, 1, L), L
     )
@@ -3511,5 +3529,8 @@ end
     rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, ts, default_forcing_set(lp), Int32[1 3 5 7], 4)
     @test du[lane("M.u")] == -(1 .+ ts) .* [1.0, 2.0, 3.0, 4.0]
     @test du[lane("M.v")] == -[5.0, 6.0, 7.0, 8.0]
-    @test sort(prob.u0) == [fill(2.0, 8); fill(3.0, 8)]
+    for i in 1:8
+        @test prob.u0[prob.var_map["M.u[$i]"]] == 2.0
+        @test prob.u0[prob.var_map["M.v[$i]"]] == 3.0
+    end
 end
