@@ -289,10 +289,12 @@ impl Definition {
             let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
             body_reads(
                 body,
-                &params,
-                registry,
-                None,
-                joins,
+                BodyReadContext {
+                    params: &params,
+                    registry,
+                    instances: None,
+                    joins,
+                },
                 &mut Vec::new(),
                 &mut out,
                 false,
@@ -387,6 +389,14 @@ impl Definition {
     pub fn is_literal_param(&self, p: &str) -> bool {
         self.param_roles().get(p).is_some_and(|r| r.literal)
     }
+}
+
+#[derive(Clone, Copy)]
+struct BodyReadContext<'a> {
+    params: &'a HashSet<&'a str>,
+    registry: &'a OperatorRegistry,
+    instances: Option<&'a Instances>,
+    joins: Option<JoinContext<'a>>,
 }
 
 /// Walk a body for [`BodyFacts`]. `bound` holds the loop symbols in scope.
@@ -520,14 +530,17 @@ pub(crate) type ParamBinders = HashMap<String, BTreeSet<String>>;
 /// scope (the body's own, and those of the bodies a binding is read in).
 fn body_reads(
     e: &Expr,
-    params: &HashSet<&str>,
-    registry: &OperatorRegistry,
-    instances: Option<&Instances>,
-    joins: Option<JoinContext<'_>>,
+    ctx: BodyReadContext<'_>,
     bound: &mut Vec<String>,
     result: &mut (DefinitionReads, ParamBinders),
     subscript: bool,
 ) {
+    let BodyReadContext {
+        params,
+        registry,
+        instances,
+        joins,
+    } = ctx;
     let read_name = |n: &str, bound: &[String], result: &mut (DefinitionReads, ParamBinders)| {
         let (out, param_binders) = result;
         if !bound.iter().any(|b| b == n) {
@@ -640,24 +653,16 @@ fn body_reads(
                         .and_then(|by_param| by_param.get(k))
                         .unwrap_or(&cr.binders);
                     bound.extend(captured.iter().cloned());
-                    body_reads(
-                        &r.bindings[k],
-                        params,
-                        registry,
-                        instances,
-                        joins,
-                        bound,
-                        result,
-                        false,
-                    );
+                    body_reads(&r.bindings[k], ctx, bound, result, false);
                     bound.truncate(depth);
                 }
             }
             // An unresolved reference (the load's checks report it): every
             // binding counts as read.
-            None => r.bindings.values().for_each(|b| {
-                body_reads(b, params, registry, instances, joins, bound, result, false)
-            }),
+            None => r
+                .bindings
+                .values()
+                .for_each(|b| body_reads(b, ctx, bound, result, false)),
         }
         return;
     }
@@ -691,14 +696,10 @@ fn body_reads(
     if node.op == "index" {
         node.for_each_child_keyed(&mut |key, c| {
             let subscript = key.starts_with("args/") && key != "args/0";
-            body_reads(
-                c, params, registry, instances, joins, bound, result, subscript,
-            );
+            body_reads(c, ctx, bound, result, subscript);
         });
     } else {
-        node.for_each_child(&mut |c| {
-            body_reads(c, params, registry, instances, joins, bound, result, false)
-        });
+        node.for_each_child(&mut |c| body_reads(c, ctx, bound, result, false));
     }
     bound.truncate(depth);
 }
@@ -1596,10 +1597,12 @@ impl CallInstance {
             let mut out = (reads, ParamBinders::new());
             body_reads(
                 &self.body,
-                &params,
-                ops.registry(),
-                Some(ops),
-                None,
+                BodyReadContext {
+                    params: &params,
+                    registry: ops.registry(),
+                    instances: Some(ops),
+                    joins: None,
+                },
                 &mut Vec::new(),
                 &mut out,
                 false,
