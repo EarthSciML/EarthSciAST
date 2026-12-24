@@ -258,3 +258,45 @@ fn folded_rotations_preserve_zero_signs_and_share_equal_bits() {
     assert_bits_eq(&got, &want, "rotated zero signs");
     assert_eq!(rotated, 1);
 }
+
+#[test]
+fn narrowing_a_periodic_broadcast_avoids_rescanning_segments() {
+    use smallvec::smallvec;
+
+    // Read table[i, 2] with period two, broadcast over j, then keep j = 1.
+    let n = 4096;
+    let broadcast = GatherPlan {
+        fixed_desc: smallvec![(1, 1)],
+        perm: smallvec![0],
+        mapped: smallvec![true, false],
+        segs: smallvec![
+            (0..n).step_by(2).map(|i| (i, 2, 0)).collect(),
+            smallvec![(0, n, 0)],
+        ],
+        shape: smallvec![n, n],
+        origin: smallvec![1, 1],
+        src_shape: smallvec![2, n],
+        src_origin: smallvec![1, 1],
+    };
+    let narrow = GatherPlan {
+        fixed_desc: smallvec![(1, 0)],
+        perm: smallvec![0],
+        mapped: smallvec![true],
+        segs: smallvec![smallvec![(0, n, 0)]],
+        shape: smallvec![n],
+        origin: smallvec![1],
+        src_shape: broadcast.shape.clone(),
+        src_origin: broadcast.origin.clone(),
+    };
+    let mut table = vec![0.0; 2 * n];
+    table[1] = 3.0;
+    table[n + 1] = 5.0;
+    let (values, stats) =
+        super::exec::measure_frames(|| super::exec::gather_values(&[&narrow, &broadcast], &table));
+    assert_eq!(values, [3.0, 5.0].repeat(n / 2));
+    assert!(stats.segment_probes > 0, "{stats:?}");
+    assert!(
+        stats.segment_probes <= n * (n.ilog2() as usize + 3),
+        "{stats:?}"
+    );
+}

@@ -467,6 +467,7 @@ pub(super) struct FrameMeasurement {
     /// Constant-table elements copied into slabs: by [`Instr::ConstArray`]
     /// and by a new batched frame copying frame 0's constants.
     const_copied: std::sync::atomic::AtomicUsize,
+    segment_probes: std::sync::atomic::AtomicUsize,
     gathered_at_build: std::sync::atomic::AtomicUsize,
 }
 
@@ -492,6 +493,7 @@ pub(super) struct FrameStats {
     pub(super) const_copied: usize,
     /// Elements materialized by constant gather folding.
     pub(super) gathered_at_build: usize,
+    pub(super) segment_probes: usize,
 }
 
 /// Run `f`, measuring execution-context slab space and constant copies
@@ -506,6 +508,7 @@ pub(super) fn measure_frames<T>(f: impl FnOnce() -> T) -> (T, FrameStats) {
         peak: counts.peak.load(Relaxed),
         live: counts.live.load(Relaxed),
         const_copied: counts.const_copied.load(Relaxed),
+        segment_probes: counts.segment_probes.load(Relaxed),
         gathered_at_build: counts.gathered_at_build.load(Relaxed),
     };
     (result, stats)
@@ -1582,9 +1585,18 @@ pub(super) fn gather_values(plans: &[&GatherPlan], src: &[f64]) -> Vec<f64> {
                     for d in (0..p.shape.len()).rev() {
                         let i = index % p.shape[d];
                         index /= p.shape[d];
-                        let Some(&(o, _, s)) =
-                            p.segs[d].iter().find(|&&(o, len, _)| i >= o && i - o < len)
-                        else {
+                        // Segments are disjoint in output order. A short
+                        // period can give us one segment per few cells.
+                        let segs = &p.segs[d];
+                        let at = segs.partition_point(|&(o, len, _)| {
+                            #[cfg(test)]
+                            if let Some(m) = frame_measurement() {
+                                m.segment_probes
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            o + len <= i
+                        });
+                        let Some(&(o, _, s)) = segs.get(at).filter(|&&(o, _, _)| o <= i) else {
                             return 0.0; // uncovered ghost
                         };
                         offset += (s + (i - o)) as i64 * strides[d];
