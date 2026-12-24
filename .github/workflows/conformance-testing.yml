@@ -597,6 +597,13 @@ jobs:
       fail-fast: false
       matrix:
         rust: ['stable', 'beta', '1.89.0']  # 1.89.0 = MSRV
+        # The checks that need one leg only, spread so that no leg runs long.
+        # The stable leg has the browser WASM checks.
+        include:
+          - rust: 'beta'
+            docs: true      # narrative crate tests, benchmark target, rustdoc
+          - rust: '1.89.0'
+            scaling: true   # scaling gates, built with the stable toolchain
     # Disk is the binding constraint here too, as in the `rust-xla` job in
     # xla-backends.yml, which carries the same two settings. The test step links
     # every integration-test binary against the whole crate graph, and on a dev
@@ -750,14 +757,13 @@ jobs:
         # `--all-features` has no "except" form, hence the list (`cli`/`solve`
         # arrive with the default feature set).
         #
-        # Phase 2 added a SECOND feature no CI leg can turn on: `xla`. It links
-        # a prebuilt 144 MB `xla_extension` release that has to be fetched
-        # separately (`scripts/fetch-xla-extension.sh`) and pointed at with
-        # `XLA_EXTENSION_DIR`; without it the `xla` crate's build script fails
-        # outright. So `--all-features` is spelled out on EVERY leg now, not
-        # just the MSRV one -- including the bench-check and doc steps below,
-        # which used to inherit `--all-features` precisely so they would reuse
-        # this feature resolution, and still do.
+        # No leg can turn on a second feature, `xla`: it links a prebuilt 144 MB
+        # `xla_extension` release that has to be fetched separately
+        # (`scripts/fetch-xla-extension.sh`) and pointed at with
+        # `XLA_EXTENSION_DIR`, and without it the `xla` crate's build script
+        # fails outright. So every leg spells its features out, and the
+        # benchmark and documentation steps below use the same list, to reuse
+        # this feature resolution.
         #
         # The `esm` tool's own tests (cli/tests) run in the SAME command
         # (`--workspace`), so the library compiles once, with one feature set,
@@ -798,17 +804,31 @@ jobs:
       # feature set; the shared target directory reuses the dependencies, and
       # one leg is enough.
       - name: Run narrative crate tests
-        if: ${{ !cancelled() && matrix.rust == 'stable' }}
+        if: ${{ !cancelled() && matrix.docs }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target
         run: cargo test --manifest-path ../earthsci-narrative/Cargo.toml
+
+      # The scaling gates time and count the code the stable compiler emits, as
+      # the scheduled sweep does, so this leg makes stable the default toolchain
+      # for them. No step after this one needs the leg's own toolchain.
+      - name: Setup Rust (stable) for the scaling adapter
+        if: ${{ !cancelled() && matrix.scaling }}
+        id: rust-scaling-toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install sccache
+        if: ${{ !cancelled() && steps.rust-scaling-toolchain.outcome == 'success' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sccache
 
       # Cache only the optimized adapter executable. The key covers Cargo
       # build inputs (including the embedded schema and stdlib), the workflow,
       # compiler and runner OS image. Fixtures are read at runtime, so changes
       # to them still run the gate.
       - name: Rust scaling adapter cache key
-        if: ${{ !cancelled() && matrix.rust == 'stable' }}
+        if: ${{ !cancelled() && steps.rust-scaling-toolchain.outcome == 'success' }}
         id: rust-scaling-key
         working-directory: .
         shell: bash
@@ -834,8 +854,7 @@ jobs:
           key: ${{ steps.rust-scaling-key.outputs.key }}
 
       # A source change invalidates the executable, but its release dependencies
-      # are reusable. A separate bounded cache keeps release entries from
-      # displacing native and WASM entries in the local sccache store.
+      # are reusable. This bounded cache holds nothing but this release build.
       - name: Restore Rust scaling compiler cache
         if: ${{ !cancelled() && steps.rust-scaling-key.outcome == 'success' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
         id: rust-scaling-compiler-cache
@@ -846,13 +865,13 @@ jobs:
           restore-keys: ${{ steps.rust-scaling-key.outputs.compiler-prefix }}
 
       - name: Build Rust scaling adapter
-        if: ${{ !cancelled() && matrix.rust == 'stable' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.rust-scaling-toolchain.outcome == 'success' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
         id: rust-scaling-build
         env:
           RUSTFLAGS: -C llvm-args=-align-loops=64
+          RUSTC_WRAPPER: sccache
           SCCACHE_DIR: ${{ runner.temp }}/earthsci-scaling-sccache
-          # The native test cache already has a server on the default port.
-          SCCACHE_SERVER_PORT: '4227'
+          SCCACHE_CACHE_SIZE: 512M
         # Keep solve enabled as in the sweep so the timed build includes the
         # constructor's initialization checks.
         run: |
@@ -892,21 +911,18 @@ jobs:
           python3 ../../tests/conformance/scaling/check.py scaling-rust.json \
             --hosted --require pr
 
-      # Check the Criterion target (#218). Stable's rustdoc reuses checked
-      # metadata. Beta reuses the linked-test graph and only builds the bench.
+      # Build the Criterion target (#218) on the linked-test graph above, so
+      # only the bench itself compiles. The shared lint's clippy run checks the
+      # same target with the stable compiler.
       - name: Check Criterion benchmark target
-        if: ${{ !cancelled() && matrix.rust != '1.89.0' }}
+        if: ${{ !cancelled() && matrix.docs }}
         run: |
-          if [ "${{ matrix.rust }}" = "stable" ]; then
-            cargo check --bench benchmarks --workspace --features "$FEATURES_ALL"
-          else
-            cargo test --locked --no-run --bench benchmarks --workspace \
-              --config 'profile.test.package.earthsci-ast.opt-level=0' \
-              --features "$FEATURES_ALL"
-          fi
+          cargo test --locked --no-run --bench benchmarks --workspace \
+            --config 'profile.test.package.earthsci-ast.opt-level=0' \
+            --features "$FEATURES_ALL"
 
       - name: Generate Rust documentation
-        if: matrix.rust == 'stable'
+        if: matrix.docs
         run: cargo doc --no-deps --workspace --features "$FEATURES_ALL"
 
       - name: Upload Cargo build timings
