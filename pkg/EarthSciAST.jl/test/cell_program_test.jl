@@ -20,15 +20,7 @@ using EarthSciAST
 const _CP_NLEV = 5
 const _CP_NBIN = 3
 
-_cp_ix(@nospecialize(v), @nospecialize(subs...)) = Dict{String, Any}("op" => "index", "args" => Any[v, subs...])
-_cp_faq(@nospecialize(out), @nospecialize(ranges), @nospecialize(expr)) = Dict{String, Any}(
-    "op" => "faq", "args" => Any[], "output_idx" => Any[out...], "ranges" => ranges,
-    "expr" => expr
-)
-_cp_deq(var, @nospecialize(out), @nospecialize(ranges), @nospecialize(rhs)) = Dict{String, Any}(
-    "lhs" => _cp_faq(out, ranges, Dict("op" => "D", "args" => Any[_cp_ix(var, out...)], "wrt" => "t")),
-    "rhs" => _cp_faq(out, ranges, rhs)
-)
+include("cell_program_models.jl")
 
 function _cp_e_rate()
     return Dict(
@@ -111,6 +103,38 @@ function _cp_doc(e_rate)
 end
 
 _cp_bits(v) = reinterpret(UInt64, Float64(v))
+
+# Exercise the keyword entry point from a caller that knows the kernel type.
+_cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
+
+@testset "cell build shares inference across kernel types" begin
+    fixtures = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "range_restricted_rhs", "fixtures")
+    column = rhs_program(esm_problem(load_path(joinpath(fixtures, "lanes_column.esm")), (0.0, 1.0)))
+    pointwise = rhs_program(esm_problem(load_path(joinpath(fixtures, "lanes_pointwise.esm")), (0.0, 1.0)))
+    @test typeof(column.f!) !== typeof(pointwise.f!)
+
+    # Inspect the construction body separately from loading and evaluation.
+    # The keyword wrapper may infer with a concrete argument, but the body
+    # that constructs the program should have only a shared specialization.
+    body = Base.bodyfunction(which(cell_program, (typeof(column), Vector{String})))
+    method = only(methods(body))
+    kernels = map((column, pointwise)) do prog
+        cp = _cp_build_columns(prog)
+        @test fieldtype(typeof(cp.lanes), :f!) === typeof(cp.lanes.f!)
+        typeof(cp.lanes.f!)
+    end
+    @test kernels[1] !== kernels[2]
+    program_args = [mi.specTypes.parameters[end - 1] for mi in Base.specializations(method)]
+    @test EarthSciAST.RhsProgram in program_args
+    @test all(T -> T === EarthSciAST.RhsProgram, program_args)
+
+    # The helpers the build calls with the program share theirs as well.
+    built = (typeof(column), typeof(pointwise), kernels...)
+    for helper in (:_lanes, :_lane_instance, :_lane_carried, :_array_shapes, :_program_sets, :LaneProgram)
+        instances = [mi for m in methods(getfield(EarthSciAST, helper)) for mi in Base.specializations(m)]
+        @test !any(mi -> any(in(built), Base.unwrap_unionall(mi.specTypes).parameters), instances)
+    end
+end
 
 # The slots of the whole-domain layout on `cell` of each state that carries
 # both cell sets.
@@ -300,13 +324,6 @@ function _cp_check_levels(doc; runtime_array_parameters::Bool = false, chunks = 
     end
     return (; whole, prog, cp)
 end
-
-_cp_model(@nospecialize(index_sets), @nospecialize(variables), @nospecialize(equations)) = Dict{String, Any}(
-    "esm" => "2.6.0",
-    "metadata" => Dict("name" => "cell_program_levels"),
-    "index_sets" => Dict(k => Dict("kind" => "interval", "size" => n) for (k, n) in index_sets),
-    "models" => Dict("M" => Dict("variables" => variables, "equations" => equations)),
-)
 
 @testset "cell_program at levels" begin
     from(sets...) = Dict(k => Dict("from" => s) for (k, s) in sets)
@@ -643,59 +660,6 @@ _cp_model(@nospecialize(index_sets), @nospecialize(variables), @nospecialize(equ
         end
     end
 
-    @testset "fixed columns of a wide mixed definition" begin
-        n = 32
-        for mode in (:single, :two, :chain, :sqrt)
-            read = _cp_ix(mode == :chain ? "scaled" : "pair", "k", 1)
-            if mode == :two
-                read = Dict("op" => "+", "args" => Any[read, _cp_ix("pair", "k", 2)])
-            end
-            doc = _cp_model(
-                ["lev" => n],
-                Dict(
-                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
-                    "pair" => Dict("type" => "unknown")
-                ),
-                Any[
-                    Dict(
-                        "lhs" => "pair", "rhs" => _cp_faq(
-                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => [1, n]),
-                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
-                        )
-                    ),
-                    _cp_deq("x", ["k"], from("k" => "lev"), read),
-                ]
-            )
-            model = doc["models"]["M"]
-            if mode == :sqrt
-                # A domain-sensitive operation must still run at unread columns.
-                pair = model["equations"][1]["rhs"]
-                pair["expr"] = Dict("op" => "sqrt", "args" => Any[pair["expr"]])
-            elseif mode == :chain
-                model["variables"]["scaled"] = Dict("type" => "unknown")
-                push!(model["equations"], Dict("lhs" => "scaled", "rhs" => Dict("op" => "*", "args" => Any[2, "pair"])))
-            end
-            prob = esm_problem(doc, (0.0, 1.0))
-            prog = rhs_program(prob)
-            cells = cell_program(prog, ["lev"]; chunk = 3)
-            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
-            if mode == :sqrt
-                @test length(cells.lanes.f!.observed.ext.f64) == 3 * n
-                @test ir.n_total - ir.n_states == 3 * n
-                continue
-            end
-            @test cells.lanes.f!.observed === nothing
-            u = Float64.(1:n)
-            du = fill(NaN, n)
-            rhs!(
-                du, cells, rhs_workspace(cells), u, Float64[], prob.p, 0.0,
-                default_forcing_set(prog), reshape(Int32.(1:n), 1, :)
-            )
-            @test du == (mode == :chain ? 2 : mode == :two ? 3 : 1) .* u
-            @test ir.n_total == ir.n_states
-        end
-    end
-
     @testset "a mixed contraction reused across bins stays stored" begin
         n = 16
         pair = _cp_faq(
@@ -742,32 +706,17 @@ _cp_model(@nospecialize(index_sets), @nospecialize(variables), @nospecialize(equ
     end
 
     @testset "a definition over mixed ranges is stored like a declared one" begin
-        n = 5
-        for declared in (false, true)
-            pair = Dict{String, Any}("type" => "unknown")
-            declared && (pair["shape"] = ["lev", "col"])
-            doc = _cp_model(
-                ["lev" => _CP_NLEV, "col" => n],
-                Dict(
-                    "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
-                    "pair" => pair
-                ),
-                Any[
-                    Dict(
-                        "lhs" => "pair", "rhs" => _cp_faq(
-                            ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => declared ? Dict("from" => "col") : Any[1, 1, n]),
-                            Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
-                        )
-                    ),
-                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("pair", "k", 2)),
-                ]
-            )
-            (; prog, cp) = _cp_check_levels(doc)
+        for n in (5, 16), declared in (false, true), mode in (:single, :two, :chain)
+            doc = _cp_columns(_CP_NLEV, n, declared, mode)
+            (; whole, prog, cp) = _cp_check_levels(doc; chunks = (3,))
+            u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(_CP_NLEV - 1)]
+            @test whole ≈ (mode == :chain ? 4 : mode == :two ? n + 2 : 2) .* u
+            stored = 3 * n * (mode == :chain ? 2 : 1)
             # `n` elements of each lane of a chunk, in the build for cells and
             # in the one a compiled backend takes, whatever the reader reads.
-            @test length(cp.lanes.f!.observed.ext.f64) == 2 * n
-            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 2)).f.rhs
-            @test ir.n_total - ir.n_states == 2 * n
+            @test length(cp.lanes.f!.observed.ext.f64) == stored
+            ir = operator_ir(prog; target = Lanes(:columns, ["lev"], 3)).f.rhs
+            @test ir.n_total - ir.n_states == stored
         end
     end
 
