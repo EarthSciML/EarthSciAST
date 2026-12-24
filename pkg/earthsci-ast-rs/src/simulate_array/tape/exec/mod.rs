@@ -467,6 +467,7 @@ pub(super) struct FrameMeasurement {
     /// Constant-table elements copied into slabs: by [`Instr::ConstArray`]
     /// and by a new batched frame copying frame 0's constants.
     const_copied: std::sync::atomic::AtomicUsize,
+    gathered_at_build: std::sync::atomic::AtomicUsize,
 }
 
 /// Count `elems` constant-table elements copied into a slab, when a test
@@ -489,6 +490,8 @@ pub(super) struct FrameStats {
     pub(super) live: usize,
     /// Constant-table elements copied into slabs.
     pub(super) const_copied: usize,
+    /// Elements materialized by constant gather folding.
+    pub(super) gathered_at_build: usize,
 }
 
 /// Run `f`, measuring execution-context slab space and constant copies
@@ -503,6 +506,7 @@ pub(super) fn measure_frames<T>(f: impl FnOnce() -> T) -> (T, FrameStats) {
         peak: counts.peak.load(Relaxed),
         live: counts.live.load(Relaxed),
         const_copied: counts.const_copied.load(Relaxed),
+        gathered_at_build: counts.gathered_at_build.load(Relaxed),
     };
     (result, stats)
 }
@@ -1554,13 +1558,44 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     run_continuous(&env, prime_end..end, exec, dy);
 }
 
-/// Gather `plan` from the row-major values `src` of box `src_shape`, at
-/// build time: the elements the executor's [`Instr::Gather`] writes, `+0.0`
-/// in a ghost.
-pub(super) fn gather_values(plan: &GatherPlan, src: &[f64], src_shape: &[usize]) -> Vec<f64> {
-    assert_eq!(&plan.src_shape[..], src_shape, "a gather's source box");
+/// Plans in output-to-source order. Trace only the requested elements
+/// through intermediate boxes, which may be much larger than either end.
+pub(super) fn gather_values(plans: &[&GatherPlan], src: &[f64]) -> Vec<f64> {
+    let plan = plans[0];
+    let src_shape = &plans.last().unwrap().src_shape;
     assert_eq!(src.len(), src_shape.iter().product::<usize>());
-    let mut out = vec![0.0; plan.shape.iter().product()];
+    let size = plan.shape.iter().product::<usize>();
+    #[cfg(test)]
+    if let Some(m) = frame_measurement() {
+        m.gathered_at_build
+            .fetch_add(size, std::sync::atomic::Ordering::Relaxed);
+    }
+    if plans.len() > 1 {
+        let steps: Vec<_> = plans
+            .iter()
+            .map(|p| kernels::gather_strides(p, &resolve::rm_strides(&p.src_shape)))
+            .collect();
+        return (0..size)
+            .map(|mut index| {
+                for (p, (base, strides)) in plans.iter().zip(&steps) {
+                    let mut offset = *base;
+                    for d in (0..p.shape.len()).rev() {
+                        let i = index % p.shape[d];
+                        index /= p.shape[d];
+                        let Some(&(o, _, s)) =
+                            p.segs[d].iter().find(|&&(o, len, _)| i >= o && i - o < len)
+                        else {
+                            return 0.0; // uncovered ghost
+                        };
+                        offset += (s + (i - o)) as i64 * strides[d];
+                    }
+                    index = offset as usize;
+                }
+                src[index]
+            })
+            .collect();
+    }
+    let mut out = vec![0.0; size];
     let strides = resolve::rm_strides(src_shape);
     let sv = resolve::SrcView {
         ptr: src.as_ptr(),

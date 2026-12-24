@@ -121,9 +121,14 @@ fn fold_const_gathers(prog: &mut TapeProgram) -> usize {
     let du = DefUse::of(prog);
     let guarded = prog.guarded_positions();
     let tables = prog.slot_tables();
-    // Per slot: its build-time value and the size of the table it comes
-    // from, for slots a constant gather defines.
-    let mut known: Vec<Option<(Arc<Vec<f64>>, usize)>> = vec![None; prog.tables.slots.len()];
+    // Keep a link to the defining gather until a narrow result needs it.
+    #[derive(Clone)]
+    struct Known {
+        root: usize,
+        pc: usize,
+        values: Option<Arc<Vec<f64>>>,
+    }
+    let mut known: Vec<Option<Known>> = vec![None; prog.tables.slots.len()];
     let mut folds: Vec<(usize, SlotId, Arc<Vec<f64>>)> = Vec::new();
     for (pc, ins) in prog.instrs.iter().enumerate() {
         let Instr::Gather { src, plan, out } = ins else {
@@ -132,40 +137,75 @@ fn fold_const_gathers(prog: &mut TapeProgram) -> usize {
         if guarded[pc] || du.n_defs[*out as usize] != 1 {
             continue;
         }
-        let (vals, shape, root): (Arc<Vec<f64>>, &[usize], usize) = match *src {
+        let (shape, root) = match *src {
             SrcRef::Const(d) => {
                 let cd = &prog.tables.const_data[d as usize];
-                (Arc::clone(&cd.values), &cd.shape, cd.values.len())
+                (&cd.shape, cd.values.len())
             }
             SrcRef::Slot(s) => match &known[s as usize] {
-                Some((v, root)) => (Arc::clone(v), &prog.tables.slots[s as usize].shape, *root),
+                Some(k) => (&prog.tables.slots[s as usize].shape, k.root),
                 None => continue,
             },
             SrcRef::State(_) => continue,
         };
         let plan = &prog.tables.plans[*plan as usize];
-        if plan.src_shape[..] != *shape || plan.shape != prog.tables.slots[*out as usize].shape {
+        if plan.src_shape != *shape || plan.shape != prog.tables.slots[*out as usize].shape {
             continue;
         }
-        let v = Arc::new(super::exec::gather_values(plan, &vals, shape));
-        if v.len() <= root && payload_slot(prog, &du, *out, &tables) {
+        let mut k = Known {
+            root,
+            pc,
+            values: None,
+        };
+        if plan.shape.iter().product::<usize>() <= root && payload_slot(prog, &du, *out, &tables) {
+            let mut plans: smallvec::SmallVec<[&GatherPlan; 2]> = smallvec::smallvec![plan];
+            let mut source = *src;
+            let vals = loop {
+                match source {
+                    SrcRef::Const(d) => break &prog.tables.const_data[d as usize].values,
+                    SrcRef::Slot(s) => {
+                        let prev = known[s as usize].as_ref().unwrap();
+                        if let Some(v) = &prev.values {
+                            break v;
+                        }
+                        let Instr::Gather { src, plan, .. } = prog.instrs[prev.pc] else {
+                            unreachable!()
+                        };
+                        plans.push(&prog.tables.plans[plan as usize]);
+                        source = src;
+                    }
+                    SrcRef::State(_) => unreachable!(),
+                }
+            };
+            let v = Arc::new(super::exec::gather_values(&plans, vals));
             folds.push((pc, *out, Arc::clone(&v)));
+            k.values = Some(v);
         }
-        known[*out as usize] = Some((v, root));
+        known[*out as usize] = Some(k);
     }
     if folds.is_empty() {
         return 0;
     }
     let mut to_const: Vec<Option<u32>> = vec![None; prog.tables.slots.len()];
+    use super::const_pool::{PayloadHashes, same_bits};
+    use rustc_hash::{FxHashMap, FxHashSet};
+    let lengths: FxHashSet<_> = folds.iter().map(|(_, _, v)| v.len()).collect();
+    let mut hashes = PayloadHashes::default();
+    let mut index = FxHashMap::<_, Vec<usize>>::default();
+    for (d, c) in prog.tables.const_data.iter().enumerate() {
+        if lengths.contains(&c.values.len()) {
+            index.entry(hashes.of(&c.values)).or_default().push(d);
+        }
+    }
     for (_, out, v) in &folds {
         let shape = &prog.tables.slots[*out as usize].shape;
         // A value the program already holds (an identity gather, say) is
         // that payload, or shares its elements.
-        let same = prog
-            .tables
-            .const_data
+        let candidates = index.entry(hashes.of(v)).or_default();
+        let same = candidates
             .iter()
-            .position(|c| Arc::ptr_eq(&c.values, v) || c.values[..] == v[..]);
+            .copied()
+            .find(|&d| same_bits(&prog.tables.const_data[d].values, v));
         let d = match same {
             Some(d) if prog.tables.const_data[d].shape == *shape => d,
             _ => {
@@ -177,7 +217,11 @@ fn fold_const_gathers(prog: &mut TapeProgram) -> usize {
                 prog.tables
                     .const_data
                     .push(ConstArrayData { shape, values });
-                prog.tables.const_data.len() - 1
+                let d = prog.tables.const_data.len() - 1;
+                if same.is_none() {
+                    candidates.push(d);
+                }
+                d
             }
         };
         to_const[*out as usize] = Some(d as u32);

@@ -175,7 +175,13 @@ fn a_repeating_read_of_a_constant_table_reads_it_in_place() {
     use std::collections::HashSet;
 
     let (nk, nj) = (59, 20);
-    let prog = ab_check(const_doc(nk, nj), 0.1, 2.0);
+    let (prog, build) = super::exec::measure_frames(|| ab_check(const_doc(nk, nj), 0.1, 2.0));
+    // Fold the narrow copy without materializing even one full broadcast.
+    assert!(build.gathered_at_build >= nk as usize, "{build:?}");
+    assert!(
+        build.gathered_at_build < (nk * nj * NI) as usize,
+        "{build:?}"
+    );
     let repeating: Vec<usize> = prog
         .fused
         .iter()
@@ -202,4 +208,53 @@ fn a_repeating_read_of_a_constant_table_reads_it_in_place() {
     super::test_support::assert_bits_eq(&got, &want, "repeating constant reads");
     assert!(off.const_copied >= (nk + nj) as usize, "{off:?}");
     assert_eq!(on.const_copied, 0, "{on:?}");
+}
+
+#[test]
+fn folded_rotations_preserve_zero_signs_and_share_equal_bits() {
+    use super::test_support::{
+        assert_bits_eq, compile, d_eq, fast_dy, idx, scratch_with, superop_cfg, wrap,
+    };
+    let table = json!({"op":"const","args":[],"value":[0.0,-0.0,0.0,-0.0]});
+    let eq = |name: &str, shift| {
+        let sub = wrap(plus(json!("i"), json!(shift)), 1, 4);
+        d_eq(
+            name,
+            4,
+            op(
+                "*",
+                vec![idx(table.clone(), &[sub]), ix(name, vec![json!("i")])],
+            ),
+        )
+    };
+    let doc = json!({
+        "esm":"2.0.0","metadata":{"name":"rotations"},
+        "index_sets":{"i":{"kind":"interval","size":4}},
+        "models":{"M":{"variables":{
+            "u":{"type":"unknown","shape":["i"]},
+            "v":{"type":"unknown","shape":["i"]}
+        },"equations":[eq("u",1),eq("v",-1)]}}
+    });
+    let run = |switches: &str| {
+        let mut compiled = compile(doc.clone());
+        compiled.passes = switches.parse().unwrap();
+        let prog =
+            super::taped(compiled.build_tape_opts(&Default::default(), Some(superop_cfg()))).0;
+        let rotated = prog
+            .tables
+            .const_data
+            .iter()
+            .filter(|c| c.values[0].is_sign_negative())
+            .count();
+        let params = compiled.debug_resolve_params(&Default::default());
+        let mut scratch = scratch_with(&compiled, prog);
+        (
+            fast_dy(&compiled, &mut scratch, &[1.0; 8], 0.0, &params),
+            rotated,
+        )
+    };
+    let (want, _) = run("shared_constants=off");
+    let (got, rotated) = run("");
+    assert_bits_eq(&got, &want, "rotated zero signs");
+    assert_eq!(rotated, 1);
 }
