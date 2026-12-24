@@ -1793,7 +1793,8 @@ end
         Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
     )
     ctx = (;
-        arrays = Dict("a" => [1.0, 2.0, 3.0]), livein = Set{String}(),
+        # One element more than the axis has cells: only a read in range is hoisted.
+        arrays = Dict("a" => [1.0, 2.0, 3.0, 4.0]), livein = Set{String}(),
         live = Dict{String, Any}(), pregather = true,
     )
     build = RRT._new_build_ctx(RRT._compiler_plan(:native), nothing)
