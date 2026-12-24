@@ -85,9 +85,6 @@ pub(super) fn run_range(
     // The open recurrence sweep, if any: the `Sweep` instruction's position
     // and the 0-based frame cell its body is evaluating.
     let mut sweep: Option<(usize, SmallVec<[usize; 4]>)> = None;
-    // Priming calls can repeat at every cell in a sweep. Keep their frames
-    // until the sweep ends, separate from the continuous section's cache.
-    let mut sweep_funcs = Vec::new();
     // The open sweep runs scalar for one recurrence step, a row having
     // stopped there (see `rows`), and the steps after it go back to rows.
     let mut rows_resume = false;
@@ -140,11 +137,7 @@ pub(super) fn run_range(
                                 env,
                                 slab,
                                 cell[sw.axis as usize],
-                                if keeps_frames(prog, *spc) {
-                                    &mut scratch.funcs
-                                } else {
-                                    &mut sweep_funcs
-                                },
+                                &mut scratch.funcs,
                                 row_threads,
                             )
                         };
@@ -171,14 +164,7 @@ pub(super) fn run_range(
             }
         }
         if sweep_done {
-            let (spc, _) = sweep.take().unwrap();
-            if !keeps_frames(prog, spc) {
-                sweep_funcs.clear();
-                let Instr::Sweep { spec } = &prog.instrs[spc] else {
-                    unreachable!("an open sweep starts at a Sweep")
-                };
-                rows.release_call_frames(*spec as usize);
-            }
+            sweep = None;
             rows_resume = false;
         }
         if pc >= range.end {
@@ -281,7 +267,6 @@ pub(super) fn run_range(
             && rows::enabled()
             && prog.tables.sweeps[*spec as usize].n_cells() > 0
         {
-            let keep = keeps_frames(prog, pc);
             // SAFETY: every instruction before the sweep has run, and this
             // thread alone runs the loop.
             match unsafe {
@@ -292,19 +277,11 @@ pub(super) fn run_range(
                     env,
                     slab,
                     0,
-                    if keep {
-                        &mut scratch.funcs
-                    } else {
-                        &mut sweep_funcs
-                    },
+                    &mut scratch.funcs,
                     row_threads,
                 )
             } {
                 rows::Outcome::Done => {
-                    if !keep {
-                        sweep_funcs.clear();
-                        rows.release_call_frames(*spec as usize);
-                    }
                     pc += 1 + prog.tables.sweeps[*spec as usize].body_len as usize;
                     continue;
                 }
@@ -347,6 +324,10 @@ pub(super) fn run_range(
                     (Operand::Slot(s), Some((shape, c))) => unsafe {
                         *slab.at(slab.off(*s) + slab_flat(shape, c, prog.col_major))
                     },
+                    (Operand::Const(d), Some((shape, c))) => {
+                        prog.tables.const_data[*d as usize].values
+                            [slab_flat(shape, c, prog.col_major)]
+                    }
                     _ => resolve_scalar(op, env, slab),
                 });
                 if let Some((key, msg)) = first {
@@ -415,13 +396,7 @@ pub(super) fn run_range(
                 // alone runs the calls now.
                 let n = calls_at(prog, pc).min(range.end - pc);
                 let keep = keeps_frames(prog, pc);
-                let in_sweep = sweep.is_some();
-                let funcs = if in_sweep && !keep {
-                    &mut sweep_funcs
-                } else {
-                    &mut scratch.funcs
-                };
-                unsafe { exec_calls(env, slab, pc, n, funcs, call_split, keep || in_sweep) };
+                unsafe { exec_calls(env, slab, pc, n, &mut scratch.funcs, call_split, keep) };
                 pc += n;
                 continue;
             }
@@ -515,6 +490,8 @@ pub(super) enum ScalarSrc {
 pub(super) enum ScalarBase {
     Slab(usize),
     State(u32),
+    /// A constant payload ([`SrcRef::Const`]).
+    Const(u32),
 }
 
 /// A decoded binary kernel other than `+ - * /` (which [`BlockOp`] holds as
@@ -902,6 +879,7 @@ impl Block {
             match *b {
                 ScalarBase::Slab(o) => slab.at(o),
                 ScalarBase::State(ix) => super::resolve::state_ptr(env, ix),
+                ScalarBase::Const(d) => env.prog.tables.const_data[d as usize].values.as_ptr(),
             }
         };
         let gathers = &env.prog.tables.data_gathers;
@@ -1074,11 +1052,13 @@ impl Builder {
         let base = |s: &SrcRef| match s {
             SrcRef::Slot(k) => ScalarBase::Slab(slot_off[*k as usize]),
             SrcRef::State(ix) => ScalarBase::State(*ix),
+            SrcRef::Const(d) => ScalarBase::Const(*d),
         };
         let src_shape = |s: &SrcRef| -> &[usize] {
             match s {
                 SrcRef::Slot(k) => &prog.tables.slots[*k as usize].shape[..],
                 SrcRef::State(ix) => &prog.state_vars[*ix as usize].shape[..],
+                SrcRef::Const(d) => &prog.tables.const_data[*d as usize].shape[..],
             }
         };
         match ins {
@@ -1479,6 +1459,8 @@ pub(super) unsafe fn run_frames(
     let super::FuncFrames {
         ctx,
         frame_len,
+        #[cfg(test)]
+        measured_slab,
         cap,
         primed,
         args,
@@ -1545,9 +1527,15 @@ pub(super) unsafe fn run_frames(
     if *cap < n {
         // New frames start as frame 0: its CONST values are theirs.
         exec.slab.resize(n * l, 0.0);
+        #[cfg(test)]
+        if let Some(slab) = measured_slab {
+            slab.resize(exec.slab.capacity());
+        }
         for k in *cap..n {
             exec.slab.copy_within(0..l, k * l);
         }
+        #[cfg(test)]
+        super::note_const_copied((n - *cap) * const_slab_elems(prog));
         *cap = n;
     }
     if !*by_instr || (n == 1 && direct.is_none()) {
@@ -1882,9 +1870,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             return;
         }
     }
-    let Scratch {
-        fregs, fscratch, ..
-    } = scratch;
+    let Scratch { fscratch, .. } = scratch;
     #[cfg(target_arch = "wasm32")]
     let _ = call_split;
     match ins {
@@ -2134,6 +2120,8 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let d = &prog.tables.const_data[*data as usize];
             let off = slab.off(*out);
             debug_assert_eq!(d.values.len(), prog.tables.slots[*out as usize].elems());
+            #[cfg(test)]
+            super::note_const_copied(d.values.len());
             unsafe {
                 std::ptr::copy_nonoverlapping(d.values.as_ptr(), slab.at(off), d.values.len());
             }
@@ -2309,7 +2297,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             // are also what a contiguous write over the source's box walks.
             unsafe { copy_strided(dst, sv.strides, sv.ptr, sv.strides, sv.shape) };
         }
-        Instr::Fused { spec } => unsafe { exec_fused(*spec as usize, cx, fregs, fscratch) },
+        Instr::Fused { spec } => unsafe { exec_fused(*spec as usize, cx, fscratch) },
         Instr::DyWrite { write } => {
             let w = &prog.tables.dy_writes[*write as usize];
             // Its fused group already stored the slot into `dy`.
@@ -2710,4 +2698,17 @@ unsafe fn run_split_share(op: &SplitOp, w: usize, ways: usize) {
             })
         },
     }
+}
+
+/// The slab elements `prog`'s [`Instr::ConstArray`]s fill: what a new
+/// batched frame copies from frame 0 besides its own values.
+#[cfg(test)]
+fn const_slab_elems(prog: &TapeProgram) -> usize {
+    prog.instrs
+        .iter()
+        .filter_map(|ins| match ins {
+            Instr::ConstArray { out, .. } => Some(prog.tables.slots[*out as usize].elems()),
+            _ => None,
+        })
+        .sum()
 }

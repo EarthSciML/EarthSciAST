@@ -195,6 +195,7 @@ pub(super) fn resolve_scalar(op: &Operand, env: &Env, slab: Slab) -> f64 {
             debug_assert!(sv.shape.is_empty(), "scalar read of array state");
             env.state[sv.flat_offset]
         }
+        Operand::Const(_) => unreachable!("a constant table is never a scalar"),
     }
 }
 
@@ -240,6 +241,18 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
                 }
             }
         }
+        Operand::Const(d) => {
+            let cd = &env.prog.tables.const_data[*d as usize];
+            Rv::V {
+                ptr: cd.values.as_ptr(),
+                strides: if cd.shape[..] == *shape {
+                    env.prep.const_rm[*d as usize].clone()
+                } else {
+                    // A narrow payload (`tape::narrow`), as for a slot.
+                    bcast_strides(&cd.shape, shape)
+                },
+            }
+        }
     }
 }
 
@@ -275,6 +288,10 @@ pub(super) fn src_base<'a>(src: &SrcRef, env: &'a Env, slab: Slab) -> (*const f6
             state_ptr(env, *ix),
             &env.prog.state_vars[*ix as usize].shape[..],
         ),
+        SrcRef::Const(d) => {
+            let cd = &env.prog.tables.const_data[*d as usize];
+            (cd.values.as_ptr(), &cd.shape[..])
+        }
     }
 }
 
@@ -295,6 +312,14 @@ pub(super) fn resolve_src<'a>(src: &SrcRef, env: &Env<'a>, slab: Slab) -> SrcVie
                 ptr: state_ptr(env, *ix),
                 shape: &sv.shape,
                 strides: &env.prep.state_rm[*ix as usize],
+            }
+        }
+        SrcRef::Const(d) => {
+            let cd = &env.prog.tables.const_data[*d as usize];
+            SrcView {
+                ptr: cd.values.as_ptr(),
+                shape: &cd.shape,
+                strides: &env.prep.const_rm[*d as usize],
             }
         }
     }

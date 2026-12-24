@@ -81,12 +81,15 @@ mod plan;
 mod pool;
 mod probe;
 pub(crate) use probe::SelectProbe;
+mod regfile;
 mod resolve;
 mod rows;
 #[cfg(test)]
 pub(super) use rows::{RowStats, force_rows, take_row_stats};
 #[cfg(test)]
 mod simd_tests;
+
+pub(super) use fused::FCHUNK;
 
 // Re-exported at the `exec` boundary for the test-only reference executor
 // (`super::refexec`), which shares the micro-op scalar semantics so the two
@@ -97,7 +100,6 @@ pub(super) use fused::eval_micro_op;
 pub(super) use fused::fold_fused_op;
 
 use super::kept_reach::RefreshTarget;
-pub(super) use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
 #[cfg(not(target_arch = "wasm32"))]
@@ -303,9 +305,6 @@ pub(crate) struct TapeExec {
 /// One thread's mutable scratch for straight-line instructions (see
 /// [`interp::exec_straight`]): the calling thread's lives in [`TapeExec`].
 pub(super) struct Scratch {
-    /// Step 4: chunk register file for fused groups
-    /// (`max n_regs over specs × FCHUNK` doubles, recycled across groups).
-    fregs: Vec<f64>,
     /// A fused group's resolved operands, sized for the largest group so a
     /// call never allocates.
     fscratch: fused::FusedScratch,
@@ -327,6 +326,8 @@ pub(super) struct FuncFrames {
     pub(super) ctx: Box<TapeCtx>,
     /// The slab length of one frame.
     pub(super) frame_len: usize,
+    #[cfg(test)]
+    pub(super) measured_slab: Option<MeasuredSlab>,
     /// The frames the slab holds.
     pub(super) cap: usize,
     /// Whether the CONST section has run. A function's CONST section reads
@@ -417,16 +418,22 @@ unsafe impl Send for FrameArgs {}
 
 impl FuncFrames {
     pub(super) fn new(prog: &Arc<TapeProgram>) -> Self {
-        #[cfg(test)]
-        FRAME_CREATIONS.with(|count| count.set(count.get() + 1));
         let by_instr = frames_by_instr(prog);
         // How wide an execution of the body splits is its caller's choice,
         // made for each execution ([`interp::exec_calls`]).
         let ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
         let frame_len = ctx.exec.slab.len();
+        #[cfg(test)]
+        let measured_slab = frame_measurement().map(|counts| {
+            let mut slab = MeasuredSlab { counts, elems: 0 };
+            slab.resize(ctx.exec.slab.capacity());
+            slab
+        });
         FuncFrames {
             ctx,
             frame_len,
+            #[cfg(test)]
+            measured_slab,
             cap: 1,
             primed: false,
             args: FrameArgs::default(),
@@ -450,14 +457,115 @@ impl FuncFrames {
     }
 }
 
+// A test opts into slab accounting. Frames carry their counter with them
+// because execution contexts can be created by a worker and dropped by its caller.
 #[cfg(test)]
-thread_local! {
-    static FRAME_CREATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+#[derive(Default)]
+pub(super) struct FrameMeasurement {
+    live: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    /// Constant-table elements copied into slabs: by [`Instr::ConstArray`]
+    /// and by a new batched frame copying frame 0's constants.
+    const_copied: std::sync::atomic::AtomicUsize,
+    segment_probes: std::sync::atomic::AtomicUsize,
+    gathered_at_build: std::sync::atomic::AtomicUsize,
+}
+
+/// Count `elems` constant-table elements copied into a slab, when a test
+/// measures them ([`measure_frames`]).
+#[cfg(test)]
+pub(super) fn note_const_copied(elems: usize) {
+    if let Some(m) = frame_measurement() {
+        m.const_copied
+            .fetch_add(elems, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// What [`measure_frames`] measured.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct FrameStats {
+    /// The most execution-context slab elements live at once.
+    pub(super) peak: usize,
+    /// Those still live at the end.
+    pub(super) live: usize,
+    /// Constant-table elements copied into slabs.
+    pub(super) const_copied: usize,
+    /// Elements materialized by constant gather folding.
+    pub(super) gathered_at_build: usize,
+    pub(super) segment_probes: usize,
+}
+
+/// Run `f`, measuring execution-context slab space and constant copies
+/// on this thread.
+#[cfg(test)]
+pub(super) fn measure_frames<T>(f: impl FnOnce() -> T) -> (T, FrameStats) {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let counts = Arc::new(FrameMeasurement::default());
+    let result = with_frame_measurement(Some(Arc::clone(&counts)), f);
+    let stats = FrameStats {
+        peak: counts.peak.load(Relaxed),
+        live: counts.live.load(Relaxed),
+        const_copied: counts.const_copied.load(Relaxed),
+        segment_probes: counts.segment_probes.load(Relaxed),
+        gathered_at_build: counts.gathered_at_build.load(Relaxed),
+    };
+    (result, stats)
 }
 
 #[cfg(test)]
-pub(super) fn take_frame_creations() -> usize {
-    FRAME_CREATIONS.with(|count| count.replace(0))
+thread_local! {
+    static FRAME_MEASUREMENT: std::cell::RefCell<Option<Arc<FrameMeasurement>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn frame_measurement() -> Option<Arc<FrameMeasurement>> {
+    FRAME_MEASUREMENT.with(|slot| slot.borrow().clone())
+}
+
+#[cfg(test)]
+pub(super) fn with_frame_measurement<T>(
+    measurement: Option<Arc<FrameMeasurement>>,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Arc<FrameMeasurement>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FRAME_MEASUREMENT.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(FRAME_MEASUREMENT.with(|slot| slot.replace(measurement)));
+    f()
+}
+
+#[cfg(test)]
+pub(super) struct MeasuredSlab {
+    counts: Arc<FrameMeasurement>,
+    elems: usize,
+}
+
+#[cfg(test)]
+impl MeasuredSlab {
+    pub(super) fn resize(&mut self, elems: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let added = elems - self.elems;
+        let live = self.counts.live.fetch_add(added, Relaxed) + added;
+        self.counts.peak.fetch_max(live, Relaxed);
+        self.elems = elems;
+    }
+}
+
+#[cfg(test)]
+impl Drop for MeasuredSlab {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let live = self.counts.live.fetch_sub(self.elems, Relaxed);
+        assert!(live >= self.elems);
+    }
 }
 
 /// Whether the function body can run one instruction at a time across frames.
@@ -489,12 +597,6 @@ impl TapeExec {
         let slab = vec![0.0f64; prog.slab.total_elems];
         let obs: ArrMap = ArrMap::default();
         let parked = vec![true; prog.exports.len()];
-        let max_fregs = prog
-            .fused
-            .iter()
-            .map(|f| f.n_regs as usize + f.n_load_regs as usize)
-            .max()
-            .unwrap_or(0);
         let idx_tables = fused::index_tables_for(prog);
         if let Some(reach) = &prog.kept_reach {
             reach.refresh_by_slot.get_or_init(|| {
@@ -512,7 +614,7 @@ impl TapeExec {
                 #[cfg(not(target_arch = "wasm32"))]
                 for ch in &prog.prepared().seg_chains {
                     if let Some(plan) = ch.compact {
-                        for slot in std::iter::once(plan.mask).chain(plan.w) {
+                        for slot in std::iter::once(plan.mask).chain(plan.w_slot()) {
                             by_slot
                                 .entry(slot)
                                 .or_default()
@@ -536,7 +638,6 @@ impl TapeExec {
             primed_forcing_epoch: 0,
             reach: Default::default(),
             scratch: Scratch {
-                fregs: vec![0.0f64; max_fregs * FCHUNK],
                 fscratch: fused::FusedScratch::for_program(prog),
                 #[cfg(not(target_arch = "wasm32"))]
                 asm_parts: Vec::new(),
@@ -1164,7 +1265,7 @@ fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec, refresh: PrimedRefresh
     #[cfg(not(target_arch = "wasm32"))]
     for ch in &prog.prepared().seg_chains {
         if let Some(plan) = ch.compact
-            && (wrote(plan.mask) || plan.w.is_some_and(wrote))
+            && (wrote(plan.mask) || plan.w_slot().is_some_and(wrote))
         {
             // SAFETY: as above.
             unsafe { chain::refill_compact(ch.id, &mut exec.chain_scratch, prog, slab) };
@@ -1458,4 +1559,104 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         prime_end + prog.n_rhs as usize
     };
     run_continuous(&env, prime_end..end, exec, dy);
+}
+
+#[cfg(test)]
+fn note_segment_probes(count: usize) {
+    if let Some(m) = frame_measurement() {
+        m.segment_probes
+            .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Plans in output-to-source order. Trace only the requested elements
+/// through intermediate boxes, which may be much larger than either end.
+pub(super) fn gather_values(plans: &[&GatherPlan], src: &[f64]) -> Vec<f64> {
+    let plan = plans[0];
+    let src_shape = &plans.last().unwrap().src_shape;
+    assert_eq!(src.len(), src_shape.iter().product::<usize>());
+    let size = plan.shape.iter().product::<usize>();
+    #[cfg(test)]
+    if let Some(m) = frame_measurement() {
+        m.gathered_at_build
+            .fetch_add(size, std::sync::atomic::Ordering::Relaxed);
+    }
+    if plans.len() > 1 {
+        let steps: Vec<_> = plans
+            .iter()
+            .map(|p| {
+                let (base, strides) =
+                    kernels::gather_strides(p, &resolve::rm_strides(&p.src_shape));
+                // Index fragmented axes once, never the Cartesian product.
+                // For sparse reads, keep searching if all searches together
+                // cost at most one pass over the axis.
+                let axes: Vec<_> = p
+                    .segs
+                    .iter()
+                    .zip(&p.shape)
+                    .map(|(segs, &n)| {
+                        if segs.len() <= 2 || size <= n / segs.len().ilog2() as usize {
+                            return None;
+                        }
+                        let mut coords = vec![usize::MAX; n];
+                        #[cfg(test)]
+                        note_segment_probes(n);
+                        for &(o, len, s) in segs {
+                            #[cfg(test)]
+                            note_segment_probes(1 + len);
+                            for (j, coord) in coords[o..o + len].iter_mut().enumerate() {
+                                *coord = s + j;
+                            }
+                        }
+                        Some(coords)
+                    })
+                    .collect();
+                (base, strides, axes)
+            })
+            .collect();
+        return (0..size)
+            .map(|mut index| {
+                for (p, (base, strides, axes)) in plans.iter().zip(&steps) {
+                    let mut offset = *base;
+                    for d in (0..p.shape.len()).rev() {
+                        let i = index % p.shape[d];
+                        index /= p.shape[d];
+                        let coord = if let Some(coords) = &axes[d] {
+                            #[cfg(test)]
+                            note_segment_probes(1);
+                            if coords[i] == usize::MAX {
+                                return 0.0; // uncovered ghost
+                            }
+                            coords[i]
+                        } else {
+                            let segs = &p.segs[d];
+                            let at = segs.partition_point(|&(o, len, _)| {
+                                #[cfg(test)]
+                                note_segment_probes(1);
+                                o + len <= i
+                            });
+                            let Some(&(o, _, s)) = segs.get(at).filter(|&&(o, _, _)| o <= i) else {
+                                return 0.0; // uncovered ghost
+                            };
+                            s + (i - o)
+                        };
+                        offset += coord as i64 * strides[d];
+                    }
+                    index = offset as usize;
+                }
+                src[index]
+            })
+            .collect();
+    }
+    let mut out = vec![0.0; size];
+    let strides = resolve::rm_strides(src_shape);
+    let sv = resolve::SrcView {
+        ptr: src.as_ptr(),
+        shape: src_shape,
+        strides: &strides,
+    };
+    // SAFETY: `src` holds the plan's whole source box and `out` its output
+    // box.
+    unsafe { kernels::exec_gather(plan, &sv, out.as_mut_ptr(), false) };
+    out
 }

@@ -411,6 +411,8 @@ impl GBuilder {
                     None
                 }
             }
+            Operand::Const(d) => (prog.tables.const_data[*d as usize].shape == self.shape)
+                .then(|| self.aligned(SrcRef::Const(*d))),
         }
     }
 
@@ -509,7 +511,7 @@ impl GBuilder {
         prog: &TapeProgram,
     ) -> bool {
         let resolved = match idx {
-            Operand::Slot(_) | Operand::State(_) => self.resolve(idx, prog),
+            Operand::Slot(_) | Operand::State(_) | Operand::Const(_) => self.resolve(idx, prog),
             _ => None,
         };
         // A subscript the group computes itself: read through a `Load`
@@ -2003,12 +2005,15 @@ pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
         let fs = &mut prog.fused[*spec as usize];
         let n_elems = fs.n_elems();
         for inp in &mut fs.inputs {
-            let SrcRef::Slot(s) = inp.src else {
-                continue;
+            // A constant payload never changes: primed like a setup slot.
+            let ready = match inp.src {
+                SrcRef::Slot(s) => primed[s as usize],
+                SrcRef::Const(_) => true,
+                SrcRef::State(_) => false,
             };
             if let Some(g) = inp.gather.as_deref_mut()
                 && g.whole
-                && primed[s as usize]
+                && ready
                 && n_elems <= remaining
                 && !g.invariant
             {
@@ -2908,6 +2913,7 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
                     let d = &prog.tables.slots[*s as usize];
                     d.scalar || d.shape == out_desc.shape
                 }
+                Operand::Const(d) => prog.tables.const_data[*d as usize].shape == out_desc.shape,
                 _ => true,
             };
             if let Some(fold) = folded_index_of(spec_ref)

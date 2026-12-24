@@ -630,8 +630,7 @@ compiled or refused), the rest move work between equivalent forms.
 | `contraction_loop_min` | `ESS_CONTRACTION_LOOP_MIN` | 8 | reduction length at and above which a scalar reduction loops at run time instead of unrolling |
 | `array_contraction_min` | `ESS_ARRAY_CONTRACTION_MIN` | 1024 | reduction length at and above which an out-of-place array einsum takes the whole-array contraction nest |
 | `fn_node_cap` | `ESS_CODEGEN_FN_NODE_CAP` | 20,000 | emitted nodes per generated sub-function before a body is split; 0 never splits |
-| `split_transport` | `ESS_CODEGEN_SPLIT_TRANSPORT` | `""` | `"value"` or `"definition"` forces how split sub-functions are carried; empty decides by size |
-| `by_value_min_nodes` | (`_CG_BY_VALUE_MIN_NODES[]`) | 100,000 | function size above which split sub-functions are carried by value |
+| `split_transport` | `ESS_CODEGEN_SPLIT_TRANSPORT` | `""` | `"definition"` keeps split sub-functions as inner definitions where the Julia version supports them; any other value carries them by value |
 | `thread_min_work` | `ESS_THREADS_MIN_WORK` | 6,000 | least node evaluations per chunk of a threaded section |
 
 A non-numeric value falls back to the default; the two contraction floors
@@ -643,7 +642,6 @@ struct _Tuning
     array_contraction_min::Int
     fn_node_cap::Int
     split_transport::String
-    by_value_min_nodes::Int
     thread_min_work::Int
 end
 
@@ -660,7 +658,6 @@ _tuning_from_env() = _Tuning(
     _env_floor("ESS_ARRAY_CONTRACTION_MIN", 1024),
     _env_int("ESS_CODEGEN_FN_NODE_CAP", 20_000),
     get(ENV, "ESS_CODEGEN_SPLIT_TRANSPORT", ""),
-    _CG_BY_VALUE_MIN_NODES[],
     _env_int("ESS_THREADS_MIN_WORK", _THREAD_MIN_WORK_DEFAULT),
 )
 

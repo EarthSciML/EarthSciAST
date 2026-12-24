@@ -796,6 +796,7 @@ impl Counter<'_, '_> {
             Operand::Time => CondDepends::State,
             Operand::State(i) => self.state_dep(*i),
             Operand::Slot(s) => self.deps.get(*s as usize).copied().unwrap_or_default(),
+            Operand::Const(_) => CondDepends::Constant,
         }
     }
 
@@ -803,6 +804,7 @@ impl Counter<'_, '_> {
         match s {
             SrcRef::Slot(s) => self.operand_dep(&Operand::Slot(*s)),
             SrcRef::State(i) => self.state_dep(*i),
+            SrcRef::Const(_) => CondDepends::Constant,
         }
     }
 
@@ -910,7 +912,7 @@ impl Counter<'_, '_> {
     fn src(&self, s: &SrcRef) -> SmallVec<[u32; 1]> {
         match s {
             SrcRef::Slot(s) => self.slot(*s),
-            SrcRef::State(_) => SmallVec::new(),
+            SrcRef::State(_) | SrcRef::Const(_) => SmallVec::new(),
         }
     }
 
