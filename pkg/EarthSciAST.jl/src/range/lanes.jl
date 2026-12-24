@@ -217,8 +217,6 @@ mutable struct _LaneSpec <: _RangeSpec
     frame::Union{Nothing, _LaneFrame}
     # Variables declared without a shape, before the program's shape promotion.
     unshaped::Set{String}
-    # Mixed producers and their elementwise dependents stay demand-driven.
-    inline_observed::Set{String}
     # The active lanes of a call (`_lane_geometry!`): the slot layouts of the
     # sections being emitted that run on every call, innermost last (empty
     # outside them, where nothing follows the active lanes); the lane of each
@@ -235,7 +233,7 @@ end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
-    args..., Set{String}(), Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
+    args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch()
 )
 
@@ -2495,6 +2493,9 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     arrayvars = Set{String}(keys(shapes))
     # Anonymous axes align positionally across elementwise operands.
     anonymous = Dict{Tuple{Int, Int}, String}()
+    # The positions of a shaped observed's axes that come from inline ranges.
+    # Their index-set names are the pass's choice, not the document's.
+    inline = Dict{String, Set{Int}}()
     for n in order
         haskey(axes, n) && continue
         r = _range_faq_output_sets(
@@ -2506,9 +2507,21 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
             rhs = model.equations[defs[n]].rhs
             refs = _referenced_var_names(rhs)
             any(r -> haskey(found, r), refs) || continue
-            r = _range_lift_downstream(rhs, shapes, arrayvars)
+            aligned = _range_align_inline_axes(spec, refs, shapes, inline, extent)
+            r = _range_lift_downstream(rhs, aligned, arrayvars)
             r === nothing && continue
-            any(in(spec.inline_observed), refs) && push!(spec.inline_observed, n)
+            inline[n] = Set{Int}(
+                d for (d, s) in enumerate(r[1]) if !(s in spec.sets) && all(refs) do ref
+                        sh = get(aligned, ref, nothing)
+                        sh === nothing || length(sh) != length(r[1]) || d in get(inline, ref, ())
+                end
+            )
+        else
+            rd = _ranges_dict(model.equations[defs[n]].rhs)
+            inline[n] = Set{Int}(
+                d for (d, o) in enumerate(_output_idx_strings(r[2]))
+                    if _lane_range_set(rd[o]) === nothing && !(r[1][d] in spec.sets)
+            )
         end
         axes[n] = shapes[n] = r[1]
         push!(arrayvars, n)
@@ -2523,6 +2536,31 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         eqs[defs[n]] = Equation(eq.lhs, F; _comment = eq._comment)
     end
     return reconstruct(model; variables = vars, equations = eqs)
+end
+
+# `shapes` with the inline axes of the operands `refs` named alike: elementwise
+# operands align by position, so an inline axis takes the name another operand
+# has there for the same extent, that of a declared axis first. Never a lane
+# set's name, nor one the operand already has: either would tie the axis to
+# another one.
+function _range_align_inline_axes(spec::_LaneSpec, refs, shapes, inline, extent)
+    names = sort!(String[r for r in refs if haskey(shapes, r)])
+    any(r -> !isempty(get(inline, r, ())), names) || return shapes
+    chosen = Dict{Tuple{Int, Int, Int}, String}()
+    for fixed in (true, false), r in names, (d, s) in enumerate(shapes[r])
+        fixed == (d in get(inline, r, ())) && continue
+        s in spec.sets && continue
+        n = extent(s)
+        n === nothing || get!(chosen, (length(shapes[r]), d, n), s)
+    end
+    out = copy(shapes)
+    for r in names, d in get(inline, r, ())
+        s = get(chosen, (length(out[r]), d, extent(out[r][d])), out[r][d])
+        s in out[r] && continue
+        out[r] = copy(out[r])
+        out[r][d] = s
+    end
+    return out
 end
 
 # The shape and lifted definition of the unshaped observed `n` whose
@@ -2611,7 +2649,6 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted, n
         end
     end
     any(s -> haskey(spec.ext, s), sets) || return nothing
-    mixed && push!(spec.inline_observed, name)
     return sets, reconstruct(F; ranges = newr)
 end
 
