@@ -1979,6 +1979,7 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	for p, keys := range authoredOrders {
 		orders[p] = keys
 	}
+	authored := authoredTemplateNames(view, orders)
 	// esm-spec §9.7.10 form B: fold any coupling-entry injection into the target
 	// components' own `operator_imports` BEFORE resolution, so the
 	// ordinary import resolver + §9.6.3 fixpoint lower the target under the
@@ -2011,7 +2012,7 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	if authoredOrders != nil {
 		authoredOrders["/index_sets"] = orders["/index_sets"]
 	}
-	componentTemplates := captureComponentTemplates(view, orders, jsonStr)
+	componentTemplates := captureComponentTemplates(view, orders, authored)
 	loweredUnits := captureLoweredUnitEquations(view)
 	// Expand-at-build (§9.6.4 rule 2 / RFC §7.7): the raw §9.7 pipeline emits the
 	// Option-A image (references replaced by their expansion, registries
@@ -2031,18 +2032,14 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 // captureComponentTemplates snapshots every component's `operators`
 // block, keyed "<section>.<component>", in the DOCUMENT order the components
 // are declared in, each block as emit materializes it (esm-spec §9.6.4 rule 5,
-// materializeComponentBlock): the entries authored in `source` first, in
+// materializeComponentBlock): the entries `authored` names first, in
 // authored order, then the closure of the component's surviving references,
 // sorted — the typed load path's registry, as the Julia
 // `_materialize_components!` gives it. Components with an empty block are
 // omitted, so the common document yields an empty map and flatten's registry
 // merge is a no-op.
-func captureComponentTemplates(view map[string]any, orders map[string][]string, source string) map[string]*orderedMap {
+func captureComponentTemplates(view map[string]any, orders, authored map[string][]string) map[string]*orderedMap {
 	out := map[string]*orderedMap{}
-	var authored map[string][]string
-	if origView, err := decodeJSONView([]byte(source)); err == nil {
-		authored = authoredTemplateNames(origView, extractTemplateOrders(source))
-	}
 	received := receivedTransformRefs(view)
 	for _, kind := range templateComponentKinds {
 		comps, ok := view[kind].(map[string]any)
