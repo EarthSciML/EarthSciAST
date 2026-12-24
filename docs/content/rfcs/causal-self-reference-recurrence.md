@@ -162,7 +162,9 @@ A recurrence definition of `V` over cell frame `(k₁ … k_r)` with ranges
    there is a single **recurrence axis** `d`, the same for every self-read: at
    position `d` the lag is admitted by §2.1, and at every other position
    `e ≠ d` the lag is exactly zero.
-3. `R_d` is a static, ascending, unit-step integer interval. (A ragged or derived
+3. `R_d` is a static, ascending, unit-step integer interval that starts at 1, so that
+   `k_d` is the position being written, and every other output index declares a range
+   too. (A ragged or derived
    axis has no total order to fold along, and a non-unit step would make "the
    previous position" ambiguous.)
 4. `V` is not read bare anywhere in the RHS — only through `index`. A bare read
@@ -187,7 +189,7 @@ recurrence group, by the same argument and with the same gating.
 | Self-reads on two different axes, or two self-reads disagreeing on the axis | `recurrence_not_wellfounded` |
 | A non-identity index at a non-recurrence axis (`index(V, k−1, j+1)`) | `recurrence_not_wellfounded` |
 | Bare `V` in its own RHS | `recurrence_not_wellfounded` |
-| Recurrence axis is ragged, derived, or non-unit-step | `recurrence_not_wellfounded` |
+| Recurrence axis is ragged, derived, non-unit-step, or does not start at 1; an output index has no declared range | `recurrence_not_wellfounded` |
 | Self-read reached only through a construct that cannot be sequenced cell by cell — a `makearray` region value, a `reshape`/`transpose`/`concat` operand, an `apply_expression_template` target | `recurrence_unsupported_form` |
 | RHS is not an `aggregate` over `V`'s axes, or its output ranges are not statically resolvable | `recurrence_unsupported_form` |
 

@@ -22,6 +22,7 @@
 //! model only ever sees fully resolved input.
 
 use crate::diagnostic::{DiagnosticError, codes, err};
+use crate::json_visit::pointer_token;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -257,6 +258,7 @@ fn merge_subsystem_index_sets(
         // Two IDENTICAL declarations, one folded and one not, are otherwise a
         // `subsystem_index_set_conflict` — issue #198.
         let owned = crate::template_imports::fold_mount_contribution(raw, env);
+        crate::lower_expression_templates::reject_negative_index_set_size(n, &owned)?;
         let decl = &owned;
         if let Some(existing) = registry.get(n) {
             if !index_set_decls_equal(existing, decl) {
@@ -1760,7 +1762,11 @@ pub fn mount_edge_errors(document: &Value, base_dir: &Path) -> Vec<crate::Struct
                     .and_then(|(located, doc)| single_system_block(&doc, &located.identity));
                 if let Err(e) = outcome {
                     out.push(finding(
-                        format!("/{container}/{sys_name}/subsystems/{sub_name}"),
+                        format!(
+                            "/{container}/{}/subsystems/{}",
+                            pointer_token(sys_name),
+                            pointer_token(sub_name)
+                        ),
                         e,
                         serde_json::json!({
                             "ref": ref_str,

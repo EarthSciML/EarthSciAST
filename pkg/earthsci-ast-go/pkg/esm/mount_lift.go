@@ -82,7 +82,7 @@ func validateMountLiftAxes(view map[string]any) error {
 		subs, _ := system["subsystems"].(map[string]any)
 		for _, name := range sortedKeys(subs) {
 			sub, _ := subs[name].(map[string]any)
-			if err := walk(sub, path+"/subsystems/"+name); err != nil {
+			if err := walk(sub, path+"/subsystems/"+escapeJSONPointerSegment(name)); err != nil {
 				return err
 			}
 		}

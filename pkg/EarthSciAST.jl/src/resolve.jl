@@ -53,6 +53,7 @@ end
 const _NAME_RULE_SECTIONS = Dict(
     ERROR_CODES.UNRESOLVED_SCOPED_REF => "§4.6",
     ERROR_CODES.UNDEFINED_VARIABLE => "§4.6",
+    ERROR_CODES.UNDEFINED_PARAMETER => "§4.9.5",
     ERROR_CODES.DOTTED_DECLARATION_KEY => "§4.9.1.3",
     ERROR_CODES.DUPLICATE_COMPONENT_KEY => "§4.9.1.4",
     ERROR_CODES.DOTTED_INDEPENDENT_VARIABLE => "§4.9.1.5",
@@ -93,7 +94,7 @@ function _reject_ic_in_reaction_system(raw_data)
                         "equations field and hosts no ic equations (ICs are model-hosted: " *
                         "species.default, or a scoped-reference ic equation in a model, spec §11.4.1)";
                     code = ERROR_CODES.IC_IN_REACTION_SYSTEM,
-                    path = "/reaction_systems/$(rs_name)/constraint_equations/$(i - 1)",
+                    path = _pointer("", "reaction_systems", String(rs_name), "constraint_equations", i),
                     details = Dict{String, Any}(
                         "system" => String(rs_name),
                         "species" => species,

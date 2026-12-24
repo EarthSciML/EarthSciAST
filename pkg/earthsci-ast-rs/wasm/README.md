@@ -12,10 +12,15 @@ be a dependency cycle.
 ## Build
 
 ```bash
-RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+RUSTFLAGS='--cfg getrandom_backend="wasm_js" -C target-feature=+simd128' \
   wasm-pack build pkg/earthsci-ast-rs/wasm --release --target web \
   --out-dir out --out-name earthsci_ast --no-pack
 ```
+
+`simd128` builds with WebAssembly's 128-bit vectors. Leave the flag out (or run
+`scripts/build-docs-wasm.sh` with `WASM_SIMD=0`) to build without them. Either
+module needs a host with WebAssembly SIMD, because dependencies hold vector
+code of their own.
 
 Test (from `pkg/earthsci-ast-rs`, whose `.cargo/config.toml` names the test
 runner, with `wasm-bindgen-cli` at the version `wasm/Cargo.lock` resolves).
@@ -23,7 +28,7 @@ The crate is a workspace of its own, not a member of the library's, so it is
 named by its manifest:
 
 ```bash
-RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+RUSTFLAGS='--cfg getrandom_backend="wasm_js" -C target-feature=+simd128' \
   cargo test --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --test integrator
 ```
 

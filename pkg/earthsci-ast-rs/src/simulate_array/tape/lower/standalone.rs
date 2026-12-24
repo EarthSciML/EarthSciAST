@@ -212,7 +212,7 @@ impl TapeBuilder<'_> {
     /// under. The head is ahead of every reader, and a jump's targets are
     /// relative, so prepending moves none of them. A slot nothing reads
     /// costs nothing: no instruction, no payload, and no slab storage.
-    fn materialize_deferred(&mut self) {
+    pub(super) fn materialize_deferred(&mut self) {
         let mut deferred: Vec<SlotId> = self
             .known
             .iter()

@@ -330,3 +330,41 @@ _oc_param() = ESM_OC.ModelVariable(ESM_OC.ParameterVariable; units = "1", defaul
         @test "observed_cycle" in codes
     end
 end
+
+@testset "Dependency collection scales with distinct operands" begin
+    function sum_dependencies(n)
+        rhs = foldl((a, b) -> _op("+", a, b), (_v("v$i") for i in 1:n))
+        collect_names = ESM_OC._observed_dependency_names
+        @test length(collect_names(rhs)) == n
+        return @allocated collect_names(rhs)
+    end
+    small = sum_dependencies(256)
+    @test sum_dependencies(1024) < 8 * small
+end
+
+@testset "Dependency collection visits a shared subtree once" begin
+    # Each level uses the one below under two sets of loop symbols, so its leaf
+    # stands under 2^40 distinct ones. Every one of them binds `c`.
+    over(k, body) = ESM_OC.OpExpr(
+        "faq", ESM_OC.ASTExpr[];
+        output_idx = Any[], ranges = Dict{String, Any}(k => [1, 2], "c" => [1, 2]), expr_body = body
+    )
+    rhs = _op("+", _v("a"), _v("c"))
+    for n in 1:40
+        rhs = _op("+", over("a$n", rhs), over("b$n", rhs))
+    end
+    @test ESM_OC._observed_dependency_names(rhs) == Set(["a"])
+    @test ESM_OC._observed_dependency_names(_op("+", rhs, _v("c"))) == Set(["a", "c"])
+end
+
+@testset "Repeated references to a wide sum merge its names once" begin
+    names = ["x$i" for i in 1:2048]
+    wide = ESM_OC.OpExpr("+", ESM_OC.ASTExpr[_v(n) for n in names])
+    repeated(n) = ESM_OC.OpExpr("+", fill!(Vector{ESM_OC.ASTExpr}(undef, n), wide))
+    few, many = repeated(8), repeated(1024)
+    deps = ESM_OC._observed_dependency_names
+    @test deps(few) == deps(many) == Set(names)
+    # With fixed width, 128 times as many edges should only add cheap visits.
+    fastest(expr) = minimum((@elapsed deps(expr)) for _ in 1:5)
+    @test fastest(many) < 10 * fastest(few)
+end

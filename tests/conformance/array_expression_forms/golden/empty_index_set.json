@@ -1,0 +1,37 @@
+{
+  "fixture": "empty_index_set",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "empty_axis",
+      "assertion_idx": 1,
+      "variable": "count",
+      "actual": 0.0
+    },
+    {
+      "test_id": "empty_axis",
+      "assertion_idx": 2,
+      "variable": "prod",
+      "actual": 1.0
+    },
+    {
+      "test_id": "empty_axis",
+      "assertion_idx": 3,
+      "variable": "row",
+      "actual": 0.0
+    },
+    {
+      "test_id": "empty_axis",
+      "assertion_idx": 4,
+      "variable": "v",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "empty_axis",
+      "assertion_idx": 5,
+      "variable": "x",
+      "actual": 10.99999999999999
+    }
+  ]
+}

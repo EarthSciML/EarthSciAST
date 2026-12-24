@@ -19,6 +19,16 @@ _num(x) = ESM2.NumExpr(Float64(x))
 _op(op::AbstractString, args...; kwargs...) =
     ESM2.OpExpr(String(op), ESM2.ASTExpr[args...]; kwargs...)
 
+@testset "shape inference visits nested scalar operands once" begin
+    rc = ESM2._ResolveCtx(Dict{String, Tuple{Vector{Int}, Vector{Int}}}(), Dict{String, Int}())
+    nested(n) = foldl((x, _) -> _op("abs", x), 1:n; init = _num(1))
+    shallow, deep = nested(6), nested(12)
+    shape(x) = ESM2._remap_operand_shape(x, rc)
+    @test shape(deep) == (Int[], Int[])
+    # Doubling the depth should roughly double allocations, even without a memo.
+    @test (@allocated shape(deep)) <= 4 * (@allocated shape(shallow))
+end
+
 # Build an `index(u, idxs...)` node.
 _idx(arr::AbstractString, idxs...) =
     _op("index", _var(arr), (i isa Integer ? _num(i) : i for i in idxs)...)

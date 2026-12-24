@@ -137,6 +137,11 @@ pub(crate) enum Operand {
     /// the current state vector (origin all-1s). A 0-d state variable reads as
     /// a scalar, as the oracle's `lookup_variable` reads it.
     State(u32),
+    /// The whole immutable payload `tables.const_data[d]`, read in place
+    /// where the program holds it (origin all-1s, as a state variable's).
+    /// Never stored in a slab: every context reading it shares the one
+    /// payload ([`super::shared_consts`]).
+    Const(u32),
 }
 
 /// An array source for [`Instr::Gather`] / [`Instr::LoadElem`].
@@ -144,6 +149,8 @@ pub(crate) enum Operand {
 pub(crate) enum SrcRef {
     Slot(SlotId),
     State(u32),
+    /// As [`Operand::Const`].
+    Const(u32),
 }
 
 impl From<SrcRef> for Operand {
@@ -152,8 +159,16 @@ impl From<SrcRef> for Operand {
         match src {
             SrcRef::Slot(s) => Operand::Slot(s),
             SrcRef::State(i) => Operand::State(i),
+            SrcRef::Const(d) => Operand::Const(d),
         }
     }
+}
+
+/// One read of an instruction, as [`Instr::for_each_read_ref_mut`] visits it.
+pub(crate) enum ReadRef<'a> {
+    Op(&'a mut Operand),
+    Src(&'a mut SrcRef),
+    Raw(SlotId),
 }
 
 /// An operand by identity, for comparing and hashing values: a literal by its
@@ -165,6 +180,7 @@ pub(crate) enum OperandKey {
     Param(u32),
     Time,
     State(u32),
+    Const(u32),
 }
 
 impl Operand {
@@ -176,6 +192,7 @@ impl Operand {
             Operand::Param(p) => OperandKey::Param(p),
             Operand::Time => OperandKey::Time,
             Operand::State(i) => OperandKey::State(i),
+            Operand::Const(d) => OperandKey::Const(d),
         }
     }
 }
@@ -1034,6 +1051,142 @@ impl Instr {
             }
             Instr::Export { slot, .. } => f(slot),
             Instr::DyWrite { write } => f(&mut t.dy_writes[*write as usize].slot),
+            Instr::Fused { spec } => {
+                let fs = &mut t.fused[*spec as usize];
+                for inp in &mut fs.inputs {
+                    src(&mut inp.src, f);
+                }
+                for sc in &mut fs.scalars {
+                    op(sc, f);
+                }
+                if let Some(PreReduce { src: s, .. }) = &mut fs.pre {
+                    src(s, f);
+                }
+            }
+        }
+    }
+
+    /// Visit every read of this instruction as it is held, in
+    /// [`Instr::for_each_read`]'s order: an [`Operand`] or a [`SrcRef`]
+    /// mutably, so a pass can change what kind of value it reads, and a read
+    /// held only as a slot id ([`ReadRef::Raw`]: a segmented reduction's
+    /// source, a region's base, a lane's slot, an export, a `dy` write, a
+    /// self-read's coordinates) as that id. Unlike
+    /// [`Instr::for_each_read`], it visits every operand, slot or not.
+    pub(crate) fn for_each_read_ref_mut(
+        &mut self,
+        t: &mut SlotTablesMut,
+        mut f: impl FnMut(ReadRef<'_>),
+    ) {
+        fn op(o: &mut Operand, f: &mut impl FnMut(ReadRef<'_>)) {
+            f(ReadRef::Op(o));
+        }
+        fn src(s: &mut SrcRef, f: &mut impl FnMut(ReadRef<'_>)) {
+            f(ReadRef::Src(s));
+        }
+        let f = &mut f;
+        match self {
+            Instr::Bin { a, b, .. } => {
+                op(a, f);
+                op(b, f);
+            }
+            Instr::Un { a, .. } | Instr::Neg { a, .. } => op(a, f),
+            Instr::Select { cond, a, b, .. } => {
+                op(cond, f);
+                op(a, f);
+                op(b, f);
+            }
+            Instr::Gather { src: s, .. }
+            | Instr::LoadElem { src: s, .. }
+            | Instr::Reduce { src: s, .. }
+            | Instr::Scan { src: s, .. }
+            | Instr::TableGather { src: s, .. }
+            | Instr::Reshape { src: s, .. } => src(s, f),
+            Instr::IndexGather { src: s, idx, .. } => {
+                src(s, f);
+                op(idx, f);
+            }
+            Instr::SegReduce { src: s, mask, .. } => {
+                f(ReadRef::Raw(*s));
+                if let Some(m) = mask {
+                    f(ReadRef::Raw(*m));
+                }
+            }
+            Instr::Ramp { .. } | Instr::ConstArray { .. } | Instr::LoadForcing { .. } => {}
+            Instr::Call { call, .. } => {
+                let c = &mut t.calls[*call as usize];
+                for a in &mut c.arrays {
+                    src(a, f);
+                }
+                for sc in &mut c.scalars {
+                    op(sc, f);
+                }
+            }
+            Instr::Lanes { spec } => {
+                let ls = &mut t.lanes[*spec as usize];
+                let lanes = ls.lanes as usize;
+                for inp in ls.inputs.iter().filter(|i| i.kind == LaneKind::Slot) {
+                    for l in 0..lanes {
+                        f(ReadRef::Raw(inp.ix.at(l)));
+                    }
+                }
+                for sc in &mut ls.scalars {
+                    op(sc, f);
+                }
+            }
+            Instr::Count { axis, x, .. } => {
+                src(axis, f);
+                op(x, f);
+            }
+            Instr::Fill { v, .. } => op(v, f),
+            Instr::Copy { a, .. } => op(a, f),
+            Instr::Region { base, src: s, .. } => {
+                op(s, f);
+                f(ReadRef::Raw(*base));
+            }
+            Instr::Assemble { table, .. } => {
+                for (s, _) in &mut t.assemblies[*table as usize].parts {
+                    op(s, f);
+                }
+            }
+            Instr::DataGather { src: s, spec, .. } => {
+                src(s, f);
+                for o in &mut t.data_gathers[*spec as usize].subs {
+                    op(o, f);
+                }
+            }
+            Instr::ScalarRead { src: s, spec, .. } => {
+                src(s, f);
+                let sp = &mut t.scalar_reads[*spec as usize];
+                for o in &mut sp.subs {
+                    op(o, f);
+                }
+                if let ScalarReadKind::SelfRead { sweep } = sp.kind {
+                    for &c in &t.sweeps[sweep as usize].coords {
+                        f(ReadRef::Raw(c));
+                    }
+                }
+            }
+            Instr::JmpIfZero { cond, .. } => op(cond, f),
+            Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
+            Instr::Fault { .. } => {}
+            Instr::FaultScan { spec } => {
+                for c in &mut t.fault_scans[*spec as usize].cands {
+                    let outer = c.parents.iter_mut().flat_map(|p| &mut p.path);
+                    for pc in outer.chain(&mut c.path) {
+                        op(&mut pc.op, f);
+                    }
+                    if let FaultWhat::ConstOob { dims, .. } = &mut c.what {
+                        for od in dims {
+                            if let OobSub::Data { op: o, .. } = &mut od.sub {
+                                op(o, f);
+                            }
+                        }
+                    }
+                }
+            }
+            Instr::Export { slot, .. } => f(ReadRef::Raw(*slot)),
+            Instr::DyWrite { write } => f(ReadRef::Raw(t.dy_writes[*write as usize].slot)),
             Instr::Fused { spec } => {
                 let fs = &mut t.fused[*spec as usize];
                 for inp in &mut fs.inputs {
@@ -2218,7 +2371,7 @@ impl FusedReduce {
 
 impl FusedSpec {
     pub(crate) fn n_elems(&self) -> usize {
-        self.shape.iter().product::<usize>().max(1)
+        self.shape.iter().product::<usize>()
     }
 
     /// `(rows, row elements)` when the group holds a reverse scan and so
@@ -2297,7 +2450,7 @@ impl SlotDesc {
         if self.scalar {
             1
         } else {
-            self.shape.iter().copied().product::<usize>().max(1)
+            self.shape.iter().copied().product::<usize>()
         }
     }
 }

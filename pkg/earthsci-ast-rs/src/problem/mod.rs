@@ -1156,6 +1156,13 @@ impl EsmProblem {
         *self.inspection.borrow_mut() = BuildInspection::default();
     }
 
+    /// The coupled system the right-hand side was compiled from; `None` for a
+    /// Problem with no compiled model.
+    #[cfg(feature = "solve")]
+    pub(crate) fn flattened(&self) -> Option<&FlattenedSystem> {
+        self.program_source.as_ref().map(|source| &*source.flat)
+    }
+
     /// What this Problem's build knows of its variables by name
     /// ([`crate::simulate_array::BuiltVariables`]): the compiled model's, else,
     /// for a Problem with no compiled model, the build pipeline's. Keyed by the
@@ -2966,7 +2973,10 @@ fn refuse_structurally_unreachable(file: &EsmFile) -> Result<(), SimulateError> 
                 if matches!(&eq.lhs, crate::types::Expr::Operator(n) if n.op == "ic") {
                     return Err(refuse(
                         crate::diagnostic::codes::IC_IN_REACTION_SYSTEM,
-                        &format!("/reaction_systems/{rs_name}/constraint_equations/{i}"),
+                        &format!(
+                            "/reaction_systems/{}/constraint_equations/{i}",
+                            crate::json_visit::pointer_token(rs_name)
+                        ),
                         "ic equation not allowed in a reaction system; a reaction system \
                          hosts no ic equations (a species' initial value is its \
                          `species.default`, or a scoped-reference ic equation in a model)",
@@ -3028,10 +3038,11 @@ fn declared_name_at(pointer: &str) -> Option<String> {
     let mut parts = Vec::new();
     let mut i = 0;
     while i + 1 < segs.len() {
+        let name = crate::json_visit::unescape_pointer_token(segs[i + 1]);
         match segs[i] {
-            "models" | "reaction_systems" | "subsystems" => parts.push(segs[i + 1]),
+            "models" | "reaction_systems" | "subsystems" => parts.push(name),
             "variables" | "species" | "parameters" => {
-                parts.push(segs[i + 1]);
+                parts.push(name);
                 return Some(parts.join("."));
             }
             _ => return None,
@@ -3146,7 +3157,7 @@ fn refuse_static_unsupported_construct(
         .iter()
         .filter(|(name, _)| model_name.is_none_or(|want| want == name.as_str()))
     {
-        if let Some(refusal) = static_unsupported_construct(model) {
+        if let Some(refusal) = static_unsupported_construct(file, model) {
             return Err(refusal.into());
         }
     }
@@ -3156,6 +3167,7 @@ fn refuse_static_unsupported_construct(
 /// The first construct of `model` or its inline subsystems that
 /// [`refuse_static_unsupported_construct`] refuses, as its refusal.
 fn static_unsupported_construct(
+    file: &EsmFile,
     model: &crate::types::Model,
 ) -> Option<crate::compile_error::CompileError> {
     use crate::compile_error::ARRAY_EVALUATOR;
@@ -3166,11 +3178,8 @@ fn static_unsupported_construct(
             event.as_deref(),
         ));
     }
-    if let Some(eq) = crate::compile_error::first_implicit_equation(&model.equations) {
-        return Some(crate::compile_error::implicit_equation_refusal(
-            ARRAY_EVALUATOR,
-            eq,
-        ));
+    if let Some(refusal) = crate::compile_error::refuse_implicit_equation(model, Some(file)) {
+        return Some(refusal);
     }
     let class = crate::classification::Classification::of(model);
     if let Some(name) = class.brownian_parameters.first() {
@@ -3183,7 +3192,7 @@ fn static_unsupported_construct(
     let mut subs: Vec<(&String, &crate::types::Model)> = model.inline_subsystems().collect();
     subs.sort_by(|a, b| a.0.cmp(b.0));
     subs.into_iter()
-        .find_map(|(_, sub)| static_unsupported_construct(sub))
+        .find_map(|(_, sub)| static_unsupported_construct(file, sub))
 }
 
 /// Whether the document (or the named model within it) declares at least one
