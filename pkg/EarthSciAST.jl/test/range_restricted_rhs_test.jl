@@ -2674,6 +2674,24 @@ _rrt_layouts(n) = (
     gaps = [[(i, i)] for i in 1:2:n],
 )
 
+# Count successor probes during construction, including visits to covered cells.
+struct _RRTLinks
+    data::Vector{Int}
+    probes::Ref{Int}
+end
+Base.length(a::_RRTLinks) = length(a.data)
+Base.getindex(a::_RRTLinks, i) = (a.probes[] += 1; a.data[i])
+Base.setindex!(a::_RRTLinks, v, i) = (a.data[i] = v)
+
+@testset "lanes: nested regions skip assigned intervals during lowering" begin
+    n = 512
+    links = _RRTLinks(collect(1:(n + 1)), Ref(0))
+    owners = zeros(Int, n)
+    RRT._lane_fill_owners!(owners, links, _rrt_layouts(n).nested, [1:n], [collect(1:n)])
+    @test owners == reverse(1:n)
+    @test 0 < links.probes[] <= 16n
+end
+
 # Stepping a cell costs the same however many regions the makearray has and
 # however they overlap, and regions that write one expression with their own
 # numbers are one compiled branch.

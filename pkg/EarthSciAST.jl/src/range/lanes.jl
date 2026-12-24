@@ -3497,14 +3497,40 @@ function _lane_region_owners(bounds, coords::Vector{UnitRange{Int}})
         return unique!(sort!(at))
     end
     owners = zeros(Int, Tuple(length.(cuts)))
-    for (r, b) in enumerate(bounds)
-        box = map(b, coords, cuts) do (lo, hi), c, cut
+    _lane_fill_owners!(owners, collect(1:(length(owners) + 1)), bounds, coords, cuts)
+    return owners, cuts
+end
+
+# Visit later regions first. Along the longest axis, each assigned box links
+# to the next candidate in its line (or a shared sentinel past the table).
+# Halve paths through assigned boxes so nested regions skip covered runs.
+function _lane_fill_owners!(owners, links, bounds, coords, cuts)
+    isempty(cuts) && return fill!(owners, length(bounds))
+    d = argmax(size(owners))
+    step = stride(owners, d)
+    for r in reverse(eachindex(bounds))
+        box = map(bounds[r], coords, cuts) do (lo, hi), c, cut
             lo, hi = max(lo, first(c)), min(hi, last(c))
             return lo > hi ? (1:0) : (searchsortedlast(cut, lo):searchsortedlast(cut, hi))
         end
-        owners[box...] .= r
+        any(isempty, box) && continue
+        span = box[d]
+        box[d] = first(span):first(span)
+        for start in CartesianIndices(Tuple(box))
+            i = LinearIndices(owners)[start]
+            stop = i + (length(span) - 1) * step
+            while i <= stop
+                if links[i] == i
+                    owners[i] = r
+                    links[i] = i == stop && last(span) == size(owners, d) ? length(links) : i + step
+                else
+                    links[i] = links[links[i]]
+                end
+                i = links[i]
+            end
+        end
     end
-    return owners, cuts
+    return owners
 end
 
 # The read of the table `numbers` over the intervals `cuts` at the lane's cell.
