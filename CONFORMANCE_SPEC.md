@@ -7582,12 +7582,22 @@ by case kind, and names each binding's test file.
    its cell bitwise, through both the plain and the pre-gathered call. Negative
    control: swapping two lanes' state inputs without swapping their cells MUST
    make the comparison fail.
-5. **Selection.** The operators of a two-operator model with a coupling-entry
+5. **Element reads.** `element_reads` gives, at every cell of every output of
+   `element_reads.esm`, exactly the elements the manifest lists, through an
+   observed, a recurrence, an operator reference, the regions of a `makearray`,
+   a clamp, a wrap, a table of neighbours, a data-dependent subscript beside
+   resolvable ones, both arms of an `ifelse`, a parameter and a reduction. Where
+   the report is exact, a change of any listed element changes the output. For
+   every document of this suite, NaN in every element the report does not list
+   leaves the output's bits unchanged, and the reach of the report equals `halo`
+   wherever `halo` gives an answer. The subscript evaluations follow the lengths
+   of the axes, not the number of cells.
+6. **Selection.** The operators of a two-operator model with a coupling-entry
    term partition its terms; `|Σ_k G_k - F| <= 1e-14 · Σ_k |G_k|` elementwise.
    Each operator's `aux` variables are exactly as listed. A `writes` that omits
    a variable with kept contributions raises `range_selection_writes_incomplete`;
    a written variable whose contributions were all dropped evaluates to `0`.
-6. **Refusals.** A horizontal sum along a cut axis and a 0-d state write raise
+7. **Refusals.** A horizontal sum along a cut axis and a 0-d state write raise
    `range_global_locality`; the same sum with that axis uncut runs case 1. Every
    `range_box_invalid` shape is exercised. A lane program over a stencil raises
    `compiler_refused_rule`.

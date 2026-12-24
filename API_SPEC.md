@@ -1954,6 +1954,66 @@ tile or lane program takes the same whole-domain `ForcingSet` as the program it
 was derived from. A forcing reach report and windowed forcing sets are not
 specified.
 
+##### Element reads (normative)
+
+`element_reads(op)` (Rust `RhsProgram::element_reads`) reports which elements
+of each state and of each array parameter an element of the right-hand side
+reads. An output element *reads* an element of an input when its value may
+depend on it. Both arms of an `ifelse` count, whichever is taken.
+
+The report is a list of reads. Each names an output (a variable the program
+writes), the index ranges of its elements the read applies at, the variable
+read and its kind (state or parameter), and for each axis of that variable one
+of:
+
+- **Runs**: a function of one output index. A run `lo..hi` reads, for each
+  output index in it, that index plus an offset, or one fixed element. Runs may
+  overlap, and an output index then reads one element per run that holds it.
+- **Fixed**: the same ranges for every output index.
+- **Every**: every element of the axis, because the subscript is not resolved
+  when the program is built.
+
+An output element reads the product of what the axes give at its indices, and
+the union over the reads of its output.
+
+1. **Never fewer.** An element the report does not list never matters:
+   replacing it by NaN leaves every bit of the output element unchanged.
+2. **Never refused.** The report raises for no rule. An unresolved subscript
+   makes `Every` of its own axis of its own variable and says nothing about any
+   other axis or variable, so a data-dependent subscript hides no resolvable one
+   beside it.
+3. **Resolved subscripts.** A subscript is resolved when it is integer
+   arithmetic (the subscript operators of esm-spec §4.3) over literals, index
+   symbols and gathers from `const` arrays, and at most one of its symbols
+   follows an output index. A clamp (`min(i + 1, N)`), a wrap written out and a
+   table of neighbours with no pattern are resolved. A subscript that reads a
+   state, an observed or a parameter is not, the value of a scalar parameter
+   included.
+4. **Composition.** A read of an observed is reported as the reads its
+   definition makes, composed as in the halo report. Observeds are never named.
+   A causal recurrence reads every index along the axis it runs on. Operator
+   references are read through their definitions and never expanded.
+5. **Bounds.** A read of a state or an observed outside its extents reads
+   nothing (a zero ghost). A parameter read outside its extents follows its
+   boundary policy and is `Every` of that axis.
+6. **`exact`.** Each read says whether its elements are exactly those the
+   definition names. It is `false` when some of them may not be read: any axis
+   is `Every`, a filter or a join gates the read, two axes vary with one
+   reduction index, an `ifelse` is decided by the indices alone, or reads were
+   merged to bound the length of the report.
+7. **Cost.** The report's work is one evaluation of each subscript per value of
+   the index it names. It follows the lengths of the axes and not the number of
+   cells. The number of evaluations is reported.
+
+`reads_at_cells(reads, sets, cells)` (Rust `ElementReads::at_cells`) lists the
+elements the outputs at a list of cells read, per variable: positions within the
+variable, column-major (0-based in Rust, 1-based in Julia), or every element,
+and whether each read they come from is exact. `cells` is the cell list
+`cell_program` takes. An output that lacks one of `sets`, or has one element
+along it, lies on every cell. The cost follows the cells listed.
+
+Python raises `compiler_unavailable` from both.
+
 ##### Tile semantics (normative)
 
 Let `G_k` be the operator program over the whole domain. Suppose `u_S` and
@@ -2844,10 +2904,12 @@ reading that as a gap.
 | `apply_scope_injections` | function | – | `applyScopeInjections` | – | `apply_scope_injections` | – |
 | `apply_unit_conversion` | function | `apply_unit_conversion` / `apply_unit_conversion!` | – | `apply_unit_conversion` | – | – |
 | `assertion_result` | type | `AssertionResult` | – | – | `AssertionResult` | – |
+| `axis_read` | type | `AxisRead` | – | – | `AxisRead` | – |
 | `build_unit_env` | function | – | – | – | `build_unit_env` | `BuildUnitEnv` |
 | `cadence` | type | – | – | – | `Cadence` | `Cadence` |
 | `callback_set` | type | – | – | `CallbackSet` | `CallbackSet` | – |
 | `canonical_index_set_json` | function | – | – | `canonical_index_set_json` | `canonical_index_set_json` | – |
+| `cell_elements` | type | `CellElements` | – | – | `CellElements` | – |
 | `cell_program` | function | `cell_program` | – | `cell_program` | – | – |
 | `circular_reference_error` | error | – | `CircularReferenceError` | `CircularReferenceError` | – | – |
 | `compiler` | type | – | – | `Compiler` | `Compiler` | – |
@@ -2869,6 +2931,9 @@ reading that as a gap.
 | `distinct` | function | – | – | `distinct` | `distinct` | – |
 | `domain_extent_mismatch_error` | error | `DomainExtentMismatchError` | – | `DomainExtentMismatchError` | – | – |
 | `earth_sci_ast_error` | error | `EarthSciASTError` | – | `EarthSciAstError` | – | – |
+| `element_read` | type | `ElementRead` | – | – | `ElementRead` | – |
+| `element_reads` | function | `element_reads` | – | `element_reads` | – | – |
+| `element_reads` | type | `ElementReads` | – | – | `ElementReads` | – |
 | `emit_document` | function | – | `emitDocument` | `emit_document` | – | – |
 | `emit_esm_string` | function | – | `emitEsmString` | `emit_esm_string` | – | – |
 | `ensemble_problem` | type | – | – | `EnsembleProblem` | `EnsembleProblem` | – |
@@ -2928,6 +2993,8 @@ reading that as a gap.
 | `plot_series` | type | – | – | – | `PlotSeries` | `PlotSeries` |
 | `plot_value` | type | – | – | – | `PlotValue` | `PlotValue` |
 | `product_matrix` | function | – | `productMatrix` | `product_matrix` | – | – |
+| `read_run` | type | `ReadRun` | – | – | `ReadRun` | – |
+| `reads_at_cells` | function | `reads_at_cells` | – | `reads_at_cells` | – | – |
 | `remake` | function | – | – | `remake` | `remake` | – |
 | `restrict` | function | `restrict` | – | `restrict` | – | – |
 | `return_code` | type | – | – | `ReturnCode` | `ReturnCode` | – |

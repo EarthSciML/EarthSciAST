@@ -108,6 +108,7 @@ const GROUPS = [
         "taken_branch_test.jl",
         "range_restricted_rhs_test.jl",
         "conformance_range_restricted_rhs_test.jl",
+        "element_reads_test.jl",
         "cell_program_test.jl",
         "public_rhs_program_test.jl",
         "rhs_workspace_threads_test.jl",

@@ -50,9 +50,9 @@ diagnostics — `EarthSciAST`-private types whose names begin with `_`
 `_BroadcastBudgetExceeded`). They are caught by their concrete type at the
 throw's immediate call site and never escape the package; they subtype this
 root so that every exception the package raises is an `EarthSciASTError`. The
-one signal outside the root is `_HaloDone` (range/tile.jl), which leaves a
-build at the range seam: no `catch` of an `EarthSciASTError` between the seam
-and its handler may swallow it.
+signals outside the root are `_HaloDone` (range/tile.jl) and `_ReadsDone`
+(range/element_reads.jl), which leave a build at the range seam: no `catch` of
+an `EarthSciASTError` between the seam and its handler may swallow them.
 """
 abstract type EarthSciASTError <: Exception end
 

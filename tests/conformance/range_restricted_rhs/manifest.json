@@ -12,7 +12,7 @@
   "rust"
  ],
  "scope_excluded": {
-  "python": "No native tile or lane implementation (API_SPEC \u00a75.8, \"Range-restricted right-hand sides\"): rhs_program, select, halo, restrict and lanes raise compiler_unavailable, which pkg/earthsci-ast-py/tests/test_range_restricted_rhs.py asserts for the first case.",
+  "python": "No native tile or lane implementation (API_SPEC \u00a75.8, \"Range-restricted right-hand sides\"): rhs_program, select, halo, element_reads, restrict and lanes raise compiler_unavailable, which pkg/earthsci-ast-py/tests/test_range_restricted_rhs.py asserts for the first case.",
   "typescript": "No simulator (API_SPEC \u00a73, capability profiles).",
   "go": "No simulator (API_SPEC \u00a73, capability profiles)."
  },
@@ -7360,6 +7360,2892 @@
    "covers": [
     "lanes",
     "makearray_region_value_without_one_cell_axes"
+   ]
+  },
+  {
+   "id": "element_reads_observed",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.observed",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        4
+       ],
+       [
+        5
+       ],
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ],
+       [
+        5
+       ],
+       [
+        6
+       ],
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ],
+       [
+        6
+       ],
+       [
+        7
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "observed"
+   ]
+  },
+  {
+   "id": "element_reads_recurrence",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.recurrence",
+   "sets": [
+    "x"
+   ],
+   "exact": false,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "recurrence"
+   ]
+  },
+  {
+   "id": "element_reads_template",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.template",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ],
+      "Reads.v": [
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ]
+      ],
+      "Reads.v": [
+       [
+        2
+       ],
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        4
+       ]
+      ],
+      "Reads.v": [
+       [
+        3
+       ],
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ],
+      "Reads.v": [
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ],
+       [
+        5
+       ],
+       [
+        6
+       ]
+      ],
+      "Reads.v": [
+       [
+        5
+       ],
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ],
+       [
+        6
+       ],
+       [
+        7
+       ]
+      ],
+      "Reads.v": [
+       [
+        6
+       ],
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ],
+       [
+        7
+       ],
+       [
+        8
+       ]
+      ],
+      "Reads.v": [
+       [
+        7
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ],
+       [
+        8
+       ]
+      ],
+      "Reads.v": [
+       [
+        7
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "template_reference"
+   ]
+  },
+  {
+   "id": "element_reads_region",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.region",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.v": [
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ],
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ],
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.v": [
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "makearray_region"
+   ]
+  },
+  {
+   "id": "element_reads_clamp",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.clamp",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ]
+      ],
+      "Reads.v": [
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ]
+      ],
+      "Reads.v": [
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ]
+      ],
+      "Reads.v": [
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ]
+      ],
+      "Reads.v": [
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ]
+      ],
+      "Reads.v": [
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ]
+      ],
+      "Reads.v": [
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ],
+      "Reads.v": [
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ],
+      "Reads.v": [
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "clamp"
+   ]
+  },
+  {
+   "id": "element_reads_wrap",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.wrap",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ],
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ],
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "explicit_wrap"
+   ]
+  },
+  {
+   "id": "element_reads_table",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.table",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        8
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ],
+       [
+        6
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "neighbour_table"
+   ]
+  },
+  {
+   "id": "element_reads_data",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.data",
+   "sets": [
+    "x"
+   ],
+   "exact": false,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        1
+       ]
+      ],
+      "Reads.w": [
+       [
+        2,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        2
+       ]
+      ],
+      "Reads.w": [
+       [
+        3,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        3
+       ]
+      ],
+      "Reads.w": [
+       [
+        4,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        4
+       ]
+      ],
+      "Reads.w": [
+       [
+        5,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        5
+       ]
+      ],
+      "Reads.w": [
+       [
+        6,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        6
+       ]
+      ],
+      "Reads.w": [
+       [
+        7,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        7
+       ]
+      ],
+      "Reads.w": [
+       [
+        8,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": "every",
+      "Reads.v": [
+       [
+        8
+       ]
+      ],
+      "Reads.w": [
+       [
+        8,
+        2
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "data_dependent_subscript"
+   ]
+  },
+  {
+   "id": "element_reads_branch",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.branch",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        8
+       ]
+      ],
+      "Reads.v": [
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        7
+       ]
+      ],
+      "Reads.v": [
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        6
+       ]
+      ],
+      "Reads.v": [
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ],
+      "Reads.v": [
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ],
+      "Reads.v": [
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ],
+       [
+        6
+       ]
+      ],
+      "Reads.v": [
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ],
+       [
+        7
+       ]
+      ],
+      "Reads.v": [
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ],
+       [
+        8
+       ]
+      ],
+      "Reads.v": [
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "both_arms"
+   ]
+  },
+  {
+   "id": "element_reads_static_branch",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.static_branch",
+   "sets": [
+    "x"
+   ],
+   "exact": false,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ]
+      ],
+      "Reads.v": [
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ]
+      ],
+      "Reads.v": [
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ]
+      ],
+      "Reads.v": [
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ]
+      ],
+      "Reads.v": [
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ]
+      ],
+      "Reads.v": [
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ]
+      ],
+      "Reads.v": [
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ]
+      ],
+      "Reads.v": [
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ],
+      "Reads.v": [
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "both_arms"
+   ]
+  },
+  {
+   "id": "element_reads_parameter",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.parameter",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        2
+       ]
+      ],
+      "Reads.u": [
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        3
+       ]
+      ],
+      "Reads.u": [
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        4
+       ]
+      ],
+      "Reads.u": [
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        5
+       ]
+      ],
+      "Reads.u": [
+       [
+        4
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        6
+       ]
+      ],
+      "Reads.u": [
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        7
+       ]
+      ],
+      "Reads.u": [
+       [
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        8
+       ]
+      ],
+      "Reads.u": [
+       [
+        7
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.c": [
+       [
+        8
+       ]
+      ],
+      "Reads.u": [
+       [
+        8
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "parameter"
+   ]
+  },
+  {
+   "id": "element_reads_contraction",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.contraction",
+   "sets": [
+    "x"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        1,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        2,
+        1
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        2,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        3,
+        1
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        4,
+        1
+       ],
+       [
+        4,
+        2
+       ],
+       [
+        4,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        5,
+        1
+       ],
+       [
+        5,
+        2
+       ],
+       [
+        5,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        6,
+        1
+       ],
+       [
+        6,
+        2
+       ],
+       [
+        6,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        7,
+        1
+       ],
+       [
+        7,
+        2
+       ],
+       [
+        7,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.s": [
+       []
+      ],
+      "Reads.w": [
+       [
+        8,
+        1
+       ],
+       [
+        8,
+        2
+       ],
+       [
+        8,
+        3
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "contraction"
+   ]
+  },
+  {
+   "id": "element_reads_diagonal",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.diagonal",
+   "sets": [
+    "x"
+   ],
+   "exact": false,
+   "cells": [
+    {
+     "cell": [
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        3,
+        1
+       ],
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ],
+       [
+        3,
+        2
+       ],
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "contraction"
+   ]
+  },
+  {
+   "id": "element_reads_plane",
+   "kind": "element_reads",
+   "document": "fixtures/element_reads.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "output": "Reads.plane",
+   "sets": [
+    "x",
+    "y"
+   ],
+   "exact": true,
+   "cells": [
+    {
+     "cell": [
+      1,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ]
+      ],
+      "Reads.w": [
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ]
+      ],
+      "Reads.w": [
+       [
+        3,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ]
+      ],
+      "Reads.w": [
+       [
+        4,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ]
+      ],
+      "Reads.w": [
+       [
+        5,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ]
+      ],
+      "Reads.w": [
+       [
+        6,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ]
+      ],
+      "Reads.w": [
+       [
+        7,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8,
+      1
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ],
+      "Reads.w": [
+       [
+        8,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      1,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ]
+      ],
+      "Reads.w": [
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ]
+      ],
+      "Reads.w": [
+       [
+        3,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ]
+      ],
+      "Reads.w": [
+       [
+        4,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ]
+      ],
+      "Reads.w": [
+       [
+        5,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ]
+      ],
+      "Reads.w": [
+       [
+        6,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ]
+      ],
+      "Reads.w": [
+       [
+        7,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8,
+      2
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ],
+      "Reads.w": [
+       [
+        8,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      1,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        1
+       ]
+      ],
+      "Reads.w": [
+       [
+        1,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      2,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        2
+       ]
+      ],
+      "Reads.w": [
+       [
+        2,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      3,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        3
+       ]
+      ],
+      "Reads.w": [
+       [
+        3,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      4,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        4
+       ]
+      ],
+      "Reads.w": [
+       [
+        4,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      5,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        5
+       ]
+      ],
+      "Reads.w": [
+       [
+        5,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      6,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        6
+       ]
+      ],
+      "Reads.w": [
+       [
+        6,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      7,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        7
+       ]
+      ],
+      "Reads.w": [
+       [
+        7,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "cell": [
+      8,
+      3
+     ],
+     "reads": {
+      "Reads.u": [
+       [
+        8
+       ]
+      ],
+      "Reads.w": [
+       [
+        8,
+        2
+       ]
+      ]
+     }
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "clamp"
+   ]
+  },
+  {
+   "id": "element_reads_cost",
+   "kind": "element_reads_cost",
+   "document": "fixtures/element_reads_cost.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "grids": [
+    {
+     "NX": 16,
+     "NY": 16,
+     "work": 1
+    },
+    {
+     "NX": 4,
+     "NY": 28,
+     "work": 1
+    },
+    {
+     "NX": 32,
+     "NY": 32,
+     "work": 2
+    }
+   ],
+   "covers": [
+    "element_reads",
+    "cost"
    ]
   }
  ]

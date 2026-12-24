@@ -48,6 +48,8 @@ EXTENTS = {
 DOCS = {
     "stencil_1d_centered": {"document": "fixtures/stencil_1d_centered.esm"},
     "stencil_2d_centered": {"document": "fixtures/stencil_2d_centered.esm"},
+    "element_reads": {"document": "fixtures/element_reads.esm"},
+    "element_reads_cost": {"document": "fixtures/element_reads_cost.esm"},
     "observed_chain": {"document": "fixtures/observed_chain.esm"},
     "face_state_1d": {"document": "fixtures/face_state_1d.esm"},
     "selection_two_operator": {"document": "fixtures/selection_two_operator.esm"},
@@ -1011,8 +1013,161 @@ def lane_cases():
     return out
 
 
+# What one element of each output of fixtures/element_reads.esm reads,
+# from the equations alone: per output, (what it covers, the output's extents,
+# the elements read at one output index per variable, whether they are exactly
+# those). "every" is every element of a variable.
+N, NY = 8, 3
+NEIGHBOURS = [[3, 8], [1, 5], [7, 7], [2, 6], [8, 1], [4, 3], [5, 2], [6, 4]]
+
+
+def inside(*at):
+    """The positions of `at` on the axis; one outside it reads the zero ghost."""
+    return [[g] for g in sorted(set(at)) if 1 <= g <= N]
+
+
+def region_reads(i):
+    # The later regions overwrite the first: [3, N - 1], then [1, 1].
+    if i == 1:
+        return {"u": [[N]]}
+    if 3 <= i <= N - 1:
+        return {"u": inside(i - 1, i + 1)}
+    return {"v": inside(i)}
+
+
+ELEMENT_READS = [
+    # F[i + 1] - F[i], F[j] of u[j - 2] and u[j]; F[N + 1] is a zero ghost.
+    (
+        "observed",
+        (N,),
+        lambda i: {"u": inside(*(j - k for [j] in inside(i, i + 1) for k in (0, 2)))},
+        True,
+        "observed",
+    ),
+    (
+        "recurrence",
+        (N,),
+        lambda i: {"u": "every", "v": inside(i)},
+        False,
+        "recurrence",
+    ),
+    (
+        "template",
+        (N,),
+        lambda i: {
+            "u": inside(i - 1, i, min(i + 1, N)),
+            "v": inside(i, min(i + 1, N), min(i + 1, N) - 1),
+        },
+        True,
+        "template_reference",
+    ),
+    ("region", (N,), region_reads, True, "makearray_region"),
+    ("clamp", (N,), lambda i: {"u": inside(min(i + 1, N)), "v": inside(i)}, True, "clamp"),
+    ("wrap", (N,), lambda i: {"u": inside(N if i == 1 else i - 1, i)}, True, "explicit_wrap"),
+    ("table", (N,), lambda i: {"u": inside(*NEIGHBOURS[i - 1])}, True, "neighbour_table"),
+    (
+        "data",
+        (N,),
+        lambda i: {"u": "every", "v": inside(i), "w": [[min(i + 1, N), 2]]},
+        False,
+        "data_dependent_subscript",
+    ),
+    (
+        "branch",
+        (N,),
+        lambda i: {"u": inside(i, N + 1 - i), "v": inside(i)},
+        True,
+        "both_arms",
+    ),
+    (
+        "static_branch",
+        (N,),
+        lambda i: {"u": inside(i), "v": inside(i)},
+        False,
+        "both_arms",
+    ),
+    ("parameter", (N,), lambda i: {"c": inside(min(i + 1, N)), "u": inside(i)}, True, "parameter"),
+    (
+        "contraction",
+        (N,),
+        lambda i: {"w": [[i, j] for j in range(1, NY + 1)], "s": [[]]},
+        True,
+        "contraction",
+    ),
+    (
+        "diagonal",
+        (N,),
+        lambda i: {
+            "w": [[k, j] for j in range(1, NY + 1) for k in range(1, NY + 1)],
+            "u": inside(i),
+        },
+        False,
+        "contraction",
+    ),
+    (
+        "plane",
+        (N, NY),
+        lambda i, j: {"w": [[i, max(j - 1, 1)]], "u": inside(i)},
+        True,
+        "clamp",
+    ),
+]
+
+
+def element_read_cases():
+    out = []
+    for name, extent, reads, exact, covers in ELEMENT_READS:
+        cells = [[i] for i in range(1, extent[0] + 1)]
+        for n in extent[1:]:
+            cells = [[*c, j] for j in range(1, n + 1) for c in cells]
+        out.append(
+            {
+                "id": f"element_reads_{name}",
+                "kind": "element_reads",
+                **doc_ref("element_reads"),
+                "selection": SELECT_ALL,
+                "output": f"Reads.{name}",
+                "sets": ["x", "y"][: len(extent)],
+                "exact": exact,
+                "cells": [
+                    {
+                        "cell": c,
+                        "reads": {f"Reads.{v}": at for v, at in sorted(reads(*c).items())},
+                    }
+                    for c in cells
+                ],
+                "covers": ["element_reads", covers],
+            }
+        )
+    # The work follows the lengths of the axes, not the number of cells: the
+    # first two grids have equal NX + NY and 256 against 112 cells, the third
+    # twice the first's NX + NY and four times its cells.
+    out.append(
+        {
+            "id": "element_reads_cost",
+            "kind": "element_reads_cost",
+            **doc_ref("element_reads_cost"),
+            "selection": SELECT_ALL,
+            "grids": [
+                {"NX": 16, "NY": 16, "work": 1},
+                {"NX": 4, "NY": 28, "work": 1},
+                {"NX": 32, "NY": 32, "work": 2},
+            ],
+            "covers": ["element_reads", "cost"],
+        }
+    )
+    return out
+
+
 def build():
-    cases = tile_cases() + box_cases() + refusal_cases() + selection_cases() + lane_cases()
+    cases = (
+        tile_cases()
+        + box_cases()
+        + refusal_cases()
+        + selection_cases()
+        + lane_cases()
+        + element_read_cases()
+    )
     return {
         "category": "range_restricted_rhs",
         "version": "1.0",
@@ -1033,7 +1188,7 @@ def build():
         "scope_excluded": {
             "python": (
                 'No native tile or lane implementation (API_SPEC §5.8, "Range-restricted right-hand sides"): '
-                "rhs_program, select, halo, restrict and lanes raise "
+                "rhs_program, select, halo, element_reads, restrict and lanes raise "
                 "compiler_unavailable, which pkg/earthsci-ast-py/tests/"
                 "test_range_restricted_rhs.py asserts for the first case."
             ),
