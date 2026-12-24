@@ -13,6 +13,7 @@ import {
   loadDocument,
   findRemovedConstruct,
   ParseError,
+  rememberedTemplateApplications,
   SchemaValidationError,
   ROOT_PATH,
   type SchemaError,
@@ -194,6 +195,12 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
   // reference integrity are relaxed for them.
   const coupledSystems = coupledTopLevelSystems(esmFile)
   const referenceScopes = referenceScopeIndex(esmFile)
+  // A document already loaded holds expansions where it was written with
+  // applications; `esmFile`, loaded again from it, no longer knows them.
+  const authoredRhs = {
+    ...rememberedTemplateApplications(esmFile),
+    ...rememberedTemplateApplications(authored),
+  }
 
   // Validate models. Unresolved SubsystemRef entries are reported by
   // validateSubsystemRefs below. (A data source is not a subsystem from 1.0.0,
@@ -274,7 +281,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // wired — so both run on every model.
       errors.push(...validateBroadcastFns(model, modelPath))
       errors.push(...validateArrayBroadcastShapes(model, modelPath))
-      errors.push(...validateFaqBareArrayOperands(model, modelPath, esmFile.authoredTemplateRhs))
+      errors.push(...validateFaqBareArrayOperands(model, modelPath, authoredRhs))
 
       // esm-spec §4.3.1.1. A causal self-reference (recurrence): an equation
       // defining an array-shaped unknown whose RHS `faq` body reads the
@@ -321,9 +328,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
           errors.push(...validateRelationalNodesInContinuous(subsystem, subsystemPath))
           errors.push(...validateBroadcastFns(subsystem, subsystemPath))
           errors.push(...validateArrayBroadcastShapes(subsystem, subsystemPath))
-          errors.push(
-            ...validateFaqBareArrayOperands(subsystem, subsystemPath, esmFile.authoredTemplateRhs),
-          )
+          errors.push(...validateFaqBareArrayOperands(subsystem, subsystemPath, authoredRhs))
           errors.push(...validateRecurrenceEquations(subsystem, subsystemPath, esmFile))
           errors.push(...validateObservedCycles(subsystem, subsystemPath, esmFile))
         }

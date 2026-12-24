@@ -64,7 +64,7 @@ import {
 import { STDLIB_BASE, classifyStdRef, readStdRef } from './stdlib.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { applyMountUrlSubstitutions, resolveDataSourceUrls } from './data-source-urls.js'
-import { loadString, validateSchema, ROOT_PATH } from './parse.js'
+import { loadString, rememberTemplateApplications, validateSchema, ROOT_PATH } from './parse.js'
 import { toJson } from './serialize.js'
 import {
   prepareDocumentOps,
@@ -1856,6 +1856,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     if (isPlainObject(out)) {
       delete out.operators
       comps[name] = out
+      rememberTemplateApplications({ [section]: { [name]: out } }, lowered)
     }
     const transforms = expanded.coupling as { transform: unknown }[]
     received.entries.forEach((entry, i) => (entry.transform = transforms[i]!.transform))

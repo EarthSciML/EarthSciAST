@@ -206,8 +206,8 @@ export type EsmFile = Record<string, unknown> &
      * NON-SCHEMA, LOADER-POPULATED. The right-hand side, as authored, of every
      * model equation (inline subsystems included) that applies an expression
      * template, keyed by its equation pointer (`/models/M/equations/0`), taken
-     * before load expanded the application. `faq_bare_array_operand` is decided
-     * on this form, where a template application is opaque (esm-spec §4.3.1).
+     * before load expanded the application. Units are checked on this form,
+     * where a definition types its own applications (esm-spec §4.8.3).
      * NON-ENUMERABLE for the same reason `componentTemplates` is; absent when
      * no equation applies a template.
      */

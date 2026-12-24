@@ -783,7 +783,7 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
   }
 
   // The authored right-hand side of every equation that applies a template, for
-  // `faq_bare_array_operand` (see `EsmFile.authoredTemplateRhs`).
+  // the unit checks (see `EsmFile.authoredTemplateRhs`).
   if (Object.keys(authoredTemplateRhs).length > 0) {
     Object.defineProperty(loweredData, 'authoredTemplateRhs', {
       value: authoredTemplateRhs,
@@ -792,6 +792,10 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
       configurable: true,
     })
   }
+
+  // The same, kept with the right-hand sides themselves, for
+  // `faq_bare_array_operand` when a loaded document is validated.
+  rememberTemplateApplications(loweredData, loweredTemplates)
 
   // Same sidecar mechanism, for the loader-API metaparameter bindings (§9.7.6
   // site 4). `resolveSubsystemRefsSync` is a SEPARATE entry point in this
@@ -883,6 +887,28 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
  *
  * Mirrors the Python reference `parse._capture_component_templates`.
  */
+/** Call `f` on every model equation of `data`, inline subsystems included, with its pointer. */
+function forEachModelEquation(
+  data: unknown,
+  f: (equation: Record<string, unknown>, pointer: string) => void,
+): void {
+  const isObject = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === 'object' && !Array.isArray(v)
+  const visit = (models: unknown, path: string): void => {
+    if (!isObject(models)) return
+    for (const [name, model] of Object.entries(models)) {
+      if (!isObject(model)) continue
+      const at = `${path}/${pointerToken(name)}`
+      const equations = Array.isArray(model.equations) ? model.equations : []
+      equations.forEach((eq: unknown, i: number) => {
+        if (isObject(eq)) f(eq, `${at}/equations/${i}`)
+      })
+      visit(model.subsystems, `${at}/subsystems`)
+    }
+  }
+  if (isObject(data)) visit(data.models, '/models')
+}
+
 /**
  * The right-hand side of every model equation, inline subsystems included,
  * that holds an `apply_operator` node, keyed by its equation
@@ -890,31 +916,45 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
  */
 function captureTemplateApplicationRhs(data: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  const isObject = (v: unknown): v is Record<string, unknown> =>
-    v !== null && typeof v === 'object' && !Array.isArray(v)
   const holdsApplication = (v: unknown): boolean => {
-    if (Array.isArray(v)) return v.some(holdsApplication)
-    if (!isObject(v)) return false
-    if (v.op === 'apply_operator') return true
+    if (v === null || typeof v !== 'object') return false
+    if ((v as { op?: unknown }).op === 'apply_operator') return true
     return Object.values(v).some(holdsApplication)
   }
-  const visit = (model: Record<string, unknown>, path: string): void => {
-    const equations = Array.isArray(model.equations) ? model.equations : []
-    equations.forEach((eq: unknown, i: number) => {
-      if (isObject(eq) && holdsApplication(eq.rhs))
-        out[`${path}/equations/${i}`] = deepClone(eq.rhs)
-    })
-    if (isObject(model.subsystems)) {
-      for (const [name, sub] of Object.entries(model.subsystems)) {
-        if (isObject(sub)) visit(sub, `${path}/subsystems/${pointerToken(name)}`)
-      }
+  forEachModelEquation(data, (eq, pointer) => {
+    if (holdsApplication(eq.rhs)) out[pointer] = deepClone(eq.rhs)
+  })
+  return out
+}
+
+/** The authored form of each right-hand side an engine pass wrote as an expansion. */
+const authoredRhs = new WeakMap<object, unknown>()
+
+/**
+ * Remember, for each right-hand side of `document` that is the expansion of one
+ * of `lowered` holding an `apply_operator` node, that reference-preserving form.
+ */
+export function rememberTemplateApplications(document: unknown, lowered: unknown): void {
+  const authored = captureTemplateApplicationRhs(lowered)
+  forEachModelEquation(document, (eq, pointer) => {
+    if (pointer in authored && eq.rhs !== null && typeof eq.rhs === 'object') {
+      authoredRhs.set(eq.rhs, authored[pointer])
     }
-  }
-  if (isObject(data) && isObject(data.models)) {
-    for (const [name, model] of Object.entries(data.models)) {
-      if (isObject(model)) visit(model, `/models/${pointerToken(name)}`)
-    }
-  }
+  })
+}
+
+/**
+ * The remembered forms ({@link rememberTemplateApplications}) of `document`'s
+ * right-hand sides, by equation pointer. A right-hand side the caller replaced
+ * since has none.
+ */
+export function rememberedTemplateApplications(document: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  forEachModelEquation(document, (eq, pointer) => {
+    if (eq.rhs === null || typeof eq.rhs !== 'object') return
+    const authored = authoredRhs.get(eq.rhs)
+    if (authored !== undefined) out[pointer] = authored
+  })
   return out
 }
 

@@ -290,7 +290,7 @@ export function validateArrayBroadcastShapes(model: Model, modelPath: string): S
 export function validateFaqBareArrayOperands(
   model: Model,
   modelPath: string,
-  authoredTemplateRhs: Record<string, unknown> = {},
+  authoredRhs: Record<string, unknown> = {},
 ): StructuralError[] {
   const errors: StructuralError[] = []
   const declared = new Map<string, string[]>()
@@ -352,7 +352,7 @@ export function validateFaqBareArrayOperands(
   // The right-hand side is read as authored: load has already expanded any
   // template application in it.
   for (const [index, equation] of (model.equations ?? []).entries()) {
-    const rhs = authoredTemplateRhs[`${modelPath}/equations/${index}`] ?? equation.rhs
+    const rhs = authoredRhs[`${modelPath}/equations/${index}`] ?? equation.rhs
     if (rhs === undefined) continue
     const lhs = equation.lhs
     const defined = holdsDerivative(lhs) ? new Set<string>() : stringLeaves(lhs)
