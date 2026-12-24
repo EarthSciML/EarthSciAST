@@ -2091,7 +2091,7 @@ def _check_variable_references(
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
         literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
-        for location, expr, check_bare, phrase, extra, *bound in sites:
+        for location, expr, phrase, extra, *bound in sites:
             if phrase == "assertion reference expression":
                 # The assertion runner binds standalone aliases in the resolved
                 # tree. A pending mount can also supply aliases in expressions.
@@ -2199,7 +2199,7 @@ def _check_variable_references(
                                 {"variable": ref, **extra},
                             )
                         )
-                elif check_bare and ref not in own_symbols and ref not in shared_scope:
+                elif ref not in own_symbols and ref not in shared_scope:
                     # Report against the field that actually CARRIES the defect, in
                     # the corpus-pinned message/details shape. `details.variable` is
                     # the settled key across bindings (CONFORMANCE_SPEC row (j)).
@@ -2545,28 +2545,10 @@ def _update_rules_with_paths(update: Any):
             yield f"[{i}]", rule
 
 
-def _lhs_is_closed_definition(lhs: Any, declared: set) -> bool:
-    """True when an equation's LHS makes it a closed local definition: a
-    derivative, or a bare / indexed reference to a locally declared variable."""
-    if isinstance(lhs, str):
-        return lhs in declared
-    if not isinstance(lhs, dict):
-        return False
-    op = lhs.get("op")
-    if op == "D":
-        return True
-    if op in ("index", "ic"):
-        args = lhs.get("args") or []
-        return bool(args) and _lhs_is_closed_definition(args[0], declared)
-    if op == "faq":
-        return _lhs_is_closed_definition(lhs.get("expr"), declared)
-    return False
-
-
 def _model_expression_sites(m: dict[str, Any], mname: str):
     """Every EXPRESSION-BEARING field of a model, as
-    ``(location, expression, check_bare_names, phrase, details)``. An equation
-    side carries a sixth item, the symbols in scope there before the expression
+    ``(location, expression, phrase, details)``. An equation side carries a
+    fifth item, the symbols in scope there before the expression
     binds any (:func:`_equation_binders`).
 
     This is the ONE shared traversal esm-spec §4.9.5 prescribes. Reference
@@ -2582,25 +2564,8 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
 
     ``phrase`` names the site in the emitted message (``None`` for an equation,
     which keeps its established finding shape).
-
-    ``check_bare_names`` gates the BARE-name check (scoped refs are always
-    checked). An equation's RHS is checked only when the LHS is a derivative: a
-    plain assignment-style equation is the shape an operator-composed model uses
-    for values coupled in from another system, which are not declared locally.
-    Every other site is a closed definition — every name in it must resolve.
     """
-    declared = set(m.get("variables") or {})
     for i, eq in enumerate(m.get("equations", []) or []):
-        lhs = eq.get("lhs")
-        # An equation is a CLOSED definition -- every bare name in its RHS must
-        # resolve -- when its LHS is a derivative or names a locally declared
-        # unknown. The latter is the 1.0.0 observed form: what used to live in
-        # `variables[v].expression` (and was checked) is now a bare-variable-LHS
-        # equation, so exempting every non-derivative LHS would reopen exactly
-        # the false negative `_model_expression_sites` was written to close.
-        # The exemption that remains is the operator-composed shape, whose LHS
-        # names no local variable and whose RHS is coupled in from elsewhere.
-        closed = _lhs_is_closed_definition(lhs, declared)
         binders = _equation_binders(eq)
         if is_initial_condition(eq):
             # An initialization equation (esm 2.5.0, esm-spec §11.4.3; a
@@ -2611,7 +2576,6 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                     yield (
                         f"models/{mname}/equations[{i}]/{side}",
                         eq[side],
-                        True,
                         "initialization equation",
                         {},
                         binders[side],
@@ -2622,7 +2586,6 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                 yield (
                     f"models/{mname}/equations[{i}]/{side}",
                     eq[side],
-                    closed and side == "rhs",
                     None,
                     {"equation_index": i, "expected_in": "variables"},
                     binders[side],
@@ -2641,12 +2604,11 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
             if not isinstance(rule, dict):
                 continue
             if rule.get("when") is not None:
-                yield (f"{base}/when", rule["when"], True, "parameter update trigger", {})
+                yield (f"{base}/when", rule["when"], "parameter update trigger", {})
             if rule.get("expression") is not None:
                 yield (
                     f"{base}/expression",
                     rule["expression"],
-                    True,
                     "parameter update expression",
                     {},
                 )
@@ -2655,7 +2617,6 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                 yield (
                     f"{base}/from/unit_conversion",
                     binding["unit_conversion"],
-                    True,
                     "unit_conversion expression",
                     {},
                 )
@@ -2664,7 +2625,6 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
         yield (
             f"models/{mname}/guesses/{pointer_token(vname)}",
             expr,
-            True,
             "guesses expression",
             {},
         )
@@ -2678,7 +2638,6 @@ def _model_expression_sites(m: dict[str, Any], mname: str):
                 yield (
                     f"models/{mname}/initialization_equations[{i}]/{side}",
                     eq[side],
-                    True,
                     "initialization equation",
                     {},
                     binders[side],
@@ -2699,7 +2658,6 @@ def _event_expression_sites(component: dict[str, Any], location: str):
             yield (
                 f"{location}/continuous_events[{i}]/conditions[{j}]",
                 cond,
-                True,
                 "continuous event condition",
                 {},
             )
@@ -2709,7 +2667,6 @@ def _event_expression_sites(component: dict[str, Any], location: str):
                     yield (
                         f"{location}/continuous_events[{i}]/{key}[{j}]/rhs",
                         aff["rhs"],
-                        True,
                         "continuous event affect RHS",
                         {},
                     )
@@ -2722,7 +2679,6 @@ def _event_expression_sites(component: dict[str, Any], location: str):
             yield (
                 f"{location}/discrete_events[{i}]/trigger/expression",
                 trigger["expression"],
-                True,
                 "discrete event trigger expression",
                 {},
             )
@@ -2731,7 +2687,6 @@ def _event_expression_sites(component: dict[str, Any], location: str):
                 yield (
                     f"{location}/discrete_events[{i}]/affects[{j}]/rhs",
                     aff["rhs"],
-                    True,
                     "discrete event affect RHS",
                     {},
                 )
@@ -2756,7 +2711,6 @@ def _reaction_system_expression_sites(
                 yield (
                     f"{location}/reactions[{i}]/rate",
                     reaction["rate"],
-                    True,
                     RATE_PHRASE,
                     {"reaction_id": reaction.get("id")},
                 )
@@ -2769,7 +2723,6 @@ def _reaction_system_expression_sites(
                 yield (
                     f"{location}/constraint_equations[{i}]/{side}",
                     eq[side],
-                    True,
                     None,
                     {"equation_index": i, "expected_in": "variables"},
                     binders[side],
@@ -2793,7 +2746,6 @@ def _test_reference_sites(component: dict[str, Any], location: str):
                     yield (
                         f"{location}/tests[{i}]/assertions[{j}]/{key}",
                         a[key],
-                        True,
                         "assertion reference expression"
                         if key == "reference"
                         else "assertion expression",

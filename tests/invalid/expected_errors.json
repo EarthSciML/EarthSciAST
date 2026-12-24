@@ -5592,6 +5592,25 @@
     "resolver_error_code": "metaparameter_unbound",
     "notes": "The interval size `G - 3` names no declared metaparameter. A root document cannot leave it open, with or without other import machinery (esm-spec \u00a79.7.6)."
   },
+  "undefined_variable_in_implicit_equation.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/1/lhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.zz' referenced in equation is not declared",
+        "details": {
+          "variable": "zz",
+          "equation_index": 1,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.zz"
+        ]
+      }
+    ],
+    "is_valid": false
+  },
   "undefined_variable_beside_faq_binder.esm": {
     "schema_errors": [],
     "structural_errors": [
