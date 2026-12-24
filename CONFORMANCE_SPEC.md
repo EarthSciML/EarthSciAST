@@ -5861,6 +5861,8 @@ per-binding runners:
 * `fixtures/refuse_derivative_bare_subscript.esm` — `D(u[k]) ~ faq{k}(k)`. A
   derivative is not a bare-index definition, so the right-hand `output_idx`
   binds nothing on its left: `unbound_index_symbol`.
+* `fixtures/refuse_index_of_derivative.esm` — `index(D(u), k) ~ faq{k}(k)` likewise requires
+  `unbound_index_symbol`.
 
 These refusal fixtures are listed under the manifest's `refusals` key, with
 the required `diagnostic` and the variable the message must name. Each asserts

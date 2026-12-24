@@ -345,6 +345,16 @@
       "note": "A subscripted derivative with no `faq` on its side (`D(u[k]) ~ faq{k}(k)`). The right-hand output_idx binds the subscripts of a bare-index definition only (esm-spec 6.3.1), so `k` is bound by nothing."
     },
     {
+      "id": "refuse_index_of_derivative",
+      "path": "fixtures/refuse_index_of_derivative.esm",
+      "model": "M",
+      "test_id": "refuse_index_of_derivative",
+      "assertion_count": 2,
+      "diagnostic": "unbound_index_symbol",
+      "names_variable": "u",
+      "note": "The RHS FAQ cannot bind k in index(D(u), k) (§6.3.1)."
+    },
+    {
       "id": "refuse_bare_extent_mismatch",
       "path": "fixtures/refuse_bare_extent_mismatch.esm",
       "model": "M",

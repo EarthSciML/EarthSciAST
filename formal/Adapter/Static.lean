@@ -181,11 +181,11 @@ private def lowerExpression (scope : Joins.Scope) (name : String) (ast : Ast) :
 private def operation (node : Json) : String :=
   (node.getObjValAs? String "op").toOption.getD ""
 
-private partial def variableHead (node : Json) : Option String := do
+private partial def variableHead (node : Json) (throughDerivative : Bool := false) : Option String := do
   if let .ok name := node.getStr? then return name
-  if operation node != "index" then none
+  if operation node != "index" && !(throughDerivative && operation node == "D") then none
   let args ← (node.getObjValD "args").getArr?.toOption
-  variableHead (← args[0]?)
+  variableHead (← args[0]?) throughDerivative
 
 private def differentialTarget (lhs : Json) : Option String := do
   let lhs := if operation lhs == "faq" then lhs.getObjValD "expr" else lhs
@@ -215,14 +215,17 @@ private partial def subscriptSymbols (node : Json) : List String :=
 binds makes the document invalid. -/
 private def checkSubscripts (bound : List String) (target : Json) : Except String Unit := do
   if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
-    throw s!"unbound_index_symbol: {(variableHead target).getD symbol} ({symbol})"
+    throw s!"unbound_index_symbol: {(variableHead target (throughDerivative := true)).getD symbol} ({symbol})"
 
 /-- A derivative takes no subscript from its right-hand side (esm-spec §6.3.1):
 only a `faq` around it, or a declaration, binds one. -/
 private def checkDerivativeSubscripts (declared : List String) (lhs : Json) : Except String Unit := do
   let wrapped := operation lhs == "faq"
   let derivative := if wrapped then lhs.getObjValD "expr" else lhs
-  let bound := if wrapped then (outputSymbols lhs).toOption.getD [] else []
+  let bound := if wrapped then
+      (outputSymbols lhs).toOption.getD [] ++
+        ((lhs.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList.map Prod.fst)).getD []
+    else []
   if let some target := (derivative.getObjValD "args").getArr?.toOption.bind (·[0]?) then
     checkSubscripts (bound ++ declared) target
 
@@ -235,7 +238,8 @@ private def staticDefinition (declared : List String) (lhs rhs : Json) :
   let target := if wrapped then lhs.getObjValD "expr" else lhs
   if operation target != "index" then return none
   if !wrapped then
-    checkSubscripts ((outputSymbols rhs).toOption.getD [] ++ declared) target
+    let outputs := if (variableHead target).isSome then (outputSymbols rhs).toOption.getD [] else []
+    checkSubscripts (outputs ++ declared) target
   let (name, symbols) ← match indexedTarget target with
     | .ok result => pure result
     | .error message =>

@@ -89,6 +89,28 @@ class StaticArrayAssertions(unittest.TestCase):
                 with self.subTest(fixture=fixture["id"]):
                     self.check_passes(manifest_path, fixture)
 
+    def test_derivative_reduction_subscript(self):
+        fixtures = CONFORMANCE / "pde_inline_observed_indexed_lhs" / "fixtures"
+        path = fixtures / "refuse_derivative_bare_subscript.esm"
+        doc = json.loads(path.read_text())
+        model = doc["models"]["M"]
+        equation = model["equations"][0]
+        equation["lhs"] = {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"k": {"from": "lev"}},
+            "expr": equation["lhs"],
+        }
+        equation["rhs"] = 0
+        model["tests"][0]["id"] = "probe"
+        # A bound derivative reaches the static adapter's integration limit.
+        (bound,) = self.request_static("M", [doc])
+        self.assertIn("requires integrated state u", bound["error"])
+        equation["lhs"]["expr"]["args"][0]["args"][1] = "j"
+        (free,) = self.request_static("M", [doc])
+        self.assertIn("unbound_index_symbol: u (j)", free["error"])
+
     def test_bare_index_refusals(self):
         # CONFORMANCE §5.36.2: each refused bare-index definition carries the
         # tier's diagnostic and names the variable.
