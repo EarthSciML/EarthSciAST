@@ -9,9 +9,11 @@
 # subscript holds is an array in an `index` head position or a binder of a
 # producer inside it. `local` holds names that do not count: a producer's own
 # binders, and for a caller that keeps bound symbols on its own path, those.
+# A node with several parents is visited once under the same names
+# (`_seen_below`).
 function _subscript_is_runtime(
         e::ASTExpr, local_names::Set{String},
-        const_arrays::Union{Nothing, AbstractDict} = nothing
+        const_arrays::Union{Nothing, AbstractDict} = nothing, seen = nothing
     )::Bool
     e isa VarExpr && return !((e::VarExpr).name in local_names)
     e isa OpExpr || return false
@@ -28,8 +30,17 @@ function _subscript_is_runtime(
     o.ranges === nothing || for k in keys(o.ranges)
         push!(binders, String(k))
     end
-    isempty(binders) || (inner = union(local_names, binders))
-    for (k, a) in enumerate(_operands(o))
+    operands = _operands(o)
+    if !isempty(binders)
+        # What a node below reads depends on the names bound here.
+        inner = union(local_names, binders)
+        seen = Base.IdSet{OpExpr}()
+    elseif seen === nothing && !(o.expr_body === nothing && o.filter === nothing && o.values === nothing)
+        seen = Base.IdSet{OpExpr}()
+    else
+        seen = _seen_below(seen, operands)
+    end
+    for (k, a) in enumerate(operands)
         if k == 1 && o.op == "index" && a isa VarExpr
             # A gather from anything but a const array (a state, a
             # materialized observed) reads a run-time value.
@@ -37,15 +48,16 @@ function _subscript_is_runtime(
                 return true
             continue
         end
-        _subscript_is_runtime(a, inner, const_arrays) && return true
+        _seen_before!(seen, a) && continue
+        _subscript_is_runtime(a, inner, const_arrays, seen) && return true
     end
     o.expr_body === nothing ||
-        (_subscript_is_runtime(o.expr_body, inner, const_arrays) && return true)
+        (_subscript_is_runtime(o.expr_body, inner, const_arrays, seen) && return true)
     o.filter === nothing ||
-        (_subscript_is_runtime(o.filter, inner, const_arrays) && return true)
+        (_subscript_is_runtime(o.filter, inner, const_arrays, seen) && return true)
     if o.values !== nothing
         for v in o.values
-            _subscript_is_runtime(v, inner, const_arrays) && return true
+            _subscript_is_runtime(v, inner, const_arrays, seen) && return true
         end
     end
     return false
