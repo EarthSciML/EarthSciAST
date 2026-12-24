@@ -442,6 +442,35 @@ func mustExpr(t *testing.T, s string) Expression {
 	return e
 }
 
+// A reaction system's references are read as a model's are, at every depth
+// (esm-spec §4.6, §4.9.5).
+func TestReactionSystemReferenceScope(t *testing.T) {
+	root := filepath.Join(conformanceRepoRoot(t), "tests")
+	flatten := func(rel string) (*FlattenedSystem, error) {
+		file, err := LoadPath(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("%s: load: %v", rel, err)
+		}
+		return Flatten(file)
+	}
+	flat, err := flatten("valid/reaction_rate_reads_subsystem.esm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Equations) != 4 {
+		t.Errorf("got %d equations, want 4", len(flat.Equations))
+	}
+	for name, want := range map[string]struct{ code, name string }{
+		"undefined_names_in_reaction_subsystem.esm":  {ErrorUndefinedParameter, "'Chem.Slow.k_top'"},
+		"unresolved_scoped_ref_in_reaction_rate.esm": {ErrorUnresolvedScopedRef, "'Slow.k_missing'"},
+	} {
+		_, err := flatten("invalid/" + name)
+		if err == nil || !strings.Contains(err.Error(), want.code) || !strings.Contains(err.Error(), want.name) {
+			t.Errorf("%s: got %v, want %s for %s", name, err, want.code, want.name)
+		}
+	}
+}
+
 // A subsystem's equations are read in the subsystem's own scope at every
 // depth (esm-spec §4.6): validate reports a bare name it does not declare and
 // a dotted name whose head is its own subsystem key but whose path that

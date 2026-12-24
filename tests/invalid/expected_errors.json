@@ -5327,5 +5327,326 @@
     ],
     "is_valid": false,
     "notes": "A bare name in a subsystem's equation names a variable of that subsystem only (esm-spec \u00a74.6); the parent's `vmax` is not in scope."
+  },
+  "units_nested_subsystem.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/p_pa",
+        "code": "unit_inconsistency",
+        "message": "Unit conversion factor is incorrect for specified unit transformation"
+      },
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/R",
+        "code": "unit_inconsistency",
+        "message": "Physical constant used with incorrect dimensional analysis"
+      },
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/T0",
+        "code": "unit_inconsistency",
+        "message": "default_units 'degC' is not the declared unit 'K'"
+      },
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/mass",
+        "code": "unit_inconsistency",
+        "message": "Declared units of kg do not match the expression's units of m"
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/reactions/0",
+        "code": "unit_inconsistency",
+        "message": "Reaction rate expression has incompatible units for reaction stoichiometry"
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.8.4: an inline subsystem at any depth is checked as a component of its own, typed by its own declarations (the top-level model's `length` in kg does not answer for the nested one in m), and each finding is at the pointer of the node that carries the defect, through every enclosing component."
+  },
+  "unparseable_unit_reaction_system.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/Chem/species/A",
+        "code": "unit_parse_error",
+        "message": "Unit string 'blargh' is not a recognised unit"
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/parameters/k",
+        "code": "unit_parse_error",
+        "message": "Unit string 'not_a_unit' is not a recognised unit"
+      }
+    ],
+    "is_valid": false,
+    "notes": "CONFORMANCE_SPEC \u00a77.1.2: the pointer names the declaration that carries the defect, `/species/<name>` or `/parameters/<name>`, in an inline subsystem as at the top level."
+  },
+  "undefined_names_in_reaction_subsystem.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "'Chem.Slow.k_top' in rate expression is not declared as species or parameter",
+        "details": {
+          "variable": "k_top"
+        },
+        "names": [
+          "Chem.Slow.k_top"
+        ]
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/constraint_equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'Chem.Slow.b_total' referenced in equation is not declared",
+        "details": {
+          "variable": "b_total"
+        },
+        "names": [
+          "Chem.Slow.b_total"
+        ]
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.9.5: every Expression in the document is checked, an inline reaction subsystem's included; \u00a74.6: a bare name is read in the component that carries it, so the enclosing system's `k_top` does not answer for it. Flatten refuses the document with the same codes."
+  },
+  "unresolved_scoped_ref_in_reaction_rate.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/Chem/reactions/0/rate",
+        "code": "unresolved_scoped_ref",
+        "message": "Scoped reference 'Slow.k_missing' cannot be resolved",
+        "details": {
+          "variable": "Slow.k_missing"
+        }
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/reactions/0/rate",
+        "code": "unresolved_scoped_ref",
+        "message": "Scoped reference 'Elsewhere.factor' cannot be resolved",
+        "details": {
+          "variable": "Elsewhere.factor"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.6, \u00a74.9.3: a rate may reach another component by a scoped reference, read by its first segment as in a model; one that resolves nowhere is `unresolved_scoped_ref`, at every depth. Flatten refuses the document with the same code."
+  },
+  "pointer_escaped_names.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A~1B/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'A/B.nowhere' referenced in equation is not declared",
+        "names": [
+          "A/B.nowhere"
+        ],
+        "details": {
+          "variable": "nowhere"
+        }
+      },
+      {
+        "path": "/models/A~1B/subsystems/S~0T/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'A/B.S~T.nowhere_below' referenced in equation is not declared",
+        "names": [
+          "A/B.S~T.nowhere_below"
+        ],
+        "details": {
+          "variable": "nowhere_below"
+        }
+      },
+      {
+        "path": "/models/A~1B/variables/x~1y/lb",
+        "code": "undefined_variable",
+        "message": "Variable \"A/B.nowhere_bound\" referenced as the lb of 'A/B.x/y' but not declared",
+        "names": [
+          "A/B.nowhere_bound"
+        ],
+        "details": {
+          "variable": "nowhere_bound"
+        }
+      },
+      {
+        "path": "/reaction_systems/C~0D/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "Variable \"C~D.k_nowhere\" in rate expression is not declared as species or parameter",
+        "names": [
+          "C~D.k_nowhere"
+        ],
+        "details": {
+          "variable": "k_nowhere"
+        }
+      },
+      {
+        "path": "/reaction_systems/C~0D/subsystems/U~1V/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "Variable \"C~D.U/V.k_nowhere_below\" in rate expression is not declared as species or parameter",
+        "names": [
+          "C~D.U/V.k_nowhere_below"
+        ],
+        "details": {
+          "variable": "k_nowhere_below"
+        }
+      },
+      {
+        "path": "/reaction_systems/C~0D/subsystems/U~1V/constraint_equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'C~D.U/V.c_nowhere' referenced in equation is not declared",
+        "names": [
+          "C~D.U/V.c_nowhere"
+        ],
+        "details": {
+          "variable": "c_nowhere"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "CONFORMANCE_SPEC \u00a77.1.3: `path` is the JSON Pointer of the node that carries the defect, so a '/' in a name is written '~1' and a '~' is written '~0' (RFC 6901). Messages and details write the name as authored."
+  },
+  "pointer_escaped_unit_names.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A~1B/variables/p~0q",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      },
+      {
+        "path": "/models/A~1B/subsystems/S~0T/variables/r~1s",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      },
+      {
+        "path": "/reaction_systems/C~0D/species/a~1b",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      },
+      {
+        "path": "/reaction_systems/C~0D/parameters/k~11",
+        "code": "unit_parse_error",
+        "message": "Unit string 'notaunit' is not a recognised unit"
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.8.4 with CONFORMANCE_SPEC \u00a77.1.3: each unreadable unit string is reported at its declaration's JSON Pointer, whose tokens escape '/' and '~' (RFC 6901)."
+  },
+  "variable_bounds_version_first_in_document_order.esm": {
+    "resolver_only": true,
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": false,
+    "resolver_error_code": "variable_bounds_version_too_old",
+    "notes": "Rejected at load with `variable_bounds_version_too_old` at `/models/M/variables/b/ub` (esm-spec \u00a76.3.2, version gate): `b` is declared before `a`, so its bound is the first such field in document order."
+  },
+  "unbound_index_symbol_derivative.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/lhs",
+        "code": "unbound_index_symbol",
+        "message": "Equation 0 (defining 'M.u') subscripts its left-hand side with 'k', which no faq binds",
+        "details": {
+          "symbol": "k"
+        }
+      },
+      {
+        "path": "/models/M/equations/1/lhs",
+        "code": "unbound_index_symbol",
+        "message": "Equation 1 (defining 'M.v') subscripts its left-hand side with 'k', which no faq binds",
+        "details": {
+          "symbol": "k"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.3.1: only the bare-index definition `index(V, k) ~ faq{k}(\u2026)` takes its subscripts from the right-hand side's `output_idx`. A subscripted derivative does not, whether the subscript is inside or outside the `D`, so `k` is bound by nothing."
+  },
+  "index_set_size_negative_literal.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "index_set_size_negative",
+    "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 'Index-set size'). The document is schema-valid: the schema admits any integer or metaparameter expression as a size. The set is written with size -2; its name holds a `/`, which the pointer escapes (`/index_sets/x~1cell/size`)."
+  },
+  "index_set_size_negative_folded.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "index_set_size_negative",
+    "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 'Index-set size'). The document is schema-valid: the schema admits any integer or metaparameter expression as a size. The size `N - 3` folds to -2 at the default `N = 1`."
+  },
+  "index_set_size_negative_mounted.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "index_set_size_negative",
+    "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 'Index-set size'). The document is schema-valid: the schema admits any integer or metaparameter expression as a size. The mounted file's own default gives `N - 3 = 0`, which is legal; the mount edge binds `N = 1`, which makes it -2. The refusal comes from resolving the mount."
+  },
+  "index_set_size_undeclared_metaparameter.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "metaparameter_unbound",
+    "notes": "The interval size `G - 3` names no declared metaparameter. A root document cannot leave it open, with or without other import machinery (esm-spec \u00a79.7.6)."
+  },
+  "undefined_variable_in_implicit_equation.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/1/lhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.zz' referenced in equation is not declared",
+        "details": {
+          "variable": "zz",
+          "equation_index": 1,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.zz"
+        ]
+      }
+    ],
+    "is_valid": false
+  },
+  "undefined_variable_beside_faq_binder.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.k' referenced in equation is not declared",
+        "details": {
+          "variable": "k",
+          "equation_index": 0,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.k"
+        ]
+      }
+    ],
+    "is_valid": false
+  },
+  "undefined_parameter_beside_faq_binder.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/R/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "Parameter 'R.k' referenced in rate expression is not declared",
+        "details": {
+          "variable": "k",
+          "reaction_id": "r",
+          "expected_in": "parameters"
+        },
+        "names": [
+          "R.k"
+        ]
+      }
+    ],
+    "is_valid": false
   }
 }

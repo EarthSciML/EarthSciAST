@@ -377,7 +377,7 @@ fn cell_group(fs: &FusedSpec, n_out: usize, t: &mut Touches) -> bool {
 fn disjoint(prog: &TapeProgram, slot_off: &[usize], touches: &Touches) -> bool {
     let range = |s: SlotId| {
         let off = slot_off[s as usize];
-        (off != usize::MAX).then(|| (off, off + prog.tables.slots[s as usize].elems().max(1)))
+        (off != usize::MAX).then(|| (off, off + prog.tables.slots[s as usize].elems()))
     };
     for (i, &(s, cs, ws)) in touches.iter().enumerate() {
         let Some((a0, a1)) = range(s) else { continue };

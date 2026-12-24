@@ -566,7 +566,7 @@ fn layout_of(blocks: &[TileBlock]) -> Vec<StateBlock> {
 }
 
 fn block_len(b: &StateBlock) -> usize {
-    b.shape.iter().product::<usize>().max(1)
+    b.shape.iter().product::<usize>()
 }
 
 fn rhs_kernel(rhs: &RhsProgram, u: &[StateBlock], z: &[StateBlock]) -> Kernel {
@@ -999,7 +999,6 @@ fn tile_len(b: &TileBlock) -> usize {
         .iter()
         .map(|(lo, hi)| (hi - lo + 1).max(0) as usize)
         .product::<usize>()
-        .max(1)
 }
 
 /// Remove every time-derivative equation: a kernel evaluates outputs, and the

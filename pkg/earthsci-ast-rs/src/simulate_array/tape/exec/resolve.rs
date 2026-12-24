@@ -44,7 +44,7 @@ impl<'a> Slab<'a> {
             slot_off
                 .iter()
                 .zip(slots)
-                .all(|(&o, d)| o == usize::MAX || o + d.elems().max(1) <= slab.len()),
+                .all(|(&o, d)| o == usize::MAX || o + d.elems() <= slab.len()),
             "a slot lies outside the slab"
         );
         Slab {
@@ -60,11 +60,12 @@ impl<'a> Slab<'a> {
         self.slot_off
     }
 
-    /// Where slot `s` starts.
+    /// Where slot `s` starts. A slot with no elements may start at the end of
+    /// the slab.
     #[inline(always)]
     pub(super) fn slot(&self, s: SlotId) -> *mut f64 {
         let off = self.slot_off[s as usize];
-        debug_assert!(off < self.len, "slot {s} is not in the slab");
+        debug_assert!(off <= self.len, "slot {s} is not in the slab");
         self.ptr.wrapping_add(off)
     }
 
@@ -77,7 +78,7 @@ impl<'a> Slab<'a> {
     /// Where slab offset `off` (one a decoded form holds) is.
     #[inline(always)]
     pub(super) fn at(&self, off: usize) -> *mut f64 {
-        debug_assert!(off < self.len, "offset {off} is not in the slab");
+        debug_assert!(off <= self.len, "offset {off} is not in the slab");
         self.ptr.wrapping_add(off)
     }
 

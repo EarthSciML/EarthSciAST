@@ -88,14 +88,14 @@ func TestValidateModelUnitsUnitlessShadowSkipsCheck(t *testing.T) {
 		},
 	}
 	result := &StructuralValidationResult{}
-	validateModelUnits("A", "A", &model, "/models/A", newScopedUnitIndex(file), result)
+	validateModelUnits("A", &model, "/models/A", newScopedUnitIndex(file), result)
 	if len(result.UnitWarnings) != 0 {
 		t.Fatalf("y [m] = B.x with a unitless shadowing B.x must not be checked: %+v", result.UnitWarnings)
 	}
 	// Without the shadowing subsystem, the top-level kg decides the check.
 	model.Subsystems = nil
 	result = &StructuralValidationResult{}
-	validateModelUnits("A", "A", &model, "/models/A", newScopedUnitIndex(file), result)
+	validateModelUnits("A", &model, "/models/A", newScopedUnitIndex(file), result)
 	if len(result.UnitWarnings) != 1 {
 		t.Fatalf("want one mismatch through the top-level B.x, got %+v", result.UnitWarnings)
 	}

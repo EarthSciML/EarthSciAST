@@ -713,7 +713,7 @@ impl StateMirror {
                 continue;
             }
             offset[i] = len;
-            len += sv.shape.iter().product::<usize>().max(1);
+            len += sv.shape.iter().product::<usize>();
             mirror_vars.push(i as u32);
         }
         StateMirror {

@@ -31,7 +31,7 @@ fn is_contig(strides: &[i64], shape: &[usize]) -> bool {
 }
 
 fn total(shape: &[usize]) -> usize {
-    shape.iter().product::<usize>().max(1)
+    shape.iter().product::<usize>()
 }
 
 /// [`data_gather`] of `M` subscripts each read at `ps[d] + k * step[d]`: an

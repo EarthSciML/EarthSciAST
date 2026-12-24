@@ -305,7 +305,7 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
     // Give the initial plan a private box for this output, as the planner
     // can do for a slot sharing storage across tasks.
     initial.slot_off[slot] = initial.slab_len.max(next.slab_len);
-    initial.slab_len = initial.slot_off[slot] + prog.tables.slots[slot].elems().max(1);
+    initial.slab_len = initial.slot_off[slot] + prog.tables.slots[slot].elems();
     ctx.exec.slab.resize(initial.slab_len, 0.0);
     ctx.exec.slot_off.clone_from(&initial.slot_off);
     ctx.exec.plan = Some(initial);

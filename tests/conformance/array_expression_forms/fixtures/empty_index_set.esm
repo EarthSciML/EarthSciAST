@@ -1,0 +1,539 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "EmptyIndexSet",
+    "description": "An index set of size 0 is legal and holds no members, so an array over it has no cells: it adds nothing to the state vector, an elementwise result or a transpose of it is empty, a sum over it is 0 and a product over it is 1 (esm-spec §4.3.1, §4.3.5). With v(0) = 1 and dv/dt = 1 + (sum over no members of u) = 1, v = 1 + t; with x(0) = 3 and dx/dt = 2 v, x = 3 + 2 t + t^2, so x(2) = 11. x is laid out after the two states with no cells."
+  },
+  "index_sets": {
+    "empty": {
+      "kind": "interval",
+      "size": 0
+    },
+    "full": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "empty"
+          ],
+          "default": 5,
+          "description": "a state with no cells"
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "full"
+          ],
+          "default": 1,
+          "description": "a state of two cells"
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "full",
+            "empty"
+          ],
+          "default": 2,
+          "description": "a state of two rows and no columns"
+        },
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "full"
+          ],
+          "default": 3,
+          "description": "a second state of two cells"
+        },
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "empty"
+          ],
+          "description": "elementwise over no cells"
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "empty"
+          ],
+          "description": "whole-array product of no cells"
+        },
+        "sq": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "empty",
+            "full"
+          ],
+          "description": "no rows, two columns"
+        },
+        "tr": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "full",
+            "empty"
+          ],
+          "description": "two rows, no columns"
+        },
+        "count": {
+          "type": "unknown",
+          "units": "1",
+          "description": "sum over no members"
+        },
+        "prod": {
+          "type": "unknown",
+          "units": "1",
+          "description": "product over no members"
+        },
+        "row": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "full"
+          ],
+          "description": "one sum over no members per row"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                -1,
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "full"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "full"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                1,
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "i": {
+                      "from": "empty"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "u",
+                      "i"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j",
+              "i"
+            ],
+            "ranges": {
+              "j": {
+                "from": "full"
+              },
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "j",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j",
+              "i"
+            ],
+            "ranges": {
+              "j": {
+                "from": "full"
+              },
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                -1,
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "j",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "full"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "full"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                },
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "a",
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": "sq",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "empty"
+              },
+              "j": {
+                "from": "full"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "b",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "tr",
+          "rhs": {
+            "op": "transpose",
+            "args": [
+              "sq"
+            ]
+          }
+        },
+        {
+          "lhs": "count",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "b",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "prod",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "b",
+                "i"
+              ]
+            },
+            "reduce": "*"
+          }
+        },
+        {
+          "lhs": "row",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "full"
+              },
+              "i": {
+                "from": "empty"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "tr",
+                "j",
+                "i"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "empty_axis",
+          "time_span": {
+            "start": 0,
+            "end": 2
+          },
+          "assertions": [
+            {
+              "variable": "count",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "prod",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "row",
+              "time": 1,
+              "expected": 0,
+              "coords": {
+                "full": 2
+              }
+            },
+            {
+              "variable": "v",
+              "time": 2,
+              "expected": 3,
+              "coords": {
+                "full": 1
+              }
+            },
+            {
+              "variable": "x",
+              "time": 2,
+              "expected": 11,
+              "coords": {
+                "full": 2
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

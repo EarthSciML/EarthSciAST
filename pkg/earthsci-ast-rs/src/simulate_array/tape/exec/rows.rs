@@ -906,7 +906,7 @@ fn decode(
             if slot.scalar {
                 last_read.insert(off, pc);
             } else {
-                array_reads.push((off..off + slot.elems().max(1), pc));
+                array_reads.push((off..off + slot.elems(), pc));
             }
         });
     }

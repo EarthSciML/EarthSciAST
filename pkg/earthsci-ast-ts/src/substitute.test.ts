@@ -534,6 +534,7 @@ describe('substitute — shared corpus tests/substitution/', () => {
     'scoped_reference.json',
     'cyclic_bindings.json',
     'loop_binder_shadowing.json',
+    'template_operands.json',
   ]
   for (const file of files) {
     const cases = JSON.parse(readFixture('substitution', file)) as Array<{

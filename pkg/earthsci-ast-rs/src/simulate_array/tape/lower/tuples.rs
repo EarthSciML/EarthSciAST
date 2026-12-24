@@ -2379,8 +2379,7 @@ fn visit_tuples(spec: &TupleSpec<'_>, v: &mut impl VisitTuples) -> LResult<bool>
     let n_cells: usize = ranges
         .iter()
         .map(|(l, h)| (h - l + 1).max(0) as usize)
-        .product::<usize>()
-        .max(1);
+        .product::<usize>();
     let mut cur: Vec<i64> = vec![0; nc];
     // A ragged dim whose parent is contracted has no bound until that parent
     // is bound: the cell's tuples are then a nest, not a box (no gates here;
@@ -2644,7 +2643,7 @@ fn pointwise_keep(
         .iter()
         .map(|(l, h)| (h - l + 1).max(0) as usize)
         .collect();
-    let n: usize = shape.iter().product::<usize>().max(1);
+    let n: usize = shape.iter().product::<usize>();
     let mut strides = vec![1usize; shape.len()];
     for d in (0..shape.len().saturating_sub(1)).rev() {
         strides[d] = strides[d + 1] * shape[d + 1];

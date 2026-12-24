@@ -1,0 +1,100 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "UndefinedNamesInReactionSubsystem",
+    "description": "A reaction subsystem whose rate reads its enclosing system's parameter and whose constraint equation reads an undeclared name. A bare name is read in the component that carries it (esm-spec \u00a74.6), so neither resolves."
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "A": {
+          "units": "1",
+          "default": 1,
+          "description": "reactant"
+        },
+        "B": {
+          "units": "1",
+          "default": 0,
+          "description": "product"
+        }
+      },
+      "parameters": {
+        "k": {
+          "units": "1/s",
+          "default": 1,
+          "description": "rate constant"
+        },
+        "k_top": {
+          "units": "1/s",
+          "default": 2,
+          "description": "declared by the enclosing system only"
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "A",
+              "stoichiometry": 1
+            }
+          ],
+          "products": [
+            {
+              "species": "B",
+              "stoichiometry": 1
+            }
+          ],
+          "rate": "k"
+        }
+      ],
+      "subsystems": {
+        "Slow": {
+          "species": {
+            "A": {
+              "units": "1",
+              "default": 1,
+              "description": "reactant"
+            },
+            "B": {
+              "units": "1",
+              "default": 0,
+              "description": "product"
+            }
+          },
+          "parameters": {
+            "k": {
+              "units": "1/s",
+              "default": 1,
+              "description": "rate constant"
+            }
+          },
+          "reactions": [
+            {
+              "id": "R1",
+              "substrates": [
+                {
+                  "species": "A",
+                  "stoichiometry": 1
+                }
+              ],
+              "products": [
+                {
+                  "species": "B",
+                  "stoichiometry": 1
+                }
+              ],
+              "rate": "k_top"
+            }
+          ],
+          "constraint_equations": [
+            {
+              "lhs": "A",
+              "rhs": "b_total"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
