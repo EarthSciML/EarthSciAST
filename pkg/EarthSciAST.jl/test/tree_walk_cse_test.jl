@@ -743,7 +743,7 @@ _ct_call(f!, u, p, t, ::Type{T} = Float64) where {T} =
 
 # The model's `p` with every value lifted to a 1-partial `Dual` — the shape ForwardDiff
 # hands `f!` when differentiating w.r.t. the PARAMETERS.
-_ct_dualp(p) = NamedTuple{keys(p)}(map(v -> ForwardDiff.Dual{Nothing}(v, 1.0), values(p)))
+_ct_dualp(p) = NamedTuple{keys(p)}(map(v -> seeded_dual(v, 1.0), values(p)))
 
 # The audit's probe model. `k = A*exp(-Ea/(R*Tref))` — every leaf a PARAMETER — shared
 # across two equations, so CSE names the whole chain (neg · * · / · exp · *) and all
@@ -871,14 +871,7 @@ _ct_k(p) = p.var"M.A" * exp(-p.var"M.Ea" / (p.var"M.R" * p.var"M.Tref"))
     @testset "ForwardDiff over the STATE, through the const tier" begin
         f!, u0, p, _ts, vm, _rep = ESM.Internal.build(_ct_arrhenius())
         u = [1.25, -0.75]
-        # One column of the Jacobian per seeded component.
-        D1 = ForwardDiff.Dual{Nothing, Float64, 1}
-        J = reduce(
-            hcat, [
-                ForwardDiff.partials.(_ct_call(f!, [ForwardDiff.Dual{Nothing}(u[i], Float64(i == k)) for i in 1:2], p, 0.0, D1), 1)
-                    for k in 1:2
-            ]
-        )
+        J = rhs_jacobian(f!, u, p, 0.0)
 
         # D(x) = k*x, D(y) = -k*y ⇒ J = rep(k, -k) in var_map order.
         k = _ct_k(p)
