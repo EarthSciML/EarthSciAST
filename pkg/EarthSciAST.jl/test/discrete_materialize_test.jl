@@ -9,6 +9,8 @@
 # semantics and the classification are the contract, not the integration.
 using Test
 using EarthSciAST
+using ForwardDiff
+using JSON3
 const _DM_ESS = EarthSciAST
 
 mutable struct _DMCountedReads
@@ -40,70 +42,59 @@ const _DM_W = [1.0 2.0 3.0; 4.0 5.0 6.0]     # W[i,j], i=1..2, j=1..3
 _dm_g(src) = [sum(_DM_W[i, j] * src[i] for i in 1:2) for j in 1:3]
 _dm_k(offset) = [sum(_DM_W[i, j] * offset for i in 1:2) for j in 1:3]
 
+# Every build and Problem of this file goes through one call each, over the live
+# buffer `src`: the build pipeline compiles once per set of keyword arguments.
+const _DM_CONSTS = Dict("W" => _DM_W)
+function _dm_build(file, src; compiler = :native, consts = _DM_CONSTS, n = 3, sink = _DM_ESS.DiscreteMaterializer())
+    built = _DM_ESS.Internal.build(
+        file; compiler = compiler,
+        initial_conditions = Dict{String, Float64}("M.c[$j]" => 0.0 for j in 1:n),
+        const_arrays = consts, param_arrays = Dict("src" => src), materialize_out = sink
+    )
+    return built, sink
+end
+_dm_problem(file, src; compiler = :native) = _DM_ESS.esm_problem(
+    file, (0.0, 1.0); compiler = compiler,
+    const_arrays = _DM_CONSTS, param_arrays = Dict("src" => src)
+)
+
+# A dual number with the given partials. Every dual call of this file uses this
+# one tag, so a right-hand side compiles once per number of partials.
+_dm_dual(x, partials...) = ForwardDiff.Dual{Nothing}(x, partials...)
+_dm_derivative(f, x) = ForwardDiff.partials.(f(_dm_dual(x, 1.0)), 1)
+
 @testset "discrete-cadence materialization (DiscreteMaterializer)" begin
     file = _DM_ESS.load_path(_dm_fixture())
-    ics = Dict{String, Float64}("M.c[1]" => 0.0, "M.c[2]" => 0.0, "M.c[3]" => 0.0)
+    src = [1.0, 1.0]
+    (f!, u0, p, _, vm), dm = _dm_build(file, src)
+    rhs() = (du = zero(u0); f!(du, u0, p, 0.0); [du[vm["M.c[$j]"]] for j in 1:3])
+    initial = rhs()
 
     @testset "cut matches the inline baseline; only the param-tainted var is cached" begin
-        # Inline baseline (no sink): g and k are both inlined into the state RHS.
-        srcA = [1.0, 1.0]
-        f0!, u00, p0, _, vm0 = _DM_ESS.Internal.build(
-            file; initial_conditions = ics,
-            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => srcA)
-        )
+        # Inline baseline (no sink ⇒ no cut): g and k are both inlined into the state RHS.
+        (f0!, u00, p0, _, vm0), _ = _dm_build(file, [1.0, 1.0]; sink = nothing)
         du0 = zero(u00); f0!(du0, u00, p0, 0.0)
         base = [du0[vm0["M.c[$j]"]] for j in 1:3]
         @test base ≈ _dm_g([1.0, 1.0]) .+ _dm_k(1.0)   # offset default = 1.0
 
         # Cut (sink): g becomes a discrete cache; k (const-fed) stays inline.
-        srcB = [1.0, 1.0]
-        dm = _DM_ESS.DiscreteMaterializer()
-        f!, u0, p, _, vm = _DM_ESS.Internal.build(
-            file; initial_conditions = ics,
-            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => srcB),
-            materialize_out = dm
-        )
         @test haskey(dm.caches, "M.g")             # param-tainted, state-free -> cached
         @test !haskey(dm.caches, "M.k")            # const-fed -> NOT cached (regression guard)
         @test dm.caches["M.g"] == _dm_g([1.0, 1.0])
-        du = zero(u0); f!(du, u0, p, 0.0)
-        @test [du[vm["M.c[$j]"]] for j in 1:3] == base   # cut is numerically identical
+        @test initial == base                      # cut is numerically identical
     end
 
     @testset "the cache is discrete: stale until materialize!, then tracks" begin
-        srcB = [1.0, 1.0]
-        dm = _DM_ESS.DiscreteMaterializer()
-        f!, u0, p, _, vm = _DM_ESS.Internal.build(
-            file; initial_conditions = ics,
-            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => srcB),
-            materialize_out = dm
-        )
-        du = zero(u0); f!(du, u0, p, 0.0)
-        initial = [du[vm["M.c[$j]"]] for j in 1:3]
-
         # Refresh the raw buffer in place but DON'T re-materialize: the RHS reads the
         # cache, so it must be STALE — it did NOT recompute g from the new src.
-        srcB .= [2.0, 3.0]
-        fill!(du, 0.0); f!(du, u0, p, 0.0)
-        @test [du[vm["M.c[$j]"]] for j in 1:3] == initial
+        src .= [2.0, 3.0]
+        @test rhs() == initial
 
         # Re-materialize (what the refresh callback's post_refresh hook does): the
         # cache updates and the RHS tracks.
         dm.materialize!()
         @test dm.caches["M.g"] == _dm_g([2.0, 3.0])
-        fill!(du, 0.0); f!(du, u0, p, 0.0)
-        @test [du[vm["M.c[$j]"]] for j in 1:3] ≈ _dm_g([2.0, 3.0]) .+ _dm_k(1.0)
-    end
-
-    @testset "no sink ⇒ no discrete cut (opt-in), build still succeeds" begin
-        # Without the sink the param-tainted g stays inlined.
-        src = [1.0, 1.0]
-        f!, u0, p, _, vm = _DM_ESS.Internal.build(
-            file; initial_conditions = ics,
-            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
-        )
-        du = zero(u0); f!(du, u0, p, 0.0)
-        @test [du[vm["M.c[$j]"]] for j in 1:3] ≈ _dm_g([1.0, 1.0]) .+ _dm_k(1.0)
+        @test rhs() ≈ _dm_g([2.0, 3.0]) .+ _dm_k(1.0)
     end
 end
 
@@ -429,8 +420,6 @@ end
 # filled with, so `remake(prob; p = …)` must reach them rather than leave the
 # build's values in place.
 # ════════════════════════════════════════════════════════════════════════════
-using JSON3
-
 # The fixture with `g[j] = Σ_i W[i,j]·src[i]·offset`: the discrete field now
 # reads the scalar parameter `offset` as well as the live buffer.
 function _dmp_file()
@@ -442,16 +431,10 @@ end
 _dmp_expected(src, offset) = _dm_g(src) .* offset .+ _dm_k(offset)
 
 @testset "a discrete fill that reads a parameter follows the call's p" begin
-    ics = Dict{String, Float64}("M.c[1]" => 0.0, "M.c[2]" => 0.0, "M.c[3]" => 0.0)
     src = [1.0, 2.0]
     for compiler in (:native, :interpreter)
         @testset "$compiler" begin
-            dm = _DM_ESS.DiscreteMaterializer()
-            f!, u0, p, _, vm = _DM_ESS.Internal.build(
-                _dmp_file(); compiler = compiler,
-                initial_conditions = ics, const_arrays = Dict("W" => _DM_W),
-                param_arrays = Dict("src" => src), materialize_out = dm
-            )
+            (f!, u0, p, _, vm), dm = _dm_build(_dmp_file(), src; compiler)
             @test haskey(dm.caches, "M.g")
             key = only(k for k in keys(p) if endswith(String(k), "offset"))
             rhs(q) = (du = zero(u0); f!(du, u0, q, 0.0); [du[vm["M.c[$j]"]] for j in 1:3])
@@ -466,15 +449,19 @@ _dmp_expected(src, offset) = _dm_g(src) .* offset .+ _dm_k(offset)
             @test rhs(p) ≈ _dmp_expected(src, 1.0)          # and back again
             src .= [1.0, 2.0]
             dm.materialize!()
+            if compiler === :native && VERSION >= v"1.12"
+                @testset "a same-p call does not allocate" begin
+                    du = zero(u0)
+                    f!(du, u0, p, 0.0); f!(du, u0, p, 0.0)
+                    @test (@allocated f!(du, u0, p, 0.0)) == 0
+                end
+            end
         end
     end
     @testset "esm_problem + remake, bit for bit across the compilers" begin
         runs = Dict{Symbol, Any}()
         for compiler in (:native, :interpreter)
-            prob = _DM_ESS.esm_problem(
-                _dmp_file(), (0.0, 1.0); compiler = compiler,
-                const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => copy(src))
-            )
+            prob = _dm_problem(_dmp_file(), copy(src); compiler)
             prob2 = _DM_ESS.remake(prob; p = Dict("offset" => 2.0))
             rhs(pr) = (du = zero(pr.u0); pr.f!(du, pr.u0, pr.p, 0.0); du)
             d2 = rhs(prob2)
@@ -486,19 +473,6 @@ _dmp_expected(src, offset) = _dm_g(src) .* offset .+ _dm_k(offset)
         @test all(runs[:native][1] .=== runs[:interpreter][1])
         @test all(runs[:native][2] .=== runs[:interpreter][2])
     end
-    if VERSION >= v"1.12"
-        @testset "a same-p call does not allocate" begin
-            dm = _DM_ESS.DiscreteMaterializer()
-            f!, u0, p, _, _ = _DM_ESS.Internal.build(
-                _dmp_file(); compiler = :native,
-                initial_conditions = ics, const_arrays = Dict("W" => _DM_W),
-                param_arrays = Dict("src" => copy(src)), materialize_out = dm
-            )
-            du = zero(u0)
-            f!(du, u0, p, 0.0); f!(du, u0, p, 0.0)
-            @test (@allocated f!(du, u0, p, 0.0)) == 0
-        end
-    end
 end
 
 # A direct in-place write to a live buffer, announced with
@@ -509,18 +483,12 @@ end
 # fields (EarthSciIntegrator's planner, which differentiates `f!` with
 # ForwardDiff at sampled forcing) read a field derived from the old forcing
 # beside raw reads of the new one.
-using ForwardDiff
 @testset "an announced direct write reaches the discrete caches" begin
-    ics = Dict{String, Float64}("M.c[1]" => 0.0, "M.c[2]" => 0.0, "M.c[3]" => 0.0)
+    file = _DM_ESS.load_path(_dm_fixture())
     for compiler in (:native, :interpreter)
         @testset "$compiler, Internal.build" begin
             src = [1.0, 1.0]
-            dm = _DM_ESS.DiscreteMaterializer()
-            f!, u0, p, _, vm = _DM_ESS.Internal.build(
-                _DM_ESS.load_path(_dm_fixture()); compiler = compiler, initial_conditions = ics,
-                const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src),
-                materialize_out = dm
-            )
+            (f!, u0, p, _, vm), dm = _dm_build(file, src; compiler)
             @test haskey(dm.caches, "M.g")
             rhs() = (du = zero(u0); f!(du, u0, p, 0.0); [du[vm["M.c[$j]"]] for j in 1:3])
             @test rhs() ≈ _dm_g([1.0, 1.0]) .+ _dm_k(1.0)
@@ -550,14 +518,10 @@ using ForwardDiff
         end
     end
     @testset "esm_problem f!, Float64 and dual numbers, bit for bit across the compilers" begin
-        file = _DM_ESS.load_path(_dm_fixture())
         runs = Dict{Symbol, Any}()
         for compiler in (:native, :interpreter)
             src = [1.0, 2.0]
-            prob = _DM_ESS.esm_problem(
-                file, (0.0, 1.0); compiler = compiler,
-                const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
-            )
+            prob = _dm_problem(file, src; compiler)
             cells = [prob.var_map["M.c[$j]"] for j in 1:3]
             u = collect(range(0.5, 1.5; length = length(prob.u0)))
             f(x) = (du = zero(x); prob.f!(du, x, prob.p, 0.25); du)
@@ -567,8 +531,10 @@ using ForwardDiff
             @test_throws ArgumentError _DM_ESS.notify_forcing_refresh!(prob, "nope")
             after = f(u)[cells]
             @test after ≈ before .+ (_dm_g([4.0, 9.0]) .- _dm_g([1.0, 2.0]))
-            J = ForwardDiff.jacobian(f, u)
-            @test ForwardDiff.value.(f(ForwardDiff.Dual.(u, 1.0)))[cells] == after
+            # One column of the Jacobian per seeded component.
+            columns = [f(_dm_dual.(u, float.(eachindex(u) .== k))) for k in eachindex(u)]
+            @test all(d -> ForwardDiff.value.(d)[cells] == after, columns)
+            J = reduce(hcat, [ForwardDiff.partials.(d, 1) for d in columns])
             runs[compiler] = (before, after, J)
         end
         @test all(runs[:native][1] .=== runs[:interpreter][1])
@@ -710,18 +676,17 @@ function _dmd_cache_groups(f!)
 end
 
 @testset "dual-number parameters differentiate through the discrete caches" begin
-    ics = Dict{String, Float64}("M.c[1]" => 0.0, "M.c[2]" => 0.0, "M.c[3]" => 0.0)
     sumW = [sum(_DM_W[i, j] for i in 1:2) for j in 1:3]
     gl(src) = [sum(_DMD_W[a, j] * src[a] for a in 1:2) for j in 1:_DMD_N]
     # d/d offset of g(src)·offset + k(offset), of g(src)·offset² + k(offset),
     # and of (V·g(src) + N·g(src)[2])·offset
     single = (
-        file = _dmp_file, n = 3, consts = Dict("W" => _DM_W),
+        file = _dmp_file, n = 3, consts = _DM_CONSTS,
         g = _dm_g, val = (src, o) -> _dm_g(src) .* o .+ _dm_k(o),
         der = (src, o) -> _dm_g(src) .+ sumW, caches = ["M.g"], groups = Vector{Float64},
     )
     chained = (
-        file = _dmd_chained_file, n = 3, consts = Dict("W" => _DM_W),
+        file = _dmd_chained_file, n = 3, consts = _DM_CONSTS,
         g = _dm_g, val = (src, o) -> _dm_g(src) .* o^2 .+ _dm_k(o),
         der = (src, o) -> 2o .* _dm_g(src) .+ sumW, caches = ["M.g", "M.h"], groups = Vector{Float64},
     )
@@ -739,12 +704,7 @@ end
     for (case, c) in pairs((single = single, chained = chained, live = live)), (pname, plan) in pairs(plans)
         @testset "$case, $pname" begin
             src = [1.0, 2.0]
-            dm = _DM_ESS.DiscreteMaterializer()
-            f!, u0, p, _, vm = _DM_ESS.Internal.build(
-                c.file(); compiler = plan,
-                initial_conditions = Dict{String, Float64}("M.c[$j]" => 0.0 for j in 1:c.n),
-                const_arrays = c.consts, param_arrays = Dict("src" => src), materialize_out = dm
-            )
+            (f!, u0, p, _, vm), dm = _dm_build(c.file(), src; compiler = plan, consts = c.consts, n = c.n)
             @test sort(collect(keys(dm.caches))) == c.caches
             # The readers of the caches: under `native`, generated code that
             # reads them through a group of caches; with code generation off,
@@ -761,31 +721,30 @@ end
             rhs(o) = (du = zeros(typeof(o), length(u)); f!(du, u, merge(p, NamedTuple{(key,)}((o,))), 0.0); du[cells])
             f0 = rhs(1.0)
             @test f0 ≈ c.val(src, 1.0)
-            d1 = ForwardDiff.derivative(rhs, 1.0)
+            d1 = _dm_derivative(rhs, 1.0)
             @test d1 ≈ c.der(src, 1.0)
             # The Float64 caches are untouched by the dual call: a Float64 call
             # after it is bit for bit the one before.
             @test rhs(1.0) == f0
             @test dm.caches["M.g"] ≈ c.g(src)
             # Same primal, other partials: the shadows are refilled.
-            D = ForwardDiff.Dual
-            @test ForwardDiff.partials.(rhs(D(1.0, 2.0)), 1) == 2 .* d1
-            @test ForwardDiff.partials.(rhs(D(1.0, 1.0)), 1) == d1
+            @test ForwardDiff.partials.(rhs(_dm_dual(1.0, 2.0)), 1) == 2 .* d1
+            @test ForwardDiff.partials.(rhs(_dm_dual(1.0, 1.0)), 1) == d1
             # Another number of partials is another value type, with shadows of its own.
-            r2 = rhs(D(1.0, 1.0, -3.0))
+            r2 = rhs(_dm_dual(1.0, 1.0, -3.0))
             @test ForwardDiff.partials.(r2, 1) == d1
             @test ForwardDiff.partials.(r2, 2) ≈ -3 .* d1
             # Another primal.
-            @test ForwardDiff.derivative(rhs, 2.0) ≈ c.der(src, 2.0)
-            @test ForwardDiff.value.(rhs(D(2.0, 1.0))) ≈ c.val(src, 2.0)
+            @test _dm_derivative(rhs, 2.0) ≈ c.der(src, 2.0)
+            @test ForwardDiff.value.(rhs(_dm_dual(2.0, 1.0))) ≈ c.val(src, 2.0)
             # The forcing refreshed between dual calls (an announced write): the
             # shadows follow it, as the Float64 caches do.
             src .= [3.0, 5.0]
             _DM_ESS.notify_forcing_refresh!(dm)
-            d3 = ForwardDiff.derivative(rhs, 1.0)
+            d3 = _dm_derivative(rhs, 1.0)
             @test d3 ≈ c.der(src, 1.0)
             @test rhs(1.0) ≈ c.val(src, 1.0)
-            @test ForwardDiff.derivative(rhs, 1.0) == d3
+            @test _dm_derivative(rhs, 1.0) == d3
             results[(case, pname)] = (f0, d1, d3)
         end
     end
@@ -797,29 +756,23 @@ end
     # The Problem's own `f!`, as a caller differentiates it (the reproduction).
     @testset "esm_problem f!, $compiler" for compiler in (:native, :interpreter)
         src = [1.0, 2.0]
-        prob = _DM_ESS.esm_problem(
-            _dmp_file(), (0.0, 1.0); compiler = compiler,
-            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
-        )
+        prob = _dm_problem(_dmp_file(), src; compiler)
         cells = [prob.var_map["M.c[$j]"] for j in 1:3]
         key = only(k for k in keys(prob.p) if endswith(String(k), "offset"))
         u = zeros(length(prob.u0))
         rhs(o) = (du = zeros(typeof(o), length(u)); prob.f!(du, u, merge(prob.p, NamedTuple{(key,)}((o,))), 0.0); du[cells])
-        @test ForwardDiff.derivative(rhs, 1.0) ≈ single.der(src, 1.0)
+        @test _dm_derivative(rhs, 1.0) ≈ single.der(src, 1.0)
         h = 1.0e-6
-        @test ForwardDiff.derivative(rhs, 1.0) ≈ (rhs(1.0 + h) .- rhs(1.0 - h)) ./ 2h rtol = 1.0e-6
+        @test _dm_derivative(rhs, 1.0) ≈ (rhs(1.0 + h) .- rhs(1.0 - h)) ./ 2h rtol = 1.0e-6
     end
     # A reader handed dual-number parameters whose shadows were never filled
     # (it was reached without the refill) refuses, rather than answer from
     # the Float64 cache; a buffer that is not a cache is read as it is.
     @testset "a reader without the refill refuses" begin
         src = [1.0, 2.0]
-        prob = _DM_ESS.esm_problem(
-            _dmp_file(), (0.0, 1.0); const_arrays = Dict("W" => _DM_W),
-            param_arrays = Dict("src" => src)
-        )
+        prob = _dm_problem(_dmp_file(), src)
         key = only(k for k in keys(prob.p) if endswith(String(k), "offset"))
-        pd = merge(prob.p, NamedTuple{(key,)}((ForwardDiff.Dual(1.0, 1.0),)))
+        pd = merge(prob.p, NamedTuple{(key,)}((_dm_dual(1.0, 1.0),)))
         T = typeof(pd[key])
         flat = prob.dm.caches["M.g"]
         handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
@@ -839,12 +792,9 @@ end
     end
     @testset "timed and build-time observed reads" begin
         src = [1.0, 2.0]
-        prob = _DM_ESS.esm_problem(
-            _dmd_chained_file(; transitive_only = true), (0.0, 1.0);
-            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
-        )
+        prob = _dm_problem(_dmd_chained_file(; transitive_only = true), src)
         g = _dm_g(src)
-        remade = _DM_ESS.remake(prob; p = Dict("offset" => ForwardDiff.Dual(3.0, 1.0)))
+        remade = _DM_ESS.remake(prob; p = Dict("offset" => _dm_dual(3.0, 1.0)))
         for (name, expected) in (("M.g", g), ("M.h", 2 .* g))
             got = _DM_ESS.observed_field(remade, name; t = 0.0)
             @test ForwardDiff.value.(got) ≈ 3 .* expected
@@ -861,14 +811,11 @@ end
     end
     @testset "forcing-only fills ignore scalar parameter changes" begin
         src = [1.0, 2.0]
-        prob = _DM_ESS.esm_problem(
-            _DM_ESS.load_path(_dm_fixture()), (0.0, 1.0);
-            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
-        )
+        prob = _dm_problem(_DM_ESS.load_path(_dm_fixture()), src)
         @test _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat isa Vector{Float64}
         g = copy(prob.dm.caches["M.g"])
         src .= [3.0, 5.0]
-        for offset in (ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(1.0, 2.0), ForwardDiff.Dual(2.0, 1.0))
+        for offset in (_dm_dual(1.0, 1.0), _dm_dual(1.0, 2.0), _dm_dual(2.0, 1.0))
             q = _DM_ESS.remake_parameters(prob, Dict("offset" => offset))
             prob.f!(zeros(typeof(offset), length(prob.u0)), prob.u0, q, 0.0)
             @test prob.dm.caches["M.g"] == g
@@ -879,13 +826,10 @@ end
     end
     @testset "parallel first reads of a generated shadow group" begin
         src = [1.0, 2.0]
-        prob = _DM_ESS.esm_problem(
-            _dmp_file(), (0.0, 1.0); const_arrays = Dict("W" => _DM_W),
-            param_arrays = Dict("src" => src)
-        )
+        prob = _dm_problem(_dmp_file(), src)
         handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
         group = _DM_ESS._DCacheGroup([handle])
-        q = _DM_ESS.remake_parameters(prob, Dict("offset" => ForwardDiff.Dual(1.0, 1.0)))
+        q = _DM_ESS.remake_parameters(prob, Dict("offset" => _dm_dual(1.0, 1.0)))
         prob.dm.refill!(q)
         alts = Vector{Any}(undef, 64)
         Threads.@threads for i in eachindex(alts)
@@ -896,14 +840,9 @@ end
     end
     if VERSION >= v"1.12"
         @testset "a same-p Float64 call still does not allocate after dual calls" begin
-            dm = _DM_ESS.DiscreteMaterializer()
-            f!, u0, p, _, _ = _DM_ESS.Internal.build(
-                _dmp_file(); compiler = :native, initial_conditions = ics,
-                const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => [1.0, 2.0]),
-                materialize_out = dm
-            )
+            (f!, u0, p, _, _), dm = _dm_build(_dmp_file(), [1.0, 2.0])
             key = only(k for k in keys(p) if endswith(String(k), "offset"))
-            pd = merge(p, NamedTuple{(key,)}((ForwardDiff.Dual(1.0, 1.0),)))
+            pd = merge(p, NamedTuple{(key,)}((_dm_dual(1.0, 1.0),)))
             du = zero(u0); dud = zeros(eltype(pd[key]), length(u0))
             f!(du, u0, p, 0.0); f!(dud, u0, pd, 0.0); f!(du, u0, p, 0.0)
             @test (@allocated f!(du, u0, p, 0.0)) == 0
