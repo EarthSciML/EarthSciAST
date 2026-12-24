@@ -1095,3 +1095,41 @@ with a pending question among its own clauses.
 - What the bindings do: every binding evaluates the shipped `lib/geometry.esm` template, so they agree with each other and with the model today; no probe distinguishes the readings.
 - Readings: (a) the §9.8.4 formulas are real-valued definitions, and the shipped template is one admissible binary64 realization (a binding that spelled them differently would conform); (b) the template's operation order is normative, as in §9.8.1–§9.8.2, and §9.8.4 should say so (and write the tolerance in the template's order).
 - Ruling: Ruled 2026-12-19: reading (a), real-valued definitions. DONE: §9.8.4 gains a paragraph saying the overlap formulas fix what is computed, not the binary64 order; the `lib/geometry.esm` bodies are one admissible realization, a binding that evaluates them in another order still conforms, and its areas are held to the geometry tolerance contract of CONFORMANCE_SPEC §5.8 (relative plus absolute band with a sliver floor, §5.8.2), while the candidate pair set and the conservation and partition-of-unity invariants stay exact. The padding clause compares two rings under one realization. The `planarRef` module comment in `Esm/Closed/Geometry/TemplateAst.lean` now says its operation order is the shipped template's, one admissible realization.
+
+## Q-160 esm-spec.md §4.3.1.1: does the 64-bit limit apply inside one node of the coefficient walk?
+- Clauses: `spec.4.3.1.1.recurrence-coefficient-walk`
+- Phase: 3
+- Found by: modelling recurrences
+- Problem: "So is any coefficient or bound outside the signed 64-bit integer range" speaks of the coefficient and bounds the walk gives a node. It does not say whether a partial sum or product inside one n-ary node counts. In `+(k, −2^62, −2^62, −1, 2^62, 2^62)` the node's bounds are `[−1, −1]` but a left-to-right partial sum is not a 64-bit integer.
+- What the bindings do: probed on that sum, Python admits the read at build and Rust rejects it (`recurrence_not_wellfounded`). No fixture distinguishes them.
+- Readings: (a) only the node's own coefficient and bounds are checked; (b) every partial result is, in operand order.
+- Model: (b).
+- Ruling: Ruled 2026-12-22: reading (b), every partial sum and product, in operand order. DONE: §4.3.1.1 says so and names the order as the canonical form's; clause `spec.4.3.1.1.recurrence-walk-partials-fit`. Shared cases `partial_sum_outside_int64`, `partial_sum_in_canonical_order` and `partial_product_outside_int64` in `tests/conformance/recurrence/rejections.json`. The negated operand of a `-` is not a partial result, so subtracting −2^63 is admitted when the difference fits.
+
+## Q-161 esm-spec.md §4.3.1.1: a recurrence axis that does not start at 1, or whose range is not declared
+- Clauses: `spec.4.3.1.1.recurrence-rejections-table`
+- Phase: 3
+- Found by: modelling recurrences
+- Problem: The rejections table asks only for a unit-step ascending interval, so an axis over `[2, 5]` is well founded. A self-read `index(V, k − 1)` then names a coordinate of the range, while §4.3.3 makes `index` a one-based position. Read as positions, the cell at `k = 2` is `V[1]`, and `V[k − 1]` at `k = 2` is the cell being written. Separately, §4.3.1 lets an output range be left out and implied by the gathers in the body; the table does not say whether such an axis is resolved.
+- What the bindings do: over `[2, 5]` and `[0, 3]` with the base case at the first coordinate, Python's interpreter gives `1, 2, 4, 8`, the coordinate reading, and Rust's native compiler refuses the range. For an omitted range on the recurrence axis both answer `recurrence_not_wellfounded` when the model is built. No fixture covers either.
+- Model: as ruled. A frame range off the recurrence axis that is not `1 … n` in steps of one is outside the model and refused as unsupported.
+- Ruling: Ruled 2026-12-22: a recurrence axis is a unit-step ascending interval that starts at 1, and every output index of the frame declares its range; otherwise `recurrence_not_wellfounded`, from every validator and every build, for groups too. DONE: §4.3.1.1 *The frame's ranges* and the rejections table; clauses `spec.4.3.1.1.recurrence-frame-ranges-declared` and `spec.4.3.1.1.recurrence-axis-starts-at-one`. The other axes may start elsewhere, as those of any `faq` may: a self-read's index there is the axis's own symbol, so both readings name the written cell. Shared cases `axis_starts_at_two`, `axis_starts_at_zero`, `axis_range_omitted`, `off_axis_range_omitted` and `group_axis_starts_at_two`. The rest of the row, an axis that is ragged, derived or not in steps of one, is also reported by every validator: shared cases `axis_steps_by_two`, `axis_descends`, `axis_is_ragged`, `axis_is_derived` and `group_axis_steps_by_two`, with `[1, 1, n]` accepted.
+
+## Q-162 esm-spec.md §4.3.1.2: which reads make a component a group candidate?
+- Clauses: `spec.4.3.1.1.cycle-exemption-gated-on-candidacy`, `conf.5.19.5.exemption-gated-on-candidacy`
+- Phase: 3
+- Found by: modelling recurrences
+- Problem: A component is a candidate when "every edge between two members is carried by at least one `index` read of the member it points to, and at least one of those reads has an index argument that is not a bare name". "Those reads" are the reads between two different members. The `group_same_cell_cycle` case of `rejections.json` has only bare same-cell reads between its members, expects `recurrence_not_wellfounded`, and explains that the group is a candidate because `a` also reads `a[k − 1]`.
+- Readings: (a) as written, a self-read does not count, and the case is an `observed_cycle`; (b) any `index` read of a member by a member counts.
+- Model: (b), which the fixture requires.
+- Ruling: Editorial (2026-12-22): reading (b); the sentence in §4.3.1.2 now counts a member's reads of itself. Settled by the `group_same_cell_cycle` fixture.
+
+## Q-163 esm-spec.md §4.3.1.2: is a peer read with a lag of exactly 0 that is not a bare symbol at the written cell?
+- Clauses: `spec.4.3.1.1.recurrence-rejections-table`
+- Phase: 3
+- Found by: modelling recurrences
+- Problem: Rule 1 describes a read at exactly the cell being written as "every index the bare frame symbol of its axis". The rejections table refuses only a peer read "whose lag is neither provably ≥ 1 nor exactly the cell being written". `index(a, k + 0)` and `index(a, k + z)` with `z` ranging over `[0, 0]` have a lag of exactly `[0, 0]` and are not bare symbols.
+- What the bindings do: Python and Rust validate both, and Rust evaluates both as reads of the written cell. No fixture covers them.
+- Readings: (a) a lag of exactly 0 on every axis is the written cell; (b) only the bare symbol is, perhaps after canonicalization.
+- Model: (a). The two agree on every value: the read names the written cell either way.
+- Ruling: Editorial (2026-12-22): reading (a); rule 1 of §4.3.1.2 now says a lag of exactly 0 on every axis by the coefficient walk. Fixture `18_recurrence_group_same_cell_spellings` requires it of every build that evaluates groups.
