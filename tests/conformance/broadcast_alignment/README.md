@@ -62,11 +62,11 @@ tests/conformance/broadcast_alignment/
 └── golden/<id>.json          # the Julia-interpreter actual for every assertion (none for a fault fixture)
 ```
 
-Four of the twenty-four fixtures are **referenced, not authored**:
+Four of the fixtures are **referenced, not authored**:
 `tests/valid/array_broadcast/*.esm` already carried the §4.3.4 documents and
 their inline `tests` blocks, and copying them would have created a second place
 to keep them in step. A fifth, `permuted_static_alias`, replays a saved
-differential document from `tests/differential/shaped/`. The other nineteen are
+differential document from `tests/differential/shaped/`. The rest are
 authored here because no shared document covered them:
 
 | Fixture | What it holds | Migrated from |
@@ -84,6 +84,8 @@ authored here because no shared document covered them:
 | `faq_producer_foreign_index_set` | **fault**: `k * faq` over `{from: lon}` in a result declared over `[lat]` only is `array_shape_mismatch`, as for a declared operand over `lon` | authored here |
 | `faq_whole_rhs_foreign_index_set` | **fault**: the same with the `faq` the whole right-hand side | authored here |
 | `unread_param_foreign_index_set` | **fault**: `double_b(a, b) = 2 b` applied with `w` over `[other]` bound to the unread `a` and `x` over `[lev]` to `b`, in a result declared over `[lev]`, is `array_shape_mismatch`: lifted for `b`, the application reads the unread binding at the cell (esm-spec §9.6.11), including in a binding that drops it with the expansion at load | authored here |
+| `reference_axes_permuted` | a definition's array is placed by its index sets through the reference: whole, under a scalar operator on either side of it, through nested references, with its sets named by parameters, or with fewer axes than the result | authored here |
+| `reference_foreign_index_set` | **fault**: a referenced definition whose `faq` is over `[sp]`, in a result declared over `[lev]`, is `array_shape_mismatch` | authored here |
 | `definition_sides_by_position` | state-free: `faq{k}(v[k]) ~ faq{i}(…)` whose two sides name their axes differently, start them at different values, swap the names, or range over the index sets in another order. The right-hand side is an array of its own (esm-spec §4.3), so its p-th element goes to the p-th cell, and one over index sets is placed by their names | authored here |
 | `derivative_sides_by_position` | the derivative form, `faq{k}(D(v[k])) ~ faq{i}(…)`, beside a contracted symbol and a filter as well: the right-hand side's output symbol is never summed over | authored here |
 | `definition_short_array`, `derivative_short_array`, `operand_short_array` | **fault**: a `faq` over `[3, 5]` as the whole right-hand side of a definition or a derivative of five cells, or as an operand of one, is `array_shape_mismatch`: three elements do not align with five cells by position | authored here |

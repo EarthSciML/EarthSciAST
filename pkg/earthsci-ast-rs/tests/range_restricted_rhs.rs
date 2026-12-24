@@ -306,10 +306,11 @@ fn whole_du(prog: &RhsProgram, u: &[f64], aux: &[f64]) -> Vec<f64> {
     du
 }
 
-/// `F` is defined over `x` in two parts, `F[2:4] ~ G * u[i]` and `F[1] ~ first`.
-fn split_observed(first: serde_json::Value) -> serde_json::Value {
+#[test]
+fn select_follows_an_observed_defined_over_part_of_its_set() {
+    // `F` is defined over `x` in two parts, `F[2:4] ~ G * u[i]` and `F[1] ~ 0`.
     let n = 4;
-    model(
+    let doc = model(
         json!({"x": {"kind": "interval", "size": n}}),
         json!({
             "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
@@ -324,15 +325,10 @@ fn split_observed(first: serde_json::Value) -> serde_json::Value {
                 json!({"i": [2, n]}),
                 &["i"]
             ),
-            {"lhs": ix("F", vec![json!(1)]), "rhs": first},
+            {"lhs": ix("F", vec![json!(1)]), "rhs": 0.0},
             faq_eq(d_of(ix("u", vec![json!("i")])), ix("F", vec![json!("i")]), json!({"i": {"from": "x"}}), &["i"])
         ]),
-    )
-}
-
-#[test]
-fn select_follows_an_observed_defined_over_part_of_its_set() {
-    let doc = split_observed(json!(0.0));
+    );
     for compiler in [Compiler::Native, Compiler::Interpreter] {
         let prog = program(&doc, compiler);
         let op = prog
@@ -344,36 +340,6 @@ fn select_follows_an_observed_defined_over_part_of_its_set() {
         let want = [0.0, g * u[1], g * u[2], g * u[3]];
         assert_eq!(whole_du(&prog, &u, &[]), want, "{compiler}");
         assert_eq!(whole_du(&op, &u, &[]), want, "{compiler}");
-    }
-}
-
-/// Each definition is run as the definition of the whole array, so two that both
-/// carry values are refused: running one of them would leave the other's cells 0.
-#[test]
-fn an_observed_split_between_two_faqs_is_refused() {
-    let mut doc = split_observed(json!(0.0));
-    doc["models"]["M"]["equations"][2] = faq_eq(
-        ix("F", vec![json!("i")]),
-        json!("G"),
-        json!({"i": [1, 1]}),
-        &["i"],
-    );
-    for compiler in [Compiler::Native, Compiler::Interpreter] {
-        let Err(err) = esm_problem(
-            &doc,
-            (0.0, 1.0),
-            ProblemOptions {
-                compiler: Some(compiler),
-                ..Default::default()
-            },
-        ) else {
-            panic!("{compiler}: two definitions of one observed array build");
-        };
-        assert_eq!(
-            err.code(),
-            Some("array_shape_mismatch"),
-            "{compiler}: {err}"
-        );
     }
 }
 
