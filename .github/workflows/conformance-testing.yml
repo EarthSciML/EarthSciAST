@@ -639,6 +639,10 @@ jobs:
         if: matrix.rust == 'stable'
         run: rustup target add wasm32-unknown-unknown
 
+      - name: Check WASM build script flags
+        if: matrix.rust == 'stable'
+        run: bash ../../scripts/test-wasm-build-flags.sh
+
       - name: Resolve WebAssembly test runner version
         if: matrix.rust == 'stable'
         id: wasm-bindgen
