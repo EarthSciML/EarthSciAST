@@ -1,0 +1,25 @@
+{
+  "fixture": "one_cell_elementwise_operands",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "one_cell_results",
+      "assertion_idx": 1,
+      "variable": "picked",
+      "actual": 9.0
+    },
+    {
+      "test_id": "one_cell_results",
+      "assertion_idx": 2,
+      "variable": "turned",
+      "actual": 1.5
+    },
+    {
+      "test_id": "one_cell_results",
+      "assertion_idx": 3,
+      "variable": "flat",
+      "actual": 1.5
+    }
+  ]
+}

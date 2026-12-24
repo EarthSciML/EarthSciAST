@@ -2218,7 +2218,7 @@ impl FusedReduce {
 
 impl FusedSpec {
     pub(crate) fn n_elems(&self) -> usize {
-        self.shape.iter().product::<usize>().max(1)
+        self.shape.iter().product::<usize>()
     }
 
     /// `(rows, row elements)` when the group holds a reverse scan and so
@@ -2297,7 +2297,7 @@ impl SlotDesc {
         if self.scalar {
             1
         } else {
-            self.shape.iter().copied().product::<usize>().max(1)
+            self.shape.iter().copied().product::<usize>()
         }
     }
 }

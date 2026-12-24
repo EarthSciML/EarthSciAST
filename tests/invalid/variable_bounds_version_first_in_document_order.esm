@@ -1,0 +1,56 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "VariableBoundsVersionFirstInDocumentOrder",
+    "description": "Two variables carry bounds below esm 2.1.0, `b` declared before `a`. The version gate names the first in document order, `b`, not the first by name (esm-spec §6.3.2).",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "variable_bounds",
+      "invalid"
+    ]
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "b": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "ub": 1.0
+        },
+        "a": {
+          "type": "unknown",
+          "units": "mol/m^3",
+          "default": 0.5,
+          "lb": 0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "b"
+                ]
+              },
+              "a"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

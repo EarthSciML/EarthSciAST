@@ -604,10 +604,11 @@ _oop_x_constfam(k) = (s = _ak_source(k); s === :const || s === :loop)
 end
 
 # Memoized expansion-normalized structural hash of one tree in kernel context
-# `K`.
+# `K`. With `live_as_state`, a read of a live input buffer counts as a state read
+# (live_loads.jl).
 function _oop_x_sig(
         n0::_Node, K::_AccKernel,
-        memo::IdDict{_Node, UInt}, why::Base.RefValue{Symbol}
+        memo::IdDict{_Node, UInt}, why::Base.RefValue{Symbol}, live_as_state::Bool = false
     )::UInt
     n = _oop_x_resolve(n0, K)
     h0 = get(memo, n, UInt(0))
@@ -616,7 +617,7 @@ function _oop_x_sig(
     local r::UInt
     if k === _NK_ACCESS
         a = K.acc[n.idx]
-        if _oop_x_statefam(a.kind)
+        if _oop_x_statefam(a.kind) || (live_as_state && _is_live_read(a))
             r = hash(:AS, UInt(0x9d3f))
         elseif _oop_x_forcfam(a.kind)
             r = hash((:AF, objectid(a.arr)), UInt(0x51c2))
@@ -650,7 +651,7 @@ function _oop_x_sig(
             ), UInt(0x8811)
         )
         for c in n.children
-            r = hash(_oop_x_sig(c, K, memo, why), r)
+            r = hash(_oop_x_sig(c, K, memo, why, live_as_state), r)
         end
     else
         why[] = :node_kind
@@ -662,11 +663,11 @@ end
 
 _oop_x_kernel_sig(K::_AccKernel, plan::_OopAccPlan) =
     _oop_x_kernel_sig(K, plan.vectorizable)
-function _oop_x_kernel_sig(K::_AccKernel, vectorizable::Bool)
+function _oop_x_kernel_sig(K::_AccKernel, vectorizable::Bool; live_as_state::Bool = false)
     why = Ref(:ok)
     vectorizable || (why[] = :unvectorizable)
     memo = IdDict{_Node, UInt}()
-    h = hash(_oop_x_sig(K.spine, K, memo, why), UInt(0xaa33))
+    h = hash(_oop_x_sig(K.spine, K, memo, why, live_as_state), UInt(0xaa33))
     return (why[] === :ok ? h : nothing), why[]
 end
 

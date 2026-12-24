@@ -1,0 +1,112 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "ReactionRateReadsSubsystem",
+    "description": "A rate that reads a parameter of its own reaction subsystem by a path relative to its system, and the subsystem's rate that reads the same parameter by its full path."
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "A": {
+          "units": "1",
+          "default": 1,
+          "description": "reactant"
+        },
+        "B": {
+          "units": "1",
+          "default": 0,
+          "description": "product"
+        }
+      },
+      "parameters": {
+        "k": {
+          "units": "1/s",
+          "default": 1,
+          "description": "rate constant"
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "A",
+              "stoichiometry": 1
+            }
+          ],
+          "products": [
+            {
+              "species": "B",
+              "stoichiometry": 1
+            }
+          ],
+          "rate": {
+            "op": "*",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  "Slow.scale",
+                  1
+                ]
+              },
+              "k"
+            ]
+          }
+        }
+      ],
+      "subsystems": {
+        "Slow": {
+          "species": {
+            "A": {
+              "units": "1",
+              "default": 1,
+              "description": "reactant"
+            },
+            "B": {
+              "units": "1",
+              "default": 0,
+              "description": "product"
+            }
+          },
+          "parameters": {
+            "k": {
+              "units": "1/s",
+              "default": 1,
+              "description": "rate constant"
+            },
+            "scale": {
+              "units": "1",
+              "default": 3,
+              "description": "read from both systems"
+            }
+          },
+          "reactions": [
+            {
+              "id": "R1",
+              "substrates": [
+                {
+                  "species": "A",
+                  "stoichiometry": 1
+                }
+              ],
+              "products": [
+                {
+                  "species": "B",
+                  "stoichiometry": 1
+                }
+              ],
+              "rate": {
+                "op": "*",
+                "args": [
+                  "k",
+                  "Chem.Slow.scale"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

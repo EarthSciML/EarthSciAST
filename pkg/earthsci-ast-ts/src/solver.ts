@@ -17,6 +17,7 @@
  * another runtime.
  */
 
+import { pointerToken } from './json-pointer.js'
 import { ERROR_CODES } from './errors.js'
 import { EsmMachineryError } from './lower-expression-templates.js'
 import type { Solver } from './generated.js'
@@ -459,7 +460,7 @@ function findUnitBearingNode(node: unknown, at: string): string | null {
   } else if (isObject(node)) {
     if ('op' in node && 'units' in node) return at
     for (const key of Object.keys(node)) {
-      const hit = findUnitBearingNode(node[key], `${at}/${key}`)
+      const hit = findUnitBearingNode(node[key], `${at}/${pointerToken(key)}`)
       if (hit !== null) return hit
     }
   }

@@ -375,6 +375,12 @@ Where:
 > `makearray_region_inverted.esm` (`template_imports_conformance`).
 > **Python (2026-07-03)**: implemented (`earthsci_ast/lower_expression_templates.py` `_validate_makearray_regions`, run at both §9.6.4 validator sites — fast path and full path — skipping `expression_templates` and non-integer bounds). Fixtures: `makearray_empty_region_min_extent.esm` loads at `N=2` (folds `[2,1]`) and rejects at `N=1` (folds `[2,0]`); `makearray_region_inverted.esm` raises `makearray_region_inverted`.
 
+### BEHAV-09-S: Interval Index-Set Size (esm-spec §9.7.6 "Index-set size")
+| ID | Requirement | Spec Reference | Testable | Test Category |
+|---|---|---|---|---|
+| BEHAV-09-S-001 | An `interval` index set whose `size` is a negative integer, written or folded from metaparameters, MUST be rejected at load with `index_set_size_negative`, in an imported library's or a mounted document's registry too; a size of 0 loads (all five bindings; fixtures `tests/invalid/index_set_size_negative_{literal,folded,mounted}.esm`, `tests/valid/index_set_size_zero_folded.esm`) | esm-spec.md §9.7.6, §9.6.6 | Yes | validation |
+| BEHAV-09-S-002 | A `size` still carrying an open metaparameter is not checked until it folds at a binding site: a library loaded on its own is accepted whatever its defaults give (`tests/valid/index_set_size_open_library.esm`) | esm-spec.md §9.7.6, §9.6.4 | Yes | validation |
+
 ### BEHAV-04-I: Indexing an Elementwise Array Expression (esm-spec §4.3.4)
 | ID | Requirement | Spec Reference | Testable | Test Category |
 |---|---|---|---|---|

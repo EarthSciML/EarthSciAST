@@ -1,0 +1,60 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "PointerEscapedUnitNames",
+    "description": "INVALID: declarations with an unreadable unit string whose names hold a '/' or a '~', which the finding's JSON pointer writes as '~1' and '~0' (RFC 6901): a variable of model A/B, one of its subsystem S~T, and a species and a parameter of reaction system C~D."
+  },
+  "models": {
+    "A/B": {
+      "variables": {
+        "p~q": {
+          "type": "parameter",
+          "units": "notaunit",
+          "default": 1
+        }
+      },
+      "equations": [],
+      "subsystems": {
+        "S~T": {
+          "variables": {
+            "r/s": {
+              "type": "parameter",
+              "units": "notaunit",
+              "default": 1
+            }
+          },
+          "equations": []
+        }
+      }
+    }
+  },
+  "reaction_systems": {
+    "C~D": {
+      "species": {
+        "a/b": {
+          "units": "notaunit",
+          "default": 1
+        }
+      },
+      "parameters": {
+        "k/1": {
+          "units": "notaunit",
+          "default": 1
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "a/b",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": "k/1"
+        }
+      ]
+    }
+  }
+}

@@ -88,6 +88,7 @@ import { isElementwiseNode } from './op-registry.js'
 import { lowerReactionsToEquations } from './reactions.js'
 import {
   algebraicUnknowns,
+  baseVariableName,
   brownianParameters as classifyBrownian,
   derivativeTarget,
   discreteParameters as classifyDiscrete,
@@ -106,8 +107,10 @@ import {
   coupledTopLevelSystems,
   declarationKeyFindings,
   referenceScopeIndex,
+  systemImplicitNames,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
+import { validateReactionReferenceIntegrity } from './validate/reaction-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
 import type { StructuralError } from './validate/types.js'
 import { inlineModelAt, validateDataSourceExpressions } from './validate/coupling-checks.js'
@@ -1217,12 +1220,22 @@ interface ComponentSystem {
   stateVars: FlattenedVariableMap
   parameters: FlattenedVariableMap
   observed: FlattenedVariableMap
+  /** Every unknown, whichever map holds it, in declaration order. */
+  declaredUnknowns: string[]
   equations: FlattenedEquation[]
   loaderFields: LoaderField[]
 }
 
 function newComponent(name: string): ComponentSystem {
-  return { name, stateVars: {}, parameters: {}, observed: {}, equations: [], loaderFields: [] }
+  return {
+    name,
+    stateVars: {},
+    parameters: {},
+    observed: {},
+    declaredUnknowns: [],
+    equations: [],
+    loaderFields: [],
+  }
 }
 
 /**
@@ -1234,6 +1247,7 @@ function mergeComponent(target: ComponentSystem, other: ComponentSystem): void {
   Object.assign(target.stateVars, other.stateVars)
   Object.assign(target.parameters, other.parameters)
   Object.assign(target.observed, other.observed)
+  target.declaredUnknowns.push(...other.declaredUnknowns)
   target.equations.push(...other.equations)
   target.loaderFields.push(...other.loaderFields)
 }
@@ -1439,7 +1453,8 @@ function flattenedVariableOf(
 
 /**
  * Refuse a reference that resolves nowhere, at any depth of inline subsystems,
- * in a component's equations, its variables' `update` rules (`when`,
+ * in a component's equations, a reaction system's rates and constraint
+ * equations, a model's variables' `update` rules (`when`,
  * `expression`, `from.unit_conversion`) or its variables' bounds (`lb`/`ub`, a
  * reference or an expression) (esm-spec §4.6 "References inside a component",
  * §6.3.2): namespacing would otherwise turn it into a name nothing declares
@@ -1466,7 +1481,7 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
     })) {
       // The collector already reports local-head equation failures with the
       // component and equation index used by the flatten diagnostic.
-      const reference = (e.details as { reference?: string }).reference
+      const reference = (e.details as { variable?: string }).variable
       if (
         e.code === ERROR_CODES.UNRESOLVED_SCOPED_REF &&
         equationSite.test(e.path) &&
@@ -1485,6 +1500,20 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (!('ref' in model)) visit(model, name, `/models/${pointerToken(name)}`, coupled.has(name))
   }
+  const visitSystem = (
+    system: ReactionSystem,
+    path: string,
+    implicit: ReadonlySet<string>,
+  ): void => {
+    findings.push(...validateReactionReferenceIntegrity(system, path, file, implicit, true))
+    for (const [subName, sub] of Object.entries(system.subsystems ?? {})) {
+      if (!('ref' in sub)) visitSystem(sub, `${path}/subsystems/${pointerToken(subName)}`, implicit)
+    }
+  }
+  for (const [name, system] of Object.entries(file.reaction_systems ?? {})) {
+    if ('ref' in system) continue
+    visitSystem(system, `/reaction_systems/${pointerToken(name)}`, systemImplicitNames(file, name))
+  }
   for (const e of [
     ...validateDataSourceExpressions(file),
     ...validateVariableBounds(file, { resolutionOnly: true }),
@@ -1501,7 +1530,9 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   const shown =
     finding.code === ERROR_CODES.UNDEFINED_VARIABLE && variable !== undefined && model !== undefined
       ? qualifiedReference(variable, component, model)
-      : variable
+      : variable !== undefined && !variable.includes('.') && component !== ''
+        ? `${component}.${variable}`
+        : variable
   const equation = equationSite.exec(finding.path)
   throw new FlattenError(
     `${finding.path}: '${shown}' does not resolve in the component that carries it ` +
@@ -1518,6 +1549,7 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
 /** The `validate` codes of a reference that resolves nowhere. */
 const UNRESOLVED: ReadonlySet<string> = new Set([
   ERROR_CODES.UNDEFINED_VARIABLE,
+  ERROR_CODES.UNDEFINED_PARAMETER,
   ERROR_CODES.UNRESOLVED_SCOPED_REF,
 ])
 
@@ -1550,7 +1582,7 @@ function checkLocalHeadReferences(
             `'${ref.slice(0, dot)}' is a subsystem of '${fullPrefix}', which declares no ` +
             `'${ref.slice(dot + 1)}' (esm-spec §4.6)`,
           ERROR_CODES.UNRESOLVED_SCOPED_REF,
-          { reference: ref, component: fullPrefix, equation_index: index },
+          { variable: ref, component: fullPrefix, equation_index: index },
         )
       }
     }
@@ -1606,6 +1638,7 @@ function collectModel(
       role = 'state'
     }
     const flat = flattenedVariableOf(namespaced, role, variable, fullPrefix, updateScope)
+    if (role !== 'parameter') component.declaredUnknowns.push(namespaced)
     if (role === 'parameter') component.parameters[namespaced] = flat
     else if (role === 'observed') {
       if (!inlined.has(varName)) component.stateVars[namespaced] = flat
@@ -1647,7 +1680,10 @@ function collectReactionSystem(
     // PARAMETER whose value is its declared default. It still resolves as a
     // concentration factor wherever a rate law references it.
     if (species.constant === true) component.parameters[namespaced] = flat
-    else component.stateVars[namespaced] = flat
+    else {
+      component.stateVars[namespaced] = flat
+      component.declaredUnknowns.push(namespaced)
+    }
   }
 
   const paramVariables: Record<string, ModelVariable> = {}
@@ -2311,8 +2347,8 @@ function mapVariableBounds(
  * list.
  *
  * `additive` and `multiplicative` act on the LAST `D(to)` equation and are
- * refused when there is none; `replacement` acts on the LAST bare `to ~ g`
- * equation (or adds `to ~ expression` to the component that declares an
+ * refused when there is none; `replacement` turns the LAST equation that
+ * defines `to`, bare or indexed (§6.3.1), into `to ~ expression` (or adds `to ~ expression` to the component that declares an
  * unknown with no defining equation) and is refused when `to` has a `D(to)`
  * equation, is a parameter, names nothing, or is mentioned by an implicit
  * equation (§10.3, §4.7.2).
@@ -2327,8 +2363,8 @@ function applyCouple(
   const connectorEquations = connector?.equations
   if (connectorEquations === undefined || connectorEquations.length === 0) return
 
-  // The last TENDENCY (`D(x)`) of each target and its last bare definition
-  // (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+  // The last TENDENCY (`D(x)`) of each target and its last definition
+  // (`x ~ g`, or the indexed `x[i] ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
   // (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
   // later; `replacement` reads the second.
   const tendencies = new Map<string, [string, number]>()
@@ -2338,6 +2374,8 @@ function applyCouple(
   )
   const owners = new Map<string, ComponentSystem>()
   const implicitReads = new Set<string>()
+  // Components a replacement gave a new observed.
+  const promoted = new Set<ComponentSystem>()
   for (const [sysName, comp] of Object.entries(components)) {
     if (replacements) {
       for (const name of [...Object.keys(comp.stateVars), ...Object.keys(comp.observed)]) {
@@ -2346,8 +2384,9 @@ function applyCouple(
     }
     comp.equations.forEach((eq, i) => {
       const target = derivativeTarget(eq.lhs)
+      const defined = baseVariableName(eq.lhs)
       if (target !== undefined) tendencies.set(target, [sysName, i])
-      else if (typeof eq.lhs === 'string') definitions.set(eq.lhs, [sysName, i])
+      else if (defined !== undefined) definitions.set(defined, [sysName, i])
       else if (replacements && isImplicitLhs(eq.lhs)) {
         for (const name of unboundNames(eq.lhs)) implicitReads.add(name)
         for (const name of unboundNames(eq.rhs)) implicitReads.add(name)
@@ -2391,19 +2430,15 @@ function applyCouple(
             `from its syntax, so '${target}' could be defined twice (esm-spec §10.3).`,
         )
       }
+      // The definition the replacement writes has a bare left side, so its
+      // target is an observed alone, arrayed or not, as an authored one is.
+      if (Object.hasOwn(owner.stateVars, target)) {
+        owner.observed[target] = { ...owner.stateVars[target], type: 'observed' }
+        delete owner.stateVars[target]
+        promoted.add(owner)
+      }
       const definition = definitions.get(target)
       if (definition === undefined) {
-        // The unknown is now defined by an equation, so it is an observed
-        // (§6.3.1); an arrayed one stays in the solved-for vector too, as an
-        // authored arrayed observed does.
-        if (Object.hasOwn(owner.stateVars, target)) {
-          const variable = { ...owner.stateVars[target], type: 'observed' as const }
-          owner.observed[target] = variable
-          owner.stateVars[target] = variable
-          if (variable.shape === undefined || variable.shape.length === 0) {
-            delete owner.stateVars[target]
-          }
-        }
         owner.equations.push({
           lhs: target,
           rhs: expression,
@@ -2415,7 +2450,7 @@ function applyCouple(
       }
       const [sysName, i] = definition
       const comp = components[sysName]
-      comp.equations[i] = equationFrom(comp.equations[i], [authored])
+      comp.equations[i] = { ...equationFrom(comp.equations[i], [authored]), lhs: target }
       continue
     }
 
@@ -2442,6 +2477,15 @@ function applyCouple(
           ]
         : [...contributionsOf(existing), authored]
     comp.equations[i] = equationFrom(existing, contributions)
+  }
+
+  // Document order (§4.7.5 step 4): a new observed takes its declared place.
+  for (const comp of promoted) {
+    comp.observed = Object.fromEntries(
+      comp.declaredUnknowns
+        .filter((name) => Object.hasOwn(comp.observed, name))
+        .map((name) => [name, comp.observed[name]]),
+    )
   }
 }
 

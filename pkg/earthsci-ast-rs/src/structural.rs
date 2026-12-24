@@ -16,7 +16,7 @@ use crate::binders::{Binders, collect_bare_symbols};
 use crate::causal_self_read::{
     AxisDefect, SelfReadDefect, SelfReads, classify_self_reads, data_lag_guidance,
 };
-use crate::inline_test_checks::pointer_token;
+use crate::json_visit::pointer_token;
 use crate::types::{HasSubsystems, TreeOrder, component_tree, subsystem_tree};
 use crate::units::{
     ComponentUnitEnv, Unit, UnitEnv, build_unit_env, equation_findings, expression_findings,
@@ -47,14 +47,15 @@ pub(crate) fn validate_model(
     );
     // A subsystem's own expressions are read in its own scope (esm-spec §4.6,
     // the Q-150 ruling), so each inline subsystem's references are walked
-    // there; the whole-model checks below count and type the model as one.
+    // there, and typed by its own declarations (§4.8.6); the whole-model checks
+    // below count the model as one.
     let subsystems: Vec<_> = subsystem_tree(
         model,
         model_name,
-        &format!("/models/{model_name}"),
+        &format!("/models/{}", pointer_token(model_name)),
         TreeOrder::Declared,
     );
-    let subsystem_refs = |errors: &mut Vec<StructuralError>| {
+    let subsystem_checks = |errors: &mut Vec<StructuralError>, warnings: &mut Vec<UnitWarning>| {
         for node in &subsystems {
             let sub = ModelCtx::node(
                 esm_file,
@@ -72,11 +73,15 @@ pub(crate) fn validate_model(
             sub.check_update_expression_refs(errors);
             sub.check_discrete_events(errors);
             sub.check_continuous_events(errors);
+            if scope == crate::validate::ValidationScope::Full {
+                let unit_env = sub.check_unit_declarations(errors);
+                sub.check_units(&unit_env, errors, warnings);
+            }
         }
     };
     if scope == crate::validate::ValidationScope::References {
         validate_model_references(&ctx, errors);
-        subsystem_refs(errors);
+        subsystem_checks(errors, warnings);
         return;
     }
 
@@ -88,14 +93,19 @@ pub(crate) fn validate_model(
     check_reserved_declaration_names(
         esm_file,
         model.variables.keys(),
-        &format!("/models/{model_name}/variables"),
+        &format!("/models/{}/variables", pointer_token(model_name)),
         &format!("Model '{model_name}'"),
         "variable",
         errors,
     );
     // A subsystem is a model, so its `variables` map is a declaration map too —
     // and a MOUNTED subsystem is exactly the shape issue #200 was reported in.
-    check_reserved_subsystem_names(esm_file, model, &format!("/models/{model_name}"), errors);
+    check_reserved_subsystem_names(
+        esm_file,
+        model,
+        &format!("/models/{}", pointer_token(model_name)),
+        errors,
+    );
     // esm-spec §6.3: inline array data is a shaped variable's value, so on a
     // variable with no `shape` it has nothing to fill, and on a shaped one it
     // must fill the declared shape exactly.
@@ -111,7 +121,7 @@ pub(crate) fn validate_model(
     ctx.check_initialization_equation_refs(errors);
     ctx.check_guess_refs(errors);
     ctx.check_test_reference_refs(errors);
-    ctx.check_equations(&unit_env, errors, warnings);
+    ctx.check_equation_refs(errors);
     ctx.check_aggregate_nodes(errors);
 
     // Bare array-level expressions align their operands by index-set NAME
@@ -134,13 +144,11 @@ pub(crate) fn validate_model(
         errors,
     );
 
-    ctx.check_default_units_identity(errors);
-    ctx.check_observed_definitions(&unit_env, errors, warnings);
+    ctx.check_units(&unit_env, errors, warnings);
     ctx.check_update_expression_refs(errors);
     ctx.check_discrete_events(errors);
-    check_physical_constant_units(model_name, model, errors);
     ctx.check_continuous_events(errors);
-    subsystem_refs(errors);
+    subsystem_checks(errors, warnings);
 }
 
 /// The per-model validation context the `check_*` passes below share: the
@@ -241,6 +249,9 @@ struct ModelCtx<'a> {
     /// The model's operator registry (esm-spec §9.6.4 rule 5): its references
     /// are read through it, never expanded.
     operators: crate::operator_refs::OperatorRegistry,
+    /// The key of the component that carries that registry, this model's
+    /// top-level model (`models.A`).
+    operator_component: String,
 }
 
 impl<'a> ModelCtx<'a> {
@@ -256,7 +267,7 @@ impl<'a> ModelCtx<'a> {
             esm_file,
             model_name,
             model_name,
-            format!("/models/{model_name}"),
+            format!("/models/{}", pointer_token(model_name)),
             model,
             system_refs,
             document_units,
@@ -286,6 +297,7 @@ impl<'a> ModelCtx<'a> {
             shared: is_coupled.then_some(&names.shared),
         };
         let local_scoped = LocalScope::of(model_name, model);
+        let operator_component = format!("models.{top}");
 
         ModelCtx {
             esm_file,
@@ -299,7 +311,8 @@ impl<'a> ModelCtx<'a> {
             faq_equations: std::cell::RefCell::new(None),
             local_scoped,
             is_coupled,
-            operators: esm_file.component_operators(&format!("models.{top}")),
+            operators: esm_file.component_operators(&operator_component),
+            operator_component,
         }
     }
 
@@ -335,45 +348,11 @@ impl<'a> ModelCtx<'a> {
         idx: usize,
         errs: &mut Vec<StructuralError>,
     ) {
-        self.check_refs_bound(expr, path, idx, &HashSet::new(), errs);
+        self.check_refs_seen(expr, path, idx, &HashSet::new(), errs, &mut self.ref_walk());
     }
 
-    /// [`Self::check_refs`] with `bound` — binders the surrounding construct
-    /// (the other side of an equation) introduces — also in scope.
-    fn check_refs_bound(
-        &self,
-        expr: &crate::Expr,
-        path: &str,
-        idx: usize,
-        bound: &HashSet<String>,
-        errs: &mut Vec<StructuralError>,
-    ) {
-        // Any binder introduced ANYWHERE in this expression is in scope
-        // throughout it (a `makearray` binds its grid indices for every
-        // value; see `collect_bound_symbols`). Seed those before the descent,
-        // which then adds nested binders on top per node.
-        // The binders are layered over the declared set rather than joined to
-        // a copy of it, which would make this check quadratic in the
-        // equation count.
-        let mut binders: HashSet<String> = bound.clone();
-        collect_bound_symbols(expr, &mut binders);
-        self.check_refs_with(expr, path, idx, &binders, errs);
-    }
-
-    /// [`Self::check_refs_bound`] with every binder of `expr` already in
-    /// `binders`.
-    fn check_refs_with(
-        &self,
-        expr: &crate::Expr,
-        path: &str,
-        idx: usize,
-        binders: &HashSet<String>,
-        errs: &mut Vec<StructuralError>,
-    ) {
-        self.check_refs_seen(expr, path, idx, binders, errs, &mut self.ref_walk());
-    }
-
-    /// [`Self::check_refs_with`], noting what the walk met in `seen`.
+    /// [`Self::check_refs`] with the names of `binders` also in scope, noting
+    /// what the walk met in `seen`.
     fn check_refs_seen(
         &self,
         expr: &crate::Expr,
@@ -519,14 +498,15 @@ impl<'a> ModelCtx<'a> {
     fn check_unit_declarations(&self, errors: &mut Vec<StructuralError>) -> ComponentUnitEnv<'a> {
         let (own, unit_parse_failures) = build_unit_env(&self.model.variables);
         let unit_env = ComponentUnitEnv::new(own, self.model, self.document_units).with_operators(
-            crate::units::OperatorUnits::of_component(
-                self.esm_file,
-                &format!("models.{}", self.model_name),
-            ),
+            crate::units::OperatorUnits::of_component(self.esm_file, &self.operator_component),
         );
         for failure in unit_parse_failures {
             errors.push(StructuralError {
-                path: format!("{}/variables/{}", self.model_path, failure.name),
+                path: format!(
+                    "{}/variables/{}",
+                    self.model_path,
+                    pointer_token(&failure.name)
+                ),
                 code: StructuralErrorCode::UnitParseError,
                 message: format!("Unit string '{}' is not a recognised unit", failure.units),
                 details: serde_json::json!({
@@ -557,23 +537,11 @@ impl<'a> ModelCtx<'a> {
             let eq_path = format!("{}/initialization_equations/{eq_idx}", self.model_path);
             // The pointer is the containing expression FIELD (§7.1.2) — `.../<eq>/lhs`
             // or `.../<eq>/rhs` — not the whole equation.
-            // A binder either side introduces is in scope on both: an indexed
-            // definition `w[k+1] ~ faq{k}(…)` subscripts its LHS with the
-            // RHS's loop index.
-            let mut eq_bound = CONVENTIONAL_COORDINATE_NAMES
-                .map(str::to_string)
-                .into_iter()
-                .collect();
-            collect_bound_symbols(&equation.lhs, &mut eq_bound);
-            collect_bound_symbols(&equation.rhs, &mut eq_bound);
-            for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
-                self.check_refs_bound(
-                    expr,
-                    &format!("{eq_path}/{field}"),
-                    eq_idx,
-                    &eq_bound,
-                    errors,
-                );
+            for (field, expr, mut binders) in sides_with_binders(equation) {
+                binders.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
+                let path = format!("{eq_path}/{field}");
+                let seen = &mut self.ref_walk();
+                self.check_refs_seen(expr, &path, eq_idx, &binders, errors, seen);
             }
         }
     }
@@ -626,13 +594,10 @@ impl<'a> ModelCtx<'a> {
                         );
                         scope
                     });
-                let mut binders = HashSet::new();
-                collect_bound_symbols(reference, &mut binders);
                 let is_declared = |name: &str| self.defined_vars.declares(name);
-                let declared = NameScope::Set(&is_declared);
                 references_in_scope(
                     reference,
-                    &NameScope::WithSet(&declared, &binders),
+                    &NameScope::Set(&is_declared),
                     self.system_refs,
                     local_scoped,
                     &format!(
@@ -647,18 +612,30 @@ impl<'a> ModelCtx<'a> {
         }
     }
 
-    /// Check that all equation references are defined and validate dimensional
-    /// consistency.
-    fn check_equations(
+    /// The unit checks of this component (esm-spec §4.8.4) over the environment
+    /// [`Self::check_unit_declarations`] built: its equations, its default
+    /// units, its observed definitions and its physical constants.
+    fn check_units(
         &self,
         unit_env: &ComponentUnitEnv<'_>,
         errors: &mut Vec<StructuralError>,
         warnings: &mut Vec<UnitWarning>,
     ) {
-        let mut faq = Vec::with_capacity(self.model.equations.len());
+        self.check_equation_units(unit_env, errors, warnings);
+        self.check_default_units_identity(errors);
+        self.check_observed_definitions(unit_env, errors, warnings);
+        check_physical_constant_units(&self.model_path, self.model, errors);
+    }
+
+    /// Validate the dimensional consistency of every equation.
+    fn check_equation_units(
+        &self,
+        unit_env: &ComponentUnitEnv<'_>,
+        errors: &mut Vec<StructuralError>,
+        warnings: &mut Vec<UnitWarning>,
+    ) {
         for (eq_idx, equation) in self.model.equations.iter().enumerate() {
             let eq_path = format!("{}/equations/{eq_idx}", self.model_path);
-            faq.push(self.check_one_equation_refs(eq_idx, equation, &eq_path, errors));
             for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
                 // A declared `const` unit string that does not resolve is a
                 // defect at the containing expression field (esm-spec §4.8.5),
@@ -698,10 +675,9 @@ impl<'a> ModelCtx<'a> {
                 warnings,
             );
         }
-        *self.faq_equations.borrow_mut() = Some(faq);
     }
 
-    /// The reference-integrity part of [`Self::check_equations`].
+    /// Check that every reference of every equation is declared.
     fn check_equation_refs(&self, errors: &mut Vec<StructuralError>) {
         let mut faq = Vec::with_capacity(self.model.equations.len());
         for (eq_idx, equation) in self.model.equations.iter().enumerate() {
@@ -724,40 +700,16 @@ impl<'a> ModelCtx<'a> {
         // `.../equations/<i>/rhs`, not at the whole equation. (Dimensional
         // findings stay at the equation level — an inconsistency is a
         // property of the equation, not of one side.)
-        // A binder either side introduces is in scope on both: an indexed
-        // definition `w[k+1] ~ faq{k}(…)` subscripts its LHS with the
-        // RHS's loop index.
-        // Most equations bind nothing, and then the binders of both sides are
-        // the empty set: walk once on that assumption, and collect the binders
-        // and walk again only when the walk meets a binding node (or an `enum`
-        // node, whose subtree it does not enter).
-        let mut eq_bound = HashSet::new();
-        if crate::initialization::is_initialization_equation(equation) {
-            eq_bound.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
-        }
-        let mut found = Vec::new();
+        let coordinates = crate::initialization::is_initialization_equation(equation);
         let mut seen = self.ref_walk();
-        for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
+        for (field, expr, mut binders) in sides_with_binders(equation) {
+            if coordinates {
+                binders.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
+            }
             let path = format!("{eq_path}/{field}");
-            self.check_refs_seen(expr, &path, eq_idx, &eq_bound, &mut found, &mut seen);
+            self.check_refs_seen(expr, &path, eq_idx, &binders, errors, &mut seen);
         }
-        if !seen.binder && !seen.enum_node {
-            errors.append(&mut found);
-            return seen.faq;
-        }
-        let lhs_has_faq = collect_bound_symbols_noting_faq(&equation.lhs, &mut eq_bound);
-        let rhs_has_faq = collect_bound_symbols_noting_faq(&equation.rhs, &mut eq_bound);
-        // `eq_bound` holds every binder of both sides already.
-        for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
-            self.check_refs_with(
-                expr,
-                &format!("{eq_path}/{field}"),
-                eq_idx,
-                &eq_bound,
-                errors,
-            );
-        }
-        lhs_has_faq || rhs_has_faq
+        seen.faq
     }
 
     /// Static `faq`-node constraints (RFC semiring-faq-unified-ir): an
@@ -791,7 +743,7 @@ impl<'a> ModelCtx<'a> {
             self.esm_file,
             &self.operators,
             self.model_name,
-            &format!("/models/{}", self.model_name),
+            &format!("/models/{}", pointer_token(self.model_name)),
             self.model,
             &is_state,
             self.faq_equations.borrow().as_deref(),
@@ -821,7 +773,7 @@ impl<'a> ModelCtx<'a> {
                 continue;
             }
             errors.push(StructuralError {
-                path: format!("{}/variables/{var_name}", self.model_path),
+                path: format!("{}/variables/{}", self.model_path, pointer_token(var_name)),
                 code: StructuralErrorCode::UnitInconsistency,
                 message: "Parameter default value units do not match declared units".to_string(),
                 details: serde_json::json!({
@@ -858,7 +810,7 @@ impl<'a> ModelCtx<'a> {
             let declared = variable.units.as_deref().and_then(|u| parse_unit(u).ok());
             record_unit_findings(
                 expression_findings(rhs, declared.as_ref(), unit_env),
-                &format!("{}/variables/{var_name}", self.model_path),
+                &format!("{}/variables/{}", self.model_path, pointer_token(var_name)),
                 &format!("Observed variable \"{var_name}\""),
                 errors,
                 warnings,
@@ -868,7 +820,7 @@ impl<'a> ModelCtx<'a> {
                     rhs,
                     declared,
                     self.model,
-                    &format!("{}/variables/{var_name}", self.model_path),
+                    &format!("{}/variables/{}", self.model_path, pointer_token(var_name)),
                     var_name,
                     errors,
                 );
@@ -892,7 +844,11 @@ impl<'a> ModelCtx<'a> {
         var_names.sort();
         for var_name in var_names {
             let variable = &self.model.variables[var_name];
-            let base = format!("{}/variables/{var_name}/update", self.model_path);
+            let base = format!(
+                "{}/variables/{}/update",
+                self.model_path,
+                pointer_token(var_name)
+            );
             variable.for_each_expression_at(&mut |expr, site| {
                 self.check_refs(expr, &format!("{base}{site}"), 0, errors)
             });
@@ -1116,7 +1072,7 @@ pub(crate) fn validate_data_source_references(
                     continue;
                 }
                 errors.push(StructuralError {
-                    path: format!("/models/{model_name}/variables/{var_name}/update"),
+                    path: format!("/models/{}/variables/{}/update", pointer_token(model_name), pointer_token(var_name)),
                     code: StructuralErrorCode::DataSourceUndefined,
                     message: format!(
                         "Parameter update names data source '{source}', which the document does not declare"
@@ -1232,7 +1188,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
         out
     }
     for (model_name, model) in esm_file.models.iter().flatten() {
-        let root = format!("/models/{model_name}");
+        let root = format!("/models/{}", pointer_token(model_name));
         for node in component_tree(model, model_name, &root, TreeOrder::Declared) {
             let vars = node.component.variables.iter();
             for (name, var) in sorted_updated(vars, |v| v.update.as_ref()) {
@@ -1241,7 +1197,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
                 };
                 f(UpdatedVariable {
                     scoped: &format!("{}.{name}", node.path),
-                    pointer: &format!("{}/variables/{name}", node.pointer),
+                    pointer: &format!("{}/variables/{}", node.pointer, pointer_token(name)),
                     name,
                     shape: var.shape.as_deref(),
                     update,
@@ -1250,7 +1206,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
         }
     }
     for (rs_name, rs) in esm_file.reaction_systems.iter().flatten() {
-        let root = format!("/reaction_systems/{rs_name}");
+        let root = format!("/reaction_systems/{}", pointer_token(rs_name));
         for node in component_tree(rs, rs_name, &root, TreeOrder::Declared) {
             let params = node.component.parameters.iter();
             for (name, param) in sorted_updated(params, |p| p.update.as_ref()) {
@@ -1259,7 +1215,7 @@ fn for_each_updated_variable(esm_file: &EsmFile, f: &mut impl FnMut(UpdatedVaria
                 };
                 f(UpdatedVariable {
                     scoped: &format!("{}.{name}", node.path),
-                    pointer: &format!("{}/parameters/{name}", node.pointer),
+                    pointer: &format!("{}/parameters/{}", node.pointer, pointer_token(name)),
                     name,
                     shape: param.shape.as_deref(),
                     update,
@@ -1688,7 +1644,7 @@ pub(crate) fn validate_record_axes(esm_file: &EsmFile, errors: &mut Vec<Structur
             && size != 2
         {
             errors.push(StructuralError {
-                path: format!("/index_sets/{name}"),
+                path: format!("/index_sets/{}", pointer_token(name)),
                 code: StructuralErrorCode::RecordAxisInvalid,
                 message: format!(
                     "Index set '{name}' is a record axis (\"records\": true), so its size \
@@ -1773,17 +1729,20 @@ pub fn deprecated_records_per_sample_sites(file: &EsmFile) -> Vec<String> {
             .as_ref()
             .is_some_and(|t| t.records_per_sample.is_some())
         {
-            out.push(format!("/data_sources/{name}/temporal/records_per_sample"));
+            out.push(format!(
+                "/data_sources/{}/temporal/records_per_sample",
+                pointer_token(name)
+            ));
         }
     }
     for (model_name, model) in file.models.iter().flatten() {
-        let root = format!("/models/{model_name}");
+        let root = format!("/models/{}", pointer_token(model_name));
         for node in component_tree(model, "", &root, TreeOrder::Declared) {
             for (name, var) in &node.component.variables {
                 if let Some(spec) = &var.update {
                     update_sites(
                         spec,
-                        &format!("{}/variables/{name}", node.pointer),
+                        &format!("{}/variables/{}", node.pointer, pointer_token(name)),
                         &mut out,
                     );
                 }
@@ -1791,13 +1750,13 @@ pub fn deprecated_records_per_sample_sites(file: &EsmFile) -> Vec<String> {
         }
     }
     for (rs_name, rs) in file.reaction_systems.iter().flatten() {
-        let root = format!("/reaction_systems/{rs_name}");
+        let root = format!("/reaction_systems/{}", pointer_token(rs_name));
         for node in component_tree(rs, "", &root, TreeOrder::Declared) {
             for (name, param) in &node.component.parameters {
                 if let Some(spec) = &param.update {
                     update_sites(
                         spec,
-                        &format!("{}/parameters/{name}", node.pointer),
+                        &format!("{}/parameters/{}", node.pointer, pointer_token(name)),
                         &mut out,
                     );
                 }
@@ -1986,7 +1945,7 @@ fn check_reserved_declaration_names<'a, I: IntoIterator<Item = &'a String>>(
     found.sort_by(|a, b| a.0.cmp(b.0));
     for (name, (reason, role)) in found {
         errors.push(StructuralError {
-            path: format!("{container_path}/{name}"),
+            path: format!("{container_path}/{}", pointer_token(name)),
             code: StructuralErrorCode::ReservedVariableName,
             message: format!("{owner} declares a {kind} named '{name}', which is {role}"),
             details: serde_json::json!({ "name": name, "reserved_as": reason }),
@@ -2009,7 +1968,7 @@ pub(crate) fn reserved_declaration_errors(esm_file: &EsmFile) -> Vec<StructuralE
             check_reserved_declaration_names(
                 esm_file,
                 model.variables.keys(),
-                &format!("/models/{model_name}/variables"),
+                &format!("/models/{}/variables", pointer_token(model_name)),
                 &format!("Model '{model_name}'"),
                 "variable",
                 &mut errors,
@@ -2017,7 +1976,7 @@ pub(crate) fn reserved_declaration_errors(esm_file: &EsmFile) -> Vec<StructuralE
             check_reserved_subsystem_names(
                 esm_file,
                 model,
-                &format!("/models/{model_name}"),
+                &format!("/models/{}", pointer_token(model_name)),
                 &mut errors,
             );
         }
@@ -2035,7 +1994,7 @@ pub(crate) fn reserved_declaration_errors(esm_file: &EsmFile) -> Vec<StructuralE
                 check_reserved_declaration_names(
                     esm_file,
                     keys,
-                    &format!("/reaction_systems/{rs_name}/{map}"),
+                    &format!("/reaction_systems/{}/{map}", pointer_token(rs_name)),
                     &owner,
                     kind,
                     &mut errors,
@@ -2105,7 +2064,7 @@ fn check_declaration_keys<'a>(
             )
         };
         StructuralError {
-            path: format!("{container_path}/{name}"),
+            path: format!("{container_path}/{}", pointer_token(name)),
             code,
             message,
             details: serde_json::json!({ "name": name }),
@@ -2189,7 +2148,11 @@ pub(crate) fn declaration_name_errors(esm_file: &EsmFile) -> Vec<StructuralError
         let mut names: Vec<&String> = map.keys().collect();
         names.sort();
         for name in names {
-            component(&map[name], &format!("/{top}/{name}"), errors);
+            component(
+                &map[name],
+                &format!("/{top}/{}", pointer_token(name)),
+                errors,
+            );
         }
     }
     let mut errors: Vec<_> = independent_variable_error(
@@ -2283,7 +2246,7 @@ pub(crate) fn declaration_name_errors_json(doc: &serde_json::Value) -> Vec<Struc
         if let Some(subs) = map(c, "subsystems") {
             let at = format!("{pointer}/subsystems");
             for (name, sub) in entries(subs, &at, "Subsystem", errors) {
-                component(sub, &format!("{at}/{name}"), errors);
+                component(sub, &format!("{at}/{}", pointer_token(name)), errors);
             }
         }
     }
@@ -2298,7 +2261,7 @@ pub(crate) fn declaration_name_errors_json(doc: &serde_json::Value) -> Vec<Struc
         for (name, c) in entries(m, &at, kind, &mut errors) {
             // A coupling role declares no maps of its own.
             if top != "coupling_roles" {
-                component(c, &format!("{at}/{name}"), &mut errors);
+                component(c, &format!("{at}/{}", pointer_token(name)), &mut errors);
             }
         }
     }
@@ -2379,7 +2342,7 @@ fn array_default_without_shape(
     var_type: &str,
 ) -> StructuralError {
     StructuralError {
-        path: format!("{pointer}/variables/{name}/default"),
+        path: format!("{pointer}/variables/{}/default", pointer_token(name)),
         code: StructuralErrorCode::ArrayDefaultWithoutShape,
         message: format!(
             "Variable '{}' has inline array data as its default but declares no shape; inline \
@@ -2410,7 +2373,7 @@ fn check_array_defaults(
     errors: &mut Vec<StructuralError>,
 ) {
     let extents = LoadTimeExtents::of(esm_file);
-    let root = format!("/models/{model_name}");
+    let root = format!("/models/{}", pointer_token(model_name));
     for node in component_tree(model, model_name, &root, TreeOrder::Sorted) {
         let mut arrays: Vec<(&String, &crate::ModelVariable)> = node
             .component
@@ -2562,7 +2525,7 @@ pub(crate) fn lhs_name_errors(
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
     scope.insert(independent_variable(esm_file));
-    let root = format!("/models/{model_name}");
+    let root = format!("/models/{}", pointer_token(model_name));
     for node in component_tree(model, model_name, &root, TreeOrder::Sorted) {
         lhs_name_errors_in(
             esm_file,
@@ -2621,19 +2584,7 @@ fn lhs_name_errors_in(
                 details: serde_json::json!({ "variable": name }),
             });
         }
-        // The bare-index definition `index(V, k) ~ faq{k}(…)` takes its
-        // subscripts from the right-hand side's `output_idx`. An integer
-        // entry is written as a number, which names no subscript.
-        let bound: HashSet<String> = match &eq.rhs {
-            crate::Expr::Operator(n) if n.op == "faq" => n
-                .output_idx
-                .iter()
-                .flatten()
-                .filter(|s| !is_integer_literal(s))
-                .cloned()
-                .collect(),
-            _ => HashSet::new(),
-        };
+        let bound = rhs_output_idx(eq);
         let mut free: Vec<String> = Vec::new();
         collect_free_lhs_subscripts(lhs, &bound, &names, &mut free);
         let subject = lhs_subject_name(lhs);
@@ -2705,7 +2656,7 @@ fn lhs_names_parameter(esm_file: &EsmFile, model: &crate::Model, name: &str) -> 
 
 /// The variable a left-hand side is about, read through `faq`, `index` and
 /// `D` wrappers alike (for naming it in a diagnostic).
-fn lhs_subject_name(lhs: &crate::Expr) -> Option<&str> {
+pub(crate) fn lhs_subject_name(lhs: &crate::Expr) -> Option<&str> {
     let mut e = lhs;
     loop {
         let crate::Expr::Operator(n) = e else {
@@ -2722,6 +2673,67 @@ fn lhs_subject_name(lhs: &crate::Expr) -> Option<&str> {
     }
 }
 
+/// Whether a left-hand side is a gather `index(V, …)` of a named variable,
+/// nested gathers included.
+fn is_bare_index(lhs: &crate::Expr) -> bool {
+    match lhs {
+        crate::Expr::Operator(n) if n.op == "index" => match n.args.first() {
+            Some(crate::Expr::Variable(_)) => true,
+            Some(head) => is_bare_index(head),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// The right-hand side's `output_idx` when `eq` is the bare-index definition
+/// `index(V, k) ~ faq{k}(…)`, the one form whose left-hand subscripts come from
+/// there (esm-spec §6.3.1). An integer entry is written as a number, which
+/// names no subscript.
+fn rhs_output_idx(eq: &crate::Equation) -> HashSet<String> {
+    match &eq.rhs {
+        crate::Expr::Operator(n) if n.op == "faq" && is_bare_index(&eq.lhs) => n
+            .output_idx
+            .iter()
+            .flatten()
+            .filter(|s| !is_integer_literal(s))
+            .cloned()
+            .collect(),
+        _ => HashSet::new(),
+    }
+}
+
+/// The index symbols a left-hand side binds around the variable it defines or
+/// differentiates: the loop symbols of `faq{i}(y[i])`, the subscripts of
+/// `index(y, i)`, under a `D` or not. They are in scope on the right-hand side.
+fn lhs_target_symbols(lhs: &crate::Expr) -> HashSet<String> {
+    let mut symbols = HashSet::new();
+    let mut target = Some(lhs);
+    while let Some(crate::Expr::Operator(node)) = target {
+        target = match node.op.as_str() {
+            "D" => node.args.first(),
+            "faq" => node.expr.as_deref(),
+            "index" => None,
+            _ => break,
+        };
+        node.for_each_binder(Binders::LOOP.with(Binders::INDEX_SUBSCRIPTS), |n| {
+            symbols.insert(n.to_string());
+        });
+    }
+    symbols
+}
+
+/// The two sides of `eq`, each with its field name and the symbols in scope
+/// there before its own nodes bind any. A node binds its symbols inside itself
+/// only (esm-spec §4.3.1); [`lhs_target_symbols`] and [`rhs_output_idx`] are
+/// what crosses the equals sign.
+fn sides_with_binders(eq: &crate::Equation) -> [(&'static str, &crate::Expr, HashSet<String>); 2] {
+    [
+        ("lhs", &eq.lhs, rhs_output_idx(eq)),
+        ("rhs", &eq.rhs, lhs_target_symbols(&eq.lhs)),
+    ]
+}
+
 /// Whether an `output_idx` entry is a canonical integer, which the typed
 /// node stores as a string and writes back as a number.
 fn is_integer_literal(s: &str) -> bool {
@@ -2731,7 +2743,7 @@ fn is_integer_literal(s: &str) -> bool {
 /// The string subscripts of `index` nodes in a left-hand side that name no
 /// variable or metaparameter in scope and no enclosing `faq` binds, in order,
 /// without repeats.
-fn collect_free_lhs_subscripts(
+pub(crate) fn collect_free_lhs_subscripts(
     e: &crate::Expr,
     bound: &HashSet<String>,
     names: &dyn Fn(&str) -> bool,
@@ -2949,7 +2961,7 @@ fn validate_aggregate_constraints(
             esm_file,
             operators,
             &format!("{component}.{name}"),
-            &format!("{model_path}/subsystems/{name}"),
+            &format!("{model_path}/subsystems/{}", pointer_token(name)),
             sub,
             &|n: &str| states.contains(n),
             None,
@@ -3636,18 +3648,9 @@ fn observed_dependency_graph(
             // Dotted names too: a flattened system's own observeds are
             // qualified (`M.a`), and keeping only this model's observeds below
             // leaves out a scoped reference to another component.
-            let mut free = HashSet::new();
-            crate::binders::collect_symbols(rhs, &mut free);
-            crate::operator_refs::for_each_reference(rhs, &mut |r| {
-                if let Some(d) = operators.resolve(&r) {
-                    free.extend(d.reads(operators).free.iter().cloned());
-                }
-            });
-            let mut bound = HashSet::new();
-            collect_bound_symbols(rhs, &mut bound);
-            let mut deps: std::collections::BTreeSet<String> = free
+            let mut deps: std::collections::BTreeSet<String> = referenced_names(rhs, operators)
                 .into_iter()
-                .filter(|s| !bound.contains(s) && observed.contains(s.as_str()))
+                .filter(|s| observed.contains(s.as_str()))
                 .collect();
             // esm-spec §4.3.1.1: a well-founded causal self-read is an ORDERING
             // within one variable, not a dependency between two, so `V → V` is
@@ -3774,7 +3777,7 @@ fn check_observed_dependency_cycle(
 
     if let Some(cycle) = crate::classification::first_observed_cycle(&deps) {
         errors.push(StructuralError {
-            path: format!("/models/{model_name}"),
+            path: format!("/models/{}", pointer_token(model_name)),
             code: StructuralErrorCode::ObservedCycle,
             message: format!(
                 "Observed dependency cycle: {}. Each of these observed variables is defined \
@@ -3820,7 +3823,7 @@ fn validate_array_broadcast_shapes(
     model: &crate::Model,
     errors: &mut Vec<StructuralError>,
 ) {
-    let model_path = format!("/models/{model_name}");
+    let model_path = format!("/models/{}", pointer_token(model_name));
     let declared_axes: HashMap<&str, &Vec<String>> = model
         .variables
         .iter()
@@ -5006,7 +5009,7 @@ const PHYSICAL_CONSTANT_UNIT_MESSAGE: &str =
 /// same model; otherwise at the declaration. Mirrors Python's
 /// `units.UnitValidator._check_physical_constants` (gt-j91l / gt-3tgv).
 fn check_physical_constant_units(
-    model_name: &str,
+    model_path: &str,
     model: &crate::Model,
     errors: &mut Vec<StructuralError>,
 ) {
@@ -5047,7 +5050,7 @@ fn check_physical_constant_units(
                     .map(|(k, _)| k.as_str())
             });
         let target = usage_site.unwrap_or(constant_name);
-        let target_path = format!("/models/{model_name}/variables/{target}");
+        let target_path = format!("{model_path}/variables/{}", pointer_token(target));
         // A wrong-dimensioned physical constant ALSO makes the observed
         // expression that uses it fail the generic expression-dimension check
         // (`record_unit_findings`), which already pushed a second
@@ -5109,7 +5112,11 @@ fn check_initialization_over_determination(
         return;
     };
     errors.push(StructuralError {
-        path: format!("/models/{model_name}/equations/{}", system[0]),
+        path: format!(
+            "/models/{}/equations/{}",
+            pointer_token(model_name),
+            system[0]
+        ),
         code: StructuralErrorCode::IcSystemUnbalanced,
         message: format!(
             "the initialization system is over-determined: {n_equations} scalar \
@@ -5166,22 +5173,181 @@ pub(crate) fn is_operator_model(model: &crate::Model) -> bool {
     })
 }
 
+/// What the expressions of one reaction system, top-level or a subsystem, may
+/// name (esm-spec §4.6, §4.9.5): its own species and parameters, the document's
+/// implicit symbols, and by a dotted name a member of its own subsystems or of
+/// another component.
+struct ReactionScope<'a> {
+    pointer: &'a str,
+    system_refs: &'a HashMap<String, SystemInfo>,
+    /// The bare names a rate may use.
+    rate_names: HashSet<String>,
+    /// The bare names every other site may use: a system a coupling entry names
+    /// also reads the document's declared names, as [`ModelCtx::node`] scopes a
+    /// model.
+    names: HashSet<String>,
+    local: LocalScope,
+}
+
+impl<'a> ReactionScope<'a> {
+    /// The scope of the system `path` (`Chem`, or a subsystem `Chem.Sub`) of the
+    /// top-level reaction system `top`, at the JSON pointer `pointer`.
+    fn new(
+        top: &str,
+        path: &str,
+        pointer: &'a str,
+        rs: &crate::ReactionSystem,
+        system_refs: &'a HashMap<String, SystemInfo>,
+        document: &DocumentReferenceNames,
+    ) -> Self {
+        let rate_names: HashSet<String> = rs
+            .species
+            .keys()
+            .chain(rs.parameters.keys())
+            .chain(&document.implicit)
+            .cloned()
+            .collect();
+        let mut names = rate_names.clone();
+        if document.coupled.contains(top) {
+            names.extend(document.shared.iter().cloned());
+        }
+        ReactionScope {
+            pointer,
+            system_refs,
+            rate_names,
+            names,
+            local: LocalScope::of(path, rs),
+        }
+    }
+
+    /// Check the references of `expr`, the site at `path`, against `names`,
+    /// with the names of `binders` also in scope.
+    fn check(
+        &self,
+        expr: &crate::Expr,
+        names: &HashSet<String>,
+        binders: &HashSet<String>,
+        path: &str,
+        index: usize,
+        errors: &mut Vec<StructuralError>,
+    ) {
+        let is_declared = |name: &str| names.contains(name);
+        references_in_scope(
+            expr,
+            &NameScope::WithSet(&NameScope::Set(&is_declared), binders),
+            self.system_refs,
+            &self.local,
+            path,
+            index,
+            errors,
+            &mut RefWalkSeen::default(),
+        );
+    }
+
+    /// The references of the system's rates and constraint equations, the
+    /// expressions flattening carries into the flattened equations. A bare name
+    /// a rate does not declare is `undefined_parameter`; anywhere else it is
+    /// `undefined_variable`, as in a model.
+    fn check_equation_refs(&self, rs: &crate::ReactionSystem, errors: &mut Vec<StructuralError>) {
+        for (i, reaction) in rs.reactions.iter().enumerate() {
+            let mut found = Vec::new();
+            let path = format!("{}/reactions/{i}/rate", self.pointer);
+            let unbound = HashSet::new();
+            self.check(
+                &reaction.rate,
+                &self.rate_names,
+                &unbound,
+                &path,
+                i,
+                &mut found,
+            );
+            for mut e in found {
+                let name = e.details["variable"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                e.details = serde_json::json!({
+                    "variable": name,
+                    "reaction_id": reaction_label(reaction),
+                });
+                if matches!(e.code, StructuralErrorCode::UndefinedVariable) {
+                    e.code = StructuralErrorCode::UndefinedParameter;
+                    e.message = format!(
+                        "Parameter '{}' referenced in rate expression is not declared",
+                        scoped_reading(Some(&self.local.heads), &self.local.owner, &name)
+                    );
+                    e.details["expected_in"] = "parameters".into();
+                }
+                errors.push(e);
+            }
+        }
+        for (i, eq) in rs.constraint_equations.iter().flatten().enumerate() {
+            for (side, expr, binders) in sides_with_binders(eq) {
+                let path = format!("{}/constraint_equations/{i}/{side}", self.pointer);
+                self.check(expr, &self.names, &binders, &path, i, errors);
+            }
+        }
+    }
+}
+
+/// How a finding names `reaction`: its id, else its name.
+fn reaction_label(reaction: &crate::Reaction) -> &str {
+    reaction
+        .id
+        .as_deref()
+        .or(reaction.name.as_deref())
+        .unwrap_or("unnamed")
+}
+
+/// Check the top-level reaction system `rs_name` and its inline subsystems at
+/// every depth, each in its own scope.
 pub(crate) fn validate_reaction_system(
     esm_file: &EsmFile,
     rs_name: &str,
     rs: &crate::ReactionSystem,
     system_refs: &HashMap<String, SystemInfo>,
     document_units: &HashMap<String, Unit>,
+    names: &DocumentReferenceNames,
     errors: &mut Vec<StructuralError>,
 ) {
-    let rs_path = format!("/reaction_systems/{rs_name}");
+    let root = format!("/reaction_systems/{}", pointer_token(rs_name));
+    let nodes = component_tree(rs, rs_name, &root, TreeOrder::Sorted);
+    for node in &nodes {
+        let scope = ReactionScope::new(
+            rs_name,
+            &node.path,
+            &node.pointer,
+            node.component,
+            system_refs,
+            names,
+        );
+        validate_reaction_component(esm_file, &node.path, node.component, &scope, errors);
+    }
+    // Stoichiometric rate-dimension check (spec §7.4).
+    let operator_component = format!("reaction_systems.{rs_name}");
+    for node in &nodes {
+        validate_reaction_rate_units(
+            esm_file,
+            &operator_component,
+            &node.pointer,
+            node.component,
+            document_units,
+            errors,
+        );
+    }
+}
+
+/// The checks of one reaction system, `rs_name` its scoped name, less those of
+/// its subsystems and its units.
+fn validate_reaction_component(
+    esm_file: &EsmFile,
+    rs_name: &str,
+    rs: &crate::ReactionSystem,
+    scope: &ReactionScope<'_>,
+    errors: &mut Vec<StructuralError>,
+) {
+    let rs_path = scope.pointer;
     let named = |name: &str| message_name(esm_file, rs_name, name);
-
-    // Create a map of defined species (species name is the HashMap key)
-    let defined_species: HashSet<String> = rs.species.keys().cloned().collect();
-
-    // Rate expressions can reference both parameters and species names.
-    let defined_parameters: HashSet<String> = rs.parameters.keys().cloned().collect();
 
     // esm-spec §4.9.1.1, the same rule as for a model's `variables`: a species
     // and a reaction parameter become symbols of the derived ODE system exactly
@@ -5205,20 +5371,10 @@ pub(crate) fn validate_reaction_system(
         errors,
     );
 
-    let rate_scope: HashSet<String> = defined_parameters
-        .union(&defined_species)
-        .cloned()
-        .chain(implicitly_declared_symbols(esm_file))
-        .collect();
-
     // Check that all reaction references are defined
     for (rxn_idx, reaction) in rs.reactions.iter().enumerate() {
         let rxn_path = format!("{rs_path}/reactions/{rxn_idx}");
-        let reaction_label = reaction
-            .id
-            .as_deref()
-            .or(reaction.name.as_deref())
-            .unwrap_or("unnamed");
+        let reaction_label = reaction_label(reaction);
 
         // Check for null reaction (both substrates and products are null/empty)
         let substrates_empty = reaction.substrates.as_ref().is_none_or(|v| v.is_empty());
@@ -5240,7 +5396,7 @@ pub(crate) fn validate_reaction_system(
         // — not the enclosing reaction, so the finding names the exact leaf that
         // carries the undeclared name.
         for (sub_idx, substrate) in reaction.substrates.iter().flatten().enumerate() {
-            if !defined_species.contains(&substrate.species) {
+            if !rs.species.contains_key(&substrate.species) {
                 errors.push(StructuralError {
                     path: format!("{rxn_path}/substrates/{sub_idx}/species"),
                     code: StructuralErrorCode::UndefinedSpecies,
@@ -5260,7 +5416,7 @@ pub(crate) fn validate_reaction_system(
 
         // Check product references (pointer is the entry's own `species` field).
         for (prod_idx, product) in reaction.products.iter().flatten().enumerate() {
-            if !defined_species.contains(&product.species) {
+            if !rs.species.contains_key(&product.species) {
                 errors.push(StructuralError {
                     path: format!("{rxn_path}/products/{prod_idx}/species"),
                     code: StructuralErrorCode::UndefinedSpecies,
@@ -5277,38 +5433,8 @@ pub(crate) fn validate_reaction_system(
                 });
             }
         }
-
-        // Validate rate expression references. The carrying field is the
-        // reaction's `rate` (§7.1.2), so the pointer is `.../reactions/<i>/rate`.
-        // A rate law reads species concentrations as well as parameters (a
-        // non-mass-action `k*A*B`, a water-vapour factor `H2O`), and the
-        // implicit symbols (§4.9.1) are in scope as everywhere else, so none
-        // of those is an undeclared parameter.
-        validate_rate_expression(
-            &reaction.rate,
-            &rate_scope,
-            system_refs,
-            &format!("{rxn_path}/rate"),
-            reaction_label,
-            &named,
-            errors,
-        );
     }
-
-    // The names a reaction system's constraint equations, events and inline-test
-    // references resolve against: its species and parameters plus the implicit
-    // symbols (§4.9.1), widened to the document scope when the system is coupled,
-    // as `ModelCtx::new` scopes a model.
-    let mut rs_scope: HashSet<String> = defined_species
-        .union(&defined_parameters)
-        .cloned()
-        .collect();
-    rs_scope.extend(implicitly_declared_symbols(esm_file));
-    if coupled_system_names(esm_file).contains(rs_name) {
-        rs_scope.extend(document_declared_names(esm_file));
-    }
-
-    let no_members = LocalScope::with_members(rs_name, HashSet::new());
+    scope.check_equation_refs(rs, errors);
 
     // v0.8.0 §11.4.1: an `ic`-op equation MUST NOT appear inside a reaction
     // system's `constraint_equations`. A reaction system has no `equations`
@@ -5336,24 +5462,6 @@ pub(crate) fn validate_reaction_system(
                     }),
                 });
             }
-
-            // Reference integrity applies to a constraint equation too — it is an
-            // expression over the system's species and parameters — reported at
-            // the side that carries the defect, as a model equation is.
-            let ce_path = format!("{rs_path}/constraint_equations/{ce_idx}");
-            for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
-                let mut ref_scope = rs_scope.clone();
-                collect_bound_symbols(expr, &mut ref_scope);
-                validate_expression_references_with_systems(
-                    expr,
-                    &ref_scope,
-                    system_refs,
-                    &no_members,
-                    &format!("{ce_path}/{side}"),
-                    ce_idx,
-                    errors,
-                );
-            }
         }
     }
 
@@ -5365,8 +5473,8 @@ pub(crate) fn validate_reaction_system(
         validate_discrete_event(
             event,
             event_idx,
-            &rs_path,
-            &rs_scope,
+            rs_path,
+            &scope.names,
             &no_variables,
             &named,
             errors,
@@ -5376,8 +5484,8 @@ pub(crate) fn validate_reaction_system(
         validate_continuous_event(
             event,
             event_idx,
-            &rs_path,
-            &rs_scope,
+            rs_path,
+            &scope.names,
             &no_variables,
             &named,
             errors,
@@ -5389,52 +5497,25 @@ pub(crate) fn validate_reaction_system(
     let mut reference_names = None;
     for (t_idx, test) in rs.tests.iter().flatten().enumerate() {
         for (a_idx, assertion) in test.assertions.iter().enumerate() {
+            let at = format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}");
             if let Some(expression) = &assertion.expression {
-                validate_expression_references_with_systems(
-                    expression,
-                    &rs_scope,
-                    system_refs,
-                    &no_members,
-                    &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/expression"),
-                    0,
-                    errors,
-                );
+                let path = format!("{at}/expression");
+                scope.check(expression, &scope.names, &HashSet::new(), &path, 0, errors);
             }
-            let Some(crate::types::AssertionReference::Expression(reference)) =
+            if let Some(crate::types::AssertionReference::Expression(reference)) =
                 &assertion.reference
-            else {
-                continue;
-            };
-            let mut ref_scope = rs_scope.clone();
-            collect_bound_symbols(reference, &mut ref_scope);
-            validate_expression_references_with_systems(
-                reference,
-                &ref_scope,
-                system_refs,
-                reference_names.get_or_insert_with(|| {
-                    LocalScope::with_members(
-                        rs_name,
-                        crate::reference_aliases::declared_parameter_suffixes(esm_file),
-                    )
-                }),
-                &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/reference"),
-                0,
-                errors,
-            );
+            {
+                let names = reference_names.get_or_insert_with(|| {
+                    let mut names = scope.names.clone();
+                    names.extend(crate::reference_aliases::declared_parameter_suffixes(
+                        esm_file,
+                    ));
+                    names
+                });
+                let path = format!("{at}/reference");
+                scope.check(reference, names, &HashSet::new(), &path, 0, errors);
+            }
         }
-    }
-
-    // Stoichiometric rate-dimension check (spec §7.4).
-    let operator_component = format!("reaction_systems.{rs_name}");
-    for node in component_tree(rs, rs_name, &rs_path, TreeOrder::Sorted) {
-        validate_reaction_rate_units(
-            esm_file,
-            &operator_component,
-            &node.pointer,
-            node.component,
-            document_units,
-            errors,
-        );
     }
 }
 
@@ -5493,7 +5574,7 @@ fn validate_reaction_rate_units(
     parse_failures.sort();
     for (kind, name, units) in parse_failures {
         errors.push(StructuralError {
-            path: format!("{rs_path}/{kind}/{name}"),
+            path: format!("{rs_path}/{kind}/{}", pointer_token(&name)),
             code: StructuralErrorCode::UnitParseError,
             message: format!("Unit string '{units}' is not a recognised unit"),
             details: serde_json::json!({
@@ -5713,28 +5794,6 @@ fn reaction_rate_units_str(rate: &crate::Expr, rs: &crate::ReactionSystem) -> St
     String::new()
 }
 
-/// Collect every binder-introduced symbol anywhere in an expression subtree —
-/// every [`Binders::ALL`] kind: `index` element positions, `output_idx`/`ranges`
-/// keys, integral vars and template `bindings`. Per-node scoping alone binds a
-/// symbol only for the subtree UNDER the node that introduces it, which is too
-/// narrow for a `makearray` stencil: it binds the grid indices `i`/`j` for ALL
-/// its `values`, yet an index spelled `i + 1` in one value is a USE of the `i`
-/// bound (as a bare `index` position) in another. Scanning the whole expression
-/// once and holding the union in scope throughout it matches Go
-/// `collectBoundSymbols` / TS `collectIndexSymbols`.
-fn collect_bound_symbols(expr: &crate::Expr, out: &mut HashSet<String>) {
-    crate::binders::collect_binders(expr, Binders::ALL, out);
-}
-
-/// [`collect_bound_symbols`], also returning whether a `faq` node was reached.
-fn collect_bound_symbols_noting_faq(expr: &crate::Expr, out: &mut HashSet<String>) -> bool {
-    let mut faq = false;
-    crate::binders::collect_binders_with(expr, Binders::ALL, out, |node| {
-        faq |= node.op == "faq";
-    });
-    faq
-}
-
 /// Which half of a scoped reference `<system>.<name>` failed to resolve against
 /// the system-reference map. The borrowed slice is the exact segment a caller
 /// reports as its `missing_component`.
@@ -5781,96 +5840,6 @@ pub(crate) fn resolve_scoped_ref<'a>(
     }
 }
 
-fn validate_rate_expression(
-    rate: &crate::Expr,
-    defined_parameters: &HashSet<String>,
-    system_refs: &HashMap<String, SystemInfo>,
-    reaction_path: &str,
-    reaction_id: &str,
-    named: &dyn Fn(&str) -> String,
-    errors: &mut Vec<StructuralError>,
-) {
-    match rate {
-        crate::Expr::Variable(var_name) => {
-            // esm-spec §4.9.3: a reaction RATE MAY contain SCOPED REFERENCES. A
-            // rate that depends on a coupled system's temperature or photolysis
-            // rate (`MeteorologicalSystem.solar_intensity`) is ordinary
-            // atmospheric chemistry. Resolving a rate's free symbols against the
-            // LOCAL reaction system's parameters only — and reporting
-            // `undefined_parameter` for anything dotted — is wrong.
-            if var_name.contains('.') {
-                // Arbitrary depth (§4.9.2): the NAME is the last segment. A rate
-                // ref only cares WHETHER it resolves, not which half is missing.
-                if resolve_scoped_ref(var_name, system_refs).is_err() {
-                    errors.push(StructuralError {
-                        path: reaction_path.to_string(),
-                        code: StructuralErrorCode::UnresolvedScopedRef,
-                        message: format!("Scoped reference '{var_name}' cannot be resolved"),
-                        details: serde_json::json!({
-                            "reference": var_name,
-                            "reaction_id": reaction_id,
-                        }),
-                    });
-                }
-                return;
-            }
-
-            if !defined_parameters.contains(var_name) {
-                errors.push(StructuralError {
-                    path: reaction_path.to_string(),
-                    code: StructuralErrorCode::UndefinedParameter,
-                    message: format!(
-                        "Parameter '{}' referenced in rate expression is not declared",
-                        named(var_name)
-                    ),
-                    details: serde_json::json!({
-                        "parameter": var_name,
-                        "reaction_id": reaction_id,
-                        "expected_in": "parameters"
-                    }),
-                });
-            }
-        }
-        crate::Expr::Operator(op_node) => {
-            // Descend every expression-bearing child (not just `args`), adding
-            // any index symbols the node BINDS to the in-scope parameter set so
-            // a bound loop index inside the body is not mistaken for an
-            // undeclared parameter.
-            let bound = op_node.binders(Binders::ALL);
-            if bound.is_empty() {
-                op_node.for_each_child(&mut |arg| {
-                    validate_rate_expression(
-                        arg,
-                        defined_parameters,
-                        system_refs,
-                        reaction_path,
-                        reaction_id,
-                        named,
-                        errors,
-                    )
-                });
-            } else {
-                let mut scope = defined_parameters.clone();
-                scope.extend(bound.into_iter().map(str::to_string));
-                op_node.for_each_child(&mut |arg| {
-                    validate_rate_expression(
-                        arg,
-                        &scope,
-                        system_refs,
-                        reaction_path,
-                        reaction_id,
-                        named,
-                        errors,
-                    )
-                });
-            }
-        }
-        crate::Expr::Number(_) | crate::Expr::Integer(_) => {
-            // Numbers are always valid
-        }
-    }
-}
-
 /// What a component's own expressions read relative to the component
 /// (esm-spec §4.6 "References inside a component"): a dotted reference whose
 /// first segment is a key of the component's own `subsystems` map walks from
@@ -5892,30 +5861,21 @@ pub(crate) struct LocalScope {
 }
 
 impl LocalScope {
-    /// The local scope of model `owner`.
-    fn of(owner: &str, model: &crate::Model) -> Self {
+    /// The local scope of the component `owner`.
+    fn of<C: MemberUnits>(owner: &str, component: &C) -> Self {
         LocalScope {
             owner: owner.to_string(),
-            members: subsystem_tree(model, "", "", TreeOrder::Declared)
-                .iter()
-                .flat_map(|node| {
-                    node.component
-                        .variables
-                        .keys()
-                        .map(|var| format!("{}.{var}", node.path))
-                })
-                .collect(),
-            heads: subsystem_heads(model),
+            members: subsystem_reference_units(component).into_keys().collect(),
+            heads: subsystem_heads(component),
         }
     }
 
-    /// The scope of component `owner` with no subsystems, which also reads
-    /// `members` as declared (a reaction system's constraint equations and test
-    /// references).
-    fn with_members(owner: &str, members: HashSet<String>) -> Self {
+    /// A scope with no component around it.
+    #[cfg(test)]
+    fn document() -> Self {
         LocalScope {
-            owner: owner.to_string(),
-            members,
+            owner: String::new(),
+            members: HashSet::new(),
             heads: HashSet::new(),
         }
     }
@@ -5971,7 +5931,7 @@ pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<Structura
     }
 
     for (name, model) in esm_file.models.iter().flatten() {
-        let pointer = format!("/models/{name}");
+        let pointer = format!("/models/{}", pointer_token(name));
         for node in component_tree(model, name, &pointer, TreeOrder::Declared) {
             let scope = LocalScope::of(&node.path, node.component);
             if scope.heads.is_empty() {
@@ -5994,24 +5954,29 @@ pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<Structura
     None
 }
 
-/// The first reference that resolves nowhere (`undefined_variable`, esm-spec
-/// §4.6, §6.3.2 rule 1) in a model's or an inline subsystem's equations, the
-/// expressions of its variables' `update` rules (`when`, `expression`,
-/// `unit_conversion`) or its variables' bounds, at any depth. Each is read as
-/// `validate` reads it, by the same walks: a bare name in the component that
-/// carries it, a dotted one by its first segment. Flattening would carry the
-/// name into the flat system as a dangling reference, so the flatten refuses
-/// it ([`crate::flatten::check_component_keys`]). A coupled model's names are
+/// The first reference that resolves nowhere (esm-spec §4.6, §4.9.5, §6.3.2
+/// rule 1) in a model's equations, the expressions of its variables' `update`
+/// rules (`when`, `expression`, `unit_conversion`) or its variables' bounds, or
+/// in a reaction system's rates or constraint equations, at any depth. Each is
+/// read as `validate` reads it, by the same walks and with the same code: a bare
+/// name in the component that carries it, a dotted one by its first segment.
+/// Flattening would carry the name into the flat system as a dangling
+/// reference, so the flatten refuses it
+/// ([`crate::flatten::check_component_keys`]). A coupled component's names are
 /// widened to the document's, as `validate` widens them.
-pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<StructuralError> {
-    let models = esm_file.models.as_ref()?;
+pub(crate) fn unresolved_reference(esm_file: &EsmFile) -> Option<StructuralError> {
     let system_refs = crate::validate::build_system_reference_map(esm_file);
     // The reference walks read no units.
     let document_units = HashMap::new();
     let names = DocumentReferenceNames::new(esm_file);
     let mut errors = Vec::new();
-    for (name, model) in models {
-        for node in component_tree(model, name, &format!("/models/{name}"), TreeOrder::Declared) {
+    for (name, model) in esm_file.models.iter().flatten() {
+        for node in component_tree(
+            model,
+            name,
+            &format!("/models/{}", pointer_token(name)),
+            TreeOrder::Declared,
+        ) {
             let ctx = ModelCtx::node(
                 esm_file,
                 name,
@@ -6026,10 +5991,29 @@ pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<Structural
             ctx.check_update_expression_refs(&mut errors);
         }
     }
+    for (name, rs) in esm_file.reaction_systems.iter().flatten() {
+        let root = format!("/reaction_systems/{}", pointer_token(name));
+        for node in component_tree(rs, name, &root, TreeOrder::Declared) {
+            let scope = ReactionScope::new(
+                name,
+                &node.path,
+                &node.pointer,
+                node.component,
+                &system_refs,
+                &names,
+            );
+            scope.check_equation_refs(node.component, &mut errors);
+        }
+    }
     crate::variable_bounds::validate_variable_bounds(esm_file, &system_refs, true, &mut errors);
-    errors
-        .into_iter()
-        .find(|e| matches!(e.code, StructuralErrorCode::UndefinedVariable))
+    errors.into_iter().find(|e| {
+        matches!(
+            e.code,
+            StructuralErrorCode::UndefinedVariable
+                | StructuralErrorCode::UndefinedParameter
+                | StructuralErrorCode::UnresolvedScopedRef
+        )
+    })
 }
 
 /// `<System>.<member>` → declared unit string for every member of the
@@ -6112,27 +6096,6 @@ pub(crate) fn subsystem_reference_units<C: MemberUnits>(
     out
 }
 
-pub(crate) fn validate_expression_references_with_systems<S: std::hash::BuildHasher>(
-    expr: &crate::Expr,
-    defined_vars: &HashSet<String, S>,
-    system_refs: &HashMap<String, SystemInfo>,
-    local_scoped: &LocalScope,
-    base_path: &str,
-    equation_index: usize,
-    errors: &mut Vec<StructuralError>,
-) {
-    references_in_scope(
-        expr,
-        &NameScope::Set(&|name: &str| defined_vars.contains(name)),
-        system_refs,
-        local_scoped,
-        base_path,
-        equation_index,
-        errors,
-        &mut RefWalkSeen::default(),
-    );
-}
-
 /// The names in scope at one point of an expression: a declared set, with the
 /// index symbols bound on the way down layered over it, so entering a binding
 /// node does not copy the declared set.
@@ -6187,16 +6150,12 @@ impl NameScope<'_> {
     }
 }
 
-/// [`validate_expression_references_with_systems`] over a [`NameScope`].
-/// What a [`references_in_scope`] walk met besides references: a node that
-/// binds index symbols, a `faq` node (or an operator reference, whose
-/// definition's body may hold one), an `enum` node (whose subtree it skips).
+/// What a [`references_in_scope`] walk met besides references: a `faq` node
+/// (or an operator reference, whose definition's body may hold one).
 /// `operators` is the registry the walk reads references through.
 #[derive(Default)]
 struct RefWalkSeen<'r> {
-    binder: bool,
     faq: bool,
-    enum_node: bool,
     operators: Option<&'r crate::operator_refs::OperatorRegistry>,
     scope_ids: HashMap<Vec<String>, usize>,
     valid_shared: HashSet<(*const crate::ExpressionNode, usize)>,
@@ -6326,7 +6285,7 @@ fn check_expression_references(
                         code: StructuralErrorCode::UnresolvedScopedRef,
                         message: format!("Scoped reference '{var_name}' cannot be resolved"),
                         details: serde_json::json!({
-                            "reference": var_name,
+                            "variable": var_name,
                             "equation_index": equation_index,
                             "missing_component": missing_component
                         }),
@@ -6385,14 +6344,9 @@ fn check_expression_references(
                         );
                     }
                 });
-                // A bare `index` subscript anywhere in an expression counts
-                // as a binder in scope throughout it ([`collect_bound_symbols`]),
-                // and so it does when the expansion would put it there.
-                for n in reads
-                    .free
-                    .iter()
-                    .filter(|n| !reads.index_subscripts.contains(*n))
-                {
+                // A bare `index` subscript is an index symbol, not a reference
+                // ([`Binders::ALL`]), and so is one the expansion puts there.
+                for n in &reads.value_reads {
                     references_in_scope(
                         &crate::Expr::Variable(n.clone()),
                         defined_vars,
@@ -6425,7 +6379,6 @@ fn check_expression_references(
             // references. Reading them as variables reported every `enum` use
             // as two undefined variables.
             if op_node.op == "enum" {
-                seen.enum_node = true;
                 return;
             }
             seen.faq |= op_node.op == "faq";
@@ -6438,7 +6391,6 @@ fn check_expression_references(
             // for the descent so a bound loop index is not flagged as
             // undefined.
             let bound = op_node.binders(Binders::ALL);
-            seen.binder |= !bound.is_empty();
             seen.with_binders(defined_vars, &bound, |scope, seen| {
                 op_node.for_each_child(&mut |child| {
                     references_in_scope(
@@ -6759,29 +6711,21 @@ fn validate_event_ref_expression<D: DeclaredLookup + ?Sized>(
     path: &str,
     errors: &mut Vec<StructuralError>,
 ) {
-    match expr {
-        crate::Expr::Variable(var_name) => {
-            if !defined_vars.declares(var_name) {
-                errors.push(StructuralError {
-                    path: path.to_string(),
-                    code: StructuralErrorCode::UndefinedVariable,
-                    message: format!(
-                        "Variable \"{}\" referenced in event expression is not declared",
-                        named(var_name)
-                    ),
-                    details: serde_json::json!({ "variable": var_name }),
-                });
-            }
-        }
-        crate::Expr::Operator(op_node) => {
-            op_node.for_each_child(&mut |arg| {
-                validate_event_ref_expression(arg, defined_vars, named, path, errors)
+    // A bare subscript is an index symbol, a qualified name always a reference.
+    let references = crate::binders::free_names(expr, Binders::ALL);
+    crate::binders::for_each_free_name(expr, Binders::BODY, &mut |name| {
+        if (name.contains('.') || references.contains(name)) && !defined_vars.declares(name) {
+            errors.push(StructuralError {
+                path: path.to_string(),
+                code: StructuralErrorCode::UndefinedVariable,
+                message: format!(
+                    "Variable \"{}\" referenced in event expression is not declared",
+                    named(name)
+                ),
+                details: serde_json::json!({ "variable": name }),
             });
         }
-        crate::Expr::Number(_) | crate::Expr::Integer(_) => {
-            // Numbers are always valid
-        }
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -6870,7 +6814,7 @@ pub(crate) fn for_each_model_node(
     f: &mut dyn FnMut(&str, &str, &crate::Model),
 ) {
     for (name, model) in models {
-        let root = format!("/models/{name}");
+        let root = format!("/models/{}", pointer_token(name));
         for node in component_tree(model, name, &root, TreeOrder::Declared) {
             f(&node.path, &node.pointer, node.component);
         }
@@ -6949,10 +6893,9 @@ pub(crate) fn message_name(esm_file: &EsmFile, component: &str, name: &str) -> S
     scoped_reading(heads.as_ref(), component, name)
 }
 
-/// Every name in `expr` that a reference may resolve through: the free bare
-/// symbols ([`collect_bare_symbols`], the §4.9.6 walk, minus the binders
-/// [`collect_bound_symbols`] finds) and every dotted reference, descending
-/// every Expression child.
+/// Every name in `expr` that a reference may resolve through: the bare names no
+/// enclosing node binds ([`Binders::ALL`]) and every dotted reference,
+/// descending every Expression child.
 ///
 /// An operator reference also reads, at its site, the names its definition's
 /// body reads free (esm-spec §9.6.4 rule 2), read through `operators`
@@ -6961,29 +6904,25 @@ pub(crate) fn referenced_names(
     expr: &crate::Expr,
     operators: &crate::operator_refs::OperatorRegistry,
 ) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut bound = HashSet::new();
-    let mut definition_names = HashSet::new();
-    crate::binders::for_each_distinct_expr(expr, &mut |expr| match expr {
-        crate::Expr::Variable(name) if !names.contains(name) => {
+    let mut read_by_definitions = HashSet::new();
+    let mut names = crate::binders::free_names_visiting(expr, Binders::ALL, &mut |node, bound| {
+        if let Some(reference) = crate::operator_refs::reference_node(node)
+            && let Some(definition) = operators.resolve(&reference)
+        {
+            let reads = definition.reads(operators);
+            let read = reads.value_reads.iter();
+            read_by_definitions.extend(read.filter(|n| !bound.contains(&n.as_str())).cloned());
+        }
+    });
+    names.extend(read_by_definitions);
+    crate::binders::for_each_distinct_expr(expr, &mut |expr| {
+        if let crate::Expr::Variable(name) = expr
+            && name.contains('.')
+            && !names.contains(name)
+        {
             names.insert(name.clone());
         }
-        crate::Expr::Operator(node) => {
-            node.for_each_binder(Binders::ALL, |n| {
-                if !bound.contains(n) {
-                    bound.insert(n.to_string());
-                }
-            });
-            if let Some(reference) = crate::operator_refs::reference_node(node)
-                && let Some(definition) = operators.resolve(&reference)
-            {
-                definition_names.extend(definition.reads(operators).free.iter().cloned());
-            }
-        }
-        _ => {}
     });
-    names.retain(|n| n.contains('.') || !bound.contains(n));
-    names.extend(definition_names);
     names
 }
 
@@ -7293,6 +7232,22 @@ mod dependency_order_tests {
             .expect("the shared reference resolves in the leaf");
     }
 
+    /// The reference findings of `expr` when nothing is declared.
+    fn undeclared_references(expr: &crate::Expr) -> Vec<StructuralError> {
+        let mut errors = Vec::new();
+        references_in_scope(
+            expr,
+            &NameScope::Set(&|_| false),
+            &HashMap::new(),
+            &LocalScope::document(),
+            "/rhs",
+            0,
+            &mut errors,
+            &mut RefWalkSeen::default(),
+        );
+        errors
+    }
+
     #[test]
     fn a_shared_rhs_can_be_checked_under_equivalent_binders() {
         let mut rhs = crate::Expr::Variable("i".into());
@@ -7311,16 +7266,7 @@ mod dependency_order_tests {
                 ..Default::default()
             });
         }
-        let mut errors = Vec::new();
-        validate_expression_references_with_systems(
-            &rhs,
-            &HashSet::new(),
-            &HashMap::new(),
-            &LocalScope::with_members("", HashSet::new()),
-            "/rhs",
-            0,
-            &mut errors,
-        );
+        let errors = undeclared_references(&rhs);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
@@ -7342,16 +7288,7 @@ mod dependency_order_tests {
             args: vec![bound, shared.clone(), shared],
             ..Default::default()
         });
-        let mut errors = Vec::new();
-        validate_expression_references_with_systems(
-            &rhs,
-            &HashSet::new(),
-            &HashMap::new(),
-            &LocalScope::with_members("", HashSet::new()),
-            "/rhs",
-            0,
-            &mut errors,
-        );
+        let errors = undeclared_references(&rhs);
         assert_eq!(errors.len(), 2);
         assert!(errors.iter().all(|error| {
             matches!(error.code, StructuralErrorCode::UndefinedVariable)

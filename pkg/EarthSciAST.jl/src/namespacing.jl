@@ -405,7 +405,10 @@ function _collect_model!(
         v = _map_variable_sites(_ns, var)
         if v.type == ParameterVariable
             st.params[namespaced] = v
-        elseif name in _observed_here
+            continue
+        end
+        push!(st.declared_unknowns, namespaced)
+        if name in _observed_here
             name in _inlineable_here || (st.states[namespaced] = v)
             st.observeds[namespaced] = v
         else
@@ -502,8 +505,10 @@ function _collect_reaction_system!(
     # namespaced like a rate.
     ns(e) = namespace_expr(e, prefix, local_names; subsystem_names)
     for (name, v) in reaction_variables(rsys)
+        namespaced = "$(prefix).$(name)"
+        v.type == ParameterVariable || push!(st.declared_unknowns, namespaced)
         target = v.type == ParameterVariable ? st.params : st.states
-        target["$(prefix).$(name)"] = _map_variable_sites(ns, v)
+        target[namespaced] = _map_variable_sites(ns, v)
     end
 
     # v0.8.0: every component shares the document's single `domain`; a system

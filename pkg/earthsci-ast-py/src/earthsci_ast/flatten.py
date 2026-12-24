@@ -23,6 +23,7 @@ from . import compiler as _compiler
 from . import op_registry
 from ._show import canonical_key
 from .classification import (
+    _base_name,
     _derivative_targets,
     _op,
     cells_set,
@@ -66,8 +67,10 @@ from .esm_types import (
 )
 from .expr_walk import (
     any_child,
+    index_arg_loop,
     iter_children,
     iter_free_names,
+    lift_loops,
     map_children,
     walk,
 )
@@ -80,9 +83,9 @@ from .expr_walk import (
 from .index_alignment import ELEMENTWISE_OPS
 from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
+from .json_walk import pointer_token
 from .reactions import derive_odes
 from .structural_checks import (
-    _pointer_token,
     declared_scoped_members,
     duplicate_component_key_findings,
     judge_record_shapes,
@@ -396,14 +399,14 @@ def _check_local_scoped_refs(esm_file: EsmFile) -> None:
                         )
         for name, child in subsystems.items():
             if isinstance(child, (Model, ReactionSystem)):
-                walk(child, f"{owner}.{name}", f"{pointer}/subsystems/{_pointer_token(name)}")
+                walk(child, f"{owner}.{name}", f"{pointer}/subsystems/{pointer_token(name)}")
 
     for section, table in (
         ("models", esm_file.models),
         ("reaction_systems", esm_file.reaction_systems),
     ):
         for owner, component in (table or {}).items():
-            walk(component, owner, f"/{section}/{_pointer_token(owner)}")
+            walk(component, owner, f"/{section}/{pointer_token(owner)}")
 
 
 class UndefinedVariableError(FlattenError):
@@ -434,16 +437,9 @@ def _check_subsystem_bare_names(esm_file: EsmFile) -> None:
     entry names are skipped, since coupling may supply their names. Top-level
     models are left to validate, which resolves their bare names more loosely.
     """
-    from .structural_checks import _BUILTIN_SYMBOLS, coupling_named_components
+    from .structural_checks import coupling_named_components, implicit_names
 
-    domain = esm_file.domain
-    independent = getattr(domain, "independent_variable", None) or "t"
-    document_names = {
-        *_BUILTIN_SYMBOLS,
-        *(esm_file.index_sets or {}),
-        independent,
-        "_var",
-    }
+    document_names = {*implicit_names(esm_file), "_var"}
     coupled = coupling_named_components(esm_file)
 
     def check(model: Model, owner: str, pointer: str) -> None:
@@ -470,11 +466,11 @@ def _check_subsystem_bare_names(esm_file: EsmFile) -> None:
     def visit(model: Model, owner: str, pointer: str) -> None:
         for name, sub in (model.subsystems or {}).items():
             if isinstance(sub, Model):
-                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{name}")
+                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{pointer_token(name)}")
 
     for owner, model in (esm_file.models or {}).items():
         if owner not in coupled and isinstance(model, Model):
-            visit(model, owner, f"/models/{owner}")
+            visit(model, owner, f"/models/{pointer_token(owner)}")
 
 
 class EquationCountMismatchError(FlattenError):
@@ -2921,8 +2917,8 @@ def _apply_couple(
     union; ``replacement`` replaces the list.
 
     ``additive`` and ``multiplicative`` act on the LAST ``D(to)`` equation and
-    are refused when there is none; ``replacement`` acts on the LAST bare
-    ``to ~ g`` equation (or adds ``to ~ expression`` to the owner of an unknown
+    are refused when there is none; ``replacement`` turns the LAST equation
+    that defines ``to``, bare or indexed (§6.3.1), into ``to ~ expression`` (or adds ``to ~ expression`` to the owner of an unknown
     with no defining equation) and is refused when ``to`` has a ``D(to)``
     equation, is a parameter, names nothing, or occurs anywhere in an implicit
     equation of the pool as it stands when the connector applies (§10.3,
@@ -2931,8 +2927,8 @@ def _apply_couple(
     if not entry.connector or not entry.connector.equations:
         return
 
-    # The last TENDENCY (`D(x)`) of each target and its last bare definition
-    # (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+    # The last TENDENCY (`D(x)`) of each target and its last definition
+    # (`x ~ g`, or the indexed `x[i] ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
     # (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g`
     # comes later; `replacement` reads the second.
     tendencies: dict[str, tuple[str, int]] = {}
@@ -2946,11 +2942,12 @@ def _apply_couple(
                 owners.setdefault(name, comp)
         for i, eq in enumerate(comp.equations):
             targets = _derivative_targets(eq.lhs)
+            defined = _base_name(eq.lhs)
             if targets:
                 for target in targets:
                     tendencies[target] = (sys_name, i)
-            elif isinstance(eq.lhs, str):
-                definitions[eq.lhs] = (sys_name, i)
+            elif defined is not None:
+                definitions[defined] = (sys_name, i)
             elif replacements and _is_implicit_equation(eq):
                 implicit_reads.update(iter_free_names(eq.lhs), iter_free_names(eq.rhs))
 
@@ -2985,12 +2982,13 @@ def _apply_couple(
                     f"determining it, so a replacement could define it twice "
                     f"(esm-spec §10.3)."
                 )
+            # The bare LHS the replacement writes is inlined even if the variable
+            # is shaped.
+            var = owner.state_vars.pop(target, None)
+            if var is not None:
+                owner.observed[target] = replace(var, type="observed")
+                promoted_components.add(owner.name)
             if target not in definitions:
-                # The emitted bare LHS is inlined even if the variable is shaped.
-                var = owner.state_vars.pop(target, None)
-                if var is not None:
-                    owner.observed[target] = replace(var, type="observed")
-                    promoted_components.add(owner.name)
                 owner.equations.append(
                     FlattenedEquation(
                         lhs=target,
@@ -3003,7 +3001,7 @@ def _apply_couple(
                 continue
             sys_name, i = definitions[target]
             comp = components[sys_name]
-            comp.equations[i] = _equation_from(comp.equations[i], [authored])
+            comp.equations[i] = _equation_from(comp.equations[i], [authored], lhs=target)
             continue
         if target not in tendencies:
             error = (
@@ -4281,7 +4279,7 @@ def _check_record_shapes(esm_file: EsmFile, coupling_entries: list[Any]) -> dict
             )
             if findings:
                 code, message, _details = findings[0]
-                at = f"{pointer}/{vname}/update{suffix}"
+                at = f"{pointer}/{pointer_token(vname)}/update{suffix}"
                 if code == "records_per_sample_invalid":
                     raise RecordsPerSampleInvalidError(at, message)
                 raise RecordAxisError(at, message, code)
@@ -4292,21 +4290,21 @@ def _check_record_shapes(esm_file: EsmFile, coupling_entries: list[Any]) -> dict
             check(vname, var, scope, f"{pointer}/variables")
         for sname, sub in model.subsystems.items():
             if isinstance(sub, Model):
-                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{sname}")
+                walk(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{pointer_token(sname)}")
 
     def walk_rs(rs: ReactionSystem, scope: str, pointer: str) -> None:
         for param in rs.parameters:
             check(param.name, param, scope, f"{pointer}/parameters")
         for sname, sub in rs.subsystems.items():
             if isinstance(sub, ReactionSystem):
-                walk_rs(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{sname}")
+                walk_rs(sub, f"{scope}.{sname}", f"{pointer}/subsystems/{pointer_token(sname)}")
 
     for mname, model in esm_file.models.items():
         if isinstance(model, Model):
-            walk(model, mname, f"/models/{mname}")
+            walk(model, mname, f"/models/{pointer_token(mname)}")
     for rname, rs in esm_file.reaction_systems.items():
         if isinstance(rs, ReactionSystem):
-            walk_rs(rs, rname, f"/reaction_systems/{rname}")
+            walk_rs(rs, rname, f"/reaction_systems/{pointer_token(rname)}")
     return counts
 
 
@@ -4781,46 +4779,6 @@ def _collect_makearrays(expr: Expr, acc: list[ExprNode]) -> list[ExprNode]:
     return acc
 
 
-def _index_arg_loop(expr: Expr) -> str | None:
-    """First bare-name leaf in an index-position expression (its loop variable),
-    or ``None`` for a constant position."""
-    if isinstance(expr, str):
-        return expr
-    if isinstance(expr, ExprNode):
-        for a in expr.args:
-            v = _index_arg_loop(a)
-            if v is not None:
-                return v
-    return None
-
-
-def _detect_lift_loops(ma: ExprNode, lifted: set[str], rank: int) -> list[str] | None:
-    """Ordered spatial loop variables of a lowered operator makearray, read from
-    an ``index(<lifted species>, a1, …, aRank)`` gather whose every position
-    carries a loop variable (the interior stencil). Returns the loop names in
-    index-position order, or ``None`` if none is found."""
-    for e in walk(ma):
-        if (
-            isinstance(e, ExprNode)
-            and e.op == "index"
-            and e.args
-            and isinstance(e.args[0], str)
-            and e.args[0] in lifted
-            and len(e.args) - 1 == rank
-        ):
-            loops: list[str] = []
-            ok = True
-            for k in range(1, len(e.args)):
-                lv = _index_arg_loop(e.args[k])
-                if lv is None:
-                    ok = False
-                    break
-                loops.append(lv)
-            if ok:
-                return loops
-    return None
-
-
 def _makearray_extents(ma: ExprNode) -> list[int]:
     """Per-dimension grid extent of a lowered operator makearray (esm-spec
     §4.3.2: ``1 … max stop`` over the non-empty regions)."""
@@ -4863,7 +4821,7 @@ def _lift_axis_names(
             if shape is None or len(shape) != len(e.args) - 1:
                 continue
             for p, axis in enumerate(shape):
-                loop = _index_arg_loop(e.args[p + 1])
+                loop = index_arg_loop(e.args[p + 1])
                 d = dim_of.get(loop) if loop is not None else None
                 if d is None:
                     continue
@@ -5271,12 +5229,7 @@ def _apply_pointwise_lift(flat: FlattenedSystem, coupling: list[CouplingEntry]) 
         mas = _collect_makearrays(eq.rhs, [])
         if not mas[0].regions:
             continue
-        rank = len(mas[0].regions[0])
-        loops: list[str] | None = None
-        for ma in mas:
-            loops = _detect_lift_loops(ma, operator_route, rank)
-            if loops is not None:
-                break
+        loops = lift_loops(eq.rhs, operator_route)
         if loops is None:
             raise DimensionPromotionError(
                 f"pointwise lift: could not determine the spatial loop variables "
