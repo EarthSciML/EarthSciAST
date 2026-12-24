@@ -202,3 +202,23 @@ end
         @test count(has_exp, fills) == 1
     end
 end
+
+@testset "a conditional broadcast shares only a demanded state reduction" begin
+    term = jop("exp", jop("sqrt", jidx("u", "i")))
+    total = jfaq(term, [], Dict("i" => Dict("from" => "nodes")))
+    def = jop("ifelse", jop(">", "u", 0), total, 0)
+    doc = _eoa_doc(nothing, ["nodes"]; def)
+    for compiler in (:interpreter, :native)
+        b = EarthSciAST.Internal.build(doc; compiler)
+        du = similar(b.u0)
+        for x in (1.0, -1.0, 4.0)
+            b.f!(du, fill(x, 4), b.p, 0.0)
+            @test du ≈ fill(x > 0 ? 4 * exp(sqrt(x)) : 0.0, 4)
+        end
+        if compiler == :interpreter
+            has_exp(node) = node.op === :exp || any(has_exp, node.children)
+            fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
+            @test count(has_exp, fills) == 1
+        end
+    end
+end

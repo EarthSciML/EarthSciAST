@@ -418,19 +418,44 @@ function _hoist_owner_dims(owner::String, hc::_HoistCtx, index_sets::AbstractDic
     return shape, dims
 end
 
+# A lazy branch needs its reduction only if some output cell takes it.
+# Store the selection over the owner's axes so ordinary equation prep handles
+# broadcasting, then guard the singleton fill with the number of selected cells.
+function _hoist_guarded(g, guard, owner, hc)
+    shape = String[String(s) for s in hc.model_vars[owner].shape]
+    mask = _hoist_define!(hc, (objectid(guard), ["mask", owner]), "", owner) do name
+        shape, OpExpr("ifelse", ASTExpr[guard, IntExpr(1), IntExpr(0)]), VarExpr(name)
+    end
+    return _hoist_define!(hc, (objectid(g), [mask.name]), "", owner) do name
+        ids = ["\0selected$i" for i in eachindex(shape)]
+        ranges = Dict{String, Any}(i => IndexSetRef(s) for (i, s) in zip(ids, shape))
+        cell = OpExpr("index", ASTExpr[mask, VarExpr.(ids)...])
+        count = OpExpr("faq", ASTExpr[mask]; output_idx = Any[], ranges, expr_body = cell)
+        needed = OpExpr(">", ASTExpr[count, IntExpr(0)])
+        body = OpExpr("ifelse", ASTExpr[needed, g, IntExpr(0)])
+        def = OpExpr(
+            "faq", ASTExpr[]; output_idx = Any[_HOIST_ONE_IDX],
+            ranges = Dict{String, Any}(_HOIST_ONE_IDX => IndexSetRef(_HOIST_ONE_SET)),
+            expr_body = body
+        )
+        [_HOIST_ONE_SET], def, OpExpr("index", ASTExpr[VarExpr(name), IntExpr(1)])
+    end
+end
+
 # Memoized on node identity: this runs over every plain equation, and a body
 # that shares a subexpression (a doubling DAG of `n + n`) must be walked once
 # per distinct node, not once per path. `split`, when given, is the set of
 # region-split operands to lift and the left-hand side's shape.
 function _hoist_operand_walk(
         e::ASTExpr, owner::String, hc::_HoistCtx,
-        memo::IdDict{OpExpr, ASTExpr}, split = nothing, od = nothing, broadcast = false
+        memo::IdDict{OpExpr, ASTExpr}, split = nothing, od = nothing, broadcast = false, guard = nothing
     )
     e isa OpExpr || return e
     o = e::OpExpr
     # A shaped definition will acquire its output loops during equation prep.
     # No authored reduction can depend on those fresh indices.
     if broadcast && _is_faq_op(o.op) && isempty(something(o.output_idx, ()))
+        guard === nothing || return _hoist_guarded(o, guard, owner, hc)
         reader = _hoist_try(o, String[], nothing, Set{String}(), owner, hc)
         return something(reader, o)
     end
@@ -438,9 +463,16 @@ function _hoist_operand_walk(
     hit = get(memo, o, nothing)
     hit === nothing || return hit
     new = o.args
-    for j in _hoist_eager_args(o)
+    conditional = broadcast && o.op == "ifelse" && length(o.args) == 3
+    for j in (conditional ? eachindex(o.args) : _hoist_eager_args(o))
         a = o.args[j]
-        b = if split !== nothing && a isa OpExpr && haskey(split[1], a::OpExpr)
+        b = if conditional && j > 1
+            selected = j == 2 ? new[1] : OpExpr("not", ASTExpr[new[1]])
+            path = guard === nothing ? selected : OpExpr("and", ASTExpr[guard, selected])
+            _hoist_operand_walk(a, owner, hc, IdDict{OpExpr, ASTExpr}(), nothing, nothing, true, path)
+        elseif guard !== nothing
+            _hoist_operand_walk(a, owner, hc, memo, split, od, broadcast, guard)
+        elseif split !== nothing && a isa OpExpr && haskey(split[1], a::OpExpr)
             _hoist_lift_split(a::OpExpr, owner, split[2], hc)
         elseif a isa OpExpr && _hoist_filtered_producer(a) && !_array_obs_inline_forced()
             _hoist_lift_producer(a::OpExpr, owner, hc)
