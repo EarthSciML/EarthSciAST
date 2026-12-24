@@ -24,6 +24,27 @@ _expand_expr_refs(e::NumExpr, reg) = e
 _expand_expr_refs(e::IntExpr, reg) = e
 _expand_expr_refs(e::OpExpr, reg) = _expand_expr_refs(e, reg, nothing)
 
+# What the reference `e` binds, in raw form.
+_raw_bindings(e::OpExpr) = e.bindings === nothing ? Dict{String, Any}() :
+    Dict{String, Any}(string(k) => serialize_expression(v) for (k, v) in e.bindings)
+
+"""
+    _expanded_root(e, reg) -> ASTExpr
+
+`e` with a reference at its root replaced by the body it names, its parameters
+bound, until the root is no reference: the root of the expansion (esm-spec
+§9.6.4 rule 2). The references below it stay. `e` itself when a reference names
+no definition of the registry `reg`.
+"""
+function _expanded_root(e::ASTExpr, reg)
+    r = e
+    while r isa OpExpr && r.op == APPLY_EXPRESSION_TEMPLATE_OP
+        (r.name !== nothing && reg !== nothing && haskey(reg, r.name)) || return e
+        r = expression_from_json(_substitute(_raw_get(reg[r.name], "body"), _raw_bindings(r)))
+    end
+    return r
+end
+
 # `sites`-recording variants (compile-once template tier, RFC out-of-line-
 # expression-templates §7.7): when `sites` is an `IdDict`, every apply node's
 # EXPANSION ROOT — the freshly parsed, fully expanded subtree that replaces it —
@@ -167,12 +188,7 @@ function _expand_expr_refs(
                     "'$(name === nothing ? "?" : name)' with no in-scope registry entry"
             )
         )
-        bindings_raw = Dict{String, Any}()
-        if e.bindings !== nothing
-            for (k, v) in e.bindings
-                bindings_raw[string(k)] = serialize_expression(v)
-            end
-        end
+        bindings_raw = _raw_bindings(e)
         # Canonical bindings key: name-sorted `k=serialized(v)` pairs. The same
         # serialization feeds `_substitute` below, so the key captures exactly
         # what determines the expansion (two sites collide iff they substitute

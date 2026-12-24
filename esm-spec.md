@@ -3708,7 +3708,11 @@ expression subscript too: the `k` of `w[k+1] ~ faq{k}(…)` is bound, so such a
 document is valid and its build refuses it with
 `indexed_definition_unsupported_form` (below). A free one (`index(D(u), i) ~ …`
 with no `faq` binding `i`) makes the document invalid, with the structural
-diagnostic `unbound_index_symbol`.
+diagnostic `unbound_index_symbol`. A right-hand side that calls an operator is
+read here as its expansion (§9.6.4 rule 2): `index(w, k) ~ big(x)` is a
+bare-index definition when the expansion of `big(x)` is a `faq` whose
+`output_idx` binds the subscripts, and is otherwise refused as the written-out
+form is.
 
 An equation is written pointwise by putting a `faq` on its left-hand side. The
 `faq`'s output symbols are bound over the whole equation (§4.3 "Shadowing"), so

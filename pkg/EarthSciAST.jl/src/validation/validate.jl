@@ -170,9 +170,11 @@ function _check_equation_lhs!(errors, ctx)
     meta = file.metaparameters === nothing ? Set{String}() :
         Set{String}(String(k) for k in keys(file.metaparameters))
     push!(meta, ctx.indep)
+    templates = file.component_templates
     for (name, m) in _sorted_models(file)
+        registry = templates === nothing ? nothing : get(templates, "models.$name", nothing)
         _foreach_component(m, _pointer("", "models", name); scope = name) do c, p, _, s
-            _check_equation_lhs_names!(errors, ctx.index, c, p, s, name, meta)
+            _check_equation_lhs_names!(errors, ctx.index, c, p, s, name, meta, registry)
         end
     end
     return errors

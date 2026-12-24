@@ -2906,6 +2906,10 @@ fn bound_left_hand_subscripts_and_defined_unknowns_are_accepted() {
                 "../../../tests/conformance/pde_inline_observed_indexed_lhs/fixtures/observed_bare_index_lhs.esm"
             ),
         ),
+        (
+            "bare_index_definition_called",
+            include_str!("../../../tests/valid/bare_index_definition_called.esm"),
+        ),
     ] {
         assert!(
             lhs_findings(fixture).is_empty(),

@@ -264,9 +264,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // definition of the component they feed; plus five for definitions written
     // per element that an `operator_compose` adds, and seven for the
     // `operator_imports` of an inline subsystem; plus seventeen for a subsystem
-    // whose definitions stand beside those of the component around it; plus four
-    // for a transform into a component mounted inside another.
-    expect(corpus.cases.length).toBe(130)
+    // whose definitions stand beside those of the component around it; plus three
+    // for a bare-index definition whose right-hand side is a call, and four for a
+    // transform into a component mounted inside another.
+    expect(corpus.cases.length).toBe(133)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

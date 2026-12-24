@@ -4047,6 +4047,24 @@
     "is_valid": false,
     "notes": "User ruling 2026-09-29 (esm-spec 6.3.1): a free index symbol on an equation's left-hand side makes the document invalid. tests/valid/cadence/pure_pointwise.esm and tests/valid/faq/discrete_variable_refresh.esm used this spelling and were rewritten with an explicit faq."
   },
+  "unbound_index_symbol_called.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/lhs",
+        "code": "unbound_index_symbol",
+        "message": "Equation 0 (defining 'M.w') subscripts its left-hand side with 'k', which no faq binds",
+        "details": {
+          "symbol": "k"
+        },
+        "names": [
+          "M.w"
+        ]
+      }
+    ],
+    "is_valid": false,
+    "notes": "The right-hand side calls a definition whose expansion is a faq over another symbol (esm-spec 6.3.1, 9.6.4 rule 2)."
+  },
   "equation_defines_parameter_derivative.esm": {
     "schema_errors": [],
     "structural_errors": [

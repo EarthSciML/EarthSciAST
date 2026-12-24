@@ -1,7 +1,7 @@
 {
   "category": "pde_inline_observed_indexed_lhs",
   "version": "1.0",
-  "description": "Cross-binding conformance for the INDEXED LHS spelling of an ARRAY-shaped observed (esm-spec §6.3.1). §6.3.1 admits TWO LHS spellings for the equation that DEFINES an unknown — bare (`y ~ f(…)`) and indexed (`y[i] ~ f(…)`, which defines the whole array `y`) — and neither is restricted by rank: the defining form is read through the LHS's BASE NAME, so \"an arrayed definition is observed exactly as its scalar counterpart is\". Julia's tree-walk build classified equations by the SYNTACTIC `lhs isa VarExpr`, so an array-shaped observed written the indexed way matched no owner bucket and was refused outright with `E_TREEWALK_UNSUPPORTED_SHAPE` on a document Rust and Python both loaded (issue #232). Every array observed in this fixture uses the indexed spelling and is asserted DIRECTLY — that is what makes the category state the §6.3.1 contract rather than the intersection the bindings happen to agree on; the states they drive are asserted alongside, so answering the observeds while dropping them out of the dynamics (or the reverse) still fails. The observeds are a CONTROLLED PAIR: `wf` is STATE-FREE and `ws` is STATE-DEPENDENT, the two classes a binding routes differently, so fixing one path only does not pass. Both right-hand sides are exactly integrable — D(u) = wf = 2k is a per-cell constant giving u[k](t) = 2*k*t, and D(v) = ws = 3*u is then linear in t giving v[k](t) = 3*k*t^2 — so every solver family named below reproduces the goldens to machine precision and a divergence here is a semantics divergence, never an integrator one. The Python half of this defect landed on `main` as PR #276 (commit `bac8a6197`, cherry-picked from #237's `57b72acad`): `flatten._collect_model` read observed-ness from `classification.inlined_unknowns` — the strict `y ~ f(…)` set §6.3.1 sanctions for INLINING specifically — and used it as the classification, the same wrong substitution Julia's owner buckets made syntactically. All three executing bindings score 14/14 on this fixture with that commit and this PR's Julia normalizer in place. See README.md and CONFORMANCE_SPEC §5.36.1 for the three Python symptoms and their reproducers. Julia is the reference binding: its `run_inline_tests` minted golden/observed_indexed_lhs.json. The category also gates §6.3.1's BARE-INDEX spelling (CONFORMANCE_SPEC §5.36.2, issue #291): `observed_bare_index_lhs` runs `index(V, k) ~ faq{k}(…)`, whose right-hand `faq` supplies the range, and the fixtures under `refusals` must each be refused with `indexed_definition_unsupported_form`, every assertion reporting no actual and the message naming the variable.",
+  "description": "Cross-binding conformance for the INDEXED LHS spelling of an ARRAY-shaped observed (esm-spec §6.3.1). §6.3.1 admits TWO LHS spellings for the equation that DEFINES an unknown — bare (`y ~ f(…)`) and indexed (`y[i] ~ f(…)`, which defines the whole array `y`) — and neither is restricted by rank: the defining form is read through the LHS's BASE NAME, so \"an arrayed definition is observed exactly as its scalar counterpart is\". Julia's tree-walk build classified equations by the SYNTACTIC `lhs isa VarExpr`, so an array-shaped observed written the indexed way matched no owner bucket and was refused outright with `E_TREEWALK_UNSUPPORTED_SHAPE` on a document Rust and Python both loaded (issue #232). Every array observed in this fixture uses the indexed spelling and is asserted DIRECTLY — that is what makes the category state the §6.3.1 contract rather than the intersection the bindings happen to agree on; the states they drive are asserted alongside, so answering the observeds while dropping them out of the dynamics (or the reverse) still fails. The observeds are a CONTROLLED PAIR: `wf` is STATE-FREE and `ws` is STATE-DEPENDENT, the two classes a binding routes differently, so fixing one path only does not pass. Both right-hand sides are exactly integrable — D(u) = wf = 2k is a per-cell constant giving u[k](t) = 2*k*t, and D(v) = ws = 3*u is then linear in t giving v[k](t) = 3*k*t^2 — so every solver family named below reproduces the goldens to machine precision and a divergence here is a semantics divergence, never an integrator one. The Python half of this defect landed on `main` as PR #276 (commit `bac8a6197`, cherry-picked from #237's `57b72acad`): `flatten._collect_model` read observed-ness from `classification.inlined_unknowns` — the strict `y ~ f(…)` set §6.3.1 sanctions for INLINING specifically — and used it as the classification, the same wrong substitution Julia's owner buckets made syntactically. All three executing bindings score 14/14 on this fixture with that commit and this PR's Julia normalizer in place. See README.md and CONFORMANCE_SPEC §5.36.1 for the three Python symptoms and their reproducers. Julia is the reference binding: its `run_inline_tests` minted golden/observed_indexed_lhs.json. The category also gates §6.3.1's BARE-INDEX spelling (CONFORMANCE_SPEC §5.36.2, issue #291): `observed_bare_index_lhs` runs `index(V, k) ~ faq{k}(…)`, whose right-hand `faq` supplies the range, `observed_called_index_lhs` runs `index(V, k) ~ f(…)`, whose call denotes such a `faq`, and the fixtures under `refusals` must each be refused with their `diagnostic`, every assertion reporting no actual and the message naming the variable.",
   "reference_binding": "julia",
   "bindings_required": [
     "julia",
@@ -301,6 +301,90 @@
         "u": "An integrated state requires a trajectory.",
         "v": "An integrated state requires a trajectory."
       }
+    },
+    {
+      "id": "observed_called_index_lhs",
+      "path": "fixtures/observed_called_index_lhs.esm",
+      "model": "M",
+      "test_id": "observed_called_index_lhs",
+      "tags": [
+        "pde-inline-test",
+        "esm-spec-6.3.1",
+        "esm-spec-9.6.4",
+        "array-observed",
+        "bare-index-lhs",
+        "operator-call",
+        "nested-operator-call",
+        "state-free",
+        "state-dependent",
+        "coords"
+      ],
+      "shape": {
+        "lev": 4
+      },
+      "assertions": [
+        {
+          "test_id": "observed_called_index_lhs",
+          "assertion_idx": 1,
+          "variable": "wd",
+          "coords": {
+            "lev": 3
+          },
+          "expected": 6.0
+        },
+        {
+          "test_id": "observed_called_index_lhs",
+          "assertion_idx": 2,
+          "variable": "wd",
+          "reduce": "mean",
+          "expected": 5.0
+        },
+        {
+          "test_id": "observed_called_index_lhs",
+          "assertion_idx": 3,
+          "variable": "wn",
+          "coords": {
+            "lev": 2
+          },
+          "expected": 12.0
+        },
+        {
+          "test_id": "observed_called_index_lhs",
+          "assertion_idx": 4,
+          "variable": "wn",
+          "reduce": "max",
+          "expected": 24.0
+        },
+        {
+          "test_id": "observed_called_index_lhs",
+          "assertion_idx": 5,
+          "variable": "wn",
+          "coords": {
+            "lev": 3
+          },
+          "expected": 9.0
+        },
+        {
+          "test_id": "observed_called_index_lhs",
+          "assertion_idx": 6,
+          "variable": "u",
+          "coords": {
+            "lev": 4
+          },
+          "expected": 8.0
+        }
+      ],
+      "golden": "golden/observed_called_index_lhs.json",
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "Lean's static evaluator reads no model that has operators. The flatten corpus pins its reading of a called bare-index definition."
+        }
+      ]
     }
   ],
   "refusals": [
@@ -353,6 +437,26 @@
       "diagnostic": "array_shape_mismatch",
       "names_variable": "w_short",
       "note": "A shelled indexed definition ranges over two cells but declares four."
+    },
+    {
+      "id": "refuse_called_other_symbol",
+      "path": "fixtures/refuse_called_other_symbol.esm",
+      "model": "M",
+      "test_id": "refuse_called_other_symbol",
+      "assertion_count": 2,
+      "diagnostic": "unbound_index_symbol",
+      "names_variable": "w_called",
+      "note": "A bare-index definition whose right side calls a definition with a `faq` over another symbol (`w_called[k] ~ doubled(g)`, body `faq{m}(2*g[m])`): the call denotes that `faq` (esm-spec §9.6.4 rule 2), which does not bind `k`.",
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "Lean's static evaluator reads no model that has operators. The flatten corpus pins its reading of a called bare-index definition."
+        }
+      ]
     }
   ]
 }

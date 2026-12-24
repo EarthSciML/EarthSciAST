@@ -93,6 +93,7 @@ TRANSFORMING_FIXTURES: dict[str, str] = {
         "§5.22) rather than as a golden here"
     ),
     "advection_reaction_loaded_ic_bc.esm": _EAGER_TEMPLATE_EXPANSION,
+    "bare_index_definition_called.esm": _EAGER_TEMPLATE_EXPANSION,
     "derivative_trailing_boundary_operands.esm": _EAGER_TEMPLATE_EXPANSION,
     "expression_templates_arrhenius.esm": _EAGER_TEMPLATE_EXPANSION,
     "units_const_declared.esm": _EAGER_TEMPLATE_EXPANSION,

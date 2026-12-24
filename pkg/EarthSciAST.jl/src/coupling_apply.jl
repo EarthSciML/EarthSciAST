@@ -242,7 +242,7 @@ is_placeholder(name::AbstractString)::Bool =
     name == PLACEHOLDER_VAR || endswith(name, "." * PLACEHOLDER_VAR)
 
 """
-    _apply_operator_compose!(pool, entry, states, observeds; components, renames, index_sets) -> renames_made
+    _apply_operator_compose!(pool, entry, states, observeds; components, renames, index_sets, registry) -> renames_made
 
 Apply a `CouplingOperatorCompose` entry (esm-libraries-spec §4.7.1): every
 equation of the B systems (`systems[2:end]`) is merged into A's (`systems[1]`)
@@ -273,7 +273,8 @@ equation for the same quantity, `rhs_A + factor * rhs_B` (step 4).
    ([`_insert_into_component_blocks!`](@ref), §4.7.5 step 4 document order).
    Unmatched B equations stay where they are.
 
-`components` is the document's component order. Returns the renames this entry
+`components` is the document's component order, and `registry` the merged
+operator registry its references name. Returns the renames this entry
 made, for the caller's document-wide record.
 """
 function _apply_operator_compose!(
@@ -283,7 +284,8 @@ function _apply_operator_compose!(
         observeds::OrderedDict{String, ModelVariable};
         renames::AbstractDict = OrderedDict{String, String}(),
         components::Vector{String},
-        index_sets::AbstractDict = OrderedDict{String, IndexSet}()
+        index_sets::AbstractDict = OrderedDict{String, IndexSet}(),
+        registry = nothing
     )
     length(entry.systems) >= 2 || return OrderedDict{String, String}()
     a_name = entry.systems[1]
@@ -296,7 +298,7 @@ function _apply_operator_compose!(
     )
     shape_of(name) = (v = get(states, name, get(observeds, name, nothing)); v === nothing ? nothing : v.shape)
     matches, authored, unmatched =
-        _match_compose(expanded, a_name, b_names, inv_translate, shape_of, index_sets)
+        _match_compose(expanded, a_name, b_names, inv_translate, shape_of, index_sets, registry)
     _report_operator_compose_merge(entry, a_name, entry.systems[2], authored, unmatched)
     # An observed that materializes is in both tables, and has no initial condition.
     is_state(name) = haskey(states, name) && !haskey(observeds, name)
@@ -371,7 +373,7 @@ end
 # of those that matched nothing.
 function _match_compose(
         pool::Vector{_FlatEq}, a_name::String, b_names::Set{String}, inv_translate,
-        shape_of, index_sets
+        shape_of, index_sets, registry
     )
     a_index = Dict{String, Vector{Int}}()
     for (i, fe) in enumerate(pool)
@@ -403,8 +405,8 @@ function _match_compose(
             end
         end
         if haskey(a_index, target)
-            b_lhs = _with_own_loops(_rename_variables(fe.eq.lhs, Dict(b_dep => target)), fe.eq.rhs)
-            a_lhss = [_with_own_loops(pool[j].eq.lhs, pool[j].eq.rhs) for j in a_index[target]]
+            b_lhs = _with_own_loops(_rename_variables(fe.eq.lhs, Dict(b_dep => target)), fe.eq.rhs, registry)
+            a_lhss = [_with_own_loops(pool[j].eq.lhs, pool[j].eq.rhs, registry) for j in a_index[target]]
             k = b_lhs === nothing ? nothing : findfirst(a_lhss) do a_lhs
                     a_lhs !== nothing && _same_cells(a_lhs, b_lhs, shape_of(target), index_sets)
             end

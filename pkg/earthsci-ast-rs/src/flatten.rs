@@ -843,14 +843,13 @@ impl FlattenedSystem {
     /// inherit the axes of a shaped input through an algebraic chain. Its
     /// declaration still carries only the authored shape.
     pub fn observed_named_axes(&self) -> IndexMap<String, Vec<String>> {
+        let operators = crate::operator_refs::Instances::new(self.operators());
         let mut definitions = bare_definitions(&self.equations);
         for equation in &self.equations {
-            if let Some((name, frame)) = indexed_observed_frame(equation) {
+            if let Some((name, frame)) = indexed_observed_frame(equation, &operators) {
                 definitions.entry(name).or_insert(frame);
             }
         }
-        let references =
-            crate::operator_refs::OperatorRegistry::from_json(self.template_registry.iter());
         let lifted = HashMap::new();
         let mut inference = LiftShapes::new(
             &self.parameters,
@@ -859,7 +858,7 @@ impl FlattenedSystem {
             &definitions,
             &lifted,
             None,
-            &references,
+            operators.registry(),
         );
         self.observed_variables
             .keys()
@@ -1537,7 +1536,14 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
         merged_variable_renames,
         coupling_rewritten_names,
         bound_inputs,
-    } = apply_coupling_entries(file, &mut per_system, &parameter_sources)?;
+    } = apply_coupling_entries(
+        file,
+        &mut per_system,
+        &parameter_sources,
+        &crate::operator_refs::Instances::new(crate::operator_refs::OperatorRegistry::from_json(
+            flat_reg.registry.iter(),
+        )),
+    )?;
 
     // Phase 4: conflict detection after coupling.
     detect_conflicts(file, &per_system)?;
@@ -2834,6 +2840,7 @@ fn apply_coupling_entries(
     file: &EsmFile,
     per_system: &mut Vec<SystemBlock>,
     parameter_sources: &IndexMap<String, ParameterSource>,
+    operators: &crate::operator_refs::Instances,
 ) -> Result<CouplingOutcome, FlattenError> {
     let mut outcome = CouplingOutcome::default();
     let Some(entries) = &file.coupling else {
@@ -2875,6 +2882,7 @@ fn apply_coupling_entries(
                 &mut outcome,
                 parameter_sources,
                 index_sets,
+                operators,
                 &independent,
             )?;
             descriptions[i] = one.into_iter().next();
@@ -4466,8 +4474,8 @@ impl<'a> Namespacer<'a> {
     /// `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds
     /// the subscripts (esm-spec §6.3.1), so they are loop symbols and stay as
     /// written; `V` is a variable whatever its name. A right-hand side that
-    /// is a reference binds what its definition's body binds, and a subscript
-    /// name the component does not declare can only be a loop symbol.
+    /// is a reference binds what its expansion binds (§9.6.4 rule 2), and a
+    /// subscript name the component does not declare can only be a loop symbol.
     fn lhs(&mut self, lhs: &Expr, rhs: &Expr) -> Expr {
         let Expr::Operator(node) = lhs else {
             return self.expr(lhs);
@@ -4476,17 +4484,14 @@ impl<'a> Namespacer<'a> {
             return self.expr(lhs);
         }
         let mut symbols: Vec<String> = Vec::new();
-        if let Expr::Operator(body) = rhs {
-            if crate::faq::is_faq_op(&body.op) {
-                body.for_each_binder(Binders::OUTPUT_IDX, |n| symbols.push(n.to_string()));
-            } else if let Some(bound) = self
-                .refs
-                .zip(body.name.as_ref())
-                .and_then(|(r, n)| r.captures.get(n))
-                && body.op == crate::operator_refs::APPLY_OP
-            {
-                symbols.extend(bound.iter().cloned());
-            }
+        let array = match self.refs {
+            Some(refs) => refs.operators.expanded_root(rhs),
+            None => std::borrow::Cow::Borrowed(rhs),
+        };
+        if let Expr::Operator(body) = array.as_ref()
+            && crate::faq::is_faq_op(&body.op)
+        {
+            body.for_each_binder(Binders::OUTPUT_IDX, |n| symbols.push(n.to_string()));
         }
         for_each_symbol_position(node, &HashMap::new(), &mut |n| {
             if !self.locals.contains(n) {
@@ -5121,6 +5126,7 @@ fn apply_coupling_entry(
     outcome: &mut CouplingOutcome,
     parameter_sources: &IndexMap<String, ParameterSource>,
     index_sets: &IndexMap<String, crate::types::IndexSet>,
+    operators: &crate::operator_refs::Instances,
     independent: &str,
 ) -> Result<(), FlattenError> {
     let merged_renames = &mut outcome.merged_variable_renames;
@@ -5139,6 +5145,7 @@ fn apply_coupling_entry(
                 per_system,
                 merged_renames,
                 index_sets,
+                operators,
             )?;
             compose_renames(merged_renames, made);
             coupling_rules_applied.push(
@@ -5322,13 +5329,14 @@ fn sides_writing_the_same_cells(
     (b_lhs, b_rhs): (&Expr, &Expr),
     shape: Option<&[String]>,
     index_sets: &IndexMap<String, crate::types::IndexSet>,
+    operators: &crate::operator_refs::Instances,
 ) -> Option<(usize, Expr, Expr)> {
     use crate::region_cover::{same_cells, with_own_loops};
     let size = |set: &str| interval_size(index_sets, set);
-    let b_side = with_own_loops(b_lhs, b_rhs)?;
+    let b_side = with_own_loops(b_lhs, b_rhs, operators)?;
     positions.iter().rev().find_map(|&i| {
         let a = &a_equations[i].eq;
-        let a_side = with_own_loops(&a.lhs, &a.rhs)?;
+        let a_side = with_own_loops(&a.lhs, &a.rhs, operators)?;
         same_cells(&a_side, &b_side, shape, &size)
             .then(|| (i, a_side.into_owned(), b_side.clone().into_owned()))
     })
@@ -5541,6 +5549,7 @@ fn apply_operator_compose(
     per_system: &mut [SystemBlock],
     renames: &IndexMap<String, String>,
     index_sets: &IndexMap<String, crate::types::IndexSet>,
+    operators: &crate::operator_refs::Instances,
 ) -> Result<IndexMap<String, String>, FlattenError> {
     if systems.len() < 2 {
         return Ok(IndexMap::new());
@@ -5651,6 +5660,7 @@ fn apply_operator_compose(
             (&b_lhs, &b_fe.eq.rhs),
             shape.as_deref(),
             index_sets,
+            operators,
         ) else {
             return Err(FlattenError::ConflictingDerivative {
                 message: format!(
@@ -7507,9 +7517,12 @@ fn bare_definitions<'a>(
 }
 
 /// The frame that gives a whole-array indexed definition its axes (esm-spec
-/// §6.3.1). A bare index takes its frame from the right-hand `faq`. A
-/// `faq`-wrapped index takes it from the left.
-fn indexed_observed_frame(equation: &Equation) -> Option<(&str, &Expr)> {
+/// §6.3.1). A bare index takes its frame from the right-hand `faq`, read
+/// through references. A `faq`-wrapped index takes it from the left.
+fn indexed_observed_frame<'e>(
+    equation: &'e Equation,
+    operators: &crate::operator_refs::Instances,
+) -> Option<(&'e str, &'e Expr)> {
     let Expr::Operator(lhs) = &equation.lhs else {
         return None;
     };
@@ -7523,7 +7536,8 @@ fn indexed_observed_frame(equation: &Equation) -> Option<(&str, &Expr)> {
         }
         _ => return None,
     };
-    let Expr::Operator(faq) = frame else {
+    let array = operators.expanded_root(frame);
+    let Expr::Operator(faq) = array.as_ref() else {
         return None;
     };
     if index.op != "index" || faq.op != "faq" {

@@ -11,6 +11,7 @@
 //! elements.
 
 use crate::Expr;
+use crate::operator_refs::Instances;
 use crate::types::{ExpressionNode, RangeSpec};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -256,10 +257,14 @@ fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -
 
 /// `lhs` with its loops written on it, or `None` when it has none to write. The
 /// subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound by
-/// its right-hand side (esm-spec §6.3.1), so its left-hand side alone is
-/// `faq{k…}(index(u, k…))`. Any other form is already complete, unless a
+/// its right-hand side, read through references (esm-spec §6.3.1), so its left-hand
+/// side alone is `faq{k…}(index(u, k…))`. Any other form is already complete, unless a
 /// subscript reads a loop symbol, a name with no dot, that nothing binds this way.
-pub(crate) fn with_own_loops<'e>(lhs: &'e Expr, rhs: &Expr) -> Option<Cow<'e, Expr>> {
+pub(crate) fn with_own_loops<'e>(
+    lhs: &'e Expr,
+    rhs: &Expr,
+    operators: &Instances,
+) -> Option<Cow<'e, Expr>> {
     let Expr::Operator(index) = lhs else {
         return Some(Cow::Borrowed(lhs));
     };
@@ -267,7 +272,8 @@ pub(crate) fn with_own_loops<'e>(lhs: &'e Expr, rhs: &Expr) -> Option<Cow<'e, Ex
     if index.op != "index" || !subscripts.iter().any(reads_loop_symbol) {
         return Some(Cow::Borrowed(lhs));
     }
-    let Expr::Operator(faq) = rhs else {
+    let array = operators.expanded_root(rhs);
+    let Expr::Operator(faq) = array.as_ref() else {
         return None;
     };
     let outputs = faq.output_idx.as_ref()?;

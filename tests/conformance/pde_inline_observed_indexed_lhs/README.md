@@ -135,13 +135,15 @@ whose `ranges` bind `k`. §6.3.1's worked example writes the other one, a bare
 | Fixture | What it pins |
 |---|---|
 | `fixtures/observed_bare_index_lhs.esm` | The runnable form, on the shelled fixture's numbers: `wb` state-free, `wbs` state-dependent, and `wn` with no declared `shape`, read through the state `z` it drives. Golden minted by Julia's `run_inline_tests`. |
+| `fixtures/observed_called_index_lhs.esm` | A call on the right, `index(V, k) ~ f(…)`, which denotes its expansion (esm-spec §9.6.4 rule 2): `wd` calls the definition whose body is the `faq`, and `wn` reaches it through a second definition. |
 | `fixtures/refuse_scalar_rhs.esm` | `w_scalar[k] ~ 5.0`: no `faq` on the right, so nothing binds `k`; `unbound_index_symbol`. |
 | `fixtures/refuse_offset_subscript.esm` | `w_offset[k+1] ~ faq{k}(2*k)`: a shifted window, not the whole array. Structurally valid (the right-hand `output_idx` binds `k`), refused at build; `tests/valid/bare_index_offset_subscript.esm` pins the validation verdict. |
 | `fixtures/refuse_nested_index.esm` | `index(index(w_nested, j), k) ~ faq{k}(2*k)`: its base name is `w_nested`, but it addresses a cell of a cell rather than the whole array, and nothing binds `j`; `unbound_index_symbol`. |
+| `fixtures/refuse_called_other_symbol.esm` | `w_called[k] ~ doubled(g)`, where the body of `doubled` is a `faq` over `m`: the expansion binds no `k`; `unbound_index_symbol`. |
 
-The three refusal fixtures sit under the manifest's `refusals` key. A runner must
+The refusal fixtures sit under the manifest's `refusals` key. A runner must
 see every assertion unpassed, with no actual, and a message carrying the
-fixture's `diagnostic` (`unbound_index_symbol` for the two whose subscript
+fixture's `diagnostic` (`unbound_index_symbol` for those whose subscript
 nothing binds, `indexed_definition_unsupported_form` for the shifted window) and
 the variable's name. All assert
 `5.0` because an inventing binding could plausibly produce it.
@@ -149,8 +151,3 @@ the variable's name. All assert
 **Why `wn` is not asserted directly.** An inline assertion addresses a
 variable's declared axes, and Rust reports an unshaped array observed as having
 no cells. Reading it through a shaped state still proves the value ran.
-
-**Why the offset fixture validates in Python but not in Rust.** Rust's structural
-validator reports the `k` in `w_offset[k+1]` as undeclared; Python's does not.
-The runners do not validate, so this category is unaffected. The disagreement is
-recorded in CONFORMANCE_SPEC §5.36.2 and not settled there.

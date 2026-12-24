@@ -153,6 +153,7 @@ var transformingFixtures = map[string]string{
 	// `operators` / `operator_imports` blocks are
 	// consumed, so the emitted equations are the expanded ones.
 	"advection_reaction_loaded_ic_bc.esm":       "eager expression-template expansion",
+	"bare_index_definition_called.esm":          "eager expression-template expansion",
 	"derivative_trailing_boundary_operands.esm": "eager expression-template expansion",
 	"expression_templates_arrhenius.esm":        "eager expression-template expansion",
 	"ragged_member_gather_template.esm":         "eager expression-template expansion",

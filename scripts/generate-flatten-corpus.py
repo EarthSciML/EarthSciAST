@@ -249,6 +249,9 @@ CASES: list[tuple[str, str, str]] = [
             "compose_definitions_whole",
             "compose_definition_with_derivative",
             "compose_definition_placeholder",
+            # The right-hand side of either definition may be a call.
+            "compose_called_definition_first",
+            "compose_called_definition_second",
         )
     ],
     # --- arrayed model exercising index_sets ---------------------------------
@@ -449,6 +452,13 @@ CASES: list[tuple[str, str, str]] = [
             ("pointwise_lift", "pointwise_lift_through_references"),
         )
     ],
+    # A bare-index definition whose right-hand side is a call, directly and
+    # through a second definition (esm-spec §6.3.1).
+    (
+        "loop_symbols",
+        "called_definition_loop_symbols",
+        "valid/bare_index_definition_called.esm",
+    ),
     # A left-hand `faq`'s loop read as a number, and shadowing a declaration.
     (
         "loop_symbols",

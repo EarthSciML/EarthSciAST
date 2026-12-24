@@ -39,13 +39,7 @@ pub(crate) fn recurrence_rhs<'a>(rhs: &'a Expr, vars: &[&str], ops: &Instances) 
         return Cow::Borrowed(rhs);
     }
 
-    let mut view = Cow::Borrowed(rhs);
-    while let Some(r) = reference(&view) {
-        let Ok(instance) = ops.instance(&r) else {
-            return Cow::Borrowed(rhs);
-        };
-        view = Cow::Owned(instance.bound_body(&r));
-    }
+    let view = ops.expanded_root(rhs);
     if collect_self_reads(&view, vars, &|_| None).reads.is_empty() {
         Cow::Borrowed(rhs)
     } else {

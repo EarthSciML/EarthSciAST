@@ -709,7 +709,8 @@ impl<'a> ModelCtx<'a> {
         *self.faq_equations.borrow_mut() = Some(faq);
     }
 
-    /// Returns whether the equation contains a `faq` node.
+    /// Returns whether the equation contains a `faq` node, or a call whose
+    /// definition may hold one.
     fn check_one_equation_refs(
         &self,
         eq_idx: usize,
@@ -745,6 +746,16 @@ impl<'a> ModelCtx<'a> {
         }
         let lhs_has_faq = collect_bound_symbols_noting_faq(&equation.lhs, &mut eq_bound);
         let rhs_has_faq = collect_bound_symbols_noting_faq(&equation.rhs, &mut eq_bound);
+        // A `faq` the right-hand side calls binds the subscripts of the left
+        // (esm-spec §6.3.1).
+        if crate::operator_refs::reference(&equation.rhs).is_some() {
+            let operators = crate::operator_refs::Instances::new(self.operators.clone());
+            if let crate::Expr::Operator(n) = operators.expanded_root(&equation.rhs).as_ref()
+                && n.op == "faq"
+            {
+                eq_bound.extend(n.output_idx.iter().flatten().cloned());
+            }
+        }
         // `eq_bound` holds every binder of both sides already.
         for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
             self.check_refs_with(
@@ -755,7 +766,7 @@ impl<'a> ModelCtx<'a> {
                 errors,
             );
         }
-        lhs_has_faq || rhs_has_faq
+        seen.faq || lhs_has_faq || rhs_has_faq
     }
 
     /// Static `faq`-node constraints (RFC semiring-faq-unified-ir): an
@@ -2638,6 +2649,9 @@ pub(crate) fn lhs_name_errors(
     model: &crate::Model,
 ) -> Vec<StructuralError> {
     let mut out = Vec::new();
+    let operators = crate::operator_refs::Instances::new(
+        esm_file.component_operators(&format!("models.{model_name}")),
+    );
     let mut scope: HashSet<String> = esm_file
         .metaparameters
         .as_ref()
@@ -2653,6 +2667,7 @@ pub(crate) fn lhs_name_errors(
             &node.pointer,
             node.component,
             &scope,
+            &operators,
             &mut out,
         );
     }
@@ -2681,6 +2696,7 @@ fn lhs_name_errors_in(
     path: &str,
     model: &crate::Model,
     doc_scope: &HashSet<String>,
+    operators: &crate::operator_refs::Instances,
     out: &mut Vec<StructuralError>,
 ) {
     let names = |sym: &str| doc_scope.contains(sym) || model.variables.contains_key(sym);
@@ -2705,20 +2721,18 @@ fn lhs_name_errors_in(
             });
         }
         // The bare-index definition `index(V, k) ~ faq{k}(…)` takes its
-        // subscripts from the right-hand side's `output_idx`. An integer
-        // entry is written as a number, which names no subscript.
-        let bound: HashSet<String> = match &eq.rhs {
-            crate::Expr::Operator(n) if n.op == "faq" => n
-                .output_idx
-                .iter()
-                .flatten()
-                .filter(|s| !is_integer_literal(s))
-                .cloned()
-                .collect(),
-            _ => HashSet::new(),
-        };
+        // subscripts from the right-hand side's `output_idx`, read through
+        // references. An integer entry is written as a number, which names no
+        // subscript.
         let mut free: Vec<String> = Vec::new();
-        collect_free_lhs_subscripts(lhs, &bound, &names, &mut free);
+        collect_free_lhs_subscripts(lhs, &HashSet::new(), &names, &mut free);
+        if !free.is_empty()
+            && let crate::Expr::Operator(n) = operators.expanded_root(&eq.rhs).as_ref()
+            && n.op == "faq"
+        {
+            let bound = || n.output_idx.iter().flatten();
+            free.retain(|s| is_integer_literal(s) || !bound().any(|b| b == s));
+        }
         let subject = lhs_subject_name(lhs);
         for symbol in free {
             let defining = subject.map_or(String::new(), |v| {
@@ -6406,6 +6420,7 @@ fn check_expression_references(
                 let captured: Vec<&str> = reads.binders.iter().map(String::as_str).collect();
                 let mut keys: Vec<&String> = r.bindings.keys().collect();
                 keys.sort();
+                seen.binder |= !captured.is_empty();
                 seen.with_binders(defined_vars, &captured, |scope, seen| {
                     for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
                         references_in_scope(

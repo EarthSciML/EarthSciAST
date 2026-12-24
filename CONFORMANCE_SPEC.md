@@ -5837,7 +5837,7 @@ array, produces a number that looks like a result. Value-invention outputs (a
 `distinct` producer) are materialized by their own engine and are outside this
 rule.
 
-**Gate.** The category holds three more fixtures, driven by the same three
+**Gate.** The category holds six more fixtures, driven by the same three
 per-binding runners:
 
 * `fixtures/observed_bare_index_lhs.esm`, with the Julia-minted golden
@@ -5847,6 +5847,9 @@ per-binding runners:
   through the shaped state `z` it drives (`D(z) = wn`) rather than asserted
   directly, because an inline assertion needs a declared axis to address and
   Rust reports an unshaped array observed as having no cells.
+* `fixtures/observed_called_index_lhs.esm`, with the Julia-minted golden
+  `golden/observed_called_index_lhs.json` — the same form with a call on the
+  right, whose expansion is the `faq`, directly and through a second definition.
 * `fixtures/refuse_scalar_rhs.esm` — `w_scalar[k] ~ 5.0`, whose `k` nothing
   binds: `unbound_index_symbol`.
 * `fixtures/refuse_offset_subscript.esm` — `w_offset[k+1] ~ faq{k}(2*k)`.
@@ -5857,8 +5860,10 @@ per-binding runners:
   `faq` were the whole of `w_nested`) while Julia refused it with
   `E_TREEWALK_UNSUPPORTED_SHAPE` — a divergence window in the same class this
   section closes.
+* `fixtures/refuse_called_other_symbol.esm` — a call whose expansion is a `faq`
+  over `m`, for a subscript `k`: `unbound_index_symbol`, as written out.
 
-The three refusal fixtures are listed under the manifest's `refusals` key, with
+The four refusal fixtures are listed under the manifest's `refusals` key, with
 the required `diagnostic` and the variable the message must name. All assert
 `5.0`, which an inventing binding could plausibly produce, so only the outcome
 separates a refusal from a wrong number.

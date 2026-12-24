@@ -40,6 +40,15 @@ class StaticArrayAssertions(unittest.TestCase):
         for assertion in result["assertions"]:
             self.assertTrue(assertion["passed"], assertion)
 
+    def is_excluded(self, manifest_path, fixture):
+        """Whether the manifest excludes Lean by name, having checked its code."""
+        exclusion = ADAPTER.INLINE.excluded_reason(fixture, "lean", "interpreter")
+        if exclusion is None:
+            return False
+        result = ADAPTER.run_fixture(manifest_path, fixture)
+        self.assertEqual(result.get("code"), exclusion["code"], result)
+        return True
+
     def test_constant_gather_bounds(self):
         manifest_path = CONFORMANCE / "const_array_gather_bounds" / "manifest.json"
         fixtures = json.loads(manifest_path.read_text())["fixtures"]
@@ -87,7 +96,8 @@ class StaticArrayAssertions(unittest.TestCase):
             manifest_path = CONFORMANCE / tier / "manifest.json"
             for fixture in json.loads(manifest_path.read_text())["fixtures"]:
                 with self.subTest(fixture=fixture["id"]):
-                    self.check_passes(manifest_path, fixture)
+                    if not self.is_excluded(manifest_path, fixture):
+                        self.check_passes(manifest_path, fixture)
 
     def test_bare_index_refusals(self):
         # CONFORMANCE §5.36.2: each refused bare-index definition carries the
@@ -95,6 +105,8 @@ class StaticArrayAssertions(unittest.TestCase):
         manifest_path = CONFORMANCE / "pde_inline_observed_indexed_lhs" / "manifest.json"
         for fixture in json.loads(manifest_path.read_text())["refusals"]:
             with self.subTest(fixture=fixture["id"]):
+                if self.is_excluded(manifest_path, fixture):
+                    continue
                 result = ADAPTER.run_fixture(manifest_path, fixture)
                 self.assertNotIn("assertions", result, result)
                 self.assertEqual(result.get("status"), "refused", result)

@@ -53,6 +53,8 @@ pub(crate) struct ComponentRefs {
     /// loop symbol can stand undeclared ([`symbol_positions`]): a name of
     /// the site bound to one, and not declared there, is that symbol.
     pub(crate) symbols: HashMap<String, HashSet<String>>,
+    /// The component's definitions, which its references name.
+    pub(crate) operators: std::sync::Arc<crate::operator_refs::Instances>,
 }
 
 impl ComponentRefs {
@@ -63,6 +65,7 @@ impl ComponentRefs {
             && self.captures.is_empty()
             && self.literal.is_empty()
             && self.symbols.is_empty()
+            && self.operators.registry().is_empty()
     }
 
     /// `node`, a reference, binding each parameter its definition gained to
@@ -157,6 +160,7 @@ pub(crate) fn prepare(file: &EsmFile) -> FlatRegistry {
                 captures,
                 literal,
                 symbols,
+                operators: std::sync::Arc::new(crate::operator_refs::Instances::new(typed)),
             },
         );
         paths.push((compkey.clone(), cname.to_string()));

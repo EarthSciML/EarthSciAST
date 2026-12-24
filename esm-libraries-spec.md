@@ -1535,7 +1535,8 @@ order; the application sequence and the reporting sequence are separate.
    `compose_per_cell_regions` and `compose_per_cell_placeholder`, and for definitions by
    `compose_definitions`, `compose_definitions_bare_name`, `compose_definitions_whole`,
    `tests/coupling/compose_definitions_regions.esm`, `compose_definition_with_derivative` and
-   `compose_definition_placeholder`. Refused, in `tests/coupling/`: `compose_per_cell_partial_range`,
+   `compose_definition_placeholder`. A definition whose right-hand side is a call is read as its
+   expansion: `compose_called_definition_first` and `compose_called_definition_second`. Refused, in `tests/coupling/`: `compose_per_cell_partial_range`,
    `compose_per_cell_axis_order`, `compose_per_cell_whole_against_part`,
    `compose_definitions_partial_range`, `compose_definitions_element` and
    `compose_definitions_shifted`.

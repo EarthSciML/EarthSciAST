@@ -57,20 +57,21 @@ function _free_lhs_index_symbols!(
 end
 
 """
-    _check_equation_lhs_names!(errors, ix, model, path, scope, root_name, metaparameters)
+    _check_equation_lhs_names!(errors, ix, model, path, scope, root_name, metaparameters, registry)
 
 esm-spec §6.3.1, what an equation's left-hand side may name: an equation defines
 unknowns, never a parameter (`equation_defines_parameter`, for a bare, indexed
 or faq-wrapped left side and for a scoped reference into a subsystem), and an
 index symbol on it must be bound by a faq on that side or, for the bare-index
-definition, by the right side's faq `output_idx` (`unbound_index_symbol`).
+definition, by the right side's faq `output_idx` (`unbound_index_symbol`), read
+through references to the operators of `registry`.
 Checks `model`'s own equations; `scope` is its scoped name, `root_name` the
 top-level model it sits in, and `ix` the document's declarations.
 """
 function _check_equation_lhs_names!(
         errors::Vector{StructuralError}, ix::_ScopedIndex, model::Model,
         path::String, scope::String, root_name::String,
-        meta::Set{String}
+        meta::Set{String}, registry
     )
     names = Set{String}(keys(model.variables))
     union!(names, meta)
@@ -92,12 +93,11 @@ function _check_equation_lhs_names!(
                 )
             end
         end
-        rhs = eq.rhs
-        rb = Set{String}()
-        if rhs isa OpExpr && _is_faq_op((rhs::OpExpr).op) && (rhs::OpExpr).output_idx !== nothing
-            foreach(x -> x isa AbstractString && push!(rb, String(x)), (rhs::OpExpr).output_idx)
+        free = unique!(_free_lhs_index_symbols!(String[], lhs, Set{String}(), names))
+        rhs = isempty(free) ? nothing : _expanded_root(eq.rhs, registry)
+        if rhs isa OpExpr && _is_faq_op(rhs.op) && rhs.output_idx !== nothing
+            setdiff!(free, rhs.output_idx)
         end
-        free = unique!(_free_lhs_index_symbols!(String[], lhs, rb, names))
         for sym in free
             _report!(
                 errors, ERROR_CODES.UNBOUND_INDEX_SYMBOL,

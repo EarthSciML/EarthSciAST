@@ -3528,6 +3528,7 @@ from .structural_checks import (  # noqa: E402
     _refuse_circular_dependency,
     _refuse_variable_bounds,
     _validate_structural,  # used by load(); re-exported for compatibility
+    _validate_called_definitions,
     _validate_template_joins,
     reject_unwalkable_names,
 )
@@ -4103,6 +4104,7 @@ def _load_data(
     if join_document is not None:
         # A mounted call uses the assembly's merged index sets and the lowered
         # registry of its top-level owner, including any host-side rewrites.
+        _validate_called_definitions(join_document, instantiate_site)
         _validate_template_joins(
             {**join_document, "index_sets": esm_file.index_sets}, instantiate_site
         )

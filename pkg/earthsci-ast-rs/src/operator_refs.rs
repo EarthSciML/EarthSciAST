@@ -30,6 +30,7 @@
 //!
 //! Nothing here, and nothing that uses it, expands a reference.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
@@ -1504,6 +1505,21 @@ impl Instances {
             by_node: Default::default(),
             rewrites: self.rewrites.clone(),
         })
+    }
+
+    /// `expr` with a reference at its root replaced by the body it names, its
+    /// parameters bound, until the root is no reference: the root of the
+    /// expansion (esm-spec §9.6.4 rule 2). The references below it stay.
+    /// `expr` itself when a reference names no definition.
+    pub(crate) fn expanded_root<'e>(&self, expr: &'e Expr) -> Cow<'e, Expr> {
+        let mut view = Cow::Borrowed(expr);
+        while let Some(r) = reference(&view) {
+            let Ok(instance) = self.instance(&r) else {
+                return Cow::Borrowed(expr);
+            };
+            view = Cow::Owned(instance.bound_body(&r));
+        }
+        view
     }
 
     /// The instance reference `r` names.

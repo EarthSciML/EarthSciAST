@@ -165,18 +165,20 @@ _box_show(name, box) = string(name, "[", join((_axis_show(r) for r in box), ", "
 _element_show(name, el) = string(name, "[", join(el, ", "), "]")
 
 """
-    _with_own_loops(lhs, rhs) -> Union{ASTExpr, Nothing}
+    _with_own_loops(lhs, rhs, registry) -> Union{ASTExpr, Nothing}
 
 `lhs` with its loops written on it, or `nothing` when it has none to write. The
 subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound by its
-right-hand side (esm-spec §6.3.1), so its left-hand side alone is
-`faq{k…}(index(u, k…))`. Any other form is already complete, unless a subscript
-reads a loop symbol, a name with no dot, that nothing binds this way.
+right-hand side, read through references to the operators of `registry` (esm-spec
+§6.3.1), so its left-hand side alone is `faq{k…}(index(u, k…))`. Any other form is
+already complete, unless a subscript reads a loop symbol, a name with no dot, that
+nothing binds this way.
 """
-function _with_own_loops(lhs::ASTExpr, rhs::ASTExpr)::Union{ASTExpr, Nothing}
+function _with_own_loops(lhs::ASTExpr, rhs::ASTExpr, registry)::Union{ASTExpr, Nothing}
     (lhs isa OpExpr && lhs.op == "index" && length(lhs.args) >= 2) || return lhs
     subscripts = lhs.args[2:end]
     any(sub -> any(!contains('.'), free_variables(sub)), subscripts) || return lhs
+    rhs = _expanded_root(rhs, registry)
     (rhs isa OpExpr && rhs.op == "faq" && lhs.args[1] isa VarExpr) || return nothing
     all(sub -> sub isa VarExpr, subscripts) || return nothing
     loops = String[sub.name for sub in subscripts]

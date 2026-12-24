@@ -862,6 +862,20 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                         )
 
 
+def _validate_called_definitions(data: dict[str, Any], template_sites) -> None:
+    """Check each left-hand side against the expansion of its right-hand side,
+    in every component scope."""
+    found: list[tuple] = []
+    _check_equation_lhs_names(data, found, template_sites=template_sites)
+    _raise_structural_findings(
+        [(code, message) for code, _, message, _ in found],
+        [
+            {"code": code, "path": path, "message": message, "details": details}
+            for code, path, message, details in found
+        ],
+    )
+
+
 def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
     """Check joins reached through operator references in every component scope."""
     from .lower_expression_templates import _variable_map_transforms, awaits_mount
@@ -2791,13 +2805,20 @@ def _test_reference_sites(component: dict[str, Any], location: str):
 
 
 def _left_hand_frames(component: dict[str, Any]) -> dict[str, frozenset[str]]:
-    """The loop symbols each equation's left-hand side binds over its right-hand
-    side, keyed by the end of that side's site location (esm-spec §4.3)."""
+    """The loop symbols each equation's left-hand side has in common with its
+    right-hand side, keyed by the end of that side's site location: those it
+    binds (esm-spec §4.3), and the subscripts of a bare-index definition, which
+    the right-hand side may pass to a definition whose ``faq`` binds them
+    (§6.3.1)."""
     return {
         f"{field}[{i}]/rhs": symbols
         for field in ("equations", "initialization_equations", "constraint_equations")
         for i, eq in enumerate(component.get(field) or [])
-        if isinstance(eq, dict) and (symbols := loop_symbols(eq.get("lhs")))
+        if isinstance(eq, dict)
+        and (
+            symbols := loop_symbols(eq.get("lhs"))
+            | frozenset(_lhs_free_index_symbols(eq.get("lhs"), set(), set()))
+        )
     }
 
 
@@ -4168,15 +4189,29 @@ def _lhs_free_index_symbols(lhs: Any, bound: set, names: set) -> list[str]:
     return out
 
 
-def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
+def _faq_output_names(node: Any) -> set[str]:
+    """The names a ``faq`` node's ``output_idx`` binds; none for another node."""
+    if not isinstance(node, dict) or node.get("op") != "faq":
+        return set()
+    return {x for x in (node.get("output_idx") or []) if isinstance(x, str)}
+
+
+def _check_equation_lhs_names(data: dict[str, Any], errors: list, *, template_sites=None) -> None:
     """``equation_defines_parameter`` and ``unbound_index_symbol`` (esm-spec
     §6.3.1): an equation's left-hand side never defines a parameter, and an index
     symbol on it is bound by a ``faq`` (on the left, or the right-hand side's
-    ``output_idx`` for the bare-index definition)."""
+    ``output_idx`` for the bare-index definition).
+
+    A right-hand side denotes its expansion (§9.6.4 rule 2). In a document with
+    operators, one that is not a ``faq`` as written may become one, so its
+    symbols are checked by the pass that is given ``template_sites``."""
+    from .lower_expression_templates import _has_template_machinery
+
+    rewrites = template_sites is None and _has_template_machinery(data)
     metas = data.get("metaparameters")
     meta_names = set(metas.keys()) if isinstance(metas, dict) else set()
 
-    def visit(model: dict, mpath: list[str], ptr: str) -> None:
+    def visit(model: dict, mpath: list[str], ptr: str, top: dict) -> None:
         names = set((model.get("variables") or {}).keys()) | meta_names | {"t"}
         qualify = partial(resolve_in_component, ".".join(mpath), model)
         for k, eq in enumerate(model.get("equations") or []):
@@ -4198,10 +4233,13 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                     )
                 )
             rhs = eq.get("rhs")
-            bound = set()
-            if isinstance(rhs, dict) and rhs.get("op") == "faq":
-                bound = {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
-            free = _lhs_free_index_symbols(lhs, bound, names)
+            free = _lhs_free_index_symbols(lhs, _faq_output_names(rhs), names)
+            if free and isinstance(rhs, dict) and rhs.get("op") != "faq":
+                if rewrites:
+                    continue
+                if template_sites is not None:
+                    rhs = template_sites(rhs, top, f"{'/'.join(mpath)}/equations[{k}]/rhs")
+                    free = _lhs_free_index_symbols(lhs, _faq_output_names(rhs), names)
             defining = _lhs_defined_name(lhs) if free else None
             for sym in free:
                 what = f" (defining '{qualify(defining)}')" if defining else ""
@@ -4216,11 +4254,11 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                 )
         for sname, sub in (model.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                visit(sub, mpath + [sname], f"{ptr}/subsystems/{sname}")
+                visit(sub, mpath + [sname], f"{ptr}/subsystems/{sname}", top)
 
     for mname, m in (data.get("models") or {}).items():
         if isinstance(m, dict):
-            visit(m, [mname], f"/models/{mname}")
+            visit(m, [mname], f"/models/{mname}", m)
 
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$")
