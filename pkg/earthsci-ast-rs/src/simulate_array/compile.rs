@@ -3930,6 +3930,7 @@ fn build_observed_rules(
                 array_axes,
                 index_sets,
                 data_shaped_of(name),
+                ops,
             )?);
         }
     }
@@ -3973,6 +3974,7 @@ fn build_observed_rules(
                 array_axes,
                 index_sets,
                 data_shaped_of(name),
+                ops,
             )?);
         }
     }
@@ -4134,6 +4136,7 @@ fn lower_algebraic_body(
     array_axes: &HashMap<String, Vec<String>>,
     index_sets: &HashMap<String, IndexSet>,
     data_shaped: Option<std::sync::Arc<[String]>>,
+    ops: &Instances,
 ) -> Result<AlgebraicRule, CompileError> {
     let declared_shape = array_axes
         .get(name)
@@ -4157,9 +4160,7 @@ fn lower_algebraic_body(
     let Some(extents) = resolve_declared_shape(target_axes, index_sets) else {
         return Ok(scalar_rule(body));
     };
-    let loops: Vec<String> = (0..extents.len())
-        .map(|d| format!("_lp{d}_{name}"))
-        .collect();
+    let loops = fresh_loops(&body, ops, "_lp", &format!("_{name}"), extents.len());
     let output_ranges: Vec<(i64, i64)> = extents.iter().map(|n| (1i64, *n as i64)).collect();
     let looped = index_array_leaves_by_loops(
         &body,
@@ -4330,23 +4331,7 @@ fn lift_by_name(
     ops: &Instances,
 ) -> Result<Expr, CompileError> {
     let plan = build_gather_plan(rhs, array_axes, target, Some(axes), false)?;
-    let mut used: HashSet<String> = HashSet::new();
-    match rhs {
-        Expr::Operator(node) => names_bound_or_read(node, &mut used),
-        Expr::Variable(name) => {
-            used.insert(name.clone());
-        }
-        _ => {}
-    }
-    let loops: Vec<String> = (0..axes.len())
-        .map(|d| {
-            let mut sym = format!("_init{d}");
-            while used.contains(&sym) {
-                sym.insert(0, '_');
-            }
-            sym
-        })
-        .collect();
+    let loops = fresh_loops(rhs, ops, "_init", "", axes.len());
     let body = index_array_leaves_by_loops(
         rhs,
         array_axes,
@@ -4582,6 +4567,7 @@ fn lower_bare_derivative(
             var_shapes,
             covered_slots,
             rhs_rules,
+            ops,
         )?;
     }
     Ok(())
@@ -4643,19 +4629,7 @@ fn lower_wholearray_producer_lift(
         return Ok(());
     }
     let ndim = shape.shape.len();
-    let mut used = HashSet::new();
-    if let Expr::Operator(node) = rhs {
-        names_bound_or_read(node, &mut used);
-    }
-    let loops: Vec<String> = (0..ndim)
-        .map(|d| {
-            let mut name = format!("_lp{d}_{var}");
-            while used.contains(&name) {
-                name.insert(0, '_');
-            }
-            name
-        })
-        .collect();
+    let loops = fresh_loops(rhs, producers.ops, "_lp", &format!("_{var}"), ndim);
     let output_ranges: Vec<(i64, i64)> = shape
         .shape
         .iter()
@@ -4707,12 +4681,13 @@ fn lower_wholearray_percell(
     var_shapes: &IndexMap<String, VarShape>,
     covered_slots: &mut SlotCoverage,
     rhs_rules: &mut Vec<RhsRule>,
+    ops: &Instances,
 ) -> Result<(), CompileError> {
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, true)?;
     let total = shape.shape.iter().copied().product::<usize>().max(1);
     if wholearray_body_loops_as_percell(rhs, array_axes, var_shapes) {
         let ndim = shape.shape.len();
-        let loops: Vec<String> = (0..ndim).map(|d| format!("_lp{d}_{var}")).collect();
+        let loops = fresh_loops(rhs, ops, "_lp", &format!("_{var}"), ndim);
         let output_ranges: Vec<(i64, i64)> = shape
             .shape
             .iter()
@@ -6323,6 +6298,29 @@ fn producer_in_frame(
     out.output_idx = Some(output_idx);
     out.ranges = Some(ranges);
     Ok(Some(out))
+}
+
+/// `n` loop symbols `<prefix><d><suffix>`, each underscored until it is no name
+/// `expr` reads or binds. A read inside the definition of an operator `expr`
+/// references counts: the definition is evaluated under the loop.
+fn fresh_loops(expr: &Expr, ops: &Instances, prefix: &str, suffix: &str, n: usize) -> Vec<String> {
+    let mut used = initializer_reads(expr, ops);
+    match expr {
+        Expr::Operator(node) => names_bound_or_read(node, &mut used),
+        Expr::Variable(name) => {
+            used.insert(name.clone());
+        }
+        _ => {}
+    }
+    (0..n)
+        .map(|d| {
+            let mut name = format!("{prefix}{d}{suffix}");
+            while used.contains(&name) {
+                name.insert(0, '_');
+            }
+            name
+        })
+        .collect()
 }
 
 /// Every variable name `node` reads and every symbol a node in it binds
@@ -8611,6 +8609,78 @@ mod same_row_key_column_tests {
                     .collect::<Vec<_>>()
             );
             assert_eq!(super::super::per_cell_cells() - before, 2 * n as u64);
+        }
+    }
+
+    /// `D(u) = f() * steps()` and `D(v) = g() * v`, where a coupling makes `f`
+    /// and `g` return variables named as the generated loops would be and
+    /// `steps` is a stepped `faq`: no loop shadows them, and the `faq` is
+    /// evaluated once, not once per cell.
+    #[test]
+    fn a_derivative_reads_through_operators_as_it_reads_inline() {
+        let call =
+            |name: &str| json!({"op": "apply_operator", "args": [], "name": name, "bindings": {}});
+        let map = |from: &str, to: &str| json!({"type": "variable_map", "from": from, "to": to, "transform": "param_to_var"});
+        for n in [4, 32] {
+            let doc = json!({
+                "esm": "2.7.0",
+                "metadata": {"name": "operator_factors"},
+                "index_sets": {"cells": {"kind": "interval", "size": n}},
+                "models": {
+                    "_lp0_M": {
+                        "variables": {
+                            "u": {"type": "unknown", "default": 10},
+                            "v": {"type": "unknown", "default": 10}
+                        },
+                        "equations": [
+                            {"lhs": {"op": "D", "wrt": "t", "args": ["u"]}, "rhs": 0},
+                            {"lhs": {"op": "D", "wrt": "t", "args": ["v"]}, "rhs": 0}
+                        ]
+                    },
+                    "M": {
+                        "variables": {
+                            "u": {"type": "unknown", "shape": ["cells"], "default": 10},
+                            "v": {"type": "unknown", "shape": ["cells"], "default": 10},
+                            "p": {"type": "parameter", "default": 0},
+                            "q": {"type": "parameter", "default": 0}
+                        },
+                        "operators": {
+                            "f": {"params": [], "body": "p"},
+                            "g": {"params": [], "body": "q"},
+                            "steps": {"params": [], "body":
+                                {"op": "faq", "args": [], "output_idx": ["k"],
+                                 "ranges": {"k": [1, 2, 2*n-1]}, "expr": "k"}}
+                        },
+                        "equations": [
+                            {"lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                             "rhs": {"op": "*", "args": [call("f"), call("steps")]}},
+                            {"lhs": {"op": "D", "wrt": "t", "args": ["v"]},
+                             "rhs": {"op": "*", "args": [call("g"), "v"]}}
+                        ]
+                    }
+                },
+                "coupling": [map("_lp0_M.u", "M.p"), map("_lp0_M.v", "M.q")]
+            });
+            let flat = crate::flatten(&crate::load_string(&doc.to_string()).unwrap()).unwrap();
+            let compiled = ArrayCompiled::from_flattened_with(
+                &flat,
+                crate::RuntimeArrayParameters::None,
+                crate::Compiler::Interpreter,
+            )
+            .unwrap();
+            let names = compiled.state_variable_names();
+            let before = super::super::per_cell_cells();
+            let (dy, _) = compiled.debug_eval_rhs(&vec![10.0; names.len()], 0.0, &HashMap::new());
+            let walked = super::super::per_cell_cells() - before;
+            let of = |var: &str| -> Vec<f64> {
+                let cells = names.iter().zip(&dy);
+                let cells = cells.filter(|(name, _)| name.starts_with(var));
+                cells.map(|(_, v)| *v).collect()
+            };
+            let ramp: Vec<f64> = (0..n).map(|i| 10.0 * (2 * i + 1) as f64).collect();
+            assert_eq!(of("M.u["), ramp);
+            assert_eq!(of("M.v["), vec![100.0; n]);
+            assert_eq!(walked, 3 * n as u64);
         }
     }
 

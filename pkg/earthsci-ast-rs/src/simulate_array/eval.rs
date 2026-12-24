@@ -2312,6 +2312,10 @@ fn eval_index_args(args: &[Expr], ctx: &mut EvalCtx) -> (DimI, bool) {
     (raw, in_bounds)
 }
 
+/// Mark the gathers of `expr` at exactly the loop `axes` whose array, a `faq`
+/// or an operator reference, does not depend on them, so that one evaluation of
+/// the array serves the whole loop.
+///
 /// Only descend through elementwise operators, which introduce no bindings.
 /// Keep the gather AST intact for the tape's scatter and scan lowering.
 pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
@@ -2322,7 +2326,7 @@ pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut Eva
         }
     } else if node.op == "index"
         && let Some(base @ Expr::Operator(producer)) = node.args.first()
-        && crate::faq::is_faq_op(&producer.op)
+        && (crate::faq::is_faq_op(&producer.op) || producer.op == crate::operator_refs::APPLY_OP)
         && node.args.len() == axes.len() + 1
         && node.args[1..]
             .iter()
@@ -2390,8 +2394,18 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         if in_bounds && let Some(v) = eval_reference_cell(rn, &raw, ctx) {
             return v;
         }
+        let key = std::ptr::from_ref(node) as usize;
+        if let Some(Some(arr)) = ctx.invariant_gathers.get(&key) {
+            return index_into(arr, &raw, in_bounds, GatherKind::ZeroGhost);
+        }
         return match eval(&node.args[0], ctx) {
-            Value::Array(arr) => index_into(&arr, &raw, in_bounds, GatherKind::ZeroGhost),
+            Value::Array(arr) => {
+                let value = index_into(&arr, &raw, in_bounds, GatherKind::ZeroGhost);
+                if let Some(slot) = ctx.invariant_gathers.get_mut(&key) {
+                    *slot = Some(arr);
+                }
+                value
+            }
             Value::Scalar(s) if node.args.len() == 1 => Value::Scalar(s),
             Value::Scalar(_) => {
                 latch_index_on_scalar(&node.args[0], node.args.len() - 1);
