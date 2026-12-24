@@ -295,3 +295,119 @@ pub fn check_referenced_array_projections() {
     );
     column_lanes(&boundary, "boundary");
 }
+
+/// Forms that no document of the chemistry column has, each at 1, 3 and 8
+/// lanes. The unit tests of `simulate_array::range::lanes` bound the work of
+/// those whose cost could grow faster than the lanes or the levels.
+pub fn check_forms_beyond_a_column() {
+    let own = || ix(json!("q"), &[json!("k"), json!("s")]);
+    // The value of `q`'s rate, in place of the read of `twice`.
+    let rate = |expr: Value| {
+        let mut doc = column();
+        doc["models"]["M"]["operators"]["first"] = json!({"params": ["c"], "body": {
+            "op": "makearray", "args": [], "regions": [[[1, 1], [1, 1]]],
+            "values": [ix(json!("c"), &[json!(1), json!(1)])]}});
+        doc["models"]["M"]["equations"][7]["rhs"]["args"][4]["expr"] = expr;
+        doc
+    };
+    // `by_place` defined by a reference to `body`, with `factor` bound.
+    let referenced = |body: Value, factor: Value| {
+        let mut doc = column();
+        let model = &mut doc["models"]["M"];
+        model["operators"]["body"] = json!({"params": ["c", "factor"], "body": body});
+        model["equations"][4]["rhs"] = call("body", json!({"c": "q", "factor": factor}));
+        doc
+    };
+    let first = || call("first", json!({"c": "q"}));
+    let repeated = || json!({"op": "broadcast", "fn": "+", "args": [first(), "q"]});
+    let scan = || {
+        let mut scan = faq(
+            json!(["k", "g"]),
+            json!({"k": {"from": "lev"}, "g": {"from": "sp"}, "j": {"from": "lev"}}),
+            op(
+                "*",
+                json!(["factor", ix(json!("c"), &[json!("j"), json!("g")])]),
+            ),
+        );
+        scan["filter"] = op("<=", json!(["j", "k"]));
+        scan
+    };
+    let levels = {
+        let n = LEV as i64;
+        let row = |k: i64| {
+            faq(
+                json!(["g"]),
+                json!({"g": {"from": "sp"}}),
+                op(
+                    "*",
+                    json!(["factor", ix(json!("c"), &[json!(k), json!("g")])]),
+                ),
+            )
+        };
+        json!({"op": "makearray", "args": [],
+            "regions": (1..=n).map(|k| json!([[k, k], [1, SP]])).collect::<Vec<_>>(),
+            "values": (1..=n).map(row).collect::<Vec<_>>()})
+    };
+    let nested = {
+        let mut doc = referenced(levels, json!("b"));
+        let rhs = &mut doc["models"]["M"]["equations"][4]["rhs"];
+        *rhs = json!({"op": "makearray", "args": [], "regions": [[[1, LEV], [1, SP]]],
+            "values": [rhs.take()]});
+        doc
+    };
+    let row = json!({"op": "makearray", "args": [], "regions": [[[1, 1], [1, SP]]],
+        "values": [faq(json!([1, "g"]), json!({"g": [1, SP]}), ix(json!("q"), &[json!(3), json!("g")]))]});
+    let one_row = faq(
+        json!([]),
+        json!({"i": [1, 1]}),
+        ix(op("*", json!([2, row])), &[json!("i"), json!("s")]),
+    );
+    let dense_row = {
+        let mut body = faq(
+            json!(["k", "g"]),
+            json!({"k": {"from": "lev"}, "g": {"from": "sp"}, "j": {"from": "lev"}}),
+            op(
+                "*",
+                json!(["factor", ix(json!("c"), &[json!("j"), json!("g")])]),
+            ),
+        );
+        body["filter"] = op("==", json!(["k", 3]));
+        referenced(body, json!("b"))
+    };
+    for (label, doc) in [
+        (
+            "a repeated element, read at a literal",
+            rate(op(
+                "+",
+                json!([own(), ix(repeated(), &[json!(2), json!(2)])]),
+            )),
+        ),
+        (
+            "a repeated element, read along the axes",
+            rate(ix(repeated(), &[json!("k"), json!("s")])),
+        ),
+        (
+            "a scan times a scalar state",
+            referenced(scan(), json!("s")),
+        ),
+        (
+            "a scan times an expression",
+            referenced(scan(), op("*", json!([2, "s"]))),
+        ),
+        ("a contraction with one dense row", dense_row),
+        ("a region per level in a region", nested),
+        (
+            "an axis of length 1 in an expression",
+            rate(op("+", json!([own(), one_row]))),
+        ),
+    ] {
+        let prog = program(&doc);
+        for cap in [1, 3, 8] {
+            let lanes = prog
+                .lanes(LaneKind::Columns { sets: vec![] }, cap)
+                .unwrap_or_else(|e| panic!("{label}, {cap} lanes: {e}"));
+            println!("{label}, {cap} lanes");
+            check(&prog, &lanes, false);
+        }
+    }
+}

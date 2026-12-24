@@ -97,17 +97,13 @@ impl<'a> ElementwiseCell<'a> {
     }
 
     /// Introduce the leaf gathers for a coordinate already checked against
-    /// the result extents by the caller.
+    /// the result extents by the caller. An operand of extent 1 is read at 1
+    /// only where the result repeats it. Elsewhere the coordinate stays as
+    /// written, since a caller may read it as an axis.
     pub(super) fn project(&self, position: &[Expr]) -> Expr {
         if self.shape.is_empty() {
             return self.expr.clone();
         }
-        let local: Vec<_> = self
-            .shape
-            .iter()
-            .zip(position)
-            .map(|(&n, i)| if n == 1 { Expr::Integer(1) } else { i.clone() })
-            .collect();
         if let Expr::Operator(node) = self.expr
             && !self.operands.is_empty()
         {
@@ -115,13 +111,24 @@ impl<'a> ElementwiseCell<'a> {
                 args: self
                     .operands
                     .iter()
-                    .map(|operand| operand.project(&local))
+                    .map(|operand| {
+                        let own: Vec<_> = position
+                            .iter()
+                            .zip(&self.shape)
+                            .zip(&operand.shape)
+                            .map(|((i, &n), &own)| match own {
+                                1 if n != 1 => Expr::Integer(1),
+                                _ => i.clone(),
+                            })
+                            .collect();
+                        operand.project(&own)
+                    })
                     .collect(),
                 ..ExpressionNode::clone(node)
             });
         }
         let mut args = vec![self.expr.clone()];
-        args.extend(local);
+        args.extend_from_slice(position);
         Expr::operator(ExpressionNode {
             op: "index".to_string(),
             args,
