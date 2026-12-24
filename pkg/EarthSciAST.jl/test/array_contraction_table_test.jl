@@ -56,6 +56,10 @@ end
 
 _act_fixture(rel) = joinpath(_ACT_REPO, rel)
 
+# The derivative of `f` at `x`, at one dual-number type for the whole file, so
+# each right-hand side compiles once for it.
+_act_derivative(f, x) = ForwardDiff.partials.(f(ForwardDiff.Dual{Nothing}(x, 1.0)), 1)
+
 # The steady call's allocation, behind a function barrier so the testset's
 # own scope (variables a closure captures) cannot box its arguments.
 function _act_steady_alloc(prob, u)
@@ -133,8 +137,8 @@ end
         for (k, j) in pi_.var_map
             seedi[j] = seed[pn.var_map[k]]
         end
-        gn = ForwardDiff.derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
-        gi = ForwardDiff.derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
+        gn = _act_derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
+        gi = _act_derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
         @test all(gn[pn.var_map[k]] == gi[j] for (k, j) in pi_.var_map)
     end
 
@@ -165,7 +169,7 @@ end
         end
         # A derivative through the parameters (a dual-valued `p`).
         kd = Symbol("Regrid.kd")
-        dk(prob, uu) = ForwardDiff.derivative(
+        dk(prob, uu) = _act_derivative(
             x -> (
                 d = zeros(typeof(x), length(uu));
                 prob.f!(d, uu, merge(prob.p, NamedTuple{(kd,)}((x,))), 0.3); d
@@ -738,8 +742,8 @@ end
             for (k, j) in pi_.var_map
                 seedi[j] = seed[pn.var_map[k]]
             end
-            gn = ForwardDiff.derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
-            gi = ForwardDiff.derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
+            gn = _act_derivative(s -> _act_du(pn, u .+ s .* seed), 0.0)
+            gi = _act_derivative(s -> _act_du(pi_, ui .+ s .* seedi), 0.0)
             @test all(gn[pn.var_map[k]] == gi[j] for (k, j) in pi_.var_map)
         end
         @test allequal(nodes)
