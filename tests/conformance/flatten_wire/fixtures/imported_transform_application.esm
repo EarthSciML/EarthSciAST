@@ -1,0 +1,122 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "imported_transform_application",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "Applications in the variable_map transforms a coupling library brings in (esm-spec §9.6.11, §10.10.3): B.total and B.same are fed as in transform_application.esm, by the edges of imported_transforms.esm. The definitions are those of B, the receiving component."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        }
+      },
+      "equations": []
+    },
+    "B": {
+      "operators": {
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "weighted": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "total": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "same": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "s"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "coupling_import",
+      "ref": "./imported_transforms.esm",
+      "bind": {
+        "Source": "A",
+        "Receiver": "B"
+      }
+    }
+  ]
+}

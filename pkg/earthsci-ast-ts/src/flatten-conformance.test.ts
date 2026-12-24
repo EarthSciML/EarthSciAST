@@ -247,7 +247,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // the loop symbols of a per-cell definition and of a `makearray`, and the
     // conflict check's exemption, plus the two `couple` replacements of an
     // arrayed target, whole and per element.
-    expect(corpus.cases.length).toBe(83)
+    expect(corpus.cases.length).toBe(85)
     // 25 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

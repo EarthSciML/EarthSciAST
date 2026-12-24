@@ -841,6 +841,10 @@ UNSCORED_CASES = {
         "unsupported_construct",
         "a `couple` equation written element by element is not modelled",
     ),
+    "dropped_binding_mismatch": (
+        "array_shape_mismatch",
+        "the corpus leaves the refused lift for the build to refuse; Lean refuses it",
+    ),
 }
 UNSCORED_WIRE_CASES = {
     "template_time_derivative_unanswered": (

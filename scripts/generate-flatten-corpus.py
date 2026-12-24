@@ -421,6 +421,8 @@ CASES: list[tuple[str, str, str]] = [
             ("loop_symbols", "indexed_definition_loop_symbols"),
             ("loop_symbols", "makearray_loop_outside_subscript"),
             ("reaction_system", "compose_exempts_explicit_derivative"),
+            ("elementwise_lift", "subsystem_bare_name_application"),
+            ("elementwise_lift", "dropped_binding_mismatch"),
         )
     ],
     # --- a `couple` replacement that defines an array unknown -----------------

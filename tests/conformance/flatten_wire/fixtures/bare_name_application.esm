@@ -1,0 +1,256 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "bare_name_application",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "Applications whose expansion is a bare name (esm-spec §9.6.11): id(p) = p, over x on [lev]. An equation's whole right-hand side (y), an operand (z), nested (twice, via), replicated over a declared shape (field), a field initial condition (c), a dropped binding (picked), a body whose bare name is no parameter (free) and a component mounted from another file (Leaf). plain = x and doubled = x + x apply nothing and stay as written."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "via": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": "p"
+            }
+          }
+        },
+        "pick": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": "b"
+        },
+        "profile": {
+          "params": [],
+          "body": "x"
+        }
+      },
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "c": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "y": {
+          "type": "unknown"
+        },
+        "z": {
+          "type": "unknown"
+        },
+        "twice": {
+          "type": "unknown"
+        },
+        "via_id": {
+          "type": "unknown"
+        },
+        "picked": {
+          "type": "unknown"
+        },
+        "free": {
+          "type": "unknown"
+        },
+        "field": {
+          "type": "unknown",
+          "shape": [
+            "col",
+            "lev"
+          ]
+        },
+        "plain": {
+          "type": "unknown"
+        },
+        "doubled": {
+          "type": "unknown"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": "x"
+            }
+          }
+        },
+        {
+          "lhs": "z",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              "x"
+            ]
+          }
+        },
+        {
+          "lhs": "twice",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "via_id",
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "via",
+                "bindings": {
+                  "p": "y"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "picked",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "pick",
+            "bindings": {
+              "a": "y",
+              "b": "x"
+            }
+          }
+        },
+        {
+          "lhs": "free",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "profile",
+            "bindings": {}
+          }
+        },
+        {
+          "lhs": "field",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": "x"
+            }
+          }
+        },
+        {
+          "lhs": "plain",
+          "rhs": "x"
+        },
+        {
+          "lhs": "doubled",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "x",
+              "x"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "c"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "c"
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": "x"
+            }
+          }
+        }
+      ]
+    },
+    "Leaf": {
+      "ref": "./bare_name_leaf.esm"
+    }
+  }
+}

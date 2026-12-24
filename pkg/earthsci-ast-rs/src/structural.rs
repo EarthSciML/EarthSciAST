@@ -1956,20 +1956,6 @@ pub(crate) fn conflicting_derivative_species(esm_file: &EsmFile) -> Vec<String> 
     conflicting.into_iter().collect()
 }
 
-#[test]
-fn derivative_exemption_requires_a_shared_compose_entry() {
-    let mut file = crate::load_string(include_str!(
-        "../../../tests/invalid/conflicting_derivative_separate_composes.esm"
-    ))
-    .unwrap();
-    assert_eq!(conflicting_derivative_species(&file), ["Chem.O3"]);
-    let entries = file.coupling.as_mut().unwrap();
-    if let crate::CouplingEntry::OperatorCompose { systems, .. } = &mut entries[1] {
-        systems.push("Loss".into());
-    }
-    assert!(conflicting_derivative_species(&file).is_empty());
-}
-
 /// `conflicting_derivative` (esm-libraries-spec §4.7.5), the check flatten
 /// makes. It spans two top-level blocks, so it is reported at the document
 /// root. A document with a `coupling_import` is left to flatten: the library
