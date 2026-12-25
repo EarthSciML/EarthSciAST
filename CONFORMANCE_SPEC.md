@@ -7135,10 +7135,11 @@ error the self-test rejects, because it says two things at once.
 a binding that spells it otherwise) and no golden: its conforming outcome is the
 refusal. A compiler its `required` map names passes only by declining with that
 code, and an answer to its assertions, the authored one included, is RED. A
-named exclusion there records a compiler that does NOT give the fault: its
-`code` is what the compiler declines with instead, left out where it answers the
-document or fails its assertions with no code, and any other outcome is RED. An
-exclusion whose compiler gives the fault is stale.
+named exclusion there records a compiler that does NOT give the fault, and what
+it does instead: the `code` it declines with or, where there is none, an
+`outcome` that is `evaluated` (an assertion has a value) or `uncoded_failure`
+(every assertion failed with neither a value nor a code). Anything but the
+recorded one is RED. An exclusion whose compiler gives the fault is stale.
 
 An exclusion that no longer excludes anything — the binding ran the fixture
 cleanly — is reported as a **stale-exclusion note**, not a failure. Failing the

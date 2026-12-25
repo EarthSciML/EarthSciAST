@@ -237,6 +237,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build declines the reduction and says why, citing CONFORMANCE_SPEC §5.6.1, but the message carries no code."
         },
         {
@@ -245,6 +246,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build declines the reduction and says why, citing CONFORMANCE_SPEC §5.6.1, but the message carries no code."
         }
       ]
@@ -273,6 +275,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build accepts the document; the solve fails on the gather, naming the two subscripts and the array's shape, with no code."
         },
         {
@@ -280,6 +283,7 @@
           "compilers": [
             "interpreter"
           ],
+          "outcome": "evaluated",
           "reason": "The document is evaluated, not declined: the gather reads 0."
         },
         {
@@ -321,6 +325,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the extents nor a code."
         },
         {
@@ -359,16 +364,25 @@
         {
           "binding": "python",
           "compilers": [
-            "interpreter",
+            "interpreter"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the axis nor a code."
+        },
+        {
+          "binding": "python",
+          "compilers": [
             "native"
           ],
-          "reason": "The document is evaluated, not declined: `native` answers a number, the producer folded over its whole range, and `interpreter` fails inside NumPy with a message about 0-dimensional arrays."
+          "outcome": "evaluated",
+          "reason": "The document is evaluated, not declined: the producer is folded over its whole range."
         },
         {
           "binding": "rust",
           "compilers": [
             "native"
           ],
+          "outcome": "evaluated",
           "reason": "The document is evaluated, not declined: the producer is read at the output index."
         }
       ]
@@ -403,6 +417,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The solve declines the right-hand side, not the empty target, with no code."
         }
       ]
@@ -615,6 +630,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The run declines the key, naming it, but the message carries no code."
         },
         {
@@ -623,6 +639,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "evaluated",
           "reason": "The document is evaluated, not declined: the join clause is dropped, so every pair counts."
         }
       ]
@@ -657,6 +674,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build declines the key, naming the set and its two symbols, but the message carries no code."
         }
       ]
@@ -685,6 +703,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The run declines the pair, naming the two key types, but the message carries no code."
         },
         {
@@ -693,6 +712,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "evaluated",
           "reason": "The document is evaluated, not declined: no pair matches, so the sum is 0."
         }
       ]
@@ -727,6 +747,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build declines the member, naming its value, but the message carries no code."
         }
       ]
@@ -755,6 +776,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The run declines the range, naming the set, but the message carries no code."
         },
         {
@@ -763,6 +785,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build declines the range, naming the set, but the message carries no code."
         }
       ]
@@ -863,6 +886,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build accepts the document; reading the variable fails with `scalar state 'ramp' not found`, which names no code."
         },
         {
@@ -871,6 +895,7 @@
             "interpreter",
             "native"
           ],
+          "outcome": "uncoded_failure",
           "reason": "The build accepts the document; reading the variable fails with `scalar state or state-free scalar observed 'ramp' not found`, which names no code."
         }
       ]

@@ -62,19 +62,22 @@ tree-walk compiler has in `unsupported_construct`.
 
 ## The exclusions
 
-A named exclusion records a compiler that does not give the fault, and the
-runner holds the compiler to what the entry records. The entries are defects or
-missing codes to fix, not licensed differences. They are of two kinds:
+A named exclusion records a compiler that does not give the fault, and what it
+does instead; the runner holds the compiler to that. The entries are defects or
+missing codes to fix, not licensed differences. They are of three kinds:
 
-* **The document is evaluated.** Rust answers `join_key_names_nothing` (the join
-  clause is dropped), `join_keys_of_different_types` (no pair matches), and,
-  under one compiler each, `gather_with_too_many_subscripts` (the read is 0) and
+* **`"outcome": "evaluated"`: the document is evaluated.** Rust answers
+  `join_key_names_nothing` (the join clause is dropped) and
+  `join_keys_of_different_types` (no pair matches). Its `interpreter` answers
+  `gather_with_too_many_subscripts` (the read is 0), and its `native` answers
   `contracted_range_makes_producer_axis_ambiguous`. Python `native` answers the
   last one with another number.
-* **The document is declined without the fault's code**: the message has no code,
-  or the failure comes later from an unrelated check, or Rust's `native` reports
-  it as `compiler_refused_rule`, which says that the compiler cannot run a legal
-  document.
+* **`"outcome": "uncoded_failure"`: every assertion fails with neither a value
+  nor a code.** The message that declines the document has no code, or the
+  failure comes later from an unrelated check.
+* **`"code"`: the document is declined with a code for something else.** Rust's
+  `native` reports `compiler_refused_rule`, which says that the compiler cannot
+  run a legal document.
 
 ## Running it
 

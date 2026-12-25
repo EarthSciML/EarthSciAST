@@ -348,6 +348,28 @@ def expected_fault_code(fx: dict, binding: str | None = None) -> str | None:
     return (fault.get("binding_codes") or {}).get(binding, fault["code"])
 
 
+# What a compiler that gives a fault fixture no code reported: a value for at
+# least one assertion, or a failure of every assertion with no value. The first
+# is the worse, so a named exclusion from the fault records which.
+CODELESS_FAULT_OUTCOMES = {
+    "evaluated": "answered its assertions",
+    "uncoded_failure": "failed its assertions without a value or a coded diagnostic",
+}
+
+
+def codeless_fault_outcome(produced: dict) -> str | None:
+    """Which of ``CODELESS_FAULT_OUTCOMES`` an adapter entry reports, or None for
+    a refusal, an error or an entry with no assertions."""
+    rows = produced.get("assertions")
+    if produced.get("status") == "refused" or "error" in produced:
+        return None
+    if not isinstance(rows, list) or not rows:
+        return None
+    if all(isinstance(a, dict) and a.get("actual") is None for a in rows):
+        return "uncoded_failure"
+    return "evaluated"
+
+
 def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -> None:
     """The two ledgers a fixture carries, and the one contradiction between
     them that must be a manifest error rather than a run-time surprise.
@@ -361,7 +383,8 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
 
     On a fault fixture a named exclusion says the opposite: the pair does NOT
     decline the document with the fault. Its ``code`` is what the pair declines
-    with instead, and is left out where it declines with no code at all."""
+    with instead; without one, ``outcome`` says which of
+    ``CODELESS_FAULT_OUTCOMES`` it reports."""
     is_fault = fx.get("expected_fault") is not None
     req = fx.get("required")
     if not isinstance(req, dict):
@@ -399,7 +422,15 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
             raise ManifestError(
                 f"{path}: fixtures[{fid}] named exclusion for {b!r} must list compilers"
             )
-        for key in ("reason",) if is_fault and "code" not in ex else ("code", "reason"):
+        codeless = is_fault and "code" not in ex
+        if codeless != ("outcome" in ex) or (
+            codeless and ex["outcome"] not in CODELESS_FAULT_OUTCOMES
+        ):
+            raise ManifestError(
+                f"{path}: fixtures[{fid}] named exclusion for {b!r} needs a code or, on a "
+                f"fault fixture only, an outcome of {tuple(CODELESS_FAULT_OUTCOMES)}, never both"
+            )
+        for key in ("reason",) if codeless else ("code", "reason"):
             if not isinstance(ex.get(key), str) or not ex[key]:
                 raise ManifestError(
                     f"{path}: fixtures[{fid}] named exclusion for {b!r} needs a {key}"
@@ -688,6 +719,7 @@ def compare_fixture(
     fault = expected_fault_code(fx, binding)
     if fault is not None:
         code = str(produced.get("code") or "")
+        outcome = codeless_fault_outcome(produced)
         if status == "refused" and code == fault:
             record = {"status": "ok", "outcome": "expected_fault", "code": code}
             if excluded_reason(fx, binding, compiler) is not None:
@@ -700,25 +732,21 @@ def compare_fixture(
             what = f"refused with {code!r}"
         elif "error" in produced:
             what = f"errored ({produced['error']})"
-        elif all(
-            isinstance(a, dict) and a.get("actual") is None
-            for a in produced.get("assertions") or [None]
-        ):
-            what = "failed its assertions without a value or a coded diagnostic"
         else:
-            what = "answered its assertions"
+            what = CODELESS_FAULT_OUTCOMES.get(outcome, "reported no assertions")
         ex = excluded_reason(fx, binding, compiler)
         if ex is not None and "error" not in produced:
-            # The pair is known not to give the fault. Which other code it
-            # declines with, if any, is part of what the ledger records. An
-            # adapter error says nothing about the document, so it stays red.
-            if code != ex.get("code", ""):
+            # The pair is known not to give the fault. What it does instead, a
+            # code or an outcome without one, is part of what the ledger
+            # records. An adapter error says nothing about the document, so it
+            # stays red.
+            if (code or None, outcome) != (ex.get("code"), ex.get("outcome")):
                 return {
                     "status": "fail",
                     "problems": [
                         f"{binding}/{compiler} {what}; its named exclusion from the fault "
                         f"{fault!r} records "
-                        + (f"the code {ex['code']!r}" if "code" in ex else "no coded refusal")
+                        + (f"the code {ex['code']!r}" if "code" in ex else f"{ex['outcome']!r}")
                         + ". The outcome moved; the ledger did not."
                     ],
                     "code": code,
@@ -726,7 +754,7 @@ def compare_fixture(
             return {
                 "status": "ok",
                 "outcome": "named_exclusion",
-                "code": code or "no coded refusal",
+                "code": code or outcome,
                 "reason": f"{ex['reason']} It {what}.",
             }
         if ex is None and compiler not in ((fx.get("required") or {}).get(binding) or []):
@@ -2050,10 +2078,30 @@ def _fault_exclusion_controls(
     fault = {"status": "refused", "code": expected_fault_code(fx, binding), "reason": "fault"}
     other = {"status": "refused", "code": "another_code", "reason": "no"}
     error = {"error": "boom"}
+    rows = honest["assertions"]
+    uncoded = {"assertions": [{**a, "passed": False, "actual": None} for a in rows]}
+    wrong = {"assertions": [{**a, "passed": False, "actual": a["actual"] + 1.0} for a in rows]}
+    empty = {"assertions": []}
     entry = {"binding": binding, "compilers": ["native"], "reason": "a synthetic entry"}
     for label, extra, admitted, rejected in (
-        ("without-a-code", {}, (honest,), (other, error)),
-        ("with-a-code", {"code": "another_code"}, (other,), (honest, error)),
+        (
+            "evaluated",
+            {"outcome": "evaluated"},
+            (honest, wrong),
+            (uncoded, other, error, empty),
+        ),
+        (
+            "uncoded-failure",
+            {"outcome": "uncoded_failure"},
+            (uncoded,),
+            (honest, wrong, other, error, empty),
+        ),
+        (
+            "with-a-code",
+            {"code": "another_code"},
+            (other,),
+            (honest, wrong, uncoded, error, empty),
+        ),
     ):
         excluded = {**fx, "named_exclusions": [{**entry, **extra}]}
         excluded["required"] = {**(fx.get("required") or {}), binding: []}
@@ -2075,18 +2123,24 @@ def _fault_exclusion_controls(
             f"control/{fx['id']}/fault-exclusion-{label}",
             "an exclusion from a fault did not hold the compiler to the outcome it records",
         )
-    own = {**fx, "required": {**(fx.get("required") or {}), binding: []}}
-    own["named_exclusions"] = [{**entry, "code": fault["code"]}]
-    try:
-        _validate_ledgers(Path("<self-test>"), fx["id"], own, [binding])
-        rejected_by = None
-    except ManifestError as e:
-        rejected_by = str(e)
-    check(
-        rejected_by is not None,
-        f"control/{fx['id']}/fault-exclusion-with-the-fault-is-a-manifest-error",
-        "an exclusion from the fault recording the fault's own code was accepted",
-    )
+    for label, extra in (
+        ("with-the-fault", {"code": fault["code"]}),
+        ("without-an-outcome", {}),
+        ("with-an-unknown-outcome", {"outcome": "refused"}),
+        ("with-a-code-and-an-outcome", {"code": "another_code", "outcome": "evaluated"}),
+    ):
+        bad = {**fx, "required": {**(fx.get("required") or {}), binding: []}}
+        bad["named_exclusions"] = [{**entry, **extra}]
+        try:
+            _validate_ledgers(Path("<self-test>"), fx["id"], bad, [binding])
+            accepted = True
+        except ManifestError:
+            accepted = False
+        check(
+            not accepted,
+            f"control/{fx['id']}/fault-exclusion-{label}-is-a-manifest-error",
+            f"an exclusion from the fault recording {extra} was accepted",
+        )
 
 
 def _golden_controls(
