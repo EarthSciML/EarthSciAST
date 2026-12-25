@@ -307,9 +307,103 @@ fn whole_du(prog: &RhsProgram, u: &[f64], aux: &[f64]) -> Vec<f64> {
 }
 
 #[test]
-fn select_follows_every_region_of_a_split_observed() {
-    // `F[1] ~ G` and `F[2:4] ~ u[i]`: the cone must follow both definitions
-    // of `F`, so `G` (read only through the first) stays in the program.
+fn indexed_derivative_broadcasts_singleton_in_its_own_frame() {
+    let mut eq = faq_eq(
+        d_of(ix("w", vec![json!("i")])),
+        json!("i"),
+        json!({"i":[1,3]}),
+        &["i"],
+    );
+    eq["rhs"]["ranges"]["i"] = json!([5, 5]);
+    let doc = model(
+        json!({"x":{"kind":"interval","size":3}}),
+        json!({"w":{"type":"unknown","units":"1","shape":["x"],"default":0}}),
+        json!([eq]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        assert_eq!(whole_du(&program(&doc, compiler), &[0.0; 3], &[]), [5.0; 3]);
+    }
+}
+
+#[test]
+fn indexed_derivative_broadcasts_a_differently_named_axis() {
+    let mut eq = faq_eq(
+        d_of(ix("w", vec![json!("i"), json!("j")])),
+        json!("k"),
+        json!({"i": [1, 3], "j": [1, 2]}),
+        &["i", "j"],
+    );
+    eq["rhs"]["output_idx"] = json!(["k"]);
+    eq["rhs"]["ranges"] = json!({"k": [5, 7]});
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": 3}, "y": {"kind": "interval", "size": 2}}),
+        json!({"w": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 0}}),
+        json!([eq]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        assert_eq!(
+            whole_du(&program(&doc, compiler), &[0.0; 6], &[]),
+            [5.0, 6.0, 7.0, 5.0, 6.0, 7.0]
+        );
+    }
+}
+
+#[test]
+fn interpreter_reuses_broadcast_faq_arrays() {
+    let n = MASK_SIZE;
+    for singleton in [false, true] {
+        let mut eq = faq_eq(
+            d_of(ix("w", vec![json!("i"), json!("j")])),
+            json!("k"),
+            json!({"i": [1, n], "j": [1, 2]}),
+            &["i", "j"],
+        );
+        eq["rhs"]["output_idx"] = json!(["k"]);
+        eq["rhs"]["ranges"] = json!({"k": [1, n]});
+        if singleton {
+            eq["rhs"]["output_idx"] = json!(["k", "l"]);
+            eq["rhs"]["ranges"]["l"] = json!([1, 1]);
+        }
+        let doc = model(
+            json!({"x": {"kind": "interval", "size": n}, "y": {"kind": "interval", "size": 2}}),
+            json!({"w": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 0}}),
+            json!([eq]),
+        );
+        let prog = program(&doc, Compiler::Interpreter);
+        let u = vec![0.0; 2 * n];
+        let before = LARGE_ALLOCS.with(Cell::get);
+        let du = whole_du(&prog, &u, &[]);
+        // Each materialization allocates at least one n-element buffer.
+        assert!(LARGE_ALLOCS.with(Cell::get) - before < 32);
+        for (i, value) in du.iter().enumerate() {
+            assert_eq!(*value, (i % n + 1) as f64);
+        }
+    }
+}
+
+#[test]
+fn shifted_definition_cannot_use_implicit_zero_fill() {
+    let doc = model(
+        json!({"x":{"kind":"interval","size":4}}),
+        json!({
+            "u":{"type":"unknown","units":"1","shape":["x"],"default":0},
+            "F":{"type":"unknown","units":"1","shape":["x"]}
+        }),
+        json!([
+            {"lhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":[2,4]},
+                "expr":ix("F",vec![json!({"op":"-","args":["i",1]})])},"rhs":7},
+            {"lhs":ix("F",vec![json!(4)]),"rhs":0},
+            faq_eq(d_of(ix("u",vec![json!("i")])),ix("F",vec![json!("i")]),json!({"i":[1,4]}),&["i"])
+        ]),
+    );
+    let err = esm_problem(&doc, (0.0, 1.0), ProblemOptions::default())
+        .expect_err("shifted split definition");
+    assert_eq!(err.code(), Some("indexed_definition_unsupported_form"));
+}
+
+#[test]
+fn select_follows_an_observed_defined_over_part_of_its_set() {
+    // `F` is defined over `x` in two parts, `F[2:4] ~ G * u[i]` and `F[1] ~ 0`.
     let n = 4;
     let doc = model(
         json!({"x": {"kind": "interval", "size": n}}),
@@ -320,8 +414,13 @@ fn select_follows_every_region_of_a_split_observed() {
         }),
         json!([
             {"lhs": "G", "rhs": {"op": "*", "args": [3.0, ix("u", vec![json!(2)])]}},
-            faq_eq(ix("F", vec![json!("i")]), json!("G"), json!({"i": [1, 1]}), &["i"]),
-            faq_eq(ix("F", vec![json!("i")]), ix("u", vec![json!("i")]), json!({"i": [2, n]}), &["i"]),
+            faq_eq(
+                ix("F", vec![json!("i")]),
+                json!({"op": "*", "args": ["G", ix("u", vec![json!("i")])]}),
+                json!({"i": [2, n]}),
+                &["i"]
+            ),
+            {"lhs": ix("F", vec![json!(1)]), "rhs": 0.0},
             faq_eq(d_of(ix("u", vec![json!("i")])), ix("F", vec![json!("i")]), json!({"i": {"from": "x"}}), &["i"])
         ]),
     );
@@ -330,19 +429,24 @@ fn select_follows_every_region_of_a_split_observed() {
         let op = prog
             .select(&RhsSelection::default())
             .expect("the selection keeps both definitions of `F`");
+        assert!(op.flattened().observed_variables.contains_key("M.G"));
+        let definitions: Vec<_> = op
+            .flattened()
+            .equations
+            .iter()
+            .map(|eq| json!(eq.lhs))
+            .collect();
+        assert!(definitions.contains(&ix("M.F", vec![json!(1)])));
         assert!(
-            op.flattened().observed_variables.contains_key("M.G"),
-            "`G` is read through `F[1]`"
+            definitions
+                .iter()
+                .any(|lhs| lhs["expr"] == ix("M.F", vec![json!("i")]))
         );
         let u = varied(op.layout().u_len);
-        let aux = vec![0.0; op.layout().aux_len];
-        let got = whole_du(&op, &u, &aux);
-        let want = whole_du(&prog, &u, &aux);
-        assert_eq!(
-            got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
-        );
-        assert_eq!(got[0], 3.0 * u[1]);
+        let g = 3.0 * u[1];
+        let want = [0.0, g * u[1], g * u[2], g * u[3]];
+        assert_eq!(whole_du(&prog, &u, &[]), want, "{compiler}");
+        assert_eq!(whole_du(&op, &u, &[]), want, "{compiler}");
     }
 }
 

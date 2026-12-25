@@ -1,0 +1,322 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "left_hand_loop_symbols_derivative",
+    "description": "esm-spec §4.3, §6.3.1: the derivative form of `left_hand_loop_symbols`. `faq{k}(D(w[k])) ~ k*u[k]` and `faq{k}(D(v[k])) ~ 2*k` with a declared parameter `k` (7), and `faq{m}(D(z[m+1])) ~ m*u[m]` beside `D(z[1]) ~ 0`. The tendencies are constant, so each element at t = 1 is its tendency."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 7.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "u",
+                "m"
+              ]
+            },
+            "ranges": {
+              "m": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "m"
+              ]
+            },
+            "ranges": {
+              "m": {
+                "from": "x"
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "z",
+                  1
+                ]
+              }
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "z",
+                    {
+                      "op": "+",
+                      "args": [
+                        "m",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "wrt": "t"
+            },
+            "ranges": {
+              "m": [
+                1,
+                2
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "m",
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "m"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "every element at t = 1",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 10
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 40
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 90
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 2
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 4
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 6
+            },
+            {
+              "variable": "z",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 0
+            },
+            {
+              "variable": "z",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 10
+            },
+            {
+              "variable": "z",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 40
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

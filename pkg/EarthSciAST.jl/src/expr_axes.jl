@@ -24,10 +24,12 @@ What [`_expr_axes`](@ref) knows about names:
   lift; `String[]` for shape promotion, which reads loop symbols too);
 - `iv`: the independent variable's name (`domain.independent_variable`,
   esm-spec §11.3), a scalar unless a declaration says otherwise;
-- `ctx`: the template-application context (`_ElementwiseContext`), or
-  `nothing`. With one, a template application is elementwise in the arrays its
-  expansion reads in value positions (esm-spec §9.6.11); without, it is
-  undecided.
+- `ctx`: how a template application is read. With an `_ElementwiseContext` it
+  is elementwise in the arrays its expansion reads in value positions (esm-spec
+  §9.6.11). With a `_RefWalk` it has the axes of its expansion, read on the
+  template's body without expanding it (esm-libraries-spec §4.7.5). With
+  `nothing` it is undecided;
+- `instances`: the axes of each template instance read so far.
 """
 struct _ShapeEnv{C}
     known::Dict{String, Vector{String}}
@@ -38,6 +40,7 @@ struct _ShapeEnv{C}
     iv::String
     ctx::C
     memo::Dict{String, Union{Vector{String}, Nothing}}
+    instances::IdDict{Any, Union{Vector{String}, Nothing}}
 end
 
 _ShapeEnv(
@@ -45,7 +48,8 @@ _ShapeEnv(
     defs = OrderedDict{String, ASTExpr}(), scalar = Set{String}(), names = Set{String}(),
     unknown = nothing, ctx = nothing, iv::AbstractString = "t"
 ) = _ShapeEnv(
-    known, defs, scalar, names, unknown, String(iv), ctx, Dict{String, Union{Vector{String}, Nothing}}()
+    known, defs, scalar, names, unknown, String(iv), ctx,
+    Dict{String, Union{Vector{String}, Nothing}}(), IdDict{Any, Union{Vector{String}, Nothing}}()
 )
 
 function _name_axes(env::_ShapeEnv, name::String)::Union{Vector{String}, Nothing}
@@ -78,21 +82,30 @@ when undecided:
   `broadcast` whose `fn` is one) has the UNION of its operands' axes in order
   of first appearance — `a[lon] + b[lat]` spans `[lon, lat]`, the outer
   product — and is undecided if any operand is;
-- with a template context, a template application is elementwise in the
-  arrays its expansion reads in value positions;
+- a template application is read as `env.ctx` says;
 - an `index` whose subscripts are all scalars is a scalar, otherwise
   undecided;
 - a `faq` with no output indices is a scalar; one whose every output index
   ranges `{"from": X}` has those index sets in `output_idx` order; any other is
   undecided;
 - every other node is undecided: it consumes its operands whole.
+
+`frame` is the template instance `e` is read in, when it is a template's body.
 """
-function _expr_axes(env::_ShapeEnv, e::ASTExpr)::Union{Vector{String}, Nothing}
+function _expr_axes(env::_ShapeEnv, e::ASTExpr, frame = nothing)::Union{Vector{String}, Nothing}
     (e isa NumExpr || e isa IntExpr) && return String[]
-    e isa VarExpr && return _name_axes(env, e.name)
+    if e isa VarExpr
+        x, at = _ref_leaf(e, frame)
+        return x isa VarExpr ? _name_axes(env, x.name) : _expr_axes(env, x, at)
+    end
     e isa OpExpr || return nothing
     op = e.op
-    if env.ctx !== nothing && (op == "apply_operator" || e.template_origin !== nothing)
+    if env.ctx isa _RefWalk && op == "apply_operator"
+        entered = _ref_enter(env.ctx, e, frame)
+        entered === nothing && return nothing
+        body, instance = entered
+        return get!(() -> _expr_axes(env, body, instance), env.instances, instance)
+    elseif env.ctx isa _ElementwiseContext && (op == "apply_operator" || e.template_origin !== nothing)
         return _union_axes(env, _application_operands(e, env.known, env.ctx))
     elseif op == "const"
         return e.value isa Number ? String[] : nothing
@@ -100,7 +113,7 @@ function _expr_axes(env::_ShapeEnv, e::ASTExpr)::Union{Vector{String}, Nothing}
         return String[]
     elseif op == "index"
         for k in 2:length(e.args)
-            ax = _expr_axes(env, e.args[k])
+            ax = _expr_axes(env, e.args[k], frame)
             (ax !== nothing && isempty(ax)) || return nothing
         end
         return String[]
@@ -108,16 +121,16 @@ function _expr_axes(env::_ShapeEnv, e::ASTExpr)::Union{Vector{String}, Nothing}
         (e.output_idx === nothing || isempty(e.output_idx)) && return String[]
         return _producer_index_sets(e)
     elseif op == "D" && (e.wrt === nothing || e.wrt == "t") && length(e.args) == 1
-        return _expr_axes(env, e.args[1])
+        return _expr_axes(env, e.args[1], frame)
     end
     _is_elementwise_node(e) || return nothing
-    return _union_axes(env, e.args)
+    return _union_axes(env, e.args, frame)
 end
 
-function _union_axes(env::_ShapeEnv, operands)::Union{Vector{String}, Nothing}
+function _union_axes(env::_ShapeEnv, operands, frame = nothing)::Union{Vector{String}, Nothing}
     out = String[]
     for a in operands
-        ax = _expr_axes(env, a)
+        ax = _expr_axes(env, a, frame)
         ax === nothing && return nothing
         for x in ax
             x in out || push!(out, x)

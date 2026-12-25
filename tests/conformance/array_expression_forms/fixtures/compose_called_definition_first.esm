@@ -1,0 +1,237 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "compose_called_definition_first",
+    "description": "esm-spec §6.3.1 and esm-libraries-spec §4.7.1: operator_compose adds two bare-index definitions, index(w, k) ~ ..., the first written as a call whose expansion is the faq that binds k. B's g is ten times A's, so w = 2*g + 3*(10*g) = 32*g."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        },
+        "iw": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              "k"
+            ]
+          },
+          "rhs": {
+            "op": "big",
+            "args": [
+              "g"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "iw"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "w"
+        }
+      ],
+      "operators": {
+        "big": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "tests": [
+        {
+          "id": "sum",
+          "description": "every element of w, and of its integral at t = 1",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 32
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 64
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 96
+            },
+            {
+              "variable": "iw",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 32
+            },
+            {
+              "variable": "iw",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 64
+            },
+            {
+              "variable": "iw",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 96
+            }
+          ]
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            10.0,
+            20.0,
+            30.0
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              "k"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                3,
+                {
+                  "op": "index",
+                  "args": [
+                    "g",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

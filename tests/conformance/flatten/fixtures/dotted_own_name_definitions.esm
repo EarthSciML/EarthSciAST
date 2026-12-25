@@ -1,0 +1,228 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "dotted_own_name_definitions",
+    "description": "Definitions whose left-hand side names the unknown by a dotted name (esm-spec §4.6): `M.c` inside `M` is `M`'s own `c`, `S.c` inside `P` is the `c` of its subsystem `S`, and `P.T.c` inside `T` is `T`'s own `c`. Each such unknown is observed (§6.3.1), and is listed where its component declares it: `M.a`, `M.c`, `M.b`. `M.v` is defined one element at a time, so it is a materialized observed, in both lists. `P.S.y` is under a derivative there, so it is a state."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "c": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "b",
+          "rhs": 1
+        },
+        {
+          "lhs": "M.c",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "b"
+            ]
+          }
+        },
+        {
+          "lhs": "a",
+          "rhs": 3
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "M.v",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "M.z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              "a",
+              "M.c",
+              {
+                "op": "index",
+                "args": [
+                  "v",
+                  1
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "P": {
+      "variables": {
+        "q": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": "S.c",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "q"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "S.y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "q"
+        }
+      ],
+      "subsystems": {
+        "S": {
+          "variables": {
+            "c": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "y": {
+              "type": "unknown",
+              "units": "1",
+              "default": 0.0
+            },
+            "z": {
+              "type": "unknown",
+              "units": "1",
+              "default": 0.0
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "z"
+                ],
+                "wrt": "t"
+              },
+              "rhs": "c"
+            }
+          ]
+        },
+        "T": {
+          "variables": {
+            "c": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "z": {
+              "type": "unknown",
+              "units": "1",
+              "default": 0.0
+            }
+          },
+          "equations": [
+            {
+              "lhs": "P.T.c",
+              "rhs": 2
+            },
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "z"
+                ],
+                "wrt": "t"
+              },
+              "rhs": "c"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

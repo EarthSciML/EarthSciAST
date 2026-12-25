@@ -52,6 +52,9 @@ type ConflictingDerivativeError struct{ Message string }
 
 func (e *ConflictingDerivativeError) Error() string { return e.Message }
 
+// DiagnosticCode returns the code flatten and validate share for the conflict.
+func (e *ConflictingDerivativeError) DiagnosticCode() string { return ErrorConflictingDerivative }
+
 // conflictingDerivativeSpecies returns the species, sorted by qualified name,
 // that an explicit `D(X)` equation of a model and a reaction both determine
 // (esm-libraries-spec §4.7.5, "Conflict detection"). A species is exempt when
@@ -1229,39 +1232,32 @@ func namespaceJoinNames(join []any, binders, rangeSets map[string]bool, prefix s
 	return out
 }
 
-// lhsDependentVar returns the dependent variable an equation LHS names:
-// `D(v, t)` and `D(index(v, …), t)` yield v, a bare name yields itself, and an
-// `faq` yields its body's. An expression LHS (an algebraic constraint)
-// names no single variable and yields "".
+// lhsDependentVar is the variable an equation's left-hand side defines or
+// differentiates: x for `x` and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of
+// either, and either written per element, `faq{k}(…)`. It is "" for any other
+// form, such as an algebraic constraint.
 func lhsDependentVar(lhs Expression) string {
 	if s, ok := lhs.(string); ok {
 		return s
 	}
 	node, ok := asExprNode(lhs)
-	if !ok {
-		return ""
-	}
-	if node.Op == OpDerivative && len(node.Args) > 0 {
-		inner := node.Args[0]
-		if s, ok := inner.(string); ok {
-			return s
-		}
-		if in, ok := asExprNode(inner); ok {
-			if in.Op == OpDerivative && len(in.Args) > 0 {
-				return lhsDependentVar(in)
-			}
-			if in.Op == "index" && len(in.Args) > 0 {
-				if s, ok := in.Args[0].(string); ok {
-					return s
-				}
-			}
-		}
-		return ""
-	}
-	if node.Op == "faq" && node.Expr != nil {
+	switch {
+	case ok && node.Op == "faq":
 		return lhsDependentVar(node.Expr)
+	case ok && (node.Op == OpDerivative || node.Op == "index") && len(node.Args) > 0:
+		return lhsDependentVar(node.Args[0])
 	}
 	return ""
+}
+
+// derivativeNode is the `D` of a derivative equation's left-hand side `D(x)`, or
+// of its per-cell form `faq{k}(D(x[k]))`; ok is false for any other left-hand side.
+func derivativeNode(lhs Expression) (ExprNode, bool) {
+	node, ok := asExprNode(lhs)
+	if ok && node.Op == "faq" {
+		return derivativeNode(node.Expr)
+	}
+	return node, ok && node.Op == OpDerivative
 }
 
 // exprHasArrayOp reports whether expr contains any array op node.
@@ -1487,18 +1483,14 @@ func (c *componentSystem) namespaceEquations(equations []Equation, prefix string
 		if isInitializationEquation(eq.LHS, eq.RHS) {
 			leaveAlone = initialization
 		}
-		// An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over
-		// the right-hand side too (esm-spec §6.3.1). A name the component
-		// declares is that variable there.
-		var frame map[string]bool
-		if lhs, ok := asExprNode(eq.LHS); ok && lhs.Op == "faq" {
-			frame = expressionBoundNames(lhs, nil)
-			maps.DeleteFunc(frame, func(name string, _ bool) bool { return locals[name] })
-		}
-		bound := withNames(frame, stencilLoops(eq.RHS, locals))
-		rhs := namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, bound)
+		// A right-hand side that reads the loops of an indexed left-hand side
+		// `faq{k}(y[k])` is written out in them (esm-libraries-spec §4.7.5 step
+		// 2), so that a later step may move it to another equation.
+		lhs := namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals)
+		bound := withNames(leftHandLoopSymbols(eq.LHS), stencilLoops(eq.RHS, locals))
+		rhs := inLeftHandFrame(lhs, namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, bound))
 		c.equations = append(c.equations, FlattenedEquation{
-			LHS:          namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals),
+			LHS:          lhs,
 			RHS:          rhs,
 			SourceSystem: prefix,
 			// §4.7.5 steps 1-2: one contribution, authored by this component (a
@@ -1568,12 +1560,24 @@ func dataSourceFields(fullPrefix string, names []string, rulesOf func(string) []
 // alone; and an ARRAYED definition (`y[i] ~ f(i)`) lands in BOTH — §6.3.1 makes
 // it observed, and it materializes into a buffer its consumers index rather than
 // being inlined, so the solver must allocate it.
-func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool) (*componentSystem, error) {
+func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool, dotted dottedTargets) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	inlined := inlinedUnknownSet(model)
 	observed := map[string]bool{}
 	for _, name := range ObservedUnknowns(model) {
 		observed[name] = true
+	}
+	states := odeStateSet(model)
+	for name := range model.Variables {
+		switch full := fullPrefix + "." + name; {
+		case dotted.differentiated[full]:
+			delete(observed, name)
+		case dotted.defined[full] && !states[name]:
+			observed[name] = true
+			if dotted.bare[full] {
+				inlined[name] = true
+			}
+		}
 	}
 
 	varOrder := orderedKeys(model.Variables, file.declarationOrder(docPath+"/variables"))
@@ -1663,7 +1667,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}, sources)...)
 
 	checkedSubKeys := map[string]bool{}
-	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, coordinates, checkedSubKeys); err != nil {
+	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, coordinates, dotted, checkedSubKeys); err != nil {
 		return nil, err
 	}
 	if len(checkedSubKeys) > 0 {
@@ -1677,7 +1681,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 
 // collectSubsystems collects either kind of child under either kind of parent.
 // A model parent supplies checkedSubKeys to record children for equation reference checks.
-func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, coordinates map[string]bool, checkedSubKeys map[string]bool) error {
+func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, coordinates map[string]bool, dotted dottedTargets, checkedSubKeys map[string]bool) error {
 	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
 		raw := subsystems[subName]
 		isReaction := false
@@ -1708,7 +1712,7 @@ func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string
 			if !ok {
 				continue
 			}
-			subComponent, err = collectModel(file, &sub, prefix, path, sources, coordinates)
+			subComponent, err = collectModel(file, &sub, prefix, path, sources, coordinates, dotted)
 		}
 		if err != nil {
 			return err
@@ -1839,7 +1843,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	component.namespaceEquations(derived, fullPrefix, coordinates, subKeys, locals)
 	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, coordinates, subKeys, locals)
 
-	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, coordinates, nil); err != nil {
+	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, coordinates, dottedTargets{}, nil); err != nil {
 		return nil, err
 	}
 
@@ -2257,10 +2261,66 @@ func renameBindings(renames map[string]string) map[string]Expression {
 	return bindings
 }
 
+// sidesWritingTheSameCells picks the one of A's equations at positions, all for
+// the variable of bLHS, that B's equation is added to (esm-libraries-spec §4.7.1
+// step 3): the last that writes the same elements in the same loops. It returns
+// its position and the two left-hand sides, each with its own loops.
+func sidesWritingTheSameCells(aEquations []FlattenedEquation, positions []int, bLHS Expression,
+	shape []string, sizes map[string]int64) (i int, aSide, bSide Expression, ok bool) {
+	bSide = bLHS
+	if bSide == nil {
+		return 0, nil, nil, false
+	}
+	for _, i := range slices.Backward(positions) {
+		aSide, ok := withOwnLoops(aEquations[i].LHS, aEquations[i].RHS)
+		if ok && sameCells(aSide, bSide, shape, sizes) {
+			return i, aSide, bSide, true
+		}
+	}
+	return 0, nil, nil, false
+}
+
+// mergedLHS is the left-hand side of two merged equations for target
+// (esm-libraries-spec §4.7.1 step 4): the derivative one if there is one, A's when
+// both or neither are. When one of them is for a whole variable that declares a
+// shape, so is the merged one, `D(target)` or `target`: the other covers the same
+// elements.
+func mergedLHS(aLHS, bLHS Expression, target string, shape []string) Expression {
+	lhs := aLHS
+	derivative, ok := derivativeNode(aLHS)
+	if !ok {
+		if derivative, ok = derivativeNode(bLHS); ok {
+			lhs = bLHS
+		}
+	}
+	if len(shape) == 0 || (!writesWholeVariable(aLHS) && !writesWholeVariable(bLHS)) {
+		return lhs
+	}
+	if !ok {
+		return target
+	}
+	derivative.Args = []any{target}
+	return derivative
+}
+
+// declaredShape is the shape the component that declares name gives it, or nil.
+func declaredShape(components map[string]*componentSystem, name string) []string {
+	for _, c := range components {
+		for _, table := range []*varTable{c.stateVars, c.observed, c.parameters} {
+			if v, ok := table.m[name]; ok {
+				return v.Shape
+			}
+		}
+	}
+	return nil
+}
+
 // applyOperatorCompose merges B's equations into A, returning every state
 // spelling the merge DELETED mapped onto the survivor it was folded into, for
-// the caller's running document-wide rename (issue #230).
-func applyOperatorCompose(components map[string]*componentSystem, entry OperatorComposeCoupling, renames map[string]string) (map[string]string, error) {
+// the caller's running document-wide rename (issue #230). sizes holds the
+// document's interval index sets of known size.
+func applyOperatorCompose(components map[string]*componentSystem, entry OperatorComposeCoupling,
+	renames map[string]string, sizes map[string]int64) (map[string]string, error) {
 	a, aok := components[entry.Systems[0]]
 	b, bok := components[entry.Systems[1]]
 	if !aok || !bok {
@@ -2269,8 +2329,9 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 	translate := retargetTranslateMap(buildTranslateMap(entry), renames)
 
 	// Index A's equations by namespaced dependent variable, keeping insertion
-	// order so the fallback scan below is deterministic.
-	aIndex := map[string]int{}
+	// order so the fallback scan below is deterministic. A variable written
+	// region by region has several.
+	aIndex := map[string][]int{}
 	var aOrder []string
 	for i, eq := range a.equations {
 		dep := lhsDependentVar(eq.LHS)
@@ -2280,7 +2341,27 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		if _, seen := aIndex[dep]; !seen {
 			aOrder = append(aOrder, dep)
 		}
-		aIndex[dep] = i
+		aIndex[dep] = append(aIndex[dep], i)
+	}
+	// Narrow by bounds only for known boxes. sameCells still checks loops and steps.
+	byBounds := make(map[string]map[string][]int)
+	for dep, positions := range aIndex {
+		if len(positions) < 2 {
+			continue
+		}
+		buckets := make(map[string][]int)
+		for _, i := range positions {
+			eq := a.equations[i]
+			side, _ := withOwnLoops(eq.LHS, eq.RHS)
+			box, ok := lhsRegion(side, sizes)
+			if !ok || box.whole {
+				buckets = nil
+				break
+			}
+			key := fmt.Sprint(box.lo, box.hi)
+			buckets[key] = append(buckets[key], i)
+		}
+		byBounds[dep] = buckets
 	}
 
 	var surviving []FlattenedEquation
@@ -2342,11 +2423,27 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 				}
 			}
 		}
-		i, ok := aIndex[targetDep]
+		positions, ok := aIndex[targetDep]
 		if !ok {
 			unmatched = append(unmatched, bDep)
 			surviving = append(surviving, bEq)
 			continue
+		}
+		rename := map[string]Expression{bDep: targetDep}
+		shape := declaredShape(components, targetDep)
+		bLHS, _ := withOwnLoops(substituteExpr(bEq.LHS, rename), bEq.RHS)
+		if buckets := byBounds[targetDep]; buckets != nil {
+			if box, known := lhsRegion(bLHS, sizes); known && !box.whole {
+				positions = buckets[fmt.Sprint(box.lo, box.hi)]
+			}
+		}
+		i, aSide, bSide, ok := sidesWritingTheSameCells(a.equations, positions, bLHS, shape, sizes)
+		if !ok {
+			return nil, &ConflictingDerivativeError{Message: fmt.Sprintf(
+				"operator_compose(%s + %s): the equations of %s and %s for '%s' are over different index ranges, "+
+					"so their right-hand sides cannot be added cell by cell (esm-libraries-spec §4.7.1). "+
+					"Write both over the same ranges, in the same axis order.",
+				a.name, b.name, a.name, b.name, targetDep)}
 		}
 		aEq := a.equations[i]
 		// §4.7.1 step 4: on a TRANSLATION match, B's dependent variable is
@@ -2365,7 +2462,6 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		// contribution; when B already carries several, they collapse into ONE
 		// `factor * (b1 + b2 + ...)` whose origins are the union: indivisible,
 		// because distributing the factor would change the arithmetic.
-		rename := map[string]Expression{bDep: targetDep}
 		bIn := bEq.contributionList()
 		bContribs := make([]Contribution, len(bIn))
 		for k, c := range bIn {
@@ -2378,7 +2474,7 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 			}}
 		}
 		merged := append(append([]Contribution(nil), aEq.contributionList()...), bContribs...)
-		a.equations[i] = equationFrom(aEq, merged, aEq.LHS)
+		a.equations[i] = equationFrom(aEq, merged, mergedLHS(aSide, bSide, targetDep, shape))
 		mergedPositions[i] = true
 		if targetDep != bDep {
 			if _, seen := mergedAway[bDep]; !seen {
@@ -2503,7 +2599,7 @@ func isStateVar(components map[string]*componentSystem, dep string) bool {
 	if !ok {
 		return false
 	}
-	return comp.stateVars.has(dep)
+	return comp.stateVars.has(dep) && !comp.observed.has(dep)
 }
 
 // bareNameOwner returns which spelling owns the quantity a bare-name match
@@ -3551,10 +3647,11 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	// The remaining canonical step-4 fields, all derived LAST over the finished
 	// system so they see the equations coupling and the lift actually produced.
 	classifyFlattened(flat)
-	if err := collectFieldICs(flat); err != nil {
+	lookup := flat.shapeLookup()
+	if err := collectFieldICs(flat, lookup); err != nil {
 		return nil, err
 	}
-	if err := checkFlattenedBalance(flat); err != nil {
+	if err := checkFlattenedBalance(flat, lookup); err != nil {
 		return nil, err
 	}
 	// A carried body reads no component name once closed (esm-spec §10.7), so
@@ -3757,12 +3854,13 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 	var order []string
 	sources := file.DataSources
 	coordinates := documentCoordinateNames(file)
+	dotted := dottedTargetsOf(file.Models)
 	for _, name := range orderedKeys(file.Models, file.declarationOrder("/models")) {
 		model := file.Models[name]
 		if model.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("models", name, model.unresolvedMountRef)
 		}
-		comp, err := collectModel(file, &model, name, "/models/"+name, sources, coordinates)
+		comp, err := collectModel(file, &model, name, "/models/"+name, sources, coordinates, dotted)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -3838,10 +3936,11 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	// by-name endpoints of every entry that has not run yet, so an entry naming
 	// a merged-away spelling resolves to the survivor instead of dangling.
 	mergedRenames := map[string]string{}
+	sizes := intervalSizes(file.IndexSets)
 
 	for _, oc := range composes {
 		expandOperatorComposePlaceholders(components, oc)
-		made, err := applyOperatorCompose(components, oc, mergedRenames)
+		made, err := applyOperatorCompose(components, oc, mergedRenames, sizes)
 		if err != nil {
 			return err
 		}
@@ -4189,7 +4288,7 @@ func classifyFlattened(flat *FlattenedSystem) {
 // intermediate pass still sees the same equation list it always did. Returns a
 // ConflictingDerivativeError when two explicit initial conditions name the same
 // state.
-func collectFieldICs(flat *FlattenedSystem) error {
+func collectFieldICs(flat *FlattenedSystem, lookup shapeLookup) error {
 	var ics []FieldIC
 	var system, remaining []FlattenedEquation
 	for _, eq := range flat.Equations {
@@ -4198,7 +4297,7 @@ func collectFieldICs(flat *FlattenedSystem) error {
 			continue
 		}
 		if target, value, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
-			value, err := placeInitialValue(flat, target, value)
+			value, err := lookup.placeInitialValue(target, value)
 			if err != nil {
 				return err
 			}
@@ -4208,9 +4307,9 @@ func collectFieldICs(flat *FlattenedSystem) error {
 			// values) is put in `u`'s frame too.
 			var err error
 			if u, solved := icTarget(eq.LHS); solved {
-				eq.RHS, err = placeInitialValue(flat, u, eq.RHS)
+				eq.RHS, err = lookup.placeInitialValue(u, eq.RHS)
 			} else if u, solved := icTarget(eq.RHS); solved {
-				eq.LHS, err = placeInitialValue(flat, u, eq.LHS)
+				eq.LHS, err = lookup.placeInitialValue(u, eq.LHS)
 			}
 			if err != nil {
 				return err

@@ -91,6 +91,7 @@
 //! identical code path, bit for bit.
 
 use crate::operator_refs::{Instances, reference_node};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -822,7 +823,7 @@ fn key_uses<'a>(
                 expressions.push((
                     component.path.clone(),
                     format!("{}/reactions/{i}/rate", component.pointer),
-                    &reaction.rate,
+                    Cow::Borrowed(&reaction.rate),
                 ));
             }
             if let Some(eq) = &system.constraint_equations {
@@ -864,20 +865,21 @@ fn key_uses<'a>(
                 op: op.to_string(),
             });
         };
-        visit_keys(expr, reach, operators, &mut Vec::new(), &mut record);
+        visit_keys(&expr, reach, operators, &mut Vec::new(), &mut record);
     }
     (declarations, uses)
 }
 
 fn collect_equation_key_sites<'a>(
-    expressions: &mut Vec<(String, String, &'a Expr)>,
+    expressions: &mut Vec<(String, String, Cow<'a, Expr>)>,
     scope: &str,
     pointer: &str,
     block: &str,
     equations: &'a [Equation],
 ) {
     for (i, eq) in equations.iter().enumerate() {
-        for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
+        let rhs = crate::binders::in_left_hand_frame(&eq.lhs, &eq.rhs);
+        for (side, expr) in [("lhs", Cow::Borrowed(&eq.lhs)), ("rhs", rhs)] {
             expressions.push((
                 scope.to_owned(),
                 format!("{pointer}/{block}/{i}/{side}"),

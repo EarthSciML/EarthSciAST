@@ -418,7 +418,6 @@ end
      "index_sets": {"lev": {"kind": "interval", "size": 3}},
      "models": {"M": {
        "variables": {
-         "lev": {"type": "parameter", "shape": ["lev"], "default": 1.0},
          "x": {"type": "unknown", "shape": ["lev"], "default": [1.0, 2.0, 3.0]},
          "z": {"type": "unknown", "shape": ["lev"]}},
        "equations": [

@@ -1,0 +1,114 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "DerivativeSidesExtentsDiffer",
+    "description": "`faq{i in [1, 5]}(D(w[i])) ~ faq{i in [1, 3]}(i)`. The right-hand side has three elements for five cells, whatever its symbol is called (esm-spec §4.3, §4.3.4 rule 2). The assertions pin the laundered answer that evaluates the right-hand body at the left-hand side's cells.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "DerivativeSidesExtentsDiffer": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                3
+              ]
+            },
+            "expr": "i"
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "w[1]",
+              "time": 1,
+              "expected": 1
+            },
+            {
+              "variable": "w[2]",
+              "time": 1,
+              "expected": 2
+            },
+            {
+              "variable": "w[3]",
+              "time": 1,
+              "expected": 3
+            },
+            {
+              "variable": "w[4]",
+              "time": 1,
+              "expected": 4
+            },
+            {
+              "variable": "w[5]",
+              "time": 1,
+              "expected": 5
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

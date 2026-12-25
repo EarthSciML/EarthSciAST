@@ -26,23 +26,31 @@
 //!   * **error** — anything else. It says nothing about what a compiler can
 //!     run, so a fixture's `required` map does not excuse it.
 //!
+//! Beside its assertions a fixture reports its `builds` (§5.45.6): for each
+//! test, the right-hand side of the very Problem the assertions ran on, at its
+//! initial state, and under `native` the bytes a repeated call allocates. The
+//! adapter grades none of it: a right-hand side it could not evaluate is
+//! reported with its error, and the runner decides.
+//!
 //! The logic lives in the library rather than in `src/bin/` so that a test can
 //! drive exactly the path the binary runs — the same split
 //! [`crate::compiler_agreement_adapter`] uses.
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 pub use crate::adapter_support::Report;
 use crate::adapter_support::{
-    self, Answer, Manifest, Tier, required_compiler, solver_alg, truncate,
+    self, Answer, Manifest, Tier, number, required_compiler, solver_alg, truncate,
 };
 use crate::inline_tests::{InlineTestOptions, run_inline_tests_with_options};
-use crate::problem::Compiler;
-use crate::simulate::SolveOptions;
+use crate::problem::{Compiler, EsmProblem, initial_state};
+use crate::simulate::{SimulateError, SolveOptions};
+use crate::types::ModelTest;
 
 /// The coded diagnostics a refusal can carry. A message naming one of these is
 /// this binding declining to evaluate the document, which the tier gates as a
@@ -72,12 +80,28 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
     adapter_support::parse_args(args, Some("--compiler"), required_compiler)
 }
 
+/// Runs a call and returns the bytes it requested from the heap, on every
+/// thread. Only a binary can supply one: it takes the process's allocator.
+pub type CountBytes = fn(&mut dyn FnMut()) -> u64;
+
 /// This tier under one compiler.
-pub struct InlineTests(pub Compiler);
+pub struct InlineTests {
+    /// The compiler every fixture is built under.
+    pub compiler: Compiler,
+    /// How to measure a `native` right-hand side's allocation; `None` leaves
+    /// `allocated_bytes` out of the report.
+    pub count_bytes: Option<CountBytes>,
+}
 
 /// The tier the binary's `--compiler` names ([`required_compiler`]).
-pub fn configure(value: Option<&str>) -> Result<InlineTests, String> {
-    required_compiler(value).map(InlineTests)
+pub fn configure(
+    value: Option<&str>,
+    count_bytes: Option<CountBytes>,
+) -> Result<InlineTests, String> {
+    Ok(InlineTests {
+        compiler: required_compiler(value)?,
+        count_bytes,
+    })
 }
 
 /// The coded diagnostic a message names, or `None`. Matched against the closed
@@ -97,13 +121,64 @@ fn refusal_code(message: &str) -> Option<String> {
     Some(message[start..end].to_string())
 }
 
-fn run_fixture(fx: &Value, manifest: &Manifest, compiler: Compiler) -> Result<Answer, String> {
+/// The right-hand side of `prob` at the run's initial state, keyed by state
+/// element, and the bytes one call allocates once warm where `count_bytes`
+/// measures it: the least of five calls after three, so an allocation every
+/// call makes is never missed and a stray one is not reported.
+fn initial_rhs(
+    prob: &EsmProblem,
+    count_bytes: Option<CountBytes>,
+) -> Result<(Map<String, Value>, Option<u64>), SimulateError> {
+    if prob.compiler() == Compiler::Xla {
+        // `debug_solve_rhs` runs the tape the executable is emitted from.
+        return Err(SimulateError::CompilerUnavailable {
+            compiler: "xla",
+            details: "this adapter evaluates no XLA right-hand side".to_string(),
+        });
+    }
+    let u = initial_state(prob)?;
+    let t0 = prob.tspan().0;
+    let mut rhs = prob.debug_solve_rhs()?;
+    let mut du = rhs.try_eval(&u, t0)?;
+    let values = prob
+        .state_variable_names()
+        .into_iter()
+        .zip(du.iter().copied().map(number))
+        .collect();
+    let bytes = count_bytes.and_then(|count| {
+        let mut call = || rhs.eval_into(&u, t0, &mut du);
+        (0..3).for_each(|_| call());
+        (0..5).map(|_| count(&mut call)).min()
+    });
+    Ok((values, bytes))
+}
+
+/// One test's `builds` row (§5.45.6).
+fn build_properties(test: &ModelTest, prob: &EsmProblem, count_bytes: Option<CountBytes>) -> Value {
+    let native = prob.compiler() == Compiler::Native;
+    match initial_rhs(prob, count_bytes.filter(|_| native)) {
+        Ok((rhs, bytes)) => {
+            let mut row = json!({ "test_id": test.id });
+            row["rhs"] = Value::Object(rhs);
+            if let Some(bytes) = bytes {
+                row["allocated_bytes"] = bytes.into();
+            }
+            row
+        }
+        Err(e) => json!({ "test_id": test.id, "error": truncate(&e.to_string(), 400) }),
+    }
+}
+
+fn run_fixture(fx: &Value, manifest: &Manifest, tier: &InlineTests) -> Result<Answer, String> {
     let path = manifest.fixture_path(fx)?;
     // Loaded from its path, so its relative refs (subsystems,
     // `expression_template_imports`) resolve against its own directory.
     let file = crate::load_path(&path).map_err(|e| format!("load: {e:?}"))?;
     let model = fx["model"].as_str().ok_or("fixture.model missing")?;
 
+    let builds = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&builds);
+    let count_bytes = tier.count_bytes;
     let integ = manifest.integrator();
     let opts = InlineTestOptions {
         model_name: Some(model.to_string()),
@@ -115,7 +190,11 @@ fn run_fixture(fx: &Value, manifest: &Manifest, compiler: Compiler) -> Result<An
             ..Default::default()
         },
         base_dir: path.parent().map(Path::to_path_buf),
-        compiler: Some(compiler),
+        compiler: Some(tier.compiler),
+        on_problem: Some(Arc::new(move |test: &ModelTest, prob: &EsmProblem| {
+            let row = build_properties(test, prob, count_bytes);
+            sink.lock().expect("no build panicked").push(row);
+        })),
         ..Default::default()
     };
     let results = run_inline_tests_with_options(&file, &opts);
@@ -163,16 +242,20 @@ fn run_fixture(fx: &Value, manifest: &Manifest, compiler: Compiler) -> Result<An
             })
         })
         .collect();
-    Ok(Answer::Entry(json!({ "assertions": entries })))
+    let builds = std::mem::take(&mut *builds.lock().expect("no build panicked"));
+    let mut entry = json!({});
+    entry["assertions"] = Value::Array(entries);
+    entry["builds"] = Value::Array(builds);
+    Ok(Answer::Entry(entry))
 }
 
 impl Tier for InlineTests {
     fn header(&self) -> Option<(&'static str, &'static str)> {
-        Some(("compiler", self.0.as_str()))
+        Some(("compiler", self.compiler.as_str()))
     }
 
     fn run_fixture(&self, fx: &Value, manifest: &Manifest) -> Result<Answer, String> {
-        run_fixture(fx, manifest, self.0)
+        run_fixture(fx, manifest, self)
     }
 
     /// An error naming a coded diagnostic is this compiler declining the
@@ -188,8 +271,8 @@ impl Tier for InlineTests {
 /// ([`adapter_support::run_manifest`]): a fixture that throws is its own
 /// `error` entry unless it names a refusal code, and a `compiler_unavailable`
 /// replaces the whole payload.
-pub fn run_manifest(manifest_path: &Path, compiler: Compiler) -> Result<Report, String> {
-    adapter_support::run_manifest(&InlineTests(compiler), manifest_path)
+pub fn run_manifest(manifest_path: &Path, tier: &InlineTests) -> Result<Report, String> {
+    adapter_support::run_manifest(tier, manifest_path)
 }
 
 #[derive(Deserialize)]
@@ -277,6 +360,71 @@ mod tests {
             refusal_code("build: E_TREEWALK_CONSTARRAY_OOB at cell 5"),
             Some("E_TREEWALK_CONSTARRAY_OOB".to_string())
         );
+    }
+
+    #[test]
+    fn a_fixture_reports_the_right_hand_side_of_each_test() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/conformance/analytic_trajectories/manifest.json");
+        let mut manifest = Manifest::read(&path).expect("the tier's manifest");
+        let fixtures = manifest.doc["fixtures"].as_array_mut().expect("fixtures");
+        fixtures.retain(|fx| fx["id"] == "decay");
+        let fixture = fixtures.pop().expect("the decay fixture");
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            // The library has no allocator to measure with; what is checked is
+            // that the least of the measurements is reported, and where.
+            let tier = InlineTests {
+                compiler,
+                count_bytes: Some(|call| {
+                    call();
+                    [11, 9, 7, 8, 10, 16, 14, 12, 13, 15][CALLS.fetch_add(1, Ordering::Relaxed)]
+                }),
+            };
+            let Ok(Answer::Entry(entry)) = tier.run_fixture(&fixture, &manifest) else {
+                panic!("{compiler:?} did not answer");
+            };
+            let mut want = Vec::new();
+            let native = compiler == Compiler::Native;
+            assert_eq!(CALLS.load(Ordering::Relaxed), if native { 10 } else { 0 });
+            for (rate, minimum) in [(0.1, 7), (0.5, 12)] {
+                let mut row = json!({
+                    "test_id": format!("k_{rate}"),
+                    "rhs": { "Decay.A": -rate, "Decay.B": rate },
+                });
+                if native {
+                    row["allocated_bytes"] = json!(minimum);
+                }
+                want.push(row);
+            }
+            assert_eq!(entry["builds"], json!(want), "{compiler:?}");
+        }
+    }
+
+    #[test]
+    fn a_fault_during_rhs_evaluation_is_reported_without_derivatives() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/conformance/const_array_gather_bounds/fixtures")
+            .join("broadcast_parameter_1d_past_end.esm");
+        let file = crate::load_path(path).unwrap();
+        let test = &file.models.as_ref().unwrap()["M"].tests.as_ref().unwrap()[0];
+        // Native can reject this gather at build time. Exercise the runtime fault.
+        let opts = crate::ProblemOptions {
+            compiler: Some(Compiler::Interpreter),
+            ..Default::default()
+        };
+        let prob = crate::esm_problem(&file, (0.0, 1.0), opts).unwrap();
+        let row = build_properties(test, &prob, None);
+        assert_eq!(row["test_id"], "gather");
+        assert!(
+            row["error"]
+                .as_str()
+                .unwrap()
+                .contains("E_TREEWALK_CONSTARRAY_OOB"),
+            "{row}"
+        );
+        assert!(row.get("rhs").is_none());
     }
 
     fn scalar_request(parameter: &str, value: f64, probes: &[(&str, Value)]) -> Value {

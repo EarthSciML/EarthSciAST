@@ -1,0 +1,98 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "loop_named_by_parameter",
+    "description": "The body of `outer` calls `f` in an integral over the name bound to `v`. The call binds `z`, which `f` reads (esm-spec §9.6.3 constraint 5). MUST be refused with operator_free_name_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "An array over cells"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer",
+            "bindings": {
+              "q": "s",
+              "v": "z"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "sin",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "z",
+                      1
+                    ]
+                  }
+                ]
+              },
+              "p"
+            ]
+          }
+        },
+        "outer": {
+          "params": [
+            "q",
+            "v"
+          ],
+          "body": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "f",
+                "args": [
+                  "q"
+                ]
+              }
+            ],
+            "var": "v",
+            "lower": 0,
+            "upper": 1
+          }
+        }
+      }
+    }
+  }
+}
