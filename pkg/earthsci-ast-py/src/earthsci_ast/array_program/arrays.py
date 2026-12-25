@@ -64,7 +64,6 @@ def _gather(
     scope: Scope,
     locate: Locate,
     name: str,
-    code: str = "E_TREEWALK_CONSTARRAY_OOB",
 ) -> ValueId:
     """``source`` at one-based subscripts, over the scope's box. Where one number
     per position is not asked for, the axes after the last subscript stay."""
@@ -85,7 +84,7 @@ def _gather(
             tripped = builder.binary("and", tripped, scope.guard)
         shown = name.replace("{", "{{").replace("}", "}}")
         builder.check(
-            code,
+            "E_TREEWALK_CONSTARRAY_OOB",
             lowering.rule,
             tripped,
             [builder.position(shift_affine(position, 1), scope.box, "int64")],
@@ -111,17 +110,18 @@ def read_variable(lowering: Lowering, name: str, forms: Sequence[Affine], scope:
     if name in scope.symbols:
         lowering.refuse(f"'{name}' is an index symbol, not an array")
     if scope.sweep is not None and scope.sweep.name == name:
-        source, held, code = scope.sweep.carried, name, "E_TREEWALK_RECUR_UNAVAILABLE"
-    else:
-        source, code = lowering.variable(name), "E_TREEWALK_CONSTARRAY_OOB"
-        entry = lowering.names.resolve(name)
-        assert entry is not None
-        held = entry.name
+        from .recurrences import read_swept
+
+        return read_swept(lowering, forms, scope)
+    source = lowering.variable(name)
+    entry = lowering.names.resolve(name)
+    assert entry is not None
+    held = entry.name
 
     def locate(axis: int, form: Affine, scope: Scope) -> tuple[Affine, Outside]:
         return lowering.target.locate(held, axis, form, scope)
 
-    return _gather(lowering, source, forms, scope, locate, name, code)
+    return _gather(lowering, source, forms, scope, locate, name)
 
 
 @lowers("index")

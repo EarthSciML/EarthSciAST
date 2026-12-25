@@ -6,13 +6,14 @@ evaluator, so it is what the program that needs it would have computed.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from ..esm_types import Expr
-from ..expr_walk import iter_free_names
+from ..expr_walk import _operator_nodes, iter_free_names
+from ..numpy_interpreter import _scoped_array_name
 from .expressions import Lowering
 from .nodes import Affine, ArrayProgram, InputSignature, IntegerValue, Output, ValueId
 from .scope import Scope
@@ -33,6 +34,8 @@ class ConstantStore:
     #: Other expressions, by identity, box and index symbols. The expression is
     #: kept so that its identity stays its own.
     expressions: dict[Hashable, tuple[Expr, np.ndarray]] = field(default_factory=dict)
+    #: The observeds no run can change, once they have been looked for.
+    fixed: frozenset[str] | None = None
 
 
 class _ConstantLowering(Lowering):
@@ -151,10 +154,40 @@ def constant_variable(lowering: Lowering, name: str) -> np.ndarray:
 def fixed_observeds(lowering: Lowering) -> frozenset[str]:
     """The observeds that depend on nothing a run can change: neither the state
     and the time nor a parameter or a forcing."""
-    found: set[str] = set()
-    for name, definition in lowering.prepared.ordered_observed:
-        reads = set(iter_free_names(definition, seen=set())) - {name}
-        entries = [lowering.names.resolve(read) for read in reads]
-        if all(e is not None and (e.kind == "array" or e.name in found) for e in entries):
-            found.add(name)
-    return frozenset(found)
+    if lowering.constants.fixed is None:
+        entries = lowering.names.entries
+        found: set[str] = set()
+        for name, definition in lowering.prepared.ordered_observed:
+            reads = {
+                *iter_free_names(definition, seen=set()),
+                *_reads_by_ranges(lowering, definition),
+            }
+            if all(
+                read in entries and (entries[read].kind == "array" or entries[read].name in found)
+                for read in reads - {name}
+            ):
+                found.add(name)
+        lowering.constants.fixed = frozenset(found)
+    return lowering.constants.fixed
+
+
+def _reads_by_ranges(lowering: Lowering, definition: Expr) -> Iterator[str]:
+    """The variables an expression reads through the rows of its ranges and the
+    keys of its joins, which name them without being expressions."""
+    prepared = lowering.prepared
+    for node in _operator_nodes(definition, set()):
+        for spec in (node.ranges or {}).values():
+            entry = (
+                prepared.flat.index_sets.get(str(spec.get("from")))
+                if isinstance(spec, dict)
+                else None
+            )
+            if entry is not None and entry.get("kind") == "ragged":
+                yield prepared.factor_scope.get(entry["offsets"], entry["offsets"])
+        for clause in node.join or []:
+            overlap = clause.get("overlap") or {}
+            keys = [key for pair in clause.get("on") or [] for key in pair]
+            for key in (*keys, *overlap.get("src_env", ()), *overlap.get("tgt_env", ())):
+                read = _scoped_array_name(key, lowering.names.entries)
+                if read is not None:
+                    yield read
