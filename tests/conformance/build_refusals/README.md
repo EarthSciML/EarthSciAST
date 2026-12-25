@@ -57,6 +57,7 @@ tree-walk compiler has in `unsupported_construct`.
 | `undeclared_index_set` | `E_TREEWALK_UNDECLARED_INDEX_SET` | excluded | excluded |
 | `undeclared_name_in_ic` | `undefined_variable` | same | same |
 | `equation_defines_parameter` | `equation_defines_parameter` | same | same |
+| `equation_defines_subsystem_parameter` | `equation_defines_parameter` | same | same |
 | `inline_range_defines_declared_axis` | `array_shape_mismatch` | same | same |
 | `inline_range_defines_declared_scalar` | `array_shape_mismatch` | excluded | excluded |
 

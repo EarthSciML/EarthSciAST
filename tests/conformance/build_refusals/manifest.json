@@ -839,6 +839,30 @@
       }
     },
     {
+      "id": "equation_defines_subsystem_parameter",
+      "path": "invalid/equation_defines_subsystem_parameter.esm",
+      "model": "EquationDefinesSubsystemParameter",
+      "golden": null,
+      "expected_fault": {
+        "code": "equation_defines_parameter",
+        "reason": "A model's equation assigns the parameter `L` of its subsystem `sub`, whose value is its default or a supplied one (esm-spec §6.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "inline_range_defines_declared_axis",
       "path": "invalid/inline_range_defines_declared_axis.esm",
       "model": "InlineRangeDefinesDeclaredAxis",
