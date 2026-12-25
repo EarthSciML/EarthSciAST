@@ -265,6 +265,10 @@ jobs:
           # contract group and the fixture-driven files; the other leg, and
           # both legs on every other event, run the whole suite.
           ESM_TEST_SCOPE: ${{ matrix.julia-version == 'lts' && github.event_name == 'pull_request' && 'fixtures' || 'all' }}
+          # How many processes test/runtests.jl spreads the files over. The
+          # runner has four cores: these, and the child process that repeats
+          # the threaded checks beside them.
+          ESM_TEST_WORKERS: '3'
           # Where test/runtests.jl writes its per-file timing table.
           ESM_TEST_TIMES: ${{ runner.temp }}/julia-test-times.tsv
         run: |
