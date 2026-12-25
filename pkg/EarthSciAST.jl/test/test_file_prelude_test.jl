@@ -21,7 +21,7 @@
 #   4. `SomeModule.something`, where the name
 #      is a package this project declares      ⇒ `using SomeModule`
 #
-# Nothing here is hard-coded. The testutils names in (3) are read out of
+# The testutils names in (3) are read out of
 # testutils.jl, the modules the prelude itself imports (and therefore hands to
 # its includer, which is why (4) does not fire on a file that includes it) are
 # read out of testutils.jl too, and the package names in (4) out of
@@ -80,6 +80,24 @@ const _PRELUDE_TESTUTILS_INCLUDES = ("testutils.jl", "../testutils.jl")
 # comment or a docstring is simply not in the tree.
 # ---------------------------------------------------------------------------
 
+# These helpers resolve ForwardDiff in the including module at call time.
+# Loading it in every prelude would activate the extension in unrelated tests.
+const _FORWARDDIFF_HELPERS = Set([
+    :seeded_dual, :dual_derivative, :_dual_partials, :dual_gradient, :dual_jacobian, :rhs_jacobian,
+])
+
+function _prelude_def_name(x)
+    x isa Symbol && return x
+    x isa Expr || return nothing
+    # In (receiver::T)(args...) the receiver is local to the method.
+    if x.head === :call && !isempty(x.args)
+        Meta.isexpr(x.args[1], :(::)) && return nothing
+        return _prelude_def_name(x.args[1])
+    end
+    x.head in (:where, :(::)) && !isempty(x.args) && return _prelude_def_name(x.args[1])
+    return nothing
+end
+
 """
     _prelude_facts(path) -> NamedTuple
 
@@ -124,15 +142,9 @@ function _prelude_facts(path::AbstractString)
         m = modname(e)
         return m === nothing || push!(bound, m)
     end
-    function def_name(x)
-        x isa Symbol && return x
-        x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
-        x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
-        return nothing
-    end
 
-    function walk(e)
+    is_prelude = path == joinpath(_PRELUDE_TEST_DIR, "testutils.jl")
+    function walk(e, caller_imports_forwarddiff = false)
         e isa Symbol && (push!(symbols, e); return)
         e isa Expr || return
         if e.head in (:using, :import)
@@ -144,7 +156,9 @@ function _prelude_facts(path::AbstractString)
             push!(macros, e.args[1])
         elseif e.head === :. && length(e.args) == 2 &&
                 e.args[1] isa Symbol && e.args[2] isa QuoteNode
-            push!(qualified, e.args[1])
+            if !(caller_imports_forwarddiff && e.args[1] === :ForwardDiff)
+                push!(qualified, e.args[1])
+            end
         elseif e.head === :call && !isempty(e.args) && e.args[1] === :include &&
                 length(e.args) >= 2 && e.args[2] isa AbstractString
             push!(includes, String(e.args[2]))
@@ -152,11 +166,14 @@ function _prelude_facts(path::AbstractString)
                 :function, :macro, :(=), :const, :struct, :abstract,
                 :global, :local,
             )
-            n = def_name(isempty(e.args) ? nothing : e.args[1])
+            n = _prelude_def_name(isempty(e.args) ? nothing : e.args[1])
             n === nothing || push!(defined, n)
+            if is_prelude && n in _FORWARDDIFF_HELPERS
+                caller_imports_forwarddiff = true
+            end
         end
         for a in e.args
-            walk(a)
+            walk(a, caller_imports_forwarddiff)
         end
         return
     end
@@ -179,13 +196,6 @@ happens to use an `x`.
 """
 function _testutils_exports()
     out = Set{Symbol}()
-    function def_name(x)
-        x isa Symbol && return x
-        x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
-        x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
-        return nothing
-    end
     function toplevel(e)
         e isa Expr || return
         if e.head in (:toplevel, :block, :if, :module)
@@ -195,7 +205,7 @@ function _testutils_exports()
         elseif e.head === :const && !isempty(e.args)
             toplevel(e.args[1])
         elseif e.head in (:function, :macro, :(=), :struct)
-            n = def_name(e.args[1])
+            n = _prelude_def_name(e.args[1])
             n === nothing || push!(out, n)
         end
         return
@@ -308,7 +318,8 @@ function _missing_prelude(
     end
 
     # (3) a name testutils.jl defines, without the include that defines it.
-    borrowed = sort!(String.(collect(setdiff(intersect(f.symbols, tu_names), f.defined))))
+    borrowed_names = setdiff(intersect(f.symbols, tu_names), f.defined)
+    borrowed = sort!(String.(collect(borrowed_names)))
     isempty(borrowed) || has_tu ||
         push!(
         missing_lines,
@@ -318,6 +329,9 @@ function _missing_prelude(
 
     # (4) `SomeModule.something` for a package this project declares, unless the
     #     file imports it or the prelude it includes already did.
+    if !isdisjoint(borrowed_names, _FORWARDDIFF_HELPERS)
+        push!(f.qualified, :ForwardDiff)
+    end
     for m in sort!(collect(intersect(f.qualified, pkgs)))
         m in f.bound || m in f.defined || (has_tu && m in tu_gives) ||
             push!(missing_lines, "using $(m)")
@@ -330,6 +344,8 @@ end
     tu_gives = _testutils_provides()
     pkgs = _declared_packages()
     @test :TESTUTILS_REPO_ROOT in tu_names && :_require_fixture in tu_names
+    @test :rhs ∉ tu_names
+    @test issubset(_FORWARDDIFF_HELPERS, tu_names)
     @test :JSON3 in tu_gives && :Test ∉ tu_gives
     @test :Test in pkgs && :EarthSciAST in pkgs   # Project.toml was really read
 
