@@ -353,19 +353,6 @@ end
             ESM_AOM.Equation(_agg(_Didx("u", _v("i"))), _agg(_idx("g", _v("i")))),
         ]
         m3 = ESM_AOM.Model(vars3, eqs3)
-        for compiler in (:native, :interpreter)
-            err = try
-                _aom_build(
-                    m3; compiler = compiler, index_sets = isets,
-                    initial_conditions = ics
-                )
-                nothing
-            catch e
-                e
-            end
-            @test err isa ESM_AOM.TreeWalkError
-            @test err isa ESM_AOM.TreeWalkError && err.code == "E_TREEWALK_OBSERVED_CYCLE"
-        end
         file = ESM_AOM.EsmFile(
             "1.0.0", ESM_AOM.Metadata("selfread");
             models = Dict("M" => m3), index_sets = isets

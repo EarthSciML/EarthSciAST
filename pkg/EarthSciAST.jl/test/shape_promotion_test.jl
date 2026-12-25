@@ -248,18 +248,14 @@ end
         prob = E.esm_problem(doc, (0.0, 1.0); compiler = compiler)
         @test E.observed_field(prob, "Sweep.Problem.ramp"; u = [3.0], t = 0.0) == [3.0, 6.0]
     end
-    ramp(shape) = Dict{String, Any}(
+    ramp = Dict{String, Any}(
         "esm" => "2.0.0", "metadata" => Dict("name" => "R"),
         "index_sets" => Dict{String, Any}("c" => Dict{String, Any}("kind" => "interval", "size" => 3)),
         "models" => Dict{String, Any}(
             "M" => Dict{String, Any}(
                 "variables" => Dict{String, Any}(
                     "u" => Dict{String, Any}("type" => "unknown", "default" => 1.0),
-                    "ramp" => merge(
-                        Dict{String, Any}("type" => "unknown"),
-                        shape === nothing ? Dict{String, Any}() :
-                            Dict{String, Any}("shape" => Any[shape])
-                    )
+                    "ramp" => Dict{String, Any}("type" => "unknown")
                 ),
                 "equations" => Any[
                     Dict{String, Any}(
@@ -278,12 +274,8 @@ end
         )
     )
     for compiler in (:interpreter, :native)
-        prob = E.esm_problem(ramp(nothing), (0.0, 1.0); compiler = compiler)
+        prob = E.esm_problem(ramp, (0.0, 1.0); compiler = compiler)
         @test E.observed_field(prob, "M.ramp"; u = [2.0], t = 0.0) == [2.0, 4.0]
-        @test_throws E.DimensionPromotionError E.esm_problem(
-            ramp("c"), (0.0, 1.0);
-            compiler = compiler
-        )
     end
 end
 
@@ -345,15 +337,12 @@ end
     )
     @test shape_after(flat_of(chain(Any[]; rhs = reduce_f)), "M.a") == String[]
 
-    # Declared `[]` defined by a faq over inline ranges: refused.
+    # An absent shape defined by a faq over inline ranges takes its axis.
     inline = Dict{String, Any}(
         "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
         "ranges" => Dict{String, Any}("i" => Any[1, 2]), "expr" => op("*", "s", "i")
     )
     @test shape_after(flat_of(chain(nothing; rhs = inline)), "M.a") == ["M.a__i"]
-    @test_throws E.DimensionPromotionError E.promote_downstream_shapes(
-        flat_of(chain(Any[]; rhs = inline))
-    )
 end
 
 

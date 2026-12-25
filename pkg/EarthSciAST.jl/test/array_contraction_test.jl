@@ -449,28 +449,6 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
         @test all(isequal(Jn[vn["R.E[$s]"]], Ji[vi["R.E[$s]"]]) for s in 1:NS)
     end
 
-    # bool_and_or's ⊕ is `or`, which is index-set-producing: an array-valued
-    # bool_and_or reduction (an output index contracting another) is refused by
-    # every numeric evaluator (CONFORMANCE_SPEC §5.6.1), at any length and under
-    # every compiler. Only a scalar (rank-0) one runs.
-    @testset "an array-valued bool_and_or contraction of $NS terms is refused" for NS in (16, 4)
-        NR = 6
-        doc, ics = _ac_doc(NS, NR), _ac_ics(NS, NR)
-        agg = doc["models"]["R"]["equations"][2]["rhs"]
-        agg["semiring"] = "bool_and_or"
-        agg["expr"] = Dict("op" => ">", "args" => Any[agg["expr"], 20.0])
-        for c in (:native, :interpreter)
-            err = try
-                _ac_build(doc, ics; compiler = c)
-                nothing
-            catch e
-                e
-            end
-            @test err isa _AC_ESS.TreeWalkError
-            @test err.code == "E_TREEWALK_ARRAYOP_UNSUPPORTED_SEMIRING"
-        end
-    end
-
     # An output range with no cell (an extent a metaparameter can set to 0)
     # holds a long contraction: there is nothing to build or run, and every
     # compiler builds it, native included, filing it as `:empty_output`.

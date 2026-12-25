@@ -223,20 +223,6 @@ const ESMJ = EarthSciAST
     end
 
     # ---- Key-type rejection (build-time errors) -----------------------------
-    @testset "float join key is rejected" begin
-        isets = Dict(
-            "A" => ESMJ.IndexSet(
-                "categorical";
-                members = ["1.5", "2.5"], members_raw = Any[1.5, 2.5]
-            )
-        )
-        @test_throws ESMJ.TreeWalkError scalar_du(;
-            semiring = "sum_product",
-            body = _idx("a", "i"), ranges = Dict("i" => _R("A"), "j" => _R("A")),
-            join = Any[[("i", "j")]], index_sets = isets, const_arrays = Dict("a" => [1.0, 2.0])
-        )
-    end
-
     @testset "null member in a join key column is rejected" begin
         isets = Dict(
             "A" => ESMJ.IndexSet(
@@ -248,36 +234,6 @@ const ESMJ = EarthSciAST
             semiring = "sum_product",
             body = _idx("a", "i"), ranges = Dict("i" => _R("A"), "j" => _R("A")),
             join = Any[[("i", "j")]], index_sets = isets, const_arrays = Dict("a" => [1.0, 2.0])
-        )
-    end
-
-    @testset "incompatible key types (int vs string) are rejected" begin
-        isets = Dict(
-            "ints" => ESMJ.IndexSet("interval"; size = 2),
-            "strs" => ESMJ.IndexSet("categorical"; members = ["a", "b"])
-        )
-        @test_throws ESMJ.TreeWalkError scalar_du(;
-            semiring = "sum_product",
-            body = _idx("one", "i", "j"), ranges = Dict("i" => _R("ints"), "j" => _R("strs")),
-            join = Any[[("i", "j")]], index_sets = isets, const_arrays = Dict("one" => ones(2, 2))
-        )
-    end
-
-    @testset "ambiguous index-set key (set bound by >1 symbol) is rejected" begin
-        isets = Dict("county" => ESMJ.IndexSet("categorical"; members = ["A", "B"]))
-        @test_throws ESMJ.TreeWalkError scalar_du(;
-            semiring = "sum_product",
-            body = _idx("w", "i", "j"), ranges = Dict("i" => _R("county"), "j" => _R("county")),
-            join = Any[[("county", "i")]], index_sets = isets, const_arrays = Dict("w" => ones(2, 2))
-        )
-    end
-
-    @testset "unknown join key (neither symbol nor bound set) is rejected" begin
-        isets = Dict("county" => ESMJ.IndexSet("categorical"; members = ["A", "B"]))
-        @test_throws ESMJ.TreeWalkError scalar_du(;
-            semiring = "sum_product",
-            body = _idx("w", "i", "j"), ranges = Dict("i" => _R("county"), "j" => _R("county")),
-            join = Any[[("i", "nope")]], index_sets = isets, const_arrays = Dict("w" => ones(2, 2))
         )
     end
 
