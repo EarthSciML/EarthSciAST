@@ -148,3 +148,13 @@ def test_a_function_of_two_numbers(op: str) -> None:
     for sample in samples:
         error, at = _largest_error(op, *sample)
         assert error <= _BOUNDS.get(op, _USUAL), f"at {at}"
+
+
+@pytest.mark.parametrize(("kind", "count"), [("float64", 23), ("float32", 11)])
+def test_log10_of_a_power_of_ten_is_a_whole_number(kind: str, count: int) -> None:
+    """These powers of ten are held exactly, and ``floor`` of the logarithm counts
+    digits, so the results are compared exactly."""
+    powers = np.array([float(10**k) for k in range(count)], kind)
+    found = run(lambda b, x: b.unary("log10", x), powers)
+    assert found.dtype == kind
+    assert found.tolist() == list(range(count))
