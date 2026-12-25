@@ -1,54 +1,97 @@
-"""The buffers a program reads its time-varying inputs from."""
+"""Forcing sets: the buffers a program reads its time-varying inputs from.
+
+A set is an argument of a program and never part of it, so that a program that
+is compiled once runs with any set. This module imports JAX only when it moves
+data, so that its types can be named without it.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import itertools
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from math import prod
+from typing import TYPE_CHECKING, Any
 
-import jax
 import numpy as np
 
-from ..array_program.nodes import ArrayProgram
+from ..array_program.nodes import ArrayProgram, ForcingSlot
 from ..errors import SimulationError
 
+if TYPE_CHECKING:
+    import jax
 
-@dataclass(frozen=True)
+#: One counter for the process, so that no two sets share an epoch.
+_EPOCHS = itertools.count(1)
+
+
+@dataclass(frozen=True, eq=False)
 class ForcingSet:
-    """One flat column-major buffer per forcing slot, in slot order. ``epoch``
-    counts the replacements made since the first set."""
+    """One flat column-major buffer on JAX's device for each forcing slot, in
+    slot order.
 
-    buffers: tuple[jax.Array, ...] = ()
-    epoch: int = 0
+    A set is never changed: :func:`replace_forcing` makes another. A fragment
+    takes ``buffers``; the compiled call of a program takes the set. ``epoch``
+    belongs to this set alone.
+    """
+
+    slots: tuple[ForcingSlot, ...]
+    buffers: tuple[jax.Array, ...]
+    epoch: int
+
+
+def make_forcing_set(slots: Sequence[ForcingSlot], buffers: Sequence[Any]) -> ForcingSet:
+    """A set for ``slots`` with a new epoch, from one flat column-major buffer for
+    each."""
+    if len(buffers) != len(slots):
+        raise SimulationError(
+            f"a forcing set for this program has {len(slots)} buffers "
+            f"({', '.join(slot.name for slot in slots) or 'none'}) and is given {len(buffers)}"
+        )
+    held = tuple(_on_device(slot, buffer) for slot, buffer in zip(slots, buffers))
+    return ForcingSet(tuple(slots), held, next(_EPOCHS))
+
+
+def _on_device(slot: ForcingSlot, buffer: Any) -> jax.Array:
+    """``buffer`` on JAX's device. A binary64 JAX array is shared, anything else
+    copied."""
+    import jax
+
+    if not isinstance(buffer, jax.Array) or buffer.dtype != np.float64:
+        buffer = np.array(buffer, dtype=np.float64)
+    if buffer.shape != (prod(slot.shape),):
+        raise SimulationError(
+            f"the forcing buffer of '{slot.name}' is flat with {prod(slot.shape)} elements, and "
+            f"is given with the shape {buffer.shape}"
+        )
+    return jax.device_put(buffer)
+
+
+def replace_forcing(forcing: ForcingSet, slot: int, buffer: Any) -> ForcingSet:
+    """A new set with the buffer of one slot, counted from zero, replaced. The
+    other buffers are shared, and ``forcing`` stays as it is."""
+    if not 0 <= slot < len(forcing.slots):
+        raise SimulationError(
+            f"there is no forcing slot {slot}: this set has {len(forcing.slots)}, counted from zero"
+        )
+    buffers = list(forcing.buffers)
+    buffers[slot] = _on_device(forcing.slots[slot], buffer)
+    return ForcingSet(forcing.slots, tuple(buffers), next(_EPOCHS))
+
+
+def forcing_from_sample(sample: Any, slot: ForcingSlot) -> np.ndarray:
+    """The flat column-major buffer of ``slot``, a copy, from a provider's sample
+    in the axis order of the slot's shape. A 0-d slot takes one value."""
+    array = np.asarray(sample, dtype=np.float64)
+    if array.shape != slot.shape and not (slot.shape == () and array.size == 1):
+        raise SimulationError(
+            f"the input '{slot.name}' has the shape {slot.shape} and is given a sample of the "
+            f"shape {array.shape}"
+        )
+    return array.flatten(order="F")
 
 
 def default_forcing(program: ArrayProgram, inputs: Mapping[str, np.ndarray]) -> ForcingSet:
-    """The set filled from the arrays the program was built with, by name."""
+    """The set filled from the arrays a program was built with, by name."""
     slots = program.inputs.forcing
-    return ForcingSet(
-        tuple(forcing_from_sample(program, k, inputs[slot.name]) for k, slot in enumerate(slots))
-    )
-
-
-def replace_forcing(forcing: ForcingSet, slot: int, buffer: jax.Array) -> ForcingSet:
-    """A new set with one buffer replaced and the next epoch."""
-    held = forcing.buffers[slot]
-    if buffer.shape != held.shape:
-        raise SimulationError(
-            f"a forcing buffer of shape {buffer.shape} cannot replace one of {held.shape}"
-        )
-    buffers = list(forcing.buffers)
-    buffers[slot] = buffer
-    return ForcingSet(tuple(buffers), forcing.epoch + 1)
-
-
-def forcing_from_sample(program: ArrayProgram, slot: int, sample: np.ndarray) -> jax.Array:
-    """The buffer of one slot, a copy on JAX's device, from an array in logical
-    axis order."""
-    entry = program.inputs.forcing[slot]
-    array = np.array(sample, dtype=np.float64)
-    if array.shape != entry.shape:
-        raise SimulationError(
-            f"the input '{entry.name}' was built with the shape {entry.shape} and is given "
-            f"values of the shape {array.shape}"
-        )
-    return jax.device_put(array.ravel(order="F"))
+    return make_forcing_set(slots, [forcing_from_sample(inputs[s.name], s) for s in slots])

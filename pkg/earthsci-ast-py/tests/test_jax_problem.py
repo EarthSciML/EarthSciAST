@@ -330,7 +330,7 @@ def test_with_forcing_replaces_only_time_varying_data(jax) -> None:
     changed = build.with_forcing({"M.f": np.full(4, 11.0)})
     after = changed.rhs_function(0.0, build.y0)
     assert_field(after[:4] - before[:4], np.full(4, 10.0), ALGEBRAIC)
-    assert (build.forcing.epoch, changed.forcing.epoch) == (0, 1)
+    assert build.forcing.epoch != changed.forcing.epoch
     with pytest.raises(SimulationError, match="shape"):
         build.with_forcing({"M.f": np.zeros(5)})
     with pytest.raises(SimulationError, match="not a time-varying input"):

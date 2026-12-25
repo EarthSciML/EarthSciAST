@@ -621,8 +621,9 @@ def esm_problem(
         ``"discrete_events"``, ``"parameter_updates"``, ``"algebraic"``. Empty,
         the default, changes nothing. Read what was removed with
         :func:`~earthsci_ast.strip.stripped`; :func:`solve` and :func:`init`
-        refuse a Problem anything was removed from. ``"native"`` and
-        ``"interpreter"`` only; the input must be a path, a ``dict`` or an ``EsmFile``.
+        refuse a Problem anything was removed from. ``"native"``,
+        ``"interpreter"`` and ``"jax"`` only; the input must be a path, a ``dict``
+        or an ``EsmFile``.
     passes:
         Switch optimization passes on or off for this build (esm-libraries-spec
         §2.5.14): a mapping of pass name to bool, or the text
@@ -713,9 +714,9 @@ def _strip_and_build(classes: list[str], chosen: str, input: Any, tspan, **kw) -
     """:func:`esm_problem` with ``strip`` non-empty (API_SPEC §5.8): load the
     document (its ``{ref}`` mounts resolved, as Julia and Rust strip it), remove
     the classes' constructs, build what remains, and keep what was removed."""
-    if chosen not in ("native", "interpreter"):
+    if chosen not in ("native", "interpreter", "jax"):
         raise CompilerUnavailableError(
-            chosen, "`strip` serves the native and interpreter compilers (API_SPEC §5.8)"
+            chosen, "`strip` serves the native, interpreter and jax compilers (API_SPEC §5.8)"
         )
     t0 = float(kw["sample_time"]) if kw.get("sample_time") is not None else float(tspan[0])
     metaparameters, _ = _discover_loader_extents(
@@ -1046,10 +1047,10 @@ def _esm_problem_under(
         else:
             merged[k] = np.asarray(_provider_sample_field(prov, t0), dtype=float)
 
-    # ---- caller keys for a shaped parameter (esm-spec §6.6.2) ----
+    # ---- caller keys for a shaped or data-fed parameter (esm-spec §6.6.2) ----
     merged = canonicalize_const_array_keys(
         merged,
-        [n for n, v in flat.parameters.items() if v.shape],
+        _parameters_bound_to_arrays(flat),
         {*flat.state_variables, *flat.parameters, *flat.observed_variables},
         flat_namespace_scope(flat),
     )
@@ -1389,11 +1390,9 @@ def _canonicalize_provider_keys(flat: FlattenedSystem, providers: dict[str, Any]
     in :func:`canonicalize_const_array_keys`, whose resolution this reuses."""
     if not providers:
         return providers
-    names = {n for n, v in flat.parameters.items() if v.shape}
-    names.update(n for n, _src in _data_fed_parameters(flat))
     resolved = canonicalize_const_array_keys(
         {k: k for k in providers},
-        sorted(names),
+        _parameters_bound_to_arrays(flat),
         {*flat.state_variables, *flat.parameters, *flat.observed_variables},
         flat_namespace_scope(flat),
     )
@@ -1402,6 +1401,14 @@ def _canonicalize_provider_keys(flat: FlattenedSystem, providers: dict[str, Any]
     out = {k: v for k, v in providers.items() if k not in claimed}
     out.update({key: providers[orig] for key, orig in renamed.items()})
     return out
+
+
+def _parameters_bound_to_arrays(flat: FlattenedSystem) -> list[str]:
+    """The parameters a caller may supply as an array: those with a shape, and the
+    data-fed ones, whose sample may be 0-d."""
+    names = {n for n, v in flat.parameters.items() if v.shape}
+    names.update(n for n, _src in _data_fed_parameters(flat))
+    return sorted(names)
 
 
 def _data_fed_parameters(flat: FlattenedSystem) -> list[tuple[str, str]]:

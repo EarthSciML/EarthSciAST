@@ -2959,9 +2959,11 @@ reading that as a gap.
 
 | Canonical | Kind | Julia | TS | Python | Rust | Go |
 |---|---|---|---|---|---|---|
+| `axis_read` | type | `AxisRead` | – | `AxisRead` | `AxisRead` | – |
 | `cadence_error` | error | – | – | `CadenceError` | `CadenceError` | `CadenceError` |
 | `callbacks` | function | `callbacks` | – | `callbacks` | `callbacks` | – |
 | `canonicalize_error` | error | `CanonicalizeError` | `CanonicalizeError` | – | `CanonicalizeError` | – |
+| `cell_elements` | type | `CellElements` | – | `CellElements` | `CellElements` | – |
 | `compile_kernels` | function | `compile_kernels` | – | `compile_kernels` | `compile_kernels` | – |
 | `compiler_report` | type | `CompilerReport` | – | `CompilerReport` | `CompilerReport` | – |
 | `component_exists` | function | – | `componentExists` | `component_exists` | `component_exists` | – |
@@ -2969,16 +2971,25 @@ reading that as a gap.
 | `convert_units` | function | – | `convertUnits` | `convert_units` | `convert_units` | – |
 | `coupling_import` | type | `CouplingImport` | – | `CouplingImport` | – | `CouplingImport` |
 | `coupling_import_options` | type | – | `CouplingImportOptions` | – | `CouplingImportOptions` | `CouplingImportOptions` |
+| `decomposition` | type | `Decomposition` | – | `Decomposition` | `Decomposition` | – |
 | `domain_unit_mismatch_error` | error | `DomainUnitMismatchError` | `DomainUnitMismatchError` | `DomainUnitMismatchError` | – | – |
 | `edit_error` | error | `EditError` | – | – | `EditError` | `EditError` |
+| `element_read` | type | `ElementRead` | – | `ElementRead` | `ElementRead` | – |
+| `element_reads` | type | `ElementReads` | – | `ElementReads` | `ElementReads` | – |
 | `esm_problem` | function | `esm_problem` | – | `esm_problem` | `esm_problem` | – |
 | `esm_problem` | type | `EsmProblem` | – | `EsmProblem` | `EsmProblem` | – |
 | `evaluate` | function | – | – | `evaluate` | `evaluate` | `Evaluate` |
 | `flattened_equation` | type | – | `FlattenedEquation` | `FlattenedEquation` | – | `FlattenedEquation` |
 | `flattened_variable` | type | – | `FlattenedVariable` | `FlattenedVariable` | – | `FlattenedVariable` |
+| `forcing_from_sample` | function | `forcing_from_sample` | – | `forcing_from_sample` | `forcing_from_sample` | – |
+| `forcing_set` | type | `ForcingSet` | – | `ForcingSet` | `ForcingSet` | – |
+| `forcing_slot` | type | `ForcingSlot` | – | `ForcingSlot` | `ForcingSlot` | – |
 | `format_canonical_float` | function | `format_canonical_float` | `formatCanonicalFloat` | – | `format_canonical_float` | – |
 | `free_parameters` | function | – | `freeParameters` | `free_parameters` | `free_parameters` | – |
 | `is_coupling_library_doc` | function | – | `isCouplingLibraryDoc` | `is_coupling_library_doc` | `is_coupling_library_doc` | – |
+| `kernel` | type | `Kernel` | – | `Kernel` | `Kernel` | – |
+| `kernel_block` | type | `KernelBlock` | – | `KernelBlock` | `KernelBlock` | – |
+| `kernel_set` | type | `KernelSet` | – | `KernelSet` | `KernelSet` | – |
 | `lower_enums_mut` | function | – | – | `lower_enums_mut` | `lower_enums_mut` | `LowerEnumsMut` |
 | `lower_powers` | function | `lower_powers` | – | `lower_powers` | `lower_powers` | – |
 | `lowers_exponent` | function | `lowers_exponent` | – | `lowers_exponent` | `lowers_exponent` | – |
@@ -2987,14 +2998,17 @@ reading that as a gap.
 | `merge` | function | – | `merge` | `merge` / `merge_esm_files` | – | `Merge` |
 | `observed_field` | function | `observed_field` | – | `observed_field` | `observed_field` | – |
 | `optimization_passes` | function | `optimization_passes` | – | `optimization_passes` | `optimization_passes` | – |
+| `param_slot` | type | `ParamSlot` | – | `ParamSlot` | `ParamSlot` | – |
 | `parameter` | type | `Parameter` | – | `Parameter` | – | `Parameter` |
 | `parse_unit` | function | – | `parseUnit` | – | `parse_unit` | `ParseUnit` |
 | `pass_info` | type | `PassInfo` | – | `PassInfo` | `PassInfo` | – |
 | `pass_record` | type | `PassRecord` | – | `PassRecord` | `PassRecord` | – |
+| `read_run` | type | `ReadRun` | – | `ReadRun` | `ReadRun` | – |
 | `reference` | type | `Reference` | – | `Reference` | – | `Reference` |
 | `rhs_program` | function | `rhs_program` | – | `rhs_program` | `rhs_program` | – |
 | `schema_validation_error` | error | `SchemaValidationError` | `SchemaValidationError` | `SchemaValidationError` | – | – |
 | `simplify_expressions` | function | `simplify_expressions` | – | `simplify_expressions` | `simplify_expressions` | – |
+| `state_block` | type | `StateBlock` | – | `StateBlock` | `StateBlock` | – |
 | `stripped` | function | `stripped` | – | `stripped` | `stripped` | – |
 | `stripped_constructs` | type | `StrippedConstructs` | – | `StrippedConstructs` | `StrippedConstructs` | – |
 | `substitute_in_equations` | function | `substitute_in_equations` | `substituteInEquations` | – | – | `SubstituteInEquations` |
@@ -3016,13 +3030,12 @@ reading that as a gap.
 | `apply_scope_injections` | function | – | `applyScopeInjections` | – | `apply_scope_injections` | – |
 | `apply_unit_conversion` | function | `apply_unit_conversion` / `apply_unit_conversion!` | – | `apply_unit_conversion` | – | – |
 | `assertion_result` | type | `AssertionResult` | – | – | `AssertionResult` | – |
-| `axis_read` | type | `AxisRead` | – | – | `AxisRead` | – |
 | `build_unit_env` | function | – | – | – | `build_unit_env` | `BuildUnitEnv` |
 | `cadence` | type | – | – | – | `Cadence` | `Cadence` |
 | `callback_set` | type | – | – | `CallbackSet` | `CallbackSet` | – |
 | `canonical_index_set_json` | function | – | – | `canonical_index_set_json` | `canonical_index_set_json` | – |
-| `cell_elements` | type | `CellElements` | – | – | `CellElements` | – |
 | `cell_program` | function | `cell_program` | – | `cell_program` | – | – |
+| `cell_program` | type | – | – | `CellProgram` | `CellProgram` | – |
 | `circular_reference_error` | error | – | `CircularReferenceError` | `CircularReferenceError` | – | – |
 | `compiler` | type | – | – | `Compiler` | `Compiler` | – |
 | `coordinate` | type | – | – | – | `Coordinate` | `Coordinate` |
@@ -3031,7 +3044,6 @@ reading that as a gap.
 | `cyclic_promotion_error` | error | `CyclicPromotionError` | – | `CyclicPromotionError` | – | – |
 | `dae_info` | type | – | – | – | `DaeInfo` | `DAEInfo` |
 | `data_source_kind` | type | – | – | `DataSourceKind` | `DataSourceKind` | – |
-| `decomposition` | type | `Decomposition` | – | – | `Decomposition` | – |
 | `default_abstol` | constant | – | `DEFAULT_ABSTOL` | – | `DEFAULT_ABSTOL` | – |
 | `default_forcing_set` | function | `default_forcing_set` | – | `default_forcing_set` | – | – |
 | `default_reltol` | constant | – | `DEFAULT_RELTOL` | – | `DEFAULT_RELTOL` | – |
@@ -3043,9 +3055,7 @@ reading that as a gap.
 | `distinct` | function | – | – | `distinct` | `distinct` | – |
 | `domain_extent_mismatch_error` | error | `DomainExtentMismatchError` | – | `DomainExtentMismatchError` | – | – |
 | `earth_sci_ast_error` | error | `EarthSciASTError` | – | `EarthSciAstError` | – | – |
-| `element_read` | type | `ElementRead` | – | – | `ElementRead` | – |
 | `element_reads` | function | `element_reads` | – | `element_reads` | – | – |
-| `element_reads` | type | `ElementReads` | – | – | `ElementReads` | – |
 | `emit_document` | function | – | `emitDocument` | `emit_document` | – | – |
 | `emit_esm_string` | function | – | `emitEsmString` | `emit_esm_string` | – | – |
 | `ensemble_problem` | type | – | – | `EnsembleProblem` | `EnsembleProblem` | – |
@@ -3064,10 +3074,8 @@ reading that as a gap.
 | `flatten_template_registries` | function | – | `flattenTemplateRegistries` | `flatten_template_registries` | – | – |
 | `flatten_with_options` | function | – | – | – | `flatten_with_options` | `FlattenWithOptions` |
 | `float_key_error` | error | – | – | `FloatKeyError` | `FloatKeyError` | – |
-| `forcing_from_sample` | function | `forcing_from_sample` | – | – | `forcing_from_sample` | – |
+| `forcing_epoch` | function | `forcing_epoch` | – | `forcing_epoch` | – | – |
 | `forcing_set` | function | `forcing_set` | – | `forcing_set` | – | – |
-| `forcing_set` | type | `ForcingSet` | – | – | `ForcingSet` | – |
-| `forcing_slot` | type | `ForcingSlot` | – | – | `ForcingSlot` | – |
 | `get_component_type` | function | – | `getComponentType` | – | `get_component_type` | – |
 | `graph_edge` | type | – | – | `GraphEdge` | – | `GraphEdge` |
 | `grid_plan` | type | `GridPlan` | – | – | `GridPlan` | – |
@@ -3075,14 +3083,17 @@ reading that as a gap.
 | `group_gridding_by_grid` | function | `group_gridding_by_grid` | – | – | `group_gridding_by_grid` | – |
 | `halo` | function | `halo` | – | `halo` | – | – |
 | `init` | function | – | – | `init` | `init` | – |
+| `initial_state` | function | – | – | `initial_state` | `initial_state` | – |
 | `inline_test_options` | type | `InlineTestOptions` | – | – | `InlineTestOptions` | – |
 | `integrator` | type | – | – | `Integrator` | `Integrator` | – |
 | `is_stripped` | function | `is_stripped` | – | `is_stripped` | – | – |
 | `is_template_library_doc` | function | – | `isTemplateLibraryDoc` | – | `is_template_library_doc` | – |
-| `kernel` | type | `Kernel` | – | – | `Kernel` | – |
-| `kernel_block` | type | `KernelBlock` | – | – | `KernelBlock` | – |
-| `kernel_set` | type | `KernelSet` | – | – | `KernelSet` | – |
+| `kernel_layout` | function | `kernel_layout` | – | `kernel_layout` | – | – |
 | `kernel_workspace` | type | `KernelWorkspace` | – | – | `KernelWorkspace` | – |
+| `lane_block` | type | – | – | `LaneBlock` | `LaneBlock` | – |
+| `lane_layout` | function | `lane_layout` | – | `lane_layout` | – | – |
+| `lane_layout` | type | – | – | `LaneLayout` | `LaneLayout` | – |
+| `lane_program` | type | – | – | `LaneProgram` | `LaneProgram` | – |
 | `lanes` | function | `lanes` | – | `lanes` | – | – |
 | `load_options` | type | – | `LoadOptions` | – | `LoadOptions` | – |
 | `lower_reactions_to_equations` | function | `lower_reactions_to_equations` | – | – | `lower_reactions_to_equations` | – |
@@ -3092,8 +3103,8 @@ reading that as a gap.
 | `output_error` | error | `OutputError` | – | – | `OutputError` | – |
 | `output_meta` | type | `OutputMeta` | – | – | `OutputMeta` | – |
 | `output_plan` | type | `OutputPlan` | – | – | `OutputPlan` | – |
-| `param_slot` | type | `ParamSlot` | – | – | `ParamSlot` | – |
 | `parameter_sweep` | type | – | – | – | `ParameterSweep` | `ParameterSweep` |
+| `parameter_vector` | function | `parameter_vector` | – | `parameter_vector` | – | – |
 | `parameters` | function | `parameter_names` / `parameters` | `parameters` | – | – | – |
 | `parse_error` | error | `ParseError` | `ParseError` | – | – | – |
 | `parse_unit_conversion` | function | `parse_unit_conversion` | – | `parse_unit_conversion` | – | – |
@@ -3105,11 +3116,12 @@ reading that as a gap.
 | `plot_series` | type | – | – | – | `PlotSeries` | `PlotSeries` |
 | `plot_value` | type | – | – | – | `PlotValue` | `PlotValue` |
 | `product_matrix` | function | – | `productMatrix` | `product_matrix` | – | – |
-| `read_run` | type | `ReadRun` | – | – | `ReadRun` | – |
 | `reads_at_cells` | function | `reads_at_cells` | – | `reads_at_cells` | – | – |
 | `remake` | function | – | – | `remake` | `remake` | – |
+| `replace_forcing` | function | `replace_forcing` | – | `replace_forcing` | – | – |
 | `restrict` | function | `restrict` | – | `restrict` | – | – |
 | `return_code` | type | – | – | `ReturnCode` | `ReturnCode` | – |
+| `rhs_program` | type | – | – | `RhsProgram` | `RhsProgram` | – |
 | `rhs_selection` | type | `RhsSelection` | – | – | `RhsSelection` | – |
 | `run_inline_tests` | function | `run_inline_tests` | – | – | `run_inline_tests` | – |
 | `schema_error` | error | – | – | – | `SchemaError` | `SchemaError` |
@@ -3119,7 +3131,6 @@ reading that as a gap.
 | `slice_out_of_domain_error` | error | `SliceOutOfDomainError` | – | `SliceOutOfDomainError` | – | – |
 | `solution` | type | – | – | `Solution` | `Solution` | – |
 | `solve` | function | – | – | `solve` | `solve` | – |
-| `state_block` | type | `StateBlock` | – | – | `StateBlock` | – |
 | `step` | function | – | – | `step` | `step` | – |
 | `structural_error` | error | – | – | – | `StructuralError` | `StructuralError` |
 | `substitute_in_model_with_context` | function | – | – | – | `substitute_in_model_with_context` | `SubstituteInModelWithContext` |
@@ -3132,6 +3143,10 @@ reading that as a gap.
 | `sweep_range` | type | – | – | – | `SweepRange` | `SweepRange` |
 | `system_kind` | type | – | `SystemKind` | – | `SystemKind` | – |
 | `temporal_domain` | type | – | – | `TemporalDomain` | – | `TemporalDomain` |
+| `tile_block` | type | – | – | `TileBlock` | `TileBlock` | – |
+| `tile_layout` | function | `tile_layout` | – | `tile_layout` | – | – |
+| `tile_layout` | type | – | – | `TileLayout` | `TileLayout` | – |
+| `tile_program` | type | – | – | `TileProgram` | `TileProgram` | – |
 | `time_point` | type | – | – | – | `TimePoint` | `TimePoint` |
 | `time_span` | type | – | – | – | `TimeSpan` | `TimeSpan` |
 | `to_julia_code` | function | `to_julia_code` | – | `to_julia_code` | – | – |

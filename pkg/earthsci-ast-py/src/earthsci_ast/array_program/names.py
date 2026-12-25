@@ -81,7 +81,7 @@ def classify_names(prepared: PreparedSystem) -> NameTable:
         entries=entries,
         parameters=tuple(ParameterSlot(n, _number(flat.parameters[n].default)) for n in names),
         forcing=tuple(
-            ForcingSlot(n, "refreshed", tuple(prepared.input_arrays[n].shape)) for n in fed
+            ForcingSlot(n, "forcing", tuple(prepared.input_arrays[n].shape)) for n in fed
         ),
         definitions=definitions,
     )
