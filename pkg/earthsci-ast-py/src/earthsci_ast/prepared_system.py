@@ -79,6 +79,9 @@ class PreparedSystem:
     #: Each state's slots in the row-major state vector.
     state_layout: dict[str, slice]
     total_size: int
+    #: The equations that are neither an observed's nor an initial value, as
+    #: ``flat`` has them: each with the terms it is the sum of and their origins.
+    source_equations: list[FlattenedEquation]
     #: Derivative equations, after alignment and algebraic elimination.
     driver_equations: list[FlattenedEquation]
     #: Observed definitions in dependency order, recurrence groups stacked.
@@ -149,6 +152,27 @@ def refuse_unset_states(prepared: PreparedSystem, y0: np.ndarray) -> None:
     for n in no_default:
         seg = y0[state_layout[n]]
         seg[np.isnan(seg)] = 0.0
+
+
+def resolve_driver_equations(
+    equations: list[FlattenedEquation],
+    var_axes: dict[str, tuple[str, ...]],
+    flat: FlattenedSystem,
+) -> list[FlattenedEquation]:
+    """``equations`` with their named operands aligned, and the variables that a
+    simple ``v[i] = <body>`` among them defines replaced by that body."""
+    aligned, _ = _align_named_operands(equations, [], var_axes, axis_sizes(flat.index_sets))
+    remaining, eliminated = _collect_algebraic_substitutions(aligned)
+    if not eliminated:
+        return remaining
+    return [
+        FlattenedEquation(
+            lhs=_substitute_algebraic(eq.lhs, eliminated),
+            rhs=_substitute_algebraic(eq.rhs, eliminated),
+            source_system=eq.source_system,
+        )
+        for eq in remaining
+    ]
 
 
 def prepare_system(
@@ -271,7 +295,7 @@ def prepare_system(
     # are available when `D(tracer) = -area·tracer` evaluates. Everything else (state ODEs,
     # algebraic constraints) flows through the existing driver path.
     observed_eqs: list[tuple[str, Expr]] = []
-    driver_equations: list[FlattenedEquation] = []
+    source_equations: list[FlattenedEquation] = []
     # ``ic`` equations (esm-spec §11.4): the LHS is an ``ic`` op naming a state
     # and the RHS is its initial value. These are NOT ODE drivers — they fold
     # into u0 at build time (below), so route them out by the TARGET's rank:
@@ -316,7 +340,7 @@ def prepare_system(
         ):
             observed_eqs.append((_base, _bare_index_definition_rhs(_base, eq.lhs, eq.rhs, flat)))
         else:
-            driver_equations.append(eq)
+            source_equations.append(eq)
     ordered_observed = _order_observed_equations(
         observed_eqs, observed_names, _element_types(flat), flat=flat
     )
@@ -330,21 +354,10 @@ def prepare_system(
     # Index-set NAME alignment (esm-spec §4.3; issue #100). Runs BEFORE the
     # algebraic elimination and the compile below so the substituted/compiled
     # trees already carry the aligned operands.
-    driver_equations, ordered_observed = _align_named_operands(
-        driver_equations, ordered_observed, var_axes, axis_sizes(flat.index_sets)
+    _, ordered_observed = _align_named_operands(
+        [], ordered_observed, var_axes, axis_sizes(flat.index_sets)
     )
-
-    # Algebraic elimination: eliminate simple ``v[i] = <body>`` equations.
-    working_equations, _eliminated = _collect_algebraic_substitutions(driver_equations)
-    if _eliminated:
-        working_equations = [
-            FlattenedEquation(
-                lhs=_substitute_algebraic(eq.lhs, _eliminated),
-                rhs=_substitute_algebraic(eq.rhs, _eliminated),
-                source_system=eq.source_system,
-            )
-            for eq in working_equations
-        ]
+    working_equations = resolve_driver_equations(source_equations, var_axes, flat)
 
     # Every equation that survives to the per-step driver must actually reach a
     # slot of ``dy``; one that does not leaves its target frozen and the run
@@ -656,6 +669,7 @@ def prepare_system(
         observed_names=observed_names,
         state_layout=state_layout,
         total_size=total_size,
+        source_equations=source_equations,
         driver_equations=working_equations,
         ordered_observed=ordered_observed,
         param_values=param_values,

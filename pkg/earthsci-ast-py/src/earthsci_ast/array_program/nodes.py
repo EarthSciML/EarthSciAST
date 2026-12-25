@@ -539,6 +539,14 @@ class ArrayProgram:
     signature: str
 
 
+def signed(program: ArrayProgram) -> ArrayProgram:
+    """``program`` with the signature of what it holds."""
+    # Every part is a frozen dataclass of plain values, and a constant array shows
+    # as its content digest, so equal programs have equal text.
+    text = repr(replace(program, signature=""))
+    return replace(program, signature=hashlib.sha256(text.encode()).hexdigest())
+
+
 # --------------------------------------------------------------------------- #
 # Operands
 # --------------------------------------------------------------------------- #

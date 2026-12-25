@@ -573,9 +573,9 @@ COMPILER_REFUSED_RULE = "compiler_refused_rule"
 
 # ===========================================================================
 # Range-restricted right-hand sides (API_SPEC §5.8, "Range-restricted right-hand
-# sides"). Python has no native tile or lane implementation, so its entry points
-# raise ``compiler_unavailable`` and nothing here raises these; they keep the
-# §9.6.6 vocabulary uniform across the five registries.
+# sides"). Raised in Python by the ``jax`` compiler, as the ``code`` of a
+# ``RangeRestrictionError``; under any other the entry points raise
+# ``compiler_unavailable``.
 # ===========================================================================
 
 #: A tile reads an in-domain cell outside its storage box with no periodic

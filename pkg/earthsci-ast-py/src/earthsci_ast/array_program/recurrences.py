@@ -33,6 +33,7 @@ from .nodes import (
     MAX_CHECK_DETAILS,
     Affine,
     AxisPosition,
+    Block,
     Check,
     ElementType,
     Fold,
@@ -40,6 +41,7 @@ from .nodes import (
     IntegerValue,
     Outside,
     OutsideRange,
+    Reshape,
     Shape,
     Sweep,
     ValueId,
@@ -219,7 +221,7 @@ def lower_recurrence(lowering: Lowering, name: str, definition: Expr) -> ValueId
             cells = _publish(lowering, plan, expression, member, counter, cells)
         # The checks of a pass are reported outside the loop.
         checks, body.checks = body.checks, []
-        block = body.close([cells, *_first_fault(body, checks, fault)])
+        block = body.close([cells, *record_first_fault(body, checks, fault)])
 
     def carried(result: int) -> ValueId:
         return builder.add(Sweep(plan.ranges[plan.sweep_axis].count, initial, block, result))
@@ -279,7 +281,9 @@ def _publish(
     return builder.add(WriteBlock(cells, value, tuple(starts)))
 
 
-def _first_fault(body: Builder, checks: Sequence[Check], fault: Sequence[ValueId]) -> list[ValueId]:
+def record_first_fault(
+    body: Builder, checks: Sequence[Check], fault: Sequence[ValueId]
+) -> list[ValueId]:
     """The record of the first check that failed, carried from pass to pass: whether
     there is one, its number and its details."""
     failed, number, *details = fault
@@ -303,3 +307,43 @@ def _first_fault(body: Builder, checks: Sequence[Check], fault: Sequence[ValueId
         number = body.select(new, body.constant(k, "int64"), number)
         failed = body.binary("or", failed, new)
     return [failed, number, *details]
+
+
+def checks_of_loop(body: Block) -> list[tuple[ValueId, tuple[ValueId, ...]]]:
+    """What :func:`record_first_fault` recorded in ``body``, read back from its nodes: the
+    condition of each check, in order, and the details it shows."""
+
+    def node(value: ValueId) -> Any:
+        """The node of ``value``, or ``None`` for a parameter."""
+        number = value - len(body.parameters)
+        return body.nodes[number] if number >= 0 else None
+
+    def unflattened(value: ValueId, shape: Shape) -> ValueId:
+        """The array of ``shape`` that was made one axis."""
+        return value if body.type_of(value).shape == shape else node(value).x
+
+    failed, _, *shown = body.results[1:]
+    found = []
+    while failed >= len(body.parameters):
+        failed, new = node(failed).x, node(failed).y
+        first = node(node(node(new).x).x).x
+        flat = node(first).x
+        failing = node(flat)
+        if isinstance(failing, Reshape):
+            failing = node(failing.x)
+        tripped = failing.condition
+        shape = body.type_of(tripped).shape
+        details = []
+        for k, value in enumerate(shown):
+            chosen = node(value)
+            if chosen is None or chosen.condition != new:
+                continue
+            shown[k] = chosen.on_false
+            taken = node(chosen.on_true)
+            at_first = Affine.of(0, [(IntegerValue(first), 1)])
+            if isinstance(taken, Gather) and taken.subscripts == (at_first,):
+                details.append(unflattened(taken.x, shape))
+            else:
+                details.append(chosen.on_true)
+        found.append((tripped, tuple(details)))
+    return found[::-1]
