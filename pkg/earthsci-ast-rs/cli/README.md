@@ -31,17 +31,27 @@ esm convert model.esm --to typst -o model.typ
 ## Time integrators
 
 `esm simulate` integrates a document's differential equations, and `esm test`
-runs its inline tests. The 0.23.0 release ships the `diffsol` backend. Cargo
-enables it by default:
+its inline tests, on one of two backends. Each is a cargo feature, and they
+are additive:
+
+| feature | backend | `--backend` | `esm simulate` | `esm test` |
+| --- | --- | --- | --- | --- |
+| `diffsol` (default) | [diffsol](https://crates.io/crates/diffsol), the solver `earthsci-ast` links | `diffsol` | yes | yes |
+| `integrator` | [EarthSciIntegrator](https://github.com/EarthSciML/EarthSciIntegrator) | `integrator` | yes | yes, [below](#inline-tests-on-the-integrator-esm-test---backend-integrator) |
 
 ```bash
-cargo install earthsci-ast-cli --version 0.23.0
+# diffsol only (the default)
+cargo install earthsci-ast-cli
+# EarthSciIntegrator only
+cargo install earthsci-ast-cli --no-default-features --features integrator
+# both; pick one per run with --backend
+cargo install earthsci-ast-cli --features integrator
 ```
 
-A build with `--no-default-features` can still evaluate documents with no
-differential equations. The EarthSciIntegrator backend and the `esm plan`,
-`esm run` and `esm analyze` commands described below require a compatible
-EarthSciIntegrator release and are unavailable in 0.23.0.
+Without `--backend`, `esm simulate` and `esm test` use diffsol when the build
+has it and the integrator otherwise. Naming a backend the build lacks is an error that
+names the feature to build with. A build with neither still evaluates a
+document with no differential equations.
 
 The integrator plans a **run configuration** against the document (how the
 right-hand side splits into operators, how they are scheduled, the macro
@@ -65,6 +75,8 @@ store by default. Use `--format flat` (alias `json`) or `--format grid` for
 JSON. The CLI samples the initial state and every fixed macro-step boundary,
 including the end. With variable macro steps it samples the initial and final
 states. Diffsol supports `--observed` along the trajectory.
+
+EarthSciIntegrator 0.7.0 uses `earthsci-ast` 0.20.
 
 Because the integrator reads the document from disk itself, it also refuses
 what it cannot match with the Problem `esm` builds: `--observed`,

@@ -288,7 +288,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "base64"
-version = "0.23.1"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
@@ -993,12 +993,75 @@ version = "0.23.0"
 dependencies = [
  "clap",
  "earthsci-ast",
+ "earthsci-integrator",
+ "earthsci-integrator-planner",
  "indexmap",
  "ndarray",
  "serde",
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "earthsci-astdiff"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2323f3a20fa4d4e521a1d42effb0b8e9aa4e1aa439768f4ab590b67d09b3d0c3"
+dependencies = [
+ "earthsci-ast",
+ "indexmap",
+ "ryu",
+ "serde_json",
+]
+
+[[package]]
+name = "earthsci-integrator"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac39336f6dff10f1f344d3ad2579097192b77b5685ab576b3b817196ddc910b9"
+dependencies = [
+ "earthsci-ast",
+ "earthsci-astdiff",
+ "earthsci-integrator-planner",
+ "earthsci-integrator-solvers",
+ "earthsciio",
+ "ndarray",
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "zarrs",
+]
+
+[[package]]
+name = "earthsci-integrator-planner"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc5cb7ad591ad27b5de310319d29bd3356982dc4f0373babab39364976c22bd3"
+dependencies = [
+ "earthsci-ast",
+ "earthsci-astdiff",
+ "earthsci-integrator-solvers",
+ "indexmap",
+ "jsonschema",
+ "ndarray",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
+name = "earthsci-integrator-solvers"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb1e9db2879f5ded1c1235e397fffd2ff0af230e297178f119cb1f8002cd55b4"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3476,6 +3539,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rmp"
+version = "0.8.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "rmp-serde"
+version = "1.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
+dependencies = [
+ "rmp",
+ "serde",
+]
+
+[[package]]
 name = "rstar"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3680,6 +3762,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -4088,6 +4179,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "1.2.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
 name = "toml_datetime"
 version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4116,6 +4222,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"

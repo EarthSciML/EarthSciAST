@@ -6,7 +6,7 @@
 #   docs/static/wasm/      earthsci_ast.js + earthsci_ast_bg.wasm (+ .d.ts):
 #                          the browser build, crate `earthsci-ast-wasm`
 #                          (pkg/earthsci-ast-rs/wasm/: the Rust binding's
-#                          `wasm` API),
+#                          `wasm` API plus EarthSciIntegrator's plan and run),
 #                          for `wasm-pack --target web` (an ES module; call its
 #                          default export `init()` before any other export).
 #                          Served at /ast/wasm/ (latest release) and
@@ -69,8 +69,19 @@ Then, for example:
     const eta = sol.field("eta");                   // same layout
     sol.free(); prob.free();  // wasm handles are not garbage collected
 
-The 0.23.0 browser bundle omits `IntegratorPlan` while EarthSciIntegrator
-requires EarthSciAST 0.22.
+EarthSciIntegrator: plan a run configuration (EarthSciIntegrator
+spec/run-config.md) against a model, then run the plan. The model must be one
+document with no data-fed parameters.
+
+    const plan = esm.IntegratorPlan.plan(runConfigText, modelText);
+    // The states at the start and every macro-step boundary; for each, its
+    // index sets and one array per time, column-major (first index fastest).
+    const { time, index_sets, states, stats } = plan.run();
+    const { shape, values } = states["Decay.u"];
+    const files = plan.files();  // the plan directory: { "plan.json": ..., ... }
+    plan.free();
+    // A plan made elsewhere (`esm plan`), from its files' text:
+    const again = esm.IntegratorPlan.fromFiles(files);
 README
 wasm="$static/wasm/earthsci_ast_bg.wasm"
 echo "built $wasm ($(wc -c <"$wasm" | tr -d ' ') bytes, $(gzip -9c "$wasm" | wc -c | tr -d ' ') gzipped)"

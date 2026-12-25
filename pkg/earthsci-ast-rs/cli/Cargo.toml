@@ -21,18 +21,31 @@ path = "src/main.rs"
 
 [features]
 default = ["diffsol"]
-# A build without diffsol can still evaluate static documents.
+# The time integrators behind `esm simulate`. They are additive: a build with
+# both picks one per run with `--backend`, and a build with one uses it. A build
+# with neither still validates, converts, inspects and evaluates static
+# documents, and refuses to integrate one, naming the features to build with.
+#
+# diffsol: the solver `earthsci-ast` itself links (its `solve` feature).
 diffsol = ["earthsci-ast/solve"]
+# EarthSciIntegrator: plans a run configuration against the document
+# (operators, schedule, macro step), then runs the plan. `esm test` runs the
+# inline tests on it through `earthsci-ast`'s runner, which needs
+# `earthsci-ast/solve`. The integrator turns on `earthsci-ast/esio` itself
+# (through its default `esio` feature), so it turns on this crate's `esio`
+# too: a build with the integrator reads a document's data either way.
+integrator = [
+    "dep:earthsci-integrator",
+    "dep:earthsci-integrator-planner",
+    "dep:tempfile",
+    "earthsci-ast/solve",
+    "esio",
+]
 # Read the parquet, netcdf and zarr files a document's `data_sources` name
 # (`earthsci-ast/esio`). The binaries attached to each GitHub release have it.
 esio = ["earthsci-ast/esio"]
 # The XLA right-hand-side compiler (`--compiler xla`); see `earthsci-ast/xla`.
 xla = ["earthsci-ast/xla"]
-
-# Keep the backend and its tests behind their existing cfg until
-# EarthSciIntegrator can use this version of earthsci-ast.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("integrator"))'] }
 
 [dependencies]
 # Exact: the tool and the library ship under one version number.
@@ -42,6 +55,9 @@ indexmap = { version = "2", features = ["serde"] }
 ndarray = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
+earthsci-integrator = { version = "0.11.0", features = ["zarr-output"], optional = true }
+earthsci-integrator-planner = { version = "0.11.0", optional = true }
+tempfile = { version = "3.10", optional = true }
 
 [dev-dependencies]
 tempfile = "3.10"
