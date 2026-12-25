@@ -113,10 +113,13 @@ struct _EquationPartition
     ic_system::_IcSystem
 end
 
-# Phase 3: the state layout, the initial state and the parameter tuple.
-struct _StatePlan{P, R}
+# Phase 3: the state layout, the initial state and the parameter tuple. `p`'s
+# type spells the model's parameter names, so the record holds it untyped:
+# phase 4 is then compiled once and not per set of names. The right-hand side is
+# specialized on `p` where it is called with it.
+struct _StatePlan
     u0::Vector{Float64}
-    p::P
+    p::Any
     # The ODE layout (the public `var_map`), each array state's cell bounds, and
     # each scalar parameter's position in `p`.
     var_map::StateLayout
@@ -129,7 +132,7 @@ struct _StatePlan{P, R}
     mat_dims::Dict{String, Vector{Int}}
     # The initial state at another start of the run (`_IcReseed`), or
     # `nothing` when it does not depend on the start.
-    ic_reseed::R
+    ic_reseed::Any
 end
 _n_states(L::_StatePlan) = length(L.var_map)
 _n_total(L::_StatePlan) = length(L.var_map_ext)
