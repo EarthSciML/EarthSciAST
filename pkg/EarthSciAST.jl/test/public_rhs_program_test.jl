@@ -1108,7 +1108,10 @@ end
         # An array definition, so the right-hand side has an observed part.
         cells = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
         doc["models"]["M"]["variables"]["o"] = Dict("type" => "unknown", "shape" => ["x", "y"])
-        body = jop(n == 3 ? "*" : "+", "k", jidx("u", "i", "j"))
+        if n == 4
+            doc["models"]["M"]["variables"]["b"] = Dict("type" => "parameter", "default" => 1.0)
+        end
+        body = jop(n == 3 ? "*" : "+", n == 3 ? "k" : "b", jidx("u", "i", "j"))
         push!(
             doc["models"]["M"]["equations"], Dict(
                 "lhs" => "o", "rhs" => Dict(
@@ -1119,7 +1122,7 @@ end
         )
         doc["models"]["M"]["equations"][2]["rhs"] = jidx("o", 1, 1)
         esm_problem(
-            doc, (0.0, 1.0);
+            doc, (0.0, 1.0); program_build = n == 4,
             param_arrays = Dict("M.F" => fill(2.0, n, n), "M.G" => [1.0, 2.0, 3.0])
         )
     end
@@ -1127,6 +1130,12 @@ end
     spaces = map(rhs_workspace, progs)
     @test typeof(progs[1]) !== typeof(progs[2])
     @test typeof(spaces[1]) !== typeof(spaces[2])
+
+    # Only an array-only operator can be restricted to a tile.
+    op = rhs_program(esm_problem(_prt_lane_doc(4, 4), (0.0, 1.0); param_arrays = Dict("M.F" => ones(4, 4))))
+    dec = Decomposition(axes = ["x" => (period = nothing,), "y" => (period = nothing,)])
+    box = ("x" => 1:2, "y" => 1:2)
+    tile = restrict(op, dec; owned = box, storage = box)
 
     # The types of the two right-hand sides and of everything they hold.
     held = Set{Any}()
@@ -1143,19 +1152,35 @@ end
     @test length(held) > 6
     @test any(T -> T <: EarthSciAST._RhsObserved, held)
 
+    push!(held, typeof(op), typeof(tile.f!), typeof(progs[2]))
+    @test typeof(probs[1].p) !== typeof(probs[2].p)
+    push!(held, typeof(probs[1].p), typeof(probs[2].p))
+
     # Also inside a type of another module, such as a tuple of levels.
     names_held(T) = T in held || (T isa DataType && any(names_held, T.parameters))
 
     # `_make_rhs` and the constructors take those values without a compiled
     # instance per type of them.
-    for name in (:_make_rhs, :_Rhs, :_RhsObserved, :_RhsStage, :RhsProgram, :RhsWorkspace, :EsmProblem)
-        instances = [
-            Base.unwrap_unionall(mi.specTypes).parameters[2:end]
-                for m in methods(getfield(EarthSciAST, name)) for mi in Base.specializations(m)
-        ]
+    for name in (
+            :_make_rhs, :_Rhs, :_RhsObserved, :_RhsStage, :_KernelSection, :_CGBuilt,
+            :RhsProgram, :RhsWorkspace, :TileProgram, :_publish_program_slots!, :EsmProblem, :_new_typed,
+        )
+        f = getfield(EarthSciAST, name)
+        ms = name === :_new_typed ? methods(f, Tuple{Type{EsmProblem}, Vararg{Any}}) : methods(f)
         @testset "$name" begin
-            @test !isempty(instances)
-            @test !any(args -> any(names_held, args), instances)
+            @test !isempty(ms)
+            for m in ms
+                instances = [
+                    Base.unwrap_unionall(mi.specTypes).parameters[2:end]
+                        for mi in Base.specializations(m)
+                ]
+                @test !isempty(instances)
+                @test !any(args -> any(names_held, args), instances)
+                # Generated functions and their tables may belong to other modules.
+                if name in (:_KernelSection, :_CGBuilt)
+                    @test all(args -> args[1] === args[2] === Any, instances)
+                end
+            end
         end
     end
 end
