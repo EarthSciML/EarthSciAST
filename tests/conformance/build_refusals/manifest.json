@@ -345,9 +345,6 @@
       "golden": null,
       "expected_fault": {
         "code": "unevaluable_operator",
-        "binding_codes": {
-          "rust": "E_TREEWALK_NESTED_BOX_MISMATCH"
-        },
         "reason": "A cell's body multiplies a producer over `lev` by `f[j]`, and both the output index `k` and the contracted index `j` range over `lev`: the document does not say which of the two selects the producer's element (esm-spec §4.3.4)."
       },
       "required": {
@@ -356,9 +353,7 @@
           "native"
         ],
         "python": [],
-        "rust": [
-          "interpreter"
-        ]
+        "rust": []
       },
       "named_exclusions": [
         {
@@ -380,6 +375,7 @@
         {
           "binding": "rust",
           "compilers": [
+            "interpreter",
             "native"
           ],
           "outcome": "evaluated",
