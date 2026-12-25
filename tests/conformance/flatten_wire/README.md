@@ -36,6 +36,7 @@ meant:
 | `transform_application` | `fixtures/transform_application.esm` | Applications in the expression `transform` of a `variable_map`: a reduction (`B.total`), `id` alone (`B.same`) and `id` as an operand (`B.sum`). Each transform becomes its target's defining equation, which is lifted like an authored one. `B.copied` applies nothing and stays as written. |
 | `imported_transform_application` | `fixtures/imported_transform_application.esm` | The same transforms, brought in by a `coupling_import` (esm-spec §10.10.3). |
 | `mounted_transform_application` | `fixtures/mounted_transform_application.esm` | The same for a receiver mounted from another file, whose definitions the transforms name (esm-spec §10.4), one of them with an argument its body never reads. |
+| `faq_beside_application` | `fixtures/faq_beside_application.esm` | An array-valued `faq` as an operand beside an application is read at the cell like a bare array: `y = id(x) + faq{i}(2*v[i])` becomes `y = faq{l}(x[l] + (faq{i}(2*v[i]))[l])`. |
 
 ## The golden form
 

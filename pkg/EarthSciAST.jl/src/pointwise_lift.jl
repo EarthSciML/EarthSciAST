@@ -343,7 +343,7 @@ function _lift_rhs_to_cell(
     )::ASTExpr
     foreign(v, shape, axes, s) = throw(
         DimensionPromotionError(
-            "pointwise lift: '$(v.name)' (shape $(shape)) cannot be read per cell on " *
+            "pointwise lift: operand $(_operand_name(v)) (shape $(shape)) cannot be read per cell on " *
                 "the grid $(axes) that species '$(species)' is lifted to: the grid is " *
                 "not shaped over index set '$(s)' (esm-spec §4.3.4)"
         )
