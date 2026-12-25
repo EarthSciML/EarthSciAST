@@ -469,16 +469,90 @@ function _cell_read_nested_producers(e::ASTExpr, memo::IdDict{OpExpr, ASTExpr}, 
 end
 
 # A derivative with a `faq` left-hand side also evaluates its right-hand side
-# at each cell. Top-level `faq` and `makearray` right-hand sides have their own
-# output boxes and are handled by the array-equation lowering.
-function _cell_read_rhs_producers(lhs::OpExpr, rhs::ASTExpr, index_sets, derived_extents)::ASTExpr
+# at each cell. A `makearray` right-hand side has its own output box, handled by
+# the array-equation lowering, and so has a top-level `faq` in the left-hand
+# side's frame; one in another frame is read at the cell.
+function _cell_read_rhs_producers(
+        lhs::OpExpr, rhs::ASTExpr, variables, index_sets, derived_extents
+    )::ASTExpr
     _is_faq_op(lhs.op) || return rhs
-    rhs isa OpExpr && (_is_faq_op(rhs.op) || rhs.op == "makearray") && return rhs
+    rhs isa OpExpr && rhs.op == "makearray" && return rhs
+    if rhs isa OpExpr && _is_faq_op(rhs.op)
+        return _is_array_producer(rhs) ?
+            _faq_rhs_at_cell(lhs, rhs, variables, index_sets, derived_extents) : rhs
+    end
     loops = _output_idx_strings(lhs)
     isempty(loops) && return rhs
     align = _cell_faq_align(lhs, loops)
     read(p) = _nested_array_at_cell(lhs, p, loops, align, index_sets, derived_extents)
     return _map_elementwise_producers(read, rhs, IdDict{OpExpr, ASTExpr}())
+end
+
+# The index set each output axis of a derivative's `faq` left-hand side is over:
+# the one its range names, or the one declared for the axis its symbol
+# subscripts. `nothing` when an axis has none.
+function _lhs_frame_align(lhs::OpExpr, loops::Vector{String}, variables)
+    gather = lhs.expr_body::OpExpr
+    gather.op == "index" || (gather = first(gather.args))
+    (gather isa OpExpr && gather.op == "index" && first(gather.args) isa VarExpr) || return nothing
+    var = get(variables, first(gather.args).name, nothing)
+    shape = var === nothing || var.shape === nothing ? String[] : var.shape
+    axes = String[]
+    for l in loops
+        spec = get(lhs.ranges, l, nothing)
+        if spec isa IndexSetRef
+            push!(axes, spec.from)
+        else
+            d = findfirst(a -> a isa VarExpr && a.name == l, view(gather.args, 2:length(gather.args)))
+            (d === nothing || d > length(shape)) && return nothing
+            push!(axes, shape[d])
+        end
+    end
+    return _AxisAlign(axes, Dict{String, Vector{String}}())
+end
+
+# The right-hand `faq` of a derivative with a `faq` left-hand side, read at the
+# left-hand side's cell. An index symbol is local to the `faq` that binds it
+# (esm-spec §4.3), so the right-hand side is an array of its own: over index sets
+# the left-hand side has, it is placed by their names (§4.3.4 rule 1), otherwise
+# its `p`-th element goes to the `p`-th cell, whatever either side calls its
+# symbols and wherever its ranges start. Two sides in one frame are kept as they
+# are: evaluating the body under the left-hand side's symbols is then the same.
+#
+# A right-hand side of fewer axes, or of one element along an axis, is not
+# decided here and is kept as written.
+function _faq_rhs_at_cell(lhs::OpExpr, rhs::OpExpr, variables, index_sets, derived_extents)::ASTExpr
+    loops = _output_idx_strings(lhs)
+    (isempty(loops) || lhs.ranges === nothing || rhs.ranges === nothing) && return rhs
+    same_symbols = rhs.output_idx == lhs.output_idx
+    same(eq) = same_symbols && all(l -> eq(get(lhs.ranges, l, nothing), get(rhs.ranges, l, nothing)), loops)
+    sets = _producer_index_sets(rhs)
+    align = _usable_align(_lhs_frame_align(lhs, loops, variables), loops)
+    same_frame = same((a, b) -> _same_cell_range(a, b, index_sets, derived_extents))
+    if sets !== nothing && align !== nothing && allunique(sets) && issubset(sets, align.axes)
+        same_frame && sets == align.axes && return rhs
+        return _index_wrap_producer(rhs, loops, align)
+    end
+    same_frame && return rhs
+    cells = _cell_faq_shape(lhs, index_sets, derived_extents)
+    elements = _cell_faq_shape(rhs, index_sets, derived_extents)
+    (cells === nothing || elements === nothing) && return rhs
+    if cells != elements
+        length(elements) <= length(cells) &&
+            all(((n, c),) -> n == c || n == 1, zip(elements, cells)) && return rhs
+        throw(
+            TreeWalkError(
+                ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+                "the left-hand side of an equation names cells over extents $cells, but its " *
+                    "right-hand faq has extents $elements (esm-spec §4.3.4)"
+            )
+        )
+    end
+    # Two index sets of one size under one symbol: the same positions.
+    static(a, b) = _cell_static_range(a, index_sets, derived_extents) ==
+        _cell_static_range(b, index_sets, derived_extents)
+    same(static) && return rhs
+    return OpExpr("index", ASTExpr[rhs; (_faq_position(lhs.ranges, l, VarExpr(l)) for l in loops)...])
 end
 
 # The first array `faq` in an elementwise position of `e` (reached from `e`

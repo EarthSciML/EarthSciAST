@@ -1897,6 +1897,19 @@ def _refuse_indexed_extent_mismatch(model: Model, index_sets: dict[str, Any] | N
         mismatch = indexed_observed_extent_mismatch(found[0], shape, eq.lhs, index_sets)
         if mismatch is not None:
             raise FlattenError(mismatch)
+        # A stepped LHS writes only some cells. Its coverage is not analysed
+        # (§4.9.4), so refuse it before counting whole-array definitions.
+        if any(
+            isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
+            for r in eq.lhs.ranges.values()
+        ):
+            from .expression import UnsupportedConstructError  # imports this module
+
+            raise UnsupportedConstructError(
+                "indexed definition",
+                f"of '{found[0]}' over a stepped range, which defines some of its cells,",
+                "Python array interpreter",
+            )
 
 
 def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
