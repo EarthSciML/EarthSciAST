@@ -372,9 +372,10 @@ def _divisor_is_rewritten(block: Block, divisor: ValueId) -> bool:
     """Whether XLA may turn a division by ``divisor`` into a product.
 
     It does so when the divisor is one constant number, a square root or a power.
-    A parameter is a constant too when the caller closes over it. Nodes that only move values are looked through, because XLA drops one that
-    moves nothing. A call's code is merged into its caller, so its arguments and
-    results may be anything.
+    A parameter is a constant too when the caller closes over it. Nodes that only
+    move values are looked through, because XLA drops one that moves nothing. A
+    call's code is merged into its caller, so its arguments and results may be
+    anything.
     """
     kind = block.type_of(divisor)
     # Protecting a single number costs nothing.
