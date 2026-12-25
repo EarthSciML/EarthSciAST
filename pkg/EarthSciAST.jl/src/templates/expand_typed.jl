@@ -24,6 +24,27 @@ _expand_expr_refs(e::NumExpr, reg) = e
 _expand_expr_refs(e::IntExpr, reg) = e
 _expand_expr_refs(e::OpExpr, reg) = _expand_expr_refs(e, reg, nothing)
 
+# What the reference `e` binds, in raw form.
+_raw_bindings(e::OpExpr) = e.bindings === nothing ? Dict{String, Any}() :
+    Dict{String, Any}(string(k) => serialize_expression(v) for (k, v) in e.bindings)
+
+"""
+    _expanded_root(e, reg) -> ASTExpr
+
+`e` with a reference at its root replaced by the body it names, its parameters
+bound, until the root is no reference: the root of the expansion (esm-spec
+§9.6.4 rule 2). The references below it stay. `e` itself when a reference names
+no definition of the registry `reg`.
+"""
+function _expanded_root(e::ASTExpr, reg)
+    r = e
+    while r isa OpExpr && r.op == APPLY_EXPRESSION_TEMPLATE_OP
+        (r.name !== nothing && reg !== nothing && haskey(reg, r.name)) || return e
+        r = expression_from_json(_substitute(_raw_get(reg[r.name], "body"), _raw_bindings(r)))
+    end
+    return r
+end
+
 # `sites`-recording variants (compile-once template tier, RFC out-of-line-
 # expression-templates §7.7): when `sites` is an `IdDict`, every apply node's
 # EXPANSION ROOT — the freshly parsed, fully expanded subtree that replaces it —
@@ -110,15 +131,15 @@ _marking_template_origins() = get(task_local_storage(), _MARK_TEMPLATE_ORIGINS_K
 const _TEMPLATE_ORIGIN_WIRE_KEY = "__esm_template_origin"
 
 # The private keys a load writes into a document and no document carries:
-# expansion marks, and the fixed unit expression a materialized `partial` /
-# `integral` rule keeps (`_match_stripped`).
-const _LOAD_PRIVATE_KEYS = (_TEMPLATE_ORIGIN_WIRE_KEY, _FIXED_UNITS_KEY)
+# expansion marks, the fixed unit expression a materialized `partial` /
+# `integral` rule keeps (`_match_stripped`), and the mark of a mounted component.
+const _LOAD_PRIVATE_KEYS = (_TEMPLATE_ORIGIN_WIRE_KEY, _FIXED_UNITS_KEY, _MOUNTED_KEY)
 _has_load_private_key(n) = any(k -> haskey(n, k), _LOAD_PRIVATE_KEYS)
 
 # The JSON-pointer path of the first load-private key in `node`, or `nothing`.
 _template_origin_key_path(node) = _find_json_path(_has_load_private_key, node)
 
-# Refuse an authored document that spells `_TEMPLATE_ORIGIN_WIRE_KEY`: the key
+# Refuse an authored document that spells one of the `_LOAD_PRIVATE_KEYS`: the key
 # is load provenance, and the schema admits no such property, so an authored
 # one fails the schema check as it does in every binding. Runs on each file as
 # authored, before a mount splices in content the load itself marked, which the
@@ -128,24 +149,22 @@ function _reject_authored_template_origins(raw)
     path === nothing && return nothing
     err = SchemaError(
         isempty(path) ? "/" : path,
-        "Additional property '$(_TEMPLATE_ORIGIN_WIRE_KEY)' or '$(_FIXED_UNITS_KEY)' is not allowed: it is " *
+        "Additional property $(join(("'$k'" for k in _LOAD_PRIVATE_KEYS), " or ")) is not allowed: it is " *
             "load provenance, which no document carries (esm-spec §9.6.11)",
         "additionalProperties"
     )
     throw(SchemaValidationError(_format_schema_errors([err]), [err]))
 end
 
-# `node` without any `_TEMPLATE_ORIGIN_WIRE_KEY`: the document as authored and
+# `node` without any of the `_LOAD_PRIVATE_KEYS`: the document as authored and
 # expanded, for the schema check, which the private key would fail. Copies only
 # the containers on a path to a mark; returns `node` itself when it holds none.
 # Every authored file was refused above if it spelled the key, so what this
 # removes is only the load's own marks.
 _strip_template_origins(node) =
     _rewrite_json(node; leaves = false) do rw, n
-    haskey(n, _TEMPLATE_ORIGIN_WIRE_KEY) &&
-        return _rewrite_json_children(rw, n; drop = _TEMPLATE_ORIGIN_WIRE_KEY)
-    haskey(n, _FIXED_UNITS_KEY) && return _rewrite_json_children(rw, n; drop = _FIXED_UNITS_KEY)
-    return _JSON_DESCEND
+    i = findfirst(k -> haskey(n, k), _LOAD_PRIVATE_KEYS)
+    return i === nothing ? _JSON_DESCEND : _rewrite_json_children(rw, n; drop = _LOAD_PRIVATE_KEYS[i])
 end
 
 # `ex` marked as the root of an expansion of `name`, while marking is on.
@@ -169,12 +188,7 @@ function _expand_expr_refs(
                     "'$(name === nothing ? "?" : name)' with no in-scope registry entry"
             )
         )
-        bindings_raw = Dict{String, Any}()
-        if e.bindings !== nothing
-            for (k, v) in e.bindings
-                bindings_raw[string(k)] = serialize_expression(v)
-            end
-        end
+        bindings_raw = _raw_bindings(e)
         # Canonical bindings key: name-sorted `k=serialized(v)` pairs. The same
         # serialization feeds `_substitute` below, so the key captures exactly
         # what determines the expansion (two sites collide iff they substitute

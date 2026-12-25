@@ -1,0 +1,47 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_calls_definition",
+    "description": "esm-spec \u00a74.7, \u00a79.6.12: a call a component mounted by `ref` leaves unresolved is resolved by a definition of the component that mounts it, which has no `match` rule. u in L is 2 * F."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "F"
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "L": {
+          "ref": "./components/caller.esm"
+        }
+      }
+    }
+  }
+}

@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestFlattenConformance drives the Go binding against the shared `flatten`
@@ -16,7 +18,7 @@ import (
 // Python oracle by scripts/generate-flatten-corpus.py).
 //
 // The corpus pins the canonical FlattenedSystem field set of esm-libraries-spec
-// §4.7.5 step 4 for 19 shared fixtures, plus two documents flatten must REFUSE.
+// §4.7.5 step 4 for the shared fixtures, plus the documents flatten must REFUSE.
 // ORDER IS PART OF THE CONTRACT — a parameter vector is positional — so every
 // list here is compared as a SEQUENCE, never as a set. That is the property most
 // likely to differ silently: Go sorted every role list alphabetically until this
@@ -29,14 +31,18 @@ import (
 // kind (§5.5.3.1): the corpus records each one that way, so an expression
 // mismatch is a mismatch of the TREE and not of a printer.
 
+// flattenRefusal is one document the corpus says flatten must refuse.
+type flattenRefusal struct {
+	Fixture string   `json:"fixture"`
+	Error   string   `json:"error"`
+	Code    string   `json:"code"`
+	Names   []string `json:"names"`
+	Reason  string   `json:"reason"`
+}
+
 type flattenCorpus struct {
-	Cases    []flattenCase `json:"cases"`
-	Refusals []struct {
-		Fixture string `json:"fixture"`
-		Error   string `json:"error"`
-		Code    string `json:"code"`
-		Reason  string `json:"reason"`
-	} `json:"refusals"`
+	Cases    []flattenCase    `json:"cases"`
+	Refusals []flattenRefusal `json:"refusals"`
 }
 
 type flattenVarRecord struct {
@@ -417,6 +423,43 @@ func diffStrSeq(t *testing.T, field string, got, want []string) {
 	}
 }
 
+// TestEmittedDocumentKeepsTheScopesOfItsDefinitions checks esm-spec §9.6.4
+// rules 3 and 5: a definition rewritten in two scopes has two entries in the
+// emitted document, which loads to the same system and emits the same text.
+func TestEmittedDocumentKeepsTheScopesOfItsDefinitions(t *testing.T) {
+	root := flattenCorpusRoot(t)
+	seen := 0
+	for _, want := range loadFlattenCorpus(t).Cases {
+		// The emitter leaves a `{ref}` as it is.
+		if !strings.Contains(want.Fixture, "/subsystem_scope/") || strings.Contains(want.Fixture, "mounted") {
+			continue
+		}
+		seen++
+		t.Run(want.ID, func(t *testing.T) {
+			path := filepath.Join(root, "tests", filepath.FromSlash(want.Fixture))
+			base := filepath.Dir(path)
+			authored, err := os.ReadFile(path)
+			require.NoError(t, err)
+			emitted, err := EmitReferencePreserving(string(authored), base, nil)
+			require.NoError(t, err)
+			require.NotContains(t, emitted, mountedKey)
+			again, err := EmitReferencePreserving(emitted, base, nil)
+			require.NoError(t, err)
+			require.Equal(t, emitted, again)
+			systems := make([]string, 2)
+			for i, text := range []string{string(authored), emitted} {
+				file, err := LoadString(text, WithBasePath(base))
+				require.NoError(t, err)
+				flat, err := Flatten(file)
+				require.NoError(t, err)
+				systems[i] = showJSON(goFlattenCase(flat).Equations)
+			}
+			require.Equal(t, systems[0], systems[1])
+		})
+	}
+	require.NotZero(t, seen)
+}
+
 func TestFlattenConformance(t *testing.T) {
 	corpus := loadFlattenCorpus(t)
 	root := flattenCorpusRoot(t)
@@ -514,6 +557,7 @@ func TestFlattenConformance(t *testing.T) {
 				// The oracle's ExpressionTemplateError refusals happen at LOAD;
 				// Go raises the same named error there.
 				if refusal.Error == "ExpressionTemplateError" && isExpressionTemplateError(err) {
+					checkRefusalCode(t, refusal, err)
 					return
 				}
 				t.Fatalf("load %s: unexpected error %v (corpus expects a %s from flatten)",
@@ -528,14 +572,26 @@ func TestFlattenConformance(t *testing.T) {
 				t.Fatalf("%s: flatten refused with %T (%v), corpus expects a %s",
 					refusal.Fixture, err, err, refusal.Error)
 			}
-			if refusal.Code != "" {
-				var de DiagnosticError
-				if !errors.As(err, &de) || de.DiagnosticCode() != refusal.Code {
-					t.Fatalf("%s: flatten refused with %v, corpus pins the code %s",
-						refusal.Fixture, err, refusal.Code)
-				}
-			}
+			checkRefusalCode(t, refusal, err)
 		})
+	}
+}
+
+// checkRefusalCode checks that err carries the code the corpus pins, if any, and
+// that its message contains the pinned names.
+func checkRefusalCode(t *testing.T, refusal flattenRefusal, err error) {
+	t.Helper()
+	if refusal.Code == "" {
+		return
+	}
+	var de DiagnosticError
+	if !errors.As(err, &de) || de.DiagnosticCode() != refusal.Code {
+		t.Fatalf("%s: refused with %v, corpus pins the code %s", refusal.Fixture, err, refusal.Code)
+	}
+	for _, name := range refusal.Names {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v does not name %s", refusal.Fixture, err, name)
+		}
 	}
 }
 
@@ -666,7 +722,8 @@ func errorClassCode(name string) string {
 }
 
 func isExpressionTemplateError(err error) bool {
-	return strings.Contains(fmt.Sprintf("%T", err), "ExpressionTemplateError")
+	var templateError *ExpressionTemplateError
+	return errors.As(err, &templateError)
 }
 
 func normalizeShapes(m map[string][]int) map[string][]int {

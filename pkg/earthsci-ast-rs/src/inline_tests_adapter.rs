@@ -57,11 +57,14 @@ use crate::types::ModelTest;
 /// REFUSAL — a named exclusion only where the fixture's ledger admits it, never
 /// a wrong answer and never a silent skip. Anything else is an ordinary
 /// assertion failure. `array_shape_mismatch` is the build declining a document
-/// whose operand has no axis to align to (esm-spec §4.3.4).
-const REFUSAL_CODES: [&str; 6] = [
+/// whose operand has no axis to align to (esm-spec §4.3.4) or does not cover its
+/// declared shape (§6.3).
+const REFUSAL_CODES: [&str; 8] = [
     "array_shape_mismatch",
     "compiler_refused_rule",
     "compiler_unavailable",
+    "conflicting_derivative",
+    "repeated_output_index",
     "unevaluable_operator",
     "unlowered_operator",
     "unsupported_construct",

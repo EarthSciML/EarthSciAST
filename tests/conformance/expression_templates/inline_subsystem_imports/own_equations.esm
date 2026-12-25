@@ -1,0 +1,128 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "own_equations",
+    "description": "esm-spec \u00a79.7.2: an inline subsystem imports definitions for its own equations, at any depth, exactly as a component does. Sink binds N = 3 and renames `cells`, so `g` is 2 * F_in, `h` is 2 * F_in through the operator `twice` and `n` is 3 * F_in. Sink.Inner imports the same file with N = 4 under a prefix, so its `n` is 4 * a. Both index sets join the document's registry."
+  },
+  "models": {
+    "Asm": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Sink": {
+          "variables": {
+            "F_in": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "g": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "h": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "n": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "operator_imports": [
+            {
+              "ref": "./components/scaling.esm",
+              "bindings": {
+                "N": 3
+              },
+              "rename": {
+                "cells": "sink_cells"
+              }
+            }
+          ],
+          "equations": [
+            {
+              "lhs": "g",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "scale_by",
+                "bindings": {
+                  "x": "F_in",
+                  "c": 2.0
+                }
+              }
+            },
+            {
+              "lhs": "h",
+              "rhs": {
+                "op": "twice",
+                "args": [
+                  "F_in"
+                ]
+              }
+            },
+            {
+              "lhs": "n",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "times_n",
+                "bindings": {
+                  "x": "F_in"
+                }
+              }
+            }
+          ],
+          "subsystems": {
+            "Inner": {
+              "variables": {
+                "a": {
+                  "type": "parameter",
+                  "units": "1",
+                  "default": 5.0
+                },
+                "n": {
+                  "type": "unknown",
+                  "units": "1"
+                }
+              },
+              "operator_imports": [
+                {
+                  "ref": "./components/scaling.esm",
+                  "bindings": {
+                    "N": 4
+                  },
+                  "prefix": "inner"
+                }
+              ],
+              "equations": [
+                {
+                  "lhs": "n",
+                  "rhs": {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "inner.times_n",
+                    "bindings": {
+                      "x": "a"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

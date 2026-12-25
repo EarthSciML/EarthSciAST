@@ -117,7 +117,7 @@ _symbolic_update_refusal(name::AbstractString, kind::AbstractString) = TreeWalkE
 # `expression` rule; `nothing` when there is none. Sorted by name, so the
 # refusal names the same parameter on every run.
 function _first_symbolic_update(vars::AbstractDict)
-    for name in sort!(collect(String, keys(vars)))
+    for name in _str_keys(vars)
         v = vars[name]
         v isa ModelVariable && v.type == ParameterVariable || continue
         for rule in _update_rules(v)
@@ -238,8 +238,7 @@ end
 # build the caller asked for.
 function _data_feed_is_bound(name::AbstractString, bindings)
     for d in bindings
-        for k in keys(d)
-            ks = String(k)
+        for ks in _key_names(d)
             (ks == name || endswith(name, "." * ks) || endswith(ks, "." * name)) &&
                 return true
         end

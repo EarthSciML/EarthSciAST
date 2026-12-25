@@ -1,0 +1,48 @@
+{
+    "fixture": "observed_called_index_lhs",
+    "assertions": [
+        {
+            "test_id": "observed_called_index_lhs",
+            "reduce": null,
+            "actual": 6.0,
+            "assertion_idx": 1,
+            "variable": "wd"
+        },
+        {
+            "test_id": "observed_called_index_lhs",
+            "reduce": "mean",
+            "actual": 5.0,
+            "assertion_idx": 2,
+            "variable": "wd"
+        },
+        {
+            "test_id": "observed_called_index_lhs",
+            "reduce": null,
+            "actual": 11.999999999999996,
+            "assertion_idx": 3,
+            "variable": "wn"
+        },
+        {
+            "test_id": "observed_called_index_lhs",
+            "reduce": "max",
+            "actual": 23.999999999999993,
+            "assertion_idx": 4,
+            "variable": "wn"
+        },
+        {
+            "test_id": "observed_called_index_lhs",
+            "reduce": null,
+            "actual": 8.999999999999998,
+            "assertion_idx": 5,
+            "variable": "wn"
+        },
+        {
+            "test_id": "observed_called_index_lhs",
+            "reduce": null,
+            "actual": 7.999999999999998,
+            "assertion_idx": 6,
+            "variable": "u"
+        }
+    ],
+    "reference_binding": "julia"
+}

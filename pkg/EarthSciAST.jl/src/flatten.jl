@@ -770,7 +770,8 @@ the explicit initial conditions are returned as ordered `state => rhs` pairs,
 every other initialization equation is appended to `init` (esm-spec §11.4.3).
 `isobserved` names the observeds (`ic(y)` of one is never explicit); `sizes`
 the index-set sizes a `faq` right-hand side's cells are read with, for the
-per-cell conflict check.
+per-cell conflict check; `shape_of` an unknown's declared shape, whose axes the
+aggregations of its value are put on ([`_place_initial_value`](@ref)).
 
 §4.7.5 step 4 is normative that these entries are removed: an initial condition
 is a datum, not an equation of motion, so leaving it in `equations` makes that
@@ -783,7 +784,8 @@ FINAL, observable `equations` differs.
 """
 function _extract_field_ics!(
         pool::Vector{_FlatEq}, init::Vector{Equation} = Equation[];
-        isobserved = _no_observed, sizes::AbstractDict = Dict{String, Int}()
+        isobserved = _no_observed, sizes::AbstractDict = Dict{String, Int}(),
+        shape_of = _ -> nothing
     )
     ics = Pair{String, ASTExpr}[]
     remaining = _FlatEq[]
@@ -792,12 +794,13 @@ function _extract_field_ics!(
         if r.kind === :explicit
             # The entry leaves `equations` and its contributions together;
             # `field_ics` carries none.
-            push!(ics, r.target => r.oriented.rhs)
+            value = _place_initial_value(r.oriented.rhs, r.target, shape_of(r.target), sizes)
+            push!(ics, r.target => value)
         elseif r.kind === :system
             # Every other initialization equation (esm-spec §11.4.3), `ic(y) ~ e`
             # of an observed `y` included, leaves `equations` for
             # `initialization_equations` (esm-libraries-spec §4.7.5).
-            push!(init, fe.eq)
+            push!(init, _place_solved_form(fe.eq, r, shape_of, sizes))
         else
             push!(remaining, fe)
         end
@@ -1067,7 +1070,8 @@ left-hand sides write it as one equation (Q-149), provided their regions cover
 its index space exactly once ([`_region_cover_refusal`](@ref)); a gap, an
 overlap or an element written outside a declared space is refused under the
 same code. A left-hand side whose region cannot be analysed leaves that
-unknown's cover unchecked.
+unknown's cover unchecked. Last, a right-hand side that does not cover its
+unknown's declared shape is refused ([`_shape_cover_refusal`](@ref)).
 """
 function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
     unknown_vars = merge(flat.state_variables, flat.observed_variables)
@@ -1122,7 +1126,7 @@ function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
             ERROR_CODES.EQUATION_COUNT_MISMATCH, "[equation_count_mismatch] $msg"
         )
     end
-    return nothing
+    return _shape_cover_refusal(flat)
 end
 
 """
@@ -1332,15 +1336,17 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
     st = FlattenState(file, template_registry)
     ct = file.component_templates
     if file.models !== nothing
+        dotted = _DottedTargets(file.models)
         for (name, model) in file.models
             push!(st.components, name)
             _collect_model!(
                 st, model, name;
-                tpl_added = get(tpl_added, name, nothing),
                 tpl_rename = get(template_rename, name, nothing),
-                tpl_captures = template_captures(
-                    ct === nothing ? nothing : get(ct, "models.$(name)", nothing)
-                )
+                refs = _ComponentTemplates(
+                    ct === nothing ? nothing : get(ct, "models.$(name)", nothing),
+                    get(tpl_added, name, nothing)
+                ),
+                dotted = dotted
             )
         end
     end
@@ -1349,10 +1355,10 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
             push!(st.components, name)
             _collect_reaction_system!(
                 st, rsys, name;
-                tpl_added = get(tpl_added, name, nothing),
                 tpl_rename = get(template_rename, name, nothing),
-                tpl_captures = template_captures(
-                    ct === nothing ? nothing : get(ct, "reaction_systems.$(name)", nothing)
+                refs = _ComponentTemplates(
+                    ct === nothing ? nothing : get(ct, "reaction_systems.$(name)", nothing),
+                    get(tpl_added, name, nothing)
                 )
             )
         end
@@ -1446,7 +1452,8 @@ function _apply_coupling!(st::FlattenState)
             st.merged_renames,
             _apply_operator_compose!(
                 st.equations, entry, st.states, st.observeds;
-                renames = st.merged_renames, components = st.components
+                renames = st.merged_renames, components = st.components,
+                index_sets = file.index_sets, registry = st.template_registry
             )
         )
     end
@@ -1494,7 +1501,7 @@ function _apply_coupling!(st::FlattenState)
         resolved = _retarget_pending_entry(entry, st.merged_renames)
         rewrite = _apply_variable_map!(
             st.equations, st.params, resolved;
-            observeds = st.observeds, index = k - 1, shapeless = shapeless,
+            observeds = st.observeds, index = k - 1, components = st.components, shapeless = shapeless,
             replaced = replaced, independent = independent
         )
         rewrite === nothing && continue
@@ -1502,6 +1509,12 @@ function _apply_coupling!(st::FlattenState)
         # replacement the equations took (esm-libraries-spec §4.7.5).
         _map_flat_sites!(rewrite, st)
     end
+    # A `couple` replacement and an expression transform append an observed to
+    # the table; it belongs at the end of its component's (§4.7.5 step 4).
+    rank = Dict{String, Int}(c => k for (k, c) in enumerate(st.components))
+    component(name) = rank[_component_root(name)]
+    issorted(keys(st.observeds); by = component) ||
+        (st.observeds = OrderedDict(sort!(collect(st.observeds); by = component ∘ first, alg = MergeSort)))
     return st
 end
 
@@ -1623,7 +1636,8 @@ function _finish_flatten(st::FlattenState, pointwise)
     # last, so every pass above saw the list it always did.
     st.field_ics = _extract_field_ics!(
         st.equations, st.init_equations;
-        isobserved = n -> haskey(st.observeds, n), sizes = _index_set_sizes(st.index_sets)
+        isobserved = n -> haskey(st.observeds, n), sizes = _index_set_sizes(st.index_sets),
+        shape_of = n -> (v = get(st.states, n, get(st.observeds, n, nothing)); v === nothing ? nothing : v.shape)
     )
     # A scaled angle argument of `sin`/`cos`/`tan` to radians (esm-spec §4.8.3).
     _normalize_angle_arguments!(st)

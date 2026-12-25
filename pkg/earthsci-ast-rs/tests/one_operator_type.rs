@@ -144,6 +144,11 @@ fn expanded_goldens_structurally() {
 fn load_errors_by_code() {
     for (dir, fix, errf) in [
         ("operator_arity_mismatch", "fixture.esm", "error.json"),
+        (
+            "operator_arity_mismatch",
+            "body_used_in_subsystem.esm",
+            "error.json",
+        ),
         ("operator_defines_core_op", "fixture.esm", "error.json"),
         (
             "operator_defines_core_op",
@@ -165,6 +170,35 @@ fn load_errors_by_code() {
     }
     earthsci_ast::load_path(oot("operator_defines_core_op").join("compound_rule_exempt.esm"))
         .expect("a compound rule rooted at a core op defines no callable name");
+}
+
+/// A loop may not capture a variable that the body of a called definition reads
+/// (esm-spec §9.6.3 constraint 5, "Captured names").
+#[test]
+fn a_loop_may_not_capture_a_variable_a_called_body_reads() {
+    let dir = oot("captured_free_name");
+    let want = read_json(&dir.join("expected.json"));
+    let code = want["code"].as_str().expect("code");
+    let names = |key: &str| -> Vec<String> {
+        serde_json::from_value(want[key].clone()).expect("a list of names")
+    };
+    for name in names("load_refuses") {
+        let err = earthsci_ast::load_path(dir.join(&name)).expect_err(&name);
+        assert_eq!(err.code(), Some(code), "{name}: {err}");
+        let text = std::fs::read_to_string(dir.join(&name)).expect("read");
+        let report = earthsci_ast::validate_text(&text, Some(&dir));
+        assert!(!report.is_valid, "{name}");
+        assert!(format!("{report:?}").contains(code), "{name}: {report:?}");
+    }
+    for name in names("flatten_refuses") {
+        let file = earthsci_ast::load_path(dir.join(&name)).expect(&name);
+        let err = earthsci_ast::flatten(&file).expect_err(&name);
+        assert!(err.to_string().contains(code), "{name}: {err}");
+    }
+    for name in names("valid") {
+        let file = earthsci_ast::load_path(dir.join(&name)).expect(&name);
+        earthsci_ast::flatten(&file).expect(&name);
+    }
 }
 
 /// The reservation message names the definition and the core operator.

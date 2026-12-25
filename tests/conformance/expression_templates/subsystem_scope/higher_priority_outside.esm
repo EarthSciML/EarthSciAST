@@ -1,0 +1,159 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "higher_priority_outside",
+    "description": "esm-spec \u00a79.6.3 constraint 2: `priority` is compared before distance. The enclosing model's rule has priority 1, so it fires in the subsystem S too, whether S's own rule has the same name (`r`, for `sin`) or not (`s_rule`, for `cos`): u is 2 * F + 3 * F in both."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "sin",
+                "args": [
+                  "F"
+                ]
+              },
+              {
+                "op": "cos",
+                "args": [
+                  "F"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "r": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "sin",
+            "args": [
+              "x"
+            ]
+          },
+          "priority": 1,
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        },
+        "a_rule": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "cos",
+            "args": [
+              "x"
+            ]
+          },
+          "priority": 1,
+          "body": {
+            "op": "*",
+            "args": [
+              3,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "+",
+                "args": [
+                  {
+                    "op": "sin",
+                    "args": [
+                      "F"
+                    ]
+                  },
+                  {
+                    "op": "cos",
+                    "args": [
+                      "F"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "r": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "sin",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            },
+            "s_rule": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "cos",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  7,
+                  "x"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

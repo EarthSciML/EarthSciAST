@@ -207,7 +207,7 @@ function _find_direct_emit_error(e, depth::Int = 0)
     e isa DirectEmitError && return e
     depth > 16 && return nothing
     for f in (:error, :ex, :exception, :task, :captured, :result)
-        if hasproperty(e, f)
+        if _has_property(e, f)
             inner = getproperty(e, f)
             inner === e && continue
             r = _find_direct_emit_error(inner, depth + 1)

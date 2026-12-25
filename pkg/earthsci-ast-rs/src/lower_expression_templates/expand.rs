@@ -135,7 +135,7 @@ impl Drop for MarkTemplateOrigins {
     }
 }
 
-/// How many template-origin marks (and [`FIXED_UNITS_KEY`] fields) this
+/// How many template-origin marks (and [`FIXED_UNITS_KEY`] and [`MOUNTED_KEY`] fields) this
 /// thread has placed so far.
 pub(crate) fn template_origins_placed() -> u64 {
     MARKS_PLACED.with(std::cell::Cell::get)
@@ -214,6 +214,36 @@ fn is_kept_fixed_units(v: &Value) -> bool {
         .is_some_and(|s| s == template_origin_nonce())
 }
 
+/// The private JSON key a component mounted from a file carries, beside the
+/// `operators` block its registry left there, until the component that mounts it
+/// is lowered. Its value is [`template_origin_nonce`], as for the other marks.
+pub(super) const MOUNTED_KEY: &str = "__esm_mounted";
+
+/// The value of [`MOUNTED_KEY`]. Counts as a mark ([`template_origins_placed`]).
+pub(super) fn mounted_mark() -> Value {
+    MARKS_PLACED.with(|c| c.set(c.get() + 1));
+    Value::String(template_origin_nonce().to_string())
+}
+
+/// Whether `v` is a [`MOUNTED_KEY`] value this process wrote.
+pub(super) fn is_mounted_mark(v: &Value) -> bool {
+    v.as_str() == Some(template_origin_nonce())
+}
+
+/// `value` with every [`MOUNTED_KEY`] this process wrote removed.
+pub(crate) fn strip_mounted_marks(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.get(MOUNTED_KEY).is_some_and(is_mounted_mark) {
+                map.shift_remove(MOUNTED_KEY);
+            }
+            map.values_mut().for_each(strip_mounted_marks);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_mounted_marks),
+        _ => {}
+    }
+}
+
 /// The fixed unit expression a materialized rule kept ([`FIXED_UNITS_KEY`]),
 /// read off a registry entry in its wire form: what
 /// [`crate::operator_refs::Definition::fixed_units`] reads for a rule a firing
@@ -256,6 +286,9 @@ pub(crate) fn strip_template_origins(value: &mut Value) {
             }
             if map.get(FIXED_UNITS_KEY).is_some_and(is_kept_fixed_units) {
                 map.shift_remove(FIXED_UNITS_KEY);
+            }
+            if map.get(MOUNTED_KEY).is_some_and(is_mounted_mark) {
+                map.shift_remove(MOUNTED_KEY);
             }
             map.values_mut().for_each(strip_template_origins);
         }

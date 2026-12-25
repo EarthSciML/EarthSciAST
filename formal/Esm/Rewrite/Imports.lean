@@ -253,7 +253,9 @@ private def rewriteAxis (mapping : Mapping) (axis : Json) : StateM Names Json :=
     return (key, value)
   return .obj changed
 
-private def inferredOperator (name : String) (decl : Json) : String :=
+/-- The operator a definition without `defines` defines (§9.6.12): the one its pattern
+writes, unless that is a core operator, or else its name. -/
+def inferredOperator (name : String) (decl : Json) : String :=
   ((get decl "match" >>= fun pattern => get pattern "op" >>= string?).filter
     (fun op => !Document.Notation.coreOpNames.contains op)).getD name
 
@@ -289,6 +291,14 @@ def renameExpressionAxes (renames : Renames) (expression : Json) : Json :=
 /-- Axis renaming of a definition retains its key and binding names. -/
 def renameDefinitionAxes (renames : Renames) (name : String) (declaration : Json) : Json :=
   ((rewriteDefinition {axes := renames} name name declaration).run {}).1
+
+/-- Rename definitions and the references their bodies make to one another. Each
+keeps the operator it defines. -/
+def renameDefinitions (renames : Renames) (definitions : Entries) : Entries :=
+  let mapping : Mapping := {definitions := renames}
+  definitions.map fun (name, declaration) =>
+    let target := renamed renames name
+    (target, ((rewriteDefinition mapping name target declaration).run {}).1)
 
 /-- Rename a declaration's axis references while preserving keyed factor names. -/
 def renameAxisDeclaration (renames : Renames) (declaration : Json) : Json :=

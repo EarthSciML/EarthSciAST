@@ -189,7 +189,7 @@ function _compile_keyword(schema, k::String, v, seen)
             props = Dict{String, _SchemaNode}(String(p) => sub(s) for (p, s) in v)
         )
     elseif k == "patternProperties" && v isa AbstractDict
-        pats = collect(pairs(v))
+        pats = _dict_entries(v)
         return _SchemaKeyword(
             _KW_PATTERN_PROPERTIES, k, v;
             subs = Union{Nothing, _SchemaNode}[sub(s) for (_, s) in pats],
@@ -206,7 +206,7 @@ function _compile_keyword(schema, k::String, v, seen)
             props = props isa AbstractDict ?
                 Dict{String, _SchemaNode}(String(p) => sub(s) for (p, s) in props) :
                 Dict{String, _SchemaNode}(),
-            patterns = pprops isa AbstractDict ? String[String(p) for p in keys(pprops)] : String[]
+            patterns = pprops isa AbstractDict ? _key_names(pprops) : String[]
         )
     elseif k == "propertyNames"
         return _SchemaKeyword(_KW_PROPERTY_NAMES, k, v; sub = sub(v))
@@ -333,12 +333,12 @@ function _schema_walk_keyword!(sink::_SchemaSink, x, node::_SchemaNode, kw::_Sch
         return ok
     elseif kind == _KW_NO_ADDITIONAL_PROPERTIES
         x isa AbstractDict || return true
-        _anyof(xk -> _is_additional(kw, xk), keys(x)) || return true
+        _anyof(((xk, _),) -> _is_additional(kw, xk), x) || return true
         return _walk_fail!(sink, path, "additionalProperties")
     elseif kind == _KW_PROPERTY_NAMES
         x isa AbstractDict || return true
         sub = kw.sub::_SchemaNode
-        _allof(xk -> _schema_matches(xk, sub, root), keys(x)) && return true
+        _allof(((xk, _),) -> _schema_matches(xk, sub, root), x) && return true
         return _walk_fail!(sink, path, "propertyNames")
     elseif kind == _KW_ITEMS
         x isa AbstractVector || return true

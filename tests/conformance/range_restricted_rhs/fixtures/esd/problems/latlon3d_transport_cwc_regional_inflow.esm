@@ -1002,12 +1002,15 @@
           "rhs": {
             "op": "faq",
             "output_idx": [
-              "gl",
-              "gl"
+              "ga",
+              "gb"
             ],
             "args": [],
             "ranges": {
-              "gl": {
+              "ga": {
+                "from": "lat"
+              },
+              "gb": {
                 "from": "lev"
               }
             },
@@ -1019,12 +1022,15 @@
           "rhs": {
             "op": "faq",
             "output_idx": [
-              "gl",
-              "gl"
+              "ga",
+              "gb"
             ],
             "args": [],
             "ranges": {
-              "gl": {
+              "ga": {
+                "from": "lat"
+              },
+              "gb": {
                 "from": "lev"
               }
             },
@@ -1036,12 +1042,15 @@
           "rhs": {
             "op": "faq",
             "output_idx": [
-              "gl",
-              "gl"
+              "ga",
+              "gb"
             ],
             "args": [],
             "ranges": {
-              "gl": {
+              "ga": {
+                "from": "lon"
+              },
+              "gb": {
                 "from": "lev"
               }
             },
@@ -1053,12 +1062,15 @@
           "rhs": {
             "op": "faq",
             "output_idx": [
-              "gl",
-              "gl"
+              "ga",
+              "gb"
             ],
             "args": [],
             "ranges": {
-              "gl": {
+              "ga": {
+                "from": "lon"
+              },
+              "gb": {
                 "from": "lev"
               }
             },

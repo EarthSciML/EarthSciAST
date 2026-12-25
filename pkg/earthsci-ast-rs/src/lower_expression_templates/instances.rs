@@ -143,10 +143,15 @@ pub(super) fn shape_entry(shape: &[String]) -> String {
     out
 }
 
-/// Fields whose value is an Expression (an operand position): a parameter
-/// string there is an operand; anywhere else it is structural.
-const OPERAND_FIELDS: [&str; 5] = ["expr", "filter", "key", "lower", "upper"];
-const OPERAND_LIST_FIELDS: [&str; 2] = ["args", "values"];
+/// The fields of an operator node that hold an expression, or a list of them: a
+/// parameter there is an operand; anywhere else it is structural.
+const OPERAND_FIELDS: [&str; 7] = ["args", "values", "expr", "filter", "key", "lower", "upper"];
+
+/// Whether `field` of the node `fields` is an operand position (esm-spec §9.6.4
+/// rule 3). The `args` of an `enum` op name an enum and its member.
+pub(super) fn is_operand_field(fields: &[(String, Sv)], field: &str) -> bool {
+    OPERAND_FIELDS.contains(&field) && !(field == "args" && obj_op(fields) == Some("enum"))
+}
 
 /// The parameters `p` of a template that occur in a structural position of
 /// `x` (esm-spec §9.6.4 rule 3): anywhere but an operand position — a scalar
@@ -178,12 +183,8 @@ fn structural_walk(out: &mut HashSet<String>, x: &SNode, p: &HashSet<String>, op
                     for (_, bv) in b {
                         structural_walk(out, bv, p, true);
                     }
-                } else if (OPERAND_LIST_FIELDS.contains(&k) && op != "enum")
-                    || OPERAND_FIELDS.contains(&k)
-                {
-                    structural_walk(out, v, p, true);
                 } else {
-                    structural_walk(out, v, p, false);
+                    structural_walk(out, v, p, is_operand_field(fields, k));
                 }
             }
         }
@@ -219,41 +220,33 @@ pub(super) fn collect_apply_nodes(node: &Sv, out: &mut Vec<Sv>, seen: &mut PtrSe
     }
 }
 
-/// The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`,
-/// with the literal a structural position reads (if any): inside a body
-/// (`bv`), a binding that is one of the body's own parameters forwards the
-/// enclosing instance's entry; a structural parameter takes the literal bound
-/// (`"L"` + canonical bytes); otherwise the kind — `"V"` + shape for a bare
-/// variable with a declared shape, `"V"` for one without, `"N"` for a number or
-/// boolean literal, `"E"` for any other expression. Mirrors `_instance_entry`.
+/// What an instance binds to one parameter (esm-spec §9.6.4 rule 3), given the
+/// binding `v`: its kind — `"V"` + shape for a bare variable with a declared
+/// shape, `"V"` for one without and for a loop index (a name in `bound`, esm-spec
+/// §4.3 "Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
+/// expression — and the literal a structural position of the body reads, if
+/// any. Inside a body (`bv`), a binding that is one of the body's own parameters
+/// forwards the enclosing instance's. Mirrors `_instance_entry`.
 fn instance_entry(
     v: &Sv,
     structural: bool,
-    l: &Lowering,
+    shapes: &super::rewrite::ShapeEnv,
     bv: Option<&BodyView>,
+    bound: &LoopSymbols,
 ) -> (String, Option<Sv>) {
-    if let (SNode::Str(s), Some(view)) = (&**v, bv)
-        && view.params.contains(s)
-    {
-        return (
-            view.entries.get(s).cloned().unwrap_or_default(),
-            view.lit.get(s).cloned(),
-        );
-    }
-    if structural {
-        return match &**v {
-            SNode::Str(_) | SNode::Num(_) | SNode::Bool(_) => {
-                (format!("L{}", canonical_compact(v)), Some(v.clone()))
-            }
-            _ => ("E".to_string(), None),
-        };
-    }
+    let lit = structural.then(|| v.clone());
     match &**v {
-        SNode::Str(s) => match l.shape_env().get(s) {
-            Some(shape) => (shape_entry(shape), None),
-            None => ("V".to_string(), None),
-        },
-        SNode::Num(_) | SNode::Bool(_) => ("N".to_string(), None),
+        SNode::Str(s) => {
+            let view = bv.filter(|view| view.params.contains(s));
+            let kind = match view {
+                _ if bound.contains(s) => None,
+                Some(view) => view.kinds.get(s).cloned(),
+                None => shapes.get(s).map(|shape| shape_entry(shape)),
+            };
+            let lit = view.map_or(lit, |view| view.lit.get(s).cloned());
+            (kind.unwrap_or_else(|| "V".to_string()), lit)
+        }
+        SNode::Num(_) | SNode::Bool(_) => ("N".to_string(), lit),
         _ => ("E".to_string(), None),
     }
 }
@@ -264,12 +257,14 @@ fn instance_entry(
 /// its height — the deepest rewrite depth below the reference that names it
 /// (own passes, or a written reference's pass plus the height of the instance
 /// it names).
-struct InstanceResult {
-    name: String,
-    body: Sv,
+pub(super) struct InstanceResult {
+    pub(super) name: String,
+    pub(super) body: Sv,
     refs: PtrMemo<String>,
     ref_keys: Vec<String>,
     height: usize,
+    /// Where the body was rewritten.
+    pub(super) place: Rc<super::rewrite::Place>,
 }
 
 #[derive(Default)]
@@ -278,6 +273,8 @@ struct Rule3State {
     active: Vec<String>,
     structural: HashMap<String, HashSet<String>>,
     order: Vec<String>,
+    /// The entries used where definitions their owner does not have apply.
+    away: HashSet<String>,
 }
 
 /// The structural parameters of template `name`, plus each parameter
@@ -338,12 +335,13 @@ fn nonterminating(scope: &str, msg: String) -> ExpressionTemplateError {
 /// instance. A reference the author wrote must name a match-less template
 /// (§9.6.2); one a firing wrote (it has a depth) names its rule. `bv` is the
 /// enclosing body's view when `n` sits in a template body, `None` at a call
-/// site. Mirrors `_ref_instance!`.
+/// site, and `bound` the loop symbols in scope at `n`. Mirrors `_ref_instance!`.
 fn ref_instance(
     st: &mut Rule3State,
     l: &Lowering,
     n: &Sv,
     bv: Option<&BodyView>,
+    bound: &LoopSymbols,
     scope: &str,
 ) -> Result<String, ExpressionTemplateError> {
     let SNode::Obj(fields) = &**n else {
@@ -353,17 +351,18 @@ fn ref_instance(
     let (name, decl, b) = resolve_apply_site(fields, &l.named, scope, !written)?;
     let params = decl_params(&decl);
     let structural = template_structural(st, l, &name, &decl);
-    let mut entries = Vec::with_capacity(params.len());
+    let mut kinds = HashMap::new();
     let mut lits = HashMap::new();
+    let shapes = l.place().shapes.clone();
     for p in &params {
         let v = binds_get(&b, p).expect("bindings cover params");
-        let (e, lit) = instance_entry(v, structural.contains(p), l, bv);
-        entries.push(e);
+        let (kind, lit) = instance_entry(v, structural.contains(p), &shapes, bv, bound);
+        kinds.insert(p.clone(), kind);
         if let Some(lit) = lit {
             lits.insert(p.clone(), lit);
         }
     }
-    instance(st, l, &name, &decl, &params, entries, lits)
+    instance(st, l, &name, &decl, &params, kinds, lits)
 }
 
 fn instance(
@@ -372,13 +371,23 @@ fn instance(
     name: &str,
     decl: &Sv,
     params: &[String],
-    entries: Vec<String>,
+    kinds: HashMap<String, String>,
     lits: HashMap<String, Sv>,
 ) -> Result<String, ExpressionTemplateError> {
-    let mut key = name.to_string();
-    for e in &entries {
+    // Two places can read one entry's body with different definitions, or
+    // different declarations.
+    let (place, owner) = l.body_place(name);
+    if place.definitions != owner {
+        st.away.insert(name.to_string());
+    }
+    let mut key = format!("{name}\x1f{}\x1f{}", place.definitions, place.declarations);
+    for p in params {
         key.push('\x1f');
-        key.push_str(e);
+        if let Some(lit) = lits.get(p) {
+            key.push('L');
+            key.push_str(&canonical_compact(lit));
+        }
+        key.push_str(&kinds[p]);
     }
     if st.done.contains_key(&key) {
         return Ok(key);
@@ -397,7 +406,7 @@ fn instance(
     let view = BodyView {
         params: params.iter().cloned().collect(),
         lit: lits,
-        entries: params.iter().cloned().zip(entries).collect(),
+        kinds,
     };
     let body = lower_body_enums(
         &decl_body(decl),
@@ -406,18 +415,19 @@ fn instance(
         &mut PtrMemo::default(),
     )?;
     let body = instance_partial(&body, &view, &mut PtrMemo::default());
-    // A body's calls resolve in the scope of the definition's owners
-    // (esm-spec §4.7, §9.6.12).
-    let (rewritten, passes) = l.with_call_scope(l.owner_scope(name), || {
+    let (rewritten, passes) = l.with_place(place.clone(), || {
         rewrite_to_fixpoint(&body, l, &tscope, Some(&view))
     })?;
     let mut refs = PtrMemo::default();
     let mut ref_keys = Vec::new();
     let mut height = passes;
     let mut applies = Vec::new();
+    let scopes = l.loop_scopes(&rewritten, Some(&view));
     collect_apply_nodes(&rewritten, &mut applies, &mut PtrSet::default());
     for n in applies {
-        let ck = ref_instance(st, l, &n, Some(&view), &tscope)?;
+        let ck = l.with_place(place.clone(), || {
+            ref_instance(st, l, &n, Some(&view), scopes.at(&n), &tscope)
+        })?;
         let child_height = st.done[&ck].height;
         height = height.max(l.depth_of(&n).unwrap_or(0) + child_height);
         refs.insert(&n, ck.clone());
@@ -441,6 +451,7 @@ fn instance(
             refs,
             ref_keys,
             height,
+            place,
         },
     );
     st.order.push(key.clone());
@@ -778,7 +789,8 @@ fn rule3_multi(
 /// The reached match-less templates whose authored body stays reachable from
 /// a registry entry that rule 3 does not rewrite under its own name (esm-spec
 /// §9.6.4 rule 3): a match-less entry no reference reaches, one whose
-/// instances took variants, and, transitively, any reached template such an
+/// instances took variants, one used where definitions its owner does not have
+/// apply, and, transitively, any reached template such an
 /// entry references. Such a template keeps its authored body; a single
 /// rewritten body is registered as `<name>.variant1` instead. Mirrors
 /// `_rule3_exposed`.
@@ -821,7 +833,8 @@ fn rule3_exposed(
                 .filter(|t| matchless(t)),
         );
     }
-    let mut visible = HashSet::new();
+    let mut visible: HashSet<String> = st.away.iter().filter(|t| matchless(t)).cloned().collect();
+    stack.extend(visible.iter().cloned());
     while let Some(n) = stack.pop() {
         for r in refs_of(&n) {
             if visible.insert(r.clone()) {
@@ -869,8 +882,11 @@ fn set_body(fields: &mut Vec<(String, Sv)>, body: Sv) {
     }
 }
 
+/// Registry entries to write into an `operators` block, in order.
+type RegistryUpdates = Vec<(String, Sv)>;
+
 /// Esm-spec §9.6.4 rule 3 for one component whose expression positions
-/// (`sites`: each a diagnostic scope and a tree, the coupling transforms it
+/// (`sites`: each a diagnostic scope, a subsystem path and a tree, the coupling transforms it
 /// receives included) have reached the §9.6.3 fixpoint: rewrite the body of
 /// every template instance their references reach, place each result (in
 /// place, or as `<name>.variant<k>`), re-point the references (in `sites`),
@@ -878,18 +894,22 @@ fn set_body(fields: &mut Vec<(String, Sv)>, body: Sv) {
 /// `priority`, and check the rewrite depth of every call site. Updates
 /// `l.named`, and returns the registry entries to write into the component's
 /// `expression_templates` block, in order (an existing name keeps its
-/// position, a new one is appended). Mirrors `_apply_rule3!`.
+/// position, a new one is appended), and the instances sorted by name. Mirrors
+/// `_apply_rule3!`.
 pub(super) fn apply_rule3(
     l: &mut Lowering,
-    sites: &mut [(String, Sv)],
-) -> Result<Vec<(String, Sv)>, ExpressionTemplateError> {
+    sites: &mut [(String, String, Sv)],
+) -> Result<(RegistryUpdates, Vec<InstanceResult>), ExpressionTemplateError> {
     let mut st = Rule3State::default();
     let mut site_refs: PtrMemo<String> = PtrMemo::default();
-    for (scope, tree) in sites.iter() {
+    for (scope, path, tree) in sites.iter() {
         let mut applies = Vec::new();
+        let scopes = l.loop_scopes(tree, None);
         collect_apply_nodes(tree, &mut applies, &mut PtrSet::default());
         for n in applies {
-            let key = ref_instance(&mut st, l, &n, None, scope)?;
+            let key = l.with_place(l.place_at(path), || {
+                ref_instance(&mut st, l, &n, None, scopes.at(&n), scope)
+            })?;
             let res = &st.done[&key];
             let d = l.depth_of(&n).unwrap_or(0) + res.height;
             if d > MAX_REWRITE_PASSES {
@@ -907,7 +927,7 @@ pub(super) fn apply_rule3(
         }
     }
     if st.order.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
 
     let mut by_template: indexmap::IndexMap<String, Vec<String>> = indexmap::IndexMap::new();
@@ -971,7 +991,6 @@ pub(super) fn apply_rule3(
                 set_body(&mut nd, bodies[first].clone());
                 let nd = Rc::new(SNode::Obj(nd));
                 l.named.insert(vn.clone(), nd.clone());
-                l.inherit_owners(&vn, &t);
                 updates.push((vn.clone(), nd));
                 names.insert(c.as_str(), vn);
             }
@@ -980,10 +999,12 @@ pub(super) fn apply_rule3(
             }
         }
     }
-    for (_, tree) in sites.iter_mut() {
+    for (_, _, tree) in sites.iter_mut() {
         *tree = repoint_refs(tree, &site_refs, &final_, &mut PtrMemo::default());
     }
-    Ok(updates)
+    let mut instances: Vec<InstanceResult> = st.done.into_values().collect();
+    instances.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((updates, instances))
 }
 
 #[cfg(test)]

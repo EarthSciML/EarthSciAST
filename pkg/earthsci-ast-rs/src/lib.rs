@@ -150,6 +150,7 @@ pub(crate) mod reference_resolution;
 pub(crate) mod region_cover;
 pub(crate) mod relational;
 pub(crate) mod serialize;
+pub(crate) mod shape_cover;
 pub(crate) mod solver;
 pub(crate) mod sources;
 pub(crate) mod stdlib;

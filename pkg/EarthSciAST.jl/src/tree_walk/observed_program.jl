@@ -115,10 +115,11 @@ end
 # Walked in that order directly: the first index of the REVERSED box varies
 # fastest, so each reversed multi-index read back to front is the next cell.
 function _row_major_cells(dims::AbstractVector{<:Integer})
-    n = length(dims)
-    out = Vector{Vector{Int}}(undef, prod(dims; init = 1))
+    n = length(dims)::Int
+    rdims = Int[dims[d] for d in n:-1:1]
+    out = Vector{Vector{Int}}(undef, prod(rdims; init = 1))
     k = 0
-    for I in CartesianIndices(Tuple(reverse(dims)))
+    for I in CartesianIndices(Tuple(rdims))
         c = Vector{Int}(undef, n)
         @inbounds for d in 1:n
             c[d] = I[n - d + 1]
@@ -432,7 +433,7 @@ function _run_observed_program(
     return lock(ctx.lock) do
         ue = zeros(T, prog.n_total)
         u === nothing || copyto!(ue, 1, u, 1, prog.n_states)
-        _fill_obs_levels!(prog.levels, ue, pp, t, T)
+        _dynamic(_fill_obs_levels!, prog.levels, ue, pp, t, T)
         prog.scalar === nothing ? ue[prog.out_slots] :
             T[_eval_node(prog.scalar, ue, pp, t)]
     end
