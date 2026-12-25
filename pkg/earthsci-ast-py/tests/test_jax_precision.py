@@ -494,6 +494,49 @@ def test_new_values_of_a_key_that_binary32_cannot_hold_are_refused(
     replace({"M.rate": inexact})
 
 
+@pytest.mark.parametrize("where", ["array", "scalar", "literal"])
+@pytest.mark.parametrize("by_document", [False, True])
+def test_a_key_of_a_kernel_alone_must_be_exact(jax: Any, where: str, by_document: bool) -> None:
+    """The document reads ``code`` as a number and the kernel compares it.
+    16777217 would become 16777216, and equal to ``other``."""
+    kind = {} if by_document else {"element_type": "Float32"}
+
+    def compile_with(value: float) -> Any:
+        variables = {"u": _unknown("x", default=1.0, **kind)}
+        equations = [(_d("u"), "code")]
+        if where == "literal":
+            variables["code"] = _unknown(**kind)
+            equations.append(("code", _op("const", value=value)))
+        else:
+            variables["code"] = {"type": "parameter", "default": value, **kind}
+            if where == "array":
+                variables["code"].update(shape=["x"], default=[value] * N)
+        document = _document(variables, equations, "Float32" if by_document else None)
+        test = _op("ifelse", _op("==", _op("+", "M.code", 1), 16777217), 1, 0)
+        problem = _problem(document)
+        # As a number it may be rounded.
+        esa.compile_kernels(problem, [{"name": "g", "outputs": [{"observed": "M.code"}]}])
+        return esa.compile_kernels(problem, [{"name": "g", "outputs": [{"expr": test}]}])["g"]
+
+    compile_with(5.0)
+    with pytest.raises(PrecisionError, match=r"'M\.code'.*16777217") as error:
+        compile_with(16777217.0)
+    assert error.value.code == "key_precision_insufficient"
+
+
+def test_an_input_that_only_a_kernel_uses_as_a_key_is_refused(jax: Any) -> None:
+    """Its data can be replaced later, when nothing would check it."""
+    shaped = {"type": "parameter", "shape": ["x"], "default": 1.0, "element_type": "Float32"}
+    variables = {"u": _unknown("x", default=1.0, element_type="Float32"), "code": shaped}
+    problem = _problem(
+        _document(variables, [(_d("u"), "code")], None), runtime_array_parameters=True
+    )
+    test = _op("ifelse", _op("==", "M.code", 1), 1, 0)
+    with pytest.raises(PrecisionError, match=r"kernel 'g' .*'M\.code'") as error:
+        esa.compile_kernels(problem, [{"name": "g", "outputs": [{"expr": test}]}])
+    assert error.value.code == "key_precision_insufficient"
+
+
 def _beyond(name: str) -> dict[str, Any]:
     """``name`` read at a subscript that passes 2**24 on its way to 1."""
     last = _op("min", _op("*", "j", 200000), 1)
