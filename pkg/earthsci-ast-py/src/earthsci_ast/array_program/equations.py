@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial, reduce
 from typing import TYPE_CHECKING
 
 # Imported for the operators they register.
@@ -17,16 +19,21 @@ from .names import StateLayout, order_live_observeds, state_blocks
 from .nodes import (
     Affine,
     ArrayProgram,
+    Assemble,
     AxisPosition,
     Box,
+    Gather,
     InputSignature,
+    IntegerValue,
     Output,
+    OutsideRange,
     Reshape,
+    RoundSubscript,
     Transpose,
     ValueId,
 )
 from .ranges import SteppedRange, resolve_range
-from .scope import Scope, as_affine
+from .scope import Scope, affine_bounds, as_affine, shift_affine
 from .targets import Target, plan_target
 from .verify import verify
 
@@ -64,10 +71,11 @@ def lower_system(
     evaluate_observeds(lowering, [name for name in live if name in fixed])
     for name in live:
         lowering.variable(name)
-    outputs: list[Output] = []
+    written: list[Output | _Scattered] = []
     for eq in equations:
         with lowering.rule_scope(rule_label(eq)):
-            outputs.append(_lower_derivative(lowering, eq))
+            written.append(_lower_derivative(lowering, eq))
+    outputs = _join_scattered(lowering, written)
     for name in options.observeds:
         value = lowering.variable(name)
         shape = lowering.builder.shape_of(value)
@@ -87,7 +95,37 @@ def lower_system(
     return program
 
 
-def _lower_derivative(lowering: Lowering, eq: FlattenedEquation) -> Output:
+@dataclass(frozen=True)
+class _Scattered:
+    """A derivative at cells that are not one block, in the state's whole shape."""
+
+    name: str
+    value: ValueId
+    #: Which cells the equation writes.
+    cells: ValueId
+
+
+def _join_scattered(lowering: Lowering, written: Sequence[Output | _Scattered]) -> list[Output]:
+    """One output per block. A state with cells written apart is written whole."""
+    builder = lowering.builder
+    scattered = {w.name for w in written if isinstance(w, _Scattered)}
+    outputs = [w for w in written if isinstance(w, Output) and w.name not in scattered]
+    for name in sorted(scattered):
+        shape = lowering.prepared.shapes[name]
+        blocks = tuple(
+            (w.box, w.value) for w in written if isinstance(w, Output) and w.name == name
+        )
+        value = builder.broadcast(builder.constant(0.0), shape)
+        if blocks:
+            value = builder.add(Assemble(shape, blocks))
+        for w in written:
+            if isinstance(w, _Scattered) and w.name == name:
+                value = builder.select(w.cells, w.value, value)
+        outputs.append(Output("derivative", name, value, tuple((0, n) for n in shape)))
+    return outputs
+
+
+def _lower_derivative(lowering: Lowering, eq: FlattenedEquation) -> Output | _Scattered:
     """One derivative equation: ``D(u)``, ``D(u[i, ...])`` at constant positions,
     or a ``faq`` over the latter."""
     lhs = eq.lhs
@@ -142,18 +180,20 @@ def _cell_values(lowering: Lowering, eq: FlattenedEquation, scope: Scope) -> Val
 
 def _place(
     lowering: Lowering, name: str, subscripts: list[Affine | None], value: ValueId, scope: Scope
-) -> Output:
+) -> Output | _Scattered:
     """``value``, over the scope's box, as the box of ``name`` that
     ``subscripts`` address."""
     shape = lowering.prepared.shapes.get(name, ())
     if len(subscripts) != len(shape):
         lowering.refuse(f"'{name}' has {len(shape)} axes and is written at {len(subscripts)}")
+    if any(form is not None and [c for _, c in form.terms] not in ([], [1]) for form in subscripts):
+        return _scatter(lowering, name, subscripts, value, scope)
     box: list[tuple[int, int]] = []
     source_axes: list[int] = []
     for axis, form in enumerate(subscripts):
         terms = form.terms if form is not None else ()
-        if form is None or len(terms) > 1 or any(c != 1 for _, c in terms):
-            lowering.refuse(f"it writes '{name}' at positions that are not one block")
+        if form is None:
+            lowering.refuse(f"it writes '{name}' at positions known only at run time")
         start = form.constant - 1
         count = 1
         for term, _ in terms:
@@ -172,3 +212,51 @@ def _place(
     if lowering.builder.shape_of(value) != extents:
         value = lowering.builder.add(Reshape(value, extents))
     return Output("derivative", name, value, filled)
+
+
+def _scatter(
+    lowering: Lowering, name: str, subscripts: list[Affine | None], value: ValueId, scope: Scope
+) -> _Scattered:
+    """``value``, over the scope's box, at evenly spaced cells of ``name``: each
+    cell of the state reads the position nearest to it, which writes the cell if
+    it addresses exactly that one."""
+    builder = lowering.builder
+    shape = lowering.prepared.shapes[name]
+    nearest: dict[int, Affine] = {}
+    hits: list[ValueId] = []
+    for axis, form in enumerate(subscripts):
+        if form is None or len(form.terms) > 1:
+            lowering.refuse(f"it writes '{name}' at positions that are not evenly spaced")
+        bounds = affine_bounds(form, scope.box)
+        if bounds is not None and (bounds[0] < 1 or bounds[1] > shape[axis]):
+            lowering.refuse(f"it writes '{name}' outside axis {axis + 1}")
+        cell = Affine.of(1, [(AxisPosition(axis), 1)])
+        addressed = Affine(form.constant)
+        for term, step in form.terms:
+            assert isinstance(term, AxisPosition)
+            distance = builder.position(shift_affine(cell, -form.constant), shape)
+            quotient = builder.binary("divide", distance, builder.constant(float(step)))
+            rounded = IntegerValue(builder.add(RoundSubscript(quotient)))
+            nearest[term.axis] = Affine.of(1, [(rounded, 1)])
+            addressed = Affine.of(form.constant + step, [(rounded, step)])
+        hits.append(
+            builder.compare(
+                "equal",
+                builder.position(addressed, shape, "int64"),
+                builder.position(cell, shape, "int64"),
+            )
+        )
+    axes = [
+        term.axis
+        for form in subscripts
+        if form
+        for term, _ in form.terms
+        if isinstance(term, AxisPosition)
+    ]
+    if sorted(axes) != list(range(len(scope.box))):
+        lowering.refuse(f"an axis of its left-hand side does not address '{name}' exactly once")
+    forms = tuple(nearest[axis] for axis in range(len(scope.box)))
+    inside = builder.unary("not", builder.add(OutsideRange(forms, scope.box, shape)))
+    cells = reduce(partial(builder.binary, "and"), hits, inside)
+    found = builder.add(Gather(value, forms, tuple("ghost" for _ in forms), shape))
+    return _Scattered(name, found, cells)
