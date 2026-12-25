@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 import earthsci_ast
-from earthsci_ast import classification, expr_walk, numpy_interpreter, parse, sharing
+from earthsci_ast import classification, expr_walk, numpy_interpreter, parse, sharing, shape_cover
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.parse import EsmDeprecationWarning
 from earthsci_ast.power_lowering import lower_flattened
@@ -161,6 +161,22 @@ def test_extents_are_compared_once_for_a_shared_operand(monkeypatch):
     assert message is not None and "extents [3]" in message
     assert classification.anonymous_extent_mismatch("u", [3], e, {}, {"+"}) is None
     assert len(asked) == 2 * 41
+
+
+def test_a_shared_operand_is_placed_once():
+    """An array operand reached along 2**40 paths is put on its target's axes
+    once, stays shared, and is compared with the declared extents once."""
+    inner = ExprNode(op="const", args=[], value=1.0)
+    e = ExprNode(op="faq", args=[], output_idx=[1], ranges={}, expr=inner)
+    for _ in range(40):
+        e = ExprNode(op="+", args=[e, e])
+    placed = shape_cover.place_in_frame(e, ["x"])
+    assert shape_cover.mismatch(placed, ["x"], shape_cover.WHOLE, {"x": 3}) is None
+    assert shape_cover.repeated_output_index(placed) is None
+    while placed.op == "+":
+        assert placed.args[0] is placed.args[1]
+        placed = placed.args[0]
+    assert placed.ranges == {"_x": {"from": "x"}}
 
 
 # --- the same Problem -------------------------------------------------------
