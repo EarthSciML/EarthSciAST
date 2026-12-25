@@ -1,7 +1,7 @@
 """Range-restricted right-hand sides in Python (CONFORMANCE_SPEC §5.50).
 
-Under ``compiler="jax"`` Python selects an operator, reports its halo and
-restricts it to a tile, and runs the cases of the suite that ask for these.
+Under ``compiler="jax"`` Python selects an operator, reports its halo and its element
+reads and restricts it to a tile, and runs the cases of the suite that ask for these.
 Under any other compiler every entry point of API_SPEC §5.8 "Range-restricted
 right-hand sides" raises ``compiler_unavailable``, naming the call.
 
@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from array_program_helpers import ALGEBRAIC
+from element_read_helpers import assert_reads_cover, listed, of_output, reach
 from public_program_helpers import assert_same_fields
 from tile_helpers import evaluated, global_fields, owned_cells, packed, reassembled, whole
 
@@ -97,8 +98,8 @@ def test_entry_point_raises_compiler_unavailable(prob, name, call):
 # The suite under `jax`
 # --------------------------------------------------------------------------- #
 
-#: The kinds that ask for a lane program or for the reads of single elements.
-OTHER_KINDS = {"lanes", "lanes_error", "element_reads", "element_reads_cost"}
+#: The kinds that ask for a lane program.
+OTHER_KINDS = {"lanes", "lanes_error"}
 
 
 @functools.cache
@@ -199,11 +200,43 @@ def _tile_error(op, case):
 
 
 def _halo_ok(op, case):
-    assert esa.halo(op, _decomposition(case["decomposition"])) == _halo_rows(case)
+    dec = _decomposition(case["decomposition"])
+    assert esa.halo(op, dec) == _halo_rows(case)
+    assert reach(op, esa.element_reads(op), dec) == _halo_rows(case)
 
 
 def _halo_error(op, case):
     _assert_refused(case, lambda: esa.halo(op, _decomposition(case["decomposition"])))
+
+
+def _element_reads(op, case):
+    reads = of_output(esa.element_reads(op), case["output"])
+    exact = []
+    for entry in case["cells"]:
+        found = listed(reads, case["sets"], entry["cell"])
+        exact += [elements.exact for elements in found.values()]
+        assert set(found) == set(entry["reads"])
+        for name, expected in entry["reads"].items():
+            if expected == "every":
+                assert found[name].at is None, name
+                continue
+            # A scalar has one element, at position 0.
+            index = np.array(expected, dtype=int).reshape(len(expected), -1) - 1
+            strides = np.cumprod([1, *reads.shapes[name][:-1]])[: index.shape[1]]
+            assert sorted(index @ strides) == list(found[name].at), name
+    assert all(exact) == case["exact"]
+
+
+def _element_reads_cost(prog, case):
+    """The work follows the lengths of the axes and not the number of cells."""
+    counts = []
+    for grid in case["grids"]:
+        sizes = json.dumps({name: grid[name] for name in ("NX", "NY")})
+        op = _selected(_whole_program(case["document"], sizes), case["selection"])
+        counts.append((esa.element_reads(op).evaluations, grid["work"]))
+    (first, unit), *_ = counts
+    assert first > 0
+    assert all(count * unit == first * work for count, work in counts)
 
 
 def _selection_sum(prog, case):
@@ -248,12 +281,14 @@ CHECKS = {
     "tile_error": _tile_error,
     "halo_ok": _halo_ok,
     "halo_error": _halo_error,
+    "element_reads": _element_reads,
 }
 #: The same, of the whole right-hand side.
 SELECTION_CHECKS = {
     "selection_sum": _selection_sum,
     "selection_error": _selection_error,
     "selection_ok": _selection_ok,
+    "element_reads_cost": _element_reads_cost,
 }
 
 
@@ -271,3 +306,22 @@ def test_case_under_jax(jax, case):
         SELECTION_CHECKS[case["kind"]](prog, case)
     else:
         CHECKS[case["kind"]](_selected(prog, case["selection"]), case)
+
+
+def _operators() -> list:
+    """Each operator that a case of the suite selects, once."""
+    found = {}
+    for case in CASES:
+        if "selection" in case and not case["kind"].startswith("selection"):
+            sizes = json.dumps(case.get("metaparameters") or {})
+            key = case["document"], sizes, json.dumps(case["selection"])
+            found.setdefault(key, pytest.param(*key, id=case["id"]))
+    return list(found.values())
+
+
+@pytest.mark.parametrize(("document", "sizes", "selection"), _operators())
+def test_no_element_outside_the_report_matters(jax, document, sizes, selection):
+    op = _selected(_whole_program(document, sizes), json.loads(selection))
+    # Two arms of a limiter both count as read, whichever is taken.
+    exact = document.endswith("element_reads.esm")
+    assert_reads_cover(op, exact_elements_matter=exact, trials=4 if exact else 1)
