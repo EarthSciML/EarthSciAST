@@ -898,6 +898,24 @@ function _cg_nest_contraction_loop(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node
     )
 end
 
+# The constant array `cg` and its flat buffer, as the emitted read of it names
+# them. A nest reads both into locals once ahead of its loops: an element of a
+# container is a reference the compiler checks at every read, and a read that
+# can throw inside the loop over the cells keeps that loop scalar. A unit whose
+# members have different arrays reads the member's own where it stands.
+_cg_const_array(ctx::_CGFunction, kc, cg) = nothing
+function _cg_const_array(ctx::_CGFunction, ::_CGScalarCtx, cg)
+    A = _cg_tabh!(ctx, cg)
+    key = (:flat, cg)
+    flat = get(ctx.nest.memo, key, nothing)
+    if flat === nothing
+        flat = _cg_name(ctx, "fl")
+        push!(ctx.nest.sink, :(local $flat = $A.flat))
+        ctx.nest.memo[key] = flat
+    end
+    return A, flat
+end
+
 # `_NK_CONST_GATHER`: evaluate the subscripts in dimension order, resolve each on
 # its own axis through the SAME `_const_gather_sub` the walker calls (so an
 # out-of-range subscript takes the array's declared boundary policy, including
@@ -921,8 +939,9 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
                 return :($(_ac_entry_local(ctx, pre, kc.entry))[$((kc.entry::_ACEntries).ev)])
         end
     end
-    cgv = _cg_name(ctx, "cga")
-    binds = Any[:($cgv = $(_cg_cga(ctx, kc, cg)))]
+    held = _cg_const_array(ctx, kc, cg)
+    cgv, flat = held === nothing ? (s = _cg_name(ctx, "cga"); (s, :($s.flat))) : held
+    binds = held === nothing ? Any[:($cgv = $(_cg_cga(ctx, kc, cg)))] : Any[]
     off = Any[1]
     for d in eachindex(children)
         sd = _cg_name(ctx, "cgs")
@@ -946,7 +965,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
     end
     return Expr(
         :let, Expr(:block, binds...),
-        Expr(:block, :($cgv.flat[$(_cg_foldl(ctx, :+, off))]))
+        Expr(:block, :($flat[$(_cg_foldl(ctx, :+, off))]))
     )
 end
 
@@ -1205,8 +1224,12 @@ function _cg_state_gather(ctx::_CGFunction, kc, nd::_Node)
             )
         end
     end
-    sgv = _cg_name(ctx, "sga")
+    # Slots that are one ascending run are computed: the array is not read. In a
+    # nest the slot table is read ahead of the loops, as a constant array is.
+    held = sg.run_base != 0 || kc isa _CGScalarCtx
+    sgv = sg.run_base != 0 ? :nothing : held ? _cg_tabh!(ctx, sg) : _cg_name(ctx, "sga")
     inner = _cg_state_gather_dim(ctx, kc, nd, sg, sgv, 1, Any[0])
+    held && return inner
     return Expr(
         :let, Expr(:block, :($sgv = $(_cg_tab!(ctx, sg)))),
         Expr(:block, inner)
@@ -1244,15 +1267,16 @@ function _cg_state_gather_dim(
     # in range: a region of its own (`_cg_lazy_operand`).
     sx = cs !== nothing ? nothing : d == 1 ? _cg_emit(ctx, kc, children[d]) :
         _cg_emit_region(ctx, kc, children[d])
-    cs === nothing && return Expr(
-        :let,
-        Expr(:block, :($sd = _runtime_sub($sx))),
-        Expr(:block, :(($lo <= $sd <= $hi) ? $nxt : zero(eltype(u))))
-    )
-    span = cs[2]
+    # A subscript whose every value is an integer on the axis
+    # (`_cg_int_span`: a fixed index, a counter's shift) needs neither the
+    # rounding nor the test, which both pass it unchanged. Left in, each such
+    # read is a branch in the loop over the cells.
+    span = cs === nothing ? _cg_int_span(kc, children[d]) : cs[2]
     inside = span !== nothing && sg.lo[d] <= span[1] && span[2] <= sg.hi[d]
+    inside && cs === nothing && _tally_cascade!(:state_gather_in_range)
+    sub = cs !== nothing ? cs[1] : span !== nothing ? :(unsafe_trunc(Int, $sx)) : :(_runtime_sub($sx))
     return Expr(
-        :let, Expr(:block, :($sd = $(cs[1]))),
+        :let, Expr(:block, :($sd = $sub)),
         Expr(:block, inside ? nxt : :(($lo <= $sd <= $hi) ? $nxt : zero(eltype(u))))
     )
 end

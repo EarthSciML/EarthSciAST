@@ -323,6 +323,60 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
         )
     end
 
+    # `out[c] = Σ_k W[k]·(Q[c,2] + Q[c,k]) + W[k]·Q[c,fix]`: a subscript that is
+    # the same integer in every cell. On its axis it is read without a range
+    # test (`:state_gather_in_range`); off it, the read keeps the test and gives
+    # the zero ghost.
+    @testset "a fixed subscript at $fix of an axis of 12" for fix in (4, 15)
+        NC, NK = 16, 12
+        ax(idxs, rngs, ex) = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[idxs...],
+            "ranges" => Dict(rngs), "expr" => ex
+        )
+        ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+        op(o, a...) = Dict("op" => o, "args" => Any[a...])
+        W = Dict("op" => "const", "args" => Any[], "value" => [0.1 * k + 1 / 3 for k in 1:NK])
+        qr = ["c" => Any[1, NC], "k" => Any[1, NK]]
+        ddt(x) = Dict("op" => "D", "args" => Any[x], "wrt" => "t")
+        term = op(
+            "+", op("*", ix(W, "k"), op("+", ix("Q", "c", 2), ix("Q", "c", "k"))),
+            op("*", ix(W, "k"), ix("Q", "c", fix))
+        )
+        agg = ax(["c"], ["c" => Any[1, NC], "k" => Any[NK, -1, 1]], term)
+        agg["semiring"] = "sum_product"
+        doc = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "ac_fixed"),
+            "models" => Dict(
+                "R" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "Q" => Dict("type" => "unknown", "shape" => Any["c", "k"]),
+                        "conc" => Dict("type" => "unknown", "shape" => Any["c"])
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => ax(["c", "k"], qr, ddt(ix("Q", "c", "k"))), "rhs" => ax(["c", "k"], qr, 0.0)),
+                        Dict("lhs" => _ac_lhs("conc", "c", NC), "rhs" => agg),
+                    ]
+                )
+            )
+        )
+        q(c, k) = sin(c + 10k)
+        ics = merge(
+            Dict{String, Any}("R.Q[$c,$k]" => q(c, k) for c in 1:NC, k in 1:NK),
+            Dict{String, Any}("R.conc[$c]" => 0.0 for c in 1:NC)
+        )
+        dn, vn, tn = _ac_du(doc, ics)
+        do_, vo, to = _ac_du(doc, ics; compiler = :interpreter)
+        @test _ac_fired(tn) == 1
+        @test _ac_fired(to) == 0
+        # `Q[c,2]`'s fixed subscript, and `Q[c,4]`'s; `Q[c,15]` is not in range.
+        @test _ac_tally(tn, :state_gather_in_range) == (fix <= NK ? 2 : 1)
+        @test _ac_outs(dn, vn, NC) == _ac_outs(do_, vo, NC)
+        w(k) = 0.1 * k + 1 / 3
+        ghost(c) = fix <= NK ? q(c, fix) : 0.0
+        @test _ac_outs(dn, vn, NC) ==
+            [foldl(+, [w(k) * (q(c, 2) + q(c, k)) + w(k) * ghost(c) for k in NK:-1:1]; init = 0.0) for c in 1:NC]
+    end
+
     @testset "zero-allocation steady-state f!" begin
         NS, NR = 64, 64
         (f!, u0, p, _, _), tally = _ac_build(_ac_doc(NS, NR), _ac_ics(NS, NR))
