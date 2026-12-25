@@ -1,38 +1,75 @@
 """Range-restricted right-hand sides in Python (CONFORMANCE_SPEC §5.50).
 
-Python has no native tile or lane implementation: every entry point of API_SPEC
-§5.8 "Range-restricted right-hand sides" exists and raises
-``compiler_unavailable``, naming the call. The suite's manifest says so in its
-``scope_excluded`` entry; this test is what keeps that entry honest.
+Under ``compiler="jax"`` Python selects an operator, reports its halo and
+restricts it to a tile, and runs the cases of the suite that ask for these.
+Under any other compiler every entry point of API_SPEC §5.8 "Range-restricted
+right-hand sides" raises ``compiler_unavailable``, naming the call.
+
+The suite compares bit for bit. A program of the ``jax`` compiler is compiled as
+one piece, and XLA rounds the same expression differently in another program, so
+here a tile is compared with the whole domain at the tolerance of the operations
+it does.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
+from array_program_helpers import ALGEBRAIC
+from public_program_helpers import assert_same_fields
+from tile_helpers import evaluated, global_fields, owned_cells, packed, reassembled, whole
 
 import earthsci_ast as esa
 from earthsci_ast.error_handling import COMPILER_UNAVAILABLE
+from earthsci_ast.errors import RangeRestrictionError
 
 SUITE = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "range_restricted_rhs"
+MANIFEST = json.loads((SUITE / "manifest.json").read_text())
+CASES = MANIFEST["cases"]
 
 
-def _first_case() -> dict:
-    manifest = json.loads((SUITE / "manifest.json").read_text())
-    assert "python" in manifest["scope_excluded"]
-    return manifest["cases"][0]
-
-
-@pytest.fixture(scope="module")
-def prob():
-    case = _first_case()
+def _problem(case: dict, compiler: str = "native"):
+    path = SUITE / case["document"]
     return esa.esm_problem(
-        str(SUITE / case["document"]),
+        _corrected(json.loads(path.read_text())),
         (0.0, 1.0),
         metaparameters=case.get("metaparameters") or {},
+        base_path=str(path.parent),
+        compiler=compiler,
     )
+
+
+def _corrected(document: dict) -> dict:
+    """``document`` with an output axis of its own for each axis of an observed.
+
+    One document of the suite defines the boundary values of its tracer, which
+    are 1 everywhere, by a ``faq`` that names one symbol for both of its output
+    axes. No compiler of this binding can say what that is.
+    """
+    for model in document["models"].values():
+        for equation in model.get("equations", []):
+            rhs = equation["rhs"]
+            if isinstance(rhs, dict) and rhs.get("output_idx") == ["gl", "gl"]:
+                sets = model["variables"][equation["lhs"]]["shape"]
+                rhs["output_idx"] = ["gc", "gl"]
+                rhs["ranges"] = {s: {"from": name} for s, name in zip(["gc", "gl"], sets)}
+    return document
+
+
+# --------------------------------------------------------------------------- #
+# Compilers without programs
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module", params=["native", "interpreter"])
+def prob(request):
+    # The suite says of Python what holds under these compilers.
+    assert "python" in MANIFEST["scope_excluded"]
+    return _problem(CASES[0], request.param)
 
 
 @pytest.mark.parametrize(
@@ -44,6 +81,7 @@ def prob():
         ("element_reads", lambda p: esa.element_reads(p)),
         ("reads_at_cells", lambda p: esa.reads_at_cells(None, ["x"], [[1]])),
         ("restrict", lambda p: esa.restrict(p, None, owned={}, storage={})),
+        ("tile_layout", lambda p: esa.tile_layout(p)),
         ("lanes", lambda p: esa.lanes(p, "cells", ["x"], capacity=4)),
         ("cell_program", lambda p: esa.cell_program(p, ["x"])),
     ],
@@ -53,3 +91,183 @@ def test_entry_point_raises_compiler_unavailable(prob, name, call):
         call(prob)
     assert info.value.code == COMPILER_UNAVAILABLE
     assert f"`{name}`" in str(info.value)
+
+
+# --------------------------------------------------------------------------- #
+# The suite under `jax`
+# --------------------------------------------------------------------------- #
+
+#: The kinds that ask for a lane program or for the reads of single elements.
+OTHER_KINDS = {"lanes", "lanes_error", "element_reads", "element_reads_cost"}
+
+
+@functools.cache
+def _whole_program(document: str, metaparameters: str) -> esa.RhsProgram:
+    """The whole right-hand side of a document, built once."""
+    case = {"document": document, "metaparameters": json.loads(metaparameters)}
+    return esa.rhs_program(_problem(case, "jax"))
+
+
+def _origin(entry: dict) -> esa.TermOrigin:
+    return esa.TermOrigin(**entry)
+
+
+def _selected(prog: esa.RhsProgram, selection: dict) -> esa.RhsProgram:
+    terms = selection["terms"]
+    return esa.select(
+        prog,
+        writes=selection["writes"],
+        terms=terms if terms == "all" else [_origin(entry) for entry in terms],
+    )
+
+
+def _decomposition(entry: dict) -> esa.Decomposition:
+    axes = {axis["index_set"]: axis["period"] for axis in entry["axes"]}
+    return esa.Decomposition(axes, dict(entry["faces"]))
+
+
+def _halo_rows(case: dict) -> dict:
+    return {(r["variable"], r["index_set"]): (r["lo"], r["hi"]) for r in case["halo"]}
+
+
+def _restricted(op, dec, tile: dict) -> esa.TileProgram:
+    boxes = {k: {s: tuple(r) for s, r in tile[k].items()} for k in ("owned", "storage")}
+    return esa.restrict(op, dec, **boxes)
+
+
+def _assert_layout(op: esa.RhsProgram, tile: esa.TileProgram, dec: esa.Decomposition) -> None:
+    """The blocks are those of the operator in its order, column-major over their
+    storage, one after another."""
+    layout = esa.tile_layout(tile)
+    for blocks, whole_blocks, length in (
+        (layout.u, op.state_layout, layout.n_u),
+        (layout.aux, op.aux_layout, layout.n_aux),
+    ):
+        assert [block.name for block in blocks] == [block.name for block in whole_blocks]
+        base = 0
+        for block, held in zip(blocks, whole_blocks):
+            extents = [high - low + 1 for low, high in block.storage]
+            assert block.base == base
+            assert list(block.strides) == [int(np.prod(extents[:k])) for k in range(len(extents))]
+            base += int(np.prod(extents))
+            for name, extent, stored in zip(block.sets, held.shape, extents):
+                assert name in dec.axes or name in dec.faces or stored == extent
+        assert length == base
+
+
+def _tile_partition(op, case):
+    dec = _decomposition(case["decomposition"])
+    assert esa.halo(op, dec) == _halo_rows(case)
+    fields = global_fields(op)
+    expected = whole(op, fields)
+    for tiling in case["tilings"]:
+        tiles = [_restricted(op, dec, tile) for tile in tiling["tiles"]]
+        for tile in tiles:
+            _assert_layout(op, tile, dec)
+        found = reassembled(op, tiles, fields, dec)
+        # The fixtures add, multiply, divide and compare.
+        assert_same_fields(op, found, expected, ALGEBRAIC)
+
+
+def _tile_ok(op, case):
+    dec = _decomposition(case["decomposition"])
+    tile = _restricted(op, dec, case["tile"])
+    fields = global_fields(op)
+    there, here = owned_cells(op, esa.tile_layout(tile))
+    expected = whole(op, fields)[there]
+    found = evaluated(tile, fields, dec)[here]
+    assert abs(found - expected).max() <= ALGEBRAIC * abs(expected).max()
+
+
+def _assert_refused(case, call):
+    expect = case["expect_error"]
+    with pytest.raises(RangeRestrictionError) as info:
+        call()
+    assert info.value.code == expect["code"]
+    message = str(info.value)
+    for name in ("variable", "index_set"):
+        if name in expect:
+            assert expect[name] in message
+            assert getattr(info.value, name) == expect[name]
+    if "missing" in expect:
+        assert info.value.missing == tuple(expect["missing"])
+
+
+def _tile_error(op, case):
+    dec = _decomposition(case["decomposition"])
+    _assert_refused(case, lambda: _restricted(op, dec, case["tile"]))
+
+
+def _halo_ok(op, case):
+    assert esa.halo(op, _decomposition(case["decomposition"])) == _halo_rows(case)
+
+
+def _halo_error(op, case):
+    _assert_refused(case, lambda: esa.halo(op, _decomposition(case["decomposition"])))
+
+
+def _selection_sum(prog, case):
+    for eq in prog.source.prepared.source_equations:
+        name = eq.rhs.expr and eq.lhs.expr.args[0].args[0]
+        origins = [[o.to_json() for o in c.origins] for c in eq.contributions]
+        assert origins == case["contributions"][name]
+    fields = global_fields(prog)
+    total = {name: np.zeros(field.shape) for name, field in fields.items()}
+    size = {name: np.zeros(field.shape) for name, field in fields.items()}
+    for entry in case["operators"]:
+        op = _selected(prog, entry)
+        assert [block.name for block in op.state_layout] == entry["writes"]
+        assert [block.name for block in op.aux_layout] == entry["aux"]
+        value = whole(op, fields)
+        for block in op.state_layout:
+            part = value[block.offset : block.offset + int(np.prod(block.shape))]
+            part = part.reshape(block.shape, order="F")
+            total[block.name] += part
+            size[block.name] += abs(part)
+    error = abs(packed(prog.state_layout, total) - whole(prog, fields))
+    assert (error <= case["tolerance"]["rel"] * packed(prog.state_layout, size)).all()
+
+
+def _selection_error(prog, case):
+    _assert_refused(case, lambda: _selected(prog, case["selection"]))
+
+
+def _selection_ok(prog, case):
+    op = _selected(prog, case["selection"])
+    assert [block.name for block in op.aux_layout] == case["aux"]
+    value = whole(op, global_fields(op))
+    for block in op.state_layout:
+        part = value[block.offset : block.offset + int(np.prod(block.shape))]
+        assert (part == 0).all() == (block.name in case["zero_rows"])
+
+
+#: What each kind of case checks, of the selected operator.
+CHECKS = {
+    "tile_partition": _tile_partition,
+    "tile_ok": _tile_ok,
+    "tile_error": _tile_error,
+    "halo_ok": _halo_ok,
+    "halo_error": _halo_error,
+}
+#: The same, of the whole right-hand side.
+SELECTION_CHECKS = {
+    "selection_sum": _selection_sum,
+    "selection_error": _selection_error,
+    "selection_ok": _selection_ok,
+}
+
+
+def test_every_kind_of_case_is_known():
+    assert {case["kind"] for case in CASES} == {*CHECKS, *SELECTION_CHECKS, *OTHER_KINDS}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(case, id=case["id"]) for case in CASES if case["kind"] not in OTHER_KINDS],
+)
+def test_case_under_jax(jax, case):
+    prog = _whole_program(case["document"], json.dumps(case.get("metaparameters") or {}))
+    if case["kind"] in SELECTION_CHECKS:
+        SELECTION_CHECKS[case["kind"]](prog, case)
+    else:
+        CHECKS[case["kind"]](_selected(prog, case["selection"]), case)
