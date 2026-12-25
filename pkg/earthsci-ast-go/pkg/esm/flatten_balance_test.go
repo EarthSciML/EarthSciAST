@@ -101,7 +101,7 @@ func TestLargeRegionCoverQueries(t *testing.T) {
 	for i := range boxes {
 		boxes[i] = regionBox{lo: []int64{int64(i + 1)}, hi: []int64{int64(i + 1)}}
 	}
-	gap := uncoveredElement(regionBox{lo: []int64{1}, hi: []int64{size}}, boxes[:size-1], nil)
+	gap := firstUncovered(regionBox{lo: []int64{1}, hi: []int64{size}}, boxes[:size-1])
 	if len(gap) != 1 || gap[0] != size {
 		t.Fatalf("gap = %v, want [%d]", gap, size)
 	}
@@ -181,15 +181,6 @@ func TestRegionCoverTwoDimensionalGap(t *testing.T) {
 	}
 	_, err = Flatten(file)
 	wantCoverRefusal(t, err, "M.u[3, 3]", "written by no equation")
-}
-
-func TestRegionCoverUnanalysableIsNotChecked(t *testing.T) {
-	// A strided range is not an analysable region: the gap it may leave is
-	// not checked, and the unknown still counts once.
-	file := regionDoc(t, true, faqLHS(`"i"`, "[1, 2, 9]"), dIndex("10"))
-	if _, err := Flatten(file); err != nil {
-		t.Fatalf("flatten refused on the cover of an unanalysable region: %v", err)
-	}
 }
 
 func TestRegionCoverFixtures(t *testing.T) {

@@ -93,6 +93,79 @@ export function deepEqual(a: Json, b: Json): boolean {
 }
 
 /**
+ * The fields of an operator node that hold an Expression, or a list of them: a
+ * parameter there is an operand; anywhere else it is structural.
+ */
+const OPERAND_FIELDS = new Set(['args', 'values', 'expr', 'filter', 'key', 'lower', 'upper'])
+
+/**
+ * Whether `node[field]` is an operand position (esm-spec §9.6.4 rule 3). The
+ * `args` of an `enum` op name an enum and its member.
+ */
+export function isOperandField(node: Record<string, unknown>, field: string): boolean {
+  return OPERAND_FIELDS.has(field) && !(field === 'args' && node.op === 'enum')
+}
+
+/** The loop symbols in scope at a node. */
+export type LoopSymbols = ReadonlySet<string>
+
+/** No loop symbol in scope. */
+export const NO_LOOPS: LoopSymbols = new Set()
+
+/**
+ * `bound` with the loop symbols `node` binds for its children (esm-spec §4.3,
+ * "Shadowing"). A `ranges` key is no substitution site (§9.6.1), so in the body
+ * `bv` views one spelled as a parameter does not bind that parameter.
+ */
+function namesBoundIn(
+  node: Record<string, unknown>,
+  bound: LoopSymbols,
+  bv: BodyView | undefined,
+): LoopSymbols {
+  const names: unknown[] = Array.isArray(node.output_idx) ? [...node.output_idx] : []
+  if (isObject(node.ranges)) {
+    names.push(...Object.keys(node.ranges).filter((k) => !bv?.params.has(k)))
+  }
+  if (node.op === 'integral') names.push(node.var)
+  const symbols = names.filter((s) => typeof s === 'string')
+  return symbols.length === 0 ? bound : new Set([...bound, ...symbols])
+}
+
+/**
+ * The loop symbols in scope at each object of `tree` that is below a binder. A
+ * `faq` on the left-hand side of an equation binds its symbols over the
+ * right-hand side too (esm-spec §4.3). A document tree holds each object once.
+ */
+export function loopSymbolsInScope(tree: Json, bv?: BodyView): Map<object, LoopSymbols> {
+  const scopes = new Map<object, LoopSymbols>()
+  visitInLoops(tree, bv, (n, bound) => {
+    if (bound.size > 0) scopes.set(n, bound)
+  })
+  return scopes
+}
+
+/** Call `f` on each object of `tree` with the loop symbols in scope there. */
+export function visitInLoops(
+  tree: Json,
+  bv: BodyView | undefined,
+  f: (n: Record<string, unknown>, bound: LoopSymbols) => void,
+): void {
+  const walk = (x: unknown, bound: LoopSymbols): void => {
+    if (Array.isArray(x)) {
+      for (const v of x) walk(v, bound)
+      return
+    }
+    if (!isObject(x)) return
+    f(x, bound)
+    const inner = namesBoundIn(x, bound, bv)
+    for (const [k, v] of Object.entries(x)) {
+      walk(v, k === 'rhs' && isObject(x.lhs) ? namesBoundIn(x.lhs, inner, bv) : inner)
+    }
+  }
+  walk(tree, NO_LOOPS)
+}
+
+/**
  * Attempt to structurally match `pattern` against `node`, treating any
  * bare string in `params` as a wildcard metavariable. On success the
  * `bindings` map is populated (param → bound sub-AST for operand/`args`
@@ -103,6 +176,11 @@ export function deepEqual(a: Json, b: Json): boolean {
  * Pattern object fields are matched by key; node keys absent from the
  * pattern are ignored (so a partial operator pattern listing only
  * `op`/`args`/`dim` still matches a node that carries extra fields).
+ *
+ * `bound` is the loop symbols in scope at `node`, and `null` where `node` is no
+ * operand (a scalar field, a `ranges` entry). `notRead` records the
+ * metavariables captured where no variable is read, as a loop index or outside
+ * an operand.
  */
 export function matchPattern(
   pattern: Json,
@@ -110,6 +188,8 @@ export function matchPattern(
   params: Set<string>,
   bindings: Record<string, Json>,
   bv?: BodyView,
+  bound: LoopSymbols | null = NO_LOOPS,
+  notRead?: Set<string>,
 ): boolean {
   // Inside a template body (esm-spec §9.6.4 rules 3 and 4) a parameter is a
   // leaf: a metavariable captures it whole, and any other pattern node sees it
@@ -122,11 +202,12 @@ export function matchPattern(
     !(typeof pattern === 'string' && params.has(pattern))
   ) {
     if (!bv.lit.has(node)) return false
-    return matchPattern(pattern, bv.lit.get(node), params, bindings)
+    return matchPattern(pattern, bv.lit.get(node), params, bindings, undefined, bound, notRead)
   }
   // Metavariable: binds to whatever node occupies this position (sub-AST
   // in an operand/`args` slot, literal in a scalar field / `attrs.<key>`).
   if (typeof pattern === 'string' && params.has(pattern)) {
+    if (bound === null || (typeof node === 'string' && bound.has(node))) notRead?.add(pattern)
     if (Object.prototype.hasOwnProperty.call(bindings, pattern)) {
       return deepEqual(bindings[pattern], node)
     }
@@ -145,7 +226,7 @@ export function matchPattern(
   if (Array.isArray(pattern)) {
     if (!Array.isArray(node) || node.length !== pattern.length) return false
     for (let i = 0; i < pattern.length; i++) {
-      if (!matchPattern(pattern[i], node[i], params, bindings, bv)) return false
+      if (!matchPattern(pattern[i], node[i], params, bindings, bv, bound, notRead)) return false
     }
     return true
   }
@@ -154,9 +235,11 @@ export function matchPattern(
   // allowed). Generic recursion is what makes `attrs.<key>` metavariables work.
   if (isObject(pattern)) {
     if (!isObject(node)) return false
+    const inner = bound === null ? null : namesBoundIn(node, bound, bv)
     for (const k of Object.keys(pattern)) {
       if (!Object.prototype.hasOwnProperty.call(node, k)) return false
-      if (!matchPattern(pattern[k], node[k], params, bindings, bv)) return false
+      const at = isOperandField(node, k) ? inner : null
+      if (!matchPattern(pattern[k], node[k], params, bindings, bv, at, notRead)) return false
     }
     return true
   }
@@ -226,14 +309,14 @@ export function substituteBindings(body: Json, bindings: Record<string, Json>): 
  * How the rewrite engine sees a template body it rewrites for one template
  * instance (esm-spec §9.6.4 rule 3): `params` — the template's parameters, each
  * a leaf; `lit` — the literal the instance binds to each parameter in a
- * structural position; `entries` — each parameter's instance entry
+ * structural position; `kinds` — the kind of what it binds to each parameter
  * ({@link instanceEntry}), which a `where` `shape` constraint reads. Mirrors the
  * Julia reference `_BodyView`.
  */
 export interface BodyView {
   params: Set<string>
   lit: Map<string, Json>
-  entries: Map<string, string>
+  kinds: Map<string, string>
 }
 
 /**

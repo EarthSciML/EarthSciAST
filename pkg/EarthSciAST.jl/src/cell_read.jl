@@ -433,7 +433,9 @@ function _nested_array_at_cell(
         return OpExpr("index", ASTExpr[p; _faq_positions_at_coordinates(p, ASTExpr[VarExpr(l) for l in loops])])
     end
     sets = _producer_index_sets(p)
-    sets === nothing && return _positional_producer_at_cell(f, p, index_sets, derived_extents)
+    # Where the cell's own axes name no index set, there is no name to align by.
+    unnamed = f.ranges !== nothing && !any(r -> r isa IndexSetRef, values(f.ranges))
+    (sets === nothing || unnamed) && return _positional_producer_at_cell(f, p, index_sets, derived_extents)
     (align === nothing || !allunique(sets)) && return nothing
     for s in sets
         count(r -> r isa IndexSetRef && r.from == s, values(f.ranges)) > 1 && return nothing

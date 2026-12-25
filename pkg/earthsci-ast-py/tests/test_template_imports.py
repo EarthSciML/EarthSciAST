@@ -32,7 +32,7 @@ from earthsci_ast.parse import (
     rewrite_old_spellings,
 )
 from earthsci_ast.serialize import _serialize_esm_file, emit_esm_string, to_json
-from earthsci_ast.sympy_bridge import SimulationError
+from earthsci_ast.structural_checks import StructuralValidationError
 from earthsci_ast.template_imports import (
     _META_SUBST_SKIP_KEYS,
     _NAME_KEYED_MAP_KEYS,
@@ -139,8 +139,8 @@ def test_build_rejects_an_incomplete_whole_state_stencil():
     doc = _read_json(path)
     equation = doc["models"]["TwoGrids"]["equations"][0]
     equation["rhs"] = equation["rhs"]["values"][0]
-    with pytest.raises(SimulationError, match="array_shape_mismatch"):
-        esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
+    with pytest.raises(StructuralValidationError, match=r"covers \[2:15\]"):
+        load_string(json.dumps(doc))
 
 
 def test_build_rejects_a_short_whole_faq_with_a_literal_singleton_axis():
@@ -169,8 +169,8 @@ def test_build_rejects_a_short_whole_faq_with_a_literal_singleton_axis():
             }
         },
     }
-    with pytest.raises(SimulationError, match="array_shape_mismatch"):
-        esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
+    with pytest.raises(StructuralValidationError, match=r"covers \[1:1, 1:2\]"):
+        load_string(json.dumps(doc))
 
 
 # ---------------------------------------------------------------------------

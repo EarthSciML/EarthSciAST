@@ -311,7 +311,11 @@ const _MOUNT_LIFT_FAQ_KEYS = ("expr", "filter", "key")
 const _MOUNT_LIFT_SHAPE_OPS = _ops_with(:shape_remap)
 
 function _lift_bound(node, bound)
-    inner = union(bound, keys(_lift_ranges(node)), _lift_outputs(node))
+    inner = Set{String}(bound)
+    for loop in keys(_lift_ranges(node))
+        push!(inner, String(loop))
+    end
+    union!(inner, _lift_outputs(node))
     var = _lift_op(node) == "integral" ? _raw_get(node, "var", nothing) : nothing
     var isa AbstractString && push!(inner, var)
     return inner
@@ -435,7 +439,7 @@ function _refuse_sibling_reads(models, lifted)
         component = models[name]
         where = "model '$name'"
         subsystems = get(component, "subsystems", nothing)
-        own = subsystems isa AbstractDict ? Set(String(k) for k in keys(subsystems)) : Set{String}()
+        own = subsystems isa AbstractDict ? Set{String}(_key_names(subsystems)) : Set{String}()
         function parts(read)
             (occursin('.', read) && !any(isspace, read)) || return nothing
             other, variable = String.(split(read, '.'; limit = 2))
@@ -475,7 +479,7 @@ function _lift_bare_reads!(out, e, whole, visited = IdDict{Any, UInt8}())
             _lift_bare_reads!(out, _raw_get(e, key, nothing), false, visited)
         end
     elseif op == "makearray"
-        foreach(v -> _lift_bare_reads!(out, v, whole, visited), _raw_get(e, "values", []))
+        _each(v -> _lift_bare_reads!(out, v, whole, visited), _raw_get(e, "values", []))
     elseif !isempty(op)
         elementwise = op == "broadcast" || _is_scalar_op(op)
         for (i, arg) in enumerate(_raw_get(e, "args", []))
@@ -1335,10 +1339,10 @@ function _lift_free_names(refs::_LiftRefs, name::String)
         if e isa AbstractString
             e in bound || push!(out, e)
         elseif e isa AbstractVector
-            foreach(a -> walk(a, bound), e)
+            _each(a -> walk(a, bound), e)
         elseif e isa AbstractDict
             if _is_apply_node(e)
-                foreach(v -> walk(v, bound), values(_raw_get(e, "bindings", OrderedDict())))
+                _each(v -> walk(v, bound), values(_raw_get(e, "bindings", OrderedDict())))
                 m = string(_raw_get(e, "name", ""))
                 if haskey(refs.registry, m)
                     for f in _lift_free_names(refs, m)
@@ -1558,9 +1562,10 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
         union!(used, qs)
         es = _fresh_loops(used, length(own_axes))
         bctx = _LiftBodyCtx(Set{String}(params), Set{String}(), Any[], union(used, es), param_bounds)
+        lifted_params = Set{String}(lifted_arr)
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, es, own_axes, cell.where, cell.index_sets;
-            refs, params = Set{String}(lifted_arr), value_params = Set{String}(setdiff(params, lifted_arr)),
+            refs, params = lifted_params, value_params = Set{String}(p for p in params if !(p in lifted_params)),
             ctx = bctx, stored_variables = cell.stored_variables
         )
         newbody = whole ? _lift_whole_body(bcell, body, Set{String}()) : _lift_at_cell(bcell, body)
@@ -1621,10 +1626,10 @@ function _lift_strings!(out, e, bound = Set{String}())
     if e isa AbstractString
         e in bound || push!(out, String(e))
     elseif e isa AbstractVector
-        foreach(a -> _lift_strings!(out, a, bound), e)
+        _each(a -> _lift_strings!(out, a, bound), e)
     elseif e isa AbstractDict
         if _is_apply_node(e)
-            foreach(v -> _lift_strings!(out, v, bound), values(_raw_get(e, "bindings", OrderedDict())))
+            _each(v -> _lift_strings!(out, v, bound), values(_raw_get(e, "bindings", OrderedDict())))
             return out
         end
         inner = _lift_bound(e, bound)
@@ -1666,10 +1671,10 @@ function _lift_raw_free(refs::_LiftRefs, e, bound = Set{String}(), out = Set{Str
     if e isa AbstractString
         e in bound || push!(out, String(e))
     elseif e isa AbstractVector
-        foreach(a -> _lift_raw_free(refs, a, bound, out), e)
+        _each(a -> _lift_raw_free(refs, a, bound, out), e)
     elseif e isa AbstractDict
         if _is_apply_node(e)
-            foreach(v -> _lift_raw_free(refs, v, bound, out), values(_raw_get(e, "bindings", OrderedDict())))
+            _each(v -> _lift_raw_free(refs, v, bound, out), values(_raw_get(e, "bindings", OrderedDict())))
             m = string(_raw_get(e, "name", ""))
             if haskey(refs.registry, m)
                 for f in _lift_free_names(refs, m)
@@ -1906,7 +1911,7 @@ function _lift_drop_unread!(body, params)
         return if e isa AbstractString
             push!(reads, String(e))
         elseif e isa AbstractVector
-            foreach(names, e)
+            _each(names, e)
         elseif e isa AbstractDict
             for (k, v) in e
                 (k == "args" && _lift_op(e) == "faq") && continue

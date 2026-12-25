@@ -1,0 +1,31 @@
+{
+  "fixture": "left_hand_loop_symbol_unknown",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "w",
+      "actual": 2.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "w",
+      "actual": 4.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "w",
+      "actual": 6.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "k",
+      "actual": 8.0
+    }
+  ]
+}

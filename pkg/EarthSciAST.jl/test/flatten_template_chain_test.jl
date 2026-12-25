@@ -129,4 +129,79 @@ _equation(flat, name) = only(eq for eq in flat.equations if eq.lhs isa EarthSciA
         gathers = [n for n in keys(_distinct_nodes(rhs.expr_body)) if n.op == "index"]
         @test !isempty(gathers) && all(g -> g.args[2] == EarthSciAST.VarExpr(only(rhs.output_idx)), gathers)
     end
+
+    # The check of what a right-hand side covers (esm-spec §6.3) reads each
+    # definition once, and still finds an array of two elements over three.
+    @testset "the cover of a tendency: $label" for (label, binding, leaf, code) in (
+            ("a parameter passed on", "x", _chain_plus("x", 1.0), nothing),
+            ("an operand built at each level", _chain_plus("x", 1.0), _chain_plus("x", 1.0), nothing),
+            (
+                "a short array at the end", "x",
+                _chain_plus("x", Dict{String, Any}("op" => "const", "args" => Any[], "value" => Any[1.0, 2.0])),
+                "array_shape_mismatch",
+            ),
+        )
+        ref(k, x) = merge(_chain_ref("shared_$k"), Dict{String, Any}("bindings" => Dict{String, Any}("x" => x)))
+        raw = _chain_document(_CHAIN_DEPTH; shaped = true)
+        m = raw["models"]["M"]
+        delete!(m["variables"], "y")
+        m["equations"] = Any[merge(m["equations"][1], Dict{String, Any}("rhs" => ref(1, "chain")))]
+        for k in 1:_CHAIN_DEPTH
+            body = k == _CHAIN_DEPTH ? leaf : _chain_plus(ref(k + 1, binding), ref(k + 1, binding))
+            m["operators"]["shared_$k"] = Dict{String, Any}("params" => Any["x"], "body" => body)
+        end
+        doc = EarthSciAST.load_document(raw)
+        t = @elapsed refused = try
+            EarthSciAST.flatten(doc)
+            nothing
+        catch e
+            sprint(showerror, e)
+        end
+        @test t < 10
+        @test code === nothing ? refused === nothing : occursin(code, something(refused, ""))
+    end
+
+    # The bodies the check reads, counted: a bound no exponential path meets.
+    @testset "the bodies the cover reads" begin
+        literal(n) = Dict{String, Any}("op" => "const", "args" => Any[], "value" => ones(n))
+        named = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+            "ranges" => Dict{String, Any}("i" => Dict{String, Any}("from" => "x")), "expr" => "i"
+        )
+        ref(k, (a, b)) = merge(_chain_ref("s$k"), Dict{String, Any}("bindings" => Dict{String, Any}("a" => a, "b" => b)))
+        first_of(v) = Dict{String, Any}("op" => "index", "args" => Any[v, 1])
+        # `s_k(a, b)` is `s_{k+1}` applied to each of `uses(k)`; the shape has
+        # three elements.
+        function bodies_read(top, uses, leaf)
+            body(k) = k == _CHAIN_DEPTH ? leaf : _chain_plus((ref(k + 1, u) for u in uses(k))...)
+            registry = Dict{String, Any}(
+                "s$k" => Dict{String, Any}("params" => Any["a", "b"], "body" => body(k)) for k in 1:_CHAIN_DEPTH
+            )
+            ctx = EarthSciAST._ElementwiseContext(registry)
+            bodies = Dict{Any, Any}()
+            m = EarthSciAST._shape_cover_mismatch(
+                EarthSciAST.expression_from_json(ref(1, top)), ["x"], false,
+                s -> s == "x" ? 3 : nothing, ctx; bodies
+            )
+            return m !== nothing, length(bodies)
+        end
+        same(_) = (("a", "b"), ("a", "b"))
+        swapped(_) = (("a", "b"), ("b", "a"))
+        both = _chain_plus("a", "b")
+        @test bodies_read(("u", "u"), same, both) == (false, _CHAIN_DEPTH)
+        # Different arguments that all cover contribute the same.
+        for b in (named, literal(3), literal(1))
+            @test bodies_read(("u", b), swapped, both) == (false, _CHAIN_DEPTH)
+        end
+        # Two that do not cover, and that no value path reads: both orders.
+        unread = _chain_plus(first_of("a"), first_of("b"))
+        @test bodies_read((literal(2), literal(4)), swapped, unread) == (false, 2 * _CHAIN_DEPTH - 1)
+        # A short array in one use at one level is found.
+        for (level, second) in ((1, false), (1, true), (40, false), (40, true), (_CHAIN_DEPTH - 1, true))
+            short = ("a", literal(2))
+            uses(k) = k != level ? same(k) : second ? (("a", "b"), short) : (short, ("a", "b"))
+            refused, n = bodies_read(("u", "u"), uses, both)
+            @test refused && n <= 2 * _CHAIN_DEPTH
+        end
+    end
 end

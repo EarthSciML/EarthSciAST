@@ -618,7 +618,9 @@ func authoredTemplateNames(origView map[string]any, orders map[string][]string) 
 // collectCouplingTransformSites pairs each entry with. The transforms keep
 // their references (esm-spec §10.4); the receiving component owns them, so its
 // emitted block materializes their closure (§9.6.4 rule 5). Mirrors the Julia
-// reference `_received_transform_refs`.
+// reference `_received_transform_refs`. A component a `coupling_import` binds
+// may be asked for any of its definitions at flatten (libraryBoundComponents),
+// so all of them count.
 func receivedTransformRefs(view map[string]any) map[[2]string][]string {
 	out := map[[2]string][]string{}
 	for key, sites := range collectCouplingTransformSites(view) {
@@ -627,6 +629,16 @@ func receivedTransformRefs(view map[string]any) map[[2]string][]string {
 			collectApplyNames(&refs, s.entry["transform"])
 		}
 		out[key] = refs
+	}
+	bound := libraryBoundComponents(view)
+	for _, kind := range templateComponentKinds {
+		comps, _ := view[kind].(map[string]any)
+		for name := range bound {
+			comp, _ := comps[name].(map[string]any)
+			tpl, _ := comp["operators"].(map[string]any)
+			key := [2]string{kind, name}
+			out[key] = append(out[key], sortedKeys(tpl)...)
+		}
 	}
 	return out
 }
@@ -1061,8 +1073,8 @@ func sameRef(a, b any) bool {
 
 // registryCollisionNames returns the set of template names the flatten-time
 // registry merge MUST owner-path rename (esm-spec §9.6.4 rule 7 / §10.7).
-// `byname` maps a template name to its per-component occurrences
-// `[[path, decl], …]`.
+// `byname` maps a template name to its occurrence in each component that carries
+// it, by owner path.
 //
 // A name collides directly when its occurrences are not all deep-equal. The set
 // is then closed under the reference DAG: **if a declaration references a
@@ -1089,12 +1101,11 @@ func registryCollisionNames(byname *orderedMap, ruleNames map[string]bool) map[s
 		if ruleNames[name] {
 			collide[name] = true
 		}
-		occ, _ := byname.get(name).([]any)
-		first := occ[0].([2]any)[1]
+		occ, _ := byname.get(name).(*orderedMap)
 		seen := map[string]bool{}
-		for _, o := range occ {
-			decl := o.([2]any)[1]
-			if !jsonEqual(first, decl) {
+		for _, path := range occ.keys {
+			decl := occ.get(path)
+			if !jsonEqual(occ.get(occ.keys[0]), decl) {
 				collide[name] = true
 			}
 			var names []string

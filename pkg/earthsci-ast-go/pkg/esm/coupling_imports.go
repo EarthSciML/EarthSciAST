@@ -434,6 +434,9 @@ func expandCouplingImportEntry(lib map[string]any, ref string, bind map[string]s
 		}
 		clone, _ := deepCopyJSON(edge).(map[string]any)
 		rewriteEntryInPlace(clone, rw, scopedOnly(rw))
+		if err := file.expandTransformReferences(clone, len(expanded)); err != nil {
+			return nil, err
+		}
 		ce, err := rawEdgeToCouplingEntry(clone)
 		if err != nil {
 			return nil, err

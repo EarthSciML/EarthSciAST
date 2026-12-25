@@ -1540,7 +1540,7 @@ end
 @testset "region cover of an arrayed unknown (esm-spec §4.9.4, Q-149)" begin
     @testset "disjoint strips sharing their first-axis extent" begin
         size = 16_000
-        strips = [[1:2, j:j] for j in 1:size]
+        strips = [EarthSciAST._cover_axis.([1, j], [2, j]) for j in 1:size]
         index = EarthSciAST._cover_box_index(strips, collect(eachindex(strips)))
         @test all(j -> EarthSciAST._cover_first_before(index, strips[j], j) == j, eachindex(strips))
     end
@@ -1650,13 +1650,6 @@ end
         overlap = [two([1, 4], [1, 3]), two([2, 3], [3, 5]), two([1, 1], [4, 5]), two([4, 4], [4, 5])]
         err = _cover_refusal(_cover_doc(overlap; shape = ["x", "y"], sets))
         @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[2, 3]", err.message)
-    end
-
-    @testset "an unanalysable region leaves the cover unchecked" begin
-        # A strided range: the cover is not checked, so the overlap of the two
-        # element equations with it is not refused, and `u` is still one unknown.
-        strided = _cover_doc([_cfaq(["i"], Dict("i" => [1, 2, 9])), _cd(_ci(1)), _cd(_ci(1))])
-        @test flatten(strided) isa FlattenedSystem
     end
 end
 

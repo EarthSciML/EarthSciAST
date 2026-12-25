@@ -339,6 +339,7 @@ macro_rules! inline_tier {
 }
 
 inline_tier!(inline_broadcast_alignment, "broadcast_alignment");
+inline_tier!(inline_declared_shape_cover, "declared_shape_cover");
 inline_tier!(
     inline_scalar_operator_semantics,
     "scalar_operator_semantics"

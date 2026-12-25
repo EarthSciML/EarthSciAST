@@ -1,0 +1,187 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "body_names_outer",
+    "description": "esm-spec \u00a79.6.3 constraint 4: a body names the definitions in scope in the component that owns it, whatever its siblings and subsystems call theirs. A's `tw` names A's `f`, and S's own `f` and its rule for `sin` name A's `tw`, although T has a `tw` too: u is 2 * (11 * F) in A, 3 * (2 * (11 * F)) + 7 * (2 * (11 * F)) in S, and 5 * F in T."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "tw",
+            "args": [
+              "F"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "f",
+                "bindings": {
+                  "x": "x"
+                }
+              }
+            ]
+          }
+        },
+        "f": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              11,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "+",
+                "args": [
+                  {
+                    "op": "f",
+                    "args": [
+                      "F"
+                    ]
+                  },
+                  {
+                    "op": "sin",
+                    "args": [
+                      "F"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "f": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  3,
+                  {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "tw",
+                    "bindings": {
+                      "x": "x"
+                    }
+                  }
+                ]
+              }
+            },
+            "r": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "sin",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  7,
+                  {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "tw",
+                    "bindings": {
+                      "x": "x"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "T": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "tw",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "tw": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

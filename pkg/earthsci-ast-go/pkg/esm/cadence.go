@@ -194,17 +194,23 @@ func NewCadenceClassifier(file *ESMFile, model *Model) *CadenceClassifier {
 // which is simply what "join over children" already does — no special case is
 // needed, and the stencil split falls out of it.
 func (c *CadenceClassifier) Classify(expr Expression) (Cadence, error) {
-	return c.classify(expr, nil)
+	return c.classify(expr, nil, nil)
 }
 
-func (c *CadenceClassifier) classify(expr Expression, resolving []string) (Cadence, error) {
+// classify is Classify inside nodes that bind the loop symbols bound: such a
+// symbol hides a variable of the same name (esm-spec §4.3).
+func (c *CadenceClassifier) classify(expr Expression, resolving []string, bound map[string]bool) (Cadence, error) {
 	node, ok := asExprNode(expr)
 	if !ok {
+		if name, isName := expr.(string); isName && bound[name] {
+			return CadenceConst, nil
+		}
 		return c.seedLeaf(expr, resolving)
 	}
 	class := CadenceConst
+	inner := expressionBoundNames(node, bound)
 	for _, child := range exprRefChildren(node) {
-		cc, err := c.classify(child.Child, resolving)
+		cc, err := c.classify(child.Child, resolving, inner)
 		if err != nil {
 			return CadenceConst, err
 		}
@@ -289,7 +295,7 @@ func (c *CadenceClassifier) seedLeaf(leaf Expression, resolving []string) (Caden
 						continue
 					}
 					var mc Cadence
-					mc, err = c.classify(def, append(append([]string{}, resolving...), m))
+					mc, err = c.classify(def, append(append([]string{}, resolving...), m), nil)
 					if err != nil {
 						break
 					}
@@ -317,7 +323,7 @@ func (c *CadenceClassifier) seedLeaf(leaf Expression, resolving []string) (Caden
 					}
 				}
 			}
-			class, err := c.classify(rhs, append(append([]string{}, resolving...), name))
+			class, err := c.classify(rhs, append(append([]string{}, resolving...), name), nil)
 			if err != nil {
 				return CadenceConst, err
 			}
@@ -386,19 +392,20 @@ func (c *CadenceClassifier) CheckExpectCadence() []error {
 	var problems []error
 	for i, eq := range c.model.Equations {
 		for _, side := range []struct {
-			path string
-			expr Expression
+			path  string
+			expr  Expression
+			bound map[string]bool
 		}{
-			{fmt.Sprintf("/equations/%d/lhs", i), eq.LHS},
-			{fmt.Sprintf("/equations/%d/rhs", i), eq.RHS},
+			{fmt.Sprintf("/equations/%d/lhs", i), eq.LHS, nil},
+			{fmt.Sprintf("/equations/%d/rhs", i), eq.RHS, leftHandLoopSymbols(eq.LHS)},
 		} {
-			problems = append(problems, c.checkExpectCadence(side.expr, side.path)...)
+			problems = append(problems, c.checkExpectCadence(side.expr, side.path, side.bound)...)
 		}
 	}
 	return problems
 }
 
-func (c *CadenceClassifier) checkExpectCadence(expr Expression, path string) []error {
+func (c *CadenceClassifier) checkExpectCadence(expr Expression, path string, bound map[string]bool) []error {
 	node, ok := asExprNode(expr)
 	if !ok {
 		return nil
@@ -406,7 +413,7 @@ func (c *CadenceClassifier) checkExpectCadence(expr Expression, path string) []e
 	var problems []error
 	if node.ExpectCadence != nil {
 		want, known := ParseCadence(*node.ExpectCadence)
-		got, err := c.Classify(node)
+		got, err := c.classify(node, nil, bound)
 		switch {
 		case err != nil:
 			problems = append(problems, err)
@@ -423,8 +430,9 @@ func (c *CadenceClassifier) checkExpectCadence(expr Expression, path string) []e
 			})
 		}
 	}
+	inner := expressionBoundNames(node, bound)
 	for _, child := range exprRefChildren(node) {
-		problems = append(problems, c.checkExpectCadence(child.Child, path+child.Path)...)
+		problems = append(problems, c.checkExpectCadence(child.Child, path+child.Path, inner)...)
 	}
 	return problems
 }
@@ -445,13 +453,13 @@ func (c *CadenceClassifier) CheckNoContinuousRelational() []error {
 	}
 	var problems []error
 	for i, eq := range c.model.Equations {
-		problems = append(problems, c.checkRelational(eq.LHS, fmt.Sprintf("/equations/%d/lhs", i))...)
-		problems = append(problems, c.checkRelational(eq.RHS, fmt.Sprintf("/equations/%d/rhs", i))...)
+		problems = append(problems, c.checkRelational(eq.LHS, fmt.Sprintf("/equations/%d/lhs", i), nil)...)
+		problems = append(problems, c.checkRelational(eq.RHS, fmt.Sprintf("/equations/%d/rhs", i), leftHandLoopSymbols(eq.LHS))...)
 	}
 	return problems
 }
 
-func (c *CadenceClassifier) checkRelational(expr Expression, path string) []error {
+func (c *CadenceClassifier) checkRelational(expr Expression, path string, bound map[string]bool) []error {
 	node, ok := asExprNode(expr)
 	if !ok {
 		return nil
@@ -460,7 +468,7 @@ func (c *CadenceClassifier) checkRelational(expr Expression, path string) []erro
 	_, named := relationalOps[node.Op]
 	isRelational := named || (node.Op == "faq" && node.Distinct != nil && *node.Distinct)
 	if isRelational {
-		if class, err := c.Classify(node); err == nil && class == CadenceContinuous {
+		if class, err := c.classify(node, nil, bound); err == nil && class == CadenceContinuous {
 			problems = append(problems, &CadenceError{
 				Code: CodeCadenceContinuousRelational,
 				Message: fmt.Sprintf("%s: relational/value-invention node op=%q classifies CONTINUOUS; "+
@@ -468,8 +476,9 @@ func (c *CadenceClassifier) checkRelational(expr Expression, path string) []erro
 			})
 		}
 	}
+	inner := expressionBoundNames(node, bound)
 	for _, child := range exprRefChildren(node) {
-		problems = append(problems, c.checkRelational(child.Child, path+child.Path)...)
+		problems = append(problems, c.checkRelational(child.Child, path+child.Path, inner)...)
 	}
 	return problems
 }

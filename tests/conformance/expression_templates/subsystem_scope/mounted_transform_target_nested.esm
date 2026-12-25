@@ -1,0 +1,114 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_transform_target_nested",
+    "description": "esm-spec §10.4: a transform into a component mounted by `ref` is rewritten by the mounted file's own rules. A mounts a file that mounts another: a transform into the inner one meets the rules of all three."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ],
+      "operators": {
+        "t": {
+          "params": [
+            "p"
+          ],
+          "match": {
+            "op": "tan",
+            "args": [
+              "p"
+            ]
+          },
+          "body": {
+            "op": "+",
+            "args": [
+              105,
+              "p"
+            ]
+          }
+        },
+        "h": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              103,
+              "p"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "Mid": {
+          "ref": "./components/receiver_mount.esm"
+        }
+      }
+    },
+    "B": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "B.x",
+      "to": "A.Mid.L.x",
+      "transform": {
+        "op": "+",
+        "args": [
+          {
+            "op": "sin",
+            "args": [
+              "B.x"
+            ]
+          },
+          {
+            "op": "cos",
+            "args": [
+              "B.x"
+            ]
+          },
+          {
+            "op": "tan",
+            "args": [
+              "B.x"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "bare_index_definition_called",
+    "description": "`w[k] ~ relayed(g)`, where `relayed` calls `doubled` and the body of `doubled` is a `faq` over `k`. The right side denotes that `faq` (esm-spec §9.6.4 rule 2), whose `output_idx` binds the `k` of the left side, so this is a bare-index definition (§6.3.1). `v[k+1] ~ doubled(g)` is structurally valid for the same reason; only a build refuses its shifted subscript. `z` is the same with `doubled` called by its name.",
+    "authors": [
+      "EarthSciAST conformance"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0,
+            4.0
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ]
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ]
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "operators": {
+        "doubled": {
+          "defines": "doubled",
+          "params": [
+            "field"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "field",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "relayed": {
+          "defines": "relayed",
+          "params": [
+            "field"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "doubled",
+            "bindings": {
+              "field": "field"
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              "k"
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "relayed",
+            "bindings": {
+              "field": "g"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "v",
+              {
+                "op": "+",
+                "args": [
+                  "k",
+                  1
+                ]
+              }
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "doubled",
+            "bindings": {
+              "field": "g"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "z",
+              {
+                "op": "+",
+                "args": [
+                  "k",
+                  1
+                ]
+              }
+            ]
+          },
+          "rhs": {
+            "op": "doubled",
+            "args": [
+              "g"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

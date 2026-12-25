@@ -1,0 +1,200 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "reaction_system",
+    "description": "As call_by_operator.esm and higher_priority_outside.esm, in the rates of a reaction system and of its subsystem. In Chem.Fast the rate of X -> Y is 5 * k, by its own `tw`, and that of Y -> X is 3 * k, by the rule of Chem, whose priority is higher."
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "X": {
+          "units": "1",
+          "default": 1.0
+        },
+        "Y": {
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "parameters": {
+        "k": {
+          "units": "1",
+          "default": 0.5
+        }
+      },
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        },
+        "r": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "sin",
+            "args": [
+              "x"
+            ]
+          },
+          "priority": 1,
+          "body": {
+            "op": "*",
+            "args": [
+              3,
+              "x"
+            ]
+          }
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "X",
+              "stoichiometry": 1
+            }
+          ],
+          "products": [
+            {
+              "species": "Y",
+              "stoichiometry": 1
+            }
+          ],
+          "rate": {
+            "op": "tw",
+            "args": [
+              "k"
+            ]
+          }
+        },
+        {
+          "id": "R2",
+          "substrates": [
+            {
+              "species": "Y",
+              "stoichiometry": 1
+            }
+          ],
+          "products": [
+            {
+              "species": "X",
+              "stoichiometry": 1
+            }
+          ],
+          "rate": {
+            "op": "sin",
+            "args": [
+              "k"
+            ]
+          }
+        }
+      ],
+      "subsystems": {
+        "Fast": {
+          "species": {
+            "X": {
+              "units": "1",
+              "default": 1.0
+            },
+            "Y": {
+              "units": "1",
+              "default": 0.0
+            }
+          },
+          "parameters": {
+            "k": {
+              "units": "1",
+              "default": 0.5
+            }
+          },
+          "operators": {
+            "tw": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            },
+            "r": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "sin",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  7,
+                  "x"
+                ]
+              }
+            }
+          },
+          "reactions": [
+            {
+              "id": "R1",
+              "substrates": [
+                {
+                  "species": "X",
+                  "stoichiometry": 1
+                }
+              ],
+              "products": [
+                {
+                  "species": "Y",
+                  "stoichiometry": 1
+                }
+              ],
+              "rate": {
+                "op": "tw",
+                "args": [
+                  "k"
+                ]
+              }
+            },
+            {
+              "id": "R2",
+              "substrates": [
+                {
+                  "species": "Y",
+                  "stoichiometry": 1
+                }
+              ],
+              "products": [
+                {
+                  "species": "X",
+                  "stoichiometry": 1
+                }
+              ],
+              "rate": {
+                "op": "sin",
+                "args": [
+                  "k"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

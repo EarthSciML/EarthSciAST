@@ -1,0 +1,35 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "assembly",
+    "description": "An assembly that mounts receiver.esm as a subsystem."
+  },
+  "models": {
+    "Assembly": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Sink": {
+          "ref": "./receiver.esm"
+        }
+      }
+    }
+  }
+}
