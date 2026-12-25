@@ -127,7 +127,11 @@ function _prelude_facts(path::AbstractString)
     function def_name(x)
         x isa Symbol && return x
         x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
+        # In (rhs::UntypedRhs)(...), rhs is a local argument.
+        if x.head === :call && !isempty(x.args)
+            callee = x.args[1]
+            return Meta.isexpr(callee, :(::)) ? nothing : def_name(callee)
+        end
         x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
         return nothing
     end
@@ -182,7 +186,11 @@ function _testutils_exports()
     function def_name(x)
         x isa Symbol && return x
         x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
+        # In (rhs::UntypedRhs)(...), rhs is a local argument.
+        if x.head === :call && !isempty(x.args)
+            callee = x.args[1]
+            return Meta.isexpr(callee, :(::)) ? nothing : def_name(callee)
+        end
         x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
         return nothing
     end
@@ -318,7 +326,18 @@ function _missing_prelude(
 
     # (4) `SomeModule.something` for a package this project declares, unless the
     #     file imports it or the prelude it includes already did.
-    for m in sort!(collect(intersect(f.qualified, pkgs)))
+    # The dual helpers defer loading ForwardDiff to their callers so other
+    # tests can run without activating the package extension.
+    required = intersect(f.qualified, pkgs)
+    if path == joinpath(_PRELUDE_TEST_DIR, "testutils.jl")
+        delete!(required, :ForwardDiff)
+    elseif !isdisjoint(borrowed, (
+            "seeded_dual", "dual_derivative", "_dual_partials",
+            "dual_gradient", "dual_jacobian", "rhs_jacobian",
+        ))
+        push!(required, :ForwardDiff)
+    end
+    for m in sort!(collect(required))
         m in f.bound || m in f.defined || (has_tu && m in tu_gives) ||
             push!(missing_lines, "using $(m)")
     end
@@ -330,6 +349,7 @@ end
     tu_gives = _testutils_provides()
     pkgs = _declared_packages()
     @test :TESTUTILS_REPO_ROOT in tu_names && :_require_fixture in tu_names
+    @test :rhs ∉ tu_names && :rhs_jacobian in tu_names
     @test :JSON3 in tu_gives && :Test ∉ tu_gives
     @test :Test in pkgs && :EarthSciAST in pkgs   # Project.toml was really read
 
