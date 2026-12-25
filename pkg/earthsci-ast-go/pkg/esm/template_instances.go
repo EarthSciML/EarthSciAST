@@ -173,7 +173,7 @@ var operandFields = map[string]bool{"args": true, "values": true, "expr": true, 
 // isOperandField reports whether `node[field]` is an operand position (esm-spec
 // §9.6.4 rule 3). The `args` of an `enum` op name an enum and its member.
 func isOperandField(node map[string]any, field string) bool {
-	return operandFields[field] && !(field == "args" && node["op"] == OpEnum)
+	return operandFields[field] && (field != "args" || node["op"] != OpEnum)
 }
 
 // structuralParams is the set of parameters of a template that occur in a
