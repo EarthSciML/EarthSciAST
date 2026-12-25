@@ -1,0 +1,289 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "caller_loop",
+    "description": "A body may read its caller's loop index: no variable is named `kn` in the component where the call stands (esm-spec §9.6.3 constraint 5). `layer` reads it directly, `twice` through `layer`, and the subsystem S calls `layer` although M declares a variable `z` that is a loop index in S. `apart` calls `f`, which reads the array `z`, beside a loop over `z` and not inside it."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "An array over cells"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 3.0,
+          "description": "An array"
+        },
+        "direct": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "layer in a loop"
+        },
+        "through": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "twice in a loop"
+        },
+        "bound": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "`p` is bound to the loop index `z`: the body does not name it"
+        },
+        "apart": {
+          "type": "unknown",
+          "units": "1",
+          "description": "f beside a loop over z"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "direct",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "kn"
+            ],
+            "ranges": {
+              "kn": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "layer",
+              "args": [
+                "a"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "through",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "kn"
+            ],
+            "ranges": {
+              "kn": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "twice",
+              "args": [
+                "a"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "bound",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "z"
+            ],
+            "ranges": {
+              "z": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "double",
+              "args": [
+                "z"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "apart",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "f",
+                "args": [
+                  "s"
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "z": {
+                    "from": "cells"
+                  }
+                },
+                "expr": "z"
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "layer": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "p",
+                  "kn"
+                ]
+              },
+              "kn"
+            ]
+          }
+        },
+        "twice": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "layer",
+                "args": [
+                  "q"
+                ]
+              }
+            ]
+          }
+        },
+        "double": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "p"
+            ]
+          }
+        },
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "sin",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "z",
+                      1
+                    ]
+                  }
+                ]
+              },
+              "p"
+            ]
+          }
+        },
+        "level": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "p",
+              "z"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "b": {
+              "type": "parameter",
+              "units": "1",
+              "default": 2.0,
+              "description": "A scalar"
+            },
+            "w": {
+              "type": "unknown",
+              "units": "1",
+              "shape": [
+                "cells"
+              ],
+              "description": "level in a loop over z, which S does not declare"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "w",
+              "rhs": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "z"
+                ],
+                "ranges": {
+                  "z": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "level",
+                  "args": [
+                    "b"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

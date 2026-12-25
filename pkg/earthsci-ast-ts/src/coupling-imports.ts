@@ -23,7 +23,13 @@ import { deepClone, isObject } from './object-utils.js'
 import { decodeDocument, expandRefEnv, isRemoteRef, joinPath } from './path-utils.js'
 import { classifyStdRef, readStdRef } from './stdlib.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
-import { EsmMachineryError } from './lower-expression-templates.js'
+import {
+  EsmMachineryError,
+  expandDocument,
+  subsystemAt,
+  writtenSubsystem,
+} from './lower-expression-templates.js'
+import { CapturedNames, declaredNames } from './captured-names.js'
 import { prepareDocumentOps } from './parse.js'
 
 /**
@@ -541,6 +547,37 @@ function expandOne(
     expanded.push(clone as unknown as CouplingEntry)
   }
   return expanded
+}
+
+/**
+ * The coupling entry `edge` with the definitions its transform references
+ * expanded: those of the component of `file` that owns its `to` (esm-spec
+ * §10.4). Load expands an authored entry's; a library edge has an owner only
+ * once {@link expandCouplingImports} has bound it. `scope` names the transform in
+ * a refusal.
+ */
+export function expandTransformReferences(
+  edge: CouplingEntry,
+  file: EsmFile,
+  scope: string,
+): CouplingEntry {
+  if (edge.type !== 'variable_map' || !isObject(edge.transform) || typeof edge.to !== 'string') {
+    return edge
+  }
+  const owner = edge.to.split('.', 1)[0]!
+  const section = file.models && owner in file.models ? 'models' : 'reaction_systems'
+  const operators = file.componentTemplates?.[`${section}.${owner}`] ?? {}
+  const receiver = subsystemAt(
+    (file[section]?.[owner] ?? {}) as Record<string, unknown>,
+    writtenSubsystem(edge.to),
+  )
+  new CapturedNames(operators as Record<string, unknown>).check(
+    edge.transform,
+    declaredNames(receiver),
+    scope,
+  )
+  const bound = { [section]: { [owner]: { operators } }, coupling: [edge] }
+  return expandDocument(bound).coupling[0]!
 }
 
 /**

@@ -1666,6 +1666,17 @@ whatever `esm` they declare. Each topic below is its own list.
 - To migrate: add the missing boundary equation, or narrow the overlapping
   range.
 
+**Loops around the call of a definition** (esm-spec §9.6.3 constraint 5):
+
+- `format`: a call is refused with `operator_free_name_captured` when the
+  definition's body names a variable of the component without taking it as a
+  parameter, and a loop around the call uses the same name as its index. The
+  body used to read the loop index there, without a warning. With an array
+  `z` and `f(p) = sin(z) + p`, a call `f(s)` inside `faq{z}(…)` is such a call.
+- A body may still read the loop index of its caller when no variable of the
+  component has that name.
+- To migrate: rename the loop index, or pass the variable as a parameter.
+
 # Part V — What did NOT change
 
 Listed because knowing the boundary is what stops you over-migrating.

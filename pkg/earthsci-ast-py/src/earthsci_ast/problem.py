@@ -304,15 +304,11 @@ def _has_template_import_edge(raw: Any) -> bool:
     """
     if not isinstance(raw, dict):
         return False
-    if "operator_imports" in raw:
-        return True
-    for compkind in ("models", "reaction_systems"):
-        comps = raw.get(compkind)
-        if isinstance(comps, dict) and any(
-            isinstance(c, dict) and "operator_imports" in c for c in comps.values()
-        ):
-            return True
-    return False
+    from .template_imports import _component_scopes
+
+    return "operator_imports" in raw or any(
+        "operator_imports" in comp for _path, comp in _component_scopes(raw)
+    )
 
 
 # --------------------------------------------------------------------------- #

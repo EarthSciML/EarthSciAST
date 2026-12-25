@@ -7,7 +7,7 @@
 
 import type { Expr, ExprNode, Model, ReactionSystem, EsmFile } from './types.js'
 import { isNumericLiteral } from './numeric-literal.js'
-import { mapChildren } from './expression.js'
+import { boundLoopSymbols, isExprNode, mapChildren } from './expression.js'
 
 /**
  * Context for resolving scoped references during substitution
@@ -79,24 +79,23 @@ export function substitute(
   return mapChildren(node, (child) => substitute(child, inner, context))
 }
 
-/** The names `node` binds as loop symbols: `output_idx` entries, `ranges` keys, an integral's `var`. */
-function loopBinders(node: ExprNode): string[] {
-  const names: string[] = []
-  for (const s of node.output_idx ?? []) if (typeof s === 'string') names.push(s)
-  if (node.ranges) names.push(...Object.keys(node.ranges))
-  if (typeof node.var === 'string') names.push(node.var)
-  return names
-}
-
 /** `bindings` without the names `node` binds; the same object when it binds none of them. */
 function withoutLoopBinders(node: ExprNode, bindings: Record<string, Expr>): Record<string, Expr> {
-  const shadowed = loopBinders(node).filter((n) =>
+  const shadowed = boundLoopSymbols(node).filter((n) =>
     Object.prototype.hasOwnProperty.call(bindings, n),
   )
   if (shadowed.length === 0) return bindings
   const out: Record<string, Expr> = { ...bindings }
   for (const n of shadowed) delete out[n]
   return out
+}
+
+/**
+ * `bindings` as they apply to the right-hand side of an equation: a `faq` on
+ * its left-hand side binds its loop symbols there too (esm-spec §4.3).
+ */
+function rightHandBindings(lhs: Expr, bindings: Record<string, Expr>): Record<string, Expr> {
+  return isExprNode(lhs) && lhs.op === 'faq' ? withoutLoopBinders(lhs, bindings) : bindings
 }
 
 /**
@@ -209,7 +208,7 @@ export function substituteInModel(
   const equations = (model.equations || []).map((eq) => ({
     ...eq,
     lhs: substitute(eq.lhs, bindings, context),
-    rhs: substitute(eq.rhs, bindings, context),
+    rhs: substitute(eq.rhs, rightHandBindings(eq.lhs, bindings), context),
   })) as Model['equations']
 
   // Variables carry no expression from 1.0.0 — an observed unknown's definition
@@ -298,7 +297,7 @@ export function substituteInReactionSystem(
   const constraint_equations = system.constraint_equations?.map((eq) => ({
     ...eq,
     lhs: substitute(eq.lhs, bindings, context),
-    rhs: substitute(eq.rhs, bindings, context),
+    rhs: substitute(eq.rhs, rightHandBindings(eq.lhs, bindings), context),
   })) as ReactionSystem['constraint_equations']
 
   // Substitute in inline subsystems recursively; unresolved refs pass

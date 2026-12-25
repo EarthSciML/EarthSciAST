@@ -1,0 +1,132 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_per_cell_axis_order",
+    "description": "esm-libraries-spec §4.7.1: both write every element of w[x, y], A in the order x, y and B in the order y, x, so B's right-hand side is the transpose. The right-hand sides cannot be added element by element, so flatten MUST refuse the entry with conflicting_derivative. Schema-valid, refused at FLATTEN."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x",
+            "y"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              "i",
+              {
+                "op": "*",
+                "args": [
+                  10,
+                  "j"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "B": {
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q",
+              "p"
+            ],
+            "ranges": {
+              "p": {
+                "from": "x"
+              },
+              "q": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "A.w",
+                    "p",
+                    "q"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "p",
+              "q"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

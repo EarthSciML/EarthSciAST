@@ -213,6 +213,9 @@ REWRITE_RULE_NONTERMINATING = "rewrite_rule_nonterminating"
 # its unit expression (or the fixed one of `partial` / `integral`); an old field
 # spelling read at the wire boundary (a WARNING, like ``deprecated_op``).
 OPERATOR_ARITY_MISMATCH = "operator_arity_mismatch"
+# A loop around a call binds a declared variable's name that the definition's body
+# spells (esm-spec §9.6.3 constraint 5).
+OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured"
 OPERATOR_DEFINES_CORE_OP = "operator_defines_core_op"
 DEFINITION_UNIT_MISMATCH = "definition_unit_mismatch"
 DEPRECATED_FIELD = "deprecated_field"
@@ -503,6 +506,10 @@ RAGGED_VALUES_NOT_GATHERED = "ragged_values_not_gathered"
 #: #441). The node names its axes by its range symbols, so the read must say
 #: which ones: ``index(v, i, …)``.
 FAQ_BARE_ARRAY_OPERAND = "faq_bare_array_operand"
+
+#: A ``faq``'s ``output_idx`` names one symbol more than once (esm-spec §4.3.1): a
+#: symbol names one loop, so two axes would share one index.
+REPEATED_OUTPUT_INDEX = "repeated_output_index"
 
 
 # ===========================================================================

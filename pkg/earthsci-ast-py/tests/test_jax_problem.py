@@ -256,7 +256,9 @@ def test_a_misaligned_document_is_refused_before_lowering(jax, monkeypatch, fixt
     for compiler in ("interpreter", "jax"):
         with pytest.raises((EarthSciAstError, ElementwiseLiftError)) as raised:
             esm_problem(load_path(str(ALIGNMENT / fixture["path"])), (0.0, 1.0), compiler=compiler)
-        refusals.append((type(raised.value), str(raised.value)))
+        # A structural error has its codes beside the message.
+        codes = [code for code, _ in getattr(raised.value, "findings", [])]
+        refusals.append((type(raised.value), " ".join([str(raised.value), *codes])))
     assert refusals[0] == refusals[1]
     assert fixture["expected_fault"]["code"] in refusals[1][1]
 

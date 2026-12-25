@@ -35,7 +35,8 @@ import json
 import pytest
 from conftest import CONFORMANCE_DIR, FIXTURES_ROOT, REPO_ROOT
 
-from earthsci_ast import flatten, load_path
+from earthsci_ast import flatten, load_document, load_path
+from earthsci_ast.lower_expression_templates import emit_document
 
 CASES_FILE = CONFORMANCE_DIR / "flatten" / "cases.json"
 
@@ -105,6 +106,28 @@ def test_flatten_matches_the_corpus(case, generator):
         f"{case['id']}: flatten now produces {sorted(extra)}, which the corpus does not "
         "pin — regenerate scripts/generate-flatten-corpus.py"
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    # `emit_document` leaves a `{ref}` as it is.
+    [
+        pytest.param(c, id=c["id"])
+        for c in CASES
+        if "/subsystem_scope/" in c["fixture"] and "mounted" not in c["fixture"]
+    ],
+)
+def test_an_emitted_document_keeps_the_scopes_of_its_definitions(case, generator):
+    """esm-spec §9.6.4 rules 3 and 5: a definition rewritten in two scopes has two
+    entries in the emitted document, which loads to the same system and emits the
+    same text."""
+    path = FIXTURES_ROOT / case["fixture"]
+    emitted = emit_document(json.loads(path.read_text(encoding="utf-8")), str(path.parent))
+    assert "__esm" not in json.dumps(emitted)
+    assert emit_document(emitted, str(path.parent)) == emitted
+    reloaded = load_document(emitted, base_path=str(path.parent))
+    actual = generator._record(flatten(reloaded))
+    assert _typed(actual) == _typed({k: v for k, v in case.items() if k not in _BOOKKEEPING})
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
@@ -184,7 +207,8 @@ def test_the_refusals_are_refused(entry):
     """A document the corpus records as refused must still be refused, with the
     named error class and, where the entry names one, the diagnostic code: the
     error's own ``code``, or for a load-time ``StructuralValidationError`` one
-    of its findings'. The ``reason`` is prose for a human and is not asserted."""
+    of its findings'. The message contains each of the entry's ``names``. The
+    ``reason`` is prose for a human and is not asserted."""
     with pytest.raises(Exception) as excinfo:  # noqa: B017 - the class name IS the assert
         flatten(load_path(str(FIXTURES_ROOT / entry["fixture"])))
     err = excinfo.value
@@ -192,6 +216,7 @@ def test_the_refusals_are_refused(entry):
     if "code" in entry:
         codes = {getattr(err, "code", None), *(c for c, _ in getattr(err, "findings", []))}
         assert entry["code"] in codes, str(err)
+    assert all(name in str(err) for name in entry.get("names", [])), str(err)
 
 
 def test_the_template_registry_is_closed_before_it_is_unioned():

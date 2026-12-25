@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 
+from .classification import in_left_hand_frame
 from .error_handling import (
     FLOAT32_UNSUPPORTED,
     KEY_PRECISION_INSUFFICIENT,
@@ -61,8 +62,9 @@ def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
 
     def equations(scope: str, pointer: str, block: str, eqs) -> None:
         for i, eq in enumerate(eqs or []):
-            for side in ("lhs", "rhs"):
-                expressions.append((scope, f"{pointer}/{block}/{i}/{side}", getattr(eq, side)))
+            at = f"{pointer}/{block}/{i}"
+            expressions.append((scope, f"{at}/lhs", eq.lhs))
+            expressions.append((scope, f"{at}/rhs", in_left_hand_frame(eq.lhs, eq.rhs)))
 
     def model(scope: str, pointer: str, m: Model) -> None:
         for name, var in m.variables.items():

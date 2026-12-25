@@ -1,0 +1,1633 @@
+{
+  "category": "declared_shape_cover",
+  "runner": "inline_tests",
+  "version": "1.0",
+  "description": "The right-hand side of a definition or of a time derivative covers the unknown's declared shape exactly (esm-spec §6.3 `shape`), an initial condition sets cells of it (§11.4.3), and an `output_idx` names each symbol once (§4.3.1). An aggregation over index sets is aligned by their names (§4.3.4 rule 1) and a singleton output index repeats along its axis, so both may leave an axis out; anything else has the declared extents or is refused. Before EarthSciML/EarthSciAST#1177 a short right-hand side was read as zero where it covers nothing (Rust), evaluated outside its ranges (Julia) or failed at the solve (Python).",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "bindings_required": [
+    "julia",
+    "python",
+    "rust"
+  ],
+  "scope_excluded": {
+    "go": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md §3, capability profiles). This is an exclusion from the CATEGORY, not from the rule: `validate` and `flatten` make the same refusals.",
+    "typescript": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md §3, capability profiles). This is an exclusion from the CATEGORY, not from the rule: `validate` and `flatten` make the same refusals."
+  },
+  "integrators": {
+    "julia": {
+      "algorithm": "Tsit5",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    },
+    "python": {
+      "method": "LSODA",
+      "rtol": 1e-12,
+      "atol": 1e-14
+    },
+    "rust": {
+      "solver": "Erk",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    }
+  },
+  "tolerances": {
+    "golden_rtol": 1e-09,
+    "golden_atol": 1e-11,
+    "detail": "Every value is an integer or a half. The trajectories integrate a constant tendency from zero, so an integrator contributes nothing near this floor."
+  },
+  "fixtures": [
+    {
+      "id": "definition_covers",
+      "path": "fixtures/definition_covers.esm",
+      "model": "DefinitionCovers",
+      "golden": "golden/definition_covers.json",
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "The legal neighbours of the refused definitions.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "tendency_covers",
+      "path": "fixtures/tendency_covers.esm",
+      "model": "TendencyCovers",
+      "golden": "golden/tendency_covers.json",
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "The legal neighbours of the refused tendencies.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "initial_condition_covers",
+      "path": "fixtures/initial_condition_covers.esm",
+      "model": "InitialConditionCovers",
+      "golden": "golden/initial_condition_covers.json",
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "The legal neighbours of the refused initial conditions.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "initial_condition_solved",
+      "path": "fixtures/initial_condition_solved.esm",
+      "model": "InitialConditionSolved",
+      "golden": "golden/initial_condition_solved.json",
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "The initialization system aligns by name too.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "initial_condition_some_cells",
+      "path": "fixtures/initial_condition_some_cells.esm",
+      "model": "InitialConditionSomeCells",
+      "golden": "golden/initial_condition_some_cells.json",
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "An initial condition may cover less than the declared shape.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "definition_short",
+      "path": "fixtures/definition_short.esm",
+      "model": "DefinitionShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition that covers rows 1 to 3 of a result declared over 4: row 4 has no value."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_long",
+      "path": "fixtures/definition_long.esm",
+      "model": "DefinitionLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition that covers rows 1 to 5 of a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_fewer_axes",
+      "path": "fixtures/definition_fewer_axes.esm",
+      "model": "DefinitionFewerAxes",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with one axis over an inline interval, which has no index set to align by, in a result with two."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_more_axes",
+      "path": "fixtures/definition_more_axes.esm",
+      "model": "DefinitionMoreAxes",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a singleton output index where the result has no axis."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_repeated_set",
+      "path": "fixtures/definition_repeated_set.esm",
+      "model": "DefinitionRepeatedSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with two symbols over one index set, which is placed by position: 3 rows of a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_repeated_symbol",
+      "path": "fixtures/definition_repeated_symbol.esm",
+      "model": "DefinitionRepeatedSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "repeated_output_index",
+        "reason": "The right-hand side of a definition with one symbol for both output axes (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_foreign_set",
+      "path": "fixtures/definition_foreign_set.esm",
+      "model": "DefinitionForeignSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "The right-hand side of a definition with an index set the result lacks, of the same size as the one it has (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_reference_short",
+      "path": "fixtures/definition_reference_short.esm",
+      "model": "DefinitionReferenceShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a referenced definition whose aggregation covers 3 rows of 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_assembled_short",
+      "path": "fixtures/definition_assembled_short.esm",
+      "model": "DefinitionAssembledShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a `makearray` of 3 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_assembled_long",
+      "path": "fixtures/definition_assembled_long.esm",
+      "model": "DefinitionAssembledLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a `makearray` of 5 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_stepped_short",
+      "path": "fixtures/definition_stepped_short.esm",
+      "model": "DefinitionSteppedShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a stepped range of the 3 values 1, 3 and 5 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_stepped_long",
+      "path": "fixtures/definition_stepped_long.esm",
+      "model": "DefinitionSteppedLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a stepped range of the 5 values 1, 3, 5, 7 and 9 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_literal_short",
+      "path": "fixtures/definition_literal_short.esm",
+      "model": "DefinitionLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a literal array of 3 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_literal_long",
+      "path": "fixtures/definition_literal_long.esm",
+      "model": "DefinitionLiteralLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with a literal array of 5 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_literal_operand_short",
+      "path": "fixtures/definition_literal_operand_short.esm",
+      "model": "DefinitionLiteralOperandShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with an operand that is a literal array of 3 rows, neither 1 nor 4 (esm-spec §4.3.4 rule 2), in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_literal_operand_long",
+      "path": "fixtures/definition_literal_operand_long.esm",
+      "model": "DefinitionLiteralOperandLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition with an operand that is a literal array of 5 rows (esm-spec §4.3.4 rule 2) in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_short",
+      "path": "fixtures/tendency_short.esm",
+      "model": "TendencyShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative that covers rows 1 to 3 of a result declared over 4: row 4 has no value."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_long",
+      "path": "fixtures/tendency_long.esm",
+      "model": "TendencyLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative that covers rows 1 to 5 of a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_fewer_axes",
+      "path": "fixtures/tendency_fewer_axes.esm",
+      "model": "TendencyFewerAxes",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with one axis over an inline interval, which has no index set to align by, in a result with two."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_more_axes",
+      "path": "fixtures/tendency_more_axes.esm",
+      "model": "TendencyMoreAxes",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a singleton output index where the result has no axis."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_repeated_set",
+      "path": "fixtures/tendency_repeated_set.esm",
+      "model": "TendencyRepeatedSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with two symbols over one index set, which is placed by position: 3 rows of a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_repeated_symbol",
+      "path": "fixtures/tendency_repeated_symbol.esm",
+      "model": "TendencyRepeatedSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "repeated_output_index",
+        "reason": "The right-hand side of a time derivative with one symbol for both output axes (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_foreign_set",
+      "path": "fixtures/tendency_foreign_set.esm",
+      "model": "TendencyForeignSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "The right-hand side of a time derivative with an index set the result lacks, of the same size as the one it has (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_reference_short",
+      "path": "fixtures/tendency_reference_short.esm",
+      "model": "TendencyReferenceShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a referenced definition whose aggregation covers 3 rows of 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_assembled_short",
+      "path": "fixtures/tendency_assembled_short.esm",
+      "model": "TendencyAssembledShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a `makearray` of 3 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_assembled_long",
+      "path": "fixtures/tendency_assembled_long.esm",
+      "model": "TendencyAssembledLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a `makearray` of 5 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_stepped_short",
+      "path": "fixtures/tendency_stepped_short.esm",
+      "model": "TendencySteppedShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a stepped range of the 3 values 1, 3 and 5 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_stepped_long",
+      "path": "fixtures/tendency_stepped_long.esm",
+      "model": "TendencySteppedLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a stepped range of the 5 values 1, 3, 5, 7 and 9 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_literal_short",
+      "path": "fixtures/tendency_literal_short.esm",
+      "model": "TendencyLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a literal array of 3 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_literal_long",
+      "path": "fixtures/tendency_literal_long.esm",
+      "model": "TendencyLiteralLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with a literal array of 5 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_literal_operand_short",
+      "path": "fixtures/tendency_literal_operand_short.esm",
+      "model": "TendencyLiteralOperandShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with an operand that is a literal array of 3 rows, neither 1 nor 4 (esm-spec §4.3.4 rule 2), in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_literal_operand_long",
+      "path": "fixtures/tendency_literal_operand_long.esm",
+      "model": "TendencyLiteralOperandLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative with an operand that is a literal array of 5 rows (esm-spec §4.3.4 rule 2) in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_long",
+      "path": "fixtures/initial_condition_long.esm",
+      "model": "InitialConditionLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition that covers rows 1 to 5 of a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_fewer_axes",
+      "path": "fixtures/initial_condition_fewer_axes.esm",
+      "model": "InitialConditionFewerAxes",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with one axis over an inline interval, which has no index set to align by, in a result with two."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_more_axes",
+      "path": "fixtures/initial_condition_more_axes.esm",
+      "model": "InitialConditionMoreAxes",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with a singleton output index where the result has no axis."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_repeated_symbol",
+      "path": "fixtures/initial_condition_repeated_symbol.esm",
+      "model": "InitialConditionRepeatedSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "repeated_output_index",
+        "reason": "An initial condition with one symbol for both output axes (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_foreign_set",
+      "path": "fixtures/initial_condition_foreign_set.esm",
+      "model": "InitialConditionForeignSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "An initial condition with an index set the result lacks, of the same size as the one it has (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_assembled_long",
+      "path": "fixtures/initial_condition_assembled_long.esm",
+      "model": "InitialConditionAssembledLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with a `makearray` of 5 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_stepped_long",
+      "path": "fixtures/initial_condition_stepped_long.esm",
+      "model": "InitialConditionSteppedLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with a stepped range of the 5 values 1, 3, 5, 7 and 9 on the axis declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_literal_long",
+      "path": "fixtures/initial_condition_literal_long.esm",
+      "model": "InitialConditionLiteralLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with a literal array of 5 rows in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_literal_operand_short",
+      "path": "fixtures/initial_condition_literal_operand_short.esm",
+      "model": "InitialConditionLiteralOperandShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with an operand that is a literal array of 3 rows, neither 1 nor 4 (esm-spec §4.3.4 rule 2), in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_literal_operand_long",
+      "path": "fixtures/initial_condition_literal_operand_long.esm",
+      "model": "InitialConditionLiteralOperandLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition with an operand that is a literal array of 5 rows (esm-spec §4.3.4 rule 2) in a result declared over 4."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_foreign_derived_set",
+      "path": "fixtures/initial_condition_foreign_derived_set.esm",
+      "model": "InitialConditionForeignDerivedSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "An initial condition over a derived index set the unknown lacks, of 2 members (esm-spec §11.4.3, §4.3.4 rule 1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_conflict",
+      "path": "fixtures/initial_condition_conflict.esm",
+      "model": "InitialConditionConflict",
+      "golden": null,
+      "expected_fault": {
+        "code": "conflicting_derivative",
+        "reason": "Two initial conditions that set the same cells: one over [lat], which repeats along lev and so sets every cell, and one over row 2 (esm-spec §11.4.3)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_solved_long",
+      "path": "fixtures/initial_condition_solved_long.esm",
+      "model": "InitialConditionSolvedLong",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An equation of the initialization system that covers rows 1 to 5 of an unknown declared over 4 (esm-spec §11.4.3)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    }
+  ]
+}

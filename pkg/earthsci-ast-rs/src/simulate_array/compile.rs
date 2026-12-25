@@ -1346,7 +1346,7 @@ fn resolve_for_compile(
     // loop symbols is the data-derived value-equality case and is lowered
     // into a member-equality `filter` over the contraction; a join over a
     // genuine (non-loop) data column is rejected rather than mis-combined.
-    validate_stepped_frames(&mut model, flat_ics)?;
+    validate_stepped_frames(&mut model, flat_ics, &vi_ops)?;
     refuse_whole_array_mismatches(&model, &index_sets)?;
     crate::faq::refuse_stepped_symbols_in_bindings(&model, flat_ics, &operators)?;
     let declared_shapes = shapes.declared_map(|n| model.variables.contains_key(n));
@@ -1431,6 +1431,7 @@ fn resolve_for_compile(
 fn validate_stepped_frames(
     model: &mut Model,
     flat_ics: &[(String, Expr)],
+    operators: &Instances,
 ) -> Result<(), CompileError> {
     fn stepped_output(e: &Expr) -> Option<(&str, crate::types::SteppedRange)> {
         let node = faq_node(e)?;
@@ -1456,8 +1457,11 @@ fn validate_stepped_frames(
         Err::<(), _>(crate::faq::stepped_range_refusal(sym, &range, why))
     };
     let initial = "an initial condition assigns the cells its ranges name, one interval of them";
-    for found in flat_ics.iter().filter_map(|(_, rhs)| stepped_output(rhs)) {
-        refuse(found, initial)?;
+    for (sym, range) in flat_ics
+        .iter()
+        .filter_map(|(_, rhs)| crate::shape_cover::stepped_output(rhs, operators))
+    {
+        refuse((&sym, range), initial)?;
     }
     let equations = model
         .equations
@@ -2184,6 +2188,11 @@ pub(crate) fn check_free_variables(
         } else {
             collect_dims_heads_and_binders(&eq.lhs, &mut bound, &mut binders, None);
             collect_dims_heads_and_binders(&eq.rhs, &mut bound, &mut binders, Some(false));
+            // A definition the right-hand side calls binds what its body binds
+            // (esm-spec §9.6.4 rule 2).
+            if let Some(r) = crate::operator_refs::reference(&eq.rhs) {
+                binders.extend(operators.captured_symbols(r.name).iter().cloned());
+            }
         }
         eq_binders.push(binders);
     }
@@ -4096,24 +4105,26 @@ fn build_observed_rules(
         // A bare-index LHS (`index(V, k…) ~ rhs`, esm-spec §6.3.1) binds none of
         // its subscripts, so it runs only in the form whose range the RHS
         // supplies; see [`check_bare_index_definition`].
-        let check_bare_index = |eq: &crate::types::Equation| match &eq.lhs {
+        let check_bare_index = |eq: &crate::types::Equation, check_extent: bool| match &eq.lhs {
             Expr::Operator(lhs) if lhs.op == "index" => {
                 let declared = declared.get_or_init(|| model.variables.keys().cloned().collect());
-                check_bare_index_definition(name, lhs, &eq.rhs, array_axes, declared)
+                let array = ops.expanded_root(&eq.rhs);
+                check_bare_index_definition(name, lhs, &array, array_axes, declared)?;
+                if check_extent && let Expr::Operator(rhs) = array.as_ref() {
+                    check_observed_frame_extent(model, name, rhs, index_sets)?;
+                }
+                Ok::<(), CompileError>(())
             }
             _ => Ok(()),
         };
         if !others.is_empty() && !others_are_zero_fill(model, name, eq, others, index_sets) {
             let equations = &def_eqs[name.as_str()];
-            equations.iter().try_for_each(|eq| check_bare_index(eq))?;
+            equations
+                .iter()
+                .try_for_each(|eq| check_bare_index(eq, false))?;
             return Err(split_definition_refusal(model, name, equations, index_sets));
         }
-        check_bare_index(eq)?;
-        if let (Expr::Operator(lhs), Expr::Operator(rhs)) = (&eq.lhs, &eq.rhs)
-            && lhs.op == "index"
-        {
-            check_observed_frame_extent(model, name, rhs, index_sets)?;
-        }
+        check_bare_index(eq, true)?;
         // A CAUSAL SELF-REFERENCE (esm-spec §4.3.1.1) is recognized before
         // either ordinary lowering, because both of them would compile the
         // self-read as a gather on a variable that is not bound anywhere — the
@@ -6482,7 +6493,8 @@ pub(super) fn inline_region_aggregates(node: &ExpressionNode, loops: &[String]) 
 /// by their names), which reads positionally once range resolution has made
 /// every range an interval. A producer that names an index set the target lacks
 /// is [`CompileError::UnalignableArrayShape`], as a declared operand is; one
-/// that names an index set twice keeps its own frame.
+/// that names an index set twice keeps its own frame. A singleton output index
+/// repeats along the target's axis ([`crate::shape_cover::place_in_frame`]).
 ///
 /// The right-hand `faq` of an equation with an indexed left-hand side
 /// (`faq(D(index(w, i, j)))`) is placed the same way, in that side's frame.
@@ -6508,7 +6520,7 @@ fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), C
         let Some(axes) = axes else {
             continue;
         };
-        if (1..axes.len()).any(|d| axes[..d].contains(&axes[d])) {
+        if indexed_frame.is_some() && (1..axes.len()).any(|d| axes[..d].contains(&axes[d])) {
             continue;
         }
         // Index sets an indexed left-hand side's frame lacks leave the two
@@ -6520,16 +6532,14 @@ fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), C
         {
             continue;
         }
-        let frame = Frame {
-            target,
-            axes: &axes,
-        };
-        let placed = match &eq.rhs {
-            Expr::Operator(node) if is_array_producer(node) => {
-                producer_in_frame(node, &frame)?.map(Expr::operator)
+        let placed = crate::shape_cover::place_in_frame(&eq.rhs, &axes).map_err(|foreign| {
+            CompileError::UnalignableArrayShape {
+                operand: format!("faq over [{}]", foreign.sets.join(", ")),
+                axis: foreign.set,
+                result: target.to_string(),
+                result_axes: axes.to_vec(),
             }
-            rhs => producers_in_frame(rhs, &frame)?,
-        };
+        })?;
         if let Some(rhs) = placed {
             eq.rhs = rhs;
         }
@@ -6553,106 +6563,13 @@ fn indexed_frame_sets(l: &ExpressionNode, shape: Option<&[String]>) -> Option<Ve
     output_symbols(l).iter().map(set).collect()
 }
 
-/// The target a producer is placed for: its name, for a refusal, and its
-/// index sets.
-struct Frame<'a> {
-    target: &'a str,
-    axes: &'a [String],
-}
-
-/// `expr` with each producer [`place_named_producers`] places put in the
-/// target's frame, or `None` when none is.
-fn producers_in_frame(expr: &Expr, frame: &Frame) -> Result<Option<Expr>, CompileError> {
-    let Expr::Operator(node) = expr else {
-        return Ok(None);
-    };
-    if !crate::op_registry::is_elementwise_node(node) {
-        return Ok(None);
-    }
-    let mut args: Option<Vec<Expr>> = None;
-    for (k, arg) in node.args.iter().enumerate() {
-        let placed = match arg {
-            Expr::Operator(child) if is_array_producer(child) => {
-                producer_in_frame(child, frame)?.map(Expr::operator)
-            }
-            _ => producers_in_frame(arg, frame)?,
-        };
-        if let Some(placed) = placed {
-            args.get_or_insert_with(|| node.args.clone())[k] = placed;
-        }
-    }
-    let Some(args) = args else {
-        return Ok(None);
-    };
-    let mut out = ExpressionNode::clone(node);
-    out.args = args;
-    Ok(Some(Expr::operator(out)))
-}
-
-/// The `faq` `node` over its target's index sets (see
-/// [`place_named_producers`]), or `None` when it already is, or names no index
-/// sets to place it by.
-fn producer_in_frame(
-    node: &ExpressionNode,
-    frame: &Frame,
-) -> Result<Option<ExpressionNode>, CompileError> {
-    let axes = frame.axes;
-    if !is_faq_op(&node.op) {
-        return Ok(None);
-    }
-    let Some(sets) = crate::structural::producer_index_sets(node) else {
-        return Ok(None);
-    };
-    let Some(syms) = node.output_idx.as_ref() else {
-        return Ok(None);
-    };
-    if sets.as_slice() == axes || (1..sets.len()).any(|d| sets[..d].contains(&sets[d])) {
-        return Ok(None);
-    }
-    if let Some(foreign) = sets.iter().find(|s| !axes.contains(s)) {
-        return Err(CompileError::UnalignableArrayShape {
-            operand: format!("faq over [{}]", sets.join(", ")),
-            axis: foreign.clone(),
-            result: frame.target.to_string(),
-            result_axes: axes.to_vec(),
-        });
-    }
-    let mut used: HashSet<String> = HashSet::new();
-    names_bound_or_read(node, &mut used);
-    let mut out = node.clone();
-    let mut ranges = node.ranges.clone().unwrap_or_default();
-    let mut output_idx = Vec::with_capacity(axes.len());
-    for axis in axes {
-        if let Some(d) = sets.iter().position(|s| s == axis) {
-            output_idx.push(syms[d].clone());
-            continue;
-        }
-        let mut sym = format!("_{axis}");
-        while used.contains(&sym) {
-            sym.insert(0, '_');
-        }
-        used.insert(sym.clone());
-        ranges.insert(
-            sym.clone(),
-            crate::types::RangeSpec::IndexSetRef {
-                from: axis.clone(),
-                of: None,
-            },
-        );
-        output_idx.push(sym);
-    }
-    out.output_idx = Some(output_idx);
-    out.ranges = Some(ranges);
-    Ok(Some(out))
-}
-
 /// `n` loop symbols `<prefix><d><suffix>`, each underscored until it is no name
 /// `expr` reads or binds. A read inside the definition of an operator `expr`
 /// references counts: the definition is evaluated under the loop.
 fn fresh_loops(expr: &Expr, ops: &Instances, prefix: &str, suffix: &str, n: usize) -> Vec<String> {
     let mut used = initializer_reads(expr, ops);
     match expr {
-        Expr::Operator(node) => names_bound_or_read(node, &mut used),
+        Expr::Operator(node) => crate::shape_cover::names_bound_or_read(node, &mut used),
         Expr::Variable(name) => {
             used.insert(name.clone());
         }
@@ -6667,20 +6584,6 @@ fn fresh_loops(expr: &Expr, ops: &Instances, prefix: &str, suffix: &str, n: usiz
             name
         })
         .collect()
-}
-
-/// Every variable name `node` reads and every symbol a node in it binds
-/// (`output_idx`, `ranges` keys).
-fn names_bound_or_read(node: &ExpressionNode, out: &mut HashSet<String>) {
-    out.extend(node.output_idx.iter().flatten().cloned());
-    out.extend(node.ranges.iter().flat_map(|r| r.keys().cloned()));
-    node.for_each_child(&mut |c| match c {
-        Expr::Variable(name) => {
-            out.insert(name.clone());
-        }
-        Expr::Operator(child) => names_bound_or_read(child, out),
-        _ => {}
-    });
 }
 
 /// Declared index-set axis NAMES of every array-shaped variable — the ordered
