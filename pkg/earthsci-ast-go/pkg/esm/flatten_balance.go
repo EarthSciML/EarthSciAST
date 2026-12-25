@@ -127,11 +127,7 @@ func checkFlattenedBalance(flat *FlattenedSystem, lookup shapeLookup) error {
 		return err
 	}
 
-	sets := make(map[string]IndexSet, len(flat.IndexSets))
-	for _, s := range flat.IndexSets {
-		sets[s.Name] = s.Set
-	}
-	sizes := intervalSizes(sets)
+	sizes := intervalSizes(flat.indexSetsByName())
 	for _, v := range unknowns {
 		if eqs := writers[v.Name]; len(eqs) > 0 {
 			if err := checkRegionCover(flat.Equations, v, eqs, sizes); err != nil {
@@ -152,6 +148,15 @@ func writesElements(lhs Expression) bool {
 		}
 	})
 	return found
+}
+
+// indexSetsByName is the flattened system's index sets, by name.
+func (flat *FlattenedSystem) indexSetsByName() map[string]IndexSet {
+	sets := make(map[string]IndexSet, len(flat.IndexSets))
+	for _, s := range flat.IndexSets {
+		sets[s.Name] = s.Set
+	}
+	return sets
 }
 
 // intervalSizes maps every `interval` index set of known integer size to it.
