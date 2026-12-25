@@ -237,7 +237,7 @@ def rhs_program(prob: Any) -> RhsProgram:
         value = np.asarray(value, dtype=np.float64)
         scalar = value.size == 1 and not build._flat.parameters[name].shape
         values[name] = value.reshape(()) if scalar else value
-    _drop_aliases(values, fed, build._flat)
+    drop_aliases(values, fed, build._flat)
     refreshable = frozenset(fed) | build._prepared.refreshable_inputs
     preparation: dict[str, Any] = {
         **build._preparation,
@@ -251,7 +251,7 @@ def rhs_program(prob: Any) -> RhsProgram:
         prepared = prepare_system(
             build._flat, build._parameters, build._initial_conditions, **preparation
         )
-        _drop_aliases(prepared.input_arrays, fed, build._flat)
+        drop_aliases(prepared.input_arrays, fed, build._flat)
         program = lower_system(
             prepared,
             WholeDomain(),
@@ -307,7 +307,7 @@ def _read_by_derived_sets(flat: FlattenedSystem) -> frozenset[str]:
     return frozenset(names)
 
 
-def _drop_aliases(arrays: dict[str, np.ndarray], fed: list[str], flat: FlattenedSystem) -> None:
+def drop_aliases(arrays: dict[str, np.ndarray], fed: list[str], flat: FlattenedSystem) -> None:
     """Take out the arrays under the bare names of the parameters ``fed``. An
     alias is not a forcing slot, so a rule that read one would hold its value."""
     for name in fed:
@@ -335,8 +335,12 @@ def _data_of(prob: Any, build: ArrayProblemBuild) -> dict[str, np.ndarray]:
 
 
 def initial_state(prob: Any) -> np.ndarray:
-    """The state ``prob`` integrates from, in the order of its element names."""
-    return _build_of(prob).y0.copy()
+    """The state ``prob`` integrates from, in the order of its element names. A
+    Problem without a state has none."""
+    build = _build_of(prob)
+    if not build.total_size:
+        raise SimulationError("this Problem has no state, so there is nothing to integrate from")
+    return build.y0.copy()
 
 
 def parameter_vector(
