@@ -1537,7 +1537,7 @@ _same_definition(a::ASTExpr, b::ASTExpr) =
 Merge identical scalar definitions from different components after coupling
 and pointwise lifting. A different left or right side for the same scalar
 raises `ConflictingDerivativeError` (esm-libraries-spec §4.7.6.10), except that
-`D(x) ~ f` beside `x ~ f` is `equation_count_mismatch`, naming both equations
+`D(x) ~ f` beside `x ~ g` is `equation_count_mismatch`, naming both equations
 (CONFORMANCE §5.52). Leave array writes, including whole-array definitions, to
 the coverage check.
 """
@@ -1567,8 +1567,7 @@ function _merge_repeated_definitions!(st::FlattenState)
         push!(authored, (name, source))
         other = get(seen, name, nothing)
         if other !== nothing && _definition_source(other, name) != source
-            same_value = _same_definition(other.eq.rhs, f.eq.rhs)
-            twice = same_value ? _first_doubly_defined_unknown([other.eq, f.eq]) : nothing
+            twice = _first_doubly_defined_unknown([other.eq, f.eq])
             twice === nothing || throw(
                 FlattenRefusal(
                     ERROR_CODES.EQUATION_COUNT_MISMATCH,
@@ -1576,7 +1575,7 @@ function _merge_repeated_definitions!(st::FlattenState)
                         "and by `$(twice[3])` (esm-spec §4.9.4, CONFORMANCE §5.52)"
                 )
             )
-            (same_value && _same_definition(other.eq.lhs, f.eq.lhs)) || throw(
+            (_same_definition(other.eq.rhs, f.eq.rhs) && _same_definition(other.eq.lhs, f.eq.lhs)) || throw(
                 ConflictingDerivativeError(
                     [name],
                     "two components ($(_definition_source(other, name)) and $source) define one " *

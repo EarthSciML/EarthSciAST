@@ -136,10 +136,15 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             @test code == "equation_count_mismatch"
 
             # Different ones, of a state and of an observed.
-            for (l, r) in ((d("Other.x"), d("x")), (VarExpr("Other.x"), VarExpr("x")), (VarExpr("Other.x"), d("x")))
+            for (l, r) in ((d("Other.x"), d("x")), (VarExpr("Other.x"), VarExpr("x")))
                 code, text = refused(both(one(l, NumExpr(1.0)), one(r, NumExpr(2.0))))
                 @test code == "conflicting_derivative" && occursin("Other.x", text) && occursin("Mini and Other", text)
             end
+
+            code, text = refused(both(one(VarExpr("Other.x"), NumExpr(1.0)), one(d("x"), NumExpr(2.0))))
+            @test code == "equation_count_mismatch" && occursin("'Other.x'", text)
+            @test occursin("`$(Equation(VarExpr("Other.x"), NumExpr(1.0)))`", text)
+            @test occursin("`$(Equation(d("Other.x"), NumExpr(2.0)))`", text)
 
             # A derivative and a bare equation are no repetition, whatever their
             # values: the unknown is defined twice (CONFORMANCE §5.52), and the
