@@ -4098,8 +4098,13 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
         let mut scratch = scratch_with(&compiled, prog);
         let state = seeded_state(compiled.state_variable_names().len(), 7, -1.0, 6.0);
         SUBSCRIPT_RESOLUTIONS.set(0);
+        FULL_STRIDED_RUNS.set(0);
         fast_dy(&compiled, &mut scratch, &state, 0.0, &[]);
         assert_eq!(SUBSCRIPT_RESOLUTIONS.get(), 3 * cells);
+        if ne == 1 {
+            // Both tb reads span all five a elements in one strided row per cell.
+            assert_eq!(FULL_STRIDED_RUNS.get(), 2);
+        }
         ab_check(doc(also, ne), -1.0, 6.0);
     }
 }
