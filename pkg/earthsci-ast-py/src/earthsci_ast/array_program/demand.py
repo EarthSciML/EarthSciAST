@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from math import prod
-from typing import TypeGuard, Union
+from typing import Any, ClassVar, TypeGuard, Union
 
 import numpy as np
 
@@ -26,12 +26,15 @@ from .nodes import (
     ArrayProgram,
     Assemble,
     AxisPosition,
+    Binary,
     Block,
     Box,
     Broadcast,
     Cadence,
+    Compare,
     Concatenate,
     Constant,
+    Convert,
     Fold,
     Gather,
     InputSignature,
@@ -40,10 +43,12 @@ from .nodes import (
     Output,
     Outside,
     OutsideRange,
+    PositionValue,
     ProgramError,
     ReadForcing,
     ReadState,
     Reshape,
+    RoundSubscript,
     Scan,
     ScatterFold,
     Select,
@@ -232,6 +237,8 @@ class Frame:
 
     block: Block
     outer: Frame | None = None
+    #: The nodes whose arrays a program holds whole and reads a part of.
+    data: tuple[type[Node], ...] = (Constant, ReadForcing)
 
     def resolve(self, value: ValueId) -> tuple[Frame, ValueId]:
         """Where ``value`` is defined: a captured value is one of a block around
@@ -256,53 +263,133 @@ class Frame:
     def is_whole(self, value: ValueId) -> bool:
         """Whether ``value`` is an array of data, which a program holds for the
         whole domain and reads a part of where it needs one."""
-        node = self.node(value)
-        return isinstance(node, (Constant, ReadForcing)) and bool(self.shape_of(value))
+        return isinstance(self.node(value), self.data) and bool(self.shape_of(value))
 
 
 class ConstantValues:
     """The values in a program that only read its constants, each computed when it
-    is first asked for."""
+    is first asked for. An array has extent 1 along each axis that it does not vary
+    along, so that a table costs no more than the axes it depends on."""
 
     def __init__(self, program: ArrayProgram, evaluate: ConstantEvaluator) -> None:
         self._program = program
         self._evaluate = evaluate
         self._held: dict[tuple[int, ValueId], np.ndarray] = {}
+        self._axes: dict[tuple[int, ValueId], Axes] = {}
 
     def __call__(self, frame: Frame, value: ValueId) -> np.ndarray:
         frame, value = frame.resolve(value)
-        node = frame.node(value)
-        if isinstance(node, Constant):
-            return self._program.constants[node.index].array
         key = (id(frame.block), value)
         if key not in self._held:
+            axes = self.varying(frame, value)
+            node = frame.node(value)
+            if isinstance(node, Constant):
+                self._held[key] = _one_along_others(self._array(node), axes)
+                return self._held[key]
             builder = Builder()
             # In the order of the program's table, so that indices stay the same.
             for held in self._program.constants:
                 builder.constant(held.array, str(held.array.dtype))  # type: ignore[arg-type]
-            output = self._copy(builder, frame, value, {})
+            output = self._copy(builder, frame, value, axes, {})
             box = tuple((0, extent) for extent in builder.shape_of(output))
             outputs = [Output("observed", "value", output, box)]
             program = builder.finish(WholeDomain(), InputSignature(), outputs)
             self._held[key] = self._evaluate(program)[0]
         return self._held[key]
 
-    def _copy(
-        self,
-        builder: Builder,
-        frame: Frame,
-        value: ValueId,
-        copied: dict[tuple[int, ValueId], ValueId],
-    ) -> ValueId:
+    def _array(self, node: Constant) -> np.ndarray:
+        return self._program.constants[node.index].array
+
+    def varying(self, frame: Frame, value: ValueId) -> Axes:
+        """The axes that a value may vary along."""
         frame, value = frame.resolve(value)
         key = (id(frame.block), value)
+        if key not in self._axes:
+            node = frame.node(value)
+            shape = frame.shape_of(value)
+            found = frozenset(range(len(shape)))
+            if isinstance(node, Constant):
+                found = frozenset(np.flatnonzero(np.array(_squeezed(self._array(node)).shape) > 1))
+            elif isinstance(node, Broadcast):
+                found = frozenset(node.axes[k] for k in self.varying(frame, node.x))
+            elif isinstance(node, _OVER_BOX):
+                found = frozenset().union(
+                    *(self.varying(frame, v) for v in _over_box(node)),
+                    *(axes_of(form) for form in _forms_of(node)),
+                )
+            self._axes[key] = frozenset(k for k in found if shape[k] != 1)
+        return self._axes[key]
+
+    def _copy(
+        self, builder: Builder, frame: Frame, value: ValueId, axes: Axes, copied: Copies
+    ) -> ValueId:
+        """``value`` with extent 1 along the axes that are not in ``axes``."""
+        frame, value = frame.resolve(value)
+        key = (id(frame.block), value, axes)
         if key not in copied:
             node = frame.node(value)
             if node is None:
                 raise ProgramError("a constant value reads the parameter of a loop")
-            node = map_operands(node, lambda v: self._copy(builder, frame, v, copied))
-            copied[key] = builder.add(node, frame.type_of(value))
+            kind = frame.type_of(value)
+            shape = tuple(n if k in axes else 1 for k, n in enumerate(kind.shape))
+            over_box = _over_box(node) if isinstance(node, _OVER_BOX) else ()
+
+            def operand(v: ValueId) -> ValueId:
+                own = frozenset(range(len(frame.shape_of(v))))
+                if isinstance(node, Broadcast):
+                    own = frozenset(k for k in own if node.axes[k] in axes)
+                elif v in over_box:
+                    own &= axes
+                return self._copy(builder, frame, v, own, copied)
+
+            if isinstance(node, Constant) and shape != kind.shape:
+                array = _one_along_others(self._array(node), axes)
+                copied[key] = builder.constant(array, kind.element_type)
+            else:
+                if isinstance(node, (PositionValue, OutsideRange, Gather, Broadcast)):
+                    node = replace(node, shape=shape)
+                node = map_operands(node, operand)
+                copied[key] = builder.add(node, replace(kind, shape=shape))
         return copied[key]
+
+
+Axes = frozenset[int]
+Copies = dict[tuple[int, ValueId, Axes], ValueId]
+
+#: The nodes that compute each element of their box on its own.
+_OVER_BOX = (
+    Unary,
+    Binary,
+    Compare,
+    Select,
+    Convert,
+    RoundSubscript,
+    PositionValue,
+    OutsideRange,
+    Gather,
+)
+
+
+def _forms_of(node: Node) -> tuple[Affine, ...]:
+    if isinstance(node, PositionValue):
+        return (node.position,)
+    return node.subscripts if isinstance(node, (OutsideRange, Gather)) else ()
+
+
+def _over_box(node: Node) -> list[ValueId]:
+    """The operands of a node of :data:`_OVER_BOX` that are over its box."""
+    forms = _forms_of(node)
+    return [v for form in forms for v in _values_of(form)] if forms else list(operands(node))
+
+
+def axes_of(form: Affine) -> Axes:
+    """The axes whose position is a term of ``form``."""
+    return frozenset(term.axis for term, _ in form.terms if isinstance(term, AxisPosition))
+
+
+def _one_along_others(values: np.ndarray, axes: Axes) -> np.ndarray:
+    """``values`` with extent 1 along the axes that are not in ``axes``."""
+    return values[tuple(slice(None if k in axes else 1) for k in range(values.ndim))]
 
 
 # --------------------------------------------------------------------------- #
@@ -392,8 +479,8 @@ def _along(positions: np.ndarray, axis: int, rank: int) -> np.ndarray:
 # The walk
 # --------------------------------------------------------------------------- #
 
-#: Told of each box of a state that is needed. It raises what it refuses.
-StateReader = Callable[[ReadState, Demand], None]
+#: Told of each box of an input that is needed. It raises what it refuses.
+InputReader = Callable[[Any, Demand], None]
 Boxes = dict[ValueId, list[Demand]]
 Needs = list[tuple[ValueId, Demand]]
 
@@ -417,8 +504,11 @@ class Loop:
 class DemandWalk:
     """Follows demands backwards through one program."""
 
+    #: The inputs that ``read_input`` is told of.
+    inputs: ClassVar[tuple[type[Node], ...]] = (ReadState,)
+
     constants: ConstantValues
-    read_state: StateReader
+    read_input: InputReader
     #: Whether what a loop checks is needed too.
     with_checks: bool = False
     #: The loops met, by their node with result 0.
@@ -436,8 +526,8 @@ class DemandWalk:
             node = frame.node(value)
             if demand.is_empty or frame.is_whole(value):
                 return
-            if isinstance(node, ReadState):
-                self.read_state(node, demand)
+            if isinstance(node, self.inputs):
+                self.read_input(node, demand)
             elif own <= value < offset:
                 captured.append((block.captures[value - own], demand))
             else:
@@ -451,14 +541,12 @@ class DemandWalk:
                 continue
             asked = pending.pop(value)
             if value < own:
-                boxes[value] = _joined(asked)
+                boxes[value] = self.joined(asked)
                 continue
             node = block.nodes[value - offset]
             asked = [self._widened(frame, value, node, demand) for demand in asked]
-            # A loop runs once, whatever parts of its array are needed.
-            one_loop = isinstance(node, Sweep) and asked[0].cells is None
             boxes[value] = []
-            for demand in _joined(asked, into_one=one_loop):
+            for demand in self.joined(asked, node):
                 if isinstance(node, Sweep):
                     needs, demand = self._loop(frame, node, demand)
                 else:
@@ -467,6 +555,11 @@ class DemandWalk:
                 for operand, needed in needs:
                     ask(operand, needed)
         return boxes, captured
+
+    def joined(self, demands: list[Demand], node: Node | None = None) -> list[Demand]:
+        """``demands`` of the value of ``node`` in few boxes."""
+        # A loop runs once, whatever parts of its array are needed.
+        return _joined(demands, into_one=isinstance(node, Sweep) and demands[0].cells is None)
 
     def _widened(self, frame: Frame, value: ValueId, node: Node, demand: Demand) -> Demand:
         """``demand`` with the axes whole that ``node`` can only compute whole."""
@@ -608,7 +701,12 @@ class DemandWalk:
             else:
                 values = self.constants(frame, term.value)
                 if values.ndim:
-                    values = values[tuple(slice(s.start, s.stop) for s in spans)]
+                    values = values[
+                        tuple(
+                            slice(s.start, s.stop) if n > 1 else slice(None)
+                            for n, s in zip(values.shape, spans)
+                        )
+                    ]
             table = table + coefficient * values
         return table
 
@@ -619,7 +717,7 @@ class DemandWalk:
         if node.result != 0:
             # What a loop notes of its checks comes with the array it computes.
             return [], demand
-        inner = Frame(node.body, frame)
+        inner = Frame(node.body, frame, frame.data)
         shape = frame.shape_of(node.initial[0])
         ordered = axes_in_order(node.body)
         while True:
