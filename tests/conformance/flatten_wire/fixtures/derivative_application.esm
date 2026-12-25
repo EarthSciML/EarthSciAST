@@ -1,0 +1,345 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "derivative_application",
+    "description": "esm-spec §9.6.11: `D(u) ~ rhs` whose right-hand side applies a definition to an array is lifted over the index sets `u` declares, as a definition of `u` would be. `field` over [x, y] reads `lev` over [x] and `col` over [y] each at its own loop. `plain` applies nothing and `scalar` declares `shape: []`, so both stay as written."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "operator_imports": [
+        {
+          "ref": "esm:std/interp.esm",
+          "only": [
+            "linear"
+          ]
+        }
+      ],
+      "operators": {
+        "half": {
+          "params": [
+            "a"
+          ],
+          "body": {
+            "op": "/",
+            "args": [
+              "a",
+              2
+            ]
+          }
+        }
+      },
+      "variables": {
+        "lev": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            1.0,
+            2.5,
+            4.0
+          ]
+        },
+        "col": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "y"
+          ],
+          "default": [
+            1.5,
+            5.0
+          ]
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0
+        },
+        "decay": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 8.0
+        },
+        "looked": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        },
+        "summed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        },
+        "field": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": 0.0
+        },
+        "plain": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        },
+        "scalar": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "decay"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "half",
+                "bindings": {
+                  "a": "decay"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "looked"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "linear",
+            "bindings": {
+              "table": {
+                "op": "const",
+                "args": [],
+                "value": [
+                  10.0,
+                  20.0,
+                  40.0,
+                  80.0,
+                  160.0
+                ]
+              },
+              "axis": {
+                "op": "const",
+                "args": [],
+                "value": [
+                  1.0,
+                  2.0,
+                  3.0,
+                  4.0,
+                  5.0
+                ]
+              },
+              "x": "lev",
+              "n": 5
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "summed"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "s",
+                  {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "linear",
+                    "bindings": {
+                      "table": {
+                        "op": "const",
+                        "args": [],
+                        "value": [
+                          10.0,
+                          20.0,
+                          40.0,
+                          80.0,
+                          160.0
+                        ]
+                      },
+                      "axis": {
+                        "op": "const",
+                        "args": [],
+                        "value": [
+                          1.0,
+                          2.0,
+                          3.0,
+                          4.0,
+                          5.0
+                        ]
+                      },
+                      "x": "lev",
+                      "n": 5
+                    }
+                  }
+                ]
+              },
+              "lev"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "field"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "linear",
+                "bindings": {
+                  "table": {
+                    "op": "const",
+                    "args": [],
+                    "value": [
+                      10.0,
+                      20.0,
+                      40.0,
+                      80.0,
+                      160.0
+                    ]
+                  },
+                  "axis": {
+                    "op": "const",
+                    "args": [],
+                    "value": [
+                      1.0,
+                      2.0,
+                      3.0,
+                      4.0,
+                      5.0
+                    ]
+                  },
+                  "x": "lev",
+                  "n": 5
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "half",
+                "bindings": {
+                  "a": "col"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "plain"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "lev"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "scalar"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "linear",
+            "bindings": {
+              "table": {
+                "op": "const",
+                "args": [],
+                "value": [
+                  10.0,
+                  20.0,
+                  40.0,
+                  80.0,
+                  160.0
+                ]
+              },
+              "axis": {
+                "op": "const",
+                "args": [],
+                "value": [
+                  1.0,
+                  2.0,
+                  3.0,
+                  4.0,
+                  5.0
+                ]
+              },
+              "x": "s",
+              "n": 5
+            }
+          }
+        }
+      ]
+    }
+  }
+}

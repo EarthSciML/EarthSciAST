@@ -65,6 +65,7 @@ from .classification import (
     is_initial_condition,
     load_time_extent,
     model_nodes,
+    in_left_hand_frame,
     observed_definitions,
     ode_states,
     reading_unchanged_models,
@@ -333,7 +334,8 @@ def _equation_binders(
     under a ``D`` or not). When it differentiates a ``lifted`` state whole, it
     also sees the loops the pointwise lift puts around it (esm-spec §10.5). A
     bare-index definition's left-hand side sees the right-hand side's
-    ``output_idx`` (esm-spec §6.3.1)."""
+    ``output_idx`` (esm-spec §6.3.1); when that side is a call, only its expansion
+    tells which those are, so none is reported here."""
     target, symbols = eq.get("lhs"), set()
     while isinstance(target, dict):
         op, args = target.get("op"), target.get("args") or [None]
@@ -348,13 +350,24 @@ def _equation_binders(
             target = target.get("expr")
         else:
             break
-    return {"lhs": _rhs_output_idx(eq), "rhs": symbols}
-
-
-def _rhs_output_idx(eq: dict[str, Any]) -> set[str]:
-    """The right-hand ``faq``'s ``output_idx`` when ``eq`` is a bare-index
-    definition, the one form whose left-hand subscripts come from there."""
     lhs, rhs = eq.get("lhs"), eq.get("rhs")
+    if _is_bare_index(lhs) and _is_call(rhs):
+        subscripts = _bare_string_leaves(lhs)
+    else:
+        subscripts = _rhs_output_idx(lhs, rhs)
+    return {"lhs": subscripts, "rhs": symbols}
+
+
+def _is_call(expr: Any) -> bool:
+    """Whether ``expr`` is a call of a defined operator, by reference or by name."""
+    from .lower_expression_templates import _is_core_op
+
+    return isinstance(expr, dict) and not _is_core_op(expr.get("op"))
+
+
+def _rhs_output_idx(lhs: Any, rhs: Any) -> set[str]:
+    """The right-hand ``faq``'s ``output_idx`` in a bare-index definition
+    ``lhs ~ rhs``, the one form whose left-hand subscripts come from there."""
     if not (isinstance(rhs, dict) and rhs.get("op") == "faq" and _is_bare_index(lhs)):
         return set()
     return {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
@@ -792,7 +805,8 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
             lhs = eq.get("lhs")
             defined = faq_bare_exempt_names(lhs, _bare_string_leaves(lhs))
             axes_here = {n: a for n, a in bare_axes.items() if n not in defined}
-            for field_name, name, axes in faq_bare_array_operands(rhs, axes_here):
+            framed = in_left_hand_frame(lhs, rhs)
+            for field_name, name, axes in faq_bare_array_operands(framed, axes_here):
                 emit(
                     FAQ_BARE_ARRAY_OPERAND,
                     _pointer(f"models/{mname}/equations[{i}]/rhs"),
@@ -897,9 +911,23 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                         )
 
 
+def _validate_called_definitions(data: dict[str, Any], template_sites) -> None:
+    """Check each left-hand side against the expansion of its right-hand side,
+    in every component scope."""
+    found: list[tuple] = []
+    _check_equation_lhs_names(data, found, template_sites=template_sites)
+    _raise_structural_findings(
+        [(code, message) for code, _, message, _ in found],
+        [
+            {"code": code, "path": path, "message": message, "details": details}
+            for code, path, message, details in found
+        ],
+    )
+
+
 def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
     """Check joins reached through operator references in every component scope."""
-    from .lower_expression_templates import _variable_map_transforms
+    from .lower_expression_templates import _variable_map_transforms, awaits_mount
 
     index_sets = data.get("index_sets") or {}
     findings: list[tuple[str, str]] = []
@@ -984,7 +1012,7 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
         top = (data.get("models") or {}).get(name)
         if top is None:
             top = (data.get("reaction_systems") or {}).get(name)
-        if top is None or not top.get("operators"):
+        if top is None or not top.get("operators") or awaits_mount(top):
             continue
         if scoped_shapes is None:
             scoped_shapes = shapes(declared_scoped_members(data).items())
@@ -4214,15 +4242,23 @@ def _lhs_free_index_symbols(lhs: Any, bound: set, names: set) -> list[str]:
     return out
 
 
-def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
+def _check_equation_lhs_names(data: dict[str, Any], errors: list, *, template_sites=None) -> None:
     """``equation_defines_parameter`` and ``unbound_index_symbol`` (esm-spec
     §6.3.1): an equation's left-hand side never defines a parameter, and an index
     symbol on it is bound by a ``faq`` (on the left, or the right-hand side's
-    ``output_idx`` for the bare-index definition)."""
+    ``output_idx`` for the bare-index definition). A name inside a subscript of a
+    definition by a call is ``undefined_variable`` when nothing binds it.
+
+    A right-hand side denotes its expansion (§9.6.4 rule 2). In a document with
+    operators, one that is not a ``faq`` as written may become one, so its
+    symbols are checked by the pass that is given ``template_sites``."""
+    from .lower_expression_templates import _has_template_machinery
+
+    rewrites = template_sites is None and _has_template_machinery(data)
     metas = data.get("metaparameters")
     meta_names = set(metas.keys()) if isinstance(metas, dict) else set()
 
-    def visit(model: dict, mpath: list[str], ptr: str) -> None:
+    def visit(model: dict, mpath: list[str], ptr: str, top: dict) -> None:
         names = set((model.get("variables") or {}).keys()) | meta_names | {"t"}
         qualify = partial(resolve_in_component, ".".join(mpath), model)
         for k, eq in enumerate(model.get("equations") or []):
@@ -4243,7 +4279,29 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                         {"variable": base},
                     )
                 )
-            free = _lhs_free_index_symbols(lhs, _rhs_output_idx(eq), names)
+            rhs = eq.get("rhs")
+            free = _lhs_free_index_symbols(lhs, _rhs_output_idx(lhs, rhs), names)
+            called = _is_bare_index(lhs) and _is_call(rhs)
+            if (free or called) and isinstance(rhs, dict) and rhs.get("op") != "faq":
+                if rewrites:
+                    continue
+                if template_sites is not None:
+                    rhs = template_sites(rhs, top, f"{'/'.join(mpath)}/equations[{k}]/rhs")
+                    free = _lhs_free_index_symbols(lhs, _rhs_output_idx(lhs, rhs), names)
+            if called:
+                # The names inside a subscript (`w[k+1]`), which
+                # `_equation_binders` leaves for the expansion to bind.
+                inner = _bare_string_leaves(lhs) - {base} - names - _rhs_output_idx(lhs, rhs)
+                errors.extend(
+                    (
+                        "undefined_variable",
+                        path,
+                        f"Variable '{qualify(name)}' referenced in equation is not declared",
+                        {"variable": name, "equation_index": k, "expected_in": "variables"},
+                    )
+                    for name in sorted(inner - set(free))
+                    if "." not in name
+                )
             defining = _lhs_defined_name(lhs) if free else None
             for sym in free:
                 what = f" (defining '{qualify(defining)}')" if defining else ""
@@ -4258,11 +4316,11 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                 )
         for sname, sub in (model.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                visit(sub, mpath + [sname], f"{ptr}/subsystems/{pointer_token(sname)}")
+                visit(sub, mpath + [sname], f"{ptr}/subsystems/{pointer_token(sname)}", top)
 
     for mname, m in (data.get("models") or {}).items():
         if isinstance(m, dict):
-            visit(m, [mname], f"/models/{pointer_token(mname)}")
+            visit(m, [mname], f"/models/{pointer_token(mname)}", m)
 
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$")

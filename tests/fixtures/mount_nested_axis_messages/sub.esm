@@ -1,0 +1,7 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "sub", "description": "Holds src_cells only through its mount of leaf.esm, so that mount is the edge that can rename it."},
+ "models": {
+  "Sub": {"ref": "./leaf.esm"}
+ }
+}

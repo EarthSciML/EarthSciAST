@@ -12,15 +12,16 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import partial
 from typing import Any, NamedTuple
 
 from . import op_registry
+from .classification import faq_loop_symbols, in_left_hand_frame, observed_definitions
 from .json_walk import pointer_token
-from .classification import observed_definitions
 from .esm_types import EsmFile, Expr, ExprNode, Model, ReactionSystem
 from .expr_walk import iter_children, map_children, walk_once
 
@@ -2362,6 +2363,20 @@ class UnitValidator:
         target = self.scoped_units.get(name)
         return target.unit if target is not None else None
 
+    @contextmanager
+    def _shadowing(self, symbols: Iterable[str]) -> Iterator[None]:
+        """Type names in a scope that binds ``symbols`` as loop indices: a
+        component's variable of the same name is hidden there (esm-spec §4.3),
+        and a loop index has no declared unit."""
+        hidden = self.known_units.keys() & set(symbols)
+        outer = self.known_units
+        if hidden:
+            self.known_units = {n: u for n, u in outer.items() if n not in hidden}
+        try:
+            yield
+        finally:
+            self.known_units = outer
+
     def _describe_side(self, expr: Expr, typed: _Typed) -> str:
         """``typed`` for a diagnostic: its dimension and scale, led by the
         declared unit when ``expr`` is a bare name that has one."""
@@ -2384,7 +2399,7 @@ class UnitValidator:
 
         try:
             lhs = self._type(equation.lhs)
-            rhs = self._type(equation.rhs)
+            rhs = self._type(in_left_hand_frame(equation.lhs, equation.rhs))
 
             # `D(x)` with respect to an undeclared time is undeterminable, so
             # the plain LHS-vs-RHS comparison below cannot see it. Whatever unit
@@ -3059,11 +3074,12 @@ class UnitValidator:
         """
         op = node.op
         if op == "faq":
-            if node.filter is not None:
-                self._type(node.filter)
-            body = self._type(node.expr) if node.expr is not None else None
-            for a in node.args:
-                self._type(a)
+            with self._shadowing(faq_loop_symbols(node)):
+                if node.filter is not None:
+                    self._type(node.filter)
+                body = self._type(node.expr) if node.expr is not None else None
+                for a in node.args:
+                    self._type(a)
             if node.expr is None:
                 return None
             return self._faq_unit(node, body)

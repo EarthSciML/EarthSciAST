@@ -463,3 +463,27 @@ fn test_component_existence() {
         "nonexistent should have no type"
     );
 }
+
+/// The loop of a left-hand `faq` hides a declared `k` on the right-hand side
+/// (esm-spec §4.3): no dependency and no substitution reaches it.
+#[test]
+fn left_hand_loop_symbol_is_not_the_declared_variable() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/conformance/array_expression_forms/fixtures/left_hand_loop_symbols.esm");
+    let file = load_path(&path).unwrap();
+    let graph = expression_graph(&file);
+    let targets: Vec<&str> = graph
+        .edges
+        .iter()
+        .filter(|e| e.source == "M.k")
+        .map(|e| e.target.as_str())
+        .collect();
+    assert_eq!(targets, ["M.outside"]);
+    let model = &file.models.as_ref().unwrap()["M"];
+    let after = substitute_in_model(model, &[("k".to_string(), Expr::Integer(5))].into());
+    let last = model.equations.len() - 1;
+    for (a, b) in after.equations[..last].iter().zip(&model.equations) {
+        assert_eq!(a.rhs, b.rhs);
+    }
+    assert_ne!(after.equations[last].rhs, model.equations[last].rhs);
+}

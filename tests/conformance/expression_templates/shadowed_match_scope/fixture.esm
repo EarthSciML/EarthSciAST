@@ -1,0 +1,613 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "shadowed_match_scope",
+    "description": "A `where` reads a captured name as the node it stands in does (esm-spec §4.3, \"Shadowing\"; §9.6.1): a bare name that an enclosing node binds as a loop symbol is that loop index, so it satisfies no `shape` constraint even though the component declares an array of the same name. Every equation applies `probe`, `pick` or `wrap`, each with a definition scoped to arrays over `cells` (it writes a multiple of an element) and an unscoped one (cos, sin, abs) that takes the rest.",
+    "authors": [
+      "match-pattern-scoping-constraints conformance"
+    ]
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "m": {
+      "variables": {
+        "i": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": [
+            "cells"
+          ],
+          "description": "An array named as the loop symbol the equations bind"
+        },
+        "y": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": [
+            "cells"
+          ],
+          "description": "An array no node binds"
+        },
+        "in_expr": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A loop index in expr; the array i in the sibling outside the node"
+        },
+        "in_nested": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A nested node that rebinds i, and one that binds another name"
+        },
+        "in_filter": {
+          "type": "unknown",
+          "units": "1",
+          "description": "filter is a child of the node"
+        },
+        "in_key": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "key is a child of the node"
+        },
+        "in_integral": {
+          "type": "unknown",
+          "units": "1",
+          "description": "An integral binds its var in the integrand and the bounds"
+        },
+        "in_own_var": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A parameter that names the integral's var: the call binds y to the loop symbol"
+        },
+        "in_body": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A body that binds i around a call on i and one on its parameter"
+        },
+        "in_binding": {
+          "type": "unknown",
+          "units": "1",
+          "description": "One definition referenced with the loop index and with the array"
+        },
+        "in_call": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A call by name with two definitions, one of them scoped"
+        },
+        "in_pattern": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A rule that captures i below the node that binds it"
+        },
+        "in_frame": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "A left-hand faq binds i over the right-hand side"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "in_expr",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "probe",
+                  "args": [
+                    "i"
+                  ]
+                }
+              },
+              {
+                "op": "probe",
+                "args": [
+                  "i"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "in_nested",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "i": {
+                      "from": "cells"
+                    }
+                  },
+                  "expr": {
+                    "op": "probe",
+                    "args": [
+                      "i"
+                    ]
+                  }
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "j": {
+                      "from": "cells"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "probe",
+                        "args": [
+                          "i"
+                        ]
+                      },
+                      {
+                        "op": "probe",
+                        "args": [
+                          "j"
+                        ]
+                      },
+                      {
+                        "op": "probe",
+                        "args": [
+                          "y"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_filter",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": 1,
+            "filter": {
+              "op": ">",
+              "args": [
+                {
+                  "op": "probe",
+                  "args": [
+                    "i"
+                  ]
+                },
+                {
+                  "op": "probe",
+                  "args": [
+                    "y"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_key",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              },
+              "g": {
+                "from": "cells"
+              }
+            },
+            "expr": 1,
+            "key": {
+              "op": "probe",
+              "args": [
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_integral",
+          "rhs": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "probe",
+                "args": [
+                  "i"
+                ]
+              }
+            ],
+            "var": "i",
+            "lower": {
+              "op": "probe",
+              "args": [
+                "i"
+              ]
+            },
+            "upper": {
+              "op": "probe",
+              "args": [
+                "y"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_own_var",
+          "rhs": {
+            "op": "over",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "in_body",
+          "rhs": {
+            "op": "own_loop",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "in_binding",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "forward",
+                  "args": [
+                    "i"
+                  ]
+                }
+              },
+              {
+                "op": "forward",
+                "args": [
+                  "i"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "in_call",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "pick",
+                  "args": [
+                    "i"
+                  ]
+                }
+              },
+              {
+                "op": "pick",
+                "args": [
+                  "i"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "in_pattern",
+          "rhs": {
+            "op": "wrap",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": "i"
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "in_frame",
+                "i"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "probe",
+                "args": [
+                  "i"
+                ]
+              },
+              {
+                "op": "probe",
+                "args": [
+                  "y"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "probe_cells": {
+          "params": [
+            "p"
+          ],
+          "match": {
+            "op": "probe",
+            "args": [
+              "p"
+            ]
+          },
+          "where": {
+            "p": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              5,
+              {
+                "op": "index",
+                "args": [
+                  "p",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        "probe": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "cos",
+            "args": [
+              "p"
+            ]
+          }
+        },
+        "pick_cells": {
+          "params": [
+            "p"
+          ],
+          "defines": "pick",
+          "where": {
+            "p": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              3,
+              {
+                "op": "index",
+                "args": [
+                  "p",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        "pick": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "sin",
+            "args": [
+              "p"
+            ]
+          }
+        },
+        "wrap_cells": {
+          "params": [
+            "p"
+          ],
+          "match": {
+            "op": "wrap",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": "p"
+              }
+            ]
+          },
+          "where": {
+            "p": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              7,
+              {
+                "op": "index",
+                "args": [
+                  "p",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        "wrap": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "abs",
+            "args": [
+              "p"
+            ]
+          }
+        },
+        "own_loop": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "probe",
+                  "args": [
+                    "i"
+                  ]
+                },
+                {
+                  "op": "probe",
+                  "args": [
+                    "p"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "over": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "probe",
+                "args": [
+                  "v"
+                ]
+              }
+            ],
+            "var": "v",
+            "lower": 0,
+            "upper": 1
+          }
+        },
+        "forward": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "probe",
+            "args": [
+              "q"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

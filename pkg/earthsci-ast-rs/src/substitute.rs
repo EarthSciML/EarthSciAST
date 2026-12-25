@@ -8,6 +8,7 @@
 //! `output_idx`, …) is preserved. The `*_with_context` family differs only in
 //! its leaf resolver (scoped-reference fallback per esm-spec §2.3.3).
 
+use crate::binders::left_hand_loop_symbols;
 use crate::types::{
     AffectEquation, ContinuousEvent, DiscreteEvent, DiscreteEventTrigger, Equation, Reaction,
 };
@@ -125,31 +126,39 @@ pub(crate) fn map_exprs_in_continuous_event(
     }
 }
 
-/// Apply `m` to every expression position of `model` (equations plus
-/// discrete/continuous events), cloning everything else. `pub(crate)` so a pass
-/// that rewrites the same positions need not re-enumerate them (a hand-rolled
-/// second list is how a pass ends up missing event conditions).
-pub(crate) fn map_exprs_in_model(model: &Model, m: &mut dyn FnMut(&Expr) -> Expr) -> Model {
+/// Substitute what `resolve` gives in every expression position of `model`
+/// (equations plus discrete/continuous events), cloning everything else. The
+/// loop symbols of a `faq` on an equation's left-hand side are bound on its
+/// right-hand side too ([`left_hand_loop_symbols`]).
+fn substitute_model(model: &Model, resolve: &mut dyn FnMut(&str) -> Option<Expr>) -> Model {
     Model {
         equations: model
             .equations
             .iter()
             .map(|eq| Equation {
-                lhs: m(&eq.lhs),
-                rhs: m(&eq.rhs),
+                lhs: substitute_expr(&eq.lhs, resolve),
+                rhs: {
+                    let loops = left_hand_loop_symbols(&eq.lhs);
+                    let mut bound = loops.into_iter().map(str::to_string).collect();
+                    substitute_scoped(&eq.rhs, resolve, &mut bound)
+                },
                 comment: eq.comment.clone(),
             })
             .collect(),
         discrete_events: model.discrete_events.as_ref().map(|events| {
             events
                 .iter()
-                .map(|event| map_exprs_in_discrete_event(event, m))
+                .map(|event| {
+                    map_exprs_in_discrete_event(event, &mut |e| substitute_expr(e, resolve))
+                })
                 .collect()
         }),
         continuous_events: model.continuous_events.as_ref().map(|events| {
             events
                 .iter()
-                .map(|event| map_exprs_in_continuous_event(event, m))
+                .map(|event| {
+                    map_exprs_in_continuous_event(event, &mut |e| substitute_expr(e, resolve))
+                })
                 .collect()
         }),
         ..model.clone()
@@ -158,7 +167,7 @@ pub(crate) fn map_exprs_in_model(model: &Model, m: &mut dyn FnMut(&Expr) -> Expr
 
 /// Apply `m` to every reaction-rate expression of `reaction_system`, cloning
 /// everything else. `pub(crate)` for the same reason as
-/// [`map_exprs_in_model`].
+/// [`map_exprs_in_continuous_event`].
 pub(crate) fn map_exprs_in_reaction_system(
     reaction_system: &ReactionSystem,
     m: &mut dyn FnMut(&Expr) -> Expr,
@@ -229,7 +238,7 @@ pub fn substitute_in_continuous_event(
 /// Substitute variables in all expressions within a model (equations plus
 /// discrete/continuous events; other model fields are cloned unchanged).
 pub fn substitute_in_model(model: &Model, substitutions: &HashMap<String, Expr>) -> Model {
-    map_exprs_in_model(model, &mut |e| substitute(e, substitutions))
+    substitute_model(model, &mut |name| substitutions.get(name).cloned())
 }
 
 /// Substitute variables in all reaction-rate expressions within a reaction
@@ -416,7 +425,15 @@ pub fn substitute_with_context(
     substitutions: &HashMap<String, Expr>,
     context: &ScopedContext,
 ) -> Expr {
-    substitute_expr(expr, &mut |name| {
+    substitute_expr(expr, &mut in_context(substitutions, context))
+}
+
+/// What [`substitute_with_context`] puts for a name.
+fn in_context<'a>(
+    substitutions: &'a HashMap<String, Expr>,
+    context: &'a ScopedContext,
+) -> impl FnMut(&str) -> Option<Expr> + 'a {
+    |name| {
         if let Some(replacement) = substitutions.get(name) {
             return Some(replacement.clone());
         }
@@ -428,7 +445,7 @@ pub fn substitute_with_context(
             return Some(Expr::Variable(resolved_name));
         }
         None
-    })
+    }
 }
 
 /// [`substitute_in_model`] with scoped reference resolution.
@@ -437,9 +454,7 @@ pub fn substitute_in_model_with_context(
     substitutions: &HashMap<String, Expr>,
     context: &ScopedContext,
 ) -> Model {
-    map_exprs_in_model(model, &mut |e| {
-        substitute_with_context(e, substitutions, context)
-    })
+    substitute_model(model, &mut in_context(substitutions, context))
 }
 
 /// [`substitute_in_discrete_event_trigger`] with scoped reference resolution.

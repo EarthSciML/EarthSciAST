@@ -255,6 +255,16 @@
    "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (steps : List (String × Esm.Coupling.Couple.Transform × Adapter.Flatten.Contribution)) (pool : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)), (steps.foldlM (fun (p : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)) s => p.apply s.1 s.2.1 s.2.2) pool).map (·.equations.toList) = steps.foldlM (fun eqs s => Esm.Coupling.Couple.apply (Adapter.Flatten.coupleOps decls) eqs s.1 s.2.1 s.2.2) pool.equations.toList",
    "status": "proven",
    "theorem": "Adapter.Flatten.coupleOps_pool_fold"
+  },
+  {
+   "id": "P-composed-derivative-loops-same-indices",
+   "clauses": [
+    "conf.7.1.composed-derivatives-same-elements"
+   ],
+   "statement": "For any two loops, each an integer start, step and count, the comparison operator_compose makes of two per-element left-hand sides' ranges holds exactly when the two loops visit the same indices in the same order.",
+   "lean_statement": "∀ (a b : Esm.Coupling.Cells.Loop), a.same b = true ↔ a.visited = b.visited",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Cells.Loop.same_iff"
   }
  ],
  "superseded_properties": [

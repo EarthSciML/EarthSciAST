@@ -834,7 +834,7 @@ with a pending question among its own clauses.
 - Problem: §4.9.4 counts equations against unknowns. An arrayed unknown is often written by several region equations (an interior stencil and one equation per boundary), so one unknown has three equations: `tests/fixtures/faq/03_1d_stencil_mass_conservation.esm` (1 unknown, 3 equations), `04_weno_wide_stencil.esm`, `18_interface_bc_2domain.esm` and seven more have more equations than unknowns, and Python's `validate()` reports `03_1d_stencil_mass_conservation.esm` unbalanced today, yet these fixtures are simulated. Nothing says whether the count is per equation, per element or per region cover.
 - Readings: (a) per element: each equation counts the elements its left-hand side covers and each unknown its extent, which needs shapes at validate; (b) per unknown: an arrayed unknown balances when its equations' regions cover it exactly once; (c) leave arrays out of the count.
 - Recommendation: (b), checked at flatten where shapes are known. Until ruled, the flatten-time count applies only to systems whose unknowns are all scalars (esm-spec §4.9.4 says so), and the validate-time count is unchanged. The Go and TypeScript work found that the `tests/fixtures/faq/*` documents write their arrays element by element without declaring a `shape`, so §4.9.4 counts an unknown as arrayed when it has a shape, was lifted, or is written by an `index` or `faq` left-hand side.
-- Ruling: (b), 2026-12-21. An arrayed unknown balances when its equations' left-hand regions cover its index space exactly once, checked at flatten; at validate its equations count as one. DONE in PR #1130: esm-spec §4.9.4 item 2 (the regions a left-hand side writes, the index space, gap and overlap refused with `equation_count_mismatch`, unanalysable regions not checked, the cost rule) and item 1; all five bindings; `tests/conformance/array_region_cover/` (an exact cover that flattens, a gap and an overlap refused, pinned in the flatten corpus's refusals). The Lean adapter refuses every array before the count, so its balance stays scalar; PHASE5_AUDIT discloses it.
+- Ruling: (b), 2026-12-21. An arrayed unknown balances when its equations' left-hand regions cover its index space exactly once, checked at flatten; at validate its equations count as one. DONE in PR #1130: esm-spec §4.9.4 item 2 (the regions a left-hand side writes, the index space, gap and overlap refused with `equation_count_mismatch`, unanalysable regions not checked, the cost rule) and item 1; all five bindings; `tests/conformance/array_region_cover/` (an exact cover that flattens, a gap and an overlap refused, pinned in the flatten corpus's refusals). Amended 2026-12-23: a stepped range `[start, step, stop]` is analysed too. Its bounds and step are constants, so the elements it writes are known, and a gap or an overlap in stepped regions is refused like one in unit-step regions; before, Python and Rust silently kept the last of two overlapping derivative equations. Ragged `of` ranges and other subscripts stay unanalysed. The amendment is in esm-spec §4.9.4, all five bindings, `Esm/Flatten/Regions.lean` and the three `cover_stepped_*` fixtures.
 
 ## Q-150 esm-spec.md §4.6, §6.3.2: in which scope are update expressions and bounds read?
 - Clauses: `spec.4.6.scoped-ref-walk-every-segment`
@@ -1161,7 +1161,7 @@ with a pending question among its own clauses.
 - What the bindings do: Rust and Python read the loop, so the flattened equation keeps `k`. Julia, TypeScript, Go and Lean read the variable, and write `M.k`. When no variable `k` is declared, all of them keep `k` (the shared case `indexed_definition_loop_symbols`). No shared case declares one.
 - Readings: (a) the left-hand frame binds its symbols over the whole equation and shadows a declaration there too; (b) it binds only names the component does not declare.
 - Recommendation: (a), so that declaring an unrelated variable never changes what an equation means, and `faq{k}(index(w, k))` means the same `k` on both sides. It needs a sentence in §4.3.
-- Ruling:
+- Ruling: Reading (a) (2026-12-23). DONE: §4.3 binds the left-hand `faq`'s output symbols over the whole equation, and they shadow a declaration there. The form with a `faq` on the left-hand side only is valid with the symbol read anywhere a number may stand (`2*k`, `k*u[k]`), in validation, flattening and evaluation; §6.3.1 no longer reads as requiring a `faq` on both sides. Flatten writes the right-hand side out as `faq{k}(…)` when it reads such a symbol (esm-libraries-spec §4.7.5 step 2). Pinned by `tests/conformance/array_expression_forms` (`left_hand_loop_symbols*`) and the flatten corpus.
 
 ## Q-165 esm-spec.md §9.6.11: is an elementwise application in a differential equation's right-hand side lifted?
 - Phase: 5
@@ -1170,7 +1170,46 @@ with a pending question among its own clauses.
 - What the bindings do: all five leave the equation as written; an application whose body is array arithmetic then still runs, and `D(u) ~ linear(table, axis, u, n)` is refused at build as `faq_bare_array_operand` (checked in Python). Lean lifts it. `tests/conformance/expression_templates/old_names/` shows the difference.
 - Readings: (a) the lift covers defining equations and initial conditions only, and an application in a differential equation is written through a variable; (b) the lift covers it too, over the index sets `u` declares.
 - Recommendation: (b). The meaning of the application does not depend on the left-hand side, and today a valid application is refused only because of where it stands. (a) needs no binding change, only a change to Lean.
-- Ruling:
+- Ruling: Reading (b) (2026-12-23). DONE: §9.6.11 lifts `D(x) = rhs` over the index sets `x` declares. All five bindings and Lean write the lifted equation, byte for byte (`tests/conformance/flatten_wire/fixtures/derivative_application.esm`), and `D(u) ~ linear(table, axis, u, n)` builds (`array_expression_forms/derivative_elementwise_application`).
+
+## Q-172 esm-libraries-spec.md §4.7.1: which per-element left-hand sides besides equal ones can `operator_compose` add?
+- Clauses: `conf.7.1.composed-derivatives-same-elements`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that `operator_compose` merges derivatives written per element
+- Problem: The ruling refuses "differing index ranges". Some pairs write the same elements, or a set of elements the sum is defined on, and still differ in their loops. (1) The same elements in another loop order: `faq{i,j}(D(w[i,j]))` against `faq{q,p}(D(w[p,q]))`, `[1, 3]` against `[3, -1, 1]`, or `w[k]` over `[1, 3]` against `w[m+1]` over `[0, 2]`. (2) Ranges over two different index sets of one size, `{"from": "x"}` against `{"from": "z"}`. (3) `D(w)` against equations that together cover w in regions, or one that covers part of it.
+- What the bindings and Lean do: all refuse each of them with `conflicting_derivative`.
+- Readings: (a) refuse them, and the author writes both sides alike; (b) rewrite B's right-hand side into A's loops for (1), and split the whole-variable equation at the regions for (3). (2) stays refused, because a `faq` aligns axes by the names of their index sets (esm-spec §4.3.4).
+- Recommendation: (a). Every case has a one-line rewrite by the author, and the message says what it is. (1) can be added later without changing an accepted document.
+- Ruling: (2026-12-23) (a): they are refused. It follows from the ruling that differing index ranges are refused.
+
+## Q-173 esm-libraries-spec.md §4.7.1: does `operator_compose` merge definitions written per element?
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that `operator_compose` merges derivatives written per element
+- Problem: Step 1 now reads `faq{k}(D(w[k]))` as an equation for `w`. `faq{k}(w[k]) ~ …`, a definition with no derivative, is still "the LHS expression itself", so A's `faq{k}(w[k]) ~ 2*k` and B's `faq{m}(w[m]) ~ 3*m`, joined by `translate`, are not matched. Written `w ~ …` on both sides, they are summed.
+- What the bindings did before the ruling: Rust merged the two. Python, Go, TypeScript and Julia kept both. Lean refused the document as `unsupported_construct`.
+- Readings: (a) a definition written per element matches by its variable, as a derivative does; (b) only derivatives do.
+- Recommendation: (a). It is the same reason as for derivatives: the spelling of the loop should not decide whether a coupling has an effect.
+- Ruling: (2026-12-23) (a): they are added, by the same rule as derivatives, or refused with `conflicting_derivative`; two equations are never kept.
+
+## Q-174 esm-spec.md §9.6.4 rule 1, §10.10.3: what does a mount keep for a coupling library's edges?
+- Clauses: `spec.10.4.mounted-receiver-definitions`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that a coupling transform finds a mounted component's definitions
+- Problem: A `coupling_import` edge resolves its transform at flatten, after the mount has dropped what nothing reaches. Which definitions the edge needs is only in the library file.
+- What the bindings do: all five keep every definition without a `match` of a component that a `coupling_import` binds, so an unused one stays in that component's registry (the flatten case `transform_in_a_library_uses_a_mount` shows it). A component no import binds keeps only what is reached.
+- Readings: (a) keep them all, as now; (b) read the library at load and keep only what its transforms reach.
+- Recommendation: (a). An unused entry changes no value, and (b) reads a file at load that §10.10.3 reads at flatten.
+- Ruling: (2026-12-23) (a): they are kept.
+
+## Q-175 esm-spec.md §9.7.2, §9.6.4 rule 7: is an import of an inline subsystem visible to a transform into it?
+- Clauses: `spec.9.7.2.inline-subsystem-imports`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that a coupling transform finds a mounted component's definitions
+- Problem: A model `Asm` writes a subsystem `Sink` inline, and `Sink` has `operator_imports` for a library that defines `scale_by`. A coupling transform into `Asm.Sink.F_in` calls `scale_by`. With the same subsystem mounted from a file, or with `scale_by` declared in `Sink` itself, the call is found.
+- What the bindings did before the ruling: all five refused it with `operator_unknown_definition`, because they did not resolve an inline subsystem's own `operator_imports`, so its own equations could not use them either. Lean found it.
+- Readings: (a) an inline subsystem's imports are resolved like a component's; (b) they are not allowed there, and the document is refused at the field.
+- Recommendation: (a), which makes the inline and mounted forms the same.
+- Ruling: (2026-12-23) (a): an inline subsystem's imports are resolved like any component's, for its own equations and for a transform into it.
 
 ## Q-176 esm-spec.md §9.7.6: what does a negative index-set size mean?
 - Clauses: `spec.9.7.6.index-set-size-not-negative`, `spec.9.7.6.index-set-size-open-not-checked`
@@ -1188,3 +1227,43 @@ with a pending question among its own clauses.
 - Problem: The text said that an arrayed observed "materializes into a buffer" and so is in `state_variables`. Every binding, the model and the flatten corpus put it there only when its definition is indexed (`y[i] ~ …`); one with a bare definition, `y ~ faq{i}(…)` included, is in `observed_variables` alone.
 - Readings: none; the corpus and all the bindings agree.
 - Ruling: Editorial (2026-12-23). DONE: the "solved-for vector" paragraph and the `state_variables` and `observed_variables` rows of §4.7.5 step 4 say which form of definition decides, and the `couple` replacement row of the step-3 table says that replacing an indexed definition takes the variable out of `state_variables`. No binding changes for the wording.
+
+## Q-178 esm-spec.md §9.6.3, §9.6.12: which definition wins when a component and its inline subsystem both define an operator?
+- Clauses: `spec.9.7.2.inline-subsystem-imports`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that an inline subsystem's imports are resolved like a component's
+- Problem: Model `A` defines `tw(x)` as `2*x`. Its inline subsystem `S` defines `tw(x)` as `5*x` and calls `tw(F)`. Both are in scope in `S`. §9.6.3 selects by `priority`, then `where`, then declaration order, and does not order the definitions of an enclosing component against those of a subsystem.
+- What the bindings do: Python, Go and Julia, run on it, give `5*F` when `S` applies `tw` by name (`apply_operator`), and `2*F` when it writes the operator, `{"op": "tw"}`, or when both levels write a `match` rule. Rust and TypeScript also select the component's rule first. In that form `S` cannot override a definition of `A` without a higher `priority`. Lean gives `5*F` in every form, and also when `A`'s definition has a higher `priority`.
+- Readings: (a) the component's come first; (b) the subsystem's come first at equal `priority`; (c) as (b), and a definition of the subsystem also hides one of the same name around it.
+- Recommendation: (b). The nearer definition is the one its author sees, and `priority` keeps its meaning. It changes the value of a document that defines one operator at both levels.
+- Ruling: Ruled 2026-12-23: reading (b). At equal `priority` the nearest owner's definition is selected, at every depth and before a `where` is compared. A higher `priority` on a definition of an enclosing component still wins, and a definition of the subsystem with the same name does not hide it. A reference by name has no `priority` to compare and names the nearest definition of that name. Clause `spec.9.6.3.nearest-owner-selected`; fixtures `tests/conformance/expression_templates/subsystem_scope/`. `P-rewrite-declaration-order-tie` is superseded by `P-rewrite-declaration-order-tie-same-owner` and `P-rewrite-nearest-owner`.
+
+## Q-179 esm-spec.md §9.6.1, §9.6.3 constraint 4: with whose declarations and rules is a component's own definition read inside its inline subsystem?
+- Clauses: `spec.9.7.2.inline-subsystem-imports`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that an inline subsystem's imports are resolved like a component's
+- Problem: A definition of model `A` is in scope in its inline subsystem `S`. (1) A rule of `A` with `where: {u: {shape: [cells]}}` meets `grid_sum(u)` in `S`, where `u` is `S`'s own variable. §9.6.1 says a `where` reads declared shapes, but not whether those of `A` or of `S`. (2) `S` calls `f(x)`, a definition of `A` whose body writes `measure(x)`, and only `S` has a rule for `measure`. §9.6.4 rule 3 applies "a component's rules" inside the body, but does not say whether `S`'s rule is one of them.
+- What the bindings do: all five read `A`'s declarations and `A`'s rules in both cases. So in (1) the rule does not fire unless `A` also declares a `u` over `cells`, and fires on an unshaped `S.u` if it does; in (2) `measure` stays, and the build refuses it. Lean reads `S`'s in both cases, so the rule fires and `measure` is rewritten.
+- Readings: (a) those of the component that owns the definition; (b) those in scope where the call stands.
+- Recommendation: (b) for (1), because the name `u` in the matched node is `S`'s variable, as in every other reading of a name. Either for (2); (b) agrees with an expansion written out by hand.
+- Ruling: Ruled 2026-12-23: reading (b) for both. The `where` of an enclosing component's definition reads the declarations in scope where the node stands, and its body is rewritten with the definitions in scope where it is used: the subsystem's, then those of the components around it, in the order of Q-178. One definition used in two scopes can have two rewritten bodies. A component mounted by `{ref}` keeps §4.7 and §9.7.10: its own definitions were applied in its own file, so they take no part in the body of a definition of the component that mounts it (Q-180). Clause `spec.9.6.3.outer-definition-read-where-used`; fixtures `where_declarations`, `definition_body`, `two_bodies` and `mounted_component` in `tests/conformance/expression_templates/subsystem_scope/`.
+
+## Q-180 esm-spec.md §4.7, §9.6.3 constraint 4: which definitions rewrite the body of a mounting component's definition used in a mounted component?
+- Clauses: `spec.9.6.3.outer-definition-read-where-used`
+- Phase: 5
+- Found by: carrying out the ruling of Q-179
+- Problem: Model `A` has a rule for `probe(x)` whose body calls `tw(x)`, and defines `tw(x)` as `2*x`. The component `L`, mounted in `A` by `{ref}`, defines `tw(x)` as `5*x` and calls `probe(F)`. Q-179 resolves the calls in the body with the definitions in scope where it is used, the nearest first, which gives `5*F`. §4.7 lowers `L` in its own file, before `A`'s rules, so its definitions have been applied when `probe` is rewritten, which gives `2*F`.
+- What the bindings do: all five and Lean give `2*F`, as they did before Q-179. An inline subsystem in the place of `L` gives `5*F`.
+- Readings: (a) §4.7: the mounted component's definitions take no part, so `2*F`; (b) Q-179 without the exception, so `5*F`.
+- Recommendation: (a). A mounted file is lowered once, in its own scope, and what a mounting document adds does not depend on the names its operators have.
+- Ruling: Ruled 2026-12-23: reading (a), as the spec text and every implementation have it. Fixture `tests/conformance/expression_templates/subsystem_scope/mounted_component.esm`.
+
+## Q-181 esm-spec.md §9.6.4 rule 3, §9.6.1: what does a `where` read for a body's free name that the calling `faq` binds?
+- Clauses: `spec.9.6.3.free-name-not-captured`
+- Phase: 5
+- Found by: comparing `where` in the bindings and Lean on names that are both a declared variable and a loop symbol
+- Problem: A component declares `z` over `[c]` and has a rule for `sin(p)` with `where: {"p": {"shape": ["c"]}}` and body `5 + p`. Its definition `f(p)` has the body `sin(z) + p`, where `z` is not a parameter. An equation calls `f(s)`, with `s` a scalar, inside a `faq` whose loop symbol is `z`. §9.6.4 rule 3 rewrites the body once per instance, "with the definitions in scope at the reference"; the instance holds what the call binds to the parameters, and nothing about the loop symbols around the call. In the body, `z` is then the declared array and the rule applies. §9.6.3 constraint 5 makes substitution "purely syntactic", so in the expansion `z` stands under the `faq` and is its loop symbol (§4.3, "Shadowing"), which has no declared shape. A `where` on it fails there (§9.6.1).
+- What the bindings did when the question was asked: all five and Lean applied the rule, so the equation read `5 + z + s` with `z` the loop index. Written out by hand, `sin(z)` stays.
+- Readings: (a) a body is read by itself, so a free name in it is the declared variable for a `where`, although the expansion binds it; (b) the instance also holds which of the body's free names the call's surroundings bind, so that the `where` reads what the expansion holds; (c) a call whose definition reads a declared variable that a `faq` around the call binds is refused.
+- Recommendation: (c). The author of `f` means the variable and the expansion reads the index, so neither (a) nor (b) gives what was written. It newly refuses such documents, so the sharing of a loop symbol's name with a variable that a called body reads should first be searched for in existing models.
+- Ruling: Ruled 2026-12-24: reading (c). A call is refused with `operator_free_name_captured` when the body spells a name that the component owning the call declares and a loop around the call binds. It holds for a reference by name, a call written as an operator, a reference a rule writes, and calls through nested definitions; the loops of a left-hand `faq` count. A free name that the component does not declare is the loop index of the caller and stays legal. Clause `spec.9.6.3.free-name-not-captured`; fixtures in `tests/conformance/expression_templates/captured_free_name/`.

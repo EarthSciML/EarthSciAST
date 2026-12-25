@@ -1,6 +1,9 @@
 package esm
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // classify.go is the esm-spec §6.3.1 classification API: the pure functions of a
 // model that recover the finer categories a solver needs from the TWO declared
@@ -239,7 +242,7 @@ func odeStateSet(model *Model) map[string]bool {
 }
 
 // observedDefinitions maps each unknown an equation DEFINES to that equation's
-// RHS. The first such equation wins, so the map is stable under a (malformed)
+// RHS, as inLeftHandFrame gives it. The first such equation wins, so the map is stable under a (malformed)
 // duplicate definition.
 //
 // An equation defines the unknown its LHS names, read through the LHS's BASE
@@ -261,7 +264,7 @@ func observedDefinitions(model *Model) map[string]Expression {
 			continue
 		}
 		if _, seen := defs[name]; !seen {
-			defs[name] = eq.RHS
+			defs[name] = inLeftHandFrame(eq.LHS, eq.RHS)
 		}
 	}
 	return defs
@@ -342,6 +345,53 @@ func collectDerivativeTargets(expr Expression, out map[string]bool) {
 	}
 	if node.Op == "faq" && node.Expr != nil {
 		collectDerivativeTargets(node.Expr, out)
+	}
+}
+
+// dottedTargets holds the unknowns a document's models target by a dotted name,
+// each by its full scoped name (esm-spec §4.6): `M.c` for `M.c ~ …` inside `M`,
+// and `P.S.c` for `S.c ~ …` inside its parent `P`. The per-model classification
+// reads a model's own names, so it does not see these.
+type dottedTargets struct {
+	bare           map[string]bool // named by a bare left-hand side, so inlined
+	defined        map[string]bool // defined by a left-hand side of either form
+	differentiated map[string]bool // under a time derivative
+}
+
+func dottedTargetsOf(models map[string]Model) dottedTargets {
+	t := dottedTargets{map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for name, model := range models {
+		t.visit(name, &model)
+	}
+	return t
+}
+
+func (t dottedTargets) visit(path string, model *Model) {
+	add := func(set map[string]bool, name string) {
+		head, _, dotted := strings.Cut(name, ".")
+		if !dotted {
+			return
+		}
+		// A subsystem's name is read here, any other from the top level.
+		if _, own := model.Subsystems[head]; own {
+			name = path + "." + name
+		}
+		set[name] = true
+	}
+	for _, eq := range model.Equations {
+		for name := range derivativeTargets(eq.LHS) {
+			add(t.differentiated, name)
+		}
+		name := definedVariableName(eq.LHS)
+		add(t.defined, name)
+		if _, bare := eq.LHS.(string); bare {
+			add(t.bare, name)
+		}
+	}
+	for name, raw := range model.Subsystems {
+		if sub, ok := decodeSubsystemAs[Model](raw); ok {
+			t.visit(path+"."+name, &sub)
+		}
 	}
 }
 

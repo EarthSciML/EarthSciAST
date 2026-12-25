@@ -602,7 +602,7 @@ function _simp_has_pending_call(v::AbstractDict, callable_names, seen)
         if k == "bindings" && x isa AbstractDict
             return any(b -> _simp_has_pending_call(b, callable_names, seen), values(x))
         end
-        return (k in _OPERAND_FIELDS || k in _OPERAND_LIST_FIELDS || k == "regions") &&
+        return (k in _OPERAND_FIELDS || k == "regions") &&
             _simp_has_pending_call(x, callable_names, seen)
     end
 end

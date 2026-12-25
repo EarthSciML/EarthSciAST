@@ -2,7 +2,7 @@
   "esm": "2.6.0",
   "metadata": {
     "name": "indexed_definition_loop_symbols",
-    "description": "An equation written per cell, `faq{k}(index(w, k)) ~ 2 * index(u, k)`. The left-hand side's loop `k` is in scope over the right-hand side (esm-spec §6.3.1), so flatten leaves it bare on both sides, and keeps the left-hand side as written."
+    "description": "An equation written per cell, `faq{k}(index(w, k)) ~ 2 * index(u, k)`. The left-hand side's loop `k` is bound over the right-hand side too (esm-spec §4.3), so flatten leaves it bare on both sides. It keeps the left-hand side as written and writes the right-hand side out in the same loop, `faq{k}(2 * index(u, k))` (esm-libraries-spec §4.7.5 step 2)."
   },
   "index_sets": {
     "lev": {

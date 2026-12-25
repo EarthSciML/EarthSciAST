@@ -160,6 +160,27 @@ function asInt(v: unknown): number | undefined {
 // ---------------------------------------------------------------------------
 
 /**
+ * The scopes of `view` that may carry `operator_imports` (esm-spec §9.7.2):
+ * each model and reaction system and each subsystem below it at any depth, a
+ * component before its subsystems. `mount` marks a `{ ref }` edge, whose list is
+ * a §9.7.10 form-A injection into the leaf it mounts.
+ */
+function* importScopes(
+  view: JsonObject,
+): Generator<{ path: string[]; node: JsonObject; mount: boolean }> {
+  function* walk(comps: unknown, at: string[]): ReturnType<typeof importScopes> {
+    if (!isObject(comps)) return
+    for (const [name, node] of Object.entries(comps)) {
+      if (!isObject(node)) continue
+      const path = [...at, name]
+      yield { path, node, mount: typeof node.ref === 'string' && node.variables === undefined }
+      yield* walk(node.subsystems, [...path, 'subsystems'])
+    }
+  }
+  for (const kind of COMPONENT_KINDS) yield* walk(view[kind], [kind])
+}
+
+/**
  * `operator_imports`, top-level `operators`
  * (template-library files), and `metaparameters` arrive at `esm: 0.8.0`;
  * files declaring an earlier version that carry any of them are rejected
@@ -188,14 +209,9 @@ export function rejectTemplateImportsPreV08(view: unknown): void {
   ]) {
     if (k in view) offences.push(`/${k}`)
   }
-  for (const compKind of COMPONENT_KINDS) {
-    const comps = view[compKind]
-    if (!isObject(comps)) continue
-    for (const [cname, comp] of Object.entries(comps)) {
-      if (!isObject(comp)) continue
-      for (const k of ['operator_imports', 'expression_template_imports']) {
-        if (k in comp) offences.push(`/${compKind}/${cname}/${k}`)
-      }
+  for (const { path, node } of importScopes(view)) {
+    for (const k of ['operator_imports', 'expression_template_imports']) {
+      if (k in node) offences.push(`/${path.join('/')}/${k}`)
     }
   }
   if (offences.length === 0) return
@@ -1992,13 +2008,7 @@ function hasImportMachinery(raw: unknown): boolean {
   if ('operators' in raw || 'metaparameters' in raw || 'operator_imports' in raw) {
     return true
   }
-  for (const compKind of COMPONENT_KINDS) {
-    const comps = raw[compKind]
-    if (!isObject(comps)) continue
-    for (const comp of Object.values(comps)) {
-      if (isObject(comp) && 'operator_imports' in comp) return true
-    }
-  }
+  for (const { node } of importScopes(raw)) if ('operator_imports' in node) return true
   return false
 }
 
@@ -2500,8 +2510,8 @@ function resolveRootLibraryScope(
 }
 
 /**
- * Phase 3 — resolve each model / reaction-system component's own
- * `operator_imports` (esm-spec §9.7.2), merging index sets and
+ * Phase 3 — resolve the `operator_imports` of each model and reaction system,
+ * and of each inline subsystem below it (esm-spec §9.7.2), merging index sets and
  * metaparameters into the document registries and replacing the component's
  * import list with its effective template block.
  */
@@ -2513,51 +2523,32 @@ function resolvePerComponentImports(
   stack: string[],
   options: TemplateResolveOptions,
 ): void {
-  for (const compKind of COMPONENT_KINDS) {
-    const comps = root[compKind]
-    if (!isObject(comps)) continue
-    for (const [cname, comp] of Object.entries(comps)) {
-      if (!isObject(comp)) continue
-      // esm-spec §4.7: a `models.<k>` entry that is a bare `{ ref }` is a MOUNT
-      // EDGE, not a component, and its `operator_imports` are a
-      // §9.7.10 form-A INJECTION addressed to the leaf the edge mounts — not an
-      // import this document resolves in its own scope. Consuming them here
-      // (which ended `delete comp.operator_imports`) meant the edge
-      // reached the ref resolver with its injection already gone, so a form-A
-      // injection at this mount form lowered nothing at all, even with the
-      // rewrite-target in the mounted leaf's own equation. The same
-      // `ref`-with-no-`variables` discriminator `isTopLevelMountEdge` uses.
-      if (typeof comp.ref === 'string' && comp.variables === undefined) continue
-      const imports = comp.operator_imports
-      if (imports === undefined) continue
-      const corigin = `${compKind}.${cname}`
-      const cscope = buildScope(imports, comp.operators, baseDir, stack, corigin, options, false)
-      for (const [n, d] of Object.entries(cscope.indexSets)) {
-        mergeNamed(
-          docIsets,
-          n,
-          d,
-          ERROR_CODES.OPERATOR_IMPORT_INDEX_SET_CONFLICT,
-          'index set',
-          corigin,
-        )
-      }
-      for (const [n, d] of Object.entries(cscope.metaparams)) {
-        mergeNamed(
-          docMeta,
-          n,
-          d,
-          ERROR_CODES.OPERATOR_IMPORT_NAME_CONFLICT,
-          'metaparameter',
-          corigin,
-        )
-      }
-      // The effective sequence (imports depth-first post-order, then local
-      // declarations) becomes the component's template block; plain-object
-      // key order IS the §9.6.3 declaration order.
-      comp.operators = cscope.templates
-      delete comp.operator_imports
+  for (const { path, node, mount } of importScopes(root)) {
+    // A mount edge's list is addressed to the leaf (§9.7.10 form A): the ref
+    // resolver injects it there, so it stays on the edge.
+    if (mount) continue
+    const imports = node.operator_imports
+    if (imports === undefined) continue
+    const corigin = path.join('.')
+    const cscope = buildScope(imports, node.operators, baseDir, stack, corigin, options, false)
+    for (const [n, d] of Object.entries(cscope.indexSets)) {
+      mergeNamed(
+        docIsets,
+        n,
+        d,
+        ERROR_CODES.OPERATOR_IMPORT_INDEX_SET_CONFLICT,
+        'index set',
+        corigin,
+      )
     }
+    for (const [n, d] of Object.entries(cscope.metaparams)) {
+      mergeNamed(docMeta, n, d, ERROR_CODES.OPERATOR_IMPORT_NAME_CONFLICT, 'metaparameter', corigin)
+    }
+    // The effective sequence (imports depth-first post-order, then local
+    // declarations) becomes the component's template block; plain-object
+    // key order IS the §9.6.3 declaration order.
+    node.operators = cscope.templates
+    delete node.operator_imports
   }
 }
 
@@ -3089,6 +3080,37 @@ function mountRenameWalk(x: unknown, m: Record<string, string>): void {
 }
 
 /**
+ * The mount edge that can rename an axis a document holds only through a mount
+ * nested inside it (esm-spec §4.7 "Renaming is per edge"): the `file` carrying
+ * the edge, the edge's `ref`, and `key`, the axis's name in the document the
+ * edge mounts.
+ */
+export interface NestedAxisEdge {
+  file: string
+  ref: string
+  key: string
+}
+
+/** Where to rename `axis`, and how, for a diagnostic about an outer edge. */
+export function renameAdvice(edges: NestedAxisEdge[], axis: string, to: string): string {
+  const prefix = edges.length > 1 ? 'Rename all contributing edges together.\n' : ''
+  return (
+    prefix +
+    edges
+      .map(
+        (edge) =>
+          `Index set '${axis}' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in ${edge.file}, not at the outer edge: ${renameExample(edge.ref, edge.key, to)}.`,
+      )
+      .join('\n')
+  )
+}
+
+/** A mount edge renaming one axis, as a diagnostic shows it. */
+export function renameExample(ref: string, key: string, to: string): string {
+  return `{"ref": ${JSON.stringify(ref)}, "index_set_rename": {${JSON.stringify(key)}: ${JSON.stringify(to)}}}`
+}
+
+/**
  * Apply a mount edge's `index_set_rename` to a FULLY RESOLVED mounted document,
  * in place (esm-spec §4.7 "Mount-edge index-set renaming").
  *
@@ -3106,14 +3128,14 @@ export function applyMountIndexSetRename(
   doc: unknown,
   renameRaw: unknown,
   where: string,
-  nestedContributed: ReadonlySet<string> = new Set(),
+  nestedAxes: ReadonlyMap<string, NestedAxisEdge[]> = new Map(),
 ): void {
   if (renameRaw === undefined || renameRaw === null || !isObject(doc)) return
   const requested = nameMap(renameRaw, 'index_set_rename', where)
 
   const root = doc as Record<string, unknown>
   const isets = isObject(root.index_sets) ? (root.index_sets as Record<string, unknown>) : {}
-  // `nestedContributed` names the index sets that reached `index_sets` only
+  // `nestedAxes` holds the index sets that reached `index_sets` only
   // through a mount NESTED INSIDE the referenced document. esm-spec §4.7
   // scopes this edge to "what THIS referenced document declares and imports",
   // so they are held out of the edge's vocabulary and naming one is
@@ -3121,14 +3143,15 @@ export function applyMountIndexSetRename(
   // itself is NOT in the set and is renamed normally — the §4.7 merge already
   // made the two one axis, so the rename carries through the nested component
   // and the registry ends with one entry under the new name, not two.
-  const declared = Object.keys(isets).filter((n) => !nestedContributed.has(n))
+  const declared = Object.keys(isets).filter((n) => !nestedAxes.has(n))
 
   // Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
-  for (const key of Object.keys(requested)) {
-    if (!Object.prototype.hasOwnProperty.call(isets, key) || nestedContributed.has(key)) {
+  for (const [key, to] of Object.entries(requested)) {
+    const nested = nestedAxes.get(key)
+    if (!Object.prototype.hasOwnProperty.call(isets, key) || nested) {
       throw new EsmMachineryError(
         ERROR_CODES.SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,
-        `${where}: \`index_set_rename\` names index set '${key}', which the resolved mounted document does not declare (it declares: ${declared.length > 0 ? declared.join(', ') : 'none'}). Keys speak the MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 "Mount-edge index-set renaming")`,
+        `${where}: \`index_set_rename\` names index set '${key}', which the resolved mounted document does not declare (it declares: ${declared.length > 0 ? declared.join(', ') : 'none'}). Keys speak the MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 "Mount-edge index-set renaming")${nested ? `. ${renameAdvice(nested, key, to)}` : ''}`,
       )
     }
   }
