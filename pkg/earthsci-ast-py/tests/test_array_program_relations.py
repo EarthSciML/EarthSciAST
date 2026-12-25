@@ -6,8 +6,7 @@ import itertools
 
 import numpy as np
 import pytest
-from array_program_helpers import (
-    assert_field,
+from array_program_fixtures import (
     assert_fixture_agrees,
     build_of,
     const,
@@ -15,12 +14,11 @@ from array_program_helpers import (
     faq,
     fixture_path,
     fixtures_of,
-    index,
     observed,
     observed_at,
-    op,
     program_of,
 )
+from array_program_helpers import assert_field, index, op
 
 from earthsci_ast import esm_problem
 from earthsci_ast.array_program.nodes import Fold, ScatterFold

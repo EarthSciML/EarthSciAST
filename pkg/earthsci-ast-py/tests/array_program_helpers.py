@@ -1,133 +1,128 @@
-"""Documents and comparisons shared by the tests of array program lowering."""
+"""Documents for the array-program tests, and their values under a compiler."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Mapping
 
 import numpy as np
-from conftest import CONFORMANCE_DIR, FIXTURES_ROOT
 
-from earthsci_ast import esm_problem, load_path, load_string
-from earthsci_ast.array_program import ArrayProgram, LoweringOptions
+from earthsci_ast import esm_problem, load_string
+from earthsci_ast.array_program import ArrayProgram
+from earthsci_ast.array_program.nodes import Block
 from earthsci_ast.simulation_array import observed_at_state
+
+# Relative to the largest magnitude of the field that is compared. A sum, a
+# product or a quotient differs by the rounding of a few operations at most, a
+# function by the accuracy of the library it comes from, and a fold by the
+# rounding of every one of its terms.
+ALGEBRAIC = 1e-13
+TRANSCENDENTAL = 1e-12
+REDUCTION = 1e-11
 
 
 def op(name: str, *args: object, **fields: object) -> dict:
     return {"op": name, "args": list(args), **fields}
 
 
-def index(name: object, *subscripts: object) -> dict:
-    return op("index", name, *subscripts)
+def index(array: object, *subscripts: object) -> dict:
+    return op("index", array, *subscripts)
 
 
-def faq(expr: object, output: str, ranges: Mapping[str, object], **fields: object) -> dict:
-    """``output`` lists the output symbols, separated by spaces."""
-    return op("faq", output_idx=output.split(), ranges=dict(ranges), expr=expr, **fields)
+def faq(body: object, outputs: list, ranges: dict, **fields: object) -> dict:
+    """A ``faq`` whose ranges are bounds, or the name of an index set."""
+    given = {s: {"from": r} if isinstance(r, str) else r for s, r in ranges.items()}
+    return op("faq", output_idx=outputs, ranges=given, expr=body, **fields)
 
 
 def document(
-    sets: Mapping[str, Any], variables: Mapping[str, Any], definitions: Mapping[str, object]
+    observeds: Mapping[str, object] | None = None,
+    *,
+    rhs: object = None,
+    size: int = 4,
+    shapes: Mapping[str, list[str]] | None = None,
+    sets: Mapping[str, object] | None = None,
+    arrays: Mapping[str, tuple[object, list[str]]] | None = None,
 ) -> dict:
-    """A model ``M`` of observeds, and of one state ``u`` that decays. A size
-    stands for an interval, and a list of index sets for a variable over them."""
-    index_sets = {
-        name: {"kind": "interval", "size": of} if isinstance(of, int) else of
-        for name, of in sets.items()
+    """States ``u[x]``, ``w[x, y]`` and ``s``, a parameter ``k``, the ``observeds``
+    and constant ``arrays``. The derivative of ``u`` is ``rhs``."""
+    shapes = shapes or {}
+    variables: dict[str, dict] = {
+        "u": {"type": "unknown", "shape": ["x"], "default": 1.0},
+        "w": {"type": "unknown", "shape": ["x", "y"], "default": 2.0},
+        "s": {"type": "unknown", "default": 0.5},
+        "k": {"type": "parameter", "default": -0.3},
     }
-    declared = {
-        name: {"type": "unknown", "shape": of} if isinstance(of, list) else of
-        for name, of in variables.items()
+    equations = [
+        {"lhs": op("D", name, wrt="t"), "rhs": value}
+        for name, value in (("u", rhs or op("neg", "u")), ("w", op("neg", "w")), ("s", 1.0))
+    ]
+    held = {
+        name: ({"op": "const", "args": [], "value": value}, shape)
+        for name, (value, shape) in (arrays or {}).items()
     }
+    for name, value in (observeds or {}).items():
+        held[name] = (value, shapes.get(name, []))
+    for name, (value, shape) in held.items():
+        variables[name] = {"type": "unknown", **({"shape": shape} if shape else {})}
+        equations.append({"lhs": name, "rhs": value})
     return {
-        "esm": "2.4.0",
-        "metadata": {"name": "M"},
-        "index_sets": index_sets,
-        "models": {
-            "M": {
-                "variables": {"u": {"type": "unknown", "default": 2.0}, **declared},
-                "equations": [
-                    {"lhs": op("D", "u", wrt="t"), "rhs": op("-", "u")},
-                    *({"lhs": name, "rhs": rhs} for name, rhs in definitions.items()),
-                ],
-            }
+        "esm": "2.6.0",
+        "metadata": {"name": "Arrays"},
+        "index_sets": {
+            "x": {"kind": "interval", "size": size},
+            "y": {"kind": "interval", "size": 3},
+            **(sets or {}),
         },
+        "models": {"M": {"variables": variables, "equations": equations}},
     }
 
 
-def const(value: object) -> dict:
-    return op("const", value=np.asarray(value).tolist())
+def problem(given: dict, compiler: str = "jax"):
+    return esm_problem(load_string(json.dumps(given)), (0.0, 1.0), compiler=compiler)
 
 
-def build_of(source: dict, compiler: str = "jax", **options: Any) -> Any:
-    problem = esm_problem(load_string(json.dumps(source)), (0.0, 1.0), compiler=compiler, **options)
-    return problem.build
+def state(given: dict, seed: int = 7) -> np.ndarray:
+    size = given["index_sets"]["x"]["size"]
+    return np.random.default_rng(seed).uniform(0.1, 2.0, 4 * size + 1)
 
 
-def program_of(build: Any, names: Sequence[str]) -> ArrayProgram:
-    """The program that computes observeds alone."""
-    return build._lower(LoweringOptions(derivatives=False, observeds=tuple(names)))
+def observed(built, name: str, y: np.ndarray | None = None, t: float = 0.5) -> np.ndarray:
+    """The observed ``name`` of a Problem built with either compiler."""
+    build, name = built.build, f"M.{name}"
+    y = build.y0 if y is None else y
+    if built.compiler == "jax":
+        return build.observed_values([name], t, y)[name]
+    return np.asarray(observed_at_state(build, built.flat, name, t, y), dtype=float)
 
 
-def observed_at(build: Any, names: Sequence[str], y: Any = None) -> dict[str, np.ndarray]:
-    """The values of observeds by flattened name, at the initial state unless
-    ``y`` is given. Raises the first check that fails."""
-    import jax
-
-    from earthsci_ast.jax_compiler.emit import emit
-    from earthsci_ast.jax_compiler.faults import first_fault
-
-    if not names:
-        return {}
-    program = program_of(build, names)
-    state = np.asarray(build.y0 if y is None else y, dtype=float)
-    output = jax.jit(emit(program))(state, build._p, np.float64(0.0), build.forcing.buffers)
-    fault = first_fault(program, output.checks)
-    if fault is not None:
-        raise fault
-    return {name: np.asarray(output.value[name]) for name in names}
+def assert_field(found: object, expected: object, tolerance: float, label: str = "") -> None:
+    """Equal shapes, equal non-finite entries, and finite entries that differ by at
+    most ``tolerance`` times the largest finite magnitude of ``expected``."""
+    a, b = np.asarray(found, dtype=float), np.asarray(expected, dtype=float)
+    assert a.shape == b.shape, label
+    finite = np.isfinite(b)
+    np.testing.assert_array_equal(a[~finite], b[~finite], err_msg=label)
+    scale = np.max(np.abs(b[finite]), initial=0.0)
+    np.testing.assert_allclose(
+        a[finite], b[finite], rtol=0.0, atol=tolerance * scale, err_msg=label
+    )
 
 
-def observed(source: dict, name: str, y: Any = None) -> np.ndarray:
-    """The value of the observed ``M.<name>``."""
-    return observed_at(build_of(source), [f"M.{name}"], y)[f"M.{name}"]
-
-
-def assert_field(found: Any, expected: Any, tolerance: float) -> None:
-    """Agreement to ``tolerance`` of the largest magnitude in the field."""
-    found, expected = np.asarray(found), np.asarray(expected)
-    assert found.shape == expected.shape
-    scale = np.max(np.abs(expected), initial=0.0)
-    np.testing.assert_allclose(found, expected, rtol=0.0, atol=tolerance * scale)
-
-
-def fixtures_of(tier: str) -> dict[str, dict]:
-    manifest = json.loads((CONFORMANCE_DIR / tier / "manifest.json").read_text())
-    return {fixture["id"]: fixture for fixture in manifest["fixtures"]}
-
-
-def fixture_path(tier: str, fixture: Mapping[str, Any]) -> str:
-    beside = CONFORMANCE_DIR / tier / fixture["path"]
-    return str(beside if beside.exists() else FIXTURES_ROOT / fixture["path"])
-
-
-def assert_fixture_agrees(path: str, tolerance: float) -> None:
-    """Every observed and the derivative of a document, at its initial state,
-    against the interpreter, which shares no code with array programs."""
-    loaded = load_path(path)
-    found = esm_problem(loaded, (0.0, 1.0), compiler="jax").build
-    reference = esm_problem(loaded, (0.0, 1.0), compiler="interpreter")
-    y0 = found.y0
-    names = [name for name, _ in found.ordered_observed if name not in found.static_skip_reasons]
-    values = observed_at(found, names)
-    compared = 0
+def assert_agrees_with_native(given: dict, names: list[str], tolerance: float) -> None:
+    """Every named observed, at a state of random values."""
+    built = {compiler: problem(given, compiler) for compiler in ("jax", "native")}
+    y = state(given)
     for name in names:
-        expected = observed_at_state(reference.build, reference.flat, name, 0.0, y0)
-        if expected is not None:
-            assert_field(values[name], expected, tolerance)
-            compared += 1
-    if y0.size:
-        assert_field(found.rhs_function(0.0, y0), reference.build.rhs_function(0.0, y0), tolerance)
-        compared += 1
-    assert compared
+        found, expected = (observed(built[c], name, y) for c in ("jax", "native"))
+        assert_field(found, expected, tolerance, name)
+
+
+def node_count(program: ArrayProgram) -> int:
+    """The nodes of every block, those of loop bodies and functions among them."""
+    return sum(_count(block) for block in (program.body, *program.functions))
+
+
+def _count(block: Block) -> int:
+    inner = (getattr(node, "body", None) for node in block.nodes)
+    return len(block.nodes) + sum(_count(body) for body in inner if isinstance(body, Block))

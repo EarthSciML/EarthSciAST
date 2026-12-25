@@ -291,8 +291,8 @@ def test_the_neutral_package_does_not_import_jax() -> None:
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
-        ({"op": "exp", "args": [_index("u", "i")]}, "the operator 'exp'"),
-        (_index("u", {"op": "+", "args": ["i", 1]}), "outside axis 1"),
+        (_index("k", "i"), "has 0 axes and is read at 1 subscripts"),
+        (_index("w", "i"), "has 2 axes and is read at 1 subscripts"),
     ],
 )
 def test_what_cannot_be_lowered_is_refused_at_construction(jax, body: dict, reason: str) -> None:
@@ -307,8 +307,8 @@ def test_an_observed_no_derivative_reads_is_refused_at_construction(jax) -> None
     document = _decay_document()
     model = document["models"]["M"]
     model["variables"]["growth"] = {"type": "unknown"}
-    model["equations"].append({"lhs": "growth", "rhs": {"op": "exp", "args": ["k"]}})
-    with pytest.raises(CompilerRefusedRuleError, match="'exp'") as excinfo:
+    model["equations"].append({"lhs": "growth", "rhs": _index("k", 1)})
+    with pytest.raises(CompilerRefusedRuleError, match="0 axes") as excinfo:
         _problem(document)
     assert excinfo.value.rule == "observed M.growth"
 
