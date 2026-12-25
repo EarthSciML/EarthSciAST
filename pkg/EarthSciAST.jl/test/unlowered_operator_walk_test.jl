@@ -8,9 +8,9 @@
 # observed (one nothing reads) is not compiled, and an elementwise array observed
 # is folded into its readers and dropped. A rewrite-target op sitting in one of
 # those must still be refused, as Python and Rust refuse the same document.
-# The `unlowered_*` fixtures of tests/conformance/build_refusals pin the gate at
-# the document for every binding; this file holds the internal build entry to it,
-# and the documents the gate must let through.
+# These tests pin the gate at the document, ahead of any build pass, and that the
+# refusal names the operator. A dead array observed that is one bare unlowered op
+# is `unlowered_operator_in_dead_array` of tests/conformance/build_refusals.
 #
 # The gate is deliberately narrow: it refuses a rewrite-target OP no rule
 # lowered, not a dead observed. A dead observed whose body is fully lowered still
@@ -31,15 +31,16 @@ end
 
 # A 0-D box: `c` is a state with a trivial tendency, `extra` an observed nothing
 # reads, defined by `extra_rhs`.
-function _uw_box(extra_rhs)
-    return Dict{String, Any}(
+function _uw_box(extra_rhs; shaped = false)
+    shape = shaped ? ["lev"] : nothing
+    doc = Dict{String, Any}(
         "esm" => "2.0.0",
         "metadata" => Dict{String, Any}("name" => "UnloweredWalk", "authors" => ["test"]),
         "models" => Dict{String, Any}(
             "Box" => Dict{String, Any}(
                 "variables" => Dict{String, Any}(
-                    "c" => _uw_var(; default = 1.0),
-                    "extra" => _uw_var()
+                    "c" => _uw_var(; shape = shape, default = 1.0),
+                    "extra" => _uw_var(; shape = shape)
                 ),
                 "equations" => Any[
                     Dict{String, Any}(
@@ -51,6 +52,12 @@ function _uw_box(extra_rhs)
             )
         )
     )
+    shaped && (
+        doc["index_sets"] = Dict{String, Any}(
+            "lev" => Dict{String, Any}("kind" => "interval", "size" => 4)
+        )
+    )
+    return doc
 end
 
 function _uw_error(f)
@@ -63,6 +70,32 @@ function _uw_error(f)
 end
 
 @testset "§9.6.3 constraint 6: unlowered ops in trees the build discards" begin
+    @testset "a dead observed carrying $(op) is refused" for op in ("div", "godunov_hamiltonian")
+        err = _uw_error(() -> esm_problem(_uw_box(jop(op, "c")), (0.0, 1.0)))
+        @test err isa _UW.TreeWalkError
+        @test err isa _UW.TreeWalkError && err.code == "unlowered_operator"
+        @test err isa _UW.TreeWalkError && occursin(op, err.detail)
+    end
+
+    @testset "a dead elementwise array observed, folded away by the build, is refused" begin
+        doc = _uw_box(jop("+", jop("div", "c"), 1.0); shaped = true)
+        err = _uw_error(() -> esm_problem(doc, (0.0, 1.0)))
+        @test err isa _UW.TreeWalkError && err.code == "unlowered_operator"
+        @test err isa _UW.TreeWalkError && occursin("div", err.detail)
+    end
+
+    @testset "an unlowered op in an initial condition is refused" begin
+        doc = _uw_box(1.0)
+        push!(
+            doc["models"]["Box"]["equations"], Dict{String, Any}(
+                "lhs" => jop("ic", "c"), "rhs" => jop("godunov_hamiltonian", 2.0)
+            )
+        )
+        err = _uw_error(() -> esm_problem(doc, (0.0, 1.0)))
+        @test err isa _UW.TreeWalkError && err.code == "unlowered_operator"
+        @test err isa _UW.TreeWalkError && occursin("godunov_hamiltonian", err.detail)
+    end
+
     @testset "the internal build entry refuses it too" begin
         err = _uw_error(() -> EarthSciAST.Internal.build(_uw_box(jop("laplacian", "c"))))
         @test err isa _UW.TreeWalkError && err.code == "unlowered_operator"

@@ -416,7 +416,9 @@ end
         @test !any(r -> r.tier === :setup_percell, rows)
     end
 
-    @testset "a field ic over an empty cell set that reads a state" begin
+    # A field ic over an EMPTY cell set never reaches the per-cell seed or its
+    # probe: the fold names the empty target first, under every compiler.
+    @testset "a field ic over an empty cell set is the document's error" begin
         eqs(rhs) = Any[
             Dict(
                 "lhs" => Dict(
@@ -445,8 +447,20 @@ end
                 )
             )
         )
-        # The read is refused before any cell is looked at: a state has no
-        # value at the start of the run (esm-spec §11.4.2).
+        # The second right-hand side is no constant (it reads the coordinate
+        # `y`), so only the per-cell seed could serve it.
+        for rhs in (1.5, Dict("op" => "sin", "args" => Any["y"])),
+                c in (:native, :interpreter)
+            e = try
+                esm_problem(doc(rhs), (0.0, 1.0); compiler = c); nothing
+            catch err
+                err
+            end
+            @test e isa _PR.TreeWalkError && e.code == "E_TREEWALK_UNSUPPORTED_EQUATION"
+            @test occursin("resolves to no array cells", sprint(showerror, e))
+        end
+        # One that reads a state is refused before any cell is looked at: it has
+        # no value at the start of the run (esm-spec §11.4.2).
         reads_state = Dict(
             "op" => "sin", "args" => Any[Dict("op" => "index", "args" => Any["f", 1])]
         )
@@ -461,10 +475,11 @@ end
         end
     end
 
-    # `min` is n-ary: its three operands build under both compilers. The
-    # operand counts the registry does not allow are the `*_with_three_operands`
-    # fixtures of tests/conformance/build_refusals.
-    @testset "an n-ary operator takes three operands under native" begin
+    # An operator with a child count its registry row does not allow (a
+    # three-operand `/`) is a malformed document, which the interpreter rejects
+    # with its arity error. `native` rejects it with the same error rather than
+    # a refusal that blames the compiler; `min`, which is n-ary, builds.
+    @testset "a malformed operator arity is the document's error under native" begin
         doc(rhs) = Dict{String, Any}(
             "esm" => "2.0.0",
             "metadata" => Dict("name" => "pr_arity"),
@@ -488,6 +503,22 @@ end
             )
         )
         op(o, a...) = Dict("op" => o, "args" => Any[a...])
+        for (rhs, needle) in (
+                (op("neg", op("/", "y", 2.0, 3.0)), "/ expects 2 args, got 3"),
+                (op("^", "y", 2.0, "z"), "^ expects 2 args, got 3"),
+                (op("atan2", "y", 2.0, "z"), "atan2 expects 2 args, got 3"),
+            )
+            for c in (:native, :interpreter)
+                e = try
+                    p = esm_problem(doc(rhs), (0.0, 1.0); compiler = c)
+                    p.f!(zeros(2), p.u0, p.p, 0.0); nothing
+                catch err
+                    err
+                end
+                @test e isa _PR.TreeWalkError && e.code == "E_TREEWALK_ARITY"
+                @test occursin(needle, sprint(showerror, e))
+            end
+        end
         pn = esm_problem(doc(op("min", "y", 2.0, "z")), (0.0, 1.0))
         pi_ = esm_problem(doc(op("min", "y", 2.0, "z")), (0.0, 1.0); compiler = :interpreter)
         dn, di = zeros(2), zeros(2)

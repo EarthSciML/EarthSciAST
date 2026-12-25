@@ -51,6 +51,25 @@ _af_op(op, a...; kw...) = OpExpr(op, ESM.ASTExpr[a...]; kw...)
             initial_conditions = Dict("M.x" => 42.0)
         )
         @test u0c[vmc["M.x"]] == 42.0
+
+        # An UNBOUND name in a scalar ic RHS is a clear error that names it.
+        badm = ESM.Model(
+            vars, ESM.Equation[
+                ESM.Equation(_af_op("ic", _af_v("x")), _af_v("nope")),
+                ESM.Equation(_af_op("D", _af_v("x"); wrt = "t"), _af_n(0.0)),
+            ]
+        )
+        err = try
+            EarthSciAST.Internal.build(badm)
+            nothing
+        catch e
+            e
+        end
+        # Refused at the run's reference-integrity gate, ahead of the build,
+        # naming the unbound variable (esm-libraries-spec §2.5.2).
+        @test err isa ESM.ParseError
+        @test err.code == "undefined_variable"
+        @test occursin("nope", err.message)
     end
 
     # ----------------------------------------------------------------

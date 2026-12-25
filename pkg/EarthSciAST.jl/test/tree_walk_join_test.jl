@@ -15,6 +15,10 @@
 # Python reference suite tests/test_numpy_interpreter_join.py so the
 # two bindings agree value-for-value.
 #
+# Of the rejected keys, this file holds the null member; a float member, two
+# keys of different types, an ambiguous key and an unknown one are the
+# `join_key*` fixtures of tests/conformance/build_refusals.
+#
 # RFC: docs/content/rfcs/semiring-faq-unified-ir.md §5.3 / §5.7 / §7.2.
 
 using Test

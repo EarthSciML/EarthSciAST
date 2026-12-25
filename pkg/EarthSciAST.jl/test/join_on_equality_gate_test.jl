@@ -164,6 +164,16 @@ end
     @test val2 == 3.0                          # the diagonal; the columns say 9
     @test visits2 == 3
 
+    # (d) A name resolving to NEITHER a binder nor a declared 1-D column is a
+    #     build error, not a silent no-op (§5.5.8).
+    doc3 = _join_doc(3, 3; on = [["nope", "emf_type"]])
+    @test_throws ESS.TreeWalkError _run(
+        doc3, Dict(
+            "src_type" => [1.0, 2.0, 3.0],
+            "emf_type" => [1.0, 2.0, 3.0]
+        )
+    )
+
     # (e) FLOAT KEYS STAY FORBIDDEN. A float-stored column is admissible only
     #     where every value is exactly integral (then it IS an integer ID
     #     column); a non-integral value is a named error, never a non-portable
