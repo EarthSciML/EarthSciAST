@@ -253,23 +253,6 @@ function _validate_imported_coupling_edges(file::EsmFile; index = nothing)::Vect
     return errors
 end
 
-# The solved-for name an equation defines: a bare `VarExpr` LHS (`x = …`) or the
-# first argument of an operator LHS (`D(x, t) = …`, `ic(x) = …`). These are the
-# model's unknowns and are in scope for its equations even when not separately
-# listed under `variables` (an ODE state may appear only as `D(u)`). Dotted
-# cross-system targets are left to the qualified-reference resolver. Returns
-# `nothing` when no bare local name can be extracted.
-function _equation_lhs_target(eq::Equation)::Union{String, Nothing}
-    lhs = eq.lhs
-    if isa(lhs, VarExpr)
-        return occursin('.', lhs.name) ? nothing : lhs.name
-    elseif isa(lhs, OpExpr) && !isempty(lhs.args) && isa(lhs.args[1], VarExpr)
-        name = lhs.args[1].name
-        return occursin('.', name) ? nothing : name
-    end
-    return nothing
-end
-
 """
     _indep_var(file::EsmFile) -> String
 
@@ -463,11 +446,10 @@ function _check_component_references!(
         templates = nothing
     )
     # Names in scope for this model's equations: its declared variables (state,
-    # parameter, observed), the document-scoped `index_sets` registry (a
+    # parameter, observed) and the document-scoped `index_sets` registry (a
     # legitimate non-variable identifier namespace an aggregate may name — RFC
-    # semiring-faq-unified-ir §5.2), and each equation's LHS target (a
-    # solved-for unknown, e.g. an ODE state referenced as `D(u)` that is not
-    # separately listed under `variables`). Bound loop indices are added per-node
+    # semiring-faq-unified-ir §5.2). An equation declares nothing: a name only
+    # its LHS solves for is undefined. Bound loop indices are added per-node
     # during the descent (see `validate_expression_references`).
     #
     # A COUPLED model instead resolves against the DOCUMENT-WIDE declared names
@@ -480,10 +462,6 @@ function _check_component_references!(
     scope = Set{String}(keys(model.variables))
     is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
     union!(scope, keys(file.index_sets))
-    for eq in model.equations
-        target = _equation_lhs_target(eq)
-        target === nothing || push!(scope, target)
-    end
 
     # (a) The DOMAIN's names. Neither the independent variable nor a spatial
     # coordinate is an entry of any `variables` block, yet both are perfectly

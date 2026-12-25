@@ -1,0 +1,54 @@
+{
+  "esm": "2.5.0",
+  "metadata": {
+    "name": "UndefinedVarInLHS",
+    "description": "The second equation defines `mm`, which nothing declares. The count balances, so only the reference check reports it; an equation declares nothing."
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "m": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "x"
+            ]
+          }
+        },
+        {
+          "lhs": "mm",
+          "rhs": 3.0
+        }
+      ]
+    }
+  }
+}
