@@ -256,8 +256,9 @@ function _cc_values(
                 "join key column $name",
                 "the join gate's key column", length(cells)
             )
-            psyms = Set{Symbol}(Symbol(k) for k in keys(used))
-            pnt = NamedTuple{Tuple(Symbol(k) for k in keys(used))}(Tuple(values(used)))
+            # Different rows can first read different parameters.
+            scope = _CellScope(collect(keys(used)), _EMPTY_PARAMS)
+            p = _cell_params(scope, used)
             arr = Array{Float64}(undef, ext...)
             for c in cells
                 v = try
@@ -266,10 +267,8 @@ function _cc_values(
                         Dict{String, Tuple{Vector{Int}, Vector{Int}}}(),
                         Dict{String, Int}(), ca
                     )
-                    _eval_node(
-                        _compile(r, Dict{String, Int}(), psyms),
-                        Float64[], pnt, 0.0
-                    )
+                    node = _compile(r, Dict{String, Int}(), scope)
+                    _eval_node(node, Float64[], p, 0.0)
                 catch err
                     err isa EarthSciASTError || rethrow()
                     return nothing

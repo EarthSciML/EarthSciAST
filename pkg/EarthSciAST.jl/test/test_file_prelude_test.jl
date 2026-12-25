@@ -14,17 +14,19 @@
 # So: for each file, what does it USE, and does it IMPORT that?
 #
 #   1. a `@test…` / `@inferred` macro          ⇒ `using Test`
-#   2. `include("testutils.jl")`               ⇒ `using Test` ABOVE that line —
-#      the prelude expands a `@test` of its own as it is included, so this
-#      one is an ordering requirement, not just a presence one
-#   3. a name testutils.jl defines             ⇒ `include("testutils.jl")`
+#   2. an include of a shared helper file      ⇒ `using Test` ABOVE that line —
+#      testutils.jl expands a `@test` of its own as it is included, and
+#      dual_helpers.jl includes testutils.jl, so this one is an ordering
+#      requirement, not just a presence one
+#   3. a name a shared helper file defines     ⇒ the include of that file:
+#      `include("testutils.jl")` or `include("dual_helpers.jl")`
 #   4. `SomeModule.something`, where the name
 #      is a package this project declares      ⇒ `using SomeModule`
 #
-# Nothing here is hard-coded. The testutils names in (3) are read out of
-# testutils.jl, the modules the prelude itself imports (and therefore hands to
-# its includer, which is why (4) does not fire on a file that includes it) are
-# read out of testutils.jl too, and the package names in (4) out of
+# Only the list of shared helper files (`_PRELUDE_SHARED_FILES`) is written down
+# here. The names in (3) are read out of those files, the modules they import
+# (and therefore hand to their includer, which is why (4) does not fire on a file
+# that includes one) are read out of them too, and the package names in (4) out of
 # Project.toml's `[deps]` / `[weakdeps]` / `[extras]` plus the package's own
 # `name` — so a new helper or a new test dependency is covered the day it lands.
 #
@@ -32,10 +34,11 @@
 # ModelingToolkit / Catalyst suite, whose files reach the prelude as
 # `include("../testutils.jl")`) except the two `runtests.jl` drivers, which
 # establish the preamble rather than need one. There is no
-# skip list: an included FRAGMENT (testutils.jl, zero_alloc_harness.jl, the two
-# Reactant files) is held to the same bar as an entry point, because a fragment
-# that imports what it uses costs nothing and a fragment that does not is one
-# `include` away from being the next silent failure.
+# skip list: an included FRAGMENT (testutils.jl, dual_helpers.jl,
+# zero_alloc_harness.jl, the two Reactant files) is held to the same bar as an
+# entry point, because a fragment that imports what it uses costs nothing and a
+# fragment that does not is one `include` away from being the next silent
+# failure.
 #
 # WHAT THIS CANNOT CATCH. It is static: it verifies the prelude is PRESENT, not
 # that the file actually runs in a fresh process. A module reached dynamically
@@ -70,15 +73,41 @@ const _PRELUDE_REACTANT_DIR = joinpath(_PRELUDE_TEST_DIR, "reactant")
 const _PRELUDE_INTEGRATOR_DIR = joinpath(_PRELUDE_TEST_DIR, "integrator")
 const _PRELUDE_SUBSUITES = (_PRELUDE_MTK_DIR, _PRELUDE_REACTANT_DIR, _PRELUDE_INTEGRATOR_DIR)
 
-# The spellings of the prelude include: `testutils.jl` from this directory,
-# `../testutils.jl` from a sub-suite's.
-const _PRELUDE_TESTUTILS_INCLUDES = ("testutils.jl", "../testutils.jl", "dual_testutils.jl")
+# The shared helper files a test file includes for the names they define:
+# `include("testutils.jl")` from this directory, `include("../testutils.jl")`
+# from a sub-suite's.
+const _PRELUDE_SHARED_FILES = ("testutils.jl", "dual_helpers.jl")
 
 # ---------------------------------------------------------------------------
 # AST walk. `Meta.parseall` reads a file without running it, so the scan sees
 # the file as Julia does rather than as a regex does — a `@test` inside a
 # comment or a docstring is simply not in the tree.
 # ---------------------------------------------------------------------------
+
+"""
+    _def_name(x) -> Union{Symbol, Nothing}
+
+The name a definition binds, given its left-hand side (`f(x) where {T}`, `x::Int`,
+`x`) or a whole `struct` expression. `nothing` where it binds none: a method on
+the instances of a type, `(r::T)(x) = …`, names no function.
+"""
+function _def_name(x)
+    x isa Symbol && return x
+    x isa Expr && !isempty(x.args) || return nothing
+    if x.head === :call
+        callee = x.args[1]
+        return Meta.isexpr(callee, :(::)) ? nothing : _def_name(callee)
+    elseif x.head === :struct           # `struct mutable name body`
+        name = x.args[2]
+        while Meta.isexpr(name, (:(<:), :curly))
+            name = name.args[1]
+        end
+        return _def_name(name)
+    elseif x.head in (:where, :(::))
+        return _def_name(x.args[1])
+    end
+    return nothing
+end
 
 """
     _prelude_facts(path) -> NamedTuple
@@ -94,10 +123,10 @@ What one test file imports, uses and defines.
   * `qualified` — every `M` appearing as `M.something`.
   * `includes`  — every literal `include("…")` target.
   * `defined`   — every name the file itself binds, so a local helper that
-                  happens to share a testutils name is not counted as borrowing
+                  happens to share a shared helper's name is not counted as borrowing
                   it, and an alias (`const ESM = EarthSciAST`) is not read as a
                   missing import.
-  * `symbols`   — every symbol anywhere in the tree, for the testutils check.
+  * `symbols`   — every symbol anywhere in the tree, for the shared-helper check.
 """
 function _prelude_facts(path::AbstractString)
     bound = Set{Symbol}()
@@ -124,16 +153,6 @@ function _prelude_facts(path::AbstractString)
         m = modname(e)
         return m === nothing || push!(bound, m)
     end
-    function def_name(x)
-        x isa Symbol && return x
-        x isa Expr || return nothing
-        if x.head === :call && !isempty(x.args)
-            # In (obj::T)(args...), obj is a local argument.
-            return Meta.isexpr(x.args[1], :(::)) ? nothing : def_name(x.args[1])
-        end
-        x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
-        return nothing
-    end
 
     function walk(e)
         e isa Symbol && (push!(symbols, e); return)
@@ -155,7 +174,7 @@ function _prelude_facts(path::AbstractString)
                 :function, :macro, :(=), :const, :struct, :abstract,
                 :global, :local,
             )
-            n = def_name(isempty(e.args) ? nothing : e.args[e.head === :struct ? 2 : 1])
+            n = _def_name(e.head === :struct ? e : isempty(e.args) ? nothing : e.args[1])
             n === nothing || push!(defined, n)
         end
         for a in e.args
@@ -169,29 +188,19 @@ function _prelude_facts(path::AbstractString)
 end
 
 """
-    _testutils_exports(file) -> Set{Symbol}
+    _shared_file_names(path) -> Set{Symbol}
 
-The names a prelude defines, read from its source — so a helper added there
-is covered without touching this file.
+The names the shared helper file at `path` defines, read from the file — so a
+helper added there is covered without touching this one.
 
-TOP-LEVEL definitions only. testutils.jl wraps its whole body in an
+TOP-LEVEL definitions only. A shared file wraps its body in an
 `if !isdefined(…)` guard, so the walk descends through `block`/`if` and stops at
 the first definition: a local `x` inside `_stencil_model`'s body is not a name
 anyone can borrow, and counting it would flag every file in the tree that
 happens to use an `x`.
 """
-function _testutils_exports(file = "testutils.jl")
+function _shared_file_names(path::AbstractString)
     out = Set{Symbol}()
-    function def_name(x)
-        x isa Symbol && return x
-        x isa Expr || return nothing
-        if x.head === :call && !isempty(x.args)
-            # In (obj::T)(args...), obj is a local argument.
-            return Meta.isexpr(x.args[1], :(::)) ? nothing : def_name(x.args[1])
-        end
-        x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
-        return nothing
-    end
     function toplevel(e)
         e isa Expr || return
         if e.head in (:toplevel, :block, :if, :module)
@@ -201,15 +210,14 @@ function _testutils_exports(file = "testutils.jl")
         elseif e.head === :const && !isempty(e.args)
             toplevel(e.args[1])
         elseif e.head in (:function, :macro, :(=), :struct)
-            n = def_name(e.args[e.head === :struct ? 2 : 1])
+            n = _def_name(e.head === :struct ? e : e.args[1])
             n === nothing || push!(out, n)
         end
         return
     end
-    path = joinpath(_PRELUDE_TEST_DIR, file)
     toplevel(Meta.parseall(read(path, String); filename = path))
-    delete!(out, :ESM_TESTUTILS_LOADED)   # the include guard, not a helper
-    return out
+    # `ESM_…_LOADED` is a file's include guard, not a helper.
+    return filter!(n -> !occursin(r"^ESM_\w+_LOADED$", String(n)), out)
 end
 
 """
@@ -251,100 +259,124 @@ function _declared_packages!(out::Set{Symbol}, project::AbstractString)
 end
 
 """
-    _testutils_provides() -> Set{Symbol}
+    _shared_files() -> Dict{String, NamedTuple}
 
-The modules `include("testutils.jl")` brings into the INCLUDING module, read
-from testutils.jl's own `using` lines. `include` is textual, so those imports
-land in the includer's scope: a file that includes the prelude and then writes
-`JSON3.read` is not borrowing anything it has no claim to.
+What an include of each of the `_PRELUDE_SHARED_FILES` brings into the INCLUDING
+module, read from the files themselves:
 
-`Test` is deliberately NOT in this set even though testutils.jl imports it.
+  * `names`    — the helpers it defines (`_shared_file_names`).
+  * `gives`    — the modules its own `using` lines import. `include` is textual,
+                 so those land in the includer's scope: a file that includes
+                 testutils.jl and then writes `JSON3.read` is not borrowing
+                 anything it has no claim to.
+  * `includes` — the other shared files it includes, which come with it.
+
+`Test` is deliberately NOT in `gives` even though every shared file imports it.
 testutils.jl expands a `@test` of its own, and macro expansion happens when
 the file is INCLUDED — so `Test` has to be in scope BEFORE the include, which
 makes it a precondition of the prelude rather than something the prelude
 supplies. (This is the hazard api_surface_test.jl's header already documents.)
 """
-function _testutils_provides()
-    f = _prelude_facts(joinpath(_PRELUDE_TEST_DIR, "testutils.jl"))
-    return setdiff(f.bound, Set([:Test]))
+function _shared_files()
+    return Dict(
+        map(_PRELUDE_SHARED_FILES) do file
+            path = joinpath(_PRELUDE_TEST_DIR, file)
+            f = _prelude_facts(path)
+            file => (;
+                names = _shared_file_names(path),
+                gives = setdiff(f.bound, Set([:Test])),
+                includes = _shared_includes(f),
+            )
+        end
+    )
 end
+
+# The shared helper files among a file's literal includes, by either spelling.
+_shared_includes(facts) =
+    [s for s in _PRELUDE_SHARED_FILES if s in facts.includes || "../" * s in facts.includes]
 
 _is_test_macro(m::Symbol) =
     (startswith(String(m), "@test") || String(m) == "@inferred")
 
-# Line of the first `using Test`, and of the `include("testutils.jl")`, or
-# `nothing`. Read from the text rather than the AST because what matters here is
-# ORDER, and a line number is the honest unit for that.
+# Line of the first `using Test`, and line and name of the first shared helper
+# file included, or `nothing`. Read from the text rather than the AST because what
+# matters here is ORDER, and a line number is the honest unit for that.
 function _prelude_lines(path::AbstractString)
     using_test = nothing
-    include_tu = nothing
+    shared = nothing
     for (i, line) in enumerate(eachline(path))
         startswith(lstrip(line), "#") && continue
         using_test === nothing && occursin(r"^\s*using\s+Test\b", line) && (using_test = i)
-        include_tu === nothing && occursin(r"include\(\"(\.\./)?(dual_)?testutils\.jl\"\)", line) &&
-            (include_tu = i)
+        if shared === nothing
+            m = match(r"include\(\"(?:\.\./)?([^\"/]+)\"\)", line)
+            m === nothing || m.captures[1] ∉ _PRELUDE_SHARED_FILES ||
+                (shared = (i, m.captures[1]))
+        end
     end
-    return (using_test, include_tu)
+    return (using_test, shared)
 end
 
 """
-    _missing_prelude(path, tu_names, dual_names, tu_gives, pkgs) -> Vector{String}
+    _missing_prelude(path, shared, pkgs) -> Vector{String}
 
 The lines `path` should carry and does not, each spelled as the line to add.
+`shared` is `_shared_files()`, `pkgs` is `_declared_packages()`.
 """
-function _missing_prelude(
-        path::AbstractString, tu_names::Set{Symbol}, dual_names::Set{Symbol},
-        tu_gives::Set{Symbol}, pkgs::Set{Symbol}
-    )
+function _missing_prelude(path::AbstractString, shared::AbstractDict, pkgs::Set{Symbol})
     f = _prelude_facts(path)
-    has_tu = any(in(f.includes), _PRELUDE_TESTUTILS_INCLUDES)
+    direct = _shared_includes(f)
+    # dual_helpers.jl already loads testutils.jl. Avoid parsing it twice.
+    @test !("dual_helpers.jl" in direct && "testutils.jl" in direct) ||
+        error("$path should remove its direct include of testutils.jl")
+    included = union(direct, (shared[s].includes for s in direct)...)
     missing_lines = String[]
 
-    # (1) a Test macro of its own, or (2) the prelude include, which expands one.
-    if :Test ∉ f.bound && (any(_is_test_macro, f.macros) || has_tu)
+    # (1) a Test macro of its own, or (2) a shared include, which expands one.
+    if :Test ∉ f.bound && (any(_is_test_macro, f.macros) || !isempty(direct))
         push!(missing_lines, "using Test")
-    elseif has_tu
-        ut, itu = _prelude_lines(path)
-        ut === nothing || itu === nothing || ut < itu ||
+    elseif !isempty(direct)
+        ut, first_shared = _prelude_lines(path)
+        ut === nothing || first_shared === nothing || ut < first_shared[1] ||
             push!(
             missing_lines,
-            "using Test   # MOVE it above the testutils.jl include on " *
-                "line $(itu); the include expands a `@test`"
+            "using Test   # MOVE it above the $(first_shared[2]) include on " *
+                "line $(first_shared[1]); the include expands a `@test`"
         )
     end
 
-    # (3) a name testutils.jl defines, without the include that defines it.
-    # The derivative prelude includes the common one and loads ForwardDiff.
-    if !isempty(setdiff(intersect(f.symbols, dual_names), f.defined)) &&
-            "dual_testutils.jl" ∉ f.includes
-        push!(missing_lines, "include(\"dual_testutils.jl\")")
+    # (3) a name a shared file defines, without the include that defines it.
+    up = dirname(path) in _PRELUDE_SUBSUITES ? "../" : ""
+    for s in _PRELUDE_SHARED_FILES
+        s in included && continue
+        borrowed = sort!(String.(collect(setdiff(intersect(f.symbols, shared[s].names), f.defined))))
+        isempty(borrowed) ||
+            push!(missing_lines, "include(\"$(up)$(s)\")   # uses " * join(borrowed, ", "))
     end
-    borrowed = sort!(String.(collect(setdiff(intersect(f.symbols, tu_names), f.defined))))
-    isempty(borrowed) || has_tu ||
-        push!(
-        missing_lines,
-        "include(\"$(dirname(path) in _PRELUDE_SUBSUITES ? "../" : "")testutils.jl\")" *
-            "   # uses " * join(borrowed, ", ")
-    )
 
     # (4) `SomeModule.something` for a package this project declares, unless the
-    #     file imports it or the prelude it includes already did.
+    #     file imports it or a shared file it includes already did.
     for m in sort!(collect(intersect(f.qualified, pkgs)))
-        m in f.bound || m in f.defined || (has_tu && m in tu_gives) ||
+        m in f.bound || m in f.defined || any(s -> m in shared[s].gives, included) ||
             push!(missing_lines, "using $(m)")
     end
     return missing_lines
 end
 
 @testset "every test file carries the prelude it uses" begin
-    tu_names = _testutils_exports()
-    dual_names = _testutils_exports("dual_testutils.jl")
-    @test Symbol("UntypedRhs") in tu_names && :rhs ∉ tu_names
-    @test Symbol("seeded_dual") in dual_names
-    tu_gives = _testutils_provides()
+    shared = _shared_files()
+    tu_names, tu_gives = shared["testutils.jl"]
+    dual_names, dual_gives = shared["dual_helpers.jl"]
     pkgs = _declared_packages()
     @test :TESTUTILS_REPO_ROOT in tu_names && :_require_fixture in tu_names
+    # A struct is a name its file defines; a method on its instances is not.
+    @test :UntypedRhs in tu_names && :ConstProvider in tu_names
+    @test :rhs ∉ tu_names
+    @test :seeded_dual in dual_names
+    @test :rhs_jacobian in dual_names && :rhs_jacobian ∉ tu_names
+    @test !any(n -> endswith(String(n), "_LOADED"), union(tu_names, dual_names))
     @test :JSON3 in tu_gives && :Test ∉ tu_gives
+    @test :ForwardDiff in dual_gives && :ForwardDiff ∉ tu_gives
+    @test shared["dual_helpers.jl"].includes == ["testutils.jl"]
     @test :Test in pkgs && :EarthSciAST in pkgs   # Project.toml was really read
 
     sweep(dir) = [
@@ -359,7 +391,7 @@ end
 
     offenders = String[]
     for f in files
-        lines = _missing_prelude(f, tu_names, dual_names, tu_gives, pkgs)
+        lines = _missing_prelude(f, shared, pkgs)
         isempty(lines) && continue
         push!(
             offenders,

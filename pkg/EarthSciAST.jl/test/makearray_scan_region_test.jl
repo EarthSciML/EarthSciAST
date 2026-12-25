@@ -16,10 +16,9 @@
 # catastrophic magnitude (a reassociated fold would not reproduce them), and it
 # allocates nothing on a steady call.
 using Test
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 
 using EarthSciAST
-using ForwardDiff
 const ESM_MSR = EarthSciAST
 
 _msr_val(k) = (1.0 - 2.0 * (k % 2)) * 10.0^(((k * 7) % 17) - 8)

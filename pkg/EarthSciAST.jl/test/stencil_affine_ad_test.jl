@@ -13,8 +13,7 @@
 # the equation), so a silent fallback can't make the comparison pass trivially.
 using Test
 using EarthSciAST
-using ForwardDiff
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 # Build an evaluator under the (default) affine path or the byte-identical

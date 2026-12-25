@@ -31,8 +31,7 @@
 # reduction instead, and it still matches the oracle).
 using Test
 using EarthSciAST
-using ForwardDiff
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 # D(u[i]) = Δ²u[i] + Σ_{k=1..3} W[i,k]·k        (W a const array, N×3)

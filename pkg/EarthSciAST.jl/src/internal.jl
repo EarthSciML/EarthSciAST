@@ -131,7 +131,7 @@ function build(
         kwargs...
     )
     products = BuildProducts()
-    (out, file), counts = EarthSciAST._with_counts() do
+    built, counts = EarthSciAST._with_counts() do
         supplied = Set{String}(
             String(k) for name in (:const_arrays, :param_arrays)
                 for k in keys(get(kwargs, name, Dict{String, Any}()))
@@ -162,7 +162,8 @@ function build(
         )
         (out, file)
     end
-    f!, u0, p, tspan, var_map = out
+    out, file = built::Tuple{Any, EsmFile}
+    f!, u0, p, tspan, var_map = out::NTuple{5, Any}
     report = BuildReport(
         products.compiler_report, products.compiler_report.tally, counts,
         products.stats, products.kernels, products, file

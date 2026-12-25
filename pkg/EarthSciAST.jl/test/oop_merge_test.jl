@@ -20,8 +20,7 @@
 #      parameter directions), agreeing bit-for-bit with the unmerged build.
 using Test
 using EarthSciAST
-using ForwardDiff
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 # The build flattens its model into component `M`, so every declared name it

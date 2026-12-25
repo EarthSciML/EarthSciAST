@@ -27,7 +27,7 @@ import OrdinaryDiffEqRosenbrock
 import SciMLBase
 const ESM = EarthSciAST
 
-include("dual_testutils.jl")  # _n/_i/_v/_op/_D/_idx + zero-alloc harness
+include("dual_helpers.jl")
 
 
 _tc_call(f!, u, p, t, ::Type{T} = Float64) where {T} =
