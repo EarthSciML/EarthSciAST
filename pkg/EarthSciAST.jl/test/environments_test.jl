@@ -100,7 +100,10 @@ end
     end
 end
 
-@testset "non-boolean precompile workload preference uses the default" begin
+# How a preference is read does not depend on the Julia version, and Julia 1.10
+# has no way to use existing package images without writing new ones: there the
+# child would load the package and every dependency from source.
+VERSION >= v"1.11" && @testset "non-boolean precompile workload preference uses the default" begin
     child = """
     pushfirst!(LOAD_PATH, only(ARGS))
     @assert Base.get_preferences(Base.identify_package("EarthSciAST").uuid)["precompile_workload"] == "false"
@@ -118,9 +121,8 @@ end
             precompile_workload = "false"
             """
         )
-        # Avoid generating a package image for this one-use preference.
-        compiled_modules = VERSION >= v"1.11" ? "existing" : "no"
-        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --compiled-modules=$compiled_modules --compile=min -e $child $env`
+        # "existing": no package image is generated for this one-use preference.
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --compiled-modules=existing --compile=min -e $child $env`
         @test success(pipeline(cmd; stderr))
     end
 end

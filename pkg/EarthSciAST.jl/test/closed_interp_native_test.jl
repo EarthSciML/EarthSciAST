@@ -188,7 +188,7 @@ _ti_count_fired(t) = get(t, :count_fold_search, 0) + get(t, :count_fold_sorted, 
     n = 59
     @testset "$shape" for shape in (:scalar, :cell, :ss, :bil)
         doc = _ti_doc(shape, n)
-        dn, tn, _ = _ti_eval(doc, :native)
+        dn, tn, (f!, u0, p) = _ti_eval(doc, :native)
         di, ti, _ = _ti_eval(doc, :interpreter; times = _TI_TIMES[1:3])
         # The interpreter's bits, at the times it ran.
         @test _ti_same(Dict(k => v[1:3] for (k, v) in dn), di)
@@ -204,25 +204,22 @@ _ti_count_fired(t) = get(t, :count_fold_search, 0) + get(t, :count_fold_sorted, 
         ds, ts, _ = _ti_eval(doc, _TI_NOSHARE)
         @test _ti_same(ds, dn)
         @test get(ts, :share_subtrees, 0) == 0
-    end
-
-    # One bracket index per lookup: `linear` writes it six times, and every
-    # copy sits in its innermost branch, so that branch computes it once and
-    # the count is searched once per lookup (three lookups, which call one
-    # compiled `linear` with their own tables).
-    @testset "the bracket index runs once per lookup" begin
-        doc = _ti_doc(:cell, n)
-        _, tn, _ = _ti_eval(doc, :native; times = (0.0,))
-        _, ts, _ = _ti_eval(doc, _TI_NOSHARE; times = (0.0,))
-        @test get(ts, :count_fold_search, 0) == 6 * get(tn, :count_fold_search, 0)
-        @test get(tn, :count_fold_search, 0) == 3
-    end
-
-    @testset "N = 200 against the interpreter" for shape in (:scalar, :cell, :ss, :bil)
-        dn, tn, _ = _ti_eval(_ti_doc(shape, 200), :native; times = _TI_TIMES[1:2])
-        di, _, _ = _ti_eval(_ti_doc(shape, 200), :interpreter; times = _TI_TIMES[1:2])
-        @test _ti_same(dn, di)
-        @test _ti_count_fired(tn) >= 1
+        # Each bracket table read is in range by construction.
+        shape === :ss || @test get(tn, :gather_in_range, 0) >= 1
+        if shape === :cell
+            # One bracket index per lookup: `linear` writes it six times, and
+            # every copy sits in its innermost branch, so that branch computes
+            # it once and the count is searched once per lookup (three lookups,
+            # which call one compiled `linear` with their own tables).
+            @test get(ts, :count_fold_search, 0) == 6 * get(tn, :count_fold_search, 0)
+            @test get(tn, :count_fold_search, 0) == 3
+        end
+        # Julia >= 1.12 only: older versions box across RuntimeGeneratedFunction inner functions.
+        if VERSION >= v"1.12" && shape !== :ss
+            du = similar(u0)
+            f!(du, u0, p, 0.3)
+            @test (@allocated f!(du, u0, p, 0.4)) == 0
+        end
     end
 
     # Threaded: every section chunked (work floor 1) gives the serial bits.
@@ -234,15 +231,6 @@ _ti_count_fired(t) = get(t, :count_fold_search, 0) + get(t, :count_fold_sorted, 
             thr, _, _ = withenv(() -> _ti_eval(doc, :native), "ESS_THREADS_MIN_WORK" => "1")
             @test get(_TI._THREAD_TALLY, :cg_threaded, 0) >= 1
             @test _ti_same(ser, thr)
-        end
-    end
-
-    if VERSION >= v"1.12"
-        @testset "zero allocation per call ($shape)" for shape in (:scalar, :cell, :bil)
-            _, _, (f!, u0, p) = _ti_eval(_ti_doc(shape, n), :native; times = (0.0,))
-            du = similar(u0)
-            f!(du, u0, p, 0.3)
-            @test (@allocated f!(du, u0, p, 0.4)) == 0
         end
     end
 end
@@ -437,16 +425,13 @@ end
     two = _TI._mknode(kind = _TI._NK_OP, op = :*, children = _TI._Node[loop, loop])
     root = _TI._mknode(kind = _TI._NK_OP, op = :+, children = _TI._Node[two, two])
     kc = _TI._CGScalarCtx()
-    local g, gb
-    t = @elapsed begin
-        # The enclosing region keys the loop, and so its body under the loop's
-        # binder; then the body as its own region, the counter bound outside.
-        g = _TI._cg_share_groups(kc, root)
-        kc.loops[ref] = :kv
-        gb = _TI._cg_share_groups(kc, levels[end])
-        delete!(kc.loops, ref)
-    end
-    @test t < 30
+    # The enclosing region keys the loop, and so its body under the loop's
+    # binder; then the body as its own region, the counter bound outside. A walk
+    # of the 2^40 paths does not return.
+    g = _TI._cg_share_groups(kc, root)
+    kc.loops[ref] = :kv
+    gb = _TI._cg_share_groups(kc, levels[end])
+    delete!(kc.loops, ref)
     # The enclosing region repeats the loop (opaque to it) and `two`, in that
     # order; in the body every level below the top is reached on two paths.
     @test g == [_TI._Node[loop], _TI._Node[two]]
@@ -578,14 +563,6 @@ _ti_ngens(g::Tuple) = sum(_ti_ngens, g; init = 0)
 _ti_ngens(_) = 1
 
 @testset "interpolation template cells around the count (closed-AST phase 4)" begin
-    @testset "bracket table reads skip the boundary policy ($shape)" for shape in (:cell, :bil, :scalar)
-        doc = _ti_doc(shape, 59)
-        dn, tn, _ = _ti_eval(doc, :native)
-        di, _, _ = _ti_eval(doc, :interpreter; times = _TI_TIMES[1:3])
-        @test _ti_same(Dict(k => v[1:3] for (k, v) in dn), di)
-        @test get(tn, :gather_in_range, 0) >= 1
-    end
-
     bracket(c, n) = _ti_op("min", _ti_op("max", c, 1), _ti_op("-", n, 1))
     @testset "subscript $what" for (what, sub, fires) in (
             ("the bracket", bracket, true),

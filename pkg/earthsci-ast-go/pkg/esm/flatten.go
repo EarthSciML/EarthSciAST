@@ -52,6 +52,80 @@ type ConflictingDerivativeError struct{ Message string }
 
 func (e *ConflictingDerivativeError) Error() string { return e.Message }
 
+// conflictingDerivativeSpecies returns the species, sorted by qualified name,
+// that an explicit `D(X)` equation of a model and a reaction both determine
+// (esm-libraries-spec §4.7.5, "Conflict detection"). A species is exempt when
+// one `operator_compose` entry of coupling names both the top-level component
+// that holds the equation and the species' top-level reaction system: that
+// entry sums the two right-hand sides.
+func conflictingDerivativeSpecies(file *ESMFile, coupling []CouplingEntry) []string {
+	type explicit struct{ species, holder string }
+	var derivatives []explicit
+	reacting := map[string]bool{}
+	var walkModel func(model *Model, path, holder string)
+	var walkReactions func(rs *ReactionSystem, path string)
+	walkSubsystems := func(subsystems map[string]any, path, holder string) {
+		for key, raw := range subsystems {
+			if isReactionSystemMap(subsystemObject(raw)) {
+				if rs, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
+					walkReactions(&rs, path+"."+key)
+				}
+			} else if model, ok := decodeSubsystemAs[Model](raw); ok {
+				walkModel(&model, path+"."+key, holder)
+			}
+		}
+	}
+	walkModel = func(model *Model, path, holder string) {
+		for _, eq := range model.Equations {
+			node, ok := asExprNode(eq.LHS)
+			if !ok || node.Op != "D" || len(node.Args) == 0 {
+				continue
+			}
+			name, ok := node.Args[0].(string)
+			if !ok {
+				continue
+			}
+			if !strings.Contains(name, ".") {
+				name = path + "." + name
+			}
+			derivatives = append(derivatives, explicit{name, holder})
+		}
+		walkSubsystems(model.Subsystems, path, holder)
+	}
+	walkReactions = func(rs *ReactionSystem, path string) {
+		for _, reaction := range rs.Reactions {
+			for _, side := range [][]SubstrateProduct{reaction.Substrates, reaction.Products} {
+				for _, entry := range side {
+					reacting[path+"."+entry.Species] = true
+				}
+			}
+		}
+		walkSubsystems(rs.Subsystems, path, path)
+	}
+	for name, model := range file.Models {
+		walkModel(&model, name, name)
+	}
+	for name, rs := range file.ReactionSystems {
+		walkReactions(&rs, name)
+	}
+
+	conflicting := map[string]bool{}
+	for _, d := range derivatives {
+		if !reacting[d.species] {
+			continue
+		}
+		system, _, _ := strings.Cut(d.species, ".")
+		composed := slices.ContainsFunc(coupling, func(entry CouplingEntry) bool {
+			compose, ok := entry.(OperatorComposeCoupling)
+			return ok && slices.Contains(compose.Systems[:], d.holder) && slices.Contains(compose.Systems[:], system)
+		})
+		if !composed {
+			conflicting[d.species] = true
+		}
+	}
+	return sortedKeys(conflicting)
+}
+
 // CoupleMultiplicativeNoTendencyError reports that a `couple` connector equation
 // applies the `multiplicative` transform to a target with no `D(to)` equation in
 // the flattened system (esm-spec §10.3, esm-libraries-spec §4.7.2).
@@ -1391,10 +1465,38 @@ func (c *componentSystem) merge(other *componentSystem) {
 }
 
 // namespaceEquations namespaces both sides of each equation and appends it to
-// the component.
-func (c *componentSystem) namespaceEquations(equations []Equation, prefix string, leaveAlone, subsystemKeys, locals map[string]bool) {
+// the component. A coordinate stays as written (esm-spec §4.9.1): a name of
+// coordinates, or in an initialization equation a conventional one, that the
+// component does not declare.
+func (c *componentSystem) namespaceEquations(equations []Equation, prefix string, coordinates map[string]bool, subsystemKeys, locals map[string]bool) {
+	undeclared := func(name string) bool { return !locals[name] && !subsystemKeys[name] }
+	ordinary := placeholderLeaveAlone()
+	for name := range coordinates {
+		if undeclared(name) {
+			ordinary[name] = true
+		}
+	}
+	initialization := maps.Clone(ordinary)
+	for _, name := range conventionalCoordinateNames {
+		if undeclared(name) {
+			initialization[name] = true
+		}
+	}
 	for _, eq := range equations {
-		rhs := namespaceExprTree(eq.RHS, prefix, leaveAlone, subsystemKeys, locals)
+		leaveAlone := ordinary
+		if isInitializationEquation(eq.LHS, eq.RHS) {
+			leaveAlone = initialization
+		}
+		// An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over
+		// the right-hand side too (esm-spec §6.3.1). A name the component
+		// declares is that variable there.
+		var frame map[string]bool
+		if lhs, ok := asExprNode(eq.LHS); ok && lhs.Op == "faq" {
+			frame = expressionBoundNames(lhs, nil)
+			maps.DeleteFunc(frame, func(name string, _ bool) bool { return locals[name] })
+		}
+		bound := withNames(frame, stencilLoops(eq.RHS, locals))
+		rhs := namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, bound)
 		c.equations = append(c.equations, FlattenedEquation{
 			LHS:          namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals),
 			RHS:          rhs,
@@ -1466,7 +1568,7 @@ func dataSourceFields(fullPrefix string, names []string, rulesOf func(string) []
 // alone; and an ARRAYED definition (`y[i] ~ f(i)`) lands in BOTH — §6.3.1 makes
 // it observed, and it materializes into a buffer its consumers index rather than
 // being inlined, so the solver must allocate it.
-func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
+func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	inlined := inlinedUnknownSet(model)
 	observed := map[string]bool{}
@@ -1520,7 +1622,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			Units:        v.Units,
 			Default:      v.Default,
 			Description:  v.Description,
-			Shape:        append([]string(nil), v.Dims()...),
+			Shape:        slices.Clone(v.Dims()),
 			// A parameter's `update` rules carry EXPRESSIONS — the `when`
 			// trigger and the value `expression` — whose free names are
 			// ordinary references in this component's scope, so they namespace
@@ -1532,9 +1634,6 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			Distribution: v.Distribution,
 			LB:           namespaceBound(v.LB, fullPrefix, leaveAlone, subKeys, locals),
 			UB:           namespaceBound(v.UB, fullPrefix, leaveAlone, subKeys, locals),
-		}
-		if len(flatVar.Shape) == 0 {
-			flatVar.Shape = nil
 		}
 		if role != "parameter" {
 			component.declaredUnknowns = append(component.declaredUnknowns, namespaced)
@@ -1554,7 +1653,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}
 	}
 
-	component.namespaceEquations(model.Equations, fullPrefix, leaveAlone, subKeys, locals)
+	component.namespaceEquations(model.Equations, fullPrefix, coordinates, subKeys, locals)
 	component.loaderFields = append(component.loaderFields,
 		dataSourceFields(fullPrefix, varOrder, func(name string) []ParameterUpdate {
 			if v := model.Variables[name]; v.Type == VarTypeParameter {
@@ -1564,7 +1663,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}, sources)...)
 
 	checkedSubKeys := map[string]bool{}
-	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
+	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, coordinates, checkedSubKeys); err != nil {
 		return nil, err
 	}
 	if len(checkedSubKeys) > 0 {
@@ -1578,7 +1677,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 
 // collectSubsystems collects either kind of child under either kind of parent.
 // A model parent supplies checkedSubKeys to record children for equation reference checks.
-func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, checkedSubKeys map[string]bool) error {
+func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, coordinates map[string]bool, checkedSubKeys map[string]bool) error {
 	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
 		raw := subsystems[subName]
 		isReaction := false
@@ -1603,13 +1702,13 @@ func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string
 			if !ok {
 				continue
 			}
-			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources)
+			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources, coordinates)
 		} else {
 			sub, ok := decodeSubsystemAs[Model](raw)
 			if !ok {
 				continue
 			}
-			subComponent, err = collectModel(file, &sub, prefix, path, sources)
+			subComponent, err = collectModel(file, &sub, prefix, path, sources, coordinates)
 		}
 		if err != nil {
 			return err
@@ -1667,7 +1766,7 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 // PARAMETER: the spec holds its concentration fixed and emits no ODE for it, so
 // it is not a state. Its `default` carries over as the parameter's fixed value,
 // so it still reads as a concentration in every rate law.
-func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
+func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	leaveAlone := placeholderLeaveAlone()
 	subKeys := map[string]bool{}
@@ -1719,7 +1818,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 		component.parameters.set(FlattenedVariable{
 			Name: fullPrefix + "." + name, Role: "parameter", SourceSystem: fullPrefix,
 			Units: p.Units, Default: defaultValue, Description: p.Description,
-			Shape: append([]string(nil), p.Dims()...),
+			Shape: slices.Clone(p.Dims()),
 			// The `when` / `expression` slots are references in this system's
 			// scope; see collectModel.
 			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, subKeys, locals),
@@ -1737,10 +1836,10 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	if err != nil {
 		return nil, err
 	}
-	component.namespaceEquations(derived, fullPrefix, leaveAlone, subKeys, locals)
-	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, subKeys, locals)
+	component.namespaceEquations(derived, fullPrefix, coordinates, subKeys, locals)
+	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, coordinates, subKeys, locals)
 
-	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, nil); err != nil {
+	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, coordinates, nil); err != nil {
 		return nil, err
 	}
 
@@ -3192,10 +3291,7 @@ func applyVariableMapExpression(components map[string]*componentSystem, order []
 		observed.Units = removed.Units
 		observed.Description = removed.Description
 		observed.SourceSystem = removed.SourceSystem
-		observed.Shape = append([]string(nil), removed.Shape...)
-		if len(observed.Shape) == 0 {
-			observed.Shape = nil
-		}
+		observed.Shape = slices.Clone(removed.Shape)
 		// The target stays in the flattened system under its own name, so
 		// its bounds stay with it (esm-spec §6.3.2).
 		observed.LB = removed.LB
@@ -3390,6 +3486,7 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	if len(file.Models) == 0 && len(file.ReactionSystems) == 0 {
 		return nil, fmt.Errorf("flatten: cannot flatten an ESMFile with no models or reaction systems")
 	}
+	file = file.withTemplateOrigins()
 
 	// Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
 	// BEFORE any coupling processing.
@@ -3409,6 +3506,11 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	preflight.Coupling = coupling
 	if err := unresolvedReferenceError(&preflight); err != nil {
 		return nil, err
+	}
+	if conflicting := conflictingDerivativeSpecies(file, coupling); len(conflicting) > 0 {
+		return nil, &ConflictingDerivativeError{Message: fmt.Sprintf(
+			"flatten: species with both an explicit derivative equation and a reaction contribution: %s (esm-libraries-spec §4.7.5)",
+			strings.Join(conflicting, ", "))}
 	}
 	components, order, err := collectComponents(file)
 	if err != nil {
@@ -3461,6 +3563,8 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	// Bring a scaled ANGLE argument of sin/cos/tan to radians (esm-spec §4.8.3,
 	// issue #409). See normalizeAngleArguments.
 	normalizeFlattenedAngleArguments(flat)
+	// Write the elementwise lift (esm-spec §9.6.11) into the equations.
+	liftElementwiseApplications(flat)
 	return flat, nil
 }
 
@@ -3652,12 +3756,13 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 	components := map[string]*componentSystem{}
 	var order []string
 	sources := file.DataSources
+	coordinates := documentCoordinateNames(file)
 	for _, name := range orderedKeys(file.Models, file.declarationOrder("/models")) {
 		model := file.Models[name]
 		if model.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("models", name, model.unresolvedMountRef)
 		}
-		comp, err := collectModel(file, &model, name, "/models/"+name, sources)
+		comp, err := collectModel(file, &model, name, "/models/"+name, sources, coordinates)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -3669,7 +3774,7 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 		if rs.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("reaction_systems", name, rs.unresolvedMountRef)
 		}
-		comp, err := collectReactionSystem(file, &rs, name, "/reaction_systems/"+name, sources)
+		comp, err := collectReactionSystem(file, &rs, name, "/reaction_systems/"+name, sources, coordinates)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -4031,8 +4136,8 @@ func (f *FlattenedSystem) classificationView() Model {
 			Update:       v.Update,
 			Distribution: v.Distribution,
 		}
-		if len(v.Shape) > 0 {
-			mv.SetDims(append([]string(nil), v.Shape...))
+		if v.Shape != nil {
+			mv.SetDims(slices.Clone(v.Shape))
 		}
 		variables[v.Name] = mv
 	}

@@ -1024,6 +1024,7 @@ impl<'a> EvalEnv<'a> {
             recur: None,
             declared: self.declared,
             walks: CellWalks::default(),
+            assemblies: HashMap::new(),
             ops: self.ops,
             frames: Vec::new(),
         }
@@ -1116,6 +1117,7 @@ struct EvalCtx<'a> {
     /// path but the build-time ones that read it
     /// ([`StandaloneScope::eval_routed`], the build pipeline).
     walks: CellWalks,
+    assemblies: HashMap<usize, eval::Assembly>,
     /// The operator instances the references evaluated here name (esm-spec
     /// §9.6.4): a reference is evaluated as a call of its instance body
     /// ([`eval::eval_call`]). [`Instances::empty`] where nothing can hold a

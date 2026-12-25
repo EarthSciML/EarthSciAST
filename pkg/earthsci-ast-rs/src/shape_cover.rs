@@ -278,6 +278,13 @@ type Frame = BTreeMap<String, Bound>;
 
 /// The bodies already read: by instance, as an operand or not, and frame. The
 /// value keeps the instance alive, whose address is the key.
+///
+/// With `p` parameters and `c` distinct contributions in the document an
+/// instance has at most `c^p` frames, whatever the depth. An argument that
+/// covers contributes `None`, so more than one frame takes arguments that do
+/// not cover; a document reaches the bound only by passing several of those on
+/// in many orders, and is accepted if no value path reads them (a table that a
+/// definition reads through `index`).
 type Read = RefCell<HashMap<(usize, bool, Frame), (Arc<CallInstance>, Option<Mismatch>)>>;
 
 struct Search<'a> {

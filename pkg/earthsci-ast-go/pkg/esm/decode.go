@@ -51,14 +51,18 @@ func UnmarshalExpression(data []byte) (Expression, error) {
 
 	// Must be an object (ExprNode). Decode via UseNumber so nested literals
 	// keep their int/float shape.
-	var node ExprNode
+	var decoded struct {
+		ExprNode
+		Origin *templateOrigin `json:"__esm_template_origin"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := dec.Decode(&node); err != nil {
+	if err := dec.Decode(&decoded); err != nil {
 		return nil, fmt.Errorf("expression must be number, string, or object: %w", err)
 	}
+	decoded.origin = decoded.Origin
 
-	return normalizeExprNode(node)
+	return normalizeExprNode(decoded.ExprNode)
 }
 
 // normalizeExprNode normalizes every expression-bearing child of a freshly

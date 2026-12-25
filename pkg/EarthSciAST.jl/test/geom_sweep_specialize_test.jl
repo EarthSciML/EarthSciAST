@@ -439,8 +439,8 @@ contracted(json) = (
                 return du
             end
             checked_rhs(u, p)
-            Ju = ForwardDiff.jacobian(uu -> checked_rhs(uu, p), u)
-            Jp = ForwardDiff.jacobian(
+            Ju = dual_jacobian(uu -> checked_rhs(uu, p), u)
+            Jp = dual_jacobian(
                 pv -> checked_rhs(u, NamedTuple{keys(p)}(Tuple(pv))), collect(Float64, values(p))
             )
             @test Ju == [i == j ? a : 0.0 for i in eachindex(u), j in eachindex(u)]

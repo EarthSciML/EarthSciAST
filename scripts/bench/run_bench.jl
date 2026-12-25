@@ -13,7 +13,7 @@
 #   --full           also run the 7x7x72 analytic-winds transport fixture
 #                    (~25 min build on current main; excluded by default)
 #   --compare        diff against scripts/bench/baseline.json and exit nonzero
-#                    on any >10% regression
+#                    on any >10% regression or if no metrics can be compared
 #   --baseline=PATH  compare against PATH instead of the committed baseline
 #   --json=PATH      write results JSON to PATH (default scripts/bench/results.json)
 #   --only=a,b,...   run only the named fixtures (proxy27, t3d_7x7x7, t3d_7x7x72,
@@ -307,6 +307,7 @@ function compare_results(results, baseline_path)
     isfile(baseline_path) || error("baseline not found: $baseline_path")
     base = JSON3.read(read(baseline_path, String))
     fails = String[]
+    compared = 0
     for (fname, cur) in results
         haskey(base.fixtures, Symbol(fname)) || continue
         b = base.fixtures[Symbol(fname)]
@@ -314,6 +315,7 @@ function compare_results(results, baseline_path)
             (haskey(cur, m) && haskey(b, Symbol(m))) || continue
             bv = Float64(b[Symbol(m)]); cv = Float64(cur[m])
             bv > 0 || continue
+            compared += 1
             ratio = cv / bv
             if ratio > 1.1
                 push!(
@@ -328,6 +330,7 @@ function compare_results(results, baseline_path)
             @warn "fixture $fname source changed ($(b.source) -> $(cur["source"])); timings may not be comparable"
         end
     end
+    compared > 0 || error("comparison unavailable: no comparable metrics in $baseline_path")
     return fails
 end
 
@@ -432,4 +435,6 @@ function main(args)
     return results
 end
 
-main(ARGS)
+if abspath(PROGRAM_FILE) == @__FILE__
+    main(ARGS)
+end

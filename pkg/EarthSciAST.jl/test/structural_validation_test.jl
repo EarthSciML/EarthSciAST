@@ -750,6 +750,20 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
     end
 
     @testset "Undefined bare variables in equations (undefined_variable)" begin
+        @testset "A reduction index cannot escape into a sibling makearray value" begin
+            sub = OpExpr("+", ASTExpr[VarExpr("k"), VarExpr("i")])
+            reduction = OpExpr(
+                "faq", ASTExpr[]; ranges = Dict{String, Any}("k" => Any[1, 3]),
+                expr_body = OpExpr("index", ASTExpr[VarExpr("u"), sub])
+            )
+            ma = OpExpr("makearray", ASTExpr[]; values = ASTExpr[reduction, VarExpr("k"), VarExpr("i")])
+            file = EsmFile("2.6.0", EarthSciAST.Metadata("Scope"))
+            errors = EarthSciAST.validate_expression_references(file, ma, "/rhs"; scope = Set(["u"]))
+            @test length(errors) == 1
+            @test only(errors).error_type == "undefined_variable"
+            @test occursin("k", only(errors).message)
+        end
+
         # Invalid fixture: an undefined variable hidden in an aggregate `expr`
         # body (a non-`args` child) must be rejected. Mirrors Rust/Go/TS/Python.
         @testset "Invalid fixture undefined_variable_in_faq_expr.esm is rejected" begin

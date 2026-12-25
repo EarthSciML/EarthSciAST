@@ -32,8 +32,7 @@ function _affine_f(model, ics; affine::Bool, const_arrays = Dict())
 end
 
 # Jacobian of an in-place RHS w.r.t. the state, and its `du` at a point.
-_jac_u(f!, u0, p) =
-    ForwardDiff.jacobian(uu -> (d = similar(uu); fill!(d, 0); f!(d, uu, p, 0.0); d), u0)
+_jac_u(f!, u0, p) = rhs_jacobian(f!, u0, p, 0.0)
 _du(f!, u0, p) = (d = similar(u0); fill!(d, 0); f!(d, u0, p, 0.0); d)
 
 # ---- models (locally named to avoid clashing with stencil_affine_diff_test.jl) ----
@@ -141,7 +140,7 @@ end
         @test d.n_acc_kernels >= 1
         # differentiate du w.r.t. the scalar parameter α (u fixed at Float64, so
         # only `M.alpha` goes Dual — the path `eltype(u)`-only sizing would break)
-        jp(f!) = ForwardDiff.jacobian(
+        jp(f!) = dual_jacobian(
             a -> (
                 dd = similar(u0, eltype(a)); fill!(dd, 0);
                 f!(dd, u0, merge(p, NamedTuple{(Symbol("M.alpha"),)}((a[1],))), 0.0); dd
