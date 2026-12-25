@@ -10,6 +10,11 @@ from typing import Any
 import numpy as np
 import pytest
 
+from public_program_helpers import assert_same_fields
+from test_jax_selection import add, written_by
+from test_jax_tiles import forced, plume, tiled
+from tile_helpers import evaluated, global_fields, packed, reassembled, whole
+
 import earthsci_ast as esa
 from earthsci_ast.array_program.nodes import ReadStepSize, ReadTime
 from earthsci_ast.inline_tests import run_inline_tests
@@ -212,15 +217,23 @@ def _reacting(
     return _document(variables, [("s", total), (_d("u"), rate)], element_type)
 
 
-def _dtypes(jaxpr: Any) -> set[str]:
-    """The types of every value in a traced program, inner programs included."""
-    found = {str(v.aval.dtype) for eqn in jaxpr.eqns for v in eqn.outvars}
+def _dtypes(jaxpr: Any, *, counters: bool = True) -> set[str]:
+    """The types of every value in a traced program, inner programs included, but
+    without ``counters`` not those of a converted integer."""
+    found = {
+        str(v.aval.dtype)
+        for eqn in jaxpr.eqns
+        if counters
+        or eqn.primitive.name != "convert_element_type"
+        or eqn.invars[0].aval.dtype != np.int64
+        for v in eqn.outvars
+    }
     for eqn in jaxpr.eqns:
         for value in eqn.params.values():
             for held in value if isinstance(value, (tuple, list)) else (value,):
                 inner = getattr(held, "jaxpr", held)
                 if hasattr(inner, "eqns"):
-                    found |= _dtypes(inner)
+                    found |= _dtypes(inner, counters=counters)
     return found
 
 
@@ -299,6 +312,63 @@ def test_derived_programs_compute_in_the_declared_types() -> None:
     assert values.dtype == np.float32
     np.testing.assert_array_equal(values[:N], u * np.float32(0.3))
     _agree(values[N:], [u.sum()])
+
+
+def _assert_in_binary32(jax: Any, program: Any, *more: Any) -> None:
+    """``program`` declares binary32 at every input and output, and has no binary64
+    operation. ``more`` ends the arguments of its fragment.
+
+    A running value compares the number of its steps, an integer, in binary64. It
+    computes nothing with it: that would be another value."""
+    blocks = (*program.state_layout, *program.aux_layout)
+    typed = (*blocks, *program.parameters, *program.forcing_slots)
+    assert {held.element_type for held in typed} == {"float32"}
+    p, forcing = esa.parameter_vector(program), program.source.default_forcing
+    vectors = [
+        np.ones(sum(int(np.prod(b.shape)) for b in layout), np.float32)
+        for layout in (program.state_layout, program.aux_layout)
+    ]
+    traced = jax.make_jaxpr(program.fragment)(*vectors, p, np.float64(0), forcing.buffers, *more)
+    assert "float64" not in _dtypes(traced.jaxpr, counters=False)
+    assert "float32" in {str(v.aval.dtype) for v in traced.jaxpr.outvars}
+
+
+def test_selected_operators_compute_in_binary32(jax: Any) -> None:
+    """The operators of a document, each with the terms of one origin, add up to its
+    whole right-hand side."""
+    path = CONFORMANCE / "range_restricted_rhs" / "fixtures" / "selection_two_operator.esm"
+    document = json.loads(path.read_text())
+    document["domain"] = {**document.get("domain", {}), "element_type": "Float32"}
+    program = esa.rhs_program(_problem(document))
+    fields = global_fields(program)
+    wanted = whole(program, fields)
+    assert wanted.dtype == np.float32
+    total = {name: np.zeros(field.shape) for name, field in fields.items()}
+    operators = written_by(program)
+    assert len(operators) > 1
+    for origin, writes in operators.items():
+        part = esa.select(program, writes=sorted(writes), terms=[origin])
+        _assert_in_binary32(jax, part)
+        found = whole(part, fields)
+        assert found.dtype == np.float32
+        add(total, part, found)
+    assert_same_fields(program, packed(program.state_layout, total), wanted, BINARY32)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_tiles_compute_in_binary32(jax: Any, periodic: bool) -> None:
+    """A stencil, a running value, a sum over layers and forcing, cut along one axis."""
+    document = plume(8, 3, periodic=periodic)
+    document["domain"] = {"element_type": "Float32"}
+    program = esa.rhs_program(_problem(document))
+    decomposition = esa.Decomposition({"x": 8 if periodic else None})
+    fields, forcing = global_fields(program), forced(program)
+    tiles = tiled(program, decomposition, {"x": [(1, 2), (3, 5), (6, 8)]}, {"x": (1, 1)})
+    for tile in tiles:
+        _assert_in_binary32(jax, tile, tile.origin)
+        assert evaluated(tile, fields, decomposition, forcing).dtype == np.float32
+    found = reassembled(program, tiles, fields, decomposition, forcing)
+    assert_same_fields(program, found, whole(program, fields, forcing), BINARY32)
 
 
 def test_the_starting_state_and_the_reads_of_a_binary32_document() -> None:
