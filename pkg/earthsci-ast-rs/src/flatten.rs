@@ -5758,10 +5758,10 @@ fn apply_operator_compose(
         let b_lhs = crate::substitute::substitute(&b_fe.eq.lhs, &subs);
         let b_side = with_own_loops(&b_lhs, &b_fe.eq.rhs, operators);
         let mut positions = positions.as_slice();
-        if let (Some(buckets), Some(side)) = (by_region.get(&target), &b_side) {
-            if let Region::Box(region) = lhs_region(side, &size) {
-                positions = buckets.get(&region).map_or(&[], Vec::as_slice);
-            }
+        if let (Some(buckets), Some(side)) = (by_region.get(&target), &b_side)
+            && let Region::Box(region) = lhs_region(side, &size)
+        {
+            positions = buckets.get(&region).map_or(&[], Vec::as_slice);
         }
         let shape = declared_shape(per_system, &target);
         let Some((i, a_side, b_side)) = sides_writing_the_same_cells(
