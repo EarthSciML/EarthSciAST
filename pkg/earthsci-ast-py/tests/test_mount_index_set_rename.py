@@ -479,7 +479,11 @@ def test_shared_nested_axis_requires_both_renames(nested_axis_dir):
         load_path(path)
     message = str(err.value)
     assert "Rename all contributing edges together" in message
-    edits = [_follow_nested_axis_advice(part) for part in message.splitlines() if "nested mount's edge" in part]
+    edits = [
+        _follow_nested_axis_advice(part)
+        for part in message.splitlines()
+        if "nested mount's edge" in part
+    ]
     assert {file for file, _ in edits} == {
         str(nested_axis_dir / name) for name in ("shared.esm", "sub_cells.esm")
     }

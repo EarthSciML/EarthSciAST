@@ -559,7 +559,10 @@ function mergeSubsystemIndexSets(
   const loadedIsets = (mounted.doc as { index_sets?: unknown }).index_sets
   if (!isPlainObject(loadedIsets)) return
   const authored = new Map(
-    Object.entries((edge.index_set_rename ?? {}) as Record<string, string>).map(([from, to]) => [to, from]),
+    Object.entries((edge.index_set_rename ?? {}) as Record<string, string>).map(([from, to]) => [
+      to,
+      from,
+    ]),
   )
   for (const [n, raw] of Object.entries(loadedIsets)) {
     const origin: AxisOrigin = {
@@ -1089,7 +1092,10 @@ function foldNestedIndexSets(
   for (const [n, origins] of leafRegistry.origins) {
     if (!mergeIndexSet(isets, n, leafRegistry.sets[n], origins[0]!, leafEnv)) continue
     // An axis from deeper still is renamed at the deepest edge.
-    nestedAxes.set(n, origins.flatMap(({ nested, ref, key }) => nested ?? [{ file, ref, key }]))
+    nestedAxes.set(
+      n,
+      origins.flatMap(({ nested, ref, key }) => nested ?? [{ file, ref, key }]),
+    )
   }
   root.index_sets = isets
   return nestedAxes

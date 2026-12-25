@@ -3103,7 +3103,15 @@ export interface NestedAxisEdge {
 /** Where to rename `axis`, and how, for a diagnostic about an outer edge. */
 export function renameAdvice(edges: NestedAxisEdge[], axis: string, to: string): string {
   const prefix = edges.length > 1 ? 'Rename all contributing edges together.\n' : ''
-  return prefix + edges.map((edge) => `Index set '${axis}' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in ${edge.file}, not at the outer edge: ${renameExample(edge.ref, edge.key, to)}.`).join('\n')
+  return (
+    prefix +
+    edges
+      .map(
+        (edge) =>
+          `Index set '${axis}' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in ${edge.file}, not at the outer edge: ${renameExample(edge.ref, edge.key, to)}.`,
+      )
+      .join('\n')
+  )
 }
 
 /** A mount edge renaming one axis, as a diagnostic shows it. */
