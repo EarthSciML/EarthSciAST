@@ -149,3 +149,13 @@ def typst_expr(text: str, names) -> str:
     from earthsci_ast import parse_math
 
     return canonical_expr(parse_math(text, list(names), "typst"))
+
+
+@pytest.fixture
+def jax():
+    """JAX in 64-bit mode, with the setting put back afterwards."""
+    module = pytest.importorskip("jax")
+    before = module.config.jax_enable_x64
+    module.config.update("jax_enable_x64", True)
+    yield module
+    module.config.update("jax_enable_x64", before)

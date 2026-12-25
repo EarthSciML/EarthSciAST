@@ -32,16 +32,6 @@ MANIFEST = json.loads((CONFORMANCE_DIR / "compiled_rhs" / "manifest.json").read_
 
 
 @pytest.fixture
-def jax():
-    """JAX in 64-bit mode, with the setting put back afterwards."""
-    module = pytest.importorskip("jax")
-    before = module.config.jax_enable_x64
-    module.config.update("jax_enable_x64", True)
-    yield module
-    module.config.update("jax_enable_x64", before)
-
-
-@pytest.fixture
 def compilations(jax):
     """The duration of every compilation JAX does, as it does them."""
     done: list[float] = []
