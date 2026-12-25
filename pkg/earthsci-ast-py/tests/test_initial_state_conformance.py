@@ -8,14 +8,13 @@ the numbers of the document.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
+from conftest import CONFORMANCE_DIR as CONFORMANCE
 
 import earthsci_ast as esa
 
-CONFORMANCE = Path(__file__).resolve().parents[3] / "tests" / "conformance"
 MANIFEST = json.loads((CONFORMANCE / "initial_state" / "manifest.json").read_text())
 CASES = [pytest.param(case, id=case["id"]) for case in MANIFEST["cases"]]
 

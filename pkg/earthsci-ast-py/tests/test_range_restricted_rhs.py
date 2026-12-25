@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import functools
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
 from array_program_helpers import ALGEBRAIC, TRANSCENDENTAL
+from conftest import CONFORMANCE_DIR
 from element_read_helpers import assert_reads_cover, listed, of_output, reach
 from lane_helpers import assert_at_cells, assert_lanes, expected_in_lanes, lane_inputs
 from public_program_helpers import assert_same_fields
@@ -30,7 +30,7 @@ import earthsci_ast as esa
 from earthsci_ast.error_handling import COMPILER_UNAVAILABLE
 from earthsci_ast.errors import RangeRestrictionError, SimulationError
 
-SUITE = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "range_restricted_rhs"
+SUITE = CONFORMANCE_DIR / "range_restricted_rhs"
 MANIFEST = json.loads((SUITE / "manifest.json").read_text())
 CASES = MANIFEST["cases"]
 

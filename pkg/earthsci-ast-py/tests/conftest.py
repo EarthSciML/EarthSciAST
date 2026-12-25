@@ -16,6 +16,7 @@ Usage from test modules (tests/ is a package, so import via ``conftest``):
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Union
 
@@ -28,7 +29,11 @@ REPO_ROOT: Path = Path(__file__).resolve().parents[3]
 FIXTURES_ROOT: Path = REPO_ROOT / "tests"
 VALID_DIR: Path = FIXTURES_ROOT / "valid"
 INVALID_DIR: Path = FIXTURES_ROOT / "invalid"
-CONFORMANCE_DIR: Path = FIXTURES_ROOT / "conformance"
+# `scripts/run-program-surface-conformance.py --self-test` puts a copy here that has
+# wrong expectations, to see the tests fail.
+CONFORMANCE_DIR: Path = Path(
+    os.environ.get("EARTHSCI_CONFORMANCE_DIR", FIXTURES_ROOT / "conformance")
+)
 
 
 # ---------------------------------------------------------------------------

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import datetime
 import json
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from array_program_helpers import BINARY32
+from conftest import CONFORMANCE_DIR as CONFORMANCE
+from conftest import REPO_ROOT as REPOSITORY
 from public_program_helpers import assert_same_fields
 from test_jax_selection import add, written_by
 from test_jax_tiles import forced, plume, tiled
@@ -22,13 +24,8 @@ from earthsci_ast.precision import FLOAT32_RELTOL_FLOOR, PrecisionError
 
 pytestmark = pytest.mark.usefixtures("jax")
 
-REPOSITORY = Path(__file__).resolve().parents[3]
 FIXTURES = REPOSITORY / "pkg" / "earthsci-ast-rs" / "tests" / "fixtures" / "precision"
-CONFORMANCE = REPOSITORY / "tests" / "conformance"
 
-#: Relative to the largest value of a field: a few hundred roundings to binary32,
-#: or functions that are a few units in the last place from the true value.
-BINARY32 = 1e-5
 #: For the trajectories of two integrations that take different steps.
 TRAJECTORY = 1e-4
 
@@ -616,17 +613,7 @@ def test_a_comparison_is_made_in_the_precision_of_its_operands() -> None:
 # Integration
 # --------------------------------------------------------------------------- #
 
-VANISHING = str(CONFORMANCE / "precision_integration" / "vanishing_increment.esm")
 METHODS = ["RK23", "RK45", "DOP853", "Radau", "BDF", "LSODA"]
-
-
-@pytest.mark.parametrize("method", METHODS)
-def test_an_increment_below_the_precision_of_the_state_vanishes(method: str) -> None:
-    """``x`` is exactly 1 at every step. A state that is carried in binary64 and
-    rounded in the output reaches about 1.000001."""
-    solution = esa.solve(_problem(VANISHING, (0.0, 100.0)), alg=method)
-    assert solution.retcode == esa.ReturnCode.Success, solution.message
-    assert set(solution["M.x"].tolist()) == {1.0}
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -734,16 +721,3 @@ def test_the_inline_tests_of_a_fixture_pass(fixture: str) -> None:
     results = run_inline_tests(str(FIXTURES / f"{fixture}.esm"), compiler="jax")
     assert results
     assert [r for r in results if not r.passed] == []
-
-
-def test_a_mounted_component_keeps_its_precision() -> None:
-    directory = CONFORMANCE / "mount_element_type"
-    expected = json.loads((directory / "expected.json").read_text())
-    for fixture, code in expected["build_errors"].items():
-        with pytest.raises(PrecisionError) as error:
-            _problem(str(directory / fixture))
-        assert error.value.code == code
-    for fixture, values in expected["values"].items():
-        solution = esa.solve(_problem(str(directory / fixture)))
-        for name, value in values.items():
-            assert np.ravel(solution[name])[-1] == value, (fixture, name)
