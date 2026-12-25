@@ -565,6 +565,11 @@ const (
 	// validate() reports it at every such node; building a reference graph
 	// (ResolveReferences) refuses the document with it.
 	ErrorDuplicateNodeID = "duplicate_node_id"
+	// ErrorConflictingDerivative is a species that both an explicit `D(X)`
+	// equation and a reaction determine, with no `operator_compose` that sums
+	// the two (esm-libraries-spec §4.7.5). Flatten refuses it with
+	// ConflictingDerivativeError.
+	ErrorConflictingDerivative = "conflicting_derivative"
 )
 
 // --- Diagnostic codes: structural validation, peers of the Error* block

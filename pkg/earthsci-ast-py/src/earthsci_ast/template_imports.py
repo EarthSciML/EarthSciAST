@@ -1181,6 +1181,11 @@ def _mount_rename_walk(x: Any, m: dict[str, str]) -> None:
     if isinstance(gated, str) and gated in m:
         x["gated_by"] = m[gated]
 
+    # A nested mount edge's ``lift_over`` names axes of the document renamed.
+    lift = x.get("lift_over")
+    if _is_array(lift):
+        x["lift_over"] = [m.get(e, e) if isinstance(e, str) else e for e in lift]
+
     # ``Assertion.coords`` KEYS are spatial index-set names (§6.6.5).
     coords = x.get("coords")
     if _is_object(coords) and any(k in m for k in coords):
@@ -1221,8 +1226,16 @@ def apply_mount_index_set_rename(doc: Any, rename_raw: Any, where: str) -> None:
                 '"Mount-edge index-set renaming")',
             )
 
+    rename_index_sets(doc, requested, where)
+
+
+def rename_index_sets(doc: dict[str, Any], renames: dict[str, str], where: str) -> None:
+    """Rewrite the index sets ``renames`` names throughout the mounted document
+    ``doc``, in place. A name ``doc`` does not declare is no error here: the map
+    of an enclosing edge speaks the vocabulary of the document around ``doc``."""
+    declared = list(doc.get("index_sets") or {})
     # Identity entries are no-ops; everything else must land on a distinct name.
-    changed = {o: n for o, n in requested.items() if o != n}
+    changed = {o: n for o, n in renames.items() if o != n}
     if not changed:
         return
     finals: list[str] = []

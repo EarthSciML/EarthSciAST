@@ -44,8 +44,10 @@ use crate::simulate_array::{DimU, index_cell::ElementwiseCell};
 use crate::types::{Expr, ExpressionNode, RegionBound};
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+
+mod regions;
 
 /// The starting name for the loop symbol every rewritten rule runs over.
 const LANE: &str = "__lane";
@@ -834,7 +836,7 @@ struct Rewriter<'a> {
     rule: String,
     /// The hoisted non-state reads of the pre-gather plan, each replaced
     /// by a read of its lane buffer.
-    gathers: Vec<Expr>,
+    gathers: Reads,
     /// The instances the rules' operator references name (esm-spec §9.6.4).
     ops: &'a Instances,
     /// Lane-relevant parameters of the reference body being rewritten.
@@ -844,7 +846,24 @@ struct Rewriter<'a> {
     /// The lane definitions the rewritten references name, by name, each
     /// `(name, params, body)`, in the order made.
     defs: Vec<(String, Vec<String>, Expr)>,
-    references: HashMap<LaneReferenceKey, Option<LaneReference>>,
+    references: HashMap<LaneReferenceKey, LaneBody>,
+    /// Which arrays are const, whose reads out of range raise.
+    const_scope: &'a crate::simulate_array::ConstArrayScope,
+    /// Reads the gather program makes only to raise where the whole domain
+    /// does ([`Rewriter::read_ahead`]).
+    checks: Reads,
+    /// How many reads of a makearray's values stayed in the lane program that
+    /// are not proven to be in range (only whether it grows matters).
+    may_raise: usize,
+    /// The parameters the operator body being rewritten reads as arrays.
+    body_reads: BTreeSet<String>,
+    /// The cells the values of the makearray being read may still be evaluated
+    /// at to prove their reads in range.
+    region_cells: std::cell::Cell<usize>,
+    /// How many region lookups the rewrite has made, to name their literals.
+    lookups: usize,
+    /// The bounds of the hoisted reads whose values are known.
+    input_ranges: Vec<(usize, (f64, f64))>,
 }
 
 /// What a definition parameter stands for inside a body the lane rewrite
@@ -896,8 +915,124 @@ struct LaneReference {
     extra: Vec<String>,
 }
 
+/// An operator body the lane rewrite entered.
+#[derive(Clone)]
+struct LaneBody {
+    /// The lane definition it needs, if it is not the body as written.
+    variant: Option<LaneReference>,
+    /// The parameters it reads as arrays.
+    reads: BTreeSet<String>,
+    /// Whether any other read in it may raise.
+    may_raise: bool,
+}
+
 /// How deep references may nest before the lane rewrite gives up.
 const MAX_LANE_REFERENCE_DEPTH: usize = 64;
+
+/// Different reads in the order they were added, found by a hash of their
+/// structure, so adding one does not compare it with all the others.
+#[derive(Default)]
+struct Reads {
+    list: Vec<Expr>,
+    /// Positions in `list`. One past a [`truncate`](Reads::truncate) may hold
+    /// another read, so a position counts only if the read there is equal.
+    by_hash: FxHashMap<u64, Vec<usize>>,
+    /// The hash of each literal array met, by the address of its node (held
+    /// here, so no other node takes the address). Reads that share a table hash
+    /// it once.
+    literals: FxHashMap<usize, (Arc<ExpressionNode>, u64)>,
+    /// How many reads were compared.
+    #[cfg(test)]
+    compared: usize,
+}
+
+impl Reads {
+    fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    fn truncate(&mut self, n: usize) {
+        self.list.truncate(n);
+    }
+
+    fn position(&mut self, read: &Expr) -> Option<usize> {
+        let hash = self.hash(read);
+        self.find(hash, read)
+    }
+
+    /// The position of `read`, added if it is new.
+    fn add(&mut self, read: Expr) -> usize {
+        let hash = self.hash(&read);
+        if let Some(k) = self.find(hash, &read) {
+            return k;
+        }
+        let k = self.list.len();
+        self.list.push(read);
+        self.by_hash.entry(hash).or_default().push(k);
+        k
+    }
+
+    fn find(&mut self, hash: u64, read: &Expr) -> Option<usize> {
+        let held = self.by_hash.get(&hash)?;
+        #[cfg(test)]
+        {
+            self.compared += held.len();
+        }
+        (held.iter().copied()).find(|&k| self.list.get(k) == Some(read))
+    }
+
+    /// The same for equal reads. Fields that seldom tell two reads apart are
+    /// left out.
+    fn hash(&mut self, e: &Expr) -> u64 {
+        use std::hash::{Hash, Hasher};
+        // Zeros of either sign are equal.
+        let bits = |x: f64| (x + 0.0).to_bits();
+        let mut h = rustc_hash::FxHasher::default();
+        let n = match e {
+            Expr::Integer(i) => {
+                (0u8, i).hash(&mut h);
+                return h.finish();
+            }
+            Expr::Number(x) => {
+                (1u8, bits(*x)).hash(&mut h);
+                return h.finish();
+            }
+            Expr::Variable(v) => {
+                (2u8, v).hash(&mut h);
+                return h.finish();
+            }
+            Expr::Operator(n) => n,
+        };
+        let at = Arc::as_ptr(n) as usize;
+        if let Some((_, known)) = self.literals.get(&at) {
+            return *known;
+        }
+        (3u8, &n.op, &n.name).hash(&mut h);
+        for a in n.args.iter().chain(n.expr.as_deref()) {
+            self.hash(a).hash(&mut h);
+        }
+        if let Some(b) = &n.bindings {
+            // In no order.
+            let mut all = 0u64;
+            for (k, a) in b {
+                let mut one = rustc_hash::FxHasher::default();
+                (k, self.hash(a)).hash(&mut one);
+                all = all.wrapping_add(one.finish());
+            }
+            all.hash(&mut h);
+        }
+        if let Some(v) = &n.value {
+            if let Some(a) = v.array() {
+                a.shape().hash(&mut h);
+                for &x in a.iter() {
+                    bits(x).hash(&mut h);
+                }
+            }
+            self.literals.insert(at, (Arc::clone(n), h.finish()));
+        }
+        h.finish()
+    }
+}
 
 /// The symbols in force while rewriting: the original output symbols that
 /// run along a lane set (each mapped to that set), every other symbol, and
@@ -911,6 +1046,20 @@ struct LScope {
     alias: Vec<(String, Expr)>,
     /// The range each of the rule's own non-lane loop symbols runs over.
     extents: Vec<(String, (i64, i64))>,
+    /// Under a condition of the document (an arm of an `ifelse`, a filtered
+    /// or possibly empty sum), so evaluated only at some cells.
+    guarded: bool,
+    /// The regions of a makearray whose cells take the value, when it is read
+    /// at them alone.
+    within: Arc<Vec<regions::RegionBox>>,
+    /// The names standing for literals that differ by region, each with the
+    /// (already rewritten) read of its table.
+    literals: Vec<(String, Expr)>,
+    /// In a subscript, where a literal's table is read in place: the read
+    /// that holds it is the one to hoist.
+    subscript: bool,
+    /// Hoist nothing: the value is evaluated only when some lane takes it.
+    in_place: bool,
 }
 
 impl LScope {
@@ -923,6 +1072,23 @@ impl LScope {
 
     fn alias(&self, sym: &str) -> Option<&Expr> {
         self.alias.iter().find(|(s, _)| s == sym).map(|(_, e)| e)
+    }
+
+    /// The read of the table the literal name `x` stands for.
+    fn literal(&self, x: &str) -> Option<&Expr> {
+        self.literals
+            .iter()
+            .rev()
+            .find(|(s, _)| s == x)
+            .map(|(_, e)| e)
+    }
+
+    /// This scope under a condition of the document.
+    fn under_condition(&self) -> LScope {
+        LScope {
+            guarded: true,
+            ..self.clone()
+        }
     }
 
     /// The integer named by a literal or by a fixed FAQ output index.
@@ -1162,7 +1328,7 @@ impl Rewriter<'_> {
             }
         }
         let key = (Arc::as_ptr(&inst) as usize, lane_bindings, element);
-        let variant = if let Some(cached) = self.references.get(&key) {
+        let body = if let Some(cached) = self.references.get(&key) {
             cached.clone()
         } else {
             let frame = params
@@ -1170,10 +1336,26 @@ impl Rewriter<'_> {
                 .zip(&key.1)
                 .filter_map(|(p, b)| b.as_ref().map(|b| (p.clone(), b.clone())))
                 .collect();
-            let variant = self.rewrite_reference_body(&inst, params, frame, key.2.as_ref())?;
-            self.references.insert(key, variant.clone());
-            variant
+            let around = std::mem::take(&mut self.body_reads);
+            let before = self.may_raise;
+            let variant = self.rewrite_reference_body(&inst, params, frame, key.2.as_ref());
+            let body = LaneBody {
+                reads: std::mem::replace(&mut self.body_reads, around),
+                may_raise: self.may_raise != before,
+                variant: variant?,
+            };
+            self.may_raise = before;
+            self.references.insert(key, body.clone());
+            body
         };
+        self.may_raise += usize::from(body.may_raise);
+        for p in &body.reads {
+            match r.binding(p) {
+                Some(b) => self.passed_read(b, sc),
+                None => self.may_raise += 1,
+            }
+        }
+        let variant = body.variant;
         let same_bindings = node
             .bindings
             .as_ref()
@@ -1464,6 +1646,10 @@ impl Rewriter<'_> {
                 if let Some(e) = sc.alias(v) {
                     return Ok(e.clone());
                 }
+                if let Some(e) = sc.literal(v) {
+                    let e = e.clone();
+                    return Ok(if sc.subscript { e } else { self.hoist(e, sc) });
+                }
                 if let Some(set) = sc.lane_set(v) {
                     return Ok(lane_index(&cell_var(set), self.lane));
                 }
@@ -1521,7 +1707,16 @@ impl Rewriter<'_> {
                     }
                     let mut n = ExpressionNode::clone(node);
                     if let Some(b) = node.expr.as_deref() {
-                        n.expr = Some(Box::new(self.expr(b, &inner)?));
+                        // A sum with a filter or with no terms leaves its
+                        // body unevaluated.
+                        let mut body = inner.clone();
+                        body.guarded |= node.filter.is_some()
+                            || node
+                                .ranges
+                                .iter()
+                                .flat_map(|r| r.values())
+                                .any(|r| self.range_bounds(r).is_none_or(|(lo, hi)| lo > hi));
+                        n.expr = Some(Box::new(self.expr(b, &body)?));
                     }
                     if let Some(f) = node.filter.as_deref() {
                         n.filter = Some(Box::new(self.expr(f, &inner)?));
@@ -1530,11 +1725,20 @@ impl Rewriter<'_> {
                 }
                 _ => {
                     let mut err = None;
-                    let out = node.map_children(&mut |c| match self.expr(c, sc) {
-                        Ok(x) => x,
-                        Err(r) => {
-                            err.get_or_insert(r);
-                            c.clone()
+                    let arm = (node.op == "ifelse" && !sc.guarded).then(|| sc.under_condition());
+                    let mut condition = true;
+                    let out = node.map_children(&mut |c| {
+                        // The condition comes first, then the arms.
+                        let sc = match &arm {
+                            Some(arm) if !std::mem::replace(&mut condition, false) => arm,
+                            _ => sc,
+                        };
+                        match self.expr(c, sc) {
+                            Ok(x) => x,
+                            Err(r) => {
+                                err.get_or_insert(r);
+                                c.clone()
+                            }
                         }
                     });
                     match err {
@@ -1588,39 +1792,32 @@ impl Rewriter<'_> {
                 n.args = new_args;
                 Ok(Expr::operator(n))
             }
-            Expr::Variable(_) => {
-                let mut new_subs = Vec::with_capacity(subs.len());
+            Expr::Variable(v) => {
+                let sub_sc = LScope {
+                    subscript: true,
+                    ..sc.clone()
+                };
+                let mut args = vec![base.clone()];
                 for s in subs {
-                    new_subs.push(self.expr(s, sc)?);
+                    args.push(self.expr(s, &sub_sc)?);
                 }
                 let mut n = ExpressionNode::clone(node);
-                n.args = std::iter::once(base.clone()).chain(new_subs).collect();
+                n.args = args;
                 let read = Expr::operator(n);
-                // A body reads its parameters, which no gather can see: a
-                // read there is computed per lane where it stands.
-                if self.frame.is_some() {
+                if !self.by_cell(&read, sc) {
+                    self.stays_in_lane(base, subs, &sub_sc);
                     return Ok(read);
                 }
-                // A read whose subscripts depend on the lane's cell alone
-                // (and on no other symbol) is one value per lane: hoisted.
-                // A read that involves the time, or an observed that depends
-                // on a state or on the time, is not one value per cell, so it
-                // is not hoisted (U19).
-                let by_cell = read_mentions_lane(&read)
-                    && !mentions(&read, &mut |x| {
-                        sc.is_loop(x) || x == "t" || x == LANE_T || self.no_hoist.contains(x)
-                    });
-                if !by_cell {
-                    return Ok(read);
-                }
-                let k = match self.gathers.iter().position(|g| *g == read) {
-                    Some(k) => k,
-                    None => {
-                        self.gathers.push(read.clone());
-                        self.gathers.len() - 1
+                let read = match self.read_ahead(v, subs, &sub_sc)? {
+                    regions::Ahead::AsIs => read,
+                    regions::Ahead::Never => return Ok(read),
+                    regions::Ahead::Clamped(dims) => {
+                        let mut n = ExpressionNode::clone(node);
+                        n.args = regions::clamped(&read, &dims);
+                        Expr::operator(n)
                     }
                 };
-                Ok(lane_index(&input_var(k), self.lane))
+                Ok(self.hoist(read, sc))
             }
             Expr::Operator(m)
                 if m.op == "makearray"
@@ -1640,11 +1837,16 @@ impl Rewriter<'_> {
             // the same array in every lane, read where it stands at the
             // subscripts' per-lane values.
             Expr::Operator(_) if crate::expression::free_variables(base).is_empty() => {
+                let sub_sc = LScope {
+                    subscript: true,
+                    ..sc.clone()
+                };
                 let mut new_args = Vec::with_capacity(node.args.len());
                 new_args.push(base.clone());
                 for s in subs {
-                    new_args.push(self.expr(s, sc)?);
+                    new_args.push(self.expr(s, &sub_sc)?);
                 }
+                self.stays_in_lane(base, subs, &sub_sc);
                 let mut n = ExpressionNode::clone(node);
                 n.args = new_args;
                 Ok(Expr::operator(n))
@@ -1690,6 +1892,30 @@ impl Rewriter<'_> {
             }
             _ => self.refuse("subscripts an array expression a lane cannot restrict"),
         }
+    }
+
+    /// Whether `read` (rewritten in the scope `sc`) is one value per lane's
+    /// cell: its subscripts depend on the cell alone, and on no other symbol.
+    /// One that involves the time, or an observed that depends on a state or on
+    /// the time, is not (U19). Nor is a read in an operator's body, of its
+    /// parameters, which no gather can see: it is computed per lane where it
+    /// stands.
+    fn by_cell(&self, read: &Expr, sc: &LScope) -> bool {
+        self.frame.is_none()
+            && read_mentions_lane(read)
+            && !mentions(read, &mut |x| {
+                sc.is_loop(x) || x == "t" || x == LANE_T || self.no_hoist.contains(x)
+            })
+    }
+
+    /// `read` as a lane input the gather program fills, when it is one value
+    /// per lane's cell; else `read` where it stands.
+    fn hoist(&mut self, read: Expr, sc: &LScope) -> Expr {
+        if sc.in_place || !self.by_cell(&read, sc) {
+            return read;
+        }
+        let k = self.gathers.add(read);
+        lane_index(&input_var(k), self.lane)
     }
 
     /// Moving a read to the operands must preserve the result's zero ghost.
@@ -1936,10 +2162,10 @@ impl Rewriter<'_> {
         }
         // A region that covers only part of a lane set along the axis a lane
         // subscript runs on (a coefficient that exists only at the surface,
-        // region 1..1 along `lev`): which regions hold a lane's element
-        // depends on the lane's cell, so the read is lowered to region
-        // membership instead, each lane taking the value of the last region
-        // that holds its cell (esm-spec §4.3.2) and 0 where none does.
+        // region 1..1 along `lev`): which region holds a lane's element
+        // depends on the lane's cell, so each lane takes the value of the
+        // last region that holds its cell (esm-spec §4.3.2) and 0 where none
+        // does ([`regions`]).
         let partial = regions
             .iter()
             .filter(|r| !crate::types::makearray_region_is_empty(r))
@@ -1960,9 +2186,7 @@ impl Rewriter<'_> {
                     _ => None,
                 })
                 .collect();
-            let lowered = membership_read(regions, values, subs, &lane_of, self.axes, self.sizes)
-                .map_err(|why| refused(format!("lane: rule `{}` {why}", self.rule)))?;
-            return self.expr(&lowered, sc);
+            return self.region_read(regions, values, subs, &lane_of, sc);
         }
         // Per axis: the lane set it runs along, if any.
         let mut lane_axes: Vec<Option<String>> = Vec::with_capacity(subs.len());
@@ -2170,7 +2394,11 @@ impl Rewriter<'_> {
             };
             binds.push((o.clone(), b));
         }
-        let value = self.faq_at(f, binds, sc)?;
+        let value = if guards.is_empty() {
+            self.faq_at(f, binds, sc)?
+        } else {
+            self.faq_at(f, binds, &sc.under_condition())?
+        };
         // Scalarizing an array FAQ must keep its evaluation within its
         // original output ranges. A per-cell makearray can evaluate a
         // scalar region value even at cells outside that region.
@@ -2421,8 +2649,11 @@ impl Rewriter<'_> {
             }
         }
         let mut n = f.clone();
-        let mut walk = |expr: &Expr| -> RResult<Box<Expr>> {
-            let rewritten = self.expr(expr, &sc)?;
+        let mut body_sc = sc.clone();
+        body_sc.guarded |= f.filter.is_some()
+            || (ranges.values()).any(|r| self.range_bounds(r).is_none_or(|(lo, hi)| lo > hi));
+        let mut walk = |expr: &Expr, sc: &LScope| -> RResult<Box<Expr>> {
+            let rewritten = self.expr(expr, sc)?;
             let rewritten = match &local_lane {
                 Some(local) => {
                     crate::binders::rename_free_names(&rewritten, Binders::SCOPE, &|name| {
@@ -2433,8 +2664,12 @@ impl Rewriter<'_> {
             };
             Ok(Box::new(rewritten))
         };
-        n.expr = f.expr.as_deref().map(&mut walk).transpose()?;
-        n.filter = f.filter.as_deref().map(&mut walk).transpose()?;
+        if let Some(b) = f.expr.as_deref() {
+            n.expr = Some(walk(b, &body_sc)?);
+        }
+        if let Some(flt) = f.filter.as_deref() {
+            n.filter = Some(walk(flt, &sc)?);
+        }
         n.output_idx = Some(new_outs);
         n.ranges = Some(new_ranges.into_iter().collect());
         Ok(Expr::operator(n))
@@ -2715,7 +2950,10 @@ impl Rewriter<'_> {
         for (name, range) in &contracted {
             inner.bind_inner(name, self.range_bounds(range));
         }
-        let new_body = self.expr(body, &inner)?;
+        let mut value = inner.clone();
+        value.guarded |= filter.is_some()
+            || (contracted.values()).any(|r| self.range_bounds(r).is_none_or(|(lo, hi)| lo > hi));
+        let new_body = self.expr(body, &value)?;
         if contracted.is_empty() {
             let Some(flt) = filter else {
                 return Ok(new_body);
@@ -2806,6 +3044,8 @@ struct Rewritten {
     rhs: Vec<RhsRule>,
     observed: Vec<AlgebraicRule>,
     gathers: Vec<Expr>,
+    /// The bounds of the hoisted reads whose values are known.
+    input_ranges: Vec<(usize, (f64, f64))>,
     lane: String,
     /// The lane definitions the rewritten references name.
     defs: Vec<(String, Vec<String>, Expr)>,
@@ -3494,12 +3734,19 @@ fn rewrite(
         capacity,
         lane: &lane,
         rule: String::new(),
-        gathers: Vec::new(),
+        gathers: Reads::default(),
         ops: &compiled.operators,
         frame: None,
         depth: 0,
         defs: Vec::new(),
         references: HashMap::new(),
+        const_scope: &compiled.const_scope,
+        checks: Reads::default(),
+        may_raise: 0,
+        body_reads: BTreeSet::new(),
+        region_cells: std::cell::Cell::new(regions::REGION_CELLS_MAX),
+        lookups: 0,
+        input_ranges: Vec::new(),
     };
     // The lane box of a rule writing `var` over `syms`/`ranges`.
     let lane_box = |rw: &Rewriter,
@@ -3722,7 +3969,10 @@ fn rewrite(
         for (name, dim) in contract_names.iter().zip(contract_dims) {
             sc.bind_inner(name, dim.static_bound());
         }
-        let body = rw.expr(body, &sc)?;
+        let mut term = sc.clone();
+        term.guarded |= filter.is_some()
+            || (contract_dims.iter()).any(|d| d.static_bound().is_none_or(|(lo, hi)| lo > hi));
+        let body = rw.expr(body, &term)?;
         let filter = match filter {
             Some(f) => Some(Box::new(rw.expr(f, &sc)?)),
             None => None,
@@ -3740,10 +3990,15 @@ fn rewrite(
             overlap: Vec::new(),
         });
     }
+    let mut gathers = rw.gathers;
+    for c in rw.checks.list {
+        gathers.add(c);
+    }
     Ok(Rewritten {
         rhs,
         observed,
-        gathers: rw.gathers,
+        gathers: gathers.list,
+        input_ranges: rw.input_ranges,
         defs: rw.defs,
         lane,
         fallen,
@@ -4212,6 +4467,11 @@ pub(super) fn build(
         faq_subscripts_are_global: false,
         makearray_regions_are_clipped: false,
         names: Vec::new(),
+        // A call's cells are inside their index sets.
+        state_ranges: (sets.iter())
+            .map(|s| (cell_var(s), (1.0, sizes[s] as f64)))
+            .chain((rw.input_ranges.iter()).map(|&(k, range)| (input_var(k), range)))
+            .collect(),
         lane: Some(rw.lane.clone()),
     };
     let build_tape = |c: &ArrayCompiled| -> Result<TapeProgram, SimulateError> {
@@ -4677,304 +4937,6 @@ fn lane_faq_fields_ok(f: &ExpressionNode) -> bool {
 /// What a lane says when [`lane_faq_fields_ok`] fails.
 const LANE_FAQ_FIELDS_REFUSAL: &str = "carries a `key`, a `join`, `distinct`, or `args` that are \
      not only the names of its operand arrays, which a lane does not rewrite";
-
-/// `index(makearray(regions, values), subs…)` as region membership:
-/// `ifelse(in_k, value_k at subs, …ifelse(in_1, value_1 at subs, 0))`, the
-/// last region holding the element winning (esm-spec §4.3.2). Positions are
-/// absolute, so a subscript is the element's coordinate; an empty region
-/// holds no element and is dropped. A region value is a scalar expression (the same at every
-/// element) or an array `faq` whose output indices span either every
-/// dimension of its region or only its non-singleton ones, each over a unit
-/// stride range exactly as long as its region dimension; it is read at
-/// `sub − lo + start` on each dimension it spans. A `faq` value whose
-/// fields fail [`lane_faq_fields_ok`], one whose contraction runs over a set
-/// of an output index, and one whose contraction (or any nested binder)
-/// would capture a subscript are refused too. Anything else is an error,
-/// which the caller refuses.
-///
-/// Inside a region one cell thick along a lane set (`lo == hi`), the lane's
-/// coordinate there is `lo`, so a read of a state or array observed at the
-/// literal `lo` on that axis is the read at the lane's own subscript, and is
-/// written so (the lane rewrite reads a state only at its lane's cell).
-fn membership_read(
-    regions: &[Vec<[RegionBound; 2]>],
-    values: &[Expr],
-    subs: &[Expr],
-    lane_of: &[Option<String>],
-    axes: &HashMap<String, Vec<Option<String>>>,
-    sizes: &HashMap<String, i64>,
-) -> Result<Expr, String> {
-    use crate::types::RangeSpec;
-    let int = |k: i64| Expr::Integer(k);
-    // Every region's numeric bounds, checked before any is lowered.
-    let mut all_bounds: Vec<(Vec<[i64; 2]>, &Expr)> = Vec::with_capacity(regions.len());
-    for (region, value) in regions.iter().zip(values) {
-        if region.len() != subs.len() {
-            return Err("reads a makearray at the wrong rank".into());
-        }
-        let mut bounds = Vec::with_capacity(region.len());
-        for b in region {
-            let Some(lh) = crate::types::region_bounds(b) else {
-                return Err("holds a makearray with a symbolic region bound".into());
-            };
-            bounds.push(lh);
-        }
-        if !crate::types::region_is_empty(bounds.iter().copied()) {
-            all_bounds.push((bounds, value));
-        }
-    }
-    // The names the subscripts mention: a binder of one of them in a region
-    // value would capture the subscript once it is substituted in.
-    let sub_names: HashSet<String> = subs
-        .iter()
-        .flat_map(|e| crate::binders::free_names(e, crate::binders::Binders::BODY))
-        .collect();
-    let range_bounds = |r: &RangeSpec| match r {
-        RangeSpec::Interval([lo, hi]) => Some((*lo, *hi)),
-        RangeSpec::IndexSetRef { from, of: None } => sizes.get(from).map(|&n| (1, n)),
-        _ => None,
-    };
-    let mut out = Expr::Number(0.0);
-    for &(ref bounds, value) in &all_bounds {
-        let mut conds = Vec::new();
-        for (s, [lo, hi]) in subs.iter().zip(bounds) {
-            if lo == hi {
-                conds.push(op_node("==", vec![s.clone(), int(*lo)]));
-            } else {
-                conds.push(op_node(">=", vec![s.clone(), int(*lo)]));
-                conds.push(op_node("<=", vec![s.clone(), int(*hi)]));
-            }
-        }
-        let read = match value {
-            Expr::Operator(f)
-                if f.op == "faq" && f.output_idx.as_ref().is_some_and(|o| !o.is_empty()) =>
-            {
-                if !lane_faq_fields_ok(f) {
-                    return Err(format!(
-                        "holds a faq region value that {LANE_FAQ_FIELDS_REFUSAL}"
-                    ));
-                }
-                if faq_reverse_window_axis(f).is_some() {
-                    return Err("scalarizes a reverse-window filter".into());
-                }
-                let outs = f.output_idx.as_deref().unwrap_or_default();
-                let dims: Vec<usize> = if outs.len() == bounds.len() {
-                    (0..bounds.len()).collect()
-                } else {
-                    (0..bounds.len())
-                        .filter(|&d| bounds[d][0] != bounds[d][1])
-                        .collect()
-                };
-                if dims.len() != outs.len() {
-                    return Err("holds a faq region value that does not fit its region".into());
-                }
-                // The value's element at the read: its body with each output
-                // index renamed to the subscript, shifted onto the value's
-                // own range (`sub - lo + start`). Each output range must be
-                // exactly as long as its region dimension, so the shifted
-                // subscript stays inside it.
-                let ranges = f.ranges.clone().unwrap_or_default();
-                let mut renames: HashMap<String, Expr> = HashMap::new();
-                for (o, &d) in outs.iter().zip(&dims) {
-                    let [lo, hi] = bounds[d];
-                    let Some((start, end)) = ranges.get(o).and_then(range_bounds) else {
-                        return Err(format!(
-                            "holds a faq region value whose axis `{o}` does not run over a unit \
-                             stride range"
-                        ));
-                    };
-                    if end - start != hi - lo {
-                        return Err(format!(
-                            "holds a faq region value whose axis `{o}` does not run over its \
-                             region {lo}..{hi}"
-                        ));
-                    }
-                    let shift = start - lo;
-                    renames.insert(
-                        o.clone(),
-                        if shift == 0 {
-                            subs[d].clone()
-                        } else {
-                            op_node("+", vec![subs[d].clone(), int(shift)])
-                        },
-                    );
-                }
-                let contracted: HashMap<String, RangeSpec> = ranges
-                    .iter()
-                    .filter(|(k, _)| !outs.contains(k))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                if contracted.keys().any(|k| sub_names.contains(k)) {
-                    return Err("holds a faq region value whose contraction rebinds a \
-                                subscript"
-                        .into());
-                }
-                for r in contracted.values() {
-                    let parents = match r {
-                        RangeSpec::IndexSetRef { of: Some(of), .. }
-                        | RangeSpec::RaggedDyn { of, .. } => of.as_slice(),
-                        _ => &[],
-                    };
-                    if parents.iter().any(|p| outs.contains(p)) {
-                        return Err("holds a faq region value whose contraction runs over a \
-                                    set of one of its output indices"
-                            .into());
-                    }
-                }
-                let Some(body) = f.expr.as_deref() else {
-                    return Err("holds a faq region value with no body".into());
-                };
-                let body = rename_free(body, &renames, &sub_names)?;
-                if contracted.is_empty() && f.filter.is_none() {
-                    body
-                } else {
-                    let mut g = (**f).clone();
-                    g.output_idx = None;
-                    g.ranges = Some(contracted);
-                    g.expr = Some(Box::new(body));
-                    if let Some(fl) = f.filter.as_deref() {
-                        g.filter = Some(Box::new(rename_free(fl, &renames, &sub_names)?));
-                    }
-                    Expr::operator(g)
-                }
-            }
-            Expr::Operator(f) if f.op == "faq" || f.op == "makearray" => {
-                return Err("holds an array region value a lane cannot read".into());
-            }
-            _ => value.clone(),
-        };
-        // The lane sets this region is one cell thick along: (set, lo, sub).
-        // Retargeted after the rename, so a subscript it writes in is not
-        // renamed again.
-        let thin: Vec<(&str, i64, &Expr)> = (0..subs.len())
-            .filter_map(|d| {
-                let set = lane_of[d].as_deref()?;
-                (bounds[d][0] == bounds[d][1]).then_some((set, bounds[d][0], &subs[d]))
-            })
-            .collect();
-        let read = retarget_thin(&read, &thin, axes, &HashSet::new())?;
-        let cond = if conds.len() == 1 {
-            conds.pop().expect("one")
-        } else {
-            op_node("and", conds)
-        };
-        out = op_node("ifelse", vec![cond, read, out]);
-    }
-    Ok(out)
-}
-
-/// `e` with every `index(v, …)` whose subscript on an axis of lane set `set`
-/// is the literal `lo` of a `thin` entry read at that entry's subscript
-/// instead ([`membership_read`]). `bound` holds the names the binders
-/// enclosing `e` bind; writing a subscript in under a binder of one of its
-/// names would capture it, which is an error.
-fn retarget_thin(
-    e: &Expr,
-    thin: &[(&str, i64, &Expr)],
-    axes: &HashMap<String, Vec<Option<String>>>,
-    bound: &HashSet<String>,
-) -> Result<Expr, String> {
-    if thin.is_empty() {
-        return Ok(e.clone());
-    }
-    let Expr::Operator(n) = e else {
-        return Ok(e.clone());
-    };
-    let mut inner = bound.clone();
-    if let Some(r) = n.ranges.as_ref() {
-        inner.extend(r.keys().cloned());
-    }
-    let mut err = None;
-    let mut out = ExpressionNode::clone(n).map_children(&mut |c: &Expr| match retarget_thin(
-        c, thin, axes, &inner,
-    ) {
-        Ok(x) => x,
-        Err(m) => {
-            err.get_or_insert(m);
-            c.clone()
-        }
-    });
-    if let Some(m) = err {
-        return Err(m);
-    }
-    if out.op == "index"
-        && let Some(Expr::Variable(v)) = out.args.first()
-        && let Some(ax) = axes.get(v)
-    {
-        for (p, a) in ax.iter().enumerate() {
-            let Some(set) = a.as_deref() else { continue };
-            let Some(arg) = out.args.get_mut(p + 1) else {
-                continue;
-            };
-            let Some((_, _, sub)) = thin
-                .iter()
-                .find(|(s, lo, _)| *s == set && matches!(arg, Expr::Integer(k) if k == lo))
-            else {
-                continue;
-            };
-            if crate::binders::free_names(sub, crate::binders::Binders::BODY)
-                .iter()
-                .any(|x| bound.contains(x))
-            {
-                return Err(
-                    "holds a region value whose binder would capture a lane subscript".into(),
-                );
-            }
-            *arg = (*sub).clone();
-        }
-    }
-    Ok(Expr::operator(out))
-}
-
-/// `e` with each free variable of `renames` replaced, capture-avoiding: a
-/// nested binder of a renamed name shadows it below, and one that binds a
-/// name `free` (the replacements' own names) where a renamed name is free
-/// would capture it, which is an error.
-fn rename_free(
-    e: &Expr,
-    renames: &HashMap<String, Expr>,
-    free: &HashSet<String>,
-) -> Result<Expr, String> {
-    match e {
-        Expr::Variable(v) => Ok(renames.get(v).cloned().unwrap_or_else(|| e.clone())),
-        Expr::Operator(n) => {
-            let bound: Vec<String> = n
-                .ranges
-                .as_ref()
-                .map(|r| r.keys().cloned().collect())
-                .unwrap_or_default();
-            let active: HashMap<String, Expr> = renames
-                .iter()
-                .filter(|(k, _)| !bound.contains(k))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            if active.is_empty() {
-                return Ok(e.clone());
-            }
-            if !bound.is_empty() && bound.iter().any(|b| free.contains(b)) {
-                let names = crate::binders::free_names(e, crate::binders::Binders::BODY);
-                if active.keys().any(|k| names.contains(k)) {
-                    return Err(
-                        "holds a region value whose nested binder would capture a subscript".into(),
-                    );
-                }
-            }
-            let mut err = None;
-            let out = n.map_children(&mut |c: &Expr| match rename_free(c, &active, free) {
-                Ok(x) => x,
-                Err(m) => {
-                    err.get_or_insert(m);
-                    c.clone()
-                }
-            });
-            match err {
-                Some(m) => Err(m),
-                None => Ok(Expr::operator(out)),
-            }
-        }
-        _ => Ok(e.clone()),
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -6021,7 +5983,7 @@ mod membership_tests {
         serde_json::from_value(v).expect("expression")
     }
 
-    /// `membership_read` over the lane subscript `i` (lane set `lev`, 4
+    /// `regions::membership` over the lane subscript `i` (lane set `lev`, 4
     /// cells) and, for rank 2, the loop symbol `j`.
     fn lower(regions: serde_json::Value, values: Vec<serde_json::Value>) -> Result<Expr, String> {
         let regions: Vec<Vec<[RegionBound; 2]>> = serde_json::from_value(regions).expect("regions");
@@ -6033,7 +5995,7 @@ mod membership_tests {
         let axes = HashMap::from([("x".to_string(), vec![Some("lev".to_string())])]);
         let sizes = HashMap::from([("lev".to_string(), 4)]);
         let values: Vec<Expr> = values.into_iter().map(e).collect();
-        membership_read(&regions, &values, &subs, &lane_of, &axes, &sizes)
+        regions::membership(&regions, &values, &subs, &lane_of, &axes, &sizes)
     }
 
     fn faq(

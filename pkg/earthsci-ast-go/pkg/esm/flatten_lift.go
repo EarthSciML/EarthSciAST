@@ -541,50 +541,6 @@ func (s *liftShapes) exprAxes(expr Expression) ([]string, bool) {
 	return out, true
 }
 
-// freshLiftLoops is `_p0 … _p{n-1}`, the prefix lengthened by `_` until no name
-// exprs reads or binds is one of them (esm-spec §9.6.11).
-func freshLiftLoops(exprs []Expression, n int) []string {
-	used := map[string]bool{}
-	var collect func(Expression)
-	collect = func(e Expression) {
-		if s, ok := e.(string); ok {
-			used[s] = true
-			return
-		}
-		node, ok := asExprNode(e)
-		if !ok {
-			return
-		}
-		for k := range node.Ranges {
-			used[k] = true
-		}
-		for _, sym := range node.OutputIdx {
-			if s, ok := sym.(string); ok {
-				used[s] = true
-			}
-		}
-		for _, c := range exprRefChildren(node) {
-			collect(c.Child)
-		}
-	}
-	for _, e := range exprs {
-		collect(e)
-	}
-	prefix := "_p"
-	for {
-		loops := make([]string, n)
-		clash := false
-		for d := range loops {
-			loops[d] = fmt.Sprintf("%s%d", prefix, d)
-			clash = clash || used[loops[d]]
-		}
-		if !clash {
-			return loops
-		}
-		prefix = "_" + prefix
-	}
-}
-
 // liftPlan is how one lifted state's equation is rewritten: the index set of
 // each grid dimension, their sizes, and, for a state the operator route lifts,
 // the loop symbols read off its `makearray` (nil: fresh loops).
@@ -939,7 +895,7 @@ func applyPointwiseLift(flat *FlattenedSystem, coupling []CouplingEntry) error {
 		plan := plans[target]
 		loops := plan.loops
 		if loops == nil {
-			loops = freshLiftLoops([]Expression{eq.LHS, eq.RHS}, len(plan.axes))
+			loops = freshLoops([]Expression{eq.LHS, eq.RHS}, len(plan.axes))
 		}
 		rank := len(plan.axes)
 		ranges := make(map[string]any, rank)

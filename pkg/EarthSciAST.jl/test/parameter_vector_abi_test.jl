@@ -139,11 +139,11 @@ end
 _pv_seed(n) = [0.5 + 0.1k for k in 1:n]
 
 @testset "parameter-vector ABI (`p::AbstractVector`)" begin
-    rd8 = _PV_ESM.Internal.build(_pv_rd(8))
-    rd16 = _PV_ESM.Internal.build(_pv_rd(16))
+    N = 16
+    rd = _PV_ESM.Internal.build(_pv_rd(N))
 
     @testset "param_map is the build's own parameter order" begin
-        p = rd8.p
+        p = rd.p
         pm = param_map(p)
         @test pm isa Dict{String, Int}
         # It IS `keys(p)`'s order, and `keys(p)` is `sort!(param_names)`.
@@ -166,7 +166,7 @@ _pv_seed(n) = [0.5 + 0.1k for k in 1:n]
 
     @testset "both emitters accept a vector `p`, BIT-IDENTICALLY" begin
         for (name, build) in (
-                ("reaction-diffusion N=16", rd16),
+                ("reaction-diffusion", rd),
                 ("0-D with a CSE prelude", _PV_ESM.Internal.build(_pv_zerod())),
             )
             @testset "$name" begin
@@ -191,8 +191,7 @@ _pv_seed(n) = [0.5 + 0.1k for k in 1:n]
     end
 
     @testset "ForwardDiff ∂/∂p over a vector `p`" begin
-        N = 16
-        fi, _, p, _, _ = rd16
+        fi, _, p, _, _ = rd
         u = _pv_seed(N)
         t = 0.37
         w = [1.0 + 0.05k for k in 1:N]
@@ -221,8 +220,7 @@ _pv_seed(n) = [0.5 + 0.1k for k in 1:n]
     @testset "a SHORT parameter vector is refused, not read past" begin
         # The one failure mode a vector `p` has and a NamedTuple `p` does not.
         # `_read_param_data` is deliberately not `@inbounds` so this raises.
-        N = 8
-        fi, _, p, _, _ = rd8
+        fi, _, p, _, _ = rd
         u = _pv_seed(N)
         short = collect(Float64, values(p))[1:(end - 1)]
         @test_throws BoundsError rhs_du(fi, u, short, 0.0)
@@ -233,8 +231,7 @@ _pv_seed(n) = [0.5 + 0.1k for k in 1:n]
         # on a heterogeneous NamedTuple boxes the union (~48 B/call). The scalar
         # `_NK_PARAM` path never had that problem (its symbol is on the node), and
         # an index into a homogeneous vector must not introduce one.
-        N = 64
-        fi, u0, p, _, _ = _PV_ESM.Internal.build(_pv_rd(N))
+        fi, _, p, _, _ = rd
         u = _pv_seed(N)
         du = similar(u)
         for (name, q) in [

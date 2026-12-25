@@ -109,11 +109,22 @@ function _mnr_build(doc, ics; compiler = :native)
     r = _MNR.Internal.build(doc; initial_conditions = ics, compiler = compiler)
     return (r, r.report.counts)
 end
-function _mnr_du(doc, ics; compiler = :native)
-    (f!, u0, p, _, vm), tally = _mnr_build(doc, ics; compiler = compiler)
-    du = similar(u0); f!(du, u0, p, 0.0)
+# `D(J)` of the build `r`, at its initial state.
+Base.@nospecializeinfer function _mnr_rates(@nospecialize(r), u = r.u0)
+    f!, _, p, _, vm = r
+    du = similar(u); f!(du, u, p, 0.0)
     N = count(k -> startswith(k, "M.J["), keys(vm))
-    return ([du[vm["M.J[$i]"]] for i in 1:N], tally)
+    return [du[vm["M.J[$i]"]] for i in 1:N]
+end
+function _mnr_du(doc, ics; compiler = :native)
+    r, tally = _mnr_build(doc, ics; compiler = compiler)
+    return (_mnr_rates(r), tally)
+end
+# The gradient of `D(J[3])` over the state, one direction at a time.
+Base.@nospecializeinfer function _mnr_gradient(@nospecialize(r))
+    u0 = r.u0
+    seeded(k) = ForwardDiff.Dual{Nothing}.(u0, [Float64(i == k) for i in eachindex(u0)])
+    return [ForwardDiff.partials(_mnr_rates(r, seeded(k))[3], 1) for k in eachindex(u0)]
 end
 _mnr_same(a, b) = length(a) == length(b) && all(a[k] === b[k] for k in eachindex(a))
 
@@ -177,17 +188,13 @@ _mnr_same(a, b) = length(a) == length(b) && all(a[k] === b[k] for k in eachindex
             ]
         )
         for rhs in (alone, beside)
-            interp, _ = _mnr_du(_mnr_doc(N, rhs), ics; compiler = :interpreter)
-            nat, tally = _mnr_du(_mnr_doc(N, rhs), ics; compiler = :native)
+            ri, _ = _mnr_build(_mnr_doc(N, rhs), ics; compiler = :interpreter)
+            rn, tally = _mnr_build(_mnr_doc(N, rhs), ics; compiler = :native)
+            interp, nat = _mnr_rates(ri), _mnr_rates(rn)
             reduce == "+" && @test all(x -> x === 0.0, interp)
             @test _mnr_same(nat, interp)
             @test get(tally, :percell_acc, 0) == 0
-            grads = map((:interpreter, :native)) do c
-                (f!, u0, p, _, vm), _ = _mnr_build(_mnr_doc(N, rhs), ics; compiler = c)
-                g(u) = (d = similar(u, eltype(u)); f!(d, u, p, 0.0); d[vm["M.J[3]"]])
-                ForwardDiff.gradient(g, u0)
-            end
-            @test _mnr_same(grads[1], grads[2])
+            @test _mnr_same(_mnr_gradient(ri), _mnr_gradient(rn))
         end
     end
 
@@ -250,36 +257,20 @@ _mnr_same(a, b) = length(a) == length(b) && all(a[k] === b[k] for k in eachindex
             [7.5, _mnr_nested(N; jlo = 3, jhi = N - 2, ilo = 2), rank0]
         )
         gap = _mnr_ma([[(1, 8)], [(15, N)]], [_mnr_nested(N; ihi = 8), 2.0])
-        for rhs in (overlap, gap)
+        o, g = map((overlap, gap)) do rhs
             interp, _ = _mnr_du(_mnr_doc(N, rhs), ics; compiler = :interpreter)
-            nat, tally = _mnr_du(_mnr_doc(N, rhs), ics; compiler = :native)
+            built, tally = _mnr_build(_mnr_doc(N, rhs), ics; compiler = :native)
+            nat = _mnr_rates(built)
             @test _mnr_same(nat, interp)
             @test get(tally, :percell_acc, 0) == 0
+            (; nat, built.report)
         end
-        g, _ = _mnr_du(_mnr_doc(N, gap), ics; compiler = :native)
-        @test all(iszero, g[9:14]) && all(==(2.0), g[15:N])
-        o, _ = _mnr_du(_mnr_doc(N, overlap), ics; compiler = :native)
-        @test o[1] == 7.5 && o[12] == foldl(+, (_mnr_u(j) for j in 1:N))
-    end
+        @test all(iszero, g.nat[9:14]) && all(==(2.0), g.nat[15:N])
+        @test o.nat[1] == 7.5 && o.nat[12] == foldl(+, (_mnr_u(j) for j in 1:N))
 
-    # Each region's piece is filed under the equation it came from, with what
-    # that equation collected before it was split.
-    @testset "the report names the equation the regions came from" begin
-        N = 24
-        rhs = _mnr_ma(
-            [[(1, 3)], [(2, N)], [(12, 12)]],
-            [
-                7.5, _mnr_nested(N; jlo = 3, jhi = N - 2, ilo = 2),
-                _mnr_faq(
-                    String[], Dict{String, Any}("j" => Any[1, N]),
-                    _mnr_idx("u", "j"); reduce = "+"
-                ),
-            ]
-        )
-        rep = _MNR.Internal.build(
-            _mnr_doc(N, rhs); initial_conditions = _mnr_ics(N), compiler = :native
-        ).report
-        rows = [r for r in rep.compiler_report.rules if occursin("D(M.J)", r.rule)]
+        # The report files each region's piece under the equation it came from,
+        # with what that equation collected before it was split.
+        rows = [r for r in o.report.compiler_report.rules if occursin("D(M.J)", r.rule)]
         # Later regions win: 1 (region 1), 2..3, 4..11 and 13..24 (region 2,
         # which do not tile a box), 12 (region 3).
         @test length(rows) == 5
@@ -312,9 +303,7 @@ _mnr_same(a, b) = length(a) == length(b) && all(a[k] === b[k] for k in eachindex
         N = 20
         ics = _mnr_ics(N; u = k -> 0.25 * k + 0.5)
         grads = map((:interpreter, :native)) do c
-            (f!, u0, p, _, vm), _ = _mnr_build(_mnr_doc(N, two_regions(N)), ics; compiler = c)
-            g(u) = (d = similar(u, eltype(u)); f!(d, u, p, 0.0); d[vm["M.J[3]"]])
-            ForwardDiff.gradient(g, u0)
+            _mnr_gradient(first(_mnr_build(_mnr_doc(N, two_regions(N)), ics; compiler = c)))
         end
         @test _mnr_same(grads[1], grads[2])
     end

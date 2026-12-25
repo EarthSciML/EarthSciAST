@@ -30,8 +30,7 @@
 #     nest's table-driven form.
 
 using Test
-using ForwardDiff
-include("testutils.jl")
+include("dual_helpers.jl")
 include("zero_alloc_harness.jl")
 
 const _AC_ESS = EarthSciAST
@@ -341,7 +340,7 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
         NS, NR = 12, 6
         (f!, u0, p, _, vm), _ = _ac_build(_ac_doc(NS, NR), _ac_ics(NS, NR))
         g(u) = (d = similar(u, eltype(u)); f!(d, u, p, 0.0); d[vm["R.conc[3]"]])
-        J = ForwardDiff.gradient(g, u0)
+        J = dual_gradient(g, u0)
         @test all(J[vm["R.E[$s]"]] == _ac_sr(s, 3) for s in 1:NS)
     end
 
@@ -444,8 +443,8 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
         gn(u) = (d = similar(u, eltype(u)); fn!(d, u, pn, 0.0); d[vn["R.conc[2]"]])
         gi(u) = (d = similar(u, eltype(u)); fi!(d, u, pi_, 0.0); d[vi["R.conc[2]"]])
         @test isequal(gn(un), gi(ui))
-        Jn = ForwardDiff.gradient(gn, un)
-        Ji = ForwardDiff.gradient(gi, ui)
+        Jn = dual_gradient(gn, un)
+        Ji = dual_gradient(gi, ui)
         @test all(signbit(Jn[vn["R.E[$s]"]]) for s in 1:NS)
         @test all(isequal(Jn[vn["R.E[$s]"]], Ji[vi["R.E[$s]"]]) for s in 1:NS)
     end

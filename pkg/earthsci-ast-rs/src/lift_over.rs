@@ -96,6 +96,9 @@ struct Table<'a> {
     vars: HashMap<String, VarInfo>,
     shapes: HashMap<String, Vec<String>>,
     index_sets: &'a Map<String, Value>,
+    /// Each lift axis with its size as a `makearray` bound, in `lift_over`
+    /// order; `None` where an axis has none.
+    lift_sizes: Option<Vec<(String, Value)>>,
 }
 
 impl Table<'_> {
@@ -540,7 +543,16 @@ impl Cell<'_> {
                     }
                     "transpose" | "concat" => self.array_rank(args.first()?, bound),
                     "reshape" => o.get("shape").and_then(Value::as_array).map(Vec::len),
-                    "const" | "D" | "ic" | "Pre" | "apply_operator" => None,
+                    "const" => {
+                        let mut value = o.get("value")?;
+                        let mut rank = 0;
+                        while let Some(items) = value.as_array() {
+                            rank += 1;
+                            value = items.first()?;
+                        }
+                        (rank > 0).then_some(rank)
+                    }
+                    "D" | "ic" | "Pre" | "apply_operator" => None,
                     _ => args.iter().filter_map(|a| self.array_rank(a, bound)).max(),
                 }
             }
@@ -881,6 +893,18 @@ impl Cell<'_> {
         if op_of(base) != Some("makearray") || !self.reads_component(base, bound) {
             return Ok(None);
         }
+        self.place_values(o, subs, bound, false)
+    }
+
+    /// [`Cell::place_region_values`] of a `makearray`. Without `always`,
+    /// `None` where every value is one number per cell as it stands.
+    fn place_values(
+        &self,
+        o: &Map<String, Value>,
+        subs: &[Value],
+        bound: &HashSet<String>,
+        always: bool,
+    ) -> Result<Option<Value>, DiagnosticError> {
         let regions = o.get("regions").and_then(Value::as_array);
         let values = o.get("values").and_then(Value::as_array);
         let (Some(regions), Some(values)) = (regions, values) else {
@@ -912,7 +936,7 @@ impl Cell<'_> {
                 placed.push((bounds, Some(value)));
             }
         }
-        if !project && placed.iter().all(|(_, value)| value.is_some()) {
+        if !always && !project && placed.iter().all(|(_, value)| value.is_some()) {
             return Ok(None);
         }
         let mut values = Vec::with_capacity(placed.len());
@@ -952,15 +976,7 @@ impl Cell<'_> {
                         bound,
                     )?
                 } else {
-                    let singleton: Vec<_> = bounds.iter().map(|(lo, hi)| lo == hi).collect();
-                    let covered = crate::types::region_value_cover(rank, &singleton)
-                        .map_err(|why| self.fail(why))?;
-                    let relative = coordinates
-                        .into_iter()
-                        .zip(&bounds)
-                        .zip(covered)
-                        .filter(|(_, covered)| *covered)
-                        .map(|((coordinate, &(lo, _)), _)| add_offset(coordinate, 1 - lo));
+                    let relative = self.relative_coordinates(rank, coordinates, &bounds)?;
                     self.rewrite(&index_of(value.clone(), relative), bound)?
                 }
             } else {
@@ -1135,6 +1151,26 @@ impl Cell<'_> {
         add_offset(coordinate, 1 - start)
     }
 
+    /// How many positions one of the result's own loops runs over, where the
+    /// document says.
+    fn extent(&self, symbol: &str) -> Option<i64> {
+        let size = |axis: &str| self.table.index_sets.get(axis)?.get("size")?.as_i64();
+        let range = (self.output_faq)
+            .and_then(|faq| faq.get("ranges"))
+            .and_then(|ranges| ranges.get(symbol));
+        match range.and_then(Value::as_array).map(Vec::as_slice) {
+            Some([lo, hi]) => Some(hi.as_i64()? - lo.as_i64()? + 1),
+            Some([lo, step, hi]) => {
+                let step = step.as_i64().filter(|&s| s != 0)?;
+                Some((hi.as_i64()? - lo.as_i64()?) / step + 1)
+            }
+            _ => match range.and_then(|r| r.get("from")).and_then(Value::as_str) {
+                Some(axis) => size(axis),
+                None => size(self.at.iter().find(|(_, read)| *read == symbol)?.0),
+            },
+        }
+    }
+
     fn inline_coordinate(
         &self,
         faq: &Map<String, Value>,
@@ -1165,32 +1201,28 @@ impl Cell<'_> {
 
     /// A `makearray` nested inside an expression, read at the cell. It is
     /// anonymous, so it is read positionally at the result's own loops (its
-    /// rank must be the result's rank). The element at the cell is the value of
-    /// the LAST region that contains it (§4.3.2's overwrite rule), written as a
-    /// chain of `ifelse` on region membership, each region's value read at the
-    /// cell: a number as is; an array-valued `faq` gathered with each output
-    /// loop at the cell's position within the region (so a value whose own
-    /// range is offset from its region is read at the right element); any other
-    /// value as a scalar broadcast across its region. An element no region
-    /// covers is 0.
+    /// rank must be the result's rank), and it stays one array: the cell's
+    /// element is `index(makearray(R, V), s…)`, so neither the document nor
+    /// the work at a cell grows with the number of regions a cell is not in.
+    /// The array itself is lifted: each region gains the lift axes in front
+    /// and each value its loops over them ([`Cell::lift_region_value`]). It
+    /// then reads no enclosing loop, and is evaluated once, region by region.
+    ///
+    /// * One that reads nothing of the component is the same array in every
+    ///   lifted cell and is read as it stands.
+    /// * A value that reads an enclosing loop, or a lift axis without a size,
+    ///   leaves no array to evaluate ahead of the cell. The `makearray` then
+    ///   keeps its own regions, each value being its element at the cell
+    ///   ([`Cell::place_region_values`]).
     fn rewrite_nested_makearray(
         &self,
         o: &Map<String, Value>,
         bound: &HashSet<String>,
     ) -> Result<Value, DiagnosticError> {
-        let regions = o
-            .get("regions")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let values = o
-            .get("values")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let list = |k: &str| o.get(k).and_then(Value::as_array).map_or(&[][..], |a| a);
         let rank = self.own.len();
-        let mut boxes = Vec::with_capacity(regions.len());
-        for (region, value) in regions.iter().zip(&values) {
+        let mut filled = Vec::with_capacity(list("regions").len());
+        for (region, value) in list("regions").iter().zip(list("values")) {
             let dims = region.as_array().map(Vec::as_slice).unwrap_or_default();
             if dims.len() != rank {
                 return Err(self.fail(format!(
@@ -1217,8 +1249,27 @@ impl Cell<'_> {
             // An empty region holds no element and its value is never read
             // (§4.3.2).
             if !crate::types::region_is_empty(bounds.iter().map(|&(lo, hi)| [lo, hi])) {
-                boxes.push((bounds, value));
+                filled.push((bounds, value));
             }
+        }
+        let Some((_, last)) = filled.last() else {
+            return Ok(json!(0.0));
+        };
+        if rank == 0 {
+            return self.rewrite(last, bound);
+        }
+        // An element no region covers is 0. An array that ends before the
+        // result does gets a first region of zeros over all of it, so that no
+        // cell reads past its end.
+        let zero = json!(0.0);
+        let whole: Option<Vec<(i64, i64)>> = (self.own.iter())
+            .map(|l| Some((1, self.extent(l)?)))
+            .collect();
+        if let Some(whole) = whole
+            && (whole.iter().enumerate())
+                .any(|(d, &(_, n))| filled.iter().all(|(bounds, _)| bounds[d].1 < n))
+        {
+            filled.insert(0, (whole, &zero));
         }
         // Positions are absolute (§4.3.2): the cell's position is its
         // coordinate.
@@ -1227,32 +1278,127 @@ impl Cell<'_> {
             .iter()
             .map(|loop_name| self.position(loop_name))
             .collect();
-        let mut acc = json!(0.0);
-        for &(ref bounds, v) in &boxes {
-            let mut test: Option<Value> = None;
-            for (l, (lo, hi)) in coordinates.iter().zip(bounds) {
-                let inside = json!({"op": "and", "args": [
-                    {"op": ">=", "args": [l, lo]},
-                    {"op": "<=", "args": [l, hi]},
-                ]});
-                test = Some(match test {
-                    None => inside,
-                    Some(t) => json!({"op": "and", "args": [t, inside]}),
-                });
-            }
-            let val = match v {
-                Value::Number(_) => v.clone(),
-                Value::Object(vo) if faq_rank(vo) > 0 => {
-                    self.gather_region_faq(vo, &coordinates, bounds, bound)?
-                }
-                _ => self.rewrite(v, bound)?,
-            };
-            acc = match test {
-                None => val,
-                Some(t) => json!({"op": "ifelse", "args": [t, val, acc]}),
-            };
+        let regions = |lift: &[Value]| -> Vec<Value> {
+            let pair = |&(lo, hi): &(i64, i64)| json!([lo, hi]);
+            (filled.iter())
+                .map(|(b, _)| lift.iter().cloned().chain(b.iter().map(pair)).collect())
+                .collect()
+        };
+        let mut out = o.clone();
+        out.insert("regions".to_string(), Value::Array(regions(&[])));
+        out.insert(
+            "values".to_string(),
+            filled.iter().map(|(_, v)| (*v).clone()).collect(),
+        );
+        let enclosing: HashMap<String, Value> = (bound.iter().chain(self.own))
+            .map(|s| (s.clone(), Value::Null))
+            .collect();
+        let closed = (filled.iter()).all(|(_, v)| subst_syms(v, &enclosing) == **v);
+        if closed && !(filled.iter()).any(|(_, v)| self.reads_component(v, &HashSet::new())) {
+            return Ok(index_of(Value::Object(out), coordinates));
         }
-        Ok(acc)
+        let Some(sizes) = self.table.lift_sizes.as_ref().filter(|_| closed) else {
+            let placed = (self.place_values(&out, &coordinates, bound, true)?)
+                .expect("folded regions of the result's rank");
+            return Ok(index_of(placed, coordinates));
+        };
+        let lift: Vec<Value> = sizes.iter().map(|(_, n)| json!([1, n])).collect();
+        out.insert("regions".to_string(), Value::Array(regions(&lift)));
+        let mut used = bound.clone();
+        for (_, v) in &filled {
+            names_in(v, &mut used);
+        }
+        used.extend(self.own.iter().chain(self.q).cloned());
+        let loops = fresh_loops(&used, rank);
+        let values = (filled.iter())
+            .map(|(bounds, v)| self.lift_region_value(v, bounds, sizes, &loops))
+            .collect::<Result<_, _>>()?;
+        out.insert("values".to_string(), Value::Array(values));
+        Ok(index_of(
+            Value::Object(out),
+            self.qs().chain(coordinates).collect::<Vec<_>>(),
+        ))
+    }
+
+    /// The value `v` of a region `bounds`, which reads no enclosing loop, over
+    /// the lift axes and the region: a number as is; otherwise a `faq` over
+    /// both whose body is `v` read at the cell. An array value is read at its
+    /// element there, placed by §4.3.2's rule, and any other value is one
+    /// number per lifted cell, the same across the region. The `faq` binds the
+    /// lift loops' own names again, which hides the enclosing ones (§9.6.10).
+    fn lift_region_value(
+        &self,
+        v: &Value,
+        bounds: &[(i64, i64)],
+        sizes: &[(String, Value)],
+        loops: &[String],
+    ) -> Result<Value, DiagnosticError> {
+        if v.is_number() {
+            return Ok(v.clone());
+        }
+        let mut at = HashMap::new();
+        // The loops that stay within an axis of the component, which spares a
+        // read there its bounds test.
+        let mut within = Map::new();
+        for ((l, own), &(lo, hi)) in loops.iter().zip(self.own).zip(bounds) {
+            for (axis, _) in self.at.iter().filter(|(_, read)| *read == own) {
+                at.insert(axis.clone(), l.clone());
+                let size = self.table.index_sets.get(axis).and_then(|d| d.get("size"));
+                if lo == 1 && size.and_then(Value::as_i64).is_some_and(|n| hi <= n) {
+                    within.insert(l.clone(), from_range(axis));
+                }
+            }
+        }
+        let within = Map::from_iter([("ranges".to_string(), Value::Object(within))]);
+        let cell = Cell {
+            at: &at,
+            own: loops,
+            output_faq: Some(&within),
+            equation: None,
+            ..*self
+        };
+        let bound: HashSet<String> = loops.iter().cloned().collect();
+        let coordinates: Vec<Value> = loops.iter().map(|l| json!(l)).collect();
+        let body = match (v.as_object(), cell.array_rank(v, &bound)) {
+            (Some(faq), Some(_)) if faq_rank(faq) > 0 => {
+                cell.gather_region_faq(faq, &coordinates, bounds, &bound)?
+            }
+            (_, Some(rank)) => {
+                let relative = cell.relative_coordinates(rank, coordinates, bounds)?;
+                cell.rewrite(&index_of(v.clone(), relative), &bound)?
+            }
+            _ => cell.rewrite(v, &bound)?,
+        };
+        let mut ranges = Map::new();
+        for (l, (axis, _)) in self.q.iter().zip(sizes) {
+            ranges.insert(l.clone(), from_range(axis));
+        }
+        for (l, &(lo, hi)) in loops.iter().zip(bounds) {
+            ranges.insert(l.clone(), json!([lo, hi]));
+        }
+        let outputs: Vec<&String> = self.q.iter().chain(loops).collect();
+        Ok(json!({"op": "faq", "args": [], "output_idx": outputs, "ranges": ranges, "expr": body}))
+    }
+
+    /// The subscripts of an array value of rank `rank` at `coordinates` in the
+    /// region `bounds` it fills: 1-based from the region's start, on the axes
+    /// it covers (§4.3.2).
+    fn relative_coordinates(
+        &self,
+        rank: usize,
+        coordinates: Vec<Value>,
+        bounds: &[(i64, i64)],
+    ) -> Result<Vec<Value>, DiagnosticError> {
+        let singleton: Vec<_> = bounds.iter().map(|(lo, hi)| lo == hi).collect();
+        let covered =
+            crate::types::region_value_cover(rank, &singleton).map_err(|why| self.fail(why))?;
+        Ok(coordinates
+            .into_iter()
+            .zip(bounds)
+            .zip(covered)
+            .filter(|(_, covered)| *covered)
+            .map(|((coordinate, &(lo, _)), _)| add_offset(coordinate, 1 - lo))
+            .collect())
     }
 
     /// An array-valued `faq` filling a nested `makearray` region whose first
@@ -1551,6 +1697,14 @@ fn axis_size(host: &LiftHost<'_>, axis: &str) -> Option<Value> {
         .cloned()
 }
 
+/// The last position along a lift axis: its size, or its count of members.
+fn positions(host: &LiftHost<'_>, axis: &str) -> Option<Value> {
+    axis_size(host, axis).or_else(|| {
+        let members = host.index_sets.get(axis)?.get("members")?.as_array()?;
+        Some(json!(members.len()))
+    })
+}
+
 fn axis_size_int(host: &LiftHost<'_>, axis: &str) -> Option<i64> {
     axis_size(host, axis)?.as_i64()
 }
@@ -1608,6 +1762,10 @@ pub(crate) fn apply_mount_lift_over(
             .collect(),
         vars,
         index_sets: leaf_index_sets,
+        lift_sizes: axes
+            .iter()
+            .map(|a| Some((a.clone(), positions(host, a)?)))
+            .collect(),
     };
     infer_shapes(component, &mut table);
     // A variable with no declared shape and no array-valued definition is a
@@ -1832,6 +1990,7 @@ pub(crate) fn document_shapes(
         shapes,
         vars,
         index_sets: &Map::new(),
+        lift_sizes: None,
     };
     infer_shapes(&root, &mut table);
     let names: Vec<String> = table.vars.keys().cloned().collect();

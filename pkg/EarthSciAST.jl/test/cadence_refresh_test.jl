@@ -21,11 +21,10 @@
 # columns cheap); `notify_forcing_refresh!` documents this.
 using Test
 using EarthSciAST
-using ForwardDiff
 using DiffEqCallbacks            # loads EarthSciASTCallbacksExt
 using SciMLBase
 import OrdinaryDiffEqRosenbrock as ODERos
-include("testutils.jl")
+include("dual_helpers.jl")
 include("threaded_checks.jl")
 const ESM = EarthSciAST
 
@@ -94,7 +93,7 @@ function _cr_refresh_sequence(N)
     fn!, u0, p = nat.f!, nat.u0, nat.p
     fr! = ref.f!
     du, dr = similar(u0), similar(u0)
-    jac(f!, pp, t) = ForwardDiff.jacobian((d, uu) -> f!(d, uu, pp, t), similar(u0), u0)
+    jac(f!, pp, t) = rhs_jacobian(f!, u0, pp, t)
     function agree(pp, t)
         fn!(du, u0, pp, t)
         fr!(dr, u0, pp, t)
@@ -171,10 +170,7 @@ else
                 param_arrays = Dict("F" => G)
             )
             # The Jacobian reads the buffer only through the memoized `w`.
-            call(b) = ForwardDiff.jacobian(
-                (d, uu) -> b.f!(d, uu, b.p, 0.5),
-                similar(b.u0), b.u0
-            )
+            call(b) = rhs_jacobian(b.f!, b.u0, b.p, 0.5)
             d0 = call(bF)
             @test call(bF2) == d0 && call(bG) == d0
             F .*= 2.0

@@ -247,7 +247,7 @@ end
         eq = ESM.Equation(_D("x"), _op("*", _op("-", _v("k")), _v("x")))
         model = ESM.Model(vars, [eq])
         f!, u0, p, _tspan, var_map = EarthSciAST.Internal.build(model)
-        prob = OrdinaryDiffEqTsit5.ODEProblem(f!, u0, (0.0, 10.0), p)
+        prob = OrdinaryDiffEqTsit5.ODEProblem(UntypedRhs(f!, p), u0, (0.0, 10.0))
         sol = OrdinaryDiffEqTsit5.solve(
             prob, OrdinaryDiffEqTsit5.Tsit5();
             reltol = 1.0e-8, abstol = 1.0e-10
@@ -315,7 +315,7 @@ end
         model = ESM.Model(vars, eqs)
         f!, u0, p, _tspan, var_map = EarthSciAST.Internal.build(model)
         # Diffusion time ~ L² / α = 1 / 0.5 = 2. Integrate to t = 5.
-        prob = OrdinaryDiffEqTsit5.ODEProblem(f!, u0, (0.0, 5.0), p)
+        prob = OrdinaryDiffEqTsit5.ODEProblem(UntypedRhs(f!, p), u0, (0.0, 5.0))
         sol = OrdinaryDiffEqTsit5.solve(
             prob, OrdinaryDiffEqTsit5.Tsit5();
             reltol = 1.0e-8, abstol = 1.0e-10
@@ -356,7 +356,7 @@ end
             ),
         )
         f!, u0, p, _tspan, var_map = EarthSciAST.Internal.build(esm)
-        prob = OrdinaryDiffEqTsit5.ODEProblem(f!, u0, (0.0, 10.0), p)
+        prob = OrdinaryDiffEqTsit5.ODEProblem(UntypedRhs(f!, p), u0, (0.0, 10.0))
         sol = OrdinaryDiffEqTsit5.solve(
             prob, OrdinaryDiffEqTsit5.Tsit5();
             reltol = 1.0e-8, abstol = 1.0e-10
@@ -413,7 +413,7 @@ end
         # (avoids Tsit5's auto-step-size from inflating or shrinking
         # the "100 steps" count).
         tspan_adv = (0.0, 100 * min(dx / vx, dy / vy))
-        prob = OrdinaryDiffEqTsit5.ODEProblem(f!, u0, tspan_adv, p)
+        prob = OrdinaryDiffEqTsit5.ODEProblem(UntypedRhs(f!, p), u0, tspan_adv)
         integrator = OrdinaryDiffEqTsit5.init(
             prob, OrdinaryDiffEqTsit5.Tsit5();
             reltol = 1.0e-4, abstol = 1.0e-6, save_everystep = false
