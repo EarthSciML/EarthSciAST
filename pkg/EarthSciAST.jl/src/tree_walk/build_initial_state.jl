@@ -743,6 +743,7 @@ function _seed_faq_init_u0!(
     # The parameter values by position (`cs.param_index`): the seeds run once, so
     # they do not compile the walker or a fill for this model's names.
     pp = isnothing(p) ? Float64[] : Float64[v for v in values(p)]
+    may_override = nothing
     for eq in init_equations
         cs = eq in ic_seeds ? ic_scope : state_cs
         eq.lhs isa VarExpr || continue
@@ -784,7 +785,9 @@ function _seed_faq_init_u0!(
         end
         range_iters = [collect(_expand_int_range(ranges_dict[n])) for n in idx_names]
         todo = Tuple{Any, Int}[]
-        may_override = _ics_may_name_cells(initial_conditions)
+        if may_override === nothing
+            may_override = _ics_may_name_cells(initial_conditions)
+        end
         # A whole-variable key sets every cell, so the explicit value wins there too.
         haskey(initial_conditions, var_name) && continue
         cell = Vector{Int}(undef, length(idx_names))

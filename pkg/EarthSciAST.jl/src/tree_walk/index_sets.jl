@@ -41,7 +41,12 @@ function _ragged_factor_scope(index_sets::AbstractDict, variables::AbstractDict)
                 factor_scope[fname] = fname
                 continue
             end
-            cands = String[n for n in _key_names(variables) if endswith(n, "." * fname)]
+            suffix = "." * fname
+            cands = String[]
+            for (key, _) in pairs(variables)
+                name = string(key)
+                endswith(name, suffix) && push!(cands, name)
+            end
             isempty(cands) && continue
             mindepth = minimum(count(==('.'), c) for c in cands)
             best = String[c for c in cands if count(==('.'), c) == mindepth]
