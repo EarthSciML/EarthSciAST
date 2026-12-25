@@ -1,0 +1,79 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_exempts_explicit_derivative",
+    "description": "`Loss` writes `D(Chem.O3)` and reaction R1 consumes O3. One `operator_compose` entry names both `Loss` and `Chem`, so it sums the two right-hand sides and there is no conflict (esm-libraries-spec §4.7.5, \"Conflict detection\"). tests/invalid/conflicting_derivative_separate_composes.esm is the same document with no such entry."
+  },
+  "models": {
+    "Loss": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.O3"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "Chem.O3"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "O3": {
+          "units": "mol/mol",
+          "default": 4e-08
+        }
+      },
+      "parameters": {
+        "j": {
+          "units": "1/s",
+          "default": 0.01
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "O3",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": "j"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Loss",
+        "Chem"
+      ]
+    }
+  ]
+}

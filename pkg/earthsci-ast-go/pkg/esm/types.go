@@ -90,6 +90,11 @@ type ExprNode struct {
 	// ("const" / "temporal" / …): the author's assertion about how often the
 	// subtree's value may change. Carried so it round-trips.
 	ExpectCadence *string `json:"expect_cadence,omitempty"`
+
+	// origin is load provenance, set on the root of an expansion of a template
+	// reference: the elementwise lift (esm-spec §9.6.11) applies to nothing else.
+	// See template_origin.go.
+	origin *templateOrigin
 }
 
 // Expression represents the union type: number | string | ExprNode
@@ -1375,6 +1380,9 @@ type ESMFile struct {
 	// cannot be merged from a document that has already thrown its inputs
 	// away.
 	componentTemplates map[string]*orderedMap
+	// templateOrigins holds the load provenance of the inline subsystems'
+	// nodes (template_origin.go).
+	templateOrigins markedMaps
 	// authoredTemplateRHS holds, keyed by equation pointer
 	// ("/models/<M>/equations/<i>", subsystems included), the right-hand side
 	// AS AUTHORED of every equation that applied an expression template, taken

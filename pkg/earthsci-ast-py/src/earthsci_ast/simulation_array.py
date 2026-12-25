@@ -1576,6 +1576,7 @@ def _build_numpy_rhs(
         refreshable_inputs=refreshable_inputs,
         const_array_boundaries=const_array_boundaries,
     )
+    flat = prepared.flat
     shapes = prepared.shapes
     state_names = prepared.state_names
     state_layout = prepared.state_layout

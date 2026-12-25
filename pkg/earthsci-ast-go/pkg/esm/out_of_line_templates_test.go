@@ -40,7 +40,8 @@ func TestExpansionMemoRetainsInstantiatedKeys(t *testing.T) {
 	left["bindings"] = map[string]any{"y": "east"}
 	right["bindings"] = map[string]any{"y": "west"}
 	memo := expandMemo{}
-	got, _, err := expandAllShared([]any{left, right}, templates, "test", memo)
+	e := expander{named: templates, scope: "test", memo: memo}
+	got, _, err := e.expand([]any{left, right})
 	if err != nil {
 		t.Fatal(err)
 	}

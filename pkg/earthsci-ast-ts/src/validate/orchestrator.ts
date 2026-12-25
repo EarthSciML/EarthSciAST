@@ -87,6 +87,7 @@ import {
   validateSubsystemRefs,
   validateCouplingIntegrity,
   validateCircularReferences,
+  validateConflictingDerivatives,
   validateDataSourceReferences,
   validateRecordsPerSample,
   validateDataSourceExpressions,
@@ -404,6 +405,10 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
 
   // Validate coupling integrity
   errors.push(...validateCouplingIntegrity(esmFile))
+
+  // A species a model equation and a reaction both determine
+  // (esm-libraries-spec §4.7.5).
+  errors.push(...validateConflictingDerivatives(esmFile))
 
   // Check for circular cross-model references
   errors.push(...validateCircularReferences(esmFile))

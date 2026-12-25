@@ -23,6 +23,7 @@ import { canonicalizeDocument } from './canonicalize.js'
 import { isIntLit, isNumericLiteral } from './numeric-literal.js'
 import { loadString, type LoadOptions } from './parse.js'
 import { EsmMachineryError } from './lower-expression-templates.js'
+import { resolveSubsystemRefsSync } from './ref-loading.js'
 import type { EsmFile } from './types.js'
 
 const INT64_BOUND = 2 ** 63
@@ -113,6 +114,14 @@ export function loadFixtureFile(absPath: string, options?: LoadOptions): EsmFile
     basePath: path.dirname(absPath),
     ...options,
   })
+}
+
+/** {@link loadFixture} by `tests/`-relative path, with its `{ref}` mounts resolved. */
+export function loadMountedFixture(relative: string): EsmFile {
+  const absPath = fixturesDir(...relative.split('/'))
+  const file = loadFixtureFile(absPath)
+  resolveSubsystemRefsSync(file, path.dirname(absPath))
+  return file
 }
 
 /** Options for {@link errCode} / {@link errCodeAsync}. */

@@ -36,8 +36,7 @@
 #     entry off the permutation turns from the reference's -0.0 into +0.0.
 using Test
 using EarthSciAST
-using ForwardDiff
-include("testutils.jl")
+include("dual_helpers.jl")
 
 const _NPF = EarthSciAST
 const _NPF_DIR = joinpath(TESTUTILS_REPO_ROOT, "tests", "fixtures", "native_probes")
@@ -69,6 +68,8 @@ function _npf_du(prob, u)
     return du
 end
 
+_npf_jacobian(prob, u) = rhs_jacobian(prob.f!, u, prob.p, 0.4)
+
 function _npf_agree(path; kw...)
     file = _NPF.load_path(path)
     pn, tally = _npf_build(file, :native; kw...)
@@ -77,8 +78,7 @@ function _npf_agree(path; kw...)
     ui = _npf_relayout(un, pn, pi_)
     dn, di = _npf_du(pn, un), _npf_du(pi_, ui)
     same = all(dn[pn.var_map[k]] === di[j] for (k, j) in pi_.var_map)
-    Jn = ForwardDiff.jacobian((d, u) -> pn.f!(d, u, pn.p, 0.4), similar(un), un)
-    Ji = ForwardDiff.jacobian((d, u) -> pi_.f!(d, u, pi_.p, 0.4), similar(ui), ui)
+    Jn, Ji = _npf_jacobian(pn, un), _npf_jacobian(pi_, ui)
     jsame = all(
         isequal(Jn[pn.var_map[a], pn.var_map[b]], Ji[ia, ib])
             for (a, ia) in pi_.var_map for (b, ib) in pi_.var_map

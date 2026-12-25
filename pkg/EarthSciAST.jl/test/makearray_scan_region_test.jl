@@ -16,10 +16,9 @@
 # catastrophic magnitude (a reassociated fold would not reproduce them), and it
 # allocates nothing on a steady call.
 using Test
-include("testutils.jl")
+include("dual_helpers.jl")
 
 using EarthSciAST
-using ForwardDiff
 const ESM_MSR = EarthSciAST
 
 _msr_val(k) = (1.0 - 2.0 * (k % 2)) * 10.0^(((k * 7) % 17) - 8)
@@ -323,7 +322,7 @@ end
             ref = ESM_MSR.Internal.build(m; index_sets = is, compiler = :interpreter)
             u = Float64[_msr_val(k) for k in eachindex(nat.u0)]
             seed = Float64[isodd(k) ? 1.0 : -0.5 for k in eachindex(u)]
-            jd(f, p) = ForwardDiff.derivative(
+            jd(f, p) = dual_derivative(
                 x -> (du = zeros(typeof(x), length(u)); f(du, u .+ x .* seed, p, 0.0); du), 0.0
             )
             @test reinterpret(UInt64, jd(nat.f!, nat.p)) == reinterpret(UInt64, jd(ref.f!, ref.p))
