@@ -51,7 +51,7 @@ _row(t::FileTime) = join(
     start() -> Vector{FileTime}
 
 Turn on compile timing, write the table's header if a table is asked for, and
-return the empty record `timed!` appends to.
+return the empty record `record!` appends to.
 """
 function start()
     Base.cumulative_compile_timing(true)
@@ -72,11 +72,11 @@ function _counts(ts)
 end
 
 """
-    timed!(run, times, group, file, class)
+    measure(run, group, file, class) -> (testset, FileTime)
 
-Call `run()`, which returns the file's finished test set, and record its cost.
+Call `run()`, which returns the file's finished test set, and measure its cost.
 """
-function timed!(run, times::Vector{FileTime}, group::Symbol, file::String, class::Symbol)
+function measure(run, group::Symbol, file::String, class::Symbol)
     compile0 = Base.cumulative_compile_time_ns()
     gc0 = Base.gc_num()
     t0 = time_ns()
@@ -84,10 +84,25 @@ function timed!(run, times::Vector{FileTime}, group::Symbol, file::String, class
     wall = (time_ns() - t0) / 1.0e9
     compile, recompile = (Base.cumulative_compile_time_ns() .- compile0) ./ 1.0e9
     gc = Base.GC_Diff(Base.gc_num(), gc0).total_time / 1.0e9
-    t = FileTime(group, file, class, wall, compile, recompile, gc, _counts(ts))
+    return ts, FileTime(group, file, class, wall, compile, recompile, gc, _counts(ts))
+end
+
+"The cost of the threaded child, of which only the wall time is known."
+threaded_time(wall, passed::Bool) =
+    FileTime(:threaded, "threaded_checks.jl", :private, wall, 0, 0, 0, (passed, !passed, 0, 0))
+
+"Add a file's cost to the record, and to the table if one is asked for."
+function record!(times::Vector{FileTime}, t::FileTime)
     push!(times, t)
     path = get(ENV, "ESM_TEST_TIMES", "")
     isempty(path) || open(io -> println(io, _row(t)), path, "a")
+    return times
+end
+
+"`measure` and `record!` in one."
+function timed!(run, times::Vector{FileTime}, group::Symbol, file::String, class::Symbol)
+    ts, t = measure(run, group, file, class)
+    record!(times, t)
     return ts
 end
 
