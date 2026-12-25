@@ -305,6 +305,66 @@
     ]
    },
    "named_exclusions": []
+  },
+  {
+   "id": "literal_argument_definition",
+   "path": "refused/literal_argument_definition.esm",
+   "model": "DefinitionLiteralArgument",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "The right-hand side of a definition that applies a definition reading its parameter as a value to a literal array, which has no index sets (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "array-level",
+    "issue-1184"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "literal_argument_tendency",
+   "path": "refused/literal_argument_tendency.esm",
+   "model": "TendencyLiteralArgument",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "The right-hand side of a time derivative that applies a definition reading its parameter as a value to a literal array, which has no index sets (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "array-level",
+    "issue-1184"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
   }
  ]
 }
