@@ -56,7 +56,7 @@ from ..array_program.nodes import (
     WriteBlock,
     operands,
 )
-from ..array_program.targets import LaneTarget, TileTarget, WholeDomain
+from ..array_program.targets import LaneTarget, TileTarget
 from ..array_program.verify import box_shape
 from .emit_gather import (
     emit_gather,
@@ -132,7 +132,7 @@ class Fragment:
     def __init__(self, program: ArrayProgram, options: EmitOptions) -> None:
         kind = program.outputs[0].kind if program.outputs else "derivative"
         self._by_name = kind in ("observed", "kernel")
-        if not self._by_name and not isinstance(program.target, WholeDomain):
+        if not self._by_name and isinstance(program.target, LaneTarget):
             raise ProgramError(f"no JAX code for {kind} outputs on {program.target}")
         self.program = program
         self.options = options
