@@ -3415,6 +3415,17 @@
     "structural_errors": [],
     "is_valid": false
   },
+  "semiring_identity_authored.esm": {
+    "schema_errors": [
+      {
+        "path": "/models/BadSemiring/equations/0/rhs",
+        "message": "Additional property 'identity' is not allowed",
+        "keyword": "additionalProperties"
+      }
+    ],
+    "structural_errors": [],
+    "is_valid": false
+  },
   "fractional_stoichiometry_zero.esm": {
     "schema_errors": [
       {
