@@ -272,7 +272,7 @@ end
 
 The refusal of an `output_idx` that names a symbol twice
 (`repeated_output_index`, esm-spec §4.3.1), or of a definition, a `D(u)`
-right-hand side or an explicit initial condition that does not cover the
+right-hand side or a solved initial condition that does not cover the
 declared shape (`array_shape_mismatch`, §6.3, §11.4.3).
 """
 function _shape_cover_refusal(flat::FlattenedSystem)
@@ -366,10 +366,10 @@ function _check_declared_shape_cover!(
     size(s) = _load_time_extent(file, s)
     for (i, eq) in enumerate(model.equations)
         role = _ic_role(eq)
-        initial = role.kind === :explicit
+        initial = role.kind !== :dynamics
         name = initial ? role.target : _equation_target(eq.lhs)
         var = name === nothing ? nothing : get(model.variables, name, nothing)
-        (var === nothing || role.kind === :system) && continue
+        var === nothing && continue
         rhs = initial ? role.oriented.rhs : eq.rhs
         m = _shape_cover_mismatch(rhs, var.shape, initial, size, nothing)
         m === nothing && continue

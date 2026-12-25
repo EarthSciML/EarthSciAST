@@ -3978,7 +3978,7 @@ fn validate_array_broadcast_shapes(
     // check. esm 1.0.0 leaves nothing array-shaped on the variable itself.
 }
 
-/// Refuse a definition, a `D(u)` right-hand side or an explicit initial
+/// Refuse a definition, a `D(u)` right-hand side or a solved initial
 /// condition that does not cover the unknown's declared shape
 /// ([`crate::shape_cover`]). An axis without a load-time extent is
 /// checked at flatten.
@@ -3996,13 +3996,10 @@ fn validate_declared_shape_cover(
     let size = |set: &str| extents.extent(set).and_then(|n| i64::try_from(n).ok());
     for (eq_idx, equation) in model.equations.iter().enumerate() {
         let (name, side, rhs, target) =
-            if let Some((name, value)) = crate::initialization::explicit_form(equation) {
-                let side = if std::ptr::eq(value, &equation.rhs) {
-                    "rhs"
-                } else {
-                    "lhs"
-                };
-                (name, side, value, Target::Initial)
+            if let Some(name) = crate::initialization::ic_name(&equation.lhs) {
+                (name, "rhs", &equation.rhs, Target::Initial)
+            } else if let Some(name) = crate::initialization::ic_name(&equation.rhs) {
+                (name, "lhs", &equation.lhs, Target::Initial)
             } else if let Some(name) = whole_array_lhs_target(&equation.lhs) {
                 (name, "rhs", &equation.rhs, Target::Whole)
             } else {

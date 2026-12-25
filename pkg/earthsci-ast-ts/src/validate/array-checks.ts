@@ -32,7 +32,7 @@ import type { Model, ReactionSystem, Expression, ExpressionNode } from '../types
 import type { Expr } from '../expression.js'
 import type { StructuralError } from './types.js'
 import { forEachExpressionScope } from '../traverse.js'
-import { explicitInitialCondition } from '../initialization.js'
+import { icTarget } from '../initialization.js'
 import {
   mismatchDetails,
   mismatchMessage,
@@ -275,7 +275,7 @@ export function validateArrayBroadcastShapes(model: Model, modelPath: string): S
 }
 
 /**
- * Reject a definition, a `D(u)` right-hand side or an explicit initial
+ * Reject a definition, a `D(u)` right-hand side or a solved initial
  * condition that does not cover the unknown's declared shape
  * ({@link shapeMismatch}). An axis without a load-time extent (`extents`) is
  * skipped here and checked at flatten.
@@ -287,12 +287,13 @@ export function validateDeclaredShapeCover(
 ): StructuralError[] {
   const errors: StructuralError[] = []
   for (const [index, { lhs, rhs }] of (model.equations ?? []).entries()) {
-    const explicit = explicitInitialCondition(lhs, rhs)
-    const name = explicit?.target ?? wholeArrayLhsTarget(lhs)
-    const value = explicit?.value ?? rhs
+    const left = icTarget(lhs)
+    const initial = left ?? icTarget(rhs)
+    const name = initial ?? wholeArrayLhsTarget(lhs)
+    const value = left === null && initial !== null ? lhs : rhs
     const shape = name === undefined ? undefined : model.variables?.[name]?.shape
     if (name === undefined || value === undefined || !Array.isArray(shape)) continue
-    const target: CoverTarget = explicit === null ? 'whole' : 'initial'
+    const target: CoverTarget = initial === null ? 'whole' : 'initial'
     const found = shapeMismatch(value, shape, target, extents)
     if (found === undefined) continue
     const path = `${modelPath}/equations/${index}/${value === rhs ? 'rhs' : 'lhs'}`

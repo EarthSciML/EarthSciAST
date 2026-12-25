@@ -521,7 +521,7 @@ class EquationCountMismatchError(FlattenError):
         self.cover = cover
 
 
-def _check_flat_balance(flat: FlattenedSystem) -> None:
+def _check_flat_balance(flat: FlattenedSystem, extents: dict[str, int] | None = None) -> None:
     """esm-spec §4.9.4 layer 2: count the composed system once.
 
     The non-``ic`` equations of ``flat`` against its unknowns (the solved-for
@@ -567,7 +567,7 @@ def _check_flat_balance(flat: FlattenedSystem) -> None:
             },
         )
     _check_region_covers(flat, unknowns, sorted(arrayed), targeting, equations)
-    _check_shape_covers(flat)
+    _check_shape_covers(flat, _index_set_extents(flat) if extents is None else extents)
 
 
 def _check_region_covers(
@@ -635,9 +635,9 @@ def _index_set_extents(flat: FlattenedSystem) -> dict[str, int]:
     }
 
 
-def _check_shape_covers(flat: FlattenedSystem) -> None:
+def _check_shape_covers(flat: FlattenedSystem, extents: dict[str, int]) -> None:
     """Refuse an ``output_idx`` that names a symbol twice, and a definition, a
-    ``D(u)`` right-hand side or an explicit initial condition that does not
+    ``D(u)`` right-hand side or a solved initial condition that does not
     cover the declared shape (:mod:`.shape_cover`). Raises
     :class:`ShapeCoverError`."""
     from . import shape_cover
@@ -676,9 +676,11 @@ def _check_shape_covers(flat: FlattenedSystem) -> None:
                 written.append((name, value, shape_cover.INITIAL))
                 break
     unknowns = {**flat.observed_variables, **flat.state_variables}
-    extents = _index_set_extents(flat)
     for name, value, target in written:
         shape = unknowns[name].shape if name in unknowns else None
+        if target == shape_cover.WHOLE and shape and all(isinstance(s, str) for s in shape):
+            # Check named axes without rewriting the definition.
+            _place_for_unknown(value, name, list(shape), "the equation of")
         found = shape_cover.mismatch(value, shape, target, extents)
         if found is not None:
             raise ShapeCoverError(
@@ -4022,7 +4024,7 @@ def _classify_flattened(flat: FlattenedSystem) -> None:
     flat.discrete_parameters = _in_document_order(set(discrete_parameters(view)), flat.parameters)
 
 
-def _collect_field_ics(flat: FlattenedSystem) -> None:
+def _collect_field_ics(flat: FlattenedSystem, extents: dict[str, int]) -> None:
     """Split the initialization equations (every equation that mentions ``ic``,
     esm-spec §11.4.3) out of ``flat.equations``: the EXPLICIT initial
     conditions go to ``flat.field_ics`` as ordered ``(target, value)`` pairs,
@@ -4054,48 +4056,60 @@ def _collect_field_ics(flat: FlattenedSystem) -> None:
             continue
         explicit = explicit_initial_condition(eq.lhs, eq.rhs, not_observed)
         if explicit is not None:
-            ics.append((explicit[0], _place_initial_value(flat, *explicit)))
+            ics.append((explicit[0], _place_initial_value(flat, extents, *explicit)))
         else:
-            system.append(_place_solved_form(flat, eq))
+            system.append(_place_solved_form(flat, extents, eq))
     _refuse_conflicting_initial_conditions(flat, ics)
     flat.field_ics = ics
     flat.initialization_equations = system
     flat.equations = remaining
 
 
-def _place_initial_value(flat: FlattenedSystem, name: str, value: Expr) -> Expr:
+def _place_initial_value(
+    flat: FlattenedSystem, extents: dict[str, int], name: str, value: Expr
+) -> Expr:
     """The value of an initial condition of ``name`` with its aggregations in
     ``name``'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
     sets name, and repeated along the others and along singletons, as in an
     equation's right-hand side. An array written out in place that is shorter
     than ``name`` becomes an aggregation over the cells it sets. Done here, so
     that every reader of the flattened system sees one box per axis."""
-    from .shape_cover import ForeignSetError, cells_set, place_in_frame
+    from .shape_cover import cells_set
 
     var = flat.state_variables.get(name) or flat.observed_variables.get(name)
     shape = list(getattr(var, "shape", None) or [])
     if not shape or not all(isinstance(axis, str) for axis in shape):
         return value
+    return _place_for_unknown(
+        cells_set(value, shape, extents), name, shape, "the initial condition of"
+    )
+
+
+def _place_for_unknown(value: Expr, name: str, shape: list[str], site: str) -> Expr:
+    from .shape_cover import ForeignSetError, place_in_frame
+
     try:
-        return place_in_frame(cells_set(value, shape, _index_set_extents(flat)), shape)
+        return place_in_frame(value, shape)
     except ForeignSetError as e:
         raise ShapeCoverError(
             ARRAY_SHAPE_MISMATCH,
-            f"the initial condition of '{name}' holds an aggregation over "
+            f"{site} '{name}' holds an aggregation over "
             f"[{', '.join(e.sets)}], and '{name}', declared over [{', '.join(shape)}], has no "
             f"index set '{e.foreign}' (esm-spec §4.3.4)",
             {"variable": name, "result_shape": shape, "missing_index_set": e.foreign},
         ) from None
 
 
-def _place_solved_form(flat: FlattenedSystem, eq: FlattenedEquation) -> FlattenedEquation:
+def _place_solved_form(
+    flat: FlattenedSystem, extents: dict[str, int], eq: FlattenedEquation
+) -> FlattenedEquation:
     """An equation of the initialization system, the other side of a solved
     form (``ic(u) ~ e``, ``e`` reading starting values) in ``u``'s frame too."""
     for side, other in (("rhs", eq.lhs), ("lhs", eq.rhs)):
         name = ic_target(other)
         if name is not None:
             value = getattr(eq, side)
-            placed = _place_initial_value(flat, name, value)
+            placed = _place_initial_value(flat, extents, name, value)
             return eq if placed is value else replace(eq, **{side: placed})
     return eq
 
@@ -4256,9 +4270,7 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
         If the composed system's equations do not balance its unknowns
         (esm-spec §4.9.4 layer 2, :func:`_check_flat_balance`).
     """
-    flat = _flatten_composed(esm_file, base_path, load_ref)
-    _check_flat_balance(flat)
-    return flat
+    return _flatten_composed(esm_file, base_path, load_ref, check_balance=True)
 
 
 def conflicting_derivative_species(
@@ -4300,9 +4312,10 @@ def conflicting_derivative_species(
     )
 
 
-def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedSystem:
-    """:func:`flatten` without the closing balance count, for ``esm_problem``,
-    which runs its more specific refusals first and counts afterwards."""
+def _flatten_composed(
+    esm_file: EsmFile, base_path: str, load_ref, *, check_balance: bool = False
+) -> FlattenedSystem:
+    """Allow ``esm_problem`` to defer balance until after its more specific refusals."""
 
     if not esm_file.models and not esm_file.reaction_systems:
         raise ValueError("Cannot flatten an EsmFile with no models or reaction systems")
@@ -4391,7 +4404,8 @@ def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedS
     # `discrete_parameters`), re-derived through `classification`.
     _classify_flattened(flat)
     # The deferred `ic` equations (esm-spec §11.4.1) as (state, expr) pairs.
-    _collect_field_ics(flat)
+    extents = _index_set_extents(flat)
+    _collect_field_ics(flat, extents)
     # The merged expression-template registry (esm-spec §9.6.4 rule 7, §10.7).
     flat.template_registry = _merged_template_registry(esm_file)
 
@@ -4403,6 +4417,8 @@ def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedS
     from .elementwise_lift import write_elementwise_lift
 
     write_elementwise_lift(flat)
+    if check_balance:
+        _check_flat_balance(flat, extents)
     return flat
 
 

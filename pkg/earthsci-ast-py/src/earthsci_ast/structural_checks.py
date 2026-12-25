@@ -61,7 +61,7 @@ from .classification import (
     _variables,
     algebraic_unknowns,
     declared_system_kind,
-    explicit_initial_condition,
+    ic_target,
     inline_array_shape_fault,
     is_initial_condition,
     load_time_extent,
@@ -1724,7 +1724,7 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
 def _check_declared_shape_cover(
     data: dict[str, Any], extents: dict[str, int], errors: list
 ) -> None:
-    """A definition, a ``D(u)`` right-hand side or an explicit initial
+    """A definition, a ``D(u)`` right-hand side or a solved initial
     condition covers the unknown's declared shape (``array_shape_mismatch``,
     :mod:`.shape_cover`). An operator reference is opaque here, and an axis
     without a load-time extent (``extents``) is skipped; flatten checks both."""
@@ -1736,12 +1736,12 @@ def _check_declared_shape_cover(
             if not isinstance(eq, dict):
                 continue
             lhs, rhs = eq.get("lhs"), eq.get("rhs")
-            explicit = explicit_initial_condition(lhs, rhs)
-            side, target = "rhs", WHOLE
-            if explicit is not None:
-                name, value = explicit
-                side, target = ("rhs" if value is rhs else "lhs"), INITIAL
+            if (name := ic_target(lhs)) is not None:
+                value, side, target = rhs, "rhs", INITIAL
+            elif (name := ic_target(rhs)) is not None:
+                value, side, target = lhs, "lhs", INITIAL
             else:
+                side, target = "rhs", WHOLE
                 if isinstance(lhs, dict) and lhs.get("op") == "D" and lhs.get("args"):
                     lhs = lhs["args"][0]
                 name, value = lhs, rhs
