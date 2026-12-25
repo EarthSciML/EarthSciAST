@@ -926,6 +926,7 @@ def _binning_coord_arrays(
     factor_scope: dict[str, str] | None = None,
     producer_seed_nodes: list[ExprNode] | None = None,
     input_arrays: dict[str, np.ndarray] | None = None,
+    element_types: Mapping[str, str] | None = None,
 ) -> dict[str, np.ndarray]:
     """Materialize the JOIN-FREE observeds a ``distinct`` producer reads, ONCE at
     setup, and return them as a name → array registry (RFC §5.3).
@@ -959,6 +960,7 @@ def _binning_coord_arrays(
         index_sets=index_sets,
         input_arrays=dict(input_arrays or {}),
         factor_scope=dict(factor_scope or {}),
+        element_types=dict(element_types or {}),
     )
     join_free = [
         (name, rhs)
@@ -1054,6 +1056,7 @@ def _frontdoor_extents_and_members(
     factor_scope: dict[str, str],
     loader_arrays: dict[str, np.ndarray],
     const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
+    element_types: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, int], dict[str, list]]:
     """Run the value-invention front-door ONCE at setup and return the
     derived-index-set extents AND the derived-set MEMBERS (RFC §5.3 / §6.1;
@@ -1091,6 +1094,7 @@ def _frontdoor_extents_and_members(
             factor_scope,
             producer_seed_nodes=producer_seed_nodes,
             input_arrays=loader_arrays,
+            element_types=element_types,
         ).items()
     }
     for k, v in (loader_arrays or {}).items():
