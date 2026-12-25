@@ -143,11 +143,17 @@ _cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
     )
     for helper in helpers
         named = collect(methods(getfield(EarthSciAST, helper)))
+        @test !isempty(named)
         keyword = filter(m -> !isempty(Base.kwarg_decl(m)), named)
         bodies = [m for f in map(Base.bodyfunction, keyword) for m in methods(f)]
-        instances = [mi for m in union(named, bodies) for mi in Base.specializations(m)]
-        @test !isempty(instances)
-        @test !any(mi -> any(in(built), Base.unwrap_unionall(mi.specTypes).parameters), instances)
+        for m in union(named, bodies)
+            instances = collect(Base.specializations(m))
+            # Keyword wrappers may be inlined, but each implementation must be exercised.
+            if m ∉ keyword
+                @test !isempty(instances)
+            end
+            @test !any(mi -> any(in(built), Base.unwrap_unionall(mi.specTypes).parameters), instances)
+        end
     end
 end
 
