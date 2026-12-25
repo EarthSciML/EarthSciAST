@@ -14,7 +14,8 @@ from earthsci_ast.flatten import EquationCountMismatchError, normalize_indexed_d
 from earthsci_ast.inline_tests import run_inline_tests
 
 
-def test_individually_indexed_equations_match_in_linear_work():
+@pytest.mark.parametrize("bare", [False, True])
+def test_individually_indexed_equations_match_in_linear_work(bare):
     n = 128
     doc = json.loads(
         (
@@ -25,6 +26,17 @@ def test_individually_indexed_equations_match_in_linear_work():
     for model, name in zip(doc["models"].values(), ("w", "A.w"), strict=True):
         model["equations"] = [
             {"lhs": {"op": "D", "args": [{"op": "index", "args": [name, i]}], "wrt": "t"}, "rhs": i}
+            if not bare
+            else {
+                "lhs": {"op": "index", "args": [name, "k"]},
+                "rhs": {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": ["k"],
+                    "ranges": {"k": [i, i]},
+                    "expr": i,
+                },
+            }
             for i in range(1, n + 1)
         ]
     module = importlib.import_module("earthsci_ast.flatten")
@@ -50,11 +62,13 @@ def test_translated_definition_becomes_integrated_state():
     assert len(results) == 6 and all(result.passed for result in results), results
 
 
-def test_interleaved_strips_avoid_pairwise_intersections():
+@pytest.mark.parametrize("shortfall", [0, 1])
+def test_interleaved_strips_avoid_pairwise_intersections(shortfall):
     n = 1024
-    regions = [((i, i + n, n),) for i in range(1, n + 1)]
+    stop = 2 * n - shortfall
+    regions = [(region_cover._stepped(i, n, stop),) for i in range(n, 0, -1)]
     with patch.object(region_cover, "_first_overlap", side_effect=AssertionError):
-        assert region_cover.cover_defect(regions, ((1, 2 * n, 1),)) is None
+        assert region_cover.cover_defect(regions, ((1, stop, 1),)) is None
 
 
 def test_stepped_definitions_validate_before_evaluator_refusal():

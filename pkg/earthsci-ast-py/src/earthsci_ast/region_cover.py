@@ -406,15 +406,21 @@ def _strips_cover(boxes: list[tuple[int, Box]], space: Box) -> bool:
     axis = next((d for d, extent in enumerate(space) if boxes[0][1][d] != extent), None)
     if axis is None:
         return False
-    stride = boxes[0][1][axis][2]
+    stride = None
     ends: dict[int, int] = {}
     for _, box in boxes:
         if any(d != axis and box[d] != extent for d, extent in enumerate(space)):
             return False
         lo, hi, step = box[axis]
-        if step != stride or lo in ends:
+        # A singleton has no spacing and can join any residue chain.
+        if lo != hi:
+            if stride is not None and step != stride:
+                return False
+            stride = step
+        if lo in ends:
             return False
         ends[lo] = hi
+    stride = stride or 1
     start, stop, _ = space[axis]
     # Each residue class must form one unbroken chain. A missing
     # start fails immediately, so even a large stride costs O(boxes).

@@ -1971,7 +1971,7 @@ function mergedLhs(
 }
 
 /**
- * The one of A's equations at `positions`, all for the variable of `bLhs`, that
+ * The one of A's equations at `positions`, all for the variable of `bSide`, that
  * B's equation is added to (esm-libraries-spec §4.7.1 step 3): the last that
  * writes the same elements in the same loops. Its position and the two left-hand
  * sides, each with its own loops.
@@ -1979,12 +1979,10 @@ function mergedLhs(
 function sidesWritingTheSameCells(
   aEquations: readonly FlattenedEquation[],
   positions: readonly number[],
-  bLhs: Expression,
-  bRhs: Expression,
+  bSide: Expression | undefined,
   shape: readonly string[] | undefined,
   indexSets: Readonly<Record<string, unknown>>,
 ): { i: number; aSide: Expression; bSide: Expression } | undefined {
-  const bSide = withOwnLoops(bLhs, bRhs)
   if (bSide === undefined) return undefined
   for (const i of [...positions].reverse()) {
     const aSide = withOwnLoops(aEquations[i].lhs, aEquations[i].rhs)
@@ -2032,7 +2030,9 @@ function applyOperatorCompose(
     if (positions.length < 2) continue
     const buckets = new Map<string, number[]>()
     for (const i of positions) {
-      const region = lhsWrite(a.equations[i].lhs, indexSets)?.region
+      const { lhs, rhs } = a.equations[i]
+      const side = withOwnLoops(lhs, rhs)
+      const region = side === undefined ? undefined : lhsWrite(side, indexSets)?.region
       if (region?.kind !== 'box') {
         buckets.clear()
         break
@@ -2104,21 +2104,14 @@ function applyOperatorCompose(
     if (Object.prototype.hasOwnProperty.call(aIndex, targetDep)) {
       // Step 3: the equation of A that writes the same elements in the same loops.
       const shape = declaredShape(components, targetDep)
-      const bLhs = substitute(bEq.lhs, { [bDep]: targetDep }) as Expression
+      const bLhs = withOwnLoops(substitute(bEq.lhs, { [bDep]: targetDep }) as Expression, bEq.rhs)
       let positions = aIndex[targetDep]
       const buckets = byRegion.get(targetDep)
-      if (buckets) {
+      if (buckets && bLhs !== undefined) {
         const region = lhsWrite(bLhs, indexSets)?.region
         if (region?.kind === 'box') positions = buckets.get(JSON.stringify(region.box)) ?? []
       }
-      const sides = sidesWritingTheSameCells(
-        a.equations,
-        positions,
-        bLhs,
-        bEq.rhs,
-        shape,
-        indexSets,
-      )
+      const sides = sidesWritingTheSameCells(a.equations, positions, bLhs, shape, indexSets)
       if (sides === undefined) {
         throw new ConflictingDerivativeError(
           `operator_compose(${a.name} + ${b.name}): the equations of ${a.name} and ${b.name} for ` +

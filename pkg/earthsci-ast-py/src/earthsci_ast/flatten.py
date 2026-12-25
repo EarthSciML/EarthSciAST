@@ -2487,7 +2487,8 @@ def _apply_operator_compose(
             continue
         buckets: dict[Box, list[int]] = {}
         for i in positions:
-            region = lhs_region(a.equations[i].lhs, index_sets or {})
+            eq = a.equations[i]
+            region = lhs_region(with_own_loops(eq.lhs, eq.rhs), index_sets or {})
             if not isinstance(region, tuple):
                 break
             buckets.setdefault(region, []).append(i)
@@ -2547,7 +2548,7 @@ def _apply_operator_compose(
 
         if target_dep in a_index:
             shape = _declared_shape(components, target_dep)
-            b_lhs = substitute(b_eq.lhs, {b_dep: target_dep})
+            b_lhs = with_own_loops(substitute(b_eq.lhs, {b_dep: target_dep}), b_eq.rhs)
             positions = a_index[target_dep]
             if target_dep in by_region:
                 region = lhs_region(b_lhs, index_sets or {})
@@ -2556,7 +2557,7 @@ def _apply_operator_compose(
             sides = _sides_writing_the_same_cells(
                 a.equations,
                 positions,
-                with_own_loops(b_lhs, b_eq.rhs),
+                b_lhs,
                 shape,
                 index_sets or {},
             )

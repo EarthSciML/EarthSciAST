@@ -387,7 +387,9 @@ function _match_compose(
         length(positions) > 1 || continue
         buckets = Dict{Tuple, Vector{Int}}()
         for j in positions
-            region = _lhs_region(pool[j].eq.lhs, index_sets)
+            eq = pool[j].eq
+            lhs = _with_own_loops(eq.lhs, eq.rhs, registry)
+            region = lhs === nothing ? nothing : _lhs_region(lhs, index_sets)
             if region === nothing || region === _WHOLE
                 empty!(buckets)
                 break
@@ -422,8 +424,8 @@ function _match_compose(
         if haskey(a_index, target)
             b_lhs = _with_own_loops(_rename_variables(fe.eq.lhs, Dict(b_dep => target)), fe.eq.rhs, registry)
             positions = a_index[target]
-            if haskey(by_region, target)
-                region = _lhs_region(fe.eq.lhs, index_sets)
+            if b_lhs !== nothing && haskey(by_region, target)
+                region = _lhs_region(b_lhs, index_sets)
                 if region !== nothing && region !== _WHOLE
                     positions = get(by_region[target], Tuple(region), Int[])
                 end
