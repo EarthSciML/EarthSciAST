@@ -621,8 +621,9 @@ def esm_problem(
         ``"discrete_events"``, ``"parameter_updates"``, ``"algebraic"``. Empty,
         the default, changes nothing. Read what was removed with
         :func:`~earthsci_ast.strip.stripped`; :func:`solve` and :func:`init`
-        refuse a Problem anything was removed from. ``"native"`` and
-        ``"interpreter"`` only; the input must be a path, a ``dict`` or an ``EsmFile``.
+        refuse a Problem anything was removed from. ``"native"``,
+        ``"interpreter"`` and ``"jax"`` only; the input must be a path, a ``dict``
+        or an ``EsmFile``.
     passes:
         Switch optimization passes on or off for this build (esm-libraries-spec
         §2.5.14): a mapping of pass name to bool, or the text
@@ -713,9 +714,9 @@ def _strip_and_build(classes: list[str], chosen: str, input: Any, tspan, **kw) -
     """:func:`esm_problem` with ``strip`` non-empty (API_SPEC §5.8): load the
     document (its ``{ref}`` mounts resolved, as Julia and Rust strip it), remove
     the classes' constructs, build what remains, and keep what was removed."""
-    if chosen not in ("native", "interpreter"):
+    if chosen not in ("native", "interpreter", "jax"):
         raise CompilerUnavailableError(
-            chosen, "`strip` serves the native and interpreter compilers (API_SPEC §5.8)"
+            chosen, "`strip` serves the native, interpreter and jax compilers (API_SPEC §5.8)"
         )
     t0 = float(kw["sample_time"]) if kw.get("sample_time") is not None else float(tspan[0])
     metaparameters, _ = _discover_loader_extents(

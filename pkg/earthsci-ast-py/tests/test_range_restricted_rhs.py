@@ -44,7 +44,7 @@ def prob():
         ("element_reads", lambda p: esa.element_reads(p)),
         ("reads_at_cells", lambda p: esa.reads_at_cells(None, ["x"], [[1]])),
         ("restrict", lambda p: esa.restrict(p, None, owned={}, storage={})),
-        ("lanes", lambda p: esa.lanes(p, "cells", ["x"])),
+        ("lanes", lambda p: esa.lanes(p, "cells", ["x"], capacity=4)),
         ("cell_program", lambda p: esa.cell_program(p, ["x"])),
     ],
 )

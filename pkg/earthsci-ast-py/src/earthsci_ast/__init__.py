@@ -389,17 +389,42 @@ try:
     from .power_lowering import lower_powers, lowers_exponent  # noqa: F401
     from .simplification import simplify_expressions  # noqa: F401
     from .pushdown_rewrite import desugar_pushdown, pushdown_diagnostics  # noqa: F401
+    from .jax_compiler.element_reads import (  # noqa: F401 — re-exported via __all__ below
+        AxisRead,
+        CellElements,
+        ElementRead,
+        ElementReads,
+        ReadRun,
+    )
+    from .jax_compiler.forcing import (  # noqa: F401 — re-exported via __all__ below
+        ForcingSet,
+        ForcingSlot,
+        forcing_from_sample,
+        replace_forcing,
+    )
+    from .jax_compiler.kernel_programs import Kernel, KernelSet  # noqa: F401
+    from .jax_compiler.kernels import KernelBlock, kernel_layout  # noqa: F401
+    from .jax_compiler.lane_programs import CellProgram, LaneProgram  # noqa: F401
+    from .jax_compiler.lanes import LaneBlock, LaneLayout  # noqa: F401
+    from .jax_compiler.programs import ParamSlot, RhsProgram, StateBlock  # noqa: F401
+    from .jax_compiler.range_programs import TileProgram  # noqa: F401
+    from .jax_compiler.tiles import Decomposition, TileBlock, TileLayout  # noqa: F401
     from .range_restricted import (  # noqa: F401 — re-exported via __all__ below
         cell_program,
         default_forcing_set,
         element_reads,
+        forcing_epoch,
         forcing_set,
         halo,
+        initial_state,
+        lane_layout,
         lanes,
+        parameter_vector,
         reads_at_cells,
         restrict,
         rhs_program,
         select,
+        tile_layout,
     )
     from .strip import (  # noqa: F401 — re-exported via __all__ below
         StrippedConstructs,
@@ -792,24 +817,53 @@ if _has_problem:
             "CompilerUnknownError",
             "CompilerUnavailableError",
             "CompilerRefusedRuleError",
-            # The public and range-restricted right-hand sides (API_SPEC §5.8):
-            # each raises compiler_unavailable in this binding.
-            "rhs_program",
-            # Strip and expose (API_SPEC §5.8): strip and stripped in full;
-            # compile_kernels raises compiler_unavailable in this binding.
+            # Strip and expose (API_SPEC §5.8). compile_kernels is provided by
+            # compiler="jax" and is compiler_unavailable under any other.
             "StrippedConstructs",
             "stripped",
             "is_stripped",
             "compile_kernels",
+            "Kernel",
+            "KernelBlock",
+            "KernelSet",
+            "kernel_layout",
+            # The public and range-restricted right-hand sides (API_SPEC §5.8),
+            # likewise.
+            "rhs_program",
+            "RhsProgram",
+            "ParamSlot",
+            "StateBlock",
+            "parameter_vector",
+            "initial_state",
+            "ForcingSet",
+            "ForcingSlot",
             "forcing_set",
             "default_forcing_set",
+            "forcing_epoch",
+            "forcing_from_sample",
+            "replace_forcing",
             "select",
+            "Decomposition",
+            "TileBlock",
+            "TileLayout",
+            "TileProgram",
+            "tile_layout",
             "halo",
-            "element_reads",
-            "reads_at_cells",
             "restrict",
+            "LaneBlock",
+            "LaneLayout",
+            "LaneProgram",
+            "CellProgram",
+            "lane_layout",
             "lanes",
             "cell_program",
+            "AxisRead",
+            "CellElements",
+            "ElementRead",
+            "ElementReads",
+            "ReadRun",
+            "element_reads",
+            "reads_at_cells",
         ]
     )
 
