@@ -55,6 +55,7 @@ from .classification import (
     index_set_extent,
     is_initial_condition,
     lhs_targets,
+    reading_unchanged_models,
     walk,
 )
 from .error_handling import (
@@ -269,6 +270,7 @@ def _convert_jsonschema_error(error: JsonSchemaValidationError) -> ValidationErr
     )
 
 
+@reading_unchanged_models()
 def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationResult:
     """
     Validate a parsed ESM document against structural and unit requirements.

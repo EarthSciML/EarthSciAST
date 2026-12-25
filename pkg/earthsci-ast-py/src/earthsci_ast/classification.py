@@ -64,7 +64,10 @@ The cross-language oracle is ``tests/conformance/classification/``.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Iterator, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
 from itertools import product
 from typing import Any
 
@@ -189,10 +192,19 @@ def children(node: Any) -> Iterator[Any]:
 
 
 def walk(node: Any) -> Iterator[Any]:
-    """Yield ``node`` and every descendant expression, depth first."""
-    yield node
-    for child in children(node):
-        yield from walk(child)
+    """Yield ``node`` and every descendant expression, depth first. A node
+    object that occurs again is yielded, with its descendants, only the first
+    time."""
+    seen: set[int] = set()
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (Mapping, ExprNode)):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(reversed(list(children(node))))
+        yield node
 
 
 def _variables(model: Any) -> dict[str, Any]:
@@ -206,10 +218,7 @@ def _equations(model: Any) -> list:
     equation that mentions ``ic`` anywhere holds at ``t0`` only (esm-spec
     §11.4.3) and takes no part in classification (§6.3.1) or the main balance
     (§4.9.4)."""
-    equations = _field(model, "equations", []) or []
-    if not isinstance(equations, (list, tuple)):
-        return []
-    return [eq for eq in equations if not is_initial_condition(eq)]
+    return list(_unknown_classes(model).equations)
 
 
 def _var_type(var: Any) -> str | None:
@@ -643,14 +652,78 @@ def equation_shape(
     return list(frame.values())
 
 
+@dataclass(frozen=True)
+class _UnknownClasses:
+    """What the equations of one model node say about its unknowns: the one
+    computation behind the accessors below."""
+
+    #: The equations that are not initialization equations.
+    equations: list[Any]
+    unknowns: set[str]
+    states: set[str]
+    #: Each observed unknown's first defining right-hand side, over both
+    #: left-hand spellings and over the bare one alone.
+    definitions: dict[str, Any]
+    bare_definitions: dict[str, Any]
+
+
+#: The classes already computed in the enclosing :func:`reading_unchanged_models`
+#: block, by model node identity; each entry keeps its model alive.
+_CLASSES: ContextVar[dict[int, tuple[Any, _UnknownClasses]] | None] = ContextVar(
+    "unknown_classes", default=None
+)
+
+
+@contextlib.contextmanager
+def reading_unchanged_models() -> Iterator[None]:
+    """While active, each model node is classified once however often its
+    unknowns are asked for. For a pass that only reads: no model it asks about
+    may be edited before the block ends, and nothing outlives it."""
+    if _CLASSES.get() is not None:
+        yield
+        return
+    token = _CLASSES.set({})
+    try:
+        yield
+    finally:
+        _CLASSES.reset(token)
+
+
+def _unknown_classes(model: Any) -> _UnknownClasses:
+    known = _CLASSES.get()
+    if known is None:
+        return _classify_unknowns(model)
+    if id(model) not in known:
+        known[id(model)] = (model, _classify_unknowns(model))
+    return known[id(model)][1]
+
+
+def _classify_unknowns(model: Any) -> _UnknownClasses:
+    equations = _field(model, "equations", []) or []
+    if not isinstance(equations, (list, tuple)):
+        equations = []
+    equations = [eq for eq in equations if not is_initial_condition(eq)]
+    declared = set(unknowns(model))
+    states: set[str] = set()
+    for equation in equations:
+        states |= _derivative_targets(_lhs(equation)) & declared
+    definitions: dict[str, Any] = {}
+    bare_definitions: dict[str, Any] = {}
+    for equation in equations:
+        lhs = _lhs(equation)
+        name = _base_name(lhs)
+        if name is None or name not in declared or name in states:
+            continue
+        definitions.setdefault(name, _rhs(equation))
+        if isinstance(lhs, str):
+            bare_definitions.setdefault(name, _rhs(equation))
+    return _UnknownClasses(equations, declared, states, definitions, bare_definitions)
+
+
 def ode_states(model: Any) -> list[str]:
     """Unknowns appearing under ``D(·, t)`` on some equation LHS (esm-spec
     §6.3.1), sorted."""
-    declared = set(unknowns(model))
-    found: set[str] = set()
-    for equation in _equations(model):
-        found |= _derivative_targets(_lhs(equation))
-    return sorted(found & declared)
+    return sorted(_unknown_classes(model).states)
 
 
 def is_ode_state(model: Any, name: str) -> bool:
@@ -677,20 +750,8 @@ def observed_definitions(model: Any, bare_only: bool = False) -> dict[str, Any]:
     ``bare_only`` to restrict to the strict ``y ~ f(…)`` form — see
     :func:`inlined_unknowns` for what that distinction is for.
     """
-    declared = set(unknowns(model))
-    states = set(ode_states(model))
-    definitions: dict[str, Any] = {}
-    for equation in _equations(model):
-        if is_initial_condition(equation):
-            continue
-        lhs = _lhs(equation)
-        if bare_only and not isinstance(lhs, str):
-            continue
-        name = _base_name(lhs)
-        if name is None or name not in declared or name in states:
-            continue
-        definitions.setdefault(name, _rhs(equation))
-    return definitions
+    classes = _unknown_classes(model)
+    return dict(classes.bare_definitions if bare_only else classes.definitions)
 
 
 def inlined_unknowns(model: Any) -> list[str]:
@@ -725,7 +786,8 @@ def algebraic_unknowns(model: Any) -> list[str]:
     Defined as the complement, which is what makes the three sets a partition by
     construction rather than by coincidence.
     """
-    return sorted(set(unknowns(model)) - set(ode_states(model)) - set(observed_definitions(model)))
+    classes = _unknown_classes(model)
+    return sorted(classes.unknowns - classes.states - classes.definitions.keys())
 
 
 # === Parameters ============================================================

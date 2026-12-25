@@ -67,6 +67,7 @@ from .classification import (
     model_nodes,
     observed_definitions,
     ode_states,
+    reading_unchanged_models,
     system_kind,
 )
 from .error_handling import (
@@ -4411,6 +4412,7 @@ def _raise_structural_findings(findings: list, records: list) -> None:
         raise _structural_validation_error_cls()(blob, findings=findings, records=records)
 
 
+@reading_unchanged_models()
 def _validate_structural(
     data: dict[str, Any],
     file_path=None,
