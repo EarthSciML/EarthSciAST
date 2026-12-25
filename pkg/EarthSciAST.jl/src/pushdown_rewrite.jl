@@ -175,8 +175,7 @@ function _pd_local_names(doc)
     models = doc isa AbstractDict ? get(doc, "models", nothing) : nothing
     models isa AbstractDict || return doc
     out = nothing
-    for mname in collect(keys(models))
-        m = models[mname]
+    for (mname, m) in models
         m isa AbstractDict || continue
         vars = get(m, "variables", nothing)
         vars isa AbstractDict || continue
@@ -184,7 +183,7 @@ function _pd_local_names(doc)
         symbols = Set{String}()
         _pd_index_symbols!(symbols, m)
         local_of = Dict{String, String}(
-            prefix * string(v) => string(v) for v in keys(vars) if !(string(v) in symbols)
+            prefix * v => v for v in _key_names(vars) if !(v in symbols)
         )
         for key in ("equations", "initialization_equations")
             eqs = _raw_get(m, key)
@@ -208,7 +207,7 @@ function _pd_index_symbols!(out, x)
         for (k, v) in x
             key = string(k)
             key == "subsystems" && continue
-            key == "ranges" && v isa AbstractDict && union!(out, (string(r) for r in keys(v)))
+            key == "ranges" && v isa AbstractDict && union!(out, _key_names(v))
             key == "output_idx" && v isa AbstractVector && union!(out, (string(r) for r in v if r isa AbstractString))
             _pd_index_symbols!(out, v)
         end
@@ -1040,8 +1039,7 @@ function _pd_rewrite_rects!(node, rectmap::AbstractDict)
         if get(node, "op", nothing) == APPLY_EXPRESSION_TEMPLATE_OP
             b = get(node, "bindings", nothing)
             if b isa AbstractDict
-                for k in collect(keys(b))
-                    v = b[k]
+                for (k, v) in _dict_entries(b)
                     v isa AbstractString && haskey(rectmap, v) && (b[k] = rectmap[v])
                 end
             end
@@ -1691,8 +1689,7 @@ function _pushdown_provider_gates(doc::AbstractDict, providers)
     isempty(bound) && return gates
 
     arrays = _pushdown_gated_arrays(doc, applies, gset)
-    for k0 in keys(providers)
-        k = String(k0)
+    for k in _key_names(providers)
         haskey(bound, k) || continue
         haskey(arrays, k) || continue
         axes = _pushdown_gate_axes(doc, bound[k], gset, gaxis, arrays[k])

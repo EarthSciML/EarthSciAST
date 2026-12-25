@@ -43,7 +43,7 @@ function _canonical_range_order(output_idx, ranges::AbstractDict)
             (haskey(ranges, so) && !(so in outs)) && push!(outs, so)
         end
     end
-    rest = sort!(String[String(s) for s in keys(ranges) if !(String(s) in outs)])
+    rest = String[s for s in _str_keys(ranges) if !(s in outs)]
     return vcat(outs, rest)
 end
 

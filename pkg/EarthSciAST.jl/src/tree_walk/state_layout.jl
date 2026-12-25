@@ -561,7 +561,7 @@ end
 # holds only whole-variable keys.
 _ics_may_name_cells(ics::_InlineICs) = true
 _ics_may_name_cells(ics::AbstractDict) =
-    any(k -> (s = String(k); !isempty(s) && last(s) == ']'), keys(ics))
+    _anyof(k -> !isempty(k) && last(k) == ']', _key_names(ics))
 
 """
     _apply_ics_by_slot!(set, L::StateLayout, ics)

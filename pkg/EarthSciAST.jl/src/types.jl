@@ -49,6 +49,27 @@ function _each(f::F, xs) where {F}
     return nothing
 end
 
+# The keys of a document dictionary as strings, in its order (`_key_names`) or
+# sorted (`_str_keys`), and its entries in a vector of their own, for a caller
+# that changes the dictionary as it goes. Loops: over a dictionary of unknown
+# type, `keys(d)`, `collect(d)` and a comprehension are inferred through
+# `keys(::Base.Pairs)`, which SciMLBase extends for its own pairs.
+function _key_names(d)
+    out = String[]
+    for (k, _) in pairs(d)
+        push!(out, string(k))
+    end
+    return out
+end
+_str_keys(d) = sort!(_key_names(d))
+function _dict_entries(d)
+    out = Pair{Any, Any}[]
+    for (k, v) in pairs(d)
+        push!(out, k => v)
+    end
+    return out
+end
+
 # `hasproperty(x, name)` and `Array{Float64}(x)` (a dense copy) of a value of
 # unknown type, through a dynamic call (`_dynamic`).
 _has_property(x, name::Symbol) = _dynamic(hasproperty, x, name)::Bool

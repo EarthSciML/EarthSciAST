@@ -80,8 +80,8 @@ function _rewrite_expr!(expr, fn; skip = _ -> false)
             child = expr[field]
             if field == "bindings"
                 if child isa AbstractDict
-                    for name in keys(child)
-                        child[name] = _rewrite_expr!(child[name], fn; skip)
+                    for (name, operand) in _dict_entries(child)
+                        child[name] = _rewrite_expr!(operand, fn; skip)
                     end
                 end
             elseif child isa AbstractVector
@@ -344,7 +344,7 @@ function _validate_library(lib, ref::AbstractString)
     _reject_impure_coupling_library(lib, ref)
 
     rolesobj = _raw_get(lib, "coupling_roles")
-    roles = _is_object(rolesobj) ? String[string(k) for k in keys(rolesobj)] : String[]
+    roles = _is_object(rolesobj) ? _key_names(rolesobj) : String[]
     if isempty(roles)
         throw(
             ExpressionTemplateError(

@@ -145,7 +145,7 @@ function _resolve_apply_site(
     )
     decl_params = _TemplateDecl(decl).params
     declared = Set(decl_params)
-    provided = Set{String}([string(k) for (k, _) in pairs(bindings_raw)])
+    provided = Set{String}(_key_names(bindings_raw))
     for p in decl_params
         p in provided || throw(
             ExpressionTemplateError(
@@ -1264,17 +1264,16 @@ function _component_sites(comp)
 end
 
 function _push_sites!(out, node, path::String)
-    for k in collect(keys(node))
+    for (k, child) in pairs(node)
         sk = string(k)
         sk == "operators" && continue
-        if sk == "subsystems" && _is_object(node[k])
-            subs = node[k]
-            for (sn, sub) in pairs(subs)
+        if sk == "subsystems" && _is_object(child)
+            for (sn, sub) in pairs(child)
                 sp = isempty(path) ? string(sn) : "$path.$(sn)"
                 if _is_object(sub)
                     _push_sites!(out, sub, sp)
                 else
-                    push!(out, (subs, sn, path))
+                    push!(out, (child, sn, path))
                 end
             end
         else
@@ -1459,9 +1458,9 @@ function _rename_outside_mounts!(node, rn)
     for (_, sub) in pairs(subs)
         _is_object(sub) || continue
         _is_object(_raw_get(sub, "operators")) && continue
-        for k in collect(keys(sub))
+        for (k, v) in _dict_entries(sub)
             k == "subsystems" && continue
-            sub[k] = _rename_apply_refs(sub[k], rn)
+            sub[k] = _rename_apply_refs(v, rn)
         end
         _rename_outside_mounts!(sub, rn)
     end

@@ -41,7 +41,7 @@ function _ragged_factor_scope(index_sets::AbstractDict, variables::AbstractDict)
                 factor_scope[fname] = fname
                 continue
             end
-            cands = String[n for n in keys(variables) if endswith(n, "." * fname)]
+            cands = String[n for n in _key_names(variables) if endswith(n, "." * fname)]
             isempty(cands) && continue
             mindepth = minimum(count(==('.'), c) for c in cands)
             best = String[c for c in cands if count(==('.'), c) == mindepth]
@@ -129,7 +129,7 @@ function _resolve_one_index_set_ref(
                 "derived_index_set_unmaterialized",
                 "derived index set '$(ref.from)' (from_faq '$faq') is not materialized: no " *
                     "geometry or value-invention producer supplied its extent at setup. " *
-                    "Materialized: $(sort(collect(keys(derived_extents))))."
+                    "Materialized: $(_str_keys(derived_extents))."
             )
         )
         return Any[1, derived_extents[faq]]

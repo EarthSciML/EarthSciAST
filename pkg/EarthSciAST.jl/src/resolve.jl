@@ -1098,7 +1098,7 @@ function _rename_field_inplace!(node, old::String, new::String)
             )
         )
     end
-    entries = collect(pairs(node))
+    entries = _dict_entries(node)
     empty!(node)
     for (k, v) in entries
         if k == ok

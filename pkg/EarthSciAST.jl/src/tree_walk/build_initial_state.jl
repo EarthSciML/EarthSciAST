@@ -125,7 +125,7 @@ function _ic_plan(
     )
     # Data-fed parameters: the live buffer holds the `sample_time` record; the
     # value at `t0`, where it differs, is the evaluation's `data`.
-    live = Set{String}(String(k) for k in keys(param_arrays))
+    live = Set{String}(_key_names(param_arrays))
 
     # The observeds the `ic` right-hand sides read, transitively, checked for a
     # state read, in dependency order.
@@ -604,10 +604,10 @@ end
 # checked where it is expanded (`_expand_inline_array_ics`).
 _check_ic_keys(layout::StateLayout, ics::_InlineICs) = _check_ic_keys(layout, ics.explicit)
 function _check_ic_keys(layout::StateLayout, ics::AbstractDict)
-    for key in keys(ics)
+    for (key, v) in ics
         named = key isa AbstractString && (
             get(layout, key, 0) != 0 ||
-                (ics[key] isa Real && _layout_block(layout, String(key)) !== nothing)
+                (v isa Real && _layout_block(layout, String(key)) !== nothing)
         )
         named && continue
         throw(

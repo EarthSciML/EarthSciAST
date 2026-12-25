@@ -60,7 +60,7 @@ function _simp_binds(s::_Simplifier{:json}, e)
     oi = get(e, "output_idx", nothing)
     oi isa AbstractVector && append!(names, String(x) for x in oi if x isa AbstractString)
     r = get(e, "ranges", nothing)
-    r isa AbstractDict && append!(names, String(k) for k in keys(r))
+    r isa AbstractDict && append!(names, _key_names(r))
     v = get(e, "var", nothing)
     _simp_op(s, e) == "integral" && v isa AbstractString && push!(names, String(v))
     return names
@@ -155,7 +155,7 @@ _simp_args(::_Simplifier{:typed}, e) = e.args
 
 # A plain node has no field but `op` and `args`.
 _simp_plain(s::_Simplifier{:json}, e) =
-    _simp_isnode(s, e) && all(k -> String(k) in ("op", "args"), keys(e)) &&
+    _simp_isnode(s, e) && _allof(((k, _),) -> String(k) in ("op", "args"), e) &&
     get(e, "args", Any[]) isa AbstractVector
 const _SIMP_OTHER_FIELDS = Tuple(f for f in fieldnames(OpExpr) if !(f in (:op, :args)))
 _simp_plain(::_Simplifier{:typed}, e) =

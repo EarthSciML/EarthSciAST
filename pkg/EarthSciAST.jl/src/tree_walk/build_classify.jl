@@ -94,16 +94,16 @@ function _discover_geometry_vars(
     )
     has_geometry_seed = _model_has_setup_join_reduction(equations)
     pre_state_names = setdiff(Set{String}(solver_unknowns(model)), vi_vars)
+    live_param_names = Set{String}(_key_names(param_arrays))
     has_setup_geometry = has_geometry_seed ||
         _model_has_setup_const_reduction(
         model, g, index_sets,
-        union!(copy(pre_state_names), (String(k) for k in keys(param_arrays)))
+        union(pre_state_names, live_param_names)
     )
     setup_vars = Set{String}()
     defs = Dict{String, ASTExpr}()
     inline_vars = Set{String}()
     if has_setup_geometry
-        live_param_names = Set{String}(String(k) for k in keys(param_arrays))
         setup_vars, defs, live_tainted =
             _geometry_setup_vars(
             model, g, pre_state_names, live_param_names; index_sets = index_sets

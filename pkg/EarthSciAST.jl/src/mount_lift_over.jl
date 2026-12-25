@@ -439,7 +439,7 @@ function _refuse_sibling_reads(models, lifted)
         component = models[name]
         where = "model '$name'"
         subsystems = get(component, "subsystems", nothing)
-        own = subsystems isa AbstractDict ? Set(String(k) for k in keys(subsystems)) : Set{String}()
+        own = subsystems isa AbstractDict ? Set{String}(_key_names(subsystems)) : Set{String}()
         function parts(read)
             (occursin('.', read) && !any(isspace, read)) || return nothing
             other, variable = String.(split(read, '.'; limit = 2))

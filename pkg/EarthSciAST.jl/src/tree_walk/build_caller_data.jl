@@ -462,8 +462,7 @@ function _normalize_const_array_keys(model::Model, const_arrays::AbstractDict)
     isempty(shaped) && return const_arrays
     table = NameTable(shaped; namespaces = _override_namespaces(shaped; model = model))
     claims = Dict{String, Vector{String}}()
-    for rawk in keys(const_arrays)
-        k = String(rawk)
+    for k in _key_names(const_arrays)
         haskey(model.variables, k) && continue    # an exact name
         r = resolve_key(table, k)
         r.how === :unknown && continue             # designates no shaped parameter

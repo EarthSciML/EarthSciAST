@@ -425,7 +425,7 @@ function _mount_rename_walk!(x, m::AbstractDict{String, String})
 
     # `Assertion.coords` KEYS are spatial index-set names (esm-spec §6.6.5).
     coords = get(x, "coords", nothing)
-    if _is_object(coords) && any(haskey(m, String(k)) for k in keys(coords))
+    if _is_object(coords) && _anyof(k -> haskey(m, k), _key_names(coords))
         renamed = OrderedDict{String, Any}()
         for (k, v) in pairs(coords)
             renamed[get(m, String(k), String(k))] = v
@@ -471,7 +471,7 @@ function apply_mount_index_set_rename(
     # declares itself is not in the set and is renamed normally — the §4.7 merge
     # already made the two one axis, so the rename reaches the nested content.
     declared = _is_object(isets) ?
-        String[string(k) for k in keys(isets) if !(string(k) in nested_contributed)] : String[]
+        String[k for k in _key_names(isets) if !(k in nested_contributed)] : String[]
 
     # Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
     for key in keys(requested)
@@ -747,7 +747,7 @@ The names a raw document's top-level `metaparameters` block declares.
 """
 function _declared_metaparameter_names(raw)
     md = _raw_get(raw, "metaparameters", nothing)
-    return _is_object(md) ? Set{String}(string(k) for k in keys(md)) : Set{String}()
+    return _is_object(md) ? Set{String}(_key_names(md)) : Set{String}()
 end
 
 """
@@ -1168,7 +1168,7 @@ function _mounted_registries!(comp)
         keep = OrderedDict{String, Any}(
             string(n) => d for (n, d) in pairs(blk) if _raw_get(d, "match") === nothing
         )
-        used = any(k -> k != "operators" && _has_apply_op(c[k]), collect(keys(c)))
+        used = _anyof(((k, v),) -> k != "operators" && _has_apply_op(v), c)
         if isempty(keep) || !used
             delete!(c, "operators")
         else
@@ -1287,7 +1287,7 @@ function _inline_mounts!(doc::AbstractDict{String, Any}, base::_RefBase, ctx::_M
         _inline_toplevel_form!(form, doc, base, ctx, lifted)
     end
     if models isa AbstractDict
-        for (mname, model) in collect(models)
+        for (mname, model) in _dict_entries(models)
             model isa AbstractDict && _inline_model_subsystems!(doc, model, String(mname), base, ctx, lifted)
         end
         _refuse_sibling_reads(models, bare_readers)
@@ -1343,7 +1343,7 @@ function _inline_model_subsystems!(
     )
     subs = get(model, "subsystems", nothing)
     subs isa AbstractDict || return
-    for (sub_key, sub) in collect(subs)
+    for (sub_key, sub) in _dict_entries(subs)
         sub isa AbstractDict || continue
         if get(sub, "ref", nothing) isa AbstractString
             subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx, lifted)
@@ -1473,7 +1473,7 @@ function _inline_toplevel_form!(
     )
     components = get(doc, form.block, nothing)
     components isa AbstractDict || return
-    for (name, entry) in collect(components)
+    for (name, entry) in _dict_entries(components)
         (
             entry isa AbstractDict && get(entry, "ref", nothing) isa AbstractString &&
                 !haskey(entry, form.body_key)
@@ -1500,7 +1500,7 @@ function _inline_toplevel_form!(
                     code = ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF
                 )
             )
-            available = join(sort(collect(keys(leaf_components))), ", ")
+            available = join(_str_keys(leaf_components), ", ")
             sel = edge.selector
             component = if sel !== nothing
                 haskey(leaf_components, sel) || throw(
