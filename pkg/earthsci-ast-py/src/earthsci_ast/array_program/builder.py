@@ -35,6 +35,7 @@ from .nodes import (
     Output,
     PositionValue,
     ProgramError,
+    Reshape,
     Select,
     Shape,
     Sweep,
@@ -171,6 +172,9 @@ class Builder:
         if self.shape_of(x) == shape:
             return x
         return self.add(Broadcast(x, shape, tuple(axes)))
+
+    def reshape(self, x: ValueId, shape: Shape) -> ValueId:
+        return x if self.shape_of(x) == shape else self.add(Reshape(x, shape))
 
     def position(
         self, form: Affine, shape: Shape, element_type: ElementType = "float64"

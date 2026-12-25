@@ -38,6 +38,12 @@ class Scope:
     #: The precision arithmetic is done in.
     element_type: ElementType = "float64"
 
+    @property
+    def per_cell(self) -> bool:
+        """Whether an expression is one number per position of the box. Otherwise
+        it may be a whole array, whose axes are its own."""
+        return bool(self.box or self.symbols)
+
 
 @dataclass(frozen=True)
 class Lowered:
