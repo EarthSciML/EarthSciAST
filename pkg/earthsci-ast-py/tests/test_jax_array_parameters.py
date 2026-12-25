@@ -10,6 +10,7 @@ import pytest
 
 import earthsci_ast as esa
 from earthsci_ast.errors import SimulationError
+from array_program_helpers import faq, index
 from public_program_helpers import assert_same_fields
 from tile_helpers import reassembled
 
@@ -291,6 +292,24 @@ def test_a_forcing_set_cannot_change_a_join_key() -> None:
         _call(program, np.ones(program.n_states), changed)
     part = esa.select(program, terms=[esa.TermOrigin(component="M")])
     assert part.baked_forcing == program.baked_forcing
+
+
+def test_an_array_that_decides_a_derived_set_is_refused_by_name() -> None:
+    """``ms`` has a member for each distinct value of ``f``."""
+    distinct = faq(index("f", "i"), [], {"i": "x"}, distinct=True, key=index("f", "i"), id="mem")
+    shaped = {"type": "parameter", "shape": ["x"], "default": [1, 2, 2, 4, 4, 4]}
+    unknowns = {"mem": {"type": "unknown", "shape": ["ms"]}, "count": {"type": "unknown"}}
+    count = faq(1.0, [], {"m": "ms"})
+    document = _document(
+        parameters={"f": shaped},
+        unknowns={**unknowns, "v": {"type": "unknown", "default": 0.0}},
+        equations=[("mem", distinct), ("count", count), (_d("v"), "count")],
+        index_sets={"ms": {"kind": "derived", "from_faq": "mem"}},
+    )
+    problem = _problem(document)
+    assert esa.rhs_program(problem).baked_forcing == {"M.f"}
+    with pytest.raises(SimulationError, match=r"'M\.f', which decides the members of a derived"):
+        esa.remake(problem, p={"M.f": [1, 2, 3, 4, 4, 4]})
 
 
 # --------------------------------------------------------------------------- #
