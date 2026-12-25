@@ -78,7 +78,8 @@ BINDING = "python"
 #: NAMED EXCLUSION under the fixture's ledger -- never as a wrong answer, and
 #: never as a silent skip. Anything else is an ordinary assertion failure.
 #: ``array_shape_mismatch`` is the build declining a document whose operand has
-#: no axis to align to (esm-spec §4.3.4).
+#: no axis to align to (esm-spec §4.3.4). The second group names errors of the
+#: document itself, which ``validate`` reports too.
 REFUSAL_CODES = (
     "array_shape_mismatch",
     "compiler_refused_rule",
@@ -86,6 +87,12 @@ REFUSAL_CODES = (
     "unevaluable_operator",
     "unlowered_operator",
     "unsupported_construct",
+    "equation_defines_parameter",
+    "join_key_invalid_type",
+    "join_side_ambiguous",
+    "observed_cycle",
+    "operator_arity",
+    "undefined_variable",
 )
 
 _TREEWALK_CODE = re.compile(r"\bE_TREEWALK_[A-Z0-9_]+")
