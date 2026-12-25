@@ -1424,6 +1424,11 @@ run_compiler_agreement_jax_python() { _run_compiler_agreement_stage python jax; 
 run_jax_only() {
     run_stage "compiled-RHS self-test" run_compiled_rhs_conformance_self_test
     run_stage "compiled-RHS compiled producer (python)" run_compiled_rhs_conformance_compiled_python
+    # Python is optional for the compiled engine, so the runner passes an adapter
+    # that answers `unavailable`. This run exists to measure `jax`, so here it fails.
+    run_stage "compiled-RHS compiled engine ran (python)" \
+        python3 "$SCRIPT_DIR/assert-compiled-rhs-available.py" \
+        "$OUTPUT_DIR/compiled_rhs/python_compiled_report.json" python
     run_stage "compiler-agreement self-test" run_compiler_agreement_conformance_self_test
     run_stage "compiler-agreement jax producer (python)" run_compiler_agreement_jax_python
     run_stage "inline-test self-test" run_inline_tests_conformance_self_test
