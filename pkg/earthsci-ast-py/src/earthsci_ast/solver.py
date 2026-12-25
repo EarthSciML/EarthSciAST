@@ -731,3 +731,13 @@ def resolve_tolerances(
         reltol if reltol is not None else (doc_reltol if doc_reltol is not None else DEFAULT_RELTOL)
     )
     return resolved_abstol, resolved_reltol
+
+
+def reltol_source(solver: Any, reltol: float | None) -> str:
+    """What sets the relative tolerance :func:`resolve_tolerances` gives, as a
+    refusal of it names it."""
+    if reltol is not None:
+        return "the `reltol` of the call"
+    if resolve_tolerances(solver)[1] != DEFAULT_RELTOL:
+        return "`solver.reltol`"
+    return "the binding default"
