@@ -26,7 +26,7 @@ from .flatten import (
 )
 from .index_alignment import axis_sizes, promoted_axes
 from .numpy_interpreter import ragged_factor_scope
-from .simulation_array import (
+from .system_resolution import (
     _algebraically_defined_states,
     _align_named_operands,
     _aligned_ic_rhs,

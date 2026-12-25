@@ -32,20 +32,6 @@ from earthsci_ast.simulation_array import evaluate_rhs
 MANIFEST = json.loads((CONFORMANCE_DIR / "compiled_rhs" / "manifest.json").read_text())
 
 
-@pytest.fixture
-def compilations(jax):
-    """The duration of every compilation JAX does, as it does them."""
-    done: list[float] = []
-
-    def listen(event: str, duration: float, **_: object) -> None:
-        if event == "/jax/core/compile/backend_compile_duration":
-            done.append(duration)
-
-    jax.monitoring.register_event_duration_secs_listener(listen)
-    yield done
-    jax.monitoring.unregister_event_duration_listener(listen)
-
-
 def _index(name: str, *subscripts: object) -> dict:
     return {"op": "index", "args": [name, *subscripts]}
 
@@ -303,11 +289,19 @@ def test_what_cannot_be_lowered_is_refused_at_construction(jax, body: dict, reas
     assert excinfo.value.rule == "equation D(M.u)"
 
 
-def test_an_observed_no_derivative_reads_is_refused_at_construction(jax) -> None:
+def test_an_observed_that_cannot_be_lowered_is_refused_where_it_is_needed(jax) -> None:
     document = _decay_document()
     model = document["models"]["M"]
     model["variables"]["growth"] = {"type": "unknown"}
     model["equations"].append({"lhs": "growth", "rhs": _index("k", 1)})
+    build = _problem(document).build
+    with pytest.raises(CompilerRefusedRuleError, match="0 axes") as excinfo:
+        build.observed_values(["M.growth"], 0.0, build.y0)
+    assert excinfo.value.rule == "observed M.growth"
+    # Read by a derivative, it refuses the document.
+    model["equations"][1]["rhs"] = _faq(
+        {"op": "*", "args": ["growth", _index("w", "i", "j")]}, "i", "j"
+    )
     with pytest.raises(CompilerRefusedRuleError, match="0 axes") as excinfo:
         _problem(document)
     assert excinfo.value.rule == "observed M.growth"
