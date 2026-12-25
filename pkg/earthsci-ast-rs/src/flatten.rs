@@ -5676,6 +5676,24 @@ fn apply_operator_compose(
             a_index.entry(dep.to_string()).or_default().push(i);
         }
     }
+    // Whole or unresolved sides need the full same_cells search.
+    use crate::region_cover::{Region, lhs_region};
+    let size = |set: &str| interval_size(index_sets, set);
+    let mut by_region = HashMap::new();
+    'variable: for (dep, positions) in &a_index {
+        if positions.len() < 2 {
+            continue;
+        }
+        let mut buckets = HashMap::new();
+        for &i in positions {
+            let lhs = &per_system[a_idx].equations[i].eq.lhs;
+            let Region::Box(region) = lhs_region(lhs, &size) else {
+                continue 'variable;
+            };
+            buckets.entry(region).or_insert_with(Vec::new).push(i);
+        }
+        by_region.insert(dep, buckets);
+    }
 
     let b_equations = std::mem::take(&mut per_system[b_idx].equations);
     let mut surviving: Vec<FlatEq> = Vec::new();
@@ -5735,6 +5753,12 @@ fn apply_operator_compose(
         let subs: HashMap<String, Expr> =
             std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
         let b_lhs = crate::substitute::substitute(&b_fe.eq.lhs, &subs);
+        let mut positions = positions.as_slice();
+        if let Some(buckets) = by_region.get(&target) {
+            if let Region::Box(region) = lhs_region(&b_lhs, &size) {
+                positions = buckets.get(&region).map_or(&[], Vec::as_slice);
+            }
+        }
         let shape = declared_shape(per_system, &target);
         let Some((i, a_side, b_side)) = sides_writing_the_same_cells(
             &per_system[a_idx].equations,

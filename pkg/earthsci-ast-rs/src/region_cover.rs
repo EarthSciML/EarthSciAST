@@ -38,7 +38,7 @@ pub(crate) fn lhs_target(lhs: &Expr) -> Option<(&str, bool)> {
 /// The indices `lo, lo + step, …, hi` along one axis: `hi` is one of them,
 /// `step` is positive, and it is 1 when there is a single index. Empty when
 /// `hi < lo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Axis {
     lo: i64,
     hi: i64,

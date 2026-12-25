@@ -90,7 +90,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .json_walk import pointer_token
 from .reactions import derive_odes
-from .region_cover import same_cells, with_own_loops
+from .region_cover import Box, lhs_region, same_cells, with_own_loops
 from .structural_checks import (
     declared_scoped_members,
     duplicate_component_key_findings,
@@ -1897,19 +1897,6 @@ def _refuse_indexed_extent_mismatch(model: Model, index_sets: dict[str, Any] | N
         mismatch = indexed_observed_extent_mismatch(found[0], shape, eq.lhs, index_sets)
         if mismatch is not None:
             raise FlattenError(mismatch)
-        # A stepped LHS writes only some cells. Its coverage is not analysed
-        # (§4.9.4), so refuse it before counting whole-array definitions.
-        if any(
-            isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
-            for r in eq.lhs.ranges.values()
-        ):
-            from .expression import UnsupportedConstructError  # imports this module
-
-            raise UnsupportedConstructError(
-                "indexed definition",
-                f"of '{found[0]}' over a stepped range, which defines some of its cells,",
-                "Python array interpreter",
-            )
 
 
 def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
@@ -1933,6 +1920,17 @@ def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
         if found is not None:
             head, frame = found
             shell = eq.lhs
+            if any(
+                isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
+                for r in shell.ranges.values()
+            ):
+                from .expression import UnsupportedConstructError  # imports this module
+
+                raise UnsupportedConstructError(
+                    "indexed definition",
+                    f"of '{head}' over a stepped range, which defines some of its cells,",
+                    "Python array interpreter",
+                )
 
             # A per-cell body takes the LHS's own frame, so the definition
             # denotes the whole array exactly as the bare spelling would.
@@ -2481,6 +2479,21 @@ def _apply_operator_compose(
         if dep is not None:
             a_index.setdefault(dep, []).append(i)
 
+    # Only narrow the search when every A side has a known box. Whole
+    # variables and unresolved loops still need the full same_cells check.
+    by_region: dict[str, dict[Box, list[int]]] = {}
+    for dep, positions in a_index.items():
+        if len(positions) < 2:
+            continue
+        buckets: dict[Box, list[int]] = {}
+        for i in positions:
+            region = lhs_region(a.equations[i].lhs, index_sets or {})
+            if not isinstance(region, tuple):
+                break
+            buckets.setdefault(region, []).append(i)
+        else:
+            by_region[dep] = buckets
+
     surviving_b: list[FlattenedEquation] = []
     # b_dep -> target_dep for every match that RENAMED the dependent variable.
     merged_away: dict[str, str] = {}
@@ -2535,9 +2548,14 @@ def _apply_operator_compose(
         if target_dep in a_index:
             shape = _declared_shape(components, target_dep)
             b_lhs = substitute(b_eq.lhs, {b_dep: target_dep})
+            positions = a_index[target_dep]
+            if target_dep in by_region:
+                region = lhs_region(b_lhs, index_sets or {})
+                if isinstance(region, tuple) and all(lo <= hi for lo, hi, _ in region):
+                    positions = by_region[target_dep].get(region, [])
             sides = _sides_writing_the_same_cells(
                 a.equations,
-                a_index[target_dep],
+                positions,
                 with_own_loops(b_lhs, b_eq.rhs),
                 shape,
                 index_sets or {},
@@ -2888,6 +2906,10 @@ def _reattribute_merged_equations(
             dep = _lhs_dependent_var(eq.lhs)
             if dep is not None:
                 owner = dep.split(".", 1)[0]
+                # Translation can turn the surviving definition into an ODE.
+                component = components.get(owner)
+                if component and dep in component.observed and _derivative_node(eq.lhs):
+                    component.state_vars[dep] = replace(component.observed.pop(dep), type="state")
         if owner is None or owner == a_name or owner not in components:
             kept.append(eq)
         else:

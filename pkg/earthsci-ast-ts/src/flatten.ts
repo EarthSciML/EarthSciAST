@@ -2026,6 +2026,25 @@ function applyOperatorCompose(
     if (dep !== undefined) (aIndex[dep] ??= []).push(i)
   })
 
+  // Whole or unresolved sides need the full sameCells search.
+  const byRegion = new Map<string, Map<string, number[]>>()
+  for (const [dep, positions] of Object.entries(aIndex)) {
+    if (positions.length < 2) continue
+    const buckets = new Map<string, number[]>()
+    for (const i of positions) {
+      const region = lhsWrite(a.equations[i].lhs, indexSets)?.region
+      if (region?.kind !== 'box') {
+        buckets.clear()
+        break
+      }
+      const key = JSON.stringify(region.box)
+      const bucket = buckets.get(key) ?? []
+      bucket.push(i)
+      buckets.set(key, bucket)
+    }
+    if (buckets.size) byRegion.set(dep, buckets)
+  }
+
   const survivingB: FlattenedEquation[] = []
   // `bDep -> targetDep` for every match that RENAMED the dependent variable.
   const mergedAway: Record<string, string> = {}
@@ -2086,9 +2105,15 @@ function applyOperatorCompose(
       // Step 3: the equation of A that writes the same elements in the same loops.
       const shape = declaredShape(components, targetDep)
       const bLhs = substitute(bEq.lhs, { [bDep]: targetDep }) as Expression
+      let positions = aIndex[targetDep]
+      const buckets = byRegion.get(targetDep)
+      if (buckets) {
+        const region = lhsWrite(bLhs, indexSets)?.region
+        if (region?.kind === 'box') positions = buckets.get(JSON.stringify(region.box)) ?? []
+      }
       const sides = sidesWritingTheSameCells(
         a.equations,
-        aIndex[targetDep],
+        positions,
         bLhs,
         bEq.rhs,
         shape,

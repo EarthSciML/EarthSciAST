@@ -381,6 +381,21 @@ function _match_compose(
         dep = lhs_dependent_variable(fe.eq.lhs)
         dep === nothing || push!(get!(a_index, dep, Int[]), i)
     end
+    # Whole or unresolved sides need the full _same_cells search.
+    by_region = Dict{String, Dict{Tuple, Vector{Int}}}()
+    for (dep, positions) in a_index
+        length(positions) > 1 || continue
+        buckets = Dict{Tuple, Vector{Int}}()
+        for j in positions
+            region = _lhs_region(pool[j].eq.lhs, index_sets)
+            if region === nothing || region === _WHOLE
+                empty!(buckets)
+                break
+            end
+            push!(get!(buckets, Tuple(region), Int[]), j)
+        end
+        isempty(buckets) || (by_region[dep] = buckets)
+    end
     matches = _ComposeMatch[]
     authored = 0
     unmatched = String[]
@@ -406,12 +421,19 @@ function _match_compose(
         end
         if haskey(a_index, target)
             b_lhs = _with_own_loops(_rename_variables(fe.eq.lhs, Dict(b_dep => target)), fe.eq.rhs, registry)
-            a_lhss = [_with_own_loops(pool[j].eq.lhs, pool[j].eq.rhs, registry) for j in a_index[target]]
+            positions = a_index[target]
+            if haskey(by_region, target)
+                region = _lhs_region(fe.eq.lhs, index_sets)
+                if region !== nothing && region !== _WHOLE
+                    positions = get(by_region[target], Tuple(region), Int[])
+                end
+            end
+            a_lhss = [_with_own_loops(pool[j].eq.lhs, pool[j].eq.rhs, registry) for j in positions]
             k = b_lhs === nothing ? nothing : findfirst(a_lhss) do a_lhs
                     a_lhs !== nothing && _same_cells(a_lhs, b_lhs, shape_of(target), index_sets)
             end
             k === nothing && throw(_different_ranges(a_name, fe.owner, target))
-            push!(matches, _ComposeMatch(i, a_index[target][k], b_lhs, a_lhss[k], b_dep, target, factor, bare))
+            push!(matches, _ComposeMatch(i, positions[k], b_lhs, a_lhss[k], b_dep, target, factor, bare))
         else
             push!(unmatched, b_dep)
         end

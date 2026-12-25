@@ -2343,6 +2343,24 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		}
 		aIndex[dep] = append(aIndex[dep], i)
 	}
+	// Narrow by bounds only for known boxes. sameCells still checks loops and steps.
+	byBounds := make(map[string]map[string][]int)
+	for dep, positions := range aIndex {
+		if len(positions) < 2 {
+			continue
+		}
+		buckets := make(map[string][]int)
+		for _, i := range positions {
+			box, ok := lhsRegion(a.equations[i].LHS, sizes)
+			if !ok || box.whole {
+				buckets = nil
+				break
+			}
+			key := fmt.Sprint(box.lo, box.hi)
+			buckets[key] = append(buckets[key], i)
+		}
+		byBounds[dep] = buckets
+	}
 
 	var surviving []FlattenedEquation
 	// bDep -> targetDep for every match that RENAMED the dependent variable.
@@ -2412,6 +2430,11 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		rename := map[string]Expression{bDep: targetDep}
 		shape := declaredShape(components, targetDep)
 		bLHS := substituteExpr(bEq.LHS, rename)
+		if buckets := byBounds[targetDep]; buckets != nil {
+			if box, known := lhsRegion(bLHS, sizes); known && !box.whole {
+				positions = buckets[fmt.Sprint(box.lo, box.hi)]
+			}
+		}
 		i, aSide, bSide, ok := sidesWritingTheSameCells(a.equations, positions, bLHS, bEq.RHS, shape, sizes)
 		if !ok {
 			return nil, &ConflictingDerivativeError{Message: fmt.Sprintf(

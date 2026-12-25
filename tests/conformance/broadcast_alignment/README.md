@@ -92,7 +92,7 @@ authored here because no shared document covered them:
 | `definition_empty_array` | **fault**: the same with the empty range `[5, 1]` | authored here |
 | `derivative_sides_extents_differ` | **fault**: a derivative over the cells `[1, 5]` whose right-hand `faq` ranges over `[1, 3]` under the same symbol is `array_shape_mismatch` | authored here |
 | `split_definition_offset_first`, `split_definition_offset_last` | **fault**: two indexed definitions of one unknown over `[3, 5]` and `[1, 2]`, in both orders. They cover it once (esm-spec §4.9.4), but a definition is of the whole array, and a frame that starts at 1 must have the declared extent (`CONFORMANCE_SPEC.md` §5.36.2): `array_shape_mismatch` | authored here |
-| `split_definition_interleaved` | **fault**: the same over `[1, 2, 5]` and `[2, 2, 4]`, whose cells are not analysed: `unsupported_construct`, not `equation_count_mismatch` | authored here |
+| `split_definition_interleaved` | **fault**: the same over `[1, 2, 5]` and `[2, 2, 4]`, which cover every cell once. The evaluator reports `unsupported_construct` | authored here |
 | `permuted_static_alias` | state-free: a bare alias whose declared axes reverse its operand's reads its cells in its own axis order | `tests/differential/shaped/` replay |
 
 Each authored fixture with state integrates a **constant tendency from a zero

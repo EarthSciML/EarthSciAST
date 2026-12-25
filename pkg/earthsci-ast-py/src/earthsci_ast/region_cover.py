@@ -406,23 +406,25 @@ def _strips_cover(boxes: list[tuple[int, Box]], space: Box) -> bool:
     axis = next((d for d, extent in enumerate(space) if boxes[0][1][d] != extent), None)
     if axis is None:
         return False
+    stride = boxes[0][1][axis][2]
     ends: dict[int, int] = {}
     for _, box in boxes:
         if any(d != axis and box[d] != extent for d, extent in enumerate(space)):
             return False
         lo, hi, step = box[axis]
-        if step != 1 or lo in ends:
+        if step != stride or lo in ends:
             return False
         ends[lo] = hi
     start, stop, _ = space[axis]
-    for i in range(len(boxes)):
-        end = ends.get(start)
-        if end is None:
-            return False
-        if end == stop:
-            return i == len(boxes) - 1
-        start = end + 1
-    return False
+    # Each residue class must form one unbroken chain. A missing
+    # start fails immediately, so even a large stride costs O(boxes).
+    for first in range(start, min(start + stride, stop + 1)):
+        while first <= stop:
+            end = ends.pop(first, None)
+            if end is None:
+                return False
+            first = end + stride
+    return not ends
 
 
 def _outside_element(box: Box, space: Box) -> tuple[int, ...] | None:
