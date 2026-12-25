@@ -18,8 +18,13 @@ class SweepScope:
     axis: int
     #: The loop's zero-based counter.
     counter: ValueId
-    #: The variable's values so far, in its whole shape.
+    #: The variable's values so far, in its whole shape: NaN where there is none.
     carried: ValueId
+    #: The first index value of each axis.
+    origin: tuple[int, ...] = ()
+    #: Which member of a stacked group is being computed, counted from zero. The
+    #: members are the last axis, and each reads those before it at the same cell.
+    member: int | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,12 @@ class Scope:
     sweep: SweepScope | None = None
     #: The precision arithmetic is done in.
     element_type: ElementType = "float64"
+
+    @property
+    def per_cell(self) -> bool:
+        """Whether an expression is one number per position of the box. Otherwise
+        it may be a whole array, whose axes are its own."""
+        return bool(self.box or self.symbols)
 
 
 @dataclass(frozen=True)

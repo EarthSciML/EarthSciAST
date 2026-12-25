@@ -65,6 +65,10 @@ class TargetPlan(Protocol):
         """The global range of each axis over which ``name`` is stored or
         computed."""
 
+    def computed(self, name: str, shape: Shape) -> None:
+        """Note the extents the definition of the observed ``name`` gave it. They
+        can be smaller than the inferred ones, which cover every read of it."""
+
     def output_box(self, state: str) -> GlobalBox:
         """The global range of each axis whose derivatives are written."""
 
@@ -87,11 +91,17 @@ class WholeDomainPlan:
 
     def __init__(self, prepared: PreparedSystem) -> None:
         self._prepared = prepared
+        self._computed: dict[str, Shape] = {}
         self._fixed = prepared.const_input_names | _const_array_observed_names(
             prepared.ordered_observed
         )
 
+    def computed(self, name: str, shape: Shape) -> None:
+        self._computed[name] = shape
+
     def _shape(self, name: str) -> Shape:
+        if name in self._computed:
+            return self._computed[name]
         held = self._prepared.input_arrays.get(name)
         return self._prepared.shapes.get(name, ()) if held is None else np.shape(held)
 
