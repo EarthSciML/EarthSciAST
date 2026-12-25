@@ -63,6 +63,13 @@ For the built Lean model,
 set ``EARTHSCI_PROPERTY_CORPUS_ADAPTER_LEAN`` to
 ``formal/.lake/build/bin/esm-lean expressions``.
 
+DRIVING AND COMPARING IN TWO STEPS: ``--save-outputs <dir>`` runs the drivers
+and writes what each binding emitted to ``<dir>/<binding>/property_corpus.json``,
+comparing nothing. ``--saved-outputs <dir>`` runs no driver and compares those
+files, so each binding can be driven on its own machine. In that second step
+``--required-bindings`` names the bindings whose file must be there; any other
+binding without one is reported as not run.
+
 Usage::
 
     python3 scripts/run-property-corpus-conformance.py [--corpus <dir>] \\
@@ -79,7 +86,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CORPUS = PROJECT_ROOT / "tests" / "property_corpus" / "expressions"
@@ -275,6 +282,38 @@ def run_binding(
         f"binding {binding.name} did not emit parseable JSON\n"
         f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     )
+
+
+def saved_output_path(directory: Path, binding: str) -> Path:
+    """Where ``--save-outputs`` keeps what one binding's driver emitted."""
+    return directory / binding / "property_corpus.json"
+
+
+def load_saved_outputs(
+    directory: Path, bindings: List[str], required: List[str]
+) -> Tuple[Dict[str, Dict[str, dict]], List[str], List[str]]:
+    """The saved driver outputs under `directory`, the bindings that did not
+    run, and one problem per file that is unreadable, or absent and required."""
+    outputs: Dict[str, Dict[str, dict]] = {}
+    not_run: List[str] = []
+    problems: List[str] = []
+    for name in bindings:
+        path = saved_output_path(directory, name)
+        if not path.exists():
+            if name in required:
+                problems.append(f"{name}: required, but {path} is missing")
+            else:
+                not_run.append(name)
+            continue
+        try:
+            output = json.loads(path.read_text())
+            if not isinstance(output, dict):
+                raise ValueError("expected a JSON object")
+        except (OSError, ValueError) as exc:
+            problems.append(f"{name}: cannot read {path}: {exc}")
+            continue
+        outputs[name] = output
+    return outputs, not_run, problems
 
 
 def canonicalize(value) -> str:
@@ -563,10 +602,35 @@ def main() -> int:
         default=None,
         help="Restrict to a subset of bindings (default: all available).",
     )
+    steps = ap.add_mutually_exclusive_group()
+    steps.add_argument(
+        "--save-outputs",
+        type=Path,
+        metavar="DIR",
+        help="Run the drivers, write each binding's output to DIR/<binding>/"
+        "property_corpus.json, and compare nothing.",
+    )
+    steps.add_argument(
+        "--saved-outputs",
+        type=Path,
+        metavar="DIR",
+        help="Compare the files --save-outputs wrote instead of running the bindings' "
+        "drivers. A configured optional participant is still driven here.",
+    )
+    ap.add_argument(
+        "--required-bindings",
+        nargs="*",
+        default=None,
+        help="With --saved-outputs: the bindings whose saved output must exist (default: "
+        "every selected one). Any other binding without one is reported as not run.",
+    )
     args = ap.parse_args()
     if args.self_test:
         return self_test()
-    single_source_check = args.fail_on_source_mismatch and len(args.bindings or []) == 1
+    if (args.save_outputs or args.saved_outputs) and args.check_number_spelling:
+        ap.error("--check-number-spelling needs the drivers' own text, which is not saved")
+    if args.required_bindings is not None and not args.saved_outputs:
+        ap.error("--required-bindings goes with --saved-outputs")
 
     # Resolve: the go and rust drivers run with `cwd` set to their own package
     # directory, so a corpus spelled relatively would reach them as a path that
@@ -585,6 +649,20 @@ def main() -> int:
     outputs: Dict[str, Dict[str, dict]] = {}
     skipped: List[str] = []
     optional_exclusions: List[dict] = []
+    not_run: List[str] = []
+    if args.saved_outputs:
+        names = [b.name for b in bindings if not b.optional]
+        required = names if args.required_bindings is None else args.required_bindings
+        if unknown := sorted(set(required) - set(names)):
+            ap.error(f"--required-bindings names {unknown}, which is not among {names}")
+        outputs, not_run, problems = load_saved_outputs(args.saved_outputs, names, required)
+        for name in not_run:
+            print(f"[skip] {name}: not run", file=sys.stderr)
+        for problem in problems:
+            print(f"[fail] {problem}", file=sys.stderr)
+        if problems:
+            return 1
+        bindings = [b for b in bindings if b.optional]
     for binding in bindings:
         if not binding.available:
             if binding.optional:
@@ -607,12 +685,31 @@ def main() -> int:
             print(f"[fail] {binding.name}: {exc}", file=sys.stderr)
             return 1
 
-    # The cross-binding mode still requires two regular bindings. An explicit
-    # single-participant check instead needs that participant and the source.
+    if args.save_outputs:
+        for name, output in outputs.items():
+            path = saved_output_path(args.save_outputs, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(output, indent=2, sort_keys=True))
+            print(f"[done] {name}: output written to {path}", file=sys.stderr)
+        if skipped or not outputs:
+            print(f"error: binding driver(s) did not run: {skipped}", file=sys.stderr)
+            return 1
+        return 0
+
+    # The cross-binding mode still requires two regular bindings. A check of one
+    # participant against the source, asked for by name or because only one
+    # binding saved an output, instead needs that participant and the source.
+    regular = [b for b in outputs if b not in OPTIONAL_BINDINGS]
+    if args.saved_outputs and not regular:
+        print(f"error: no binding has a saved output in {args.saved_outputs}", file=sys.stderr)
+        return 1
+    single_source_check = args.fail_on_source_mismatch and (
+        len(args.bindings or []) == 1 or (args.saved_outputs is not None and len(regular) == 1)
+    )
     if single_source_check and not outputs:
         print(f"error: requested participant {args.bindings[0]} did not run", file=sys.stderr)
         return 1
-    if not single_source_check and len([b for b in outputs if b not in OPTIONAL_BINDINGS]) < 2:
+    if not single_source_check and len(regular) < 2:
         print(
             f"error: need at least 2 available bindings, optional participants not "
             f"counted (got {list(outputs)}); skipped: {skipped}",
@@ -633,6 +730,8 @@ def main() -> int:
     report = compare(outputs)
     summary = summarize(report, sorted(outputs.keys()))
     summary["optional_exclusions"] = optional_exclusions
+    if not_run:
+        summary["not_run"] = not_run
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -673,7 +772,11 @@ def main() -> int:
                 f"    SOURCE   {entry['bindings'][SOURCE_PARTICIPANT]['canonical']}",
                 file=sys.stderr,
             )
-            label = args.bindings[0] if single_source_check else "bindings"
+            label = (
+                ",".join(n for n in entry["bindings"] if n != SOURCE_PARTICIPANT)
+                if single_source_check
+                else "bindings"
+            )
             print(f"    {label:<8} {got}", file=sys.stderr)
 
     if args.require_divergence and summary["diverged_count"] == 0:
