@@ -336,7 +336,7 @@ class ArrayProblemBuild:
         unless the new values change which equations set the starting state.
         """
         other = self._copy()
-        other._bind(parameters, initial_conditions, {**self._preparation, **preparation})
+        other._bind(parameters, initial_conditions, self._preparation_again(**preparation))
         self._refuse_other_program(other._prepared)
         other.forcing = default_forcing(self.program, other.input_arrays)
         other.y0 = other._initial_state()
@@ -351,7 +351,7 @@ class ArrayProblemBuild:
                 raise SimulationError(f"'{name}' is not a scalar parameter of this system")
         other = self._copy()
         # The initial state is not evaluated again, so neither is its data sampled.
-        preparation = {**self._preparation, "ic_start_samples": None}
+        preparation = self._preparation_again(ic_start_samples=None)
         other._bind({**self._parameters, **p}, self._initial_conditions, preparation)
         self._refuse_other_program(other._prepared)
         other.input_arrays = self.input_arrays
@@ -370,6 +370,12 @@ class ArrayProblemBuild:
             other.forcing = replace_forcing(other.forcing, slot, buffer)
         other.input_arrays = {**self.input_arrays, **{n: np.array(b) for n, b in buffers.items()}}
         return other
+
+    def _preparation_again(self, **changes: Any) -> dict[str, Any]:
+        """The preparation arguments with ``changes``. The arrays are in a new
+        dictionary, because preparation adds the shaped parameters to it."""
+        kept = {**self._preparation, **changes}
+        return {**kept, "loader_arrays": dict(kept["loader_arrays"])}
 
     def _copy(self) -> ArrayProblemBuild:
         other = copy.copy(self)

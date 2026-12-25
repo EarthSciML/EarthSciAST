@@ -146,6 +146,7 @@ from .simulation_scalar import (
 # entry point may default to a concrete tolerance — that would occupy level 1 of
 # the §2.2.2 chain and the document could never win. Hence the `noqa`.
 from .solver import DEFAULT_ABSTOL, DEFAULT_RELTOL, resolve_tolerances  # noqa: F401
+from .solver_backend import SolveBackend, resolve_backend
 from .sympy_bridge import SimulationError, _unbalanced
 from .template_imports import resolve_template_machinery
 
@@ -2384,13 +2385,14 @@ def policy_for(prob: EsmProblem) -> CompilerPolicy:
 def solve(
     prob: EsmProblem | EnsembleProblem,
     *,
-    alg: str = DEFAULT_ALG,
+    alg: str | None = None,
     abstol: float | None = None,
     reltol: float | None = None,
     saveat: Any = None,
     callback: Any = None,
     maxiters: int | None = None,
     trajectories: int | None = None,
+    backend: SolveBackend | str | None = None,
 ) -> Solution | list[Solution]:
     """Run ``prob`` to completion and return its :class:`Solution`.
 
@@ -2412,7 +2414,8 @@ def solve(
         back).
     alg:
         The solver algorithm. This binding's ecosystem has no first-class
-        algorithm object, so a SciPy method name is accepted (§2.5.3).
+        algorithm object, so a SciPy method name is accepted (§2.5.3). ``None``
+        is :data:`DEFAULT_ALG`, or a ``backend``'s own default.
     abstol, reltol:
         Absolute and relative INTEGRATION tolerances. ``None`` (the default)
         means "not given" and resolves per esm-spec §2.2.2, most-specific
@@ -2434,6 +2437,13 @@ def solve(
         Budget of right-hand-side evaluations. When spent, the run stops and
         reports :attr:`ReturnCode.MaxIters`. ``None`` (the default) is
         unbudgeted.
+    backend:
+        The integrator that runs the Problem in place of SciPy: a function of the
+        form :class:`~earthsci_ast.solver_backend.SolveBackend`, or the name of an
+        installed package that provides one, such as ``"earthsci_integrator"``.
+        Only a Problem built with ``compiler="jax"`` can be handed over; any other,
+        or a package that is not installed, is ``compiler_unavailable``. Callbacks
+        run only with SciPy, so naming both is an error.
 
     Returns
     -------
@@ -2461,6 +2471,7 @@ def solve(
             saveat=saveat,
             callback=callback,
             maxiters=maxiters,
+            backend=backend,
         )
 
     # esm-spec §2.2.2: caller > document `solver` block > binding default. Read
@@ -2468,7 +2479,7 @@ def solve(
     # holds however the problem was built (`prob.doc` is populated only on the
     # pushdown-rewrite path).
     abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
-    if not SCIPY_AVAILABLE:
+    if backend is None and not SCIPY_AVAILABLE:
         return _failure_result(_scipy_missing_message("solve"))
 
     # §2.5.4: an explicit `callback` REPLACES the EsmProblem's set. `None` means
@@ -2477,7 +2488,25 @@ def solve(
     cb = cbs if cbs else None
 
     with use_policy(policy_for(prob)), phase_scope("solve"):
-        return _solve_engine(prob, alg, reltol, abstol, saveat, cb, maxiters)
+        if backend is not None:
+            run = resolve_backend(backend, prob.compiler)
+            if cb is not None:
+                raise ValueError(
+                    "solve: callbacks do not run with a backend; give one or the other"
+                )
+            times = _saveat_times(saveat, *prob.tspan)
+            sol = run(
+                prob,
+                alg=alg,
+                abstol=abstol,
+                reltol=reltol,
+                saveat=None if times is None else times.tolist(),
+                maxiters=maxiters,
+            )
+            return _with_merged_renames(prob, sol)
+        return _solve_engine(
+            prob, DEFAULT_ALG if alg is None else alg, reltol, abstol, saveat, cb, maxiters
+        )
 
 
 def _solve_engine(
