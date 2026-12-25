@@ -18,8 +18,13 @@ class SweepScope:
     axis: int
     #: The loop's zero-based counter.
     counter: ValueId
-    #: The variable's values so far, in its whole shape.
+    #: The variable's values so far, in its whole shape: NaN where there is none.
     carried: ValueId
+    #: The first index value of each axis.
+    origin: tuple[int, ...] = ()
+    #: Which member of a stacked group is being computed, counted from zero. The
+    #: members are the last axis, and each reads those before it at the same cell.
+    member: int | None = None
 
 
 @dataclass(frozen=True)
