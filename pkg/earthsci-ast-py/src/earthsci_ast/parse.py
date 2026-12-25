@@ -39,7 +39,6 @@ if TYPE_CHECKING:
     from .esm_types import DataSource, RegisteredFunction
 
 import jsonschema
-from jsonschema import validate
 
 from . import op_registry
 from .error_handling import (
@@ -131,6 +130,7 @@ from .mount_lift import (
     refuse_sibling_reads,
 )
 from .precision import _omitted_precision
+from .schema_acceptance import require_valid, schema_errors
 
 
 class SchemaValidationError(EarthSciAstError):
@@ -1829,9 +1829,8 @@ def _load_ref_data(
         )
 
     # Validate the referenced file against the schema.
-    schema = _get_schema()
     try:
-        validate(ref_data, schema)
+        require_valid(ref_data)
     except jsonschema.ValidationError as e:
         _check_lift_edge_schema(ref_data)
         raise SubsystemRefError(
@@ -3790,11 +3789,8 @@ def _load_data(
     # the first) and carry them on the raised error, so `validation.validate` can
     # surface one structured `schema_error` per offending node — a JSON-Pointer
     # path + the failing JSON-Schema keyword — instead of collapsing them into a
-    # single opaque blob at the document root (CONFORMANCE_SPEC §7.1.2). The
-    # schema declares Draft 2020-12 (`esm-schema.json`'s `$schema`), so the
-    # validator is pinned to that draft rather than left to auto-detection.
-    schema = _get_schema()
-    _schema_errors = list(jsonschema.Draft202012Validator(schema).iter_errors(data))
+    # single opaque blob at the document root (CONFORMANCE_SPEC §7.1.2).
+    _schema_errors = schema_errors(data)
     if _schema_errors:
         _check_lift_edge_schema(data)
         # The schema refuses a dotted or empty walked key and a dotted
