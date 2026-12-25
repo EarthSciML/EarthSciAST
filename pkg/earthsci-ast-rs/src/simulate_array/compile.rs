@@ -334,8 +334,13 @@ pub(crate) fn apply_shape_rewrites_with(
     if let Some(parent) = inherited {
         set_declared_shapes(model, parent.built());
     }
-    let lifted = crate::elementwise_lift::lift_elementwise_applications_with(model, registry)
-        .map_err(CompileError::build_err)?;
+    let size = |set: &str| {
+        let extent = crate::initialization::index_set_size(index_sets.get(set)?)?;
+        i64::try_from(extent).ok()
+    };
+    let lifted =
+        crate::elementwise_lift::lift_elementwise_applications_with(model, &size, registry)
+            .map_err(CompileError::build_err)?;
     crate::elementwise_lift::place_misaligned_references(model, index_sets, registry)
         .map_err(CompileError::build_err)?;
     let operators = crate::operator_refs::OperatorRegistry::from_json(registry.iter());

@@ -45,11 +45,13 @@ out (§4.3.4 rule 2), with the value of each cell. Among them is a sum of one-ce
 boxes, `k: [1, 1]` to `k: [3, 3]`, each of which repeats along the axis.
 `*_operand_of_definition` has such operands computed by a definition, and
 `*_operand_chosen` has them as an arm of an `ifelse`, in place and in a
-definition. A literal array bound to a parameter that is read as a value is
-refused; `template_array_args` has that case.
-Julia does not evaluate these yet (#1184). The manifest holds the fourteen it
+definition. For a definition and an `ic(u)`, `*_operand_beside_application` has
+them beside or inside an elementwise application (§9.6.11). A literal array bound
+to a parameter that is read as a value is refused; `template_array_args` has that
+case.
+Julia does not evaluate these yet (#1184). The manifest holds the fifteen it
 refuses by code. Rust's `portable` tests and Python's `test_operand_repeats.py`
-run all sixteen.
+run all eighteen.
 
 `flatten` makes these refusals in every binding. `validate` makes them where the
 extents are known when the document is loaded. The Go and TypeScript bindings,

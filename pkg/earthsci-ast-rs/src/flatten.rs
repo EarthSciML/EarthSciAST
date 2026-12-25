@@ -1730,7 +1730,7 @@ pub(crate) fn flatten_with_original_maps(
 
     // Phase 5h: write each elementwise template application (esm-spec
     // §9.6.11) as its per-cell `faq`. See [`lift_elementwise_applications`].
-    lift_elementwise_applications(&mut parts, &mut flat_reg.registry);
+    lift_elementwise_applications(&mut parts, &index_sets, &mut flat_reg.registry);
 
     // Every lift is done: the cellwise variants they made take their final
     // names (esm-spec §9.6.11), at every site that references them.
@@ -1864,6 +1864,7 @@ fn reserved_liftings(file: &EsmFile) -> Vec<(String, String, String)> {
 /// Mirrors the Julia reference `_lift_elementwise_applications_flat!`.
 fn lift_elementwise_applications(
     flat: &mut AssembledParts,
+    index_sets: &IndexMap<String, IndexSet>,
     registry: &mut IndexMap<String, serde_json::Value>,
 ) {
     let holds = crate::operator_refs::has_reference;
@@ -1885,7 +1886,10 @@ fn lift_elementwise_applications(
             rhs: rhs.clone(),
             ..Default::default()
         }));
-    if crate::elementwise_lift::lift_elementwise_applications_with(&mut model, registry).is_err() {
+    let size = |set: &str| index_set_extent(index_sets, set);
+    if crate::elementwise_lift::lift_elementwise_applications_with(&mut model, &size, registry)
+        .is_err()
+    {
         return;
     }
     let unchanged = |a: &Expr, b: &Expr| match (a, b) {
@@ -7470,6 +7474,7 @@ fn lift_rhs_to_cell(
                     grid.axes,
                     grid.loops,
                     cell.shapes,
+                    &|_| None,
                     grid.species,
                 );
                 return l
