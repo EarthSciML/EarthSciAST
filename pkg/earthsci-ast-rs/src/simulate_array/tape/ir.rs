@@ -3271,12 +3271,19 @@ impl IndexGatherSpec {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SUBSCRIPT_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The 0-based source position a data subscript `v` addresses along an axis
 /// of extent `n`, or `None` for the zero ghost — `eval_index_args` then
 /// `index_into` exactly: `v.round() as i64` (NaN reads as 0, out-of-range
 /// values saturate), and a 1-based position outside `1..=n` is out of range.
 #[inline]
 pub(crate) fn data_subscript(v: f64, n: usize) -> Option<usize> {
+    #[cfg(test)]
+    SUBSCRIPT_RESOLUTIONS.set(SUBSCRIPT_RESOLUTIONS.get() + 1);
     if n as u64 >= 1 << 52 {
         let one_based = subscript_of(v);
         return (one_based >= 1 && one_based <= n as i64).then(|| (one_based - 1) as usize);

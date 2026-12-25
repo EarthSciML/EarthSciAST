@@ -4073,18 +4073,27 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
     for also in [false, true] {
         let compiled = compile(doc(also));
         let prog = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), false)).0;
-        let subs: Vec<&[usize]> = prog
+        let subs: Vec<_> = prog
             .instrs
             .iter()
             .filter_map(|i| match i {
                 Instr::IndexGather {
                     idx: Operand::Slot(s),
                     ..
-                } => Some(&prog.tables.slots[*s as usize].shape[..]),
+                } => Some(*s),
                 _ => None,
             })
             .collect();
-        assert_eq!(subs, vec![&[cells, 1, 1][..]; 2], "{:?}", prog.instrs);
+        assert_eq!(subs.len(), 2, "{:?}", prog.instrs);
+        assert_eq!(subs[0], subs[1], "both reads share the narrowed subscript");
+        assert_eq!(prog.tables.slots[subs[0] as usize].shape[..], [cells, 1, 1]);
+
+        // One resolution per cell for each of the contiguous and strided reads.
+        let mut scratch = scratch_with(&compiled, prog);
+        let state = seeded_state(compiled.state_variable_names().len(), 7, -1.0, 6.0);
+        SUBSCRIPT_RESOLUTIONS.set(0);
+        fast_dy(&compiled, &mut scratch, &state, 0.0, &[]);
+        assert_eq!(SUBSCRIPT_RESOLUTIONS.get(), 2 * cells);
         ab_check(doc(also), -1.0, 6.0);
     }
 }

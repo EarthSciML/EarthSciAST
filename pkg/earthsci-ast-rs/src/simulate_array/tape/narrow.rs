@@ -273,10 +273,8 @@ pub(super) fn narrow_call_subscripts(prog: &mut TapeProgram) -> usize {
         {
             continue;
         }
-        let only_subscripts = du.readers[s]
-            .iter()
-            .all(|&rd| subs.contains(&(rd as usize)))
-            && !prog.exports.iter().any(|(_, e)| *e == out);
+        let only_subscripts =
+            subs.len() == du.readers[s].len() && !prog.exports.iter().any(|(_, e)| *e == out);
         let (origin, cadence) = (d.origin.clone(), d.cadence);
         let mut short = prog.tables.plans[plan as usize].clone();
         for a in (0..r).filter(|&a| m & (1 << a) == 0) {
