@@ -145,7 +145,7 @@ and the formal workflow fails when a committed one differs.
 | `document_format`, `canonical_document` | every file | `scripts/gen-document-format-fixtures.py`, `scripts/gen-canonical-unit-spelling.py` |
 | `canonical` | every `expected` and `expect_error` | `scripts/run-canonical-lean.py --write` |
 | `determinism` | every `expected` block | `scripts/run-determinism-conformance.py --write-golden --bindings lean` |
-| `tests/closed_functions` | every scenario but the few its README lists | `scripts/run-closed-functions-lean.py --write` |
+| `tests/closed_functions` | every scenario | `scripts/run-closed-functions-lean.py --write` |
 | `interp_templates`, `datetime_templates` | every golden | `scripts/run-inline-tests-conformance.py --manifest <manifest> --write-golden --bindings lean --compiler interpreter` |
 | `relational_templates`, `geometry_templates` | the goldens of `argmin_template` and `planar_overlap` | the same |
 
@@ -305,8 +305,8 @@ number rules. The expression canonicalizer is an explicit serialization API.
 From the repository root after `lake build`, run `python3 scripts/run-canonical-lean.py`
 to check byte equality and fixture-level fixed points against the shared
 `tests/conformance/canonical/` manifest. The scorer also checks the diagnostic
-code of each rejected fixture and exercises signed zero, overflow and literal
-division by zero.
+code of each rejected fixture, the kind and sign of float tokens, and the error
+path of an overflow and of a literal division by zero.
 
 For a product with literal zero factors, the adapter preserves the type and
 sign of the first zero in the flattened, recursively canonicalized argument

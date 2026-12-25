@@ -12,8 +12,8 @@ Each fixture is a JSON document with:
   exclusive with `expect_error`.
 - `expect_error` — OPTIONAL. When present (and used *instead of* `expected`),
   the fixture is a fail-closed case: `canonical_json(input)` must RAISE with
-  this error code rather than produce output. The only value currently used is
-  `"E_CANONICAL_UNSUPPORTED_FIELD"`.
+  this error code rather than produce output: `"E_CANONICAL_UNSUPPORTED_FIELD"`
+  or `"E_CANONICAL_DIVBY_ZERO"`.
 - `cases` — OPTIONAL, documentation only: the unit-spelling fixtures list each
   input `units` string with its canonical spelling (esm-spec §4.8.2). Bindings
   ignore it; `expected` is what they check.
@@ -51,13 +51,6 @@ which output field the fixture carries:
 `E_CANONICAL_UNSUPPORTED_FIELD`. The `*_unsupported` fixtures exercise this;
 `bc_fn_supported` is the positive control proving an emissible sidecar field
 (`fn`) still round-trips.
-
-## TypeScript exception
-
-The TypeScript binding cannot distinguish integer from float literals until
-gt-ca2u (rep refactor) lands. Fixtures whose `expected` contains a
-JSON-integer token (no `.`, no `e`) are skipped for TypeScript and tracked
-under gt-z8k0's TS follow-up bead.
 
 ## Unit spelling
 

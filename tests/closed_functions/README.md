@@ -50,19 +50,17 @@ pure-AST templates `year`, `month`, `day`, `hour`, `minute`, `second`,
 applies the template to scenarios of the sibling `expected.json` inside the
 templates' domain `|t| < 2^52` s; the `datetime_templates` tier
 (`tests/conformance/datetime_templates/`) runs them. Outside that domain (the
-two int32-year success scenarios, the `closed_function_overflow` scenarios) the
-templates return NaN.
+`int32_year_*` and `nonfinite_*` scenarios) the templates return NaN.
 
 The full scenario sets, NaN queries and out-of-domain instants included, are
 evaluated against the template contract of esm-spec §9.8 by three harnesses:
 Python `pkg/earthsci-ast-py/tests/test_template_scenarios.py` (scalar
 interpreter), Julia `pkg/EarthSciAST.jl/test/template_scenarios_test.jl` and
 Rust `pkg/earthsci-ast-rs/tests/template_scenarios.rs` (interpreter and
-native). Every interp success scenario must match bit for bit. Every datetime
-instant, `error_scenarios` included, must give the scenario's `expected` inside
-`|t| < 2^52` s and NaN outside it, and the domain edges `±(2^52 − 1)` and
-`±(2^52 − 0.5)` are checked against an exact integer calendar computation in
-the test, `±2^52` against NaN. Go and TypeScript cannot evaluate a `faq`, so
+native). Every interp success scenario must match bit for bit, every datetime
+scenario must give its `expected` within the file's tolerance, and the domain
+edges `±(2^52 − 1)` and `±(2^52 − 0.5)` are checked against an exact integer
+calendar computation in the test, `±2^52` against NaN. Go and TypeScript cannot evaluate a `faq`, so
 the Go suite checks the expansion of every scenario instead.
 
 ## Where the expected values come from
@@ -73,23 +71,15 @@ library definition to each scenario's inputs, and the formal workflow
 bit. `python3 scripts/run-closed-functions-lean.py --write` writes Lean's values,
 printing each one it changes; a new scenario starts with `"expected": null`.
 
-These values are **not** Lean's. The script lists them and checks that they are
-still exceptions:
-
-- `int32_year_max_last_double` and `int32_year_min_first_instant` of each of the
-  nine `datetime` files. They are outside `|t| < 2^52` s, where esm-spec §9.8.2
-  gives NaN; the committed values are what the removed 1.x functions returned.
-- `jd_plus_0_7_frac` of `julian_day`: the correctly rounded Julian Date, one unit
-  in the last place from the formula esm-spec §9.8.2 fixes.
-- the interp `error_scenarios`: codes of the removed functions, for which the
-  definitions have no contract.
+The interp `error_scenarios` have no Lean value: they record codes of the removed
+functions, for which the definitions have no contract.
 
 ## `expected.json` schema
 
 ```jsonc
 {
   "function": "datetime.year",                    // dotted module path
-  "tolerance": { "abs": 0, "rel": 0 },            // per esm-spec §9.2
+  "tolerance": { "abs": 0, "rel": 0 },            // per function
   "scenarios": [
     {
       "name": "epoch",                            // human-readable label
@@ -98,11 +88,11 @@ still exceptions:
       "expected": 1970                            // scalar (number) or array
     }
   ],
-  "error_scenarios": [                            // calls that MUST fail
+  "error_scenarios": [                            // interp only: calls the 1.x functions refused
     {
-      "name": "nonfinite_nan",
-      "inputs": [ "NaN" ],                        // "NaN" / "Inf" / "-Inf" strings
-      "expected_error_code": "closed_function_overflow"
+      "name": "non_monotonic_xs",
+      "inputs": [ 2.0, [ 1.0, 3.0, 2.0 ] ],
+      "expected_error_code": "searchsorted_non_monotonic"
     }
   ]
 }
@@ -117,11 +107,10 @@ For each `expected.json`, run every success scenario through the expanded
 template and assert the result agrees with `expected` within the declared
 `tolerance` (the `interp_templates` and `datetime_templates` tiers run the
 `template.esm` documents, which hold the scenarios JSON can write).
-The `error_scenarios` record the checks the removed `fn` op made on its
-arguments; the templates do not repeat them. The datetime ones are instants
-outside the templates' domain and must give NaN; the interp ones are invalid
-tables (non-monotonic axis, NaN in an axis, length mismatch), for which the
-templates have no contract, so a binding does not run them.
+The interp `error_scenarios` record the checks the removed `fn` op made on its
+arguments; the templates do not repeat them. They are invalid tables
+(non-monotonic axis, NaN in an axis, length mismatch), for which the templates
+have no contract, so a binding does not run them.
 
 ## Boundary-case coverage
 
@@ -139,9 +128,9 @@ the functions:
 - **julian_day before -4800-03-01**: the standard Julian Date, where the
   informative Fliegel–van Flandern formula is off by +1, -1 or -2 days, and
   around Julian Date 0.
-- **Overflow**: the 1.x `datetime.*` functions raised `closed_function_overflow`
-  one instant past each end of the Int32 year range and for NaN / ±Inf; the
-  templates return NaN there.
+- **Outside the calendar domain**: the doubles on each side of both ends of the
+  Int32 year range (about ±6.8e16 s), NaN and ±Inf. The definitions give NaN for
+  all of them (`|t| >= 2^52` s, esm-spec §9.8.2).
   `scripts/gen-datetime-fixtures.py` chooses the generated `datetime.*`
   scenarios and describes each instant (`--check` in CI).
 - **searchsorted**: empty array (`xs = []` returns 1, ruling Q-108), single element, duplicates, exact-on-

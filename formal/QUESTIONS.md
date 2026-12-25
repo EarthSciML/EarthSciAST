@@ -1188,3 +1188,10 @@ with a pending question among its own clauses.
 - Problem: The text said that an arrayed observed "materializes into a buffer" and so is in `state_variables`. Every binding, the model and the flatten corpus put it there only when its definition is indexed (`y[i] ~ …`); one with a bare definition, `y ~ faq{i}(…)` included, is in `observed_variables` alone.
 - Readings: none; the corpus and all the bindings agree.
 - Ruling: Editorial (2026-12-23). DONE: the "solved-for vector" paragraph and the `state_variables` and `observed_variables` rows of §4.7.5 step 4 say which form of definition decides, and the `couple` replacement row of the step-3 table says that replacing an indexed definition takes the variable out of `state_variables`. No binding changes for the wording.
+
+## Q-178 esm-spec.md §9.8.2: which value do the calendar scenarios outside the domain, and `jd_plus_0_7_frac`, pin?
+- Clauses: `spec.9.8.2.calendar-domain`, `spec.9.8.2.julian-day-formula`
+- Phase: 1
+- Found by: comparing `tests/closed_functions/datetime/*/expected.json` with the Lean model, when it became their reference (issue #573)
+- Problem: 19 expected values contradicted the text. In each of the nine files, `int32_year_max_last_double` and `int32_year_min_first_instant` (`|t|` about 6.8e16 s) held what the removed 1.x function returned, where §9.8.2 gives NaN. `julian_day`'s `jd_plus_0_7_frac` held 0.7000014234472204, the correctly rounded Julian Date, where the formula of §9.8.2 gives 0.7000014234472205. The files also still said that a function "MUST raise `closed_function_overflow`" (Q-100, Q-101).
+- Ruling: The specification's values (2026-12-25): NaN for the 18, and 0.7000014234472205. The definitions of esm 2.0.0 raise nothing, so Q-100 and Q-101 no longer apply and the files' error scenarios are ordinary scenarios with the value NaN. DONE: the nine files, their generator and the Python, Julia and Rust harnesses, which no longer replace a stored value outside the domain. Lean owns every calendar scenario.

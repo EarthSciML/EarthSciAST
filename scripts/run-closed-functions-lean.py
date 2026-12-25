@@ -5,9 +5,8 @@ Two corpora, both computed by `esm-lean templates` and compared bit for bit:
 
 * every scenario of `tests/closed_functions/<module>/<name>/expected.json`, by
   applying the standard-library definition of that name (`esm:std/interp.esm`,
-  `esm:std/calendar.esm`) to the scenario's inputs. A datetime error scenario is a
-  time without a calendar date, so its value is NaN (esm-spec §9.8.2). `NOT_LEAN`
-  and `out_of_domain` name the few values that are not Lean's.
+  `esm:std/calendar.esm`) to the scenario's inputs. The interp `error_scenarios`
+  are misuses the definitions have no value for, so nothing computes them.
 * every relational rewrite with a golden file
   (`tests/conformance/relational_templates/rewrites/manifest.json`): on each
   caller-data case, each derived set's members (the template's integer keys
@@ -22,8 +21,8 @@ all of them.
 
     python3 scripts/run-closed-functions-lean.py [--no-build] [--write]
 
-`--write` puts Lean's value into every scenario Lean owns, printing each value it
-changes. Prints one summary line; exits 1 on any mismatch or adapter failure.
+`--write` puts Lean's value into every scenario, printing each value it changes.
+Prints one summary line; exits 1 on any mismatch or adapter failure.
 """
 
 import argparse
@@ -57,17 +56,16 @@ SIZES = {
     "interp.bilinear": {"nx": "axis_x", "ny": "axis_y"},
 }
 NONFINITE = {"NaN": math.nan, "Inf": math.inf, "-Inf": -math.inf}
-# A committed value the specification does not give, kept until it is ruled on.
-NOT_LEAN = {
-    ("datetime.julian_day", "jd_plus_0_7_frac"): "the correctly rounded Julian Date, one unit "
-    "in the last place from the formula of esm-spec §9.8.2, inside the file's tolerance",
-}
 
 
-def out_of_domain(module, scenario):
-    """A datetime scenario at `|t| >= 2^52`: the committed value is that of the
-    removed 1.x closed function, and the definition gives NaN (esm-spec §9.8.2)."""
-    return module == "datetime" and abs(number(scenario["inputs"][0])) >= 2.0**52
+def encoded(x, old):
+    """`x` as a fixture writes it: a string when non-finite, and an integer when
+    integral unless the value it replaces was a float."""
+    if not math.isfinite(x):
+        return "NaN" if math.isnan(x) else "Inf" if x > 0 else "-Inf"
+    if x.is_integer() and not isinstance(old, float) and bits(x) != bits(-0.0):
+        return int(x)
+    return x
 
 
 def number(x):
@@ -138,49 +136,30 @@ def evaluate_scenarios(function, scenarios):
 
 def check_scenarios(write):
     """Every scenario against Lean. Returns (passed, failed, skipped, files, messages)."""
-    passed = failed = skipped = 0
+    passed = failed = 0
     msgs = []
     paths = sorted(SCENARIOS.glob("*/*/expected.json"))
     for path in paths:
         text = path.read_text(encoding="utf-8")
         spec = json.loads(text)
-        function = spec["function"]
-        module = function.split(".")[0]
         scenarios = spec["scenarios"]
-        # An interp error scenario is a misuse the definition has no value for.
-        errors = spec.get("error_scenarios", []) if module == "datetime" else []
-        values = evaluate_scenarios(function, scenarios + errors)
-        for i, (s, got) in enumerate(zip(scenarios + errors, values, strict=True)):
+        values = evaluate_scenarios(spec["function"], scenarios)
+        for s, got in zip(scenarios, values, strict=True):
             where = f"{path.relative_to(ROOT)} {s['name']}"
-            if not isinstance(got, float):
-                failed += 1
-                msgs.append(f"FAIL {where}: Lean gives no value: {got}")
-                continue
-            old = s["expected"] if i < len(scenarios) else "NaN"
-            agrees = old is not None and same(got, number(old))
-            if out_of_domain(module, s) and i < len(scenarios):
-                ok = math.isnan(got)
-                skipped += ok
-            elif (function, s["name"]) in NOT_LEAN:
-                ok = not agrees
-                skipped += ok
+            old = s["expected"]
+            if isinstance(got, float) and old is not None and same(got, number(old)):
+                passed += 1
+            elif isinstance(got, float) and write:
+                new = encoded(got, old)
+                text = set_json_value(text, "expected", new, text.index(f'"{s["name"]}"'))
+                msgs.append(f"wrote {where}: {old!r} -> {new!r}")
+                passed += 1
             else:
-                if write and not agrees and i < len(scenarios) and math.isfinite(got):
-                    whole = (
-                        got.is_integer() and not isinstance(old, float) and bits(got) != bits(-0.0)
-                    )
-                    new = int(got) if whole else got
-                    text = set_json_value(text, "expected", new, text.index(f'"{s["name"]}"'))
-                    msgs.append(f"wrote {where}: {old!r} -> {new!r}")
-                    agrees = True
-                ok = agrees
-                passed += ok
-            if not ok:
                 failed += 1
                 msgs.append(f"FAIL {where}: committed {old!r}, Lean {got!r}")
         if write:
             path.write_text(text, encoding="utf-8")
-    return passed, failed, skipped, len(paths), msgs
+    return passed, failed, 0, len(paths), msgs
 
 
 def _rewrite_case(entry, gold, case):

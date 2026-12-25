@@ -35,17 +35,11 @@ says how to regenerate them.
 
 ## What is not here
 
-- The scenarios outside the domain `|t| < 2^52` s: the two int32-year success
-  scenarios (`|t|` about `6.8e16`, where the 1.x `fn` form answered) and the
-  `closed_function_overflow` error scenarios (out-of-range years, NaN, ±Inf).
-  The template returns NaN for all of them, which JSON cannot write. The
-  per-binding harnesses that ran them, plus the domain edges `±(2^52 − 1)`,
-  `±(2^52 − 0.5)` and `±2^52`, through the expanded template compared it with
-  the `fn` form and were deleted with it at esm 2.0.0; Go still checks the
-  expansion of every scenario.
-- `julian_day`'s scenario `jd_plus_0_7_frac`: its `expected` is the correctly
-  rounded Julian Date, one ulp from the pinned formula, which the template
-  gives (the fixture's tolerance admits either).
+- The scenarios outside the domain `|t| < 2^52` s (`int32_year_*`: `|t|` about
+  `6.8e16`; `nonfinite_*`: NaN, ±Inf). The template returns NaN for all of them,
+  which an inline test cannot write in JSON. The Python, Julia and Rust harnesses
+  that `tests/closed_functions/README.md` names run them, with the domain edges
+  `±(2^52 − 1)`, `±(2^52 − 0.5)` and `±2^52`; Go checks the expansion.
 
 ## Named exclusions
 

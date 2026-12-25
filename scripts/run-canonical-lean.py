@@ -87,8 +87,11 @@ def score_fixture(adapter, path):
 
 
 def score_controls(adapter):
-    # Read the exact tokens on stdin. A Python JSON decode/re-encode here would
-    # hide bugs where a typed exponent or underflow loses its original kind.
+    """What no shared fixture can hold: a float token with an integral value or a
+    signed zero, which Julia's JSON reader reads as an integer; a token that
+    overflows binary64, which several bindings' JSON readers refuse; and the error
+    `path`, which only the Lean adapter reports. The tokens go in on stdin, since a
+    Python decode and re-encode would hide a lost kind."""
     controls = (
         (b"1", b"1"),
         (b"1e0", b"1.0"),
@@ -103,11 +106,6 @@ def score_controls(adapter):
         (b'{"op":"*","args":[-0.0,0.0]}', b"-0.0"),
         (b'{"op":"*","args":["x",{"op":"*","args":[-0.0,0]},0.0]}', b"-0.0"),
         (b'{"op":"*","args":[1.0,"x"]}', b'{"args":[1.0,"x"],"op":"*"}'),
-        (rb'"a\u0009\u0008\u000cb\\u0009"', rb'"a\t\b\fb\\u0009"'),
-        (
-            b'{"op":"apply_operator","args":[],"name":"f","bindings":{"x":1}}',
-            b'{"args":[],"name":"f","op":"apply_operator"}',
-        ),
     )
     for source, expected in controls:
         result = invoke(adapter, "-", source=source)
