@@ -1,0 +1,44 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "sine_rules",
+    "description": "A library with a rule for `sin` whose body calls the library's own `k`."
+  },
+  "operators": {
+    "r": {
+      "params": [
+        "p"
+      ],
+      "match": {
+        "op": "sin",
+        "args": [
+          "p"
+        ]
+      },
+      "body": {
+        "op": "+",
+        "args": [
+          312,
+          {
+            "op": "k",
+            "args": [
+              "p"
+            ]
+          }
+        ]
+      }
+    },
+    "k": {
+      "params": [
+        "p"
+      ],
+      "body": {
+        "op": "+",
+        "args": [
+          313,
+          "p"
+        ]
+      }
+    }
+  }
+}

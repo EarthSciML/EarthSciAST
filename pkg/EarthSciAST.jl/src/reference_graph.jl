@@ -223,10 +223,9 @@ _node_key(addr::AbstractString) = string(REF_VERTEX_NODE, ":", addr)
 _index_set_key(name::AbstractString) = string(REF_VERTEX_INDEX_SET, ":", name)
 _factor_key(name::AbstractString) = string(REF_VERTEX_FACTOR, ":", name)
 
-# Sorted, so the walk visits object keys in one order whatever the Dict type: a
-# plain `Dict` hashes `rhs` before `lhs`, which made Julia report a different
-# first unresolved reference than the other bindings. Go sorts the same way.
-_str_keys(d::AbstractDict) = sort!(String[string(k) for k in keys(d)])
+# The walks below visit object keys sorted (`_str_keys`), so in one order whatever
+# the Dict type: a plain `Dict` hashes `rhs` before `lhs`, and the first
+# unresolved reference reported would differ from the other bindings'.
 
 _as_dict(x) = x isa AbstractDict ? x : nothing
 _as_vec(x) = x isa AbstractVector ? x : nothing

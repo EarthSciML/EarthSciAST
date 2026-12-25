@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from conftest import VALID_DIR
+from conftest import FIXTURES_ROOT, VALID_DIR
 
 import earthsci_ast as esm
 from earthsci_ast.esm_types import (
@@ -507,3 +507,17 @@ def test_exported_from_the_package():
         assert hasattr(esm, name)
     assert esm.CouplingEdge is CouplingEdge
     assert esm.DependencyEdge is DependencyEdge
+
+
+def test_left_hand_loop_symbol_is_not_the_declared_variable():
+    """The loop of a left-hand `faq` hides a declared `k` on the right-hand side
+    (esm-spec §4.3): no dependency and no substitution reaches it."""
+    file = esm.load_path(
+        FIXTURES_ROOT / "conformance/array_expression_forms/fixtures/left_hand_loop_symbols.esm"
+    )
+    graph = expression_graph(file)
+    assert {e.target for e in graph.edges if e.source == "M.k"} == {"M.outside"}
+    model = file.models["M"]
+    after = esm.substitute_in_model(model, {"k": 5}).equations
+    assert [e.rhs for e in after[:-1]] == [e.rhs for e in model.equations[:-1]]
+    assert after[-1].rhs.args == [3, 5]

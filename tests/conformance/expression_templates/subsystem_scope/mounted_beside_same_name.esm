@@ -1,0 +1,90 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_beside_same_name",
+    "description": "esm-spec \u00a79.6.3 constraint 4: a component mounted by `ref` reads the definitions of the component that mounts it, not those of a sibling. A and its subsystem S both define `tw`, which the mounted L calls: u is 2 * F in A and in L, and 5 * F in S."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "tw",
+            "args": [
+              "F"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "tw",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "tw": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            }
+          }
+        },
+        "L": {
+          "ref": "./components/caller.esm"
+        }
+      }
+    }
+  }
+}

@@ -18,8 +18,19 @@
 #
 # The 4-arg form is the build-time / test entry point (constant folding, initial
 # conditions, loop bounds): it derives `T` from the arguments, which are `Float64`
-# there, so it lands on the same specialization.
-@inline _eval_node(n::_Node, u, p, t) = _eval_node(n, u, p, t, _rhs_value_type(u, p, t))
+# there, so it lands on the same specialization. It is generated so that it is
+# inferred only where every argument type is concrete: Julia does not expand a
+# generated function whose generator reads an argument of unknown type. A caller
+# that knows its parameters only as a `NamedTuple` then dispatches here at run
+# time, into the walker of the concrete types, instead of compiling the whole
+# operator ladder over `Any`, which every number type loaded later invalidates.
+@generated function _eval_node(n::_Node, u, p, t)
+    (u, p, t)
+    return quote
+        $(Expr(:meta, :inline))
+        _eval_node(n, u, p, t, _rhs_value_type(u, p, t))
+    end
+end
 
 @inline function _eval_node(n::_Node, u, p, t, ::Type{T}) where {T}
     k = n.kind

@@ -20,8 +20,7 @@ import type {
   Expr,
 } from './types.js'
 import { substituteInModel } from './substitute.js'
-import { isNumericLiteral } from './numeric-literal.js'
-import { deepEqualExpr, forEachChild, isExprNode } from './expression.js'
+import { deepEqualExpr, inLeftHandFrame, unboundNames } from './expression.js'
 import { forEachEquation, isReferenceStub } from './traverse.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 
@@ -617,7 +616,8 @@ function withCollection<T extends object, K extends keyof T>(
  * `traverse.js`; each yielded value is an `Expression`-typed child that the
  * caller walks with the expression utilities.
  *
- * Sites, in order: equation `lhs`/`rhs`; observed-variable `expression`;
+ * Sites, in order: equation `lhs`/`rhs` (the latter as {@link inLeftHandFrame}
+ * gives it, so a loop symbol of the left-hand side is no read); observed-variable `expression`;
  * continuous-event `conditions[]`, `affects[].rhs`, `affect_neg[].rhs`;
  * discrete-event condition-`trigger.expression`, `affects[].rhs`; then, recursed
  * with a dotted `prefix`, every inline-model subsystem (reference stubs and
@@ -631,7 +631,7 @@ function forEachModelExpressionSite(
 ): void {
   forEachEquation(model, (equation, i) => {
     visit(equation.lhs, `${prefix}equation ${i}`)
-    visit(equation.rhs, `${prefix}equation ${i}`)
+    visit(inLeftHandFrame(equation.lhs, equation.rhs), `${prefix}equation ${i}`)
   })
 
   // NOTE: no per-variable expression to visit. An observed unknown's defining
@@ -671,34 +671,19 @@ function forEachModelExpressionSite(
 /**
  * Check if an expression references a specific variable.
  *
- * Recursion is delegated to the shared `forEachChild` walker (expression.ts),
- * so EVERY expression-bearing field is covered — aggregate `expr`/`filter`,
- * integral bounds, `makearray` values, template bindings — not just
- * `args`.
+ * Recursion is delegated to {@link unboundNames}, so EVERY expression-bearing
+ * field is covered — aggregate `expr`/`filter`, integral bounds, `makearray`
+ * values, template bindings — not just `args`, and a loop symbol is no read of
+ * the variable it hides (esm-spec §4.3).
+ *
+ * A scoped reference like "Model.Sub.var" references the variable when one of
+ * its dot-separated segments matches exactly. Substring matching would falsely
+ * match "x" against "prefix.xy".
  *
  * @param expr Expression to check
  * @param variableName Variable name to look for
  * @returns True if the expression references the variable
  */
 function referencesVariable(expr: Expr, variableName: string): boolean {
-  if (typeof expr === 'string') {
-    // A scoped reference like "Model.Sub.var" references the variable when
-    // one of its dot-separated segments matches exactly. Substring matching
-    // would falsely match "x" against "prefix.xy".
-    return expr === variableName || (expr.includes('.') && expr.split('.').includes(variableName))
-  }
-
-  if (typeof expr === 'number' || isNumericLiteral(expr)) {
-    return false
-  }
-
-  if (isExprNode(expr)) {
-    let found = false
-    forEachChild(expr, (child) => {
-      if (!found && referencesVariable(child, variableName)) found = true
-    })
-    return found
-  }
-
-  return false
+  return [...unboundNames(expr)].some((name) => name.split('.').includes(variableName))
 }

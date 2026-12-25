@@ -73,6 +73,21 @@ def _unshadowed(node, bindings: dict[str, Expr]) -> dict[str, Expr]:
     return {k: v for k, v in bindings.items() if k not in shadowed}
 
 
+def equation_rhs_bindings(lhs, bindings: dict[str, Expr]) -> dict[str, Expr]:
+    """``bindings`` as they apply to the right-hand side of an equation whose
+    left-hand side is ``lhs``: a ``faq`` there binds its loop symbols over the
+    whole equation (esm-spec §4.3)."""
+    if _is_faq(lhs):
+        return _unshadowed(lhs, bindings)
+    return bindings
+
+
+def _is_faq(node) -> bool:
+    if isinstance(node, dict):
+        return node.get("op") == "faq"
+    return isinstance(node, ExprNode) and node.op == "faq"
+
+
 def substitute(expr: Expr, bindings: dict[str, Expr]) -> Expr:
     """
     Recursively substitute variables in an expression with their bindings.
@@ -136,8 +151,8 @@ def substitute_in_model(model, bindings: dict[str, Expr]):
         # Substitute in equations
         if "equations" in result:
             for eq in result["equations"]:
+                eq["rhs"] = substitute(eq["rhs"], equation_rhs_bindings(eq["lhs"], bindings))
                 eq["lhs"] = substitute(eq["lhs"], bindings)
-                eq["rhs"] = substitute(eq["rhs"], bindings)
         return result
 
     # Typed Model object. A variable carries no `expression` from 1.0.0 -- an
@@ -151,7 +166,11 @@ def substitute_in_model(model, bindings: dict[str, Expr]):
 
     # Substitute in equations (``replace`` preserves _comment).
     new_equations = [
-        replace(eq, lhs=substitute(eq.lhs, bindings), rhs=substitute(eq.rhs, bindings))
+        replace(
+            eq,
+            lhs=substitute(eq.lhs, bindings),
+            rhs=substitute(eq.rhs, equation_rhs_bindings(eq.lhs, bindings)),
+        )
         for eq in model.equations
     ]
 
@@ -253,7 +272,7 @@ def expand_equation_placeholders(equation: Equation, variable_names: list[str]) 
         # Create binding to replace _var with the actual variable name
         bindings = {"_var": var_name}
         expanded_lhs = substitute(equation.lhs, bindings)
-        expanded_rhs = substitute(equation.rhs, bindings)
+        expanded_rhs = substitute(equation.rhs, equation_rhs_bindings(equation.lhs, bindings))
         expanded_equation = Equation(lhs=expanded_lhs, rhs=expanded_rhs)
         expanded_equations.append(expanded_equation)
 

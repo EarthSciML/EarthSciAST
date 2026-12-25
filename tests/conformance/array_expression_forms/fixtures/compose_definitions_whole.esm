@@ -1,0 +1,263 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_definitions_whole",
+    "description": "esm-libraries-spec §4.7.1: `w ~ …` writes the same elements as a per-element definition over all of w, and the merged left-hand side is `w`. A writes w whole and B per element: 1 + 3*k. A.v is the other way round, with a bare index: 2*k + 1."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "iw": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "iv": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w",
+          "rhs": 1.0
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "v",
+              "k"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "iw"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "w"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "iv"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "v"
+        }
+      ],
+      "tests": [
+        {
+          "id": "tendency",
+          "description": "every element at t = 1, which is its constant tendency",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 4
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 7
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 10
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 3
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 5
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 7
+            },
+            {
+              "variable": "iw",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 4
+            },
+            {
+              "variable": "iw",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 7
+            },
+            {
+              "variable": "iw",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 10
+            },
+            {
+              "variable": "iv",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 3
+            },
+            {
+              "variable": "iv",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 5
+            },
+            {
+              "variable": "iv",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 7
+            }
+          ]
+        }
+      ]
+    },
+    "B": {
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "A.w",
+                "m"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "m"
+            ]
+          }
+        },
+        {
+          "lhs": "A.v",
+          "rhs": 1.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

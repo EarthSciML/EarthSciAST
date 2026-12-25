@@ -1,0 +1,127 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "shared_definition",
+    "description": "esm-spec \u00a79.6.4 rule 3, \u00a79.7.2: two inline subsystems import one definition, whose body writes `measure`, and each has its own rule for it. Each reads the body with its own rule: Squares.q is 2 * (F * F), Halves.q is 2 * (F / 2)."
+  },
+  "models": {
+    "Asm": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Squares": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "q": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "operator_imports": [
+            {
+              "ref": "./components/measure.esm"
+            }
+          ],
+          "operators": {
+            "measure_rule": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "measure",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  "x",
+                  "x"
+                ]
+              }
+            }
+          },
+          "equations": [
+            {
+              "lhs": "q",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "doubled_measure",
+                "bindings": {
+                  "x": "F"
+                }
+              }
+            }
+          ]
+        },
+        "Halves": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "q": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "operator_imports": [
+            {
+              "ref": "./components/measure.esm"
+            }
+          ],
+          "operators": {
+            "measure_rule": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "measure",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "/",
+                "args": [
+                  "x",
+                  2
+                ]
+              }
+            }
+          },
+          "equations": [
+            {
+              "lhs": "q",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "doubled_measure",
+                "bindings": {
+                  "x": "F"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

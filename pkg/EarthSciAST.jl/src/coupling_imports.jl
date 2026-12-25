@@ -80,8 +80,8 @@ function _rewrite_expr!(expr, fn; skip = _ -> false)
             child = expr[field]
             if field == "bindings"
                 if child isa AbstractDict
-                    for name in keys(child)
-                        child[name] = _rewrite_expr!(child[name], fn; skip)
+                    for (name, operand) in _dict_entries(child)
+                        child[name] = _rewrite_expr!(operand, fn; skip)
                     end
                 end
             elseif child isa AbstractVector
@@ -344,7 +344,7 @@ function _validate_library(lib, ref::AbstractString)
     _reject_impure_coupling_library(lib, ref)
 
     rolesobj = _raw_get(lib, "coupling_roles")
-    roles = _is_object(rolesobj) ? String[string(k) for k in keys(rolesobj)] : String[]
+    roles = _is_object(rolesobj) ? _key_names(rolesobj) : String[]
     if isempty(roles)
         throw(
             ExpressionTemplateError(
@@ -474,16 +474,42 @@ function _validate_bind(
 end
 
 # Expand a validated library's edges: substitute bound actuals for role names,
-# one simultaneous rewrite per edge (esm-spec §10.10.2).
-function _expand_edges(edges, bind::AbstractDict)::Vector{CouplingEntry}
+# one simultaneous rewrite per edge (esm-spec §10.10.2). A definition an edge's
+# transform references is one of the component that owns the bound `to` (§10.4).
+function _expand_edges(edges, bind::AbstractDict, file::EsmFile)::Vector{CouplingEntry}
     rw = ref_ -> _rewrite_scoped_ref(ref_, bind)
     expanded = CouplingEntry[]
     for edge in edges
         clone = _to_ordered(edge)   # fresh native copy: the rewrite mutates it
         _rewrite_entry!(clone, rw, _scoped_only(rw))
+        for (_, _, tr, owner) in _variable_map_transforms(OrderedDict{String, Any}("coupling" => Any[clone]))
+            definitions, scope = _owned_definitions(file, owner), "$owner coupling transform"
+            _check_surviving_refs(tr, definitions, scope)
+            beside = _names_declared_beside(file, string(clone["to"]))
+            _check_captured_names(_CapturedNames(definitions), tr, beside, scope)
+        end
         push!(expanded, coerce_coupling_entry(clone))
     end
     return expanded
+end
+
+# The registry of the top-level component `name` of the typed `file`.
+function _owned_definitions(file::EsmFile, name::AbstractString)
+    blocks = something(file.component_templates, OrderedDict{String, Any}())
+    section = file.models !== nothing && haskey(file.models, name) ? "models" : "reaction_systems"
+    return get(OrderedDict{String, Any}, blocks, "$section.$name")
+end
+
+# The names declared by the component of the typed `file`, or the subsystem of
+# one, that owns the scoped reference `to`.
+function _names_declared_beside(file::EsmFile, to::String)
+    owner, path... = split(to, '.')[1:(end - 1)]
+    models = something(file.models, OrderedDict{String, Any}())
+    top = haskey(models, owner) ? models[owner] : get(something(file.reaction_systems, OrderedDict{String, Any}()), owner, nothing)
+    component = top === nothing ? nothing : _subsystem_at(top, path)
+    component isa Model && return Set{String}(keys(component.variables))
+    component isa ReactionSystem || return Set{String}()
+    return Set{String}(x.name for x in Iterators.flatten((component.species, component.parameters)))
 end
 
 """
@@ -497,7 +523,7 @@ diagnostics. Three phases: [`_validate_library`](@ref) (§10.9),
 function _expand_one(lib, ref::AbstractString, bind::AbstractDict, file::EsmFile)::Vector{CouplingEntry}
     roles, edges = _validate_library(lib, ref)
     _validate_bind(bind, roles, ref, file)
-    return _expand_edges(edges, bind)
+    return _expand_edges(edges, bind, file)
 end
 
 """

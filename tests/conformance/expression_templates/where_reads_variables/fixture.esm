@@ -1,0 +1,395 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "where_reads_variables",
+    "description": "A `where` asks for the declared shape of a variable a match captured as an operand (esm-spec §9.6.1). A name captured in a scalar field is an axis. In a definition's body, a parameter that also names an axis or a range is still an operand where the body reads it (§9.6.4 rule 3)."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "m": {
+      "variables": {
+        "y": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "An array over cells"
+        },
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "Another, whose name is also an axis"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "axis": {
+          "type": "unknown",
+          "units": "1",
+          "description": "`dim` names an axis, not the array z: `along_axis` does not apply"
+        },
+        "operand": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The operand y is the array: `of_operand` applies, whatever the axis"
+        },
+        "both_places": {
+          "type": "unknown",
+          "units": "1",
+          "description": "One parameter captured as an operand and as the axis is no variable reference in the second: `along_own_axis` does not apply"
+        },
+        "in_body": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The body reads q as an operand and as an axis: `probe_cells` applies to the operand"
+        },
+        "in_body_scalar": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same with a scalar: `probe` applies"
+        },
+        "through_two": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same through a second definition"
+        },
+        "range_and_operand": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The body names s in a range and reads it as an operand: `probe_cells` applies to the array `cells`"
+        },
+        "loop_index": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The call binds the loop index y: `probe` applies"
+        },
+        "axis_in_body": {
+          "type": "unknown",
+          "units": "1",
+          "description": "In a body too, the axis is not the array"
+        },
+        "cells": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "An array named as the index set is"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "axis",
+          "rhs": {
+            "op": "grad",
+            "args": [
+              "y"
+            ],
+            "dim": "z"
+          }
+        },
+        {
+          "lhs": "operand",
+          "rhs": {
+            "op": "slope",
+            "args": [
+              "y"
+            ],
+            "dim": "z"
+          }
+        },
+        {
+          "lhs": "both_places",
+          "rhs": {
+            "op": "self_slope",
+            "args": [
+              "z"
+            ],
+            "dim": "z"
+          }
+        },
+        {
+          "lhs": "in_body",
+          "rhs": {
+            "op": "probe_and_axis",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "in_body_scalar",
+          "rhs": {
+            "op": "probe_and_axis",
+            "args": [
+              "s"
+            ]
+          }
+        },
+        {
+          "lhs": "through_two",
+          "rhs": {
+            "op": "forward",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "range_and_operand",
+          "rhs": {
+            "op": "probe_and_range",
+            "args": [
+              "cells"
+            ]
+          }
+        },
+        {
+          "lhs": "loop_index",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "y": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "probe_and_axis",
+              "args": [
+                "y"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "axis_in_body",
+          "rhs": {
+            "op": "axis_of",
+            "args": [
+              "z"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "probe_cells": {
+          "params": [
+            "p"
+          ],
+          "match": {
+            "op": "probe",
+            "args": [
+              "p"
+            ]
+          },
+          "where": {
+            "p": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": {
+            "op": "sin",
+            "args": [
+              "p"
+            ]
+          }
+        },
+        "probe": {
+          "params": [
+            "p"
+          ],
+          "match": {
+            "op": "probe",
+            "args": [
+              "p"
+            ]
+          },
+          "body": {
+            "op": "cos",
+            "args": [
+              "p"
+            ]
+          }
+        },
+        "along_axis": {
+          "params": [
+            "f",
+            "d"
+          ],
+          "match": {
+            "op": "grad",
+            "args": [
+              "f"
+            ],
+            "dim": "d"
+          },
+          "where": {
+            "d": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              3,
+              "f"
+            ]
+          }
+        },
+        "of_operand": {
+          "params": [
+            "f",
+            "d"
+          ],
+          "match": {
+            "op": "slope",
+            "args": [
+              "f"
+            ],
+            "dim": "d"
+          },
+          "where": {
+            "f": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              5,
+              "f"
+            ]
+          }
+        },
+        "along_own_axis": {
+          "params": [
+            "f"
+          ],
+          "match": {
+            "op": "self_slope",
+            "args": [
+              "f"
+            ],
+            "dim": "f"
+          },
+          "where": {
+            "f": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              7,
+              "f"
+            ]
+          }
+        },
+        "probe_and_axis": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "probe",
+                "args": [
+                  "q"
+                ]
+              },
+              {
+                "op": "slope",
+                "args": [
+                  2
+                ],
+                "dim": "q"
+              }
+            ]
+          }
+        },
+        "probe_and_range": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "probe",
+                "args": [
+                  "q"
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "q"
+                  }
+                },
+                "expr": 1
+              }
+            ]
+          }
+        },
+        "axis_of": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "grad",
+            "args": [
+              "y"
+            ],
+            "dim": "q"
+          }
+        },
+        "forward": {
+          "params": [
+            "r"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "probe_and_axis",
+                "args": [
+                  "r"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

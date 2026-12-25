@@ -30,18 +30,9 @@ func RejectTemplateImportsPreV08(view map[string]any) error {
 	if _, has := view["operator_imports"]; has {
 		offences = append(offences, "/operator_imports")
 	}
-	for _, kind := range templateComponentKinds {
-		comps, ok := view[kind].(map[string]any)
-		if !ok {
-			continue
-		}
-		for _, cname := range sortedKeys(comps) {
-			if compObj, ok := comps[cname].(map[string]any); ok {
-				if _, has := compObj["operator_imports"]; has {
-					offences = append(offences,
-						fmt.Sprintf("/%s/%s/operator_imports", kind, cname))
-				}
-			}
+	for _, s := range importScopes(view, nil) {
+		if _, has := s.node["operator_imports"]; has {
+			offences = append(offences, s.ptr+"/operator_imports")
 		}
 	}
 	if len(offences) > 0 {

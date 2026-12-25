@@ -148,9 +148,11 @@ end
 @inline _pprimal_restamp(old, p) = _restamp(old, p, _pprimal)
 
 # The element type of the stamp `f` makes of a vector with elements of type
-# `T`, or `nothing` when it is not one fixed type.
+# `T`, or `nothing` when it is not one fixed type. Generated for the reason
+# the 4-argument `_eval_node` is (scalar_walk.jl): inferred only where `T` is known.
 _stamp_eltype(::typeof(identity), ::Type{T}) where {T} = T
-_stamp_eltype(::typeof(_pprimal), ::Type{T}) where {T <: Number} = typeof(_value(zero(T)))
+@generated _stamp_eltype(::typeof(_pprimal), ::Type{T}) where {T <: Number} =
+    :(typeof(_value(zero($T))))
 _stamp_eltype(::typeof(_pprimal), ::Type) = nothing
 
 # ---- The forcing epoch --------------------------------------------------------

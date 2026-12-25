@@ -164,7 +164,7 @@ end
 
 The set of template names that MUST be owner-path renamed by the flatten-time
 registry merge (esm-spec §9.6.4 rule 7 / §10.7). `byname` maps a template name
-to its per-component occurrences `[(path, decl), …]`.
+to its occurrence in each component that carries it, `path => decl`.
 
 A name collides directly when its occurrences are not all deep-equal. The set is
 then closed under the reference DAG: **if a declaration references a colliding
@@ -189,14 +189,14 @@ function _registry_collision_names(byname::AbstractDict, rule_names)::Set{String
     refs = OrderedDict{String, Vector{String}}()
     for (name, occ) in byname
         s = String[]
-        for (_, decl) in occ
+        for decl in values(occ)
             _collect_apply_names!(s, decl)
         end
         refs[name] = unique!(s)
     end
     flags = _flagged(_TemplateGraph(refs)) do name
-        occ = byname[name]
-        name in rule_names || !all(o -> _json_equal(occ[1][2], o[2]), occ)
+        decls = collect(values(byname[name]))
+        name in rule_names || !all(d -> _json_equal(decls[1], d), decls)
     end
     return Set{String}(n for (n, f) in flags if f)
 end
@@ -225,11 +225,39 @@ end
 # The template names referenced by the `variable_map` transforms each component
 # receives, keyed by component name (the first segment of `to`, matched to the
 # first component of that name, as the lowering pairs them). The transforms keep
-# their references (esm-spec §10.4); the receiving component owns them.
+# their references (esm-spec §10.4); the receiving component owns them. A
+# component a `coupling_import` binds may be asked for any of its definitions at
+# flatten, so all of them count.
 function _received_transform_refs(root)
     out = Dict{String, Vector{String}}()
     for (_, _, tr, comp_name) in _variable_map_transforms(root)
         _collect_apply_names!(get!(out, comp_name, String[]), tr)
+    end
+    bound = _library_bound_components(root)
+    for (_, comp_name, comp) in _components(root)
+        comp_name in bound || continue
+        definitions = _component_templates(comp)
+        append!(
+            get!(out, comp_name, String[]),
+            String[n for (n, d) in definitions if _raw_get(d, "match") === nothing]
+        )
+    end
+    return out
+end
+
+# The top-level components a `coupling_import` entry of the raw `root` binds a
+# role to. The library's edges are expanded at flatten and their transforms
+# resolve there (esm-spec §10.4), so each such component keeps every definition
+# it can be asked for.
+function _library_bound_components(root)
+    out = Set{String}()
+    coupling = get(root, "coupling", nothing)
+    coupling isa AbstractVector || return out
+    for entry in coupling
+        (_is_object(entry) && get(entry, "type", nothing) == "coupling_import") || continue
+        for actual in values(something(_raw_get(entry, "bind", nothing), Dict{String, Any}()))
+            actual isa AbstractString && push!(out, String(first(split(actual, "."; limit = 2))))
+        end
     end
     return out
 end
