@@ -77,10 +77,10 @@ are refused, `unsupported_construct` or `unlowered_operator`, never written.
 
 `.github/workflows/formal.yml` scores the model, through `esm-lean`, on:
 
-- `scripts/run-lean-flatten-conformance.py`: 59 of the 76 shared cases of
-  `tests/conformance/flatten/cases.json` and its 23 refusals, 8 of the 9
+- `scripts/run-lean-flatten-conformance.py`: 66 of the 83 shared cases of
+  `tests/conformance/flatten/cases.json` and its 25 refusals, 8 of the 9
   `tests/conformance/flatten_wire` goldens, the mount, data-source and
-  observed-cycle checks, 48 documents of `tests/invalid` whose expected code
+  observed-cycle checks, 50 documents of `tests/invalid` whose expected code
   the flattener reaches, and focused checks for coupling, region covers, join
   names, index-set diagnostics and scoped initialization. The runner lists each
   case it does not score with its reason and the code Lean refuses it with, and

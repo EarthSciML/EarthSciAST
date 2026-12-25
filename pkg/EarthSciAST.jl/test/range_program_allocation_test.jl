@@ -23,7 +23,7 @@ using EarthSciAST
 
 const _RPA_NLEV = 5
 const _RPA_NBIN = 3
-const _RPA_CHAIN = 48
+const _RPA_CHAIN = 36      # past inference's limit of 32 for following a tuple
 
 _rpa_ix(v, subs...) = Dict("op" => "index", "args" => Any[v, subs...])
 _rpa_faq(out, ranges, expr) = Dict(
@@ -155,15 +155,13 @@ function _rpa_whole_bytes(prog, p, u, aux, fs)
     return _rpa_bytes(() -> rhs!(du, prog, ws, u, aux, p, 0.0, fs))
 end
 
-function _rpa_cell_bytes(prog, p, u, aux, fs, chunk, cells)
-    cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
+function _rpa_cell_bytes(cp, p, u, aux, fs, cells)
     du = similar(u)
     ws = rhs_workspace(cp)
     return _rpa_bytes(() -> rhs!(du, cp, ws, u, aux, p, 0.0, fs, cells))
 end
 
-function _rpa_lane_bytes(prog, p, chunk, cells)
-    lp = lanes(prog, :columns, ["lev", "bin"]; chunk = chunk)
+function _rpa_lane_bytes(lp, p, cells)
     LL = lane_layout(lp)
     n = size(cells, 2)
     lu = [0.5 + 0.01 * k for k in 1:(LL.n_u * n)]
@@ -219,6 +217,9 @@ withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
         aux = zeros(L.n_aux)
         fs = default_forcing_set(prog)
         @test _rpa_whole_bytes(prog, p, u, aux, fs) == 0
+        chunks = (2, 4)
+        cell_programs = [cell_program(prog, ["lev", "bin"]; chunk = c) for c in chunks]
+        lane_programs = [lanes(prog, :columns, ["lev", "bin"]; chunk = c) for c in chunks]
         all_cells = vec(collect(Iterators.product(1:_RPA_NLEV, 1:_RPA_NBIN)))
         @testset "cell values are the whole domain's" begin
             whole = fill(NaN, length(u))
@@ -228,8 +229,7 @@ withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
             wb = only(b for b in L.u if b.name == "M.w")
             slots(b) = reshape(b.base:(b.base + prod(length.(b.storage)) - 1), length.(b.storage)...)
             xslots, jslots, wslots = slots(xb), slots(jb), slots(wb)
-            for chunk in (2, 4)
-                cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
+            for cp in cell_programs
                 ws = rhs_workspace(cp)
                 # Widths that grow and shrink, over cells that move, so a
                 # call's inactive lanes hold an earlier call's values.
@@ -248,11 +248,11 @@ withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
                 end
             end
         end
-        for chunk in (2, 4), width in (1, 3, 4, 9)
+        for (chunk, cp, lp) in zip(chunks, cell_programs, lane_programs), width in (1, 3, 4, 9)
             cells = Int32[c[d] for d in 1:2, c in all_cells[1:width]]
             @testset "chunk $chunk, width $width" begin
-                @test _rpa_cell_bytes(prog, p, u, aux, fs, chunk, cells) == 0
-                plain, gathered = _rpa_lane_bytes(prog, p, chunk, cells)
+                @test _rpa_cell_bytes(cp, p, u, aux, fs, cells) == 0
+                plain, gathered = _rpa_lane_bytes(lp, p, cells)
                 @test plain == 0
                 @test gathered == 0
             end

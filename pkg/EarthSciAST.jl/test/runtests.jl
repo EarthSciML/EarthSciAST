@@ -327,6 +327,7 @@ const GROUPS = [
         "setup_select_dynamic_test.jl" => :private,
         "observed_field_static_test.jl" => :private,
         "inline_tests_test.jl" => :private,
+        "inline_tests_adapter_test.jl" => :private,
         "pde_inline_scalar_slot_collision_test.jl" => :private,
         "pde_inline_dead_observed_test.jl" => :private,
         "mounted_component_tests_test.jl" => :fixture,

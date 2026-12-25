@@ -209,16 +209,31 @@ type expandMemoEntry struct {
 // body is instantiated, and the instantiated body is re-expanded). Deterministic
 // and sharing-preserving. Mirrors the Julia `_expand_all`.
 func expandAll(node any, named map[string]any, scope string) (any, error) {
-	out, _, err := expandAllShared(node, named, scope, expandMemo{})
+	return expandAllMarked(node, named, scope, nil)
+}
+
+// expandAllMarked is expandAll that, with a non-nil shapeEnv (the declared
+// shapes of the component being expanded), marks the root of each expansion with
+// its templateOrigin.
+func expandAllMarked(node any, named map[string]any, scope string, shapeEnv map[string][]string) (any, error) {
+	e := expander{named: named, scope: scope, shapeEnv: shapeEnv, memo: expandMemo{}}
+	out, _, err := e.expand(node)
 	return out, err
 }
 
-func expandAllShared(node any, named map[string]any, scope string, memo expandMemo) (any, bool, error) {
+type expander struct {
+	named    map[string]any
+	scope    string
+	shapeEnv map[string][]string
+	memo     expandMemo
+}
+
+func (e *expander) expand(node any) (any, bool, error) {
 	switch n := node.(type) {
 	case []any:
 		var out []any
 		for i, c := range n {
-			nc, ch, err := expandAllShared(c, named, scope, memo)
+			nc, ch, err := e.expand(c)
 			if err != nil {
 				return nil, false, err
 			}
@@ -236,8 +251,8 @@ func expandAllShared(node any, named map[string]any, scope string, memo expandMe
 		return out, true, nil
 	case map[string]any:
 		key := reflect.ValueOf(n).Pointer()
-		if e, hit := memo[key]; hit {
-			return e.out, e.changed, nil
+		if hit, ok := e.memo[key]; ok {
+			return hit.out, hit.changed, nil
 		}
 		op, _ := n["op"].(string)
 		if op == applyExpressionTemplateOp {
@@ -245,7 +260,7 @@ func expandAllShared(node any, named map[string]any, scope string, memo expandMe
 			if b, ok := n["bindings"].(map[string]any); ok {
 				var nb map[string]any
 				for _, bk := range sortedKeys(b) {
-					nbv, ch, err := expandAllShared(b[bk], named, scope, memo)
+					nbv, ch, err := e.expand(b[bk])
 					if err != nil {
 						return nil, false, err
 					}
@@ -261,20 +276,25 @@ func expandAllShared(node any, named map[string]any, scope string, memo expandMe
 					newnode["bindings"] = nb
 				}
 			}
-			body, err := expandApply(newnode, named, scope)
+			body, err := expandApply(newnode, e.named, e.scope)
 			if err != nil {
 				return nil, false, err
 			}
-			res, _, err := expandAllShared(body, named, scope, memo)
+			res, _, err := e.expand(body)
 			if err != nil {
 				return nil, false, err
 			}
-			memo[key] = expandMemoEntry{in: n, out: res, changed: true}
+			if root, ok := res.(map[string]any); ok && e.shapeEnv != nil {
+				marked := cloneMapAny(root)
+				marked[templateOriginKey] = originOf(newnode, e.named, e.shapeEnv)
+				res = marked
+			}
+			e.memo[key] = expandMemoEntry{in: n, out: res, changed: true}
 			return res, true, nil
 		}
 		var out map[string]any
 		for _, k := range sortedKeys(n) {
-			nv, ch, err := expandAllShared(n[k], named, scope, memo)
+			nv, ch, err := e.expand(n[k])
 			if err != nil {
 				return nil, false, err
 			}
@@ -286,10 +306,10 @@ func expandAllShared(node any, named map[string]any, scope string, memo expandMe
 			}
 		}
 		if out == nil {
-			memo[key] = expandMemoEntry{in: n, out: n, changed: false}
+			e.memo[key] = expandMemoEntry{in: n, out: n, changed: false}
 			return n, false, nil
 		}
-		memo[key] = expandMemoEntry{in: n, out: out, changed: true}
+		e.memo[key] = expandMemoEntry{in: n, out: out, changed: true}
 		return out, true, nil
 	}
 	return node, false, nil
@@ -301,6 +321,18 @@ func expandAllShared(node any, named map[string]any, scope string, memo expandMe
 // per-component `operators` block stripped. Mutates `view` in place.
 // Mirrors the Julia `expand_document`.
 func expandDocument(view map[string]any) map[string]any {
+	return expandComponents(view, false)
+}
+
+// expandLoadedDocument is expandDocument for the typed load, whose Flatten needs
+// to know what came from an application (esm-spec §9.6.11): the root of each
+// expansion is marked with its templateOrigin. A coupling `transform` is not a
+// component expression, and its expansions are not marked.
+func expandLoadedDocument(view map[string]any) map[string]any {
+	return expandComponents(view, true)
+}
+
+func expandComponents(view map[string]any, mark bool) map[string]any {
 	if view == nil {
 		return view
 	}
@@ -331,11 +363,15 @@ func expandDocument(view map[string]any) map[string]any {
 			}
 			named := compNamed[[2]string{kind, cname}]
 			scope := kind + "." + cname
+			var shapeEnv map[string][]string
+			if mark {
+				shapeEnv = componentShapeEnv(comp)
+			}
 			for _, k := range sortedKeys(comp) {
 				if k == "operators" || k == "operator_imports" {
 					continue
 				}
-				res, err := expandAll(comp[k], named, scope+"."+k)
+				res, err := expandAllMarked(comp[k], named, scope+"."+k, shapeEnv)
 				if err == nil {
 					comp[k] = res
 				}

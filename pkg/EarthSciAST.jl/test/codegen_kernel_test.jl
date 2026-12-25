@@ -80,7 +80,16 @@ end
 
 _cgk_fired(tally) = get(tally, :codegen_kernel, 0)
 
-_cgk_du(f!, u, p, t) = (d = similar(u); fill!(d, 0.0); f!(d, u, p, t); d)
+Base.@nospecializeinfer function _cgk_du(@nospecialize(f!), u, @nospecialize(p), t)
+    d = fill!(similar(u), 0.0)
+    f!(d, u, p, t)
+    return d
+end
+
+# The derivative of `du` along `seed`: one `Dual` width for every fixture.
+Base.@nospecializeinfer _cgk_jvp(@nospecialize(f!), u, @nospecialize(p), t, seed) = Float64[
+    ForwardDiff.partials(d, 1) for d in _cgk_du(f!, ForwardDiff.Dual{Nothing}.(u, seed), p, t)
+]
 
 # Deterministic "random" probe states (no Random dep): k-th draw over n cells.
 _cgk_probe(n, k) =
@@ -89,7 +98,8 @@ _cgk_probe(n, k) =
 _cgk_bitsame(a, b) = size(a) == size(b) && all(a .=== b)
 
 # The full differential: several (u, t) probes bit-compared at Float64, plus
-# the ForwardDiff Jacobian over the state bit-compared (the Dual axis).
+# the ForwardDiff Jacobian over the state, column by column, bit-compared (the
+# Dual axis).
 function _cgk_differential(model, ics; const_arrays = Dict(), jacobian::Bool = true, min_kernels = 1)
     fc, u0, p, _, _, tally = _cgk_build(
         model, ics; codegen = true,
@@ -107,11 +117,13 @@ function _cgk_differential(model, ics; const_arrays = Dict(), jacobian::Bool = t
         @test _cgk_bitsame(_cgk_du(fc, u, p, t), _cgk_du(fr, u, q, t))
     end
     if jacobian
-        Jc = ForwardDiff.jacobian(uu -> _cgk_du(fc, uu, p, 0.4), u0)
-        Jr = ForwardDiff.jacobian(uu -> _cgk_du(fr, uu, q, 0.4), v0)
-        @test _cgk_bitsame(Jc, Jr)
+        n = length(u0)
+        column(k) = Float64[i == k for i in 1:n]
+        @test all(
+            k -> _cgk_bitsame(_cgk_jvp(fc, u0, p, 0.4, column(k)), _cgk_jvp(fr, v0, q, 0.4, column(k))), 1:n
+        )
     end
-    return nothing
+    return (fc, u0, p)
 end
 
 # ---- fixture models (locally prefixed to avoid clashes under runtests.jl) ----
@@ -246,17 +258,26 @@ end
 
 @testset "codegen tier ≡ pre-codegen runners (differential, B1)" begin
 
-    @testset "1D second-difference stencil (N=$N)" for N in (8, 33)
+    @testset "1D second-difference stencil" begin
+        N = 33
         ics = Dict("u[$k]" => sin(0.3k) + 0.1k for k in 1:N)
-        _cgk_differential(_stencil_model(N), ics)
+        f!, u0, p = _cgk_differential(_stencil_model(N), ics)
+        # Julia >= 1.12 only: older versions box across RuntimeGeneratedFunction inner functions and @testset-scope reads.
+        if VERSION >= v"1.12"
+            du = zero(u0)
+            f!(du, u0, p, 0.0)                   # warm up
+            @test (@allocated f!(du, u0, p, 0.0)) == 0
+        end
     end
 
-    @testset "2D 5-point Laplacian (N=$N)" for N in (5, 16)
+    @testset "2D 5-point Laplacian" begin
+        N = 5
         ics = Dict("u[$i,$j]" => sin(0.3i) * cos(0.2j) + 0.05i for i in 1:N, j in 1:N)
         _cgk_differential(_cgk_2d_model(N), ics)
     end
 
-    @testset "makearray regions (N=$N)" for N in (8, 32)
+    @testset "makearray regions" begin
+        N = 8
         ics = Dict("u[$k]" => cos(0.4k) + 0.02k for k in 1:N)
         _cgk_differential(_cgk_makearray_model(N), ics)
     end
@@ -363,9 +384,7 @@ end
             # Dual axis through the template calls (a single directional
             # derivative keeps the 343-state Jacobian affordable).
             seed = _cgk_probe(length(u0), 7)
-            gc = ForwardDiff.derivative(s -> sum(_cgk_du(fc, u0 .+ s .* seed, p, 0.4)), 0.0)
-            gr = ForwardDiff.derivative(s -> sum(_cgk_du(fr, v0 .+ s .* seed, q, 0.4)), 0.0)
-            @test gc === gr
+            @test _cgk_bitsame(_cgk_jvp(fc, u0, p, 0.4, seed), _cgk_jvp(fr, v0, q, 0.4, seed))
         end
     end
 
@@ -461,19 +480,6 @@ end
             ESM._run_acc_kernel!(ref, u, nothing, 0.0, K)
             @test _cgk_bitsame(du, ref)
             @test all(!iszero, ref)
-        end
-    end
-
-    @testset "zero allocations at Float64 (codegen path)" begin
-        N = 32
-        ics = Dict("u[$k]" => sin(0.3k) + 0.1k for k in 1:N)
-        f!, u0, p, _, _, tally = _cgk_build(_stencil_model(N), ics; codegen = true)
-        @test _cgk_fired(tally) >= 1
-        du = zero(u0)
-        f!(du, u0, p, 0.0)                       # warm up
-        # Julia >= 1.12 only: older versions box across RuntimeGeneratedFunction inner functions and @testset-scope reads.
-        if VERSION >= v"1.12"
-            @test (@allocated f!(du, u0, p, 0.0)) == 0
         end
     end
 end

@@ -250,14 +250,8 @@ _xq_directmerge(t) = get(t, :classmerge_round1_merge, 0) +
 
         # ForwardDiff Duals: values AND partials bit-identical through the
         # cross-equation / affine-box class kernels.
-        Jn = ForwardDiff.jacobian(
-            (du, u) -> ron.f(du, u, ron.p, 0.4),
-            zero(ron.u0), ron.u0
-        )
-        Jr = ForwardDiff.jacobian(
-            (du, u) -> rref.f(du, u, rref.p, 0.4),
-            zero(rref.u0), rref.u0
-        )
+        Jn = rhs_jacobian(ron.f, ron.u0, ron.p, 0.4)
+        Jr = rhs_jacobian(rref.f, rref.u0, rref.p, 0.4)
         @test _xq_bitsame(Jn, Jr)
     end
 

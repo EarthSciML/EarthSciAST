@@ -130,9 +130,9 @@ end
             LLA.notify_forcing_refresh!(pr)
         end
         @test isequal(_ll_du(prob, u), _ll_du(ref, u))
-        jac(pr) = ForwardDiff.jacobian(x -> _ll_du(pr, x), u)
+        jac(pr) = dual_jacobian(x -> _ll_du(pr, x), u)
         @test jac(prob) == jac(ref)
-        dk(pr) = ForwardDiff.derivative(x -> _ll_du(pr, u, merge(pr.p, NamedTuple{keys(pr.p)}((x,)))), 0.3)
+        dk(pr) = dual_derivative(x -> _ll_du(pr, u, merge(pr.p, NamedTuple{keys(pr.p)}((x,)))), 0.3)
         @test dk(prob) == dk(ref)
         f!, p, du = prob.f!, prob.p, similar(u)
         f!(du, u, p, 0.25)
@@ -188,7 +188,7 @@ end
         prob = esm_problem(doc, (0.0, 1.0); param_arrays = pa)
         ref = esm_problem(doc, (0.0, 1.0); param_arrays = pa, compiler = :interpreter)
         @test _ll_stats(prob).n_live_loads == 2
-        jac(pr) = ForwardDiff.jacobian(u -> _ll_du(pr, u), pr.u0)
+        jac(pr) = dual_jacobian(u -> _ll_du(pr, u), pr.u0)
         @test jac(prob) == jac(ref)
     end
 

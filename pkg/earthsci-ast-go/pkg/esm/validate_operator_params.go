@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // operatorParamUnread reports every parameter a definition's body never names
@@ -46,38 +47,50 @@ func operatorParamUnread(file *ESMFile) []ValidationWarning {
 }
 
 // unreadParams is operatorParamUnread for the one definition `decl`, keyed
-// `name` in the block at pointer `prefix`.
-func unreadParams(prefix, name string, decl any) []ValidationWarning {
+// `defName` in the block at pointer `prefix`.
+func unreadParams(prefix, defName string, decl any) []ValidationWarning {
 	dm, ok := decl.(map[string]any)
-	if !ok || declHasMatch(dm) {
+	if !ok {
 		return nil
 	}
 	if ro, _ := dm["reference_only"].(bool); ro {
 		return nil
 	}
 	params, _ := dm["params"].([]any)
+	var out []ValidationWarning
+	for _, name := range unreadParamNames(dm) {
+		out = append(out, ValidationWarning{
+			Code: CodeOperatorParamUnread,
+			Path: fmt.Sprintf("%s/%s/params/%d", prefix, escapeJSONPointerSegment(defName), slices.Index(params, any(name))),
+			Message: fmt.Sprintf("operator definition '%s' never reads its parameter '%s': "+
+				"every binding of it is dead; drop the parameter (esm-spec §9.6.1)", defName, name),
+		})
+	}
+	return out
+}
+
+// unreadParamNames is the parameters of the match-less definition decl whose
+// name is no string anywhere in its `body` and no key of its `where`.
+func unreadParamNames(decl map[string]any) []string {
+	if declHasMatch(decl) {
+		return nil
+	}
+	params, _ := decl["params"].([]any)
 	if len(params) == 0 {
 		return nil
 	}
 	named := map[string]bool{}
-	collectJSONStrings(dm["body"], named)
-	if where, ok := dm["where"].(map[string]any); ok {
+	collectJSONStrings(decl["body"], named)
+	if where, ok := decl["where"].(map[string]any); ok {
 		for k := range where {
 			named[k] = true
 		}
 	}
-	var out []ValidationWarning
-	for i, p := range params {
-		ps, ok := p.(string)
-		if !ok || named[ps] {
-			continue
+	var out []string
+	for _, p := range params {
+		if name, ok := p.(string); ok && !named[name] {
+			out = append(out, name)
 		}
-		out = append(out, ValidationWarning{
-			Code: CodeOperatorParamUnread,
-			Path: fmt.Sprintf("%s/%s/params/%d", prefix, escapeJSONPointerSegment(name), i),
-			Message: fmt.Sprintf("operator definition '%s' never reads its parameter '%s': "+
-				"every binding of it is dead; drop the parameter (esm-spec §9.6.1)", name, ps),
-		})
 	}
 	return out
 }
