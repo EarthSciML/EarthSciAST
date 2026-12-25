@@ -43,7 +43,10 @@ def test_coupled_scalar_parameters_fed_grid_arrays_agree_across_compilers():
         assert np.float64(got[k]).tobytes() == np.float64(v).tobytes(), (k, got[k], v)
 
 
-def test_arrays_over_unrelated_index_sets_are_refused():
+@pytest.mark.parametrize("compiler", ["interpreter", "native"])
+def test_arrays_over_unrelated_index_sets_give_the_outer_product(compiler):
+    """An undeclared result takes the union of its arguments' index sets
+    (esm-spec §9.6.11, §4.3.4); a declared one must name all of them."""
     c = lambda v: {"op": "const", "args": [], "value": v}  # noqa: E731
     doc = {
         "esm": "1.2.0",
@@ -76,13 +79,25 @@ def test_arrays_over_unrelated_index_sets_are_refused():
                             },
                         },
                     },
-                    {"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 1.0},
+                    {
+                        "lhs": {"op": "D", "args": ["s"], "wrt": "t"},
+                        "rhs": {
+                            "op": "+",
+                            "args": [{"op": "*", "args": [10, _ix("B", 1, 2)]}, _ix("B", 2, 3)],
+                        },
+                    },
                 ],
             }
         },
     }
+    # B[i, j] = 1 + px[i] + (py[j] - 10) / 10.
+    assert _rhs(json.loads(json.dumps(doc)), compiler) == {"M.s": 23.5}
+
+    doc["models"]["M"]["variables"]["B"]["shape"] = ["a"]
+    flat = flatten(load_string(json.dumps(doc)))
+    assert flat.equations[0].rhs.op != "faq"
     with pytest.raises(ElementwiseLiftError, match="array_shape_mismatch"):
-        esm_problem(json.loads(json.dumps(doc)), (0.0, 1.0), compiler="interpreter")
+        esm_problem(doc, (0.0, 1.0), compiler=compiler)
 
 
 def _ix(name, *idx):

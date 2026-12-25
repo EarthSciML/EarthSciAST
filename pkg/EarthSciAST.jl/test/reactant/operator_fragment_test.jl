@@ -2,6 +2,7 @@ using EarthSciAST
 using JSON3
 using Reactant
 using Test
+include("../cell_program_models.jl")
 
 function fragment_problem(; array = false, n = 4, stencil = false, version = "2.0.0")
     variable(kind, default; shape = nothing) = isnothing(shape) ?
@@ -919,6 +920,19 @@ end
                 @test got ≈ host_steps(q, time, fs, cs) rtol = 1.0e-12
                 @test got != first
             end
+        end
+    end
+
+    @testset "fixed columns of wide definitions" begin
+        empty = ConcreteRArray(Float64[])
+        t = ConcreteRNumber(0.0)
+        cells = ConcreteRArray(reshape(Int32[4, 1, 5], 1, 3))
+        u = ConcreteRArray([4.0, 1.0, 5.0])
+        for declared in (false, true), (mode, factor) in ((:single, 2), (:two, 18), (:chain, 4))
+            prob = esm_problem(_cp_columns(5, 16, declared, mode), (0.0, 1.0))
+            lane = emit_fragment(operator_ir(rhs_program(prob); target = Lanes(:columns, ["lev"], 3)))
+            run = Reactant.@compile lane(u, empty, empty, t, (), cells)
+            @test Array(run(u, empty, empty, t, (), cells)) == factor .* Array(u)
         end
     end
 

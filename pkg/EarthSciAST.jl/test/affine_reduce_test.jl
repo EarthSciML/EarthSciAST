@@ -262,8 +262,8 @@ _ar_sr_ics(n, m) = merge(
         for (k, j) in vi
             seedi[j] = seed[vn[k]]
         end
-        gn = ForwardDiff.derivative(s -> _ar_du(fn, u .+ s .* seed, pn), 0.0)
-        gi = ForwardDiff.derivative(s -> _ar_du(fi, ui .+ s .* seedi, pi_), 0.0)
+        gn = dual_derivative(s -> _ar_du(fn, u .+ s .* seed, pn), 0.0)
+        gi = dual_derivative(s -> _ar_du(fi, ui .+ s .* seedi, pi_), 0.0)
         @test all(gn[vn[k]] === gi[j] for (k, j) in vi)
     end
 
@@ -276,8 +276,8 @@ _ar_sr_ics(n, m) = merge(
         for (k, j) in vi
             seedi[j] = seed[vn[k]]
         end
-        gn = ForwardDiff.derivative(s -> _ar_du(fn, u .+ s .* seed, pn), 0.0)
-        gi = ForwardDiff.derivative(s -> _ar_du(fi, ui .+ s .* seedi, pi_), 0.0)
+        gn = dual_derivative(s -> _ar_du(fn, u .+ s .* seed, pn), 0.0)
+        gi = dual_derivative(s -> _ar_du(fi, ui .+ s .* seedi, pi_), 0.0)
         @test all(gn[vn[k]] == gi[j] for (k, j) in vi)
     end
 

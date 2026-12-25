@@ -49,8 +49,12 @@ function _rrc_value(hash::UInt32, g, ext::Vector{Int})
     return 0.5 + _rrc_h(hash, k)
 end
 
+# Every program is a type of its own, so the helpers that take one mark it
+# `@nospecialize`: they compile once, and only the calls into the package
+# (`rhs!`, `element_reads`, …) compile per program.
+
 # The global extents of every block of a whole-domain program.
-_rrc_extents(op) = Dict{String, Vector{Int}}(
+_rrc_extents(@nospecialize(op)) = Dict{String, Vector{Int}}(
     b.name => Int[last(r) for r in b.storage] for b in vcat(
             RRC.tile_layout(op).u,
             RRC.tile_layout(op).aux
@@ -124,7 +128,7 @@ function _rrc_op(c, prob, full_selections)
 end
 
 # G: the whole-domain evaluation at the generated state.
-function _rrc_whole(op, p, t = 0.0)
+function _rrc_whole(@nospecialize(op), @nospecialize(p), t = 0.0)
     L = RRC.tile_layout(op)
     ext = _rrc_extents(op)
     id = (b, g) -> g
@@ -154,7 +158,9 @@ function _rrc_tile_wrap(m, b, c)
 end
 
 # Run one tile against G; return the G slots its owned rows covered.
-function _rrc_check_tile!(op, dec, tile, G, ext, p; du_shared = nothing)
+function _rrc_check_tile!(
+        @nospecialize(op), dec, @nospecialize(tile), G, ext, @nospecialize(p); du_shared = nothing
+    )
     L = RRC.tile_layout(tile)
     m = RRC._axis_model(op, dec)
     wrap = (b, c) -> _rrc_tile_wrap(m, b, c)
@@ -436,7 +442,7 @@ struct _RRCInputs
     where_::Dict{String, Tuple{Symbol, Int}}      # (:u | :aux, base) or (:forcing, slot)
 end
 
-function _RRCInputs(op, p)
+function _RRCInputs(@nospecialize(op), @nospecialize(p))
     L = RRC.tile_layout(op)
     extents = _rrc_extents(op)
     where_ = Dict{String, Tuple{Symbol, Int}}()
@@ -538,7 +544,7 @@ end
 # Every element of every output: with every state element and every array
 # parameter element the report does not list set to NaN, the output keeps its
 # bits.
-function _rrc_unread_elements_do_not_matter(op, p, report)
+function _rrc_unread_elements_do_not_matter(@nospecialize(op), @nospecialize(p), report)
     x = _RRCInputs(op, p)
     base = _rrc_trial(x, 0)
     G = _rrc_rhs(x, base)
@@ -563,7 +569,7 @@ function _rrc_unread_elements_do_not_matter(op, p, report)
 end
 
 # How far `r` reaches along each cut or face set, as `halo` reports it.
-function _rrc_reach(r, op, dec)
+function _rrc_reach(r, @nospecialize(op), dec)
     m = RRC._axis_model(op, dec)
     sets = Dict(
         b.name => b.sets for b in vcat(RRC.tile_layout(op).u, RRC.tile_layout(op).aux)

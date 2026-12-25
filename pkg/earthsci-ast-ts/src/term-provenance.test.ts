@@ -21,7 +21,14 @@ import { evaluateExpression } from './codegen.js'
 import { freeVariables } from './expression.js'
 import { canonicalizeDocument } from './canonicalize.js'
 import { expressionNames, printMath } from './document/index.js'
-import { canonicalJson, fixturesDir, loadFixture, readFixture, sameExpr } from './test-helpers.js'
+import {
+  canonicalJson,
+  fixturesDir,
+  loadFixture,
+  loadMountedFixture,
+  readFixture,
+  sameExpr,
+} from './test-helpers.js'
 import type { Contribution, TermOrigin } from './index.js'
 
 const TP_FIXTURES = readdirSync(fixturesDir('conformance', 'term_provenance', 'fixtures'))
@@ -135,14 +142,14 @@ describe('the body is the left fold of the contributions (§4.7.5 invariant)', (
   it.each(CORPUS.cases.map((c) => [c.id, c.fixture] as const))(
     'corpus case %s, where the scalar evaluator reaches',
     (_id, fixture) => {
-      const flat = flatten(loadFixture(...fixture.split('/')))
+      const flat = flatten(loadMountedFixture(fixture))
       for (const eq of flat.equations) checkInvariant(eq)
     },
   )
 
   it('every flattened contribution has a non-empty, deduplicated origin list', () => {
     for (const { fixture } of CORPUS.cases) {
-      const flat = flatten(loadFixture(...fixture.split('/')))
+      const flat = flatten(loadMountedFixture(fixture))
       for (const eq of flat.equations) {
         expect(eq.contributions.length).toBeGreaterThan(0)
         for (const c of eq.contributions) {

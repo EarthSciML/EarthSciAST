@@ -330,7 +330,7 @@ end
         jac(c) = begin
             f!, u0, p, vm, _ = _cf_build(doc, ics, c)
             g(u) = (d = similar(u, eltype(u)); f!(d, u, p, 0.0); d)
-            (ForwardDiff.jacobian(g, u0), g(u0))
+            (dual_jacobian(g, u0), g(u0))
         end
         Jn, vn = jac(:native)
         Jf, vf = jac(_CF_NOFOLD)

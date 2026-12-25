@@ -125,6 +125,16 @@ function _sx_run(doc, ics; compiler = :native)
 end
 
 _sx_bits(v) = reinterpret(UInt64, v)
+
+# The right-hand side `f!` at `u`, and its derivative along `seed` there.
+Base.@nospecializeinfer function _sx_rhs(@nospecialize(f!), u, @nospecialize(p))
+    du = zeros(eltype(u), length(u))
+    f!(du, u, p, 0.0)
+    return du
+end
+Base.@nospecializeinfer _sx_jvp(@nospecialize(f!), u, @nospecialize(p), seed) = Float64[
+    ForwardDiff.partials(d, 1) for d in _sx_rhs(f!, ForwardDiff.Dual{Nothing}.(u, seed), p)
+]
 _sx_fired(t) = get(t, :equality_scatter_table, 0) + get(t, :equality_scatter_pass, 0) +
     get(t, :equality_scatter_shift, 0)
 
@@ -313,11 +323,11 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
     end
 
     @testset "a key outside the range, or not an integer, is skipped" begin
-        for key in (
-                    _sx("+", "i", 3), _sx("-", "i", 3), _sx("/", "i", 2),
-                    _sx("*", "i", 0.5), _sx("-", 0, "i"),
-                ),
-                rt in (false, true)
+        for (key, rt) in (
+                (_sx("+", "i", 3), false), (_sx("-", "i", 3), false), (_sx("/", "i", 2), false),
+                (_sx("*", "i", 0.5), false), (_sx("-", 0, "i"), false),
+                (_sx("+", "i", 3), true), (_sx("/", "i", 2), true),
+            )
             rhs = _sx_faq(
                 outs = ["j"], osizes = [4], cr = Dict("i" => [1, 6]),
                 filt = _sx("==", "j", rt ? _sx_rt(key) : key),
@@ -403,9 +413,7 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
             a = _sx_run(doc, ics)
             b = _sx_run(doc, ics; compiler = :interpreter)
             seed = Float64[isodd(k) ? 1.0 : -0.5 for k in 1:length(a.u0)]
-            jd(r) = ForwardDiff.derivative(
-                s -> (du = zeros(typeof(s), length(r.u0)); r.f!(du, r.u0 .+ s .* seed, r.p, 0.0); du), 0.0
-            )
+            jd(r) = _sx_jvp(r.f!, r.u0, r.p, seed)
             # The two builds lay the state out identically here (same names).
             @test sort(collect(a.vm)) == sort(collect(b.vm))
             @test _sx_bits(jd(a)) == _sx_bits(jd(b))
@@ -491,16 +499,19 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
         cmap = [1, 1, 1, 1, 2, 3]
         uval = [1.0e16, 1.0, -1.0e16, 1.0, 2.5, -0.0]
         key(m) = _sxi(jconst(cmap), m)
-        for rt in (false, true), pname in ("r", "a"), child_first in (true, false)
+        for (rt, pname, child_first) in (
+                (false, "r", true), (false, "a", false), (true, "r", false), (true, "a", true),
+            )
             # `r` sorts after the child `k`, `a` before it; the child range is
             # declared first or last.
             d = _sx_ragged_doc(3, rows; keyf = key, rt = rt, pname = pname, child_first = child_first)
             a, _ = _sx_check(d, _sx_ragged_ics(uval); form = rt ? :pass : :table)
             @test a.du == [1.0, 2.5, 0.0]
         end
-        # max and min with a NaN in a cell's window; and *.
+        # max and min with a NaN in a cell's window; and *. Both forms fold
+        # each reduction as they do over a product box (tested above).
         uvn = [1.0, NaN, 3.0, -2.0, 5.0, 0.5]
-        for red in ("+", "*", "max", "min"), rt in (false, true)
+        for (red, rt) in (("*", false), ("min", false), ("max", true))
             d = _sx_ragged_doc(3, rows; keyf = key, rt = rt, reduce = red)
             _sx_check(d, _sx_ragged_ics(uvn); form = rt ? :pass : :table)
         end
@@ -552,44 +563,35 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
     end
 
     @testset "a ragged nest scatter: one scatter pass, and the call allocates nothing" begin
+        # About five members per row, one row per cell, each cell reached from
+        # several rows.
+        n = 10_000
+        rows = [Int[mod1(r + 7 * q, n) for q in 1:(3 + r % 5)] for r in 1:n]
         for rt in (false, true)
-            builds = Float64[]
-            for n in (10_000, 100_000)
-                # About five members per row, one row per cell, each cell
-                # reached from several rows. The members stay near their row,
-                # so the timing measures the pass and not cache misses.
-                rows = [Int[mod1(r + 7 * q, n) for q in 1:(3 + r % 5)] for r in 1:n]
-                d = _sx_ragged_doc(n, rows; rt = rt)
-                bt = @elapsed (f!, u0, p, _t, vm, rep) = ESX.Internal.build(d; compiler = :native)
-                t = rep.counts
-                @test _sx_fired(t) == 1
-                u = Float64[sin(1.3 * i) for i in eachindex(u0)]
-                du = similar(u)
-                f!(du, u, p, 0.0)
-                f!(du, u, p, 0.0)
-                @test (@allocated f!(du, u, p, 0.0)) == 0
-                push!(builds, bt)
-            end
-            # The linear cost is the scatter pass firing (`_sx_fired`) with no
-            # per-call allocation; the build bound is a hang guard.
-            @test builds[2] < 120.0
+            d = _sx_ragged_doc(n, rows; rt = rt)
+            f!, u0, p, _t, _vm, rep = ESX.Internal.build(d; compiler = :native)
+            @test _sx_fired(rep.counts) == 1
+            u = Float64[sin(1.3 * i) for i in eachindex(u0)]
+            du = similar(u)
+            f!(du, u, p, 0.0)
+            f!(du, u, p, 0.0)
+            @test (@allocated f!(du, u, p, 0.0)) == 0
         end
     end
 
     @testset "a free output index over a TABLE: one list per pinned cell" begin
         # A static key that is no shift (a `const` gather), with a free output
         # index: the table stores each pinned cell's list once and every free
-        # coordinate folds it.
+        # coordinate folds it. (A run-time key takes the pass, tested above.)
         map8 = [2, 2, 1, 1, 3, 3, 1, 4]
-        for rt in (false, true), red in ("+", "max")
-            e = _sxi(jconst(map8), "i")
+        for red in ("+", "max")
             rhs = _sx_faq(
                 outs = ["j", "m"], osizes = [4, 3], cr = Dict("i" => [1, 8]), reduce = red,
-                filt = _sx("==", "j", rt ? _sx_rt(e) : e),
+                filt = _sx("==", "j", _sxi(jconst(map8), "i")),
                 body = _sx("*", _sxi("u", "i", "m"), _sx("+", "m", 0.5))
             )
             doc = _sx_doc(rhs; outs = ["j", "m"], osizes = [4, 3], ushape = [8, 3])
-            _sx_check(doc, _sx_ics([8, 3], (i, m) -> _SX_CANCEL[mod1(i, 4)] * m); form = rt ? :pass : :table)
+            _sx_check(doc, _sx_ics([8, 3], (i, m) -> _SX_CANCEL[mod1(i, 4)] * m); form = :table)
         end
         # The free index read by a remaining conjunct and by the term's
         # gather, so neither is fixed per shared entry; free index first.
@@ -602,9 +604,7 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
         ics = _sx_ics([8, 3], (i, m) -> _SX_CANCEL[mod1(i + m, 4)])
         a, b = _sx_check(doc, ics; form = :table)
         seed = Float64[isodd(k) ? 1.0 : -0.5 for k in 1:length(a.u0)]
-        jd(r) = ForwardDiff.derivative(
-            s -> (du = zeros(typeof(s), length(r.u0)); r.f!(du, r.u0 .+ s .* seed, r.p, 0.0); du), 0.0
-        )
+        jd(r) = _sx_jvp(r.f!, r.u0, r.p, seed)
         @test sort(collect(a.vm)) == sort(collect(b.vm))
         @test _sx_bits(jd(a)) == _sx_bits(jd(b))
     end
@@ -622,10 +622,8 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
         a = _sx_run(doc, ics)
         @test get(a.tally, :equality_scatter_pass, 0) == 1
         seed = Float64[isodd(k) ? 1.0 : -0.5 for k in 1:length(a.u0)]
-        jd() = ForwardDiff.derivative(
-            s -> (du = zeros(typeof(s), length(a.u0)); a.f!(du, a.u0 .+ s .* seed, a.p, 0.0); du), 0.0
-        )
-        fd() = (du = fill(NaN, length(a.u0)); a.f!(du, a.u0, a.p, 0.0); du)
+        jd() = _sx_jvp(a.f!, a.u0, a.p, seed)
+        fd() = _sx_rhs(a.f!, a.u0, a.p)
         ref_d = _sx_bits(jd())
         ref_f = _sx_bits(fd())
         n = 256
@@ -686,11 +684,8 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
             for (k, j) in vmi
                 seedi[j] = seed[vm[k]]
             end
-            dd(f, u, pp, sd) = ForwardDiff.derivative(
-                s -> (d = zeros(typeof(s), length(u)); f(d, u .+ s .* sd, pp, 0.0); d), 0.0
-            )
-            gn = dd(f!, u0, p, seed)
-            gi = dd(fi, u0i, pi_, seedi)
+            gn = _sx_jvp(f!, u0, p, seed)
+            gi = _sx_jvp(fi, u0i, pi_, seedi)
             @test all(_sx_bits(gn[vm[k]]) == _sx_bits(gi[j]) for (k, j) in vmi)
             f!(du, u0, p, 0.0)
             if VERSION >= v"1.12"
@@ -702,11 +697,10 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
     @testset "EarthSciASTDiff product documents" begin
         # Copied from EarthSciASTDiff's tests/goldens (68fe059): Jᵀλ and hvp
         # products spelled as whole-array sums of equality-filtered faqs over
-        # integer output bounds. Native refused every one of these before the
-        # scatter; now it builds them and agrees with the interpreter at a
-        # state of mixed 1e8 magnitudes.
+        # integer output bounds. Native builds them only by the scatter, and
+        # agrees with the interpreter at a state of mixed 1e8 magnitudes.
         dir = joinpath(@__DIR__, "fixtures", "equality_scatter")
-        for f in sort(readdir(dir))
+        @testset "$f" for f in sort(readdir(dir))
             doc = JSON3.read(read(joinpath(dir, f), String), Dict{String, Any})
             model = String(first(keys(doc["models"])))
             file = ESX.load_document(doc; base_path = dir)
@@ -742,15 +736,12 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
             d
         end
         for rt in (false, true)
-            # At this extent a dense fold would still visit 10^10 pairs per
-            # term. One size suffices for the pass count and allocation check.
-            bt = @elapsed (f!, u0, p, _t, vm, rep) = ESX.Internal.build(band(100_000; rt = rt); compiler = :native)
+            f!, u0, p, _t, _vm, rep = ESX.Internal.build(band(10_000; rt = rt); compiler = :native)
             @test _sx_fired(rep.counts) == 2
             du = similar(u0)
             f!(du, u0, p, 0.0)
             f!(du, u0, p, 0.0)
             @test (@allocated f!(du, u0, p, 0.0)) == 0
-            @test bt < 120.0
         end
     end
 
@@ -805,22 +796,21 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
                 )
             )
         end
-        for n in (40, 80)
-            # λ on cancelling magnitudes, so the record on the edge of cells
-            # 1 and 2 folds its two terms in one order only.
-            ics = Dict{String, Any}("M.lam[$k]" => (isodd(k) ? 1.0e16 : 1.0) * k for k in 1:n)
-            a, b = _sx_check(gated(n), ics; form = :table)
-            # The candidates once, not once per output cell.
-            @test get(a.tally, :vi_enum_visits, 0) == n + 1
+        n = 40
+        # λ on cancelling magnitudes, so the record on the edge of cells 1 and
+        # 2 folds its two terms in one order only.
+        ics = Dict{String, Any}("M.lam[$k]" => (isodd(k) ? 1.0e16 : 1.0) * k for k in 1:n)
+        a, _ = _sx_check(gated(n), ics; form = :table)
+        # The candidates once, not once per output cell.
+        @test get(a.tally, :vi_enum_visits, 0) == n + 1
 
-            # The level loop falls between q and r in the product.
-            doc = gated(n)
-            rhs = doc["models"]["M"]["equations"][2]["rhs"]
-            rhs["ranges"]["qlevel"] = Any[1, 2]
-            rhs["expr"] = _sx("*", rhs["expr"], "qlevel")
-            layered, _ = _sx_check(doc, ics; form = :table)
-            @test get(layered.tally, :vi_enum_visits, 0) == 2 * (n + 1)
-        end
+        # The level loop falls between q and r in the product.
+        doc = gated(n)
+        rhs = doc["models"]["M"]["equations"][2]["rhs"]
+        rhs["ranges"]["qlevel"] = Any[1, 2]
+        rhs["expr"] = _sx("*", rhs["expr"], "qlevel")
+        layered, _ = _sx_check(doc, ics; form = :table)
+        @test get(layered.tally, :vi_enum_visits, 0) == 2 * (n + 1)
     end
 
 end

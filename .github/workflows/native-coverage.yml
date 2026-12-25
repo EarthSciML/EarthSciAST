@@ -43,6 +43,9 @@ concurrency:
 env:
   # The Julia the compiler-agreement and conformance jobs run at.
   JULIA_VERSION: 'lts'
+  # Every Julia process here reads the CI preferences in .github/julia-ci: the
+  # leading colon keeps the default load path in front of that directory.
+  JULIA_LOAD_PATH: ':${{ github.workspace }}/EarthSciAST/.github/julia-ci'
 
 jobs:
   census:

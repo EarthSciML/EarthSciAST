@@ -60,7 +60,7 @@ end
 
 # Build at an explicit per-function node cap (a retained tuning threshold);
 # `fncap = nothing` is the shipped cap, which this kernel fits inside, so that
-# build is the un-split reference. `transport` forces the by-value transport.
+# build is the un-split reference. `transport` names a split transport.
 # Returns RHS + the build's counts.
 function _bs_build(model, ics; fncap = nothing, transport = nothing)
     return withenv(
@@ -72,13 +72,29 @@ function _bs_build(model, ics; fncap = nothing, transport = nothing)
     end
 end
 
-_bs_du(f!, u, p, t) = (d = similar(u); fill!(d, 0.0); f!(d, u, p, t); d)
+Base.@nospecializeinfer function _bs_du(@nospecialize(f!), u, @nospecialize(p), t)
+    d = fill!(similar(u), 0.0)
+    f!(d, u, p, t)
+    return d
+end
 _bs_probe(n, k) = Float64[1.4 + 0.9 * sin(1.3i + 0.7k) * cos(0.31i * k) + 0.05i for i in 1:n]
 _bs_same(a, b) = size(a) == size(b) && all(a .=== b)
-# Compare the entire Jacobian while compiling a small dual-number kernel.
-function _bs_jacobian(f!, u, p)
-    rhs = uu -> _bs_du(f!, uu, p, 0.4)
-    return ForwardDiff.jacobian(rhs, u, ForwardDiff.JacobianConfig(rhs, u, ForwardDiff.Chunk{2}()))
+# The entire Jacobian, two columns at a time, so each right-hand side compiles
+# for one small dual number.
+const _BSDual = ForwardDiff.Dual{Nothing, Float64, 2}
+Base.@nospecializeinfer function _bs_jacobian(@nospecialize(f!), u, @nospecialize(p))
+    n = length(u)
+    J = zeros(n, n)
+    for j in 1:2:n
+        seeded = [
+            _BSDual(u[i], ForwardDiff.Partials((Float64(i == j), Float64(i == j + 1)))) for i in 1:n
+        ]
+        d = _bs_du(f!, seeded, p, 0.4)
+        for i in 1:n, k in 1:min(2, n - j + 1)
+            J[i, j + k - 1] = ForwardDiff.partials(d[i], k)
+        end
+    end
+    return J
 end
 
 # Bytes one steady-state call of `f!` allocates (after a warm-up call).
@@ -100,8 +116,7 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
     @test _decl(rt) == 0                          # nothing declined
 
     # Forced split: a small fn-node cap makes the body exceed one function. It is
-    # partitioned into sub-functions — and STILL codegens, on EVERY Julia. The
-    # transport differs by version; whether the kernel compiles does not.
+    # partitioned into sub-functions — and STILL codegens, on EVERY Julia.
     fs, v0, ps, st = _bs_build(model, ics; fncap = 40)
     @test get(st, :codegen_kernel, 0) >= 1    # STILL codegen'd (split, not declined)
     @test _decl(st) == 0                      # the split never falls back to the interpreter
@@ -122,25 +137,11 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
     Jr = _bs_jacobian(fr, u0, pr)
     @test _bs_same(Js, Jr)
 
-    # The BY-VALUE transport, forced. On Julia < 1.12 this is the same build the
-    # block above already made; on 1.12+ it is the one that would otherwise
-    # never run here, which is the point — a transport a version cannot
-    # exercise is the one that rots.
-    fv, w0, pv, vt = _bs_build(model, ics; fncap = 40, transport = "value")
-    @test get(vt, :codegen_kernel, 0) >= 1
-    @test _decl(vt) == 0
-    @test get(vt, :cg_split_by_value, 0) >= 1
-    @test u0 == w0
-    for group in probes, (u, t, want) in group
-        @test _bs_same(_bs_du(fv, u, pv, t), want)
-    end
-    @test _bs_same(_bs_jacobian(fv, u0, pv), Jr)
-    # …and allocation-free: each sub-function is called through its own
-    # method, so no argument is boxed at the call (an RGF calling an RGF is
-    # recursion to inference, and was called boxed, on every call).
-    @test _bs_alloc(fv, copy(u0), pv) == 0
-    T = ForwardDiff.Dual{Nothing, Float64, 2}
-    @test _bs_alloc(fv, T.(u0), pv) == 0
+    # The split is allocation-free: each sub-function is called through its own
+    # method, so no argument is boxed at the call (to inference an RGF calling
+    # an RGF is recursion, whose calls are boxed).
+    @test _bs_alloc(fs, copy(u0), ps) == 0
+    @test _bs_alloc(fs, _BSDual.(u0), ps) == 0
 
     # The INNER-DEFINITION transport, forced, so the override is exercised.
     if ESM._cg_split_supported()

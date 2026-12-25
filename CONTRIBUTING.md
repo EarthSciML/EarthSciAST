@@ -268,6 +268,19 @@ julia --project=pkg/EarthSciAST.jl/test/mtk pkg/EarthSciAST.jl/test/mtk/runtests
 julia --project=pkg/EarthSciAST.jl/test/mtk pkg/EarthSciAST.jl/test/mtk/mtk_export_test.jl
 ```
 
+`test/runtests.jl` lists every file of the suite by group and classifies it as
+`:fixture` (its expected results come from a shared fixture under `tests/`) or
+`:private` (they are written in the Julia test); a new test file needs an entry
+there. To run part of the suite, or to see what each file costs:
+
+```bash
+ESM_TEST_GROUPS=analysis,templates julia --project=. -e 'using Pkg; Pkg.test()'  # these groups only
+ESM_TEST_SCOPE=fixtures julia --project=. -e 'using Pkg; Pkg.test()'            # contract group and fixture-driven files
+ESM_TEST_TIMES=$PWD/times.tsv julia --project=. -e 'using Pkg; Pkg.test()'  # one row per file: wall, compile and GC seconds
+```
+
+`scripts/ci-failure-history.py` lists which test files failed in recent CI runs.
+
 A new test that needs ModelingToolkit, Catalyst or Symbolics goes in
 `test/mtk/` (and in `test/mtk/runtests.jl`), not in `test/`.
 

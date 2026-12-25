@@ -8,6 +8,7 @@
  */
 
 import type { Expression, ExpressionNode } from './types.js'
+import { carryTemplateOrigin } from './template-origin.js'
 import { numericValue } from './numeric-literal.js'
 
 /**
@@ -120,7 +121,7 @@ export function equationFrom<E extends ContributedEquation>(
   const body = foldContributions(contributions)
   const rhs =
     eq.lifted === true ? ({ ...(eq.rhs as ExpressionNode), expr: body } as Expression) : body
-  return { ...eq, lhs, rhs, contributions }
+  return carryTemplateOrigin(eq, { ...eq, lhs, rhs, contributions })
 }
 
 /** `eq` with `fn` applied inside every contribution, origins unchanged. */

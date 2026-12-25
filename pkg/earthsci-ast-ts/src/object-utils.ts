@@ -6,6 +6,7 @@
  */
 
 import { isNumericLiteral } from './numeric-literal.js'
+import { carryTemplateOrigin } from './template-origin.js'
 
 /**
  * Narrow to a plain JSON object (`Record<string, unknown>`).
@@ -35,7 +36,7 @@ export function deepClone<T>(v: T): T {
     const out: Record<string, unknown> = {}
     for (const k of Object.keys(v as object))
       setOwn(out, k, deepClone((v as Record<string, unknown>)[k]))
-    return out as unknown as T
+    return carryTemplateOrigin(v as object, out) as unknown as T
   }
   return v
 }

@@ -250,6 +250,8 @@ function _rs_steady_allocs(prob, u)
     return @allocated prob.f!(du, u, prob.p, 0.0)
 end
 
+_rs_jacobian(prob, u) = rhs_jacobian(prob.f!, u, prob.p, 0.0)
+
 @testset "Causal self-reference: the ordered sweep (§4.3.1.1)" begin
     @testset "shared fixture $(basename(path)) under $(c)" for path in _RS_FIXTURES,
             c in (:native, :interpreter)
@@ -369,10 +371,7 @@ end
         Js = Dict{Symbol, Matrix{Float64}}()
         for c in (:native, :interpreter)
             prob = esm_problem(doc, (0.0, 1.0); compiler = c)
-            Js[c] = ForwardDiff.jacobian(
-                (y, x) -> prob.f!(y, x, prob.p, 0.0),
-                zeros(12), copy(u)
-            )
+            Js[c] = _rs_jacobian(prob, u)
         end
         @test _rs_bits(vec(Js[:native])) == _rs_bits(vec(Js[:interpreter]))
         # A later cell depends on an earlier state through the recurrence.
@@ -690,7 +689,7 @@ end
             du = zeros(n)
             f(du, x)
             @test du ≈ -(A \ x) rtol = 1.0e-13
-            J = ForwardDiff.jacobian(f, zeros(n), copy(x))
+            J = _rs_jacobian(prob, x)
             # Central differences, column by column.
             h = 1.0e-6
             Jfd = zeros(n, n)

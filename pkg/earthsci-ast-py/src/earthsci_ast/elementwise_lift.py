@@ -1,6 +1,6 @@
 """Elementwise application of an expression template over array arguments.
 
-esm-spec §9.6.11, carried out as a per-cell lift at build time, after flatten.
+esm-spec §9.6.11, carried out as a per-cell lift on the flattened system.
 
 A template written for scalar inputs (the ``lib/interp.esm`` lookups are the
 motivating case) reads a scalar-role parameter inside a reduction body (a
@@ -12,25 +12,32 @@ evaluated once per element of the array argument.
 
 This binding expands every template reference at load and marks the root of
 each expansion with its template's name (``ExprNode.template_origin``). The
-rule applies to those marked applications only: an observed equation whose
+rule applies to those marked applications only: an equation ``x = rhs`` whose
 right-hand side holds, in elementwise position, an application whose expansion
-reads a shaped variable in a value position (an operand of an elementwise
-operator, the body or filter of a reduction, an ``index`` subscript) is rewritten into a ``faq`` over the
-result's index sets. Its body is the right-hand side with each such read, and
-each bare shaped read outside the applications in elementwise position,
-gathered at that cell, aligned by index-set name (§4.3.4). An equation with no
-such application is left as it was: a shaped read an author wrote by hand in a
-reduction body or a subscript is never given this meaning. The Rust binding
-(``src/elementwise_lift.rs``) runs the same walk.
+reads an array in a value position (an operand of an elementwise operator, the
+body or filter of a reduction, an ``index`` subscript) is rewritten into a
+``faq`` over the result's index sets, and a field initial condition ``ic(x)``
+over the index sets ``x`` declares. The body is the right-hand side with each
+such read, and each array read outside the applications in elementwise
+position, gathered at that cell, aligned by index-set name (§4.3.4). An
+equation with no such application is left as it was: a shaped read an author
+wrote by hand in a reduction body or a subscript is never given this meaning.
+
+Flatten writes the lift into the flattened equations
+(:func:`write_elementwise_lift`), so the build's lift
+(:func:`lift_elementwise_applications`) finds something to do only where
+flatten left a refusal for it to raise. The Rust binding
+(``src/elementwise_lift.rs``) decides the same shapes the same way.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from .esm_types import Expr, ExprNode
-from .flatten import Contribution, FlattenedSystem, _union_origins
+from .expr_walk import fresh_loops
+from .flatten import Contribution, FlattenedEquation, FlattenedSystem, _union_origins
 from .op_registry import resolve_alias, scalar_fn_names
 
 
@@ -47,89 +54,118 @@ def _is_elementwise(node: ExprNode) -> bool:
 
 _SCALAR_OPS = scalar_fn_names() | {"ifelse"}
 
+Shapes = dict[str, list[str]]
+
 
 def _is_rank0_faq(node: ExprNode) -> bool:
     return node.op == "faq" and not any(isinstance(s, str) for s in (node.output_idx or []))
 
 
-def _faq_bound(node: ExprNode, bound: frozenset[str]) -> frozenset[str]:
-    return bound | frozenset((node.ranges or {}).keys())
+def _producer_axes(node: ExprNode) -> list[str] | None:
+    """The index sets of an array-valued ``faq`` whose every output index ranges
+    over a whole one; ``None`` for any other node."""
+    if node.op != "faq" or _is_rank0_faq(node):
+        return None
+    axes: list[str] = []
+    for sym in node.output_idx or []:
+        spec = (node.ranges or {}).get(sym) if isinstance(sym, str) else None
+        if not (isinstance(spec, dict) and isinstance(spec.get("from"), str)) or spec.get("of"):
+            return None
+        axes.append(spec["from"])
+    return axes
+
+
+#: An operand :func:`_visit` reports: a variable's name, or the index sets of an
+#: array-valued ``faq``.
+Operand = str | tuple[str, ...]
+
+
+def _operand_axes(operand: Operand, shapes: Shapes) -> list[str]:
+    return shapes.get(operand, []) if isinstance(operand, str) else list(operand)
 
 
 def _visit(
     expr: Expr,
-    shapes: dict[str, list[str]],
-    bound: frozenset[str],
-    inside: bool,
-    on_read: Callable[[str, bool], None],
-    on_anonymous: Callable[[ExprNode], None] | None = None,
+    on_read: Callable[[Operand, bool], None],
+    on_anonymous: Callable[[ExprNode], None],
+    bound: frozenset[str] = frozenset(),
+    depth: int = 0,
+    seen: set[tuple[int, int, frozenset[str]]] | None = None,
 ) -> None:
     """Visit every value position of ``expr`` (esm-spec §9.6.11). Outside a
     template application those are the operands of elementwise operators, the
-    positions the per-cell reading commutes with. Inside one (a node carrying ``template_origin``, and
-    everything below it) they are also the body and filter of a reduction
-    ``faq`` and the subscripts of an ``index``, where the template reads its
-    scalar-role parameters. ``on_read(name, inside)`` is called for every bare
-    shaped read; ``on_anonymous(node)`` for an anonymous array (a ``const`` array
-    literal, a ``reshape`` result) in a value position inside an application.
-    An ``index`` base and every operand an op consumes whole are array
-    positions, not visited."""
+    positions the per-cell reading commutes with. Inside one (a node carrying
+    ``template_origin``, and everything below it) they are also the body and
+    filter of a reduction ``faq`` and the subscripts of an ``index``, where the
+    template reads its scalar-role parameters. ``depth`` is 0 outside, 1 inside,
+    and 2 below such a reduction or subscript, where only one value fits.
+
+    ``on_read(operand, applied)`` is called for every bare name and every
+    array-valued ``faq``. ``applied`` says the application is elementwise in the
+    operand if it is an array: every name inside one, but an array-valued
+    ``faq`` only at depth 2, since at depth 1 the body may have written it
+    itself, over an array it reads whole. ``on_anonymous(node)`` is called for
+    an anonymous array (a ``const`` array literal, a ``reshape`` result) in a
+    value position inside an application. An ``index`` base and every operand an
+    op consumes whole are array positions, not visited. Each node is visited
+    once per ``(depth, bound)``: expansions share their subtrees, so a tree walk
+    would be exponential in the template depth."""
     if isinstance(expr, str):
-        if expr not in bound and shapes.get(expr):
-            on_read(expr, inside)
+        if expr not in bound:
+            on_read(expr, depth > 0)
         return
     if not isinstance(expr, ExprNode):
         return
+    seen = set() if seen is None else seen
+    key = (id(expr), depth, bound)
+    if key in seen:
+        return
+    seen.add(key)
+    if depth == 0 and expr.template_origin is not None:
+        depth = 1
 
-    inside = inside or expr.template_origin is not None
-
-    def rec(a: Expr, b: frozenset[str] = bound, i: bool = inside) -> None:
-        _visit(a, shapes, b, i, on_read, on_anonymous)
+    def rec(a: Expr, b: frozenset[str] = bound, d: int = depth) -> None:
+        _visit(a, on_read, on_anonymous, b, d, seen)
 
     op = expr.op
-    if op == "index":
-        if inside:
+    produced = _producer_axes(expr)
+    if produced is not None:
+        on_read(tuple(produced), depth == 2)
+    elif op == "index":
+        if depth:
             for a in expr.args[1:]:
-                rec(a, i=True)
+                rec(a, d=2)
     elif op == "faq":
-        if inside and _is_rank0_faq(expr):
-            inner = _faq_bound(expr, bound)
+        if depth and _is_rank0_faq(expr):
+            inner = bound | frozenset(expr.ranges or {})
             for b in (expr.expr, expr.filter):
                 if b is not None:
-                    rec(b, inner, True)
+                    rec(b, inner, 2)
     elif op in ("const", "reshape"):
-        if (
-            inside
-            and on_anonymous is not None
-            and (op == "reshape" or isinstance(expr.value, list))
-        ):
+        if depth and (op == "reshape" or isinstance(expr.value, list)):
             on_anonymous(expr)
     elif _is_elementwise(expr):
         for a in expr.args:
-            rec(a, i=inside)
+            rec(a)
 
 
-def _reads(expr: Expr, shapes: dict[str, list[str]]) -> list[tuple[str, bool]]:
-    """Every ``(name, inside)`` :func:`_visit` reports for ``expr``."""
-    out: list[tuple[str, bool]] = []
-    _visit(expr, shapes, frozenset(), False, lambda n, i: out.append((n, i)))
-    return out
+def _reads(expr: Expr, target: str) -> list[tuple[Operand, bool]]:
+    """Every ``(operand, applied)`` :func:`_visit` reports for ``target``'s
+    right-hand side ``expr``. ``array_shape_mismatch`` when a template
+    application reads an anonymous array in a value position: it has no index
+    sets, so nothing says which element each cell reads (esm-spec §9.6.11)."""
 
-
-def _refuse_anonymous_arrays(rhs: Expr, lhs: Expr) -> None:
-    """``array_shape_mismatch`` when a template application in ``rhs`` reads an
-    anonymous array in a value position: it has no index sets, so nothing says
-    which element each cell reads (esm-spec §9.6.11)."""
-    found: list[ExprNode] = []
-    _visit(rhs, {}, frozenset(), False, lambda n, i: None, found.append)
-    if found:
-        name = lhs if isinstance(lhs, str) else _lhs_name(lhs)
+    def refuse(node: ExprNode) -> None:
         raise ElementwiseLiftError(
-            f"array_shape_mismatch: '{name}': a template application reads an anonymous "
-            f"array (a `{found[0].op}` node) where its body reads a scalar; an array "
+            f"array_shape_mismatch: '{target}': a template application reads an anonymous "
+            f"array (a `{node.op}` node) where its body reads a scalar; an array "
             "argument of an elementwise application must be declared over index sets, so "
             "each cell knows which element it reads (esm-spec §9.6.11)"
         )
+
+    out: list[tuple[Operand, bool]] = []
+    _visit(expr, lambda n, applied: out.append((n, applied)), refuse)
+    return out
 
 
 def _lhs_name(lhs: Expr) -> str:
@@ -138,188 +174,243 @@ def _lhs_name(lhs: Expr) -> str:
     return str(lhs)
 
 
-def _union_axes(reads: list[str], shapes: dict[str, list[str]], lhs: str) -> list[str] | None:
-    acc: list[str] | None = None
-    for n in reads:
-        s = shapes.get(n)
-        if not s:
-            continue
-        if acc is None or set(acc) <= set(s) and not set(s) <= set(acc):
-            acc = list(s)
-        elif not set(s) <= set(acc):
-            raise ElementwiseLiftError(
-                f"array_shape_mismatch: '{lhs}': array arguments over {acc} and {s} (from "
-                f"'{n}'): neither one's index sets contain the other's, so there is no "
-                "elementwise result shape (esm-spec §9.6.11, §4.3.4)"
+def _union_axes(reads: Iterable[tuple[Operand, bool]], shapes: Shapes) -> list[str]:
+    """The union of the operands' index sets in order of first appearance
+    (esm-spec §4.3.4, "An undeclared result takes the union"). The one operand
+    shape there is keeps an index set it repeats."""
+    found = [axes for operand, _ in reads if (axes := _operand_axes(operand, shapes))]
+    if found and all(axes == found[0] for axes in found):
+        return list(found[0])
+    return list(dict.fromkeys(axis for axes in found for axis in axes))
+
+
+class _Cell:
+    """A right-hand side read at one cell of a lift's grid."""
+
+    def __init__(self, target: str, axes: list[str], loops: list[str], shapes: Shapes) -> None:
+        self.target = target
+        self.axes = axes
+        self.loops = loops
+        self.shapes = shapes
+        self.memo: dict[tuple[int, bool, frozenset[str]], Expr] = {}
+
+    def _loops_of(self, shape: list[str], what: str) -> list[Expr]:
+        out: list[Expr] = []
+        for d, axis in enumerate(shape):
+            if axis not in self.axes or axis in shape[:d]:
+                raise ElementwiseLiftError(
+                    f"array_shape_mismatch: '{self.target}': {what} (shape {shape}) is an array "
+                    f"argument of an elementwise application over {self.axes}, which is not "
+                    f"shaped over its index set '{axis}' exactly once (esm-spec §9.6.11, "
+                    "§4.3.4)"
+                )
+            out.append(self.loops[self.axes.index(axis)])
+        return out
+
+    def _gather(self, array: Expr, shape: list[str], what: str) -> Expr:
+        return ExprNode(op="index", args=[array, *self._loops_of(shape, what)])
+
+    def read(self, expr: Expr, bound: frozenset[str] = frozenset(), inside: bool = False) -> Expr:
+        """``expr`` with every array :func:`_visit` reports gathered at the
+        loops its index sets name. A subtree an expansion shares is rewritten
+        once, and shared by the rewrite too."""
+        if isinstance(expr, str):
+            shape = self.shapes.get(expr)
+            if expr in bound or not shape:
+                return expr
+            return self._gather(expr, shape, f"'{expr}'")
+        if not isinstance(expr, ExprNode):
+            return expr
+        key = (id(expr), inside, bound)
+        if key not in self.memo:
+            self.memo[key] = self._read_node(expr, bound, inside)
+        return self.memo[key]
+
+    def _read_node(self, expr: ExprNode, bound: frozenset[str], inside: bool) -> Expr:
+        inside = inside or expr.template_origin is not None
+        # An unread parameter's binding, which the expansion dropped, is read at
+        # the cell like every scalar-role binding, so its index sets must be among
+        # the result's (esm-spec §9.6.11).
+        for name, shape in expr.template_dead_shapes or ():
+            self._loops_of(
+                shape,
+                f"'{name}', bound to a parameter that '{expr.template_origin}' never reads,",
             )
-    return acc
 
-
-def _names_in(expr: Expr, out: set[str]) -> None:
-    if isinstance(expr, str):
-        out.add(expr)
-    elif isinstance(expr, ExprNode):
-        for a in expr.args:
-            _names_in(a, out)
-        for b in (expr.expr, expr.filter):
-            if b is not None:
-                _names_in(b, out)
-        out.update((expr.ranges or {}).keys())
-        out.update(s for s in (expr.output_idx or []) if isinstance(s, str))
-
-
-def _fresh_loops(expr: Expr, n: int) -> list[str]:
-    used: set[str] = set()
-    _names_in(expr, used)
-    prefix = "_p"
-    while True:
-        loops = [f"{prefix}{d}" for d in range(n)]
-        if not used.intersection(loops):
-            return loops
-        prefix = "_" + prefix
-
-
-def _at_cell(
-    expr: Expr,
-    shapes: dict[str, list[str]],
-    axes: list[str],
-    loops: list[str],
-    lhs: str,
-    bound: frozenset[str] = frozenset(),
-    inside: bool = False,
-) -> Expr:
-    """``expr`` read at the current cell: every shaped read :func:`_visit`
-    reports gathered at the loops its index sets name."""
-
-    if isinstance(expr, str):
-        shape = shapes.get(expr)
-        if expr in bound or not shape:
-            return expr
-        args: list[Expr] = [expr]
-        for d, axis in enumerate(shape):
-            if axis not in axes or axis in shape[:d]:
-                raise ElementwiseLiftError(
-                    f"array_shape_mismatch: '{lhs}': '{expr}' (shape {shape}) is an array "
-                    f"argument of an elementwise application over {axes}, which is not "
-                    f"shaped over its index set '{axis}' exactly once (esm-spec §9.6.11, "
-                    "§4.3.4)"
-                )
-            args.append(loops[axes.index(axis)])
-        return ExprNode(op="index", args=args)
-    if not isinstance(expr, ExprNode):
+        op = expr.op
+        produced = _producer_axes(expr)
+        if produced is not None:
+            return self._gather(expr, produced, "a `faq` operand")
+        if op == "index":
+            if not inside:
+                return expr
+            subscripts = [self.read(a, bound, True) for a in expr.args[1:]]
+            return dataclasses.replace(expr, args=[expr.args[0], *subscripts])
+        if op == "faq":
+            if not (inside and _is_rank0_faq(expr)):
+                return expr
+            inner = bound | frozenset(expr.ranges or {})
+            return dataclasses.replace(
+                expr,
+                expr=None if expr.expr is None else self.read(expr.expr, inner, True),
+                filter=None if expr.filter is None else self.read(expr.filter, inner, True),
+            )
+        if _is_elementwise(expr):
+            return dataclasses.replace(expr, args=[self.read(a, bound, inside) for a in expr.args])
         return expr
-    inside = inside or expr.template_origin is not None
-    # An unread parameter's binding, which the expansion dropped, is read at
-    # the cell like every scalar-role binding, so its index sets must be among
-    # the result's (esm-spec §9.6.11).
-    for name, shape in expr.template_dead_shapes or ():
-        for d, axis in enumerate(shape):
-            if axis not in axes or axis in shape[:d]:
-                raise ElementwiseLiftError(
-                    f"array_shape_mismatch: '{lhs}': '{name}' (shape {shape}), bound to a "
-                    f"parameter that '{expr.template_origin}' never reads, is an array "
-                    f"argument of an elementwise application over {axes}, which is not "
-                    f"shaped over its index set '{axis}' exactly once (esm-spec §9.6.11, "
-                    "§4.3.4)"
+
+
+def _lifted_rhs(rhs: Expr, target: str, axes: list[str], shapes: Shapes) -> ExprNode:
+    """``rhs`` lifted over ``axes``: a ``faq`` over them of ``rhs`` read at the
+    cell."""
+    if len(set(axes)) != len(axes):
+        raise ElementwiseLiftError(
+            f"array_shape_mismatch: '{target}': the elementwise application is over "
+            f"{axes}, which names one index set twice (esm-spec §9.6.11)"
+        )
+    loops = fresh_loops([rhs], len(axes))
+    return ExprNode(
+        op="faq",
+        args=[],
+        output_idx=list(loops),
+        ranges={loop: {"from": axis} for loop, axis in zip(loops, axes)},
+        expr=_Cell(target, axes, loops, shapes).read(rhs),
+    )
+
+
+def _holds_application(expr: Expr, seen: set[int]) -> bool:
+    """Whether a template application sits in a position :func:`_visit`
+    descends through from the root of ``expr``."""
+    if not isinstance(expr, ExprNode) or id(expr) in seen:
+        return False
+    seen.add(id(expr))
+    if expr.template_origin is not None:
+        return True
+    return _is_elementwise(expr) and any(_holds_application(a, seen) for a in expr.args)
+
+
+def _lift(
+    flat: FlattenedSystem,
+) -> tuple[list[FlattenedEquation], list[tuple[str, Expr]], Shapes] | None:
+    """The equations and field initial conditions of ``flat`` with every
+    elementwise application lifted, and the index sets of each lifted variable
+    declared without a ``shape``; ``None`` when nothing is lifted.
+
+    Every shape is decided before anything is rewritten: the definition of a
+    variable declared without a ``shape`` is resolved after the definitions it
+    reads, so the answer does not depend on the order of the equations.
+    """
+    seen: set[int] = set()
+    sides = [*(eq.rhs for eq in flat.equations), *(rhs for _, rhs in flat.field_ics)]
+    if not any(_holds_application(rhs, seen) for rhs in sides):
+        return None
+
+    variables = {**flat.parameters, **flat.state_variables, **flat.observed_variables}
+    shapes: Shapes = {n: list(v.shape) for n, v in variables.items() if v.shape}
+    reads = [_reads(eq.rhs, _lhs_name(eq.lhs)) for eq in flat.equations]
+    ic_reads = [_reads(rhs, f"ic({name})") for name, rhs in flat.field_ics]
+
+    defs: dict[str, list[tuple[Operand, bool]]] = {}
+    for eq, operands in zip(flat.equations, reads):
+        if isinstance(eq.lhs, str) and _declared_shape(variables, eq.lhs) is None:
+            defs.setdefault(eq.lhs, operands)
+    _infer_shapes(shapes, defs)
+
+    def applied(operands: list[tuple[Operand, bool]]) -> bool:
+        return any(inside and _operand_axes(operand, shapes) for operand, inside in operands)
+
+    equations: list[FlattenedEquation] = []
+    lifted: Shapes = {}
+    for eq, operands in zip(flat.equations, reads):
+        # `shape: []` declares a scalar (esm-spec §4.3.1): never lifted.
+        if (
+            not isinstance(eq.lhs, str)
+            or _declared_shape(variables, eq.lhs) == []
+            or not applied(operands)
+        ):
+            equations.append(eq)
+            continue
+        axes = _declared_shape(variables, eq.lhs)
+        if axes is None:
+            axes = lifted[eq.lhs] = _union_axes(operands, shapes)
+        rhs = _lifted_rhs(eq.rhs, eq.lhs, axes, shapes)
+        origins = _union_origins(eq.contributions)
+        equations.append(
+            dataclasses.replace(eq, rhs=rhs, contributions=[Contribution(rhs, origins)])
+        )
+    field_ics = [
+        (name, _lifted_rhs(rhs, f"ic({name})", axes, shapes))
+        if (axes := _declared_shape(variables, name)) and applied(operands)
+        else (name, rhs)
+        for (name, rhs), operands in zip(flat.field_ics, ic_reads)
+    ]
+    if all(new is old for new, old in zip(equations, flat.equations)) and all(
+        new[1] is old[1] for new, old in zip(field_ics, flat.field_ics)
+    ):
+        return None
+    return equations, field_ics, lifted
+
+
+def _declared_shape(variables: dict, name: str) -> list[str] | None:
+    var = variables.get(name)
+    return None if var is None or var.shape is None else list(var.shape)
+
+
+def _infer_shapes(shapes: Shapes, defs: dict[str, list[tuple[Operand, bool]]]) -> None:
+    """Give each name of ``defs`` whose definition reads an array the union of
+    what it reads (esm-spec §4.3.4), each after every definition it reads. On a
+    cycle of definitions, which the build refuses, the definition that closes
+    the cycle is read as unshaped."""
+    done: set[str] = set()
+    for root in defs:
+        stack = [(root, False)]
+        while stack:
+            name, resolved = stack.pop()
+            if resolved:
+                axes = _union_axes(defs[name], shapes)
+                if axes:
+                    shapes[name] = axes
+            elif name not in done:
+                done.add(name)
+                stack.append((name, True))
+                stack.extend(
+                    (operand, False)
+                    for operand, _ in defs[name]
+                    if isinstance(operand, str) and operand in defs
                 )
 
-    def rec(a: Expr, b: frozenset[str] = bound, i: bool = inside) -> Expr:
-        return _at_cell(a, shapes, axes, loops, lhs, b, i)
 
-    op = expr.op
-    if op == "index":
-        if not inside:
-            return expr
-        return dataclasses.replace(
-            expr, args=[expr.args[0], *(rec(a, i=True) for a in expr.args[1:])]
-        )
-    if op == "faq":
-        if not (inside and _is_rank0_faq(expr)):
-            return expr
-        inner = _faq_bound(expr, bound)
-        return dataclasses.replace(
-            expr,
-            expr=None if expr.expr is None else rec(expr.expr, inner, True),
-            filter=None if expr.filter is None else rec(expr.filter, inner, True),
-        )
-    if _is_elementwise(expr):
-        return dataclasses.replace(expr, args=[rec(a) for a in expr.args])
-    return expr
+def write_elementwise_lift(flat: FlattenedSystem) -> None:
+    """Flatten's last step (esm-spec §9.6.11, "A flattened system keeps its
+    applications' meaning on the wire"): write the lift into ``flat``'s
+    equations and field initial conditions. No declaration changes: a variable
+    declared without a ``shape`` keeps none. When the lift refuses any
+    right-hand side, every equation is left as written, for the build to
+    refuse."""
+    try:
+        lift = _lift(flat)
+    except ElementwiseLiftError:
+        return
+    if lift is not None:
+        flat.equations, flat.field_ics, _ = lift
 
 
 def lift_elementwise_applications(flat: FlattenedSystem) -> FlattenedSystem:
-    """Lift every observed equation of ``flat`` that applies a template
-    elementwise (see the module docstring). A lifted variable declared without
-    a ``shape`` takes the lift's index sets. Returns ``flat`` itself when
-    nothing is lifted, else a shallow copy with the rewritten equations and
-    variables.
+    """The build's lift: raise the refusal :func:`write_elementwise_lift` left,
+    or lift a system built by hand. A lifted variable declared without a
+    ``shape`` takes the lift's index sets. Returns ``flat`` itself when nothing
+    is lifted, else a shallow copy with the rewritten equations and variables.
 
-    Repeats until no equation changes, so a chain of applications is lifted
-    link by link.
-
-    Raises :class:`ElementwiseLiftError` (``array_shape_mismatch``) when the
-    array arguments of a lifted right-hand side have no common index sets, and
+    Raises :class:`ElementwiseLiftError` (``array_shape_mismatch``) when an
+    array read names an index set the lifted result is not shaped over, and
     when an application of any equation reads an anonymous array in a value
     position.
     """
-    variables = {**flat.parameters, **flat.state_variables, **flat.observed_variables}
-    shapes: dict[str, list[str]] = {n: list(v.shape) for n, v in variables.items() if v.shape}
-    unshaped = {n for n, v in variables.items() if v.shape is None}
-    equations = list(flat.equations)
-    for eq in equations:
-        _refuse_anonymous_arrays(eq.rhs, eq.lhs)
-    lifted: dict[str, list[str]] = {}
-    changed = True
-    passes = 0
-    while changed and passes <= len(equations) + 1:
-        changed = False
-        passes += 1
-        for k, eq in enumerate(equations):
-            lhs = eq.lhs
-            if not isinstance(lhs, str):
-                continue
-            reads = _reads(eq.rhs, shapes)
-            if not any(inside for _, inside in reads):
-                if lhs in unshaped and lhs not in shapes:
-                    try:
-                        axes0 = _union_axes([n for n, _ in reads], shapes, lhs)
-                    except ElementwiseLiftError:
-                        axes0 = None
-                    if axes0:
-                        shapes[lhs] = axes0
-                        changed = True
-                continue
-            declared = variables[lhs].shape if lhs in variables else None
-            if declared:
-                axes = list(declared)
-            else:
-                axes = _union_axes([n for n, _ in reads], shapes, lhs) or []
-            if len(set(axes)) != len(axes):
-                raise ElementwiseLiftError(
-                    f"array_shape_mismatch: '{lhs}': the elementwise application is over "
-                    f"{axes}, which names one index set twice (esm-spec §9.6.11)"
-                )
-            loops = _fresh_loops(eq.rhs, len(axes))
-            body = _at_cell(eq.rhs, shapes, axes, loops, lhs)
-            rhs = ExprNode(
-                op="faq",
-                args=[],
-                output_idx=list(loops),
-                ranges={lp: {"from": a} for lp, a in zip(loops, axes)},
-                expr=body,
-            )
-            equations[k] = dataclasses.replace(
-                eq,
-                rhs=rhs,
-                contributions=[Contribution(rhs, _union_origins(eq.contributions))],
-            )
-            if not declared:
-                shapes[lhs] = axes
-                lifted[lhs] = axes
-            changed = True
-    if not any(e is not o for e, o in zip(equations, flat.equations)):
+    lift = _lift(flat)
+    if lift is None:
         return flat
-    out = dataclasses.replace(flat, equations=equations)
+    equations, field_ics, lifted = lift
+    out = dataclasses.replace(flat, equations=equations, field_ics=field_ics)
     for part in ("state_variables", "parameters", "observed_variables"):
         reg = getattr(flat, part)
         if any(n in lifted for n in reg):
