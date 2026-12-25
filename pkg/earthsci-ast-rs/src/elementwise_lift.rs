@@ -1487,6 +1487,19 @@ pub(crate) fn place_misaligned_references(
     place_references_from(0, model, index_sets, registry)
 }
 
+/// `array_shape_mismatch` when `rhs`, the value of `ic(u)`, applies a
+/// definition to an anonymous array that its body reads as a value (esm-spec
+/// §9.6.11), as [`plan_elementwise_lift`] refuses it in the equations the
+/// build lifts. The build sees no initialization equation.
+pub(crate) fn refuse_anonymous_arrays_in_initial(
+    u: &str,
+    rhs: &Expr,
+    registry: &mut IndexMap<String, Value>,
+) -> Result<(), String> {
+    let mut ctx = EwContext::new(registry);
+    refuse_anonymous_arrays(&mut ctx, rhs, &Expr::Variable(format!("ic({u})")))
+}
+
 /// [`place_misaligned_references`] for the equations of `model` from the
 /// `first` on; the ones before it only give the variables their shapes.
 pub(crate) fn place_references_from(
