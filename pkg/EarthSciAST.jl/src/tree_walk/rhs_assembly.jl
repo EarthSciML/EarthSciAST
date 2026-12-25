@@ -5,7 +5,7 @@
 # this order:
 #   1. its scalars: for the state equations the scalar prelude and equations
 #      (`_StateScalars`), for an observed fill level the walked `(slot, node)`
-#      entries;
+#      entries (`()` when it has none);
 #   2. its access kernels, as one generated section (codegen_kernel.jl), which
 #      may read the prelude cache filled in step 1 at the same value type;
 #   3. its prefix scans, which read back the terms its scalars or kernels wrote;
@@ -54,6 +54,12 @@ end
     end
     return nothing
 end
+@inline _run_scalars!(::Tuple{}, due, ue, p, t, ::Type{T}) where {T} = nothing
+
+# A part of a stage as the stage holds it: `()` when it is empty, so that its
+# type says there is nothing to run and the code that would run it (the scalar
+# walker, the scan folds) is not compiled into the stage.
+_stage_part(x) = isempty(x) ? () : x
 
 # One in-place fill level, the kernels class-merged first. The kernel
 # section's emission refuses what it cannot generate, naming the rule open at
@@ -66,7 +72,8 @@ function _inplace_fill_level(
     merged, _ = _merge_acc_kernel_classes(kernels)
     section = section_label(() -> _make_kernel_section(merged; nst = nst))
     return _RhsStage(
-        scalars, section, scans, _make_contraction_section(contractions), Tuple(recurrences)
+        _stage_part(scalars), section, _stage_part(scans),
+        _make_contraction_section(contractions), Tuple(recurrences)
     )
 end
 
@@ -124,7 +131,7 @@ struct _StateScalars{CP, TP, DP, W}
 end
 
 function _StateScalars(
-        sec::_ScalarSection, full_prelude::AbstractVector{_Node}, cse_cache::_CSECache,
+        @nospecialize(sec::_ScalarSection), full_prelude::AbstractVector{_Node}, cse_cache::_CSECache,
         const_slots::AbstractVector{Int}, time_slots::AbstractVector{Int}
     )
     walks_prelude = (sec.constp === nothing && !isempty(const_slots)) ||
@@ -287,7 +294,8 @@ end
 # The in-place right-hand side over the build's sections. With a scalar
 # section the scalar equations and the prelude run as generated code and only
 # what it left behind is walked; without one every prelude slot and scalar
-# equation is walked.
+# equation is walked. The sections' types belong to one model, so the assembly
+# does not specialize on them; the `_Rhs` it returns carries them all.
 function _make_rhs(
         rhs_list::AbstractVector{Tuple{Int, _Node}},
         cse_prelude::AbstractVector{_Node},
@@ -296,10 +304,12 @@ function _make_rhs(
         const_slots::AbstractVector{Int},
         time_slots::AbstractVector{Int},
         dyn_slots::AbstractVector{Int},
-        scan_folds::AbstractVector{_ScanFold} = _ScanFold[],
-        array_contractions = _make_contraction_section(_ArrayContraction[]);
-        scalar = nothing, fused_scans::Tuple = (), nst::Int = 0,
-        observed = nothing, refill = nothing
+        scan_folds::AbstractVector{_ScanFold},
+        @nospecialize(array_contractions::_ContractionSection),
+        @nospecialize(scalar::Union{Nothing, _ScalarSection}),
+        @nospecialize(fused_scans::Tuple), nst::Int,
+        @nospecialize(observed::Union{Nothing, _RhsObserved}),
+        @nospecialize(refill::Union{Nothing, _DiscreteRefill})
     )
     sec = scalar === nothing ?
         _walked_scalar_section(rhs_list, cse_prelude, const_slots, time_slots, dyn_slots) :
@@ -307,7 +317,7 @@ function _make_rhs(
     state = _RhsStage(
         _StateScalars(sec, cse_prelude, cse_cache, const_slots, time_slots),
         _make_kernel_section(acc_kernels; shared_cache = cse_cache, nst = nst),
-        _make_scan_section(scan_folds, fused_scans), array_contractions, (),
+        _stage_part(_make_scan_section(scan_folds, fused_scans)), array_contractions, (),
     )
     return _Rhs(state, observed, refill)
 end
