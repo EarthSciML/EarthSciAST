@@ -1,0 +1,157 @@
+{
+  "fixture": "left_hand_loop_symbols",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "twice",
+      "actual": 2.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "twice",
+      "actual": 4.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "twice",
+      "actual": 6.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "scaled",
+      "actual": 10.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "scaled",
+      "actual": 40.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "scaled",
+      "actual": 90.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "picked",
+      "actual": 1.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "picked",
+      "actual": 20.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "picked",
+      "actual": 30.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 10,
+      "variable": "reversed",
+      "actual": 30.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 11,
+      "variable": "reversed",
+      "actual": 20.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 12,
+      "variable": "reversed",
+      "actual": 10.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 13,
+      "variable": "offset",
+      "actual": 61.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 14,
+      "variable": "offset",
+      "actual": 62.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 15,
+      "variable": "offset",
+      "actual": 63.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 16,
+      "variable": "weighted",
+      "actual": 60.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 17,
+      "variable": "weighted",
+      "actual": 120.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 18,
+      "variable": "weighted",
+      "actual": 180.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 19,
+      "variable": "grid",
+      "actual": 110.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 20,
+      "variable": "grid",
+      "actual": 210.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 21,
+      "variable": "grid",
+      "actual": 120.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 22,
+      "variable": "grid",
+      "actual": 220.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 23,
+      "variable": "grid",
+      "actual": 130.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 24,
+      "variable": "grid",
+      "actual": 230.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 25,
+      "variable": "outside",
+      "actual": 21.0
+    }
+  ]
+}

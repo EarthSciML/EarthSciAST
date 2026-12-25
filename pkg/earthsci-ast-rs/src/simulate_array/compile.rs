@@ -2184,6 +2184,11 @@ pub(crate) fn check_free_variables(
         } else {
             collect_dims_heads_and_binders(&eq.lhs, &mut bound, &mut binders, None);
             collect_dims_heads_and_binders(&eq.rhs, &mut bound, &mut binders, Some(false));
+            // A definition the right-hand side calls binds what its body binds
+            // (esm-spec §9.6.4 rule 2).
+            if let Some(r) = crate::operator_refs::reference(&eq.rhs) {
+                binders.extend(operators.captured_symbols(r.name).iter().cloned());
+            }
         }
         eq_binders.push(binders);
     }
@@ -4096,24 +4101,26 @@ fn build_observed_rules(
         // A bare-index LHS (`index(V, k…) ~ rhs`, esm-spec §6.3.1) binds none of
         // its subscripts, so it runs only in the form whose range the RHS
         // supplies; see [`check_bare_index_definition`].
-        let check_bare_index = |eq: &crate::types::Equation| match &eq.lhs {
+        let check_bare_index = |eq: &crate::types::Equation, check_extent: bool| match &eq.lhs {
             Expr::Operator(lhs) if lhs.op == "index" => {
                 let declared = declared.get_or_init(|| model.variables.keys().cloned().collect());
-                check_bare_index_definition(name, lhs, &eq.rhs, array_axes, declared)
+                let array = ops.expanded_root(&eq.rhs);
+                check_bare_index_definition(name, lhs, &array, array_axes, declared)?;
+                if check_extent && let Expr::Operator(rhs) = array.as_ref() {
+                    check_observed_frame_extent(model, name, rhs, index_sets)?;
+                }
+                Ok::<(), CompileError>(())
             }
             _ => Ok(()),
         };
         if !others.is_empty() && !others_are_zero_fill(model, name, eq, others, index_sets) {
             let equations = &def_eqs[name.as_str()];
-            equations.iter().try_for_each(|eq| check_bare_index(eq))?;
+            equations
+                .iter()
+                .try_for_each(|eq| check_bare_index(eq, false))?;
             return Err(split_definition_refusal(model, name, equations, index_sets));
         }
-        check_bare_index(eq)?;
-        if let (Expr::Operator(lhs), Expr::Operator(rhs)) = (&eq.lhs, &eq.rhs)
-            && lhs.op == "index"
-        {
-            check_observed_frame_extent(model, name, rhs, index_sets)?;
-        }
+        check_bare_index(eq, true)?;
         // A CAUSAL SELF-REFERENCE (esm-spec §4.3.1.1) is recognized before
         // either ordinary lowering, because both of them would compile the
         // self-read as a gather on a variable that is not bound anywhere — the

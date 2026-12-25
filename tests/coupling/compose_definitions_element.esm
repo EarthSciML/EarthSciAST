@@ -1,0 +1,57 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_definitions_element",
+    "description": "esm-libraries-spec §4.7.1: A defines `w` and B its element 1. The right-hand sides cannot be added element by element, so flatten MUST refuse the entry with conflicting_derivative, not keep two definitions of w. Schema-valid, refused at FLATTEN."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w",
+          "rhs": 1.0
+        }
+      ]
+    },
+    "B": {
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "A.w",
+              1
+            ]
+          },
+          "rhs": 5.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

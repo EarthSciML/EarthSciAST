@@ -254,6 +254,12 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
         "M"
     ),
     tier_doc!(
+        "pde_inline_observed_indexed_lhs",
+        "observed_called_index_lhs",
+        "conformance/pde_inline_observed_indexed_lhs/fixtures/observed_called_index_lhs.esm",
+        "M"
+    ),
+    tier_doc!(
         "pde_inline_observed_param_rank2",
         "observed_param_rank2",
         "conformance/pde_inline_observed_param_rank2/fixtures/observed_param_rank2.esm",

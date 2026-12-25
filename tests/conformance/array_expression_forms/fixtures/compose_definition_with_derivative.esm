@@ -1,0 +1,215 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_definition_with_derivative",
+    "description": "esm-libraries-spec §4.7.1: a definition and a derivative of one variable written over the same elements are added, and the merged equation is the derivative one, as for `w ~ …` and `D(w) ~ …`. A has `D(w[k])` and B defines w[m]: tendency 5*k. A defines v[k] and B has `D(A.v)`: tendency 2*k + 1, under `D(v)`."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "tendency",
+          "description": "every element at t = 1, which is its constant tendency",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 5
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 10
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 15
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 3
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 5
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 7
+            }
+          ]
+        }
+      ]
+    },
+    "B": {
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "A.w",
+                "m"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "m"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "A.v"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

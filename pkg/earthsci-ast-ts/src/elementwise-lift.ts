@@ -25,6 +25,7 @@ import type { Expression } from './types.js'
 import type { FlattenedEquation, FlattenedSystem, FlattenedVariable } from './flatten.js'
 import { mapChildren } from './expression.js'
 import { unionOrigins } from './flatten-contributions.js'
+import { structuralDerivativeTarget } from './flatten-tendency.js'
 import { isElementwiseNode } from './op-registry.js'
 import { bareApplications, templateOrigin } from './template-origin.js'
 
@@ -375,9 +376,15 @@ export function liftElementwiseApplications(flat: FlattenedSystem): void {
       of.some((r) => r.applied && axesOf(r.operand, shapes).length > 0)
 
     equations = flat.equations.map((eq, i) => {
-      if (typeof eq.lhs !== 'string' || !isElementwise(reads[i]!)) return eq
-      const axes = declared.get(eq.lhs)?.shape ?? unionAxes(reads[i]!, shapes)
-      if (axes.length === 0) return eq
+      if (!isElementwise(reads[i]!)) return eq
+      // A state takes no shape from its derivative here: that is the pointwise
+      // lift's.
+      const state = structuralDerivativeTarget(eq.lhs)
+      const axes =
+        typeof eq.lhs === 'string'
+          ? (declared.get(eq.lhs)?.shape ?? unionAxes(reads[i]!, shapes))
+          : state !== undefined && declared.get(state)?.shape
+      if (!axes || axes.length === 0) return eq
       const rhs = liftOver(eq.rhs, [...axes], shapes)
       return { ...eq, rhs, contributions: [{ expr: rhs, origins: unionOrigins(eq.contributions) }] }
     })

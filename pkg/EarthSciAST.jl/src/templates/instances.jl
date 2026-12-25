@@ -62,13 +62,17 @@ end
 # Instances
 # ---------------------------------------------------------------------------
 
-# The instance entry of a bare variable with declared shape `shape`.
+# The kind of a bare variable with declared shape `shape`.
 _shape_entry(shape) = "V" * _canonical_compact(shape)
 
-# Fields whose value is an Expression (an operand position): a parameter
-# string there is an operand; anywhere else it is structural.
-const _OPERAND_FIELDS = ("expr", "filter", "key", "lower", "upper")
-const _OPERAND_LIST_FIELDS = ("args", "values")
+# The fields of an operator node that hold an Expression, or a list of them: a
+# parameter there is an operand; anywhere else it is structural.
+const _OPERAND_FIELDS = ("args", "values", "expr", "filter", "key", "lower", "upper")
+
+# Whether `node[field]` is an operand position (esm-spec §9.6.4 rule 3). The
+# `args` of an `enum` op name an enum and its member.
+_is_operand_field(node, field::String) =
+    field in _OPERAND_FIELDS && !(field == "args" && _raw_get(node, "op") == "enum")
 
 """
     _structural_params(body, params) -> Set{String}
@@ -105,12 +109,8 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool)
                 for (_, bvv) in pairs(v)
                     _structural_walk!(out, bvv, P, true)
                 end
-            elseif ks in _OPERAND_LIST_FIELDS && ops != "enum"
-                _structural_walk!(out, v, P, true)
-            elseif ks in _OPERAND_FIELDS
-                _structural_walk!(out, v, P, true)
             else
-                _structural_walk!(out, v, P, false)
+                _structural_walk!(out, v, P, _is_operand_field(x, ks))
             end
         end
     end
@@ -118,30 +118,30 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool)
 end
 
 """
-    _instance_entry(v, structural, L, bv) -> (entry, literal)
+    _instance_entry(v, structural, shape_env, bv, bound) -> (kind, literal)
 
-The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`:
-inside a body (`bv`), a binding that is one of the body's own parameters
-forwards the enclosing instance's entry; a structural parameter takes the
-literal bound (`"L" * canonical bytes`); otherwise the kind — `"V" * shape` for
-a bare variable with a declared shape, `"V"` for one without, `"N"` for a
-number or boolean literal, `"E"` for any other expression. `literal` is the
-value a structural position reads, or `_NO_LIT`.
+What an instance binds to one parameter (esm-spec §9.6.4 rule 3), given the
+binding `v`: its kind — `"V" * shape` for a bare variable with a declared shape,
+`"V"` for one without and for a loop index (a name in `bound`, esm-spec §4.3
+"Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
+expression — and the literal a structural position of the body reads, or
+`_NO_LIT`. Inside a body (`bv`), a binding that is one of the body's own
+parameters forwards the enclosing instance's.
 """
-function _instance_entry(v, structural::Bool, L::_Lowering, bv::Union{Nothing, _BodyView})
+function _instance_entry(
+        v, structural::Bool, shape_env::Dict{String, Vector{String}}, bv::Union{Nothing, _BodyView},
+        bound::Set{String}
+    )
     if v isa AbstractString && bv !== nothing && String(v) in bv.params
-        return (bv.entries[String(v)], get(bv.lit, String(v), _NO_LIT))
+        kind = String(v) in bound ? "V" : bv.kinds[String(v)]
+        return (kind, get(bv.lit, String(v), _NO_LIT))
     end
-    if structural
-        (v isa AbstractString || v isa Number || v isa Bool) &&
-            return ("L" * _canonical_compact(v), v)
-        return ("E", _NO_LIT)
-    end
+    lit = structural ? v : _NO_LIT
     if v isa AbstractString
-        shp = get(L.shape_env, String(v), nothing)
-        return (shp === nothing ? "V" : _shape_entry(shp), _NO_LIT)
+        shp = String(v) in bound ? nothing : get(shape_env, String(v), nothing)
+        return (shp === nothing ? "V" : _shape_entry(shp), lit)
     end
-    (v isa Number || v isa Bool) && return ("N", _NO_LIT)
+    (v isa Number || v isa Bool) && return ("N", lit)
     return ("E", _NO_LIT)
 end
 
@@ -156,6 +156,8 @@ struct _InstanceResult
     body::Any
     refs::IdDict{Any, String}
     height::Int
+    # Where the body was rewritten.
+    site::_Site
 end
 
 mutable struct _Rule3State
@@ -164,30 +166,34 @@ mutable struct _Rule3State
     active::Vector{String}
     structural::Dict{String, Set{String}}
     order::Vector{String}
+    # The entries used where definitions their owner does not have apply.
+    away::Set{String}
 end
 
 _Rule3State(L::_Lowering) =
-    _Rule3State(L, Dict{String, _InstanceResult}(), String[], Dict{String, Set{String}}(), String[])
+    _Rule3State(L, Dict{String, _InstanceResult}(), String[], Dict{String, Set{String}}(), String[], Set{String}())
 
 # The structural parameters of template `name` (`_structural_params`), plus
 # each parameter forwarded whole into a structural parameter of a template its
 # body references (transitively): through the reference the parameter reaches
 # a structural position of the expansion.
-function _template_structural!(st::_Rule3State, name::String, decl)
-    r = get(st.structural, name, nothing)
+_template_structural!(st::_Rule3State, name::String, decl) =
+    _template_structural!(st.structural, st.L.named, name, decl)
+function _template_structural!(structural::Dict{String, Set{String}}, named, name::String, decl)
+    r = get(structural, name, nothing)
     r === nothing || return r
     td = _TemplateDecl(decl)
     S = _structural_params(td.body, td.params)
-    st.structural[name] = S          # a cycle reads the direct set
+    structural[name] = S          # a cycle reads the direct set
     P = Set{String}(td.params)
     _visit_json(td.body) do _, n
         _is_apply_node(n) || return true
         inner = _raw_get(n, "name")
         b = _raw_get(n, "bindings")
         (inner isa AbstractString && _is_object(b)) || return true
-        idecl = get(st.L.named, String(inner), nothing)
+        idecl = _raw_get(named, String(inner))
         idecl === nothing && return true
-        IS = _template_structural!(st, String(inner), idecl)
+        IS = _template_structural!(structural, named, String(inner), idecl)
         for (k, v) in pairs(b)
             v isa AbstractString && String(v) in P && string(k) in IS && push!(S, String(v))
         end
@@ -201,33 +207,39 @@ _nonterminating(scope, msg) = throw(
 )
 
 """
-    _ref_instance!(st, n, bv, scope) -> _InstanceResult
+    _ref_instance!(st, n, bv, bound, scope) -> _InstanceResult
 
 The rewritten instance a reference `n` names, computed once per instance. A
 reference the author wrote must name a match-less template (§9.6.2); one a
 firing wrote (it has a depth) names its rule. `bv` is the enclosing body's
-view when `n` sits in a template body, `nothing` at a call site.
+view when `n` sits in a template body, `nothing` at a call site, and `bound` the
+loop symbols in scope at `n`.
 """
-function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, scope::String)
+function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, bound::Set{String}, scope::String)
     written = haskey(st.L.depth, n)
     name, decl, b = _resolve_apply_site(n, st.L.named, scope; reject_match_rule = !written)
     params = _TemplateDecl(decl).params
     S = _template_structural!(st, name, decl)
-    entries = String[]
+    kinds = Dict{String, String}()
     lits = Dict{String, Any}()
+    shape_env = _where_shapes(st.L)
     for p in params
-        e, l = _instance_entry(_raw_get(b, p), p in S, st.L, bv)
-        push!(entries, e)
+        kinds[p], l = _instance_entry(_raw_get(b, p), p in S, shape_env, bv, bound)
         l === _NO_LIT || (lits[p] = l)
     end
-    return _instance!(st, name, decl, params, entries, lits)
+    return _instance!(st, name, decl, params, kinds, lits)
 end
 
 function _instance!(
         st::_Rule3State, name::String, decl, params::Vector{String},
-        entries::Vector{String}, lits::Dict{String, Any}
+        kinds::Dict{String, String}, lits::Dict{String, Any}
     )
-    key = join([name; entries], '\x1f')
+    # Two sites can read one entry's body with different definitions, or
+    # different declarations.
+    site, owner = _body_site(st.L, name)
+    site.definitions == owner || push!(st.away, name)
+    entries = (haskey(lits, p) ? "L" * _canonical_compact(lits[p]) * kinds[p] : kinds[p] for p in params)
+    key = join([name; site.definitions; site.declarations; entries...], '\x1f')
     r = get(st.done, key, nothing)
     r === nothing || return r
     tscope = "$(st.L.scope).expression_templates.$name"
@@ -237,20 +249,19 @@ function _instance!(
             "rule re-introduces its own pattern through the template's body"
     )
     push!(st.active, key)
-    bv = _BodyView(Set{String}(params), lits, Dict{String, String}(zip(params, entries)))
+    bv = _BodyView(Set{String}(params), lits, kinds)
     body = _raw_get(decl, "body")
     body = _lower_body_enums(body, bv, st.L.enums)
     body = _instance_partial(body, bv)
-    # The body is read with the definitions of the site that owns it.
-    site = st.L.site[]
-    st.L.site[] = _owner_site(st.L, name)
-    rewritten, passes = _rewrite_to_fixpoint(body, st.L, tscope; bv = bv)
-    st.L.site[] = site
+    rewritten, passes = _at_site(st.L, site) do
+        _rewrite_to_fixpoint(body, st.L, tscope; bv = bv)
+    end
     refs = IdDict{Any, String}()
     height = passes
+    scopes = _loop_scopes(st.L, rewritten, bv)
     _visit_json(rewritten) do _, n
         _is_apply_node(n) || return true
-        child = _ref_instance!(st, n, bv, tscope)
+        child = _at_site(() -> _ref_instance!(st, n, bv, get(scopes, n, _NO_LOOPS), tscope), st.L, site)
         refs[n] = child.key
         height = max(height, get(st.L.depth, n, 0) + child.height)
         return true
@@ -261,7 +272,7 @@ function _instance!(
             "$MAX_REWRITE_PASSES (depth counts through template bodies)"
     )
     pop!(st.active)
-    res = _InstanceResult(key, name, rewritten, refs, height)
+    res = _InstanceResult(key, name, rewritten, refs, height, site)
     st.done[key] = res
     push!(st.order, key)
     return res
@@ -397,7 +408,8 @@ end
 # The reached match-less templates whose authored body stays reachable from a
 # registry entry that rule 3 does not rewrite under its own name (esm-spec
 # §9.6.4 rule 3): a match-less entry no reference reaches, one whose instances
-# took variants, and, transitively, any reached template such an entry
+# took variants, one used where definitions its owner does not have apply, and,
+# transitively, any reached template such an entry
 # references. Such a template keeps its authored body; a single rewritten body
 # is registered as `<name>.variant1` instead.
 function _rule3_exposed(st::_Rule3State, by_template, order)
@@ -416,7 +428,8 @@ function _rule3_exposed(st::_Rule3State, by_template, order)
     if any(t -> matchless(t) && !isempty(refs_of(t)), keys(by_template))
         append!(stack, (t for t in _rule3_multi(st, by_template, order) if matchless(t)))
     end
-    visible = Set{String}()
+    visible = Set{String}(t for t in st.away if matchless(t))
+    append!(stack, visible)
     while !isempty(stack)
         n = pop!(stack)
         for r in refs_of(n)
@@ -477,16 +490,15 @@ references, materialize each referenced `match` rule without its `match`,
 function _apply_rule3!(comp, L::_Lowering, transforms)
     st = _Rule3State(L)
     site_refs = IdDict{Any, String}()
-    fields = String[string(k) for k in keys(comp) if string(k) != "operators"]
-    sites = Any[(comp, k) for k in fields]
+    sites = Any[(h, k, path, "$(L.scope).$(_site_label(path, k))") for (h, k, path) in _component_sites(comp)]
     for e in transforms
-        push!(sites, (e, "transform"))
+        push!(sites, (e, "transform", _written_subsystem(e), "$(L.scope) coupling transform"))
     end
-    for (holder, k) in sites
-        scope = holder === comp ? "$(L.scope).$k" : "$(L.scope) coupling transform"
+    for (holder, k, path, scope) in sites
+        scopes = _loop_scopes(L, holder[k], nothing)
         _visit_json(holder[k]) do _, n
             _is_apply_node(n) || return true
-            res = _ref_instance!(st, n, nothing, scope)
+            res = _at_site(() -> _ref_instance!(st, n, nothing, get(scopes, n, _NO_LOOPS), scope), L, path)
             site_refs[n] = res.key
             d = get(L.depth, n, 0) + res.height
             d > MAX_REWRITE_PASSES && _nonterminating(
@@ -497,7 +509,7 @@ function _apply_rule3!(comp, L::_Lowering, transforms)
             return true
         end
     end
-    isempty(st.order) && return comp
+    isempty(st.order) && return _InstanceResult[]
 
     by_template = OrderedDict{String, Vector{String}}()
     for k in st.order
@@ -553,5 +565,5 @@ function _apply_rule3!(comp, L::_Lowering, transforms)
     for (holder, k) in sites
         holder[k] = _repoint_refs(holder[k], site_refs, final)
     end
-    return comp
+    return _InstanceResult[st.done[k] for k in st.order]
 end

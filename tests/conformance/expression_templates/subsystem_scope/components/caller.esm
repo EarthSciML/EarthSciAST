@@ -1,0 +1,33 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "caller",
+    "description": "A component that calls `tw` and leaves its definition to the component that mounts it."
+  },
+  "models": {
+    "Caller": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "tw",
+            "args": [
+              "F"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

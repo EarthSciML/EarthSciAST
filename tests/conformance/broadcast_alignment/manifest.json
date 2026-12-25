@@ -835,7 +835,7 @@
       "golden": null,
       "expected_fault": {
         "code": "unsupported_construct",
-        "reason": "Two indexed definitions over interleaved stepped ranges. The cover of a stepped left-hand side is not analysed (esm-spec \u00a74.9.4), so this is a construct the evaluators do not run, not a wrong equation count."
+        "reason": "The stepped ranges [1, 2, 5] and [2, 2, 4] cover every cell of w exactly once (esm-spec §4.9.4). Flattening succeeds, but the evaluator cannot assemble the split definition and reports unsupported_construct."
       },
       "tags": [
         "fault",

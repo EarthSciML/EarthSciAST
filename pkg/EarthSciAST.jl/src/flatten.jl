@@ -1332,15 +1332,17 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
     st = FlattenState(file, template_registry)
     ct = file.component_templates
     if file.models !== nothing
+        dotted = _DottedTargets(file.models)
         for (name, model) in file.models
             push!(st.components, name)
             _collect_model!(
                 st, model, name;
-                tpl_added = get(tpl_added, name, nothing),
                 tpl_rename = get(template_rename, name, nothing),
-                tpl_captures = template_captures(
-                    ct === nothing ? nothing : get(ct, "models.$(name)", nothing)
-                )
+                refs = _ComponentTemplates(
+                    ct === nothing ? nothing : get(ct, "models.$(name)", nothing),
+                    get(tpl_added, name, nothing)
+                ),
+                dotted = dotted
             )
         end
     end
@@ -1349,10 +1351,10 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
             push!(st.components, name)
             _collect_reaction_system!(
                 st, rsys, name;
-                tpl_added = get(tpl_added, name, nothing),
                 tpl_rename = get(template_rename, name, nothing),
-                tpl_captures = template_captures(
-                    ct === nothing ? nothing : get(ct, "reaction_systems.$(name)", nothing)
+                refs = _ComponentTemplates(
+                    ct === nothing ? nothing : get(ct, "reaction_systems.$(name)", nothing),
+                    get(tpl_added, name, nothing)
                 )
             )
         end
@@ -1446,7 +1448,8 @@ function _apply_coupling!(st::FlattenState)
             st.merged_renames,
             _apply_operator_compose!(
                 st.equations, entry, st.states, st.observeds;
-                renames = st.merged_renames, components = st.components
+                renames = st.merged_renames, components = st.components,
+                index_sets = file.index_sets, registry = st.template_registry
             )
         )
     end
@@ -1494,7 +1497,7 @@ function _apply_coupling!(st::FlattenState)
         resolved = _retarget_pending_entry(entry, st.merged_renames)
         rewrite = _apply_variable_map!(
             st.equations, st.params, resolved;
-            observeds = st.observeds, index = k - 1, shapeless = shapeless,
+            observeds = st.observeds, index = k - 1, components = st.components, shapeless = shapeless,
             replaced = replaced, independent = independent
         )
         rewrite === nothing && continue
@@ -1502,6 +1505,12 @@ function _apply_coupling!(st::FlattenState)
         # replacement the equations took (esm-libraries-spec §4.7.5).
         _map_flat_sites!(rewrite, st)
     end
+    # A `couple` replacement and an expression transform append an observed to
+    # the table; it belongs at the end of its component's (§4.7.5 step 4).
+    rank = Dict{String, Int}(c => k for (k, c) in enumerate(st.components))
+    component(name) = rank[_component_root(name)]
+    issorted(keys(st.observeds); by = component) ||
+        (st.observeds = OrderedDict(sort!(collect(st.observeds); by = component ∘ first, alg = MergeSort)))
     return st
 end
 

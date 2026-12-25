@@ -18,7 +18,7 @@ import warnings
 import pytest
 from conftest import CONFORMANCE_DIR
 
-from earthsci_ast import load_path, validate
+from earthsci_ast import flatten, load_path, validate, validate_path
 from earthsci_ast.error_handling import ERROR_CODE_ALIASES, ERROR_CODES, canonical_error_code
 from earthsci_ast.lower_expression_templates import (
     Expand,
@@ -128,6 +128,7 @@ def test_calls_resolve_to_references_by_operator_name():
     "case,fixture,error",
     [
         ("operator_arity_mismatch", "fixture.esm", "error.json"),
+        ("operator_arity_mismatch", "body_used_in_subsystem.esm", "error.json"),
         ("operator_defines_core_op", "fixture.esm", "error.json"),
         ("operator_defines_core_op", "explicit_defines.esm", "error_explicit_defines.json"),
         ("operator_defines_core_op", "pre_2_6_gamma.esm", "error_pre_2_6_gamma.json"),
@@ -137,6 +138,23 @@ def test_load_errors_by_code(case, fixture, error):
     with open(_p(case, error), encoding="utf-8") as f:
         want = json.load(f)["code"]
     assert _code(lambda: load_path(_p(case, fixture))) == want
+
+
+def test_a_loop_may_not_capture_a_variable_a_called_body_reads():
+    """esm-spec §9.6.3 constraint 5, "Captured names"."""
+    with open(_p("captured_free_name", "expected.json"), encoding="utf-8") as f:
+        want = json.load(f)
+    for name in want["load_refuses"]:
+        path = _p("captured_free_name", name)
+        assert _code(lambda path=path: load_path(path)) == want["code"], name
+        report = validate_path(path)
+        assert not report.is_valid, name
+        assert any(want["code"] in e.message for e in report.schema_errors), name
+    for name in want["flatten_refuses"]:
+        file = load_path(_p("captured_free_name", name))
+        assert _code(lambda file=file: flatten(file)) == want["code"], name
+    for name in want["valid"]:
+        flatten(load_path(_p("captured_free_name", name)))
 
 
 def test_defines_core_op_names_the_definition_and_the_core_op():

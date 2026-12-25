@@ -1,0 +1,43 @@
+{
+  "fixture": "compose_per_cell_whole",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "tendency",
+      "assertion_idx": 1,
+      "variable": "w",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 2,
+      "variable": "w",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 3,
+      "variable": "w",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 4,
+      "variable": "v",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 5,
+      "variable": "v",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 6,
+      "variable": "v",
+      "actual": 6.999999999999997
+    }
+  ]
+}

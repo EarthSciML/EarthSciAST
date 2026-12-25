@@ -2174,24 +2174,6 @@ fn a_region_overlap_is_refused_naming_the_element_written_twice() {
     );
 }
 
-/// A strided range is a form §4.9.4 does not analyse: the unknown still
-/// counts as one, and its cover is not checked even though it leaves a gap.
-#[test]
-fn an_unanalysable_region_is_not_checked() {
-    let mut doc: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            common::repo_tests_dir().join("conformance/array_region_cover/fixtures/cover_gap.esm"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let lhs = &mut doc["models"]["Rod"]["equations"][0]["lhs"];
-    lhs["ranges"]["i"] = json!([1, 2, 7]);
-    doc["models"]["Rod"]["equations"][0]["rhs"]["ranges"]["i"] = json!([1, 2, 7]);
-    let file = earthsci_ast::load_string(&doc.to_string()).expect("loads");
-    flatten(&file).expect("an unanalysable region is not checked");
-}
-
 /// A whole-variable equation covers every element, so an element equation
 /// beside it writes that element twice.
 #[test]

@@ -15,6 +15,8 @@ import {
   toMermaid,
   toJsonGraph,
 } from './graph.js'
+import { substituteInModel } from './substitute.js'
+import { loadFixture } from './test-helpers.js'
 import type { EsmFile, Model, ReactionSystem, Equation, Reaction, CouplingEntry } from './types.js'
 
 describe('componentGraph function', () => {
@@ -1070,5 +1072,28 @@ describe('lhsTargetName', () => {
   it('returns undefined for unrecognized LHS shapes', () => {
     expect(lhsTargetName({ op: 'unknown', args: ['x'] })).toBeUndefined()
     expect(lhsTargetName(42)).toBeUndefined()
+  })
+})
+
+describe('the loop of a left-hand `faq` hides a declared variable (esm-spec §4.3)', () => {
+  const file = loadFixture(
+    'conformance',
+    'array_expression_forms',
+    'fixtures',
+    'left_hand_loop_symbols.esm',
+  )
+  const model = file.models!.M as Model
+
+  it('gives the variable no dependency edge', () => {
+    const targets = expressionGraph(file)
+      .edges.filter((e) => e.source === 'M.k')
+      .map((e) => e.target)
+    expect(targets).toEqual(['M.outside'])
+  })
+
+  it('is not substituted', () => {
+    const after = substituteInModel(model, { k: 5 }).equations
+    expect(after.slice(0, -1)).toEqual(model.equations.slice(0, -1))
+    expect(after.at(-1)!.rhs).toEqual({ op: '*', args: [3, 5] })
   })
 })

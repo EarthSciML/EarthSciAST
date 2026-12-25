@@ -5,8 +5,9 @@
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
-import { join } from 'path'
-import { validateText, ERROR_CODES } from './index.js'
+import { dirname, join } from 'path'
+import { loadPath, resolveSubsystemRefs, validate, validateText, ERROR_CODES } from './index.js'
+import type { Expression, Model } from './types.js'
 import { fixturesDir } from './test-helpers.js'
 
 const faqDir = join(fixturesDir(), 'invalid', 'faq')
@@ -57,6 +58,26 @@ describe('faq_bare_array_operand', () => {
     expect(
       findings(faqBareDoc({ op: '+', args: [apply, { op: 'index', args: ['w', 'i'] }] })),
     ).toEqual([])
+  })
+
+  const perCell = join(
+    fixturesDir(),
+    'conformance/flatten/fixtures/definition_name_in_two_roles_per_cell.esm',
+  )
+
+  it('treats an application as opaque in a document already loaded', async () => {
+    const file = await loadPath(perCell)
+    expect(validate(file).structural_errors).toEqual([])
+    await resolveSubsystemRefs(file, dirname(perCell))
+    expect(validate(file).structural_errors).toEqual([])
+  })
+
+  it('reports a bare read written into a loaded document in place of an application', async () => {
+    const file = await loadPath(perCell)
+    const model = file.models!.M as Model
+    const rhs = { op: 'faq', args: [], output_idx: [], ranges: { k: { from: 'lev' } }, expr: 'x' }
+    model.equations![2]!.rhs = rhs as unknown as Expression
+    expect(validate(file).structural_errors.map((e) => e.code)).toEqual(['faq_bare_array_operand'])
   })
 
   it('still reports a bare read beside a template application, and only that one', () => {
