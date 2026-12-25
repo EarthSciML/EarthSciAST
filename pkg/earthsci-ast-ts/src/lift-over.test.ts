@@ -637,6 +637,7 @@ describe('mount-edge lift_over', () => {
 
   it.each([
     'per-cell-only',
+    'reactions',
     'const',
     'siblings',
     'siblings-refused-axes',

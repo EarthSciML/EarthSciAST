@@ -33,9 +33,12 @@ fn recording(document: &Value) -> Result<EsmFile, earthsci_ast::EsmError> {
 fn document(name: &str) -> Value {
     let path = fixture(name);
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for model in doc["models"].as_object_mut().unwrap().values_mut() {
-        if let Some(edge) = model.get("ref").and_then(Value::as_str) {
-            model["ref"] = json!(path.with_file_name(edge));
+    for block in ["models", "reaction_systems"] {
+        let components = doc.get_mut(block).and_then(Value::as_object_mut);
+        for component in components.into_iter().flat_map(|c| c.values_mut()) {
+            if let Some(edge) = component.get("ref").and_then(Value::as_str) {
+                component["ref"] = json!(path.with_file_name(edge));
+            }
         }
     }
     doc
@@ -1230,4 +1233,99 @@ fn shape_inference_keeps_a_compact_definition_graph() {
             .unwrap(),
         ["x", "y", "lev"]
     );
+}
+
+/// A reaction system in the recorded form (esm-spec §4.7, "Evaluation per
+/// cell"): the cell holds it as authored, so the cell of a system joined to a
+/// lifted model is the pair mounted without the lift.
+#[test]
+fn a_cell_holds_a_lifted_reaction_system_as_authored() {
+    let file = record("reactions-host.esm");
+    let flat = flatten(&file).unwrap();
+    let cell = &flat.lifted[0];
+    assert_eq!(cell.components, ["Col", "Chem"]);
+    let shape = |name: &str| cell.variables[name].shape.clone().unwrap_or_default();
+    assert_eq!(shape("Col.A"), ["x", "lev"]);
+    assert_eq!(shape("Chem.k"), ["x"]);
+    let inputs: Vec<(&str, bool)> = cell
+        .inputs
+        .iter()
+        .map(|(name, input)| (name.as_str(), input.per_cell))
+        .collect();
+    assert_eq!(inputs, [("Col.source", true), ("Chem.k", true)]);
+    // The host sees the lifted fields and has no equation for them.
+    assert!(flat.equations.is_empty(), "{:?}", flat.equations);
+
+    let mut alone = document("reactions-host.esm");
+    alone["index_sets"].as_object_mut().unwrap().remove("x");
+    alone["models"].as_object_mut().unwrap().remove("Host");
+    alone["models"]["Col"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lift_over");
+    alone["reaction_systems"]["Chem"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lift_over");
+    alone["coupling"].as_array_mut().unwrap().truncate(1);
+    let alone = flatten(&recording(&alone).unwrap()).unwrap();
+    assert!(alone.lifted.is_empty());
+    let system = &cell.system;
+    assert_eq!(
+        serde_json::to_value(&system.equations).unwrap(),
+        serde_json::to_value(&alone.equations).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&system.state_variables).unwrap(),
+        serde_json::to_value(&alone.state_variables).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&system.parameters).unwrap(),
+        serde_json::to_value(&alone.parameters).unwrap()
+    );
+
+    // D(A) = source - k A and D(B) = k A - sink B, from A = 1 and B = 0.
+    let want = [([0.5, 1.5, 2.5], 0.5), ([2.0, 3.0, 4.0], 2.0)];
+    for compiler in COMPILERS {
+        for (x, (a, b)) in want.iter().enumerate() {
+            let prob = problem(&bound_cell(&file, cell, &[x]), compiler).unwrap();
+            let got = tendencies(&prob).unwrap();
+            let values = |name: &str| got[name].iter().copied().collect::<Vec<f64>>();
+            assert_eq!(values("Col.A"), a, "{compiler:?}, x = {x}");
+            assert_eq!(values("Col.B"), [*b; 3], "{compiler:?}, x = {x}");
+        }
+    }
+    for refusal in [
+        to_json(&file).unwrap_err().to_string(),
+        write_lifts(&file).unwrap_err().to_string(),
+        load_path(fixture("reactions-host.esm"))
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(
+            refusal.contains("lift_over_unsupported") && refusal.contains("reactions"),
+            "{refusal}"
+        );
+    }
+}
+
+/// A reaction system that is not lifted still cannot join a lifted model, and
+/// one lifted over other axes cannot either.
+#[test]
+fn a_reaction_system_joins_a_cell_only_over_the_same_axes() {
+    let mut doc = document("reactions-host.esm");
+    doc["index_sets"]["y"] = json!({"kind": "interval", "size": 2});
+    for over in [None, Some(json!(["y"]))] {
+        let edge = doc["reaction_systems"]["Chem"].as_object_mut().unwrap();
+        match over {
+            Some(axes) => edge.insert("lift_over".into(), axes),
+            None => edge.remove("lift_over"),
+        };
+        let refusal = flatten(&recording(&doc).unwrap()).unwrap_err().to_string();
+        assert!(
+            refusal.contains("lift_over_unsupported")
+                && refusal.contains("coupling entry 0 (operator_compose)"),
+            "{refusal}"
+        );
+    }
 }
