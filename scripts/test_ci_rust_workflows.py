@@ -305,9 +305,39 @@ class RustWorkflows(unittest.TestCase):
         lint = yaml.safe_load((WORKFLOWS / "lint.yml").read_text())["jobs"]["lint"]
         self.assertNotIn("--features integrator", lint["with"]["rust-clippy"])
 
+    def test_wasm_function_size_limit(self):
+        # Import f, then define kernel (function index 1) with 50,000 i32 locals.
+        header = (
+            b"\0asm\x01\0\0\0"
+            b"\x01\x04\x01\x60\0\0"  # () -> ()
+            b"\x02\x07\x01\x01m\x01f\0\0"
+            b"\x03\x02\x01\0"
+        )
+        names = b"\0\x10\x04name\x01\x09\x01\x01\x06kernel"
+        # A 200,000-byte body hits the limit exactly. Vary the nop count by one.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.wasm"
+            for delta, status in [(-1, 0), (0, 0), (1, 1)]:
+                with self.subTest(delta=delta):
+                    # Five bytes of local declarations, nops, then end.
+                    body = b"\x01\xd0\x86\x03\x7f" + b"\x01" * (200_000 + delta - 6) + b"\x0b"
+                    # Three-byte unsigned LEB128 lengths for the section and body.
+                    code = bytes([10, 0xC4 + delta, 0x9A, 12, 1, 0xC0 + delta, 0x9A, 12])
+                    path.write_bytes(header + code + body + names)
+                    result = subprocess.run(
+                        ["python3", ROOT / "scripts/check-wasm-function-size.py", path],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertIn("bytes: kernel", result.stdout)
+                    if status:
+                        self.assertIn("kernel has 50000 locals", result.stderr)
+
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
         suite = self.step(steps, "Run WASM test suite")
+        self.assertEqual(suite["shell"], "bash")
         self.assertEqual(suite["if"], "matrix.rust == 'stable'")
         self.assertIn(
             "cargo test --locked --target wasm32-unknown-unknown "
