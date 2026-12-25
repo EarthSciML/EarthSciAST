@@ -141,6 +141,28 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 @test code == "conflicting_derivative" && occursin("Other.x", text) && occursin("Mini and Other", text)
             end
 
+            # Equal values still constrain different quantities.
+            code, _ = refused(both(one(VarExpr("Other.x"), NumExpr(1.0)), one(d("x"), NumExpr(1.0))))
+            @test code == "conflicting_derivative"
+
+            sets = Dict("i" => EarthSciAST.IndexSet("interval"; size = 2))
+            a = ModelVariable(ParameterVariable; shape = ["i"], default = 1.0)
+            read_a = OpExpr("index", ASTExpr[VarExpr("a"), IntExpr(1)])
+            mini = Model(Dict("x" => u(), "a" => a), [Equation(VarExpr("Other.x"), read_a)])
+            models = OrderedDict("Mini" => mini, "Other" => one(VarExpr("x"), NumExpr(2.0)))
+            code, _ = refused(EsmFile("2.6.0", metadata; models, index_sets = sets))
+            @test code == "conflicting_derivative"
+
+            # Both whole-array writes must reach the coverage check.
+            arr = ModelVariable(UnknownVariable; shape = ["i"], default = 0.0)
+            sub = Model(Dict("u" => arr), [Equation(VarExpr("u"), NumExpr(0.0))])
+            parent = Model(
+                Dict{String, ModelVariable}(), [Equation(VarExpr("Sub.u"), NumExpr(0.0))];
+                subsystems = Dict("Sub" => sub)
+            )
+            code, text = refused(EsmFile("2.6.0", metadata; models = Dict("P" => parent), index_sets = sets))
+            @test code == "equation_count_mismatch" && occursin("P.Sub.u (whole)", text)
+
             # One more unknown in `Mini`, which has its own equation for `x`.
             mini = Model(
                 Dict("x" => u(), "y" => u()),
