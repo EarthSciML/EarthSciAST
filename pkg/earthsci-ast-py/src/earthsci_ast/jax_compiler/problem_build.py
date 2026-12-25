@@ -381,9 +381,8 @@ class ArrayProblemBuild:
         for name, sample in buffers.items():
             if name not in slots:
                 raise SimulationError(f"'{name}' is not a time-varying input of this system")
-            slot = slots[name]
-            buffer = forcing_from_sample(self.program, slot, sample)
-            other.forcing = replace_forcing(other.forcing, slot, buffer)
+            buffer = forcing_from_sample(sample, self.program.inputs.forcing[slots[name]])
+            other.forcing = replace_forcing(other.forcing, slots[name], buffer)
         other.input_arrays = {**self.input_arrays, **{n: np.array(b) for n, b in buffers.items()}}
         return other
 
