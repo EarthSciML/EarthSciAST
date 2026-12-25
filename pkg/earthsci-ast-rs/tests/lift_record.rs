@@ -1353,13 +1353,16 @@ fn malformed_regions_in_recorded_reactions_are_refused() {
     let bad = json!({"op": "makearray", "args": [], "regions": [[[1, 2]]],
         "values": [{"op": "faq", "args": [], "output_idx": ["i", "j"],
                     "ranges": {"i": [1, 2], "j": [1, 2]}, "expr": "k"}]});
-    for site in ["rate", "constraint_equations"] {
+    for site in ["rate", "constraint rhs", "constraint lhs"] {
         let mut doc = document("reactions-mechanism.esm");
         let chem = &mut doc["reaction_systems"]["Chem"];
         if site == "rate" {
             chem["reactions"][0]["rate"] = bad.clone();
+        } else if site == "constraint rhs" {
+            chem["constraint_equations"] = json!([{"lhs": "A", "rhs": bad}]);
         } else {
-            chem[site] = json!([{"lhs": "A", "rhs": bad}]);
+            chem["constraint_equations"] =
+                json!([{"lhs": {"op": "index", "args": [bad, 1]}, "rhs": 0}]);
         }
         std::fs::write(&path, doc.to_string()).unwrap();
         let refusal = recording(&host).expect_err(site).to_string();

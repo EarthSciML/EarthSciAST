@@ -1890,7 +1890,7 @@ fn check_regions(sys: &Value, noun: &str) -> Result<(), DiagnosticError> {
                 ),
             )
         };
-        if let Some(why) = misfit(rhs) {
+        if let Some(why) = misfit(lhs).or_else(|| misfit(rhs)) {
             return Err(refuse(why));
         }
         let faq = rhs.as_object().filter(|r| faq_rank(r) > 0);
