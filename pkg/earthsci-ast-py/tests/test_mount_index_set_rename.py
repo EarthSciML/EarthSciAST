@@ -371,3 +371,13 @@ def test_toplevel_reaction_system_ref_runs_the_edge_pipeline(tmp_path):
     assert load({"bindings": {"N": 5}}).index_sets["x"]["size"] == 5
     renamed = load({"index_set_rename": {"x": "y"}}).index_sets
     assert "x" not in renamed and renamed["y"]["size"] == 2
+
+
+# The shared flatten corpus holds the renames that are accepted (tier `mount_rename`).
+@pytest.mark.parametrize(
+    "name", ["rename_scope_nested_only_axis.esm", "rename_scope_nested_only_axis_toplevel.esm"]
+)
+def test_a_rename_of_an_axis_only_a_nested_mount_declares_is_refused(name):
+    # That axis is renamed at its own edge (esm-spec §4.7).
+    with pytest.raises(ExpressionTemplateError, match="index_set_rename_unknown_name"):
+        load_path(_fixture(f"fixtures/mount_edge_rename_nested_scope/{name}"))

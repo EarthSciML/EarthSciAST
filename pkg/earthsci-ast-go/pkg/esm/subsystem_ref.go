@@ -134,6 +134,7 @@ func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[st
 			return fmt.Errorf("reaction_system %q subsystems: %w", rsName, err)
 		}
 	}
+	file.takeTemplateOrigins()
 
 	return refuseResolvedSiblingReads(file, lifted)
 }

@@ -1,0 +1,119 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "makearray_loop_outside_subscript",
+    "description": "The region values of `Adv`'s `makearray` address the cell by the name `i`. `i` stands in a subscript, `index(_var, i)`, so it is a loop symbol of the `makearray` (esm-spec §4.3.2), also where the same values read it outside one, `i * index(_var, i)`: it is no undeclared variable and stays bare. The parameter `off` is declared, so it is `Adv.off` in the subscript that reads it."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "c": {
+          "type": "unknown",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "c"
+            ]
+          }
+        }
+      ]
+    },
+    "Adv": {
+      "variables": {
+        "off": {
+          "type": "parameter",
+          "default": 1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  1,
+                  1
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "index",
+                "args": [
+                  "_var",
+                  {
+                    "op": "-",
+                    "args": [
+                      "i",
+                      "off"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "i",
+                  {
+                    "op": "index",
+                    "args": [
+                      "_var",
+                      "i"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

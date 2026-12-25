@@ -7,6 +7,8 @@ with schema validation using the bundled esm-schema.json file.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import json
 import os
@@ -1666,6 +1668,31 @@ def _absolutize_injected_imports(
     return out
 
 
+#: The ``index_set_rename`` maps of the mount edges whose documents are still
+#: resolving, innermost first. A rename rewrites the whole resolved document,
+#: nested content included (esm-spec §4.7 "Mount-edge index-set renaming",
+#: "Reach"), and this binding renames a document before its own mounts resolve,
+#: so each document those mounts bring in follows the same maps.
+_ENCLOSING_RENAMES: contextvars.ContextVar[tuple[dict[str, str], ...]] = contextvars.ContextVar(
+    "_ENCLOSING_RENAMES", default=()
+)
+
+
+@contextlib.contextmanager
+def _below_edge(edge: dict[str, Any]) -> Iterator[None]:
+    """Resolve what the document mounted by ``edge`` mounts itself. A lifting
+    edge renames after that (:func:`_apply_edge_lift`), so nothing it encloses
+    is renamed on the way in."""
+    renames: tuple[dict[str, str], ...] = ()
+    if LIFT_OVER_KEY not in edge:
+        renames = (edge.get("index_set_rename") or {}, *_ENCLOSING_RENAMES.get())
+    token = _ENCLOSING_RENAMES.set(renames)
+    try:
+        yield
+    finally:
+        _ENCLOSING_RENAMES.reset(token)
+
+
 def _load_ref_data(
     ref_str: str,
     base_path: str,
@@ -1674,7 +1701,7 @@ def _load_ref_data(
     injected_imports: list[Any] | None = None,
     loader_metaparameters: dict[str, int] | None = None,
     parent_metaparameters: dict[str, int] | None = None,
-    index_set_rename: Any = None,
+    edge: dict[str, Any] | None = None,
     rename_where: str = "mount edge",
     forwarded: dict[str, int] | None = None,
     mount_pointer: str | None = None,
@@ -1889,6 +1916,9 @@ def _load_ref_data(
     if resolved is not None:
         ref_data = resolved
 
+    enclosing = _ENCLOSING_RENAMES.get()
+    lifting = edge is not None and LIFT_OVER_KEY in edge
+
     def finish(doc: dict[str, Any]) -> dict[str, Any]:
         # esm-spec §9.3: the referenced document's `enum` ops resolve against
         # ITS OWN `enums` block, here, while that block is still at hand. The
@@ -1912,12 +1942,11 @@ def _load_ref_data(
         # this edge's `bindings` and injection, its metaparameter close and
         # fold, the §9.6.3 fixpoint — so its `index_sets` are the
         # post-resolution vocabulary the edge's `index_set_rename` speaks.
-        # Before its own nested mounts resolve: each nested edge renames what
-        # IT contributes, at its own edge. Absent or empty => identity, so an
-        # edge that does not use the field resolves exactly as before.
-        from .template_imports import apply_mount_index_set_rename
-
-        apply_mount_index_set_rename(doc, index_set_rename, rename_where)
+        # Its own mounts resolve after this and follow the same map
+        # (`_below_edge`). Absent or empty => identity. A lifting edge renames
+        # once those mounts have merged instead (`_apply_edge_lift`).
+        if not lifting:
+            _apply_edge_renames(doc, edge or {}, enclosing, rename_where)
         return doc
 
     # Option B (esm-spec §9.6.4): the §9.6.3 fixpoint lowers the leaf in its
@@ -2104,6 +2133,21 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
         setattr(component, _MOUNTED_FORM_ATTR, _DeferredForm(compute))
 
 
+def _apply_edge_renames(
+    doc: dict[str, Any],
+    edge: dict[str, Any],
+    enclosing: tuple[dict[str, str], ...],
+    where: str,
+) -> None:
+    """Apply ``edge``'s own ``index_set_rename`` to the document it mounts, then
+    the maps of the edges around it."""
+    from .template_imports import apply_mount_index_set_rename, rename_index_sets
+
+    apply_mount_index_set_rename(doc, edge.get("index_set_rename"), where)
+    for renames in enclosing:
+        rename_index_sets(doc, renames, where)
+
+
 def _apply_edge_lift(
     component: Model | ReactionSystem,
     edge: dict[str, Any],
@@ -2119,15 +2163,15 @@ def _apply_edge_lift(
         return component
 
     from .serialize import _serialize_data_source, _serialize_subsystem
-    from .template_imports import apply_mount_index_set_rename
 
     raw = _serialize_subsystem(component)
-    if rename := edge.get("index_set_rename"):
+    enclosing = _ENCLOSING_RENAMES.get()
+    if edge.get("index_set_rename") or enclosing:
         # Lifting edges defer rename until the leaf's own mounts have merged
         # their axes and sources. The same substitution rewrites those too.
         sources = {key: _serialize_data_source(ds) for key, ds in parsed.data_sources.items()}
         resolved = {"component": raw, "index_sets": parsed.index_sets, "data_sources": sources}
-        apply_mount_index_set_rename(resolved, rename, pointer)
+        _apply_edge_renames(resolved, edge, enclosing, pointer)
         parsed.index_sets = resolved["index_sets"]
         for key, source in sources.items():
             ds = _parse_data_source(source)
@@ -2685,9 +2729,7 @@ def _resolve_subsystems_generic(
                     # attachment point the assembler picked.
                     loader_metaparameters=api_meta,
                     parent_metaparameters=root_env,
-                    index_set_rename=(
-                        None if LIFT_OVER_KEY in sub_value else sub_value.get("index_set_rename")
-                    ),
+                    edge=sub_value,
                     rename_where=f"subsystem ref '{ref_str}'",
                     forwarded=forwarded,
                     mount_pointer=mount_pointer,
@@ -2705,9 +2747,10 @@ def _resolve_subsystems_generic(
                         code=AMBIGUOUS_SUBSYSTEM_REF,
                         path=mount_pointer,
                     )
-                resolved = resolve_ref(
-                    parsed, sub_name, new_base, new_seen, new_chain, ref_str, leaf_env, forward
-                )
+                with _below_edge(sub_value):
+                    resolved = resolve_ref(
+                        parsed, sub_name, new_base, new_seen, new_chain, ref_str, leaf_env, forward
+                    )
                 # The leaf's references and definitions, for the mounting
                 # component's registry (esm-spec §9.6.4 rule 1).
                 _attach_mounted_template_form(templates, parsed, resolved)
@@ -3320,7 +3363,7 @@ def _resolve_toplevel_mount(
         injected,
         loader_metaparameters=loader_metaparameters,
         parent_metaparameters=parent_metaparameters,
-        index_set_rename=None if LIFT_OVER_KEY in edge else edge.get("index_set_rename"),
+        edge=edge,
         rename_where=where,
         forwarded=forwarded,
         mount_pointer=pointer,
@@ -3351,15 +3394,16 @@ def _resolve_toplevel_mount(
     # dict and the next line raises `AttributeError: 'dict' object has no
     # attribute 'name'` — a raw language-level error where a diagnostic belongs.
     child_env = _child_fold_env(parent_metaparameters, leaf_env)
-    resolve_model_refs(
-        parsed,
-        new_base,
-        loader_metaparameters=loader_metaparameters,
-        parent_metaparameters=child_env,
-        _mount_chain=(*mount_chain, canonical),
-        _enclosing_precision=precision,
-        _forwarded=forward,
-    )
+    with _below_edge(edge):
+        resolve_model_refs(
+            parsed,
+            new_base,
+            loader_metaparameters=loader_metaparameters,
+            parent_metaparameters=child_env,
+            _mount_chain=(*mount_chain, canonical),
+            _enclosing_precision=precision,
+            _forwarded=forward,
+        )
 
     # A top-level ref must resolve to exactly one component of its form's kind
     # (or the one its selector names). Unlike a subsystem ref, a component of
@@ -3376,35 +3420,36 @@ def _resolve_toplevel_mount(
     component.tests = []
     # Resolve nested subsystem mounts in the leaf's registry so their axes
     # travel with the leaf (esm-spec §4.7).
-    if isinstance(component, ReactionSystem):
-        _resolve_reaction_system_subsystems(
-            component,
-            new_base,
-            seen,
-            (canonical,),
-            api_meta=loader_metaparameters,
-            forwarded=forward,
-            precision=leaf_precision or precision,
-            sources=_mount_target(parsed),
-            host_index_sets=leaf_index_sets,
-            lifted_siblings=parsed._lifted_mount_names,
-            root_env=child_env,
-        )
-    else:
-        _resolve_model_subsystems(
-            component,
-            new_base,
-            seen,
-            parsed.index_sets,
-            (canonical,),
-            api_meta=loader_metaparameters,
-            forwarded=forward,
-            root_env=child_env,
-            precision=leaf_precision or precision,
-            sources=_mount_target(parsed),
-            host_index_sets=leaf_index_sets,
-            lifted_siblings=parsed._lifted_mount_names,
-        )
+    with _below_edge(edge):
+        if isinstance(component, ReactionSystem):
+            _resolve_reaction_system_subsystems(
+                component,
+                new_base,
+                seen,
+                (canonical,),
+                api_meta=loader_metaparameters,
+                forwarded=forward,
+                precision=leaf_precision or precision,
+                sources=_mount_target(parsed),
+                host_index_sets=leaf_index_sets,
+                lifted_siblings=parsed._lifted_mount_names,
+                root_env=child_env,
+            )
+        else:
+            _resolve_model_subsystems(
+                component,
+                new_base,
+                seen,
+                parsed.index_sets,
+                (canonical,),
+                api_meta=loader_metaparameters,
+                forwarded=forward,
+                root_env=child_env,
+                precision=leaf_precision or precision,
+                sources=_mount_target(parsed),
+                host_index_sets=leaf_index_sets,
+                lifted_siblings=parsed._lifted_mount_names,
+            )
     _carry_mounted_element_type(component, leaf_precision, precision, where)
     # The leaf's references and definitions, for this document's registry
     # (esm-spec §9.6.4 rule 1).
