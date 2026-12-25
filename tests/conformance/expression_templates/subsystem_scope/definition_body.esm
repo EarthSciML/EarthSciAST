@@ -1,0 +1,95 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "definition_body",
+    "description": "esm-spec \u00a79.6.4 rule 3: the body of a definition is rewritten with the definitions in scope where it is used. Only the subsystem S has a rule for `measure`, which the body of A's `f` calls: u in S is 2 * (5 * F)."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": 1.0
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "measure",
+                "args": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "f",
+                "bindings": {
+                  "x": "F"
+                }
+              }
+            }
+          ],
+          "operators": {
+            "m": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "measure",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -27,6 +27,7 @@ pub(in crate::simulate_array::tape) const FCHUNK: usize = 1024;
 // obeys that too, and puts every monomorphized kernel in one function: 1.5 MB
 // and 47,000 locals on wasm32, which Node needs over 12 GB to compile. wasm32
 // has no SIMD clones, so its unoptimized (test) build calls the kernels instead.
+// `scripts/check-wasm-function-size.py` bounds a wasm function's size in CI.
 
 /// A micro-op operand resolved for one chunk: a pointer to `c` contiguous
 /// values, or a constant broadcast over the chunk.

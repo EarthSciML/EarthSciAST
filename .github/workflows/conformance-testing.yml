@@ -719,6 +719,7 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
       - name: Run WASM test suite
+        shell: bash
         if: matrix.rust == 'stable'
         env:
           # Match the browser module SIMD setting and allow larger unoptimized stack frames.
@@ -727,7 +728,14 @@ jobs:
           # Run all browser integration targets enabled by the shipped features.
           # Use the browser workspace's default test profile for these small
           # correctness cases.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --tests
+          suite=(cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --tests)
+          # Node needs memory in proportion to a function's locals times its
+          # code. Check the modules before running them: past the machine's
+          # memory the runner is lost, with no message.
+          "${suite[@]}" --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.executable != null) | .executable' |
+            xargs python3 ../../scripts/check-wasm-function-size.py
+          "${suite[@]}"
 
       - name: Run Rust tests
         id: rust-tests

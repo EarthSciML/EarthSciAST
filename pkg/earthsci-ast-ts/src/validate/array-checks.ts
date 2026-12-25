@@ -24,7 +24,7 @@
  * them.
  */
 
-import { isExprNode, forEachChild } from '../expression.js'
+import { isExprNode, forEachChild, inLeftHandFrame } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
 import { qualifiedName } from '../json-pointer.js'
 import { checkBroadcastFn, isElementwiseNode } from '../op-registry.js'
@@ -358,7 +358,7 @@ export function validateOutputIndices(
 export function validateFaqBareArrayOperands(
   model: Model,
   modelPath: string,
-  authoredTemplateRhs: Record<string, unknown> = {},
+  authoredRhs: Record<string, unknown> = {},
 ): StructuralError[] {
   const errors: StructuralError[] = []
   const declared = new Map<string, string[]>()
@@ -420,12 +420,12 @@ export function validateFaqBareArrayOperands(
   // The right-hand side is read as authored: load has already expanded any
   // template application in it.
   for (const [index, equation] of (model.equations ?? []).entries()) {
-    const rhs = authoredTemplateRhs[`${modelPath}/equations/${index}`] ?? equation.rhs
+    const rhs = authoredRhs[`${modelPath}/equations/${index}`] ?? equation.rhs
     if (rhs === undefined) continue
     const lhs = equation.lhs
     const defined = holdsDerivative(lhs) ? new Set<string>() : stringLeaves(lhs)
     axesOf = new Map([...declared].filter(([name]) => !defined.has(name)))
-    walk(rhs as Expr, new Set(), `${modelPath}/equations/${index}/rhs`)
+    walk(inLeftHandFrame(lhs, rhs as Expr), new Set(), `${modelPath}/equations/${index}/rhs`)
   }
   return errors
 }

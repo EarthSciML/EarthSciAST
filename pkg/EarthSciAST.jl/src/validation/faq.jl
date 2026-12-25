@@ -502,8 +502,9 @@ function _check_faq_bare_array_operands!(
         anchor::String, var_shapes
     )
     defined = lhs === nothing ? Set{String}() : faq_bare_exempt_names(lhs)
+    framed = lhs === nothing ? expr : in_left_hand_frame(lhs, expr)
     found = faq_bare_array_operands(
-        expr, var_shapes; exclude = defined, opaque_applications = true
+        framed, var_shapes; exclude = defined, opaque_applications = true
     )
     for (field, name, shape) in found
         _report!(

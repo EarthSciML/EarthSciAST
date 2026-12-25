@@ -85,7 +85,10 @@ function cadence_seeds(
             )
         end
         push!(resolving, name)
-        cls = _cadence_walk(def, n -> haskey(defs, n) ? resolve(n) : get(seeds, n, CadenceConst), nothing)
+        cls = _cadence_walk(
+            def, n -> haskey(defs, n) ? resolve(n) : get(seeds, n, CadenceConst),
+            n -> haskey(defs, n) || haskey(seeds, n), nothing
+        )
         pop!(resolving)
         seeds[name] = cls
         return cls
@@ -117,21 +120,48 @@ children. `memo` (an `IdDict{OpExpr,CadenceClass}`) caches operator nodes when
 one tree is classified repeatedly.
 """
 cadence_class(expr::ASTExpr, seeds::AbstractDict{String, CadenceClass}, memo = nothing) =
-    _cadence_walk(expr, n -> get(seeds, n, CadenceConst), memo)
+    _cadence_walk(expr, n -> get(seeds, n, CadenceConst), n -> haskey(seeds, n), memo)
 
-function _cadence_walk(expr::ASTExpr, seed, memo)::CadenceClass
+# `seed(name)` is a variable's class, and `declared(name)` whether the name is one.
+function _cadence_walk(expr::ASTExpr, seed, declared, memo)::CadenceClass
     expr isa VarExpr && return seed(expr.name)
     expr isa OpExpr || return CadenceConst
     if memo !== nothing
         hit = get(memo, expr, nothing)
         hit === nothing || return hit
     end
-    cls = CadenceConst
-    foreach_child(expr) do c
-        cls = max(cls, _cadence_walk(c, seed, memo))
-    end
+    # A loop symbol hides a variable of the same name (esm-spec §4.3).
+    loops = filter(declared, _bound_symbols(expr))
+    isempty(loops) || return _cadence_children(
+        expr, n -> n in loops ? CadenceConst : seed(n), n -> !(n in loops) && declared(n),
+        memo === nothing ? nothing : empty(memo)
+    )
+    cls = _cadence_children(expr, seed, declared, memo)
     memo === nothing || (memo[expr] = cls)
     return cls
+end
+
+function _cadence_children(expr::OpExpr, seed, declared, memo)::CadenceClass
+    cls = CadenceConst
+    foreach_child(expr) do c
+        cls = max(cls, _cadence_walk(c, seed, declared, memo))
+    end
+    return cls
+end
+
+# `f(node, seeds, memo)` on every operator node of `expr`, with the seeds and
+# the memo of its scope: a node's loop symbols hide the seeds of their names
+# from its children.
+function _foreach_seeded_node(f::F, expr::ASTExpr, seeds, memo) where {F}
+    expr isa OpExpr || return nothing
+    f(expr, seeds, memo)
+    loops = filter(s -> haskey(seeds, s), _bound_symbols(expr))
+    if !isempty(loops)
+        seeds = filter(p -> !(first(p) in loops), seeds)
+        memo = memo === nothing ? nothing : empty(memo)
+    end
+    foreach_child(c -> _foreach_seeded_node(f, c, seeds, memo), expr)
+    return nothing
 end
 
 """
@@ -144,8 +174,8 @@ function check_expect_cadence(
         expr::ASTExpr, seeds::AbstractDict{String, CadenceClass}, memo = nothing
     )
     problems = String[]
-    foreach_subexpr(expr) do node
-        (node isa OpExpr && node.expect_cadence !== nothing) || return
+    _foreach_seeded_node(expr, seeds, memo) do node, seeds, memo
+        node.expect_cadence === nothing && return
         derived = cadence_name(cadence_class(node, seeds, memo))
         derived == node.expect_cadence && return
         push!(
@@ -168,8 +198,7 @@ function continuous_relational_nodes(
         expr::ASTExpr, seeds::AbstractDict{String, CadenceClass}, memo = nothing
     )
     out = OpExpr[]
-    foreach_subexpr(expr) do node
-        node isa OpExpr || return
+    _foreach_seeded_node(expr, seeds, memo) do node, seeds, memo
         relational = node.op in ("distinct", "join") ||
             (node.op == "faq" && node.distinct === true)
         relational && cadence_class(node, seeds, memo) === CadenceContinuous &&

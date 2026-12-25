@@ -267,9 +267,41 @@ pub fn reject_template_imports_pre_v08(view: &Value) -> Result<(), ExpressionTem
     crate::version_gates::VERSIONED[crate::version_gates::TEMPLATE_IMPORTS].check_document(view)
 }
 
+/// The scopes of the document `view` that carry an import list under `field`
+/// (esm-spec §9.7.2), with their paths: each model and reaction system and each
+/// subsystem below it at any depth, a component before its subsystems.
+pub(crate) fn import_scopes<'a>(
+    view: &'a Map<String, Value>,
+    field: &str,
+) -> Vec<(Vec<String>, &'a Map<String, Value>)> {
+    fn walk<'a>(
+        comps: Option<&'a Value>,
+        at: &[String],
+        field: &str,
+        out: &mut Vec<(Vec<String>, &'a Map<String, Value>)>,
+    ) {
+        for (name, node) in comps.and_then(Value::as_object).into_iter().flatten() {
+            let Some(node) = node.as_object() else {
+                continue;
+            };
+            let path = [at, std::slice::from_ref(name)].concat();
+            if node.contains_key(field) {
+                out.push((path.clone(), node));
+            }
+            let below = [&path[..], &["subsystems".to_string()]].concat();
+            walk(node.get("subsystems"), &below, field, out);
+        }
+    }
+    let mut out = Vec::new();
+    for kind in COMPONENT_KINDS {
+        walk(view.get(kind), &[kind.to_string()], field, &mut out);
+    }
+    out
+}
+
 /// Every §9.7 construct in `view` (top-level `expression_templates`,
-/// `metaparameters`, `expression_template_imports` at the top level or on a
-/// component), joined for the gate's message, or `None` when it spells none.
+/// `metaparameters`, `expression_template_imports` at the top level or in an
+/// [`import_scopes`] scope), joined for the gate's message, or `None` when it spells none.
 pub(crate) fn template_import_offences(view: &Value) -> Option<String> {
     let obj = view.as_object()?;
     let mut offences: Vec<String> = Vec::new();
@@ -278,16 +310,8 @@ pub(crate) fn template_import_offences(view: &Value) -> Option<String> {
             offences.push(format!("/{key}"));
         }
     }
-    for compkind in COMPONENT_KINDS {
-        if let Some(comps) = obj.get(compkind).and_then(|v| v.as_object()) {
-            for (cname, comp) in comps {
-                if let Some(comp_obj) = comp.as_object()
-                    && comp_obj.contains_key("operator_imports")
-                {
-                    offences.push(format!("/{compkind}/{cname}/operator_imports"));
-                }
-            }
-        }
+    for (path, _) in import_scopes(obj, "operator_imports") {
+        offences.push(format!("/{}/operator_imports", path.join("/")));
     }
     (!offences.is_empty()).then(|| offences.join(", "))
 }
@@ -1231,7 +1255,7 @@ fn mount_rename_walk(x: &mut Value, m: &IndexMap<String, String>) {
 /// An absent, `null` or empty map is the identity and leaves `doc` untouched,
 /// which is what makes the field purely additive.
 ///
-/// `nested_contributed` names the index sets that reached `doc["index_sets"]`
+/// `nested_axes` holds the index sets that reached `doc["index_sets"]`
 /// through a mount NESTED INSIDE the referenced document, not through its own
 /// declarations or its own `expression_template_imports`. They are excluded
 /// from this edge's vocabulary: §4.7 says "step 2 covers what THIS referenced
@@ -1242,12 +1266,13 @@ fn mount_rename_walk(x: &mut Value, m: &IndexMap<String, String>) {
 /// other bindings — which never see the nested contribution at this point
 /// because they resolve the leaf's nested `{ref}`s after the rename. This
 /// binding resolves them before it (issue #311, so the §9.6.3 fixpoint can
-/// reach them), so the exclusion has to be explicit.
+/// reach them), so the exclusion has to be explicit. The diagnostic points to
+/// the nested edge.
 pub(crate) fn apply_mount_index_set_rename(
     doc: &mut Value,
     edge: &Map<String, Value>,
     where_: &str,
-    nested_contributed: &std::collections::BTreeSet<String>,
+    nested_axes: &std::collections::BTreeMap<String, Vec<crate::ref_loading::NestedAxisEdge>>,
 ) -> Result<(), ExpressionTemplateError> {
     let raw = edge.get("index_set_rename");
     if raw.is_none_or(Value::is_null) {
@@ -1260,22 +1285,26 @@ pub(crate) fn apply_mount_index_set_rename(
         .and_then(|v| v.as_object())
         .map(|o| {
             o.keys()
-                .filter(|k| !nested_contributed.contains(*k))
+                .filter(|k| !nested_axes.contains_key(*k))
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
 
     // Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
-    for key in requested.keys() {
+    for (key, to) in &requested {
         if !declared.iter().any(|d| d == key) {
+            let advice = nested_axes
+                .get(key)
+                .map(|nested| format!(". {}", crate::ref_loading::rename_advice(nested, key, to)))
+                .unwrap_or_default();
             return Err(err(
                 codes::SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,
                 format!(
                     "{where_}: `index_set_rename` names index set '{key}', which the resolved \
                      mounted document does not declare (it declares: {}). Keys speak the \
                      MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 \
-                     \"Mount-edge index-set renaming\")",
+                     \"Mount-edge index-set renaming\"){advice}",
                     if declared.is_empty() {
                         "none".to_string()
                     } else {
@@ -1333,7 +1362,7 @@ pub(crate) fn apply_mount_index_set_rename(
             // equality is idempotent, a disagreement is the §4.7 merge rule's
             // own `subsystem_index_set_conflict`; the other bindings reach the
             // same two verdicts because the nested contribution arrives after
-            // their rename and meets it in `merge_subsystem_index_sets`.
+            // their rename and meets it in the index-set merge.
             if let Some(existing) = renamed.get(&final_name)
                 && !crate::ref_loading::index_set_decls_equal(existing, &decl)
             {
@@ -2662,25 +2691,10 @@ fn has_import_machinery(raw: &Value) -> bool {
     let Some(obj) = raw.as_object() else {
         return false;
     };
-    if obj.contains_key("operators")
+    obj.contains_key("operators")
         || obj.contains_key("metaparameters")
         || obj.contains_key("operator_imports")
-    {
-        return true;
-    }
-    for compkind in COMPONENT_KINDS {
-        if let Some(comps) = obj.get(compkind).and_then(|v| v.as_object()) {
-            for (_, comp) in comps {
-                if comp
-                    .as_object()
-                    .is_some_and(|c| c.contains_key("operator_imports"))
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+        || !import_scopes(obj, "operator_imports").is_empty()
 }
 
 /// The metaparameter names declared by every document `raw` MOUNTS, at either
@@ -3375,8 +3389,8 @@ pub(crate) fn component_effective_templates(
     Some(resolve())
 }
 
-/// Phase 2 of [`resolve_template_machinery`]: per-component imports (models /
-/// reaction systems, esm-spec §9.7.2). Each component's effective sequence
+/// Phase 2 of [`resolve_template_machinery`]: per-component imports (models,
+/// reaction systems and their inline subsystems, esm-spec §9.7.2). Each one's effective sequence
 /// (imports depth-first post-order, then local declarations) replaces its
 /// `expression_templates` block — the preserve_order Map key order IS the
 /// §9.6.3 declaration order — and its `expression_template_imports` is
@@ -3389,71 +3403,78 @@ fn resolve_component_imports(
     doc_meta: &mut Map<String, Value>,
     doc_isets: &mut Map<String, Value>,
 ) -> Result<(), ExpressionTemplateError> {
-    for compkind in COMPONENT_KINDS {
-        let Some(Value::Object(comps)) = root.get_mut(compkind) else {
-            continue;
-        };
-        let cnames: Vec<String> = comps.keys().cloned().collect();
-        for cname in cnames {
-            let corigin = format!("{compkind}.{cname}");
-            let Some(Value::Object(comp)) = comps.get(&cname) else {
-                continue;
-            };
-            let Some(imports) = comp.get("operator_imports").cloned() else {
-                continue;
-            };
-            let mut cscope = TemplateScope::default();
-            if let Some(entries) = imports.as_array() {
-                for entry in entries {
-                    let sub = resolve_import_entry(entry, base_path, stack, &corigin)?;
-                    merge_scope(&mut cscope, sub, &corigin)?;
-                }
+    let scopes: Vec<(Vec<String>, Map<String, Value>)> = import_scopes(root, "operator_imports")
+        .into_iter()
+        // A `{ref}` subsystem's list is an injection into the mounted leaf
+        // (§9.7.10 form A), resolved at the mount edge.
+        .filter(|(path, node)| path.len() == 2 || !node.contains_key("ref"))
+        .map(|(path, node)| {
+            let own = ["operator_imports", "operators"];
+            let held = own
+                .iter()
+                .filter_map(|k| Some((k.to_string(), node.get(*k)?.clone())));
+            (path, held.collect())
+        })
+        .collect();
+    for (path, node) in scopes {
+        let corigin = path.join(".");
+        let imports = &node["operator_imports"];
+        let mut cscope = TemplateScope::default();
+        if let Some(entries) = imports.as_array() {
+            for entry in entries {
+                let sub = resolve_import_entry(entry, base_path, stack, &corigin)?;
+                merge_scope(&mut cscope, sub, &corigin)?;
             }
-            if let Some(tpl) = comp.get("operators").and_then(|v| v.as_object()) {
-                let mut own = Map::new();
-                for (n, d) in tpl {
-                    own.insert(n.clone(), d.clone());
-                }
-                validate_templates(&own, &corigin)?;
-                for (n, d) in own {
-                    merge_named(
-                        &mut cscope.templates,
-                        &n,
-                        d,
-                        codes::OPERATOR_IMPORT_NAME_CONFLICT,
-                        "template",
-                        &corigin,
-                    )?;
-                }
+        }
+        if let Some(tpl) = node.get("operators").and_then(|v| v.as_object()) {
+            let mut own = Map::new();
+            for (n, d) in tpl {
+                own.insert(n.clone(), d.clone());
             }
-            for (n, d) in cscope.index_sets {
+            validate_templates(&own, &corigin)?;
+            for (n, d) in own {
                 merge_named(
-                    doc_isets,
-                    &n,
-                    d,
-                    codes::OPERATOR_IMPORT_INDEX_SET_CONFLICT,
-                    "index set",
-                    &corigin,
-                )?;
-            }
-            for (n, d) in cscope.metaparams {
-                merge_named(
-                    doc_meta,
+                    &mut cscope.templates,
                     &n,
                     d,
                     codes::OPERATOR_IMPORT_NAME_CONFLICT,
-                    "metaparameter",
+                    "template",
                     &corigin,
                 )?;
             }
-            // The effective sequence (imports depth-first post-order, then
-            // local declarations) becomes the component's template block;
-            // the preserve_order Map key order IS the §9.6.3 declaration
-            // order.
-            if let Some(Value::Object(comp)) = comps.get_mut(&cname) {
-                comp.insert("operators".to_string(), Value::Object(cscope.templates));
-                comp.remove("operator_imports");
-            }
+        }
+        for (n, d) in cscope.index_sets {
+            merge_named(
+                doc_isets,
+                &n,
+                d,
+                codes::OPERATOR_IMPORT_INDEX_SET_CONFLICT,
+                "index set",
+                &corigin,
+            )?;
+        }
+        for (n, d) in cscope.metaparams {
+            merge_named(
+                doc_meta,
+                &n,
+                d,
+                codes::OPERATOR_IMPORT_NAME_CONFLICT,
+                "metaparameter",
+                &corigin,
+            )?;
+        }
+        // The effective sequence (imports depth-first post-order, then
+        // local declarations) becomes the component's template block; the
+        // preserve_order Map key order IS the §9.6.3 declaration order.
+        let comp = path
+            .iter()
+            .skip(1)
+            .try_fold(root.get_mut(&path[0]), |at, k| {
+                Some(at?.as_object_mut()?.get_mut(k))
+            });
+        if let Some(Some(Value::Object(comp))) = comp {
+            comp.insert("operators".to_string(), Value::Object(cscope.templates));
+            comp.remove("operator_imports");
         }
     }
     Ok(())

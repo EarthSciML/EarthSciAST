@@ -1,0 +1,503 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "shadowed_match_scope",
+    "description": "Expected post-lowering form of shadowed_match_scope/fixture.esm: a scoped definition applies to the arrays `i` and `y`, and never to a loop index.",
+    "authors": [
+      "match-pattern-scoping-constraints conformance"
+    ]
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "m": {
+      "variables": {
+        "i": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": [
+            "cells"
+          ],
+          "description": "An array named as the loop symbol the equations bind"
+        },
+        "y": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": [
+            "cells"
+          ],
+          "description": "An array no node binds"
+        },
+        "in_expr": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A loop index in expr; the array i in the sibling outside the node"
+        },
+        "in_nested": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A nested node that rebinds i, and one that binds another name"
+        },
+        "in_filter": {
+          "type": "unknown",
+          "units": "1",
+          "description": "filter is a child of the node"
+        },
+        "in_key": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "key is a child of the node"
+        },
+        "in_integral": {
+          "type": "unknown",
+          "units": "1",
+          "description": "An integral binds its var in the integrand and the bounds"
+        },
+        "in_own_var": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A parameter that names the integral's var: the call binds y to the loop symbol"
+        },
+        "in_body": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A body that binds i around a call on i and one on its parameter"
+        },
+        "in_binding": {
+          "type": "unknown",
+          "units": "1",
+          "description": "One definition referenced with the loop index and with the array"
+        },
+        "in_call": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A call by name with two definitions, one of them scoped"
+        },
+        "in_pattern": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A rule that captures i below the node that binds it"
+        },
+        "in_frame": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "A left-hand faq binds i over the right-hand side"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "in_expr",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "cos",
+                  "args": [
+                    "i"
+                  ]
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  5,
+                  {
+                    "op": "index",
+                    "args": [
+                      "i",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "in_nested",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "i": {
+                      "from": "cells"
+                    }
+                  },
+                  "expr": {
+                    "op": "cos",
+                    "args": [
+                      "i"
+                    ]
+                  }
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "j": {
+                      "from": "cells"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "cos",
+                        "args": [
+                          "i"
+                        ]
+                      },
+                      {
+                        "op": "cos",
+                        "args": [
+                          "j"
+                        ]
+                      },
+                      {
+                        "op": "*",
+                        "args": [
+                          5,
+                          {
+                            "op": "index",
+                            "args": [
+                              "y",
+                              1
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_filter",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": 1,
+            "filter": {
+              "op": ">",
+              "args": [
+                {
+                  "op": "cos",
+                  "args": [
+                    "i"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    5,
+                    {
+                      "op": "index",
+                      "args": [
+                        "y",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_key",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              },
+              "g": {
+                "from": "cells"
+              }
+            },
+            "expr": 1,
+            "key": {
+              "op": "cos",
+              "args": [
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_integral",
+          "rhs": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "cos",
+                "args": [
+                  "i"
+                ]
+              }
+            ],
+            "var": "i",
+            "lower": {
+              "op": "cos",
+              "args": [
+                "i"
+              ]
+            },
+            "upper": {
+              "op": "*",
+              "args": [
+                5,
+                {
+                  "op": "index",
+                  "args": [
+                    "y",
+                    1
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_own_var",
+          "rhs": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "cos",
+                "args": [
+                  "y"
+                ]
+              }
+            ],
+            "var": "y",
+            "lower": 0,
+            "upper": 1
+          }
+        },
+        {
+          "lhs": "in_body",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "cos",
+                  "args": [
+                    "i"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    5,
+                    {
+                      "op": "index",
+                      "args": [
+                        "y",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "in_binding",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "cos",
+                  "args": [
+                    "i"
+                  ]
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  5,
+                  {
+                    "op": "index",
+                    "args": [
+                      "i",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "in_call",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "sin",
+                  "args": [
+                    "i"
+                  ]
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  3,
+                  {
+                    "op": "index",
+                    "args": [
+                      "i",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "in_pattern",
+          "rhs": {
+            "op": "abs",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "cells"
+                  }
+                },
+                "expr": "i"
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "in_frame",
+                "i"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "cos",
+                "args": [
+                  "i"
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  5,
+                  {
+                    "op": "index",
+                    "args": [
+                      "y",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

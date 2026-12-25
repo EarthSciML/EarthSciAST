@@ -1,0 +1,59 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "mount_below",
+    "description": "esm-spec \u00a79.6.3, \u00a74.7: a `match` rule an inline subsystem imports fires on the model that subsystem mounts, as a component's rule does on the models it mounts. The leaf writes `square_it` without a rule for it: below Sink, which imports one, `r` is a * (2 * a)."
+  },
+  "models": {
+    "Asm": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Sink": {
+          "variables": {
+            "F_in": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "g": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "operator_imports": [
+            {
+              "ref": "./components/scaling.esm"
+            }
+          ],
+          "equations": [
+            {
+              "lhs": "g",
+              "rhs": {
+                "op": "square_it",
+                "args": [
+                  "F_in"
+                ]
+              }
+            }
+          ],
+          "subsystems": {
+            "Leaf": {
+              "ref": "./components/sensor.esm"
+            }
+          }
+        }
+      }
+    }
+  }
+}

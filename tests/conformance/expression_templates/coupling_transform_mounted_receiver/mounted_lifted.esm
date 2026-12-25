@@ -1,0 +1,71 @@
+{
+  "esm": "2.5.0",
+  "metadata": {
+    "name": "mounted_lifted",
+    "description": "esm-spec §10.4: a coupling transform resolves against the receiving component's definitions when the mount is lifted too. Only the transforms call `twice`, which receiver.esm declares. With F = 4, F_in is 8 in every cell of the top-level mount and of the subsystem mount."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0
+        }
+      },
+      "equations": []
+    },
+    "Sink": {
+      "ref": "./receiver.esm",
+      "lift_over": [
+        "x"
+      ]
+    },
+    "Outer": {
+      "variables": {},
+      "equations": [],
+      "subsystems": {
+        "Sink": {
+          "ref": "./receiver.esm",
+          "lift_over": [
+            "x"
+          ]
+        }
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "twice",
+        "bindings": {
+          "x": "Src.F"
+        }
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Outer.Sink.F_in",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "twice",
+        "bindings": {
+          "x": "Src.F"
+        }
+      }
+    }
+  ]
+}

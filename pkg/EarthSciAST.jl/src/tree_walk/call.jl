@@ -2364,8 +2364,9 @@ end
 # `reg` (which the build owns: structural instances and view parts are
 # registered in it): structural references re-pointed at their instances,
 # every reference carrying its implicit parameters, and array-valued and
-# aggregate references read as element calls and views. No reference is
-# expanded: one the build cannot compile as a call or read through its view is
+# aggregate references read as element calls and views. Only the root of a
+# bare-index definition is expanded (`_expand_bare_index_definitions!`): any other
+# reference the build cannot compile as a call or read through its view is
 # refused with the reason (`_tpl_refuse_uncompiled`). The template table is
 # installed in the build state, so the compilers and build-time evaluators
 # compile a reference as a call. Returns `(model, calls)`.
@@ -2375,6 +2376,7 @@ function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = 
     calls.tt.root_memos[:index_sets] = index_sets
     calls.tt.root_memos[:vi_extents] = vi_extents
     _build_state().calls = calls
+    _expand_bare_index_definitions!(model, reg)
     map_expressions!(e -> _tpl_structural_refs(calls.tt, e), model)
     _tpl_capture_model!(calls.tt, model)
     # The front door's pre-passes run before value invention has sized the
@@ -2392,6 +2394,16 @@ function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = 
     vm = _tpl_view_memo()
     map_expressions!(e -> _tpl_whole_views(calls.tt, e, vm), model)
     return model, calls
+end
+
+# The right-hand side of each bare-index definition `index(V, k…) ~ f(…)` as the
+# root of its expansion: the `faq` there binds the subscripts (esm-spec §6.3.1).
+function _expand_bare_index_definitions!(model, reg)
+    for (i, eq) in enumerate(model.equations)
+        eq.lhs isa OpExpr && eq.lhs.op == "index" && _tpl_is_call(eq.rhs) || continue
+        model.equations[i] = Equation(eq.lhs, _expanded_root(eq.rhs, reg); _comment = eq._comment)
+    end
+    return model
 end
 
 # Every outermost reference in `model` compiles (`_tpl_compiles`: as a call,

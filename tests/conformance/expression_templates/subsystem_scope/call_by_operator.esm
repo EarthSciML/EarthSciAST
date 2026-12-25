@@ -1,0 +1,87 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "call_by_operator",
+    "description": "esm-spec \u00a79.6.3 constraint 2: at equal priority the nearest definition resolves a call. A and its subsystem S both define `tw`, called as an operator: u is 2 * F in A and 5 * F in S."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "tw",
+            "args": [
+              "F"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "tw",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "tw": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

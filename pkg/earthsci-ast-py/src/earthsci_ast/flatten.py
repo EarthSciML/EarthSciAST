@@ -23,12 +23,16 @@ from . import compiler as _compiler
 from . import op_registry
 from ._show import canonical_key
 from .classification import (
+    DottedTargets,
     _base_name,
     _derivative_targets,
     _op,
     cells_set,
+    dotted_targets,
     explicit_initial_condition,
+    faq_loop_symbols,
     ic_target,
+    in_left_hand_frame,
     index_set_extent,
     indexed_observed_extent_mismatch,
     inlined_unknowns,
@@ -89,6 +93,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .json_walk import pointer_token
 from .reactions import derive_odes
+from .region_cover import Box, lhs_region, same_cells, with_own_loops
 from .structural_checks import (
     declared_scoped_members,
     duplicate_component_key_findings,
@@ -591,7 +596,9 @@ def _check_region_covers(
         shape = unknowns[name].shape
         lifted = flat.lifted_shapes.get(name)
         space = (
-            tuple((1, extent) for extent in lifted) if lifted else declared_space(shape, index_sets)
+            tuple((1, extent, 1) for extent in lifted)
+            if lifted
+            else declared_space(shape, index_sets)
         )
         defect = cover_defect(regions, space, len(shape) if shape else None)  # type: ignore[arg-type]
         if defect is None:
@@ -1447,34 +1454,26 @@ def _namespace_bound(
 
 
 def _lhs_dependent_var(lhs: Expr) -> str | None:
-    """Return the dependent variable name from an LHS expression.
-
-    For ``D(var, t)`` returns ``var``. For a bare variable name returns it.
-    For ``D(index(var, ...), t)`` returns ``var`` — the array state whose
-    element is being differentiated. For ``faq(expr=D(index(var, ...), t))``
-    likewise returns ``var``. Returns None if the LHS cannot be identified
-    (e.g. an algebraic constraint with a complex LHS).
-    """
-    if isinstance(lhs, str):
-        return lhs
-    if isinstance(lhs, ExprNode):
-        if lhs.op == "D" and lhs.args:
-            inner = lhs.args[0]
-            if isinstance(inner, str):
-                return inner
-            if isinstance(inner, ExprNode):
-                if inner.op == "D" and inner.args:
-                    return _lhs_dependent_var(inner)
-                if inner.op == "index" and inner.args:
-                    head = inner.args[0]
-                    if isinstance(head, str):
-                        return head
+    """The variable an equation's left-hand side defines or differentiates: ``x``
+    for ``x`` and ``D(x, t)``, an element ``x[k]`` or ``D(x[k], t)`` of either, and
+    either written per element, ``faq{k}(…)``. None for any other form (e.g. an
+    algebraic constraint)."""
+    while isinstance(lhs, ExprNode):
+        if lhs.op == "faq":
+            lhs = lhs.expr
+        elif lhs.op in ("D", "index") and lhs.args:
+            lhs = lhs.args[0]
+        else:
             return None
-        if lhs.op == "faq" and lhs.expr is not None:
-            return _lhs_dependent_var(lhs.expr)
-        # Algebraic equation: LHS is a complex expression — not a single var.
-        return None
-    return None
+    return lhs if isinstance(lhs, str) else None
+
+
+def _derivative_node(lhs: Expr) -> ExprNode | None:
+    """The ``D`` of a derivative equation's left-hand side ``D(x)``, or of its
+    per-cell form ``faq{k}(D(x[k]))``; None for any other left-hand side."""
+    if isinstance(lhs, ExprNode) and lhs.op == "faq":
+        return _derivative_node(lhs.expr)
+    return lhs if isinstance(lhs, ExprNode) and lhs.op == "D" else None
 
 
 def _has_array_op(expr: Expr) -> bool:
@@ -1836,14 +1835,13 @@ def _namespace_equations(
             subsystem_keys=subsystem_keys,
             locals_=locals_,
         )
-        # An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
-        # right-hand side too (esm-spec §6.3.1).
-        frame = eq.lhs if isinstance(eq.lhs, ExprNode) and is_aggregate_op(eq.lhs.op) else None
-        symbols = [*(frame.output_idx or ()), *(frame.ranges or ())] if frame else ()
-        rhs = namespace(eq.rhs, bound=frozenset(s for s in symbols if isinstance(s, str)))
+        lhs = _namespace_lhs(eq.lhs, eq.rhs, namespace)
+        # Written out in its loops (esm-libraries-spec §4.7.5 step 2), so that a
+        # later step may move it to another equation.
+        rhs = in_left_hand_frame(lhs, namespace(eq.rhs, bound=faq_loop_symbols(eq.lhs)))
         component.equations.append(
             FlattenedEquation(
-                lhs=_namespace_lhs(eq.lhs, eq.rhs, namespace),
+                lhs=lhs,
                 rhs=rhs,
                 source_system=prefix,
                 # §4.7.5 steps 1-2: one contribution, authored by this component
@@ -1979,19 +1977,6 @@ def _refuse_indexed_extent_mismatch(model: Model, index_sets: dict[str, Any] | N
         mismatch = indexed_observed_extent_mismatch(found[0], shape, eq.lhs, index_sets)
         if mismatch is not None:
             raise FlattenError(mismatch)
-        # A stepped LHS writes only some cells. Its coverage is not analysed
-        # (§4.9.4), so refuse it before counting whole-array definitions.
-        if any(
-            isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
-            for r in eq.lhs.ranges.values()
-        ):
-            from .expression import UnsupportedConstructError  # imports this module
-
-            raise UnsupportedConstructError(
-                "indexed definition",
-                f"of '{found[0]}' over a stepped range, which defines some of its cells,",
-                "Python array interpreter",
-            )
 
 
 def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
@@ -2015,6 +2000,17 @@ def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
         if found is not None:
             head, frame = found
             shell = eq.lhs
+            if any(
+                isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
+                for r in shell.ranges.values()
+            ):
+                from .expression import UnsupportedConstructError  # imports this module
+
+                raise UnsupportedConstructError(
+                    "indexed definition",
+                    f"of '{head}' over a stepped range, which defines some of its cells,",
+                    "Python array interpreter",
+                )
 
             # A per-cell body takes the LHS's own frame, so the definition
             # denotes the whole array exactly as the bare spelling would.
@@ -2041,8 +2037,10 @@ def _collect_model(
     data_sources: dict[str, DataSource] | None = None,
     index_sets: dict[str, Any] | None = None,
     coordinates: frozenset[str] = frozenset(),
+    dotted: DottedTargets = DottedTargets(),
 ) -> _ComponentSystem:
-    """Collect a Model (recursively, including subsystems) into a _ComponentSystem."""
+    """Collect a Model (recursively, including subsystems) into a _ComponentSystem.
+    ``dotted`` holds the unknowns the document's equations target by a dotted name."""
     full_prefix = prefix or name
     component = _ComponentSystem(name=full_prefix)
 
@@ -2052,7 +2050,17 @@ def _collect_model(
     # for INLINING specifically, so their difference is exactly the arrayed
     # observeds that materialize into a buffer instead of being substituted away.
     observed = set(observed_unknowns(model))
-    materialized = observed - set(inlined_unknowns(model))
+    inlined = set(inlined_unknowns(model))
+    states = set(ode_states(model))
+    for var_name in model.variables:
+        full_name = f"{full_prefix}.{var_name}"
+        if full_name in dotted.differentiated:
+            observed.discard(var_name)
+        elif full_name in dotted.defined and var_name not in states:
+            observed.add(var_name)
+            if full_name in dotted.bare:
+                inlined.add(var_name)
+    materialized = observed - inlined
     _refuse_indexed_extent_mismatch(model, index_sets)
 
     # The namespacing scope, hoisted ABOVE the variable loop because a
@@ -2188,7 +2196,7 @@ def _collect_model(
     for sub_name, sub_model in model.subsystems.items():
         sub_prefix = f"{full_prefix}.{sub_name}"
         sub_component = _collect_model(
-            sub_name, sub_model, sub_prefix, data_sources, index_sets, coordinates
+            sub_name, sub_model, sub_prefix, data_sources, index_sets, coordinates, dotted
         )
         component.merge(sub_component)
 
@@ -2506,12 +2514,16 @@ def _apply_operator_compose(
     components: OrderedDict[str, _ComponentSystem],
     entry: OperatorComposeCoupling,
     renames: dict[str, str] | None = None,
+    index_sets: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Merge B's equations into A by matching dependent variables.
 
     Per spec §4.7.1: for each B equation with LHS ``D(x, t)``, find A's
     equation with LHS ``D(x, t)`` (translation-aware) and sum their RHS into
-    a single equation. Unmatched B equations are appended unchanged.
+    a single equation. Unmatched B equations are appended unchanged. A definition
+    ``x ~ …``, and either form written for elements of ``x``, is matched by ``x``
+    too, onto the equation of A that writes the same elements; when A has
+    equations for ``x`` but none of them does, the entry is refused.
 
     Two things step 5 used to leave silent are reported here (§4.7.1 step 5):
     an entry that merges NOTHING and an entry that merges only SOME of the
@@ -2539,12 +2551,29 @@ def _apply_operator_compose(
 
     translate = _retarget_translate_map(_build_translate_map(entry), renames or {})
 
-    # Index A's equations by namespaced dependent variable.
-    a_index: dict[str, int] = {}
+    # Index A's equations by namespaced dependent variable. A variable written
+    # region by region has several.
+    a_index: dict[str, list[int]] = {}
     for i, eq in enumerate(a.equations):
         dep = _lhs_dependent_var(eq.lhs)
         if dep is not None:
-            a_index[dep] = i
+            a_index.setdefault(dep, []).append(i)
+
+    # Only narrow the search when every A side has a known box. Whole
+    # variables and unresolved loops still need the full same_cells check.
+    by_region: dict[str, dict[Box, list[int]]] = {}
+    for dep, positions in a_index.items():
+        if len(positions) < 2:
+            continue
+        buckets: dict[Box, list[int]] = {}
+        for i in positions:
+            eq = a.equations[i]
+            region = lhs_region(with_own_loops(eq.lhs, eq.rhs), index_sets or {})
+            if not isinstance(region, tuple):
+                break
+            buckets.setdefault(region, []).append(i)
+        else:
+            by_region[dep] = buckets
 
     surviving_b: list[FlattenedEquation] = []
     # b_dep -> target_dep for every match that RENAMED the dependent variable.
@@ -2598,7 +2627,28 @@ def _apply_operator_compose(
                     break
 
         if target_dep in a_index:
-            i = a_index[target_dep]
+            shape = _declared_shape(components, target_dep)
+            b_lhs = with_own_loops(substitute(b_eq.lhs, {b_dep: target_dep}), b_eq.rhs)
+            positions = a_index[target_dep]
+            if target_dep in by_region:
+                region = lhs_region(b_lhs, index_sets or {})
+                if isinstance(region, tuple) and all(lo <= hi for lo, hi, _ in region):
+                    positions = by_region[target_dep].get(region, [])
+            sides = _sides_writing_the_same_cells(
+                a.equations,
+                positions,
+                b_lhs,
+                shape,
+                index_sets or {},
+            )
+            if sides is None:
+                raise ConflictingDerivativeError(
+                    f"operator_compose({a_name} + {b_name}): the equations of {a_name} and "
+                    f"{b_name} for {target_dep!r} are over different index ranges, so their "
+                    "right-hand sides cannot be added cell by cell (esm-libraries-spec §4.7.1). "
+                    "Write both over the same ranges, in the same axis order."
+                )
+            i, a_lhs, b_lhs = sides
             a_eq = a.equations[i]
             # B's contributions are APPENDED to A's, in order, origins unchanged
             # (esm-libraries-spec §4.7.5 provenance table). A `translate` factor
@@ -2618,14 +2668,13 @@ def _apply_operator_compose(
                     )
                 ]
             # Step 4: "the final equation for variable x has the original LHS:
-            # D(x, t)". Where A defines the quantity by a bare equation and B
-            # gives it a tendency, the merged equation takes B's `D` left-hand
-            # side, spelled in A's name (the ownership rule below may still
+            # D(x, t)", spelled in A's name (the ownership rule below may still
             # retarget it).
-            new_lhs = a_eq.lhs
-            if _is_d_lhs(b_eq.lhs) and not _is_d_lhs(a_eq.lhs):
-                new_lhs = substitute(b_eq.lhs, {b_dep: target_dep})
-            a.equations[i] = _equation_from(a_eq, a_eq.contributions + b_contribs, lhs=new_lhs)
+            a.equations[i] = _equation_from(
+                a_eq,
+                a_eq.contributions + b_contribs,
+                lhs=_merged_lhs(a_lhs, b_lhs, target_dep, shape),
+            )
             merged_positions.add(i)
             if target_dep != b_dep:
                 merged_away[b_dep] = target_dep
@@ -2699,10 +2748,11 @@ def _is_state(components: OrderedDict[str, _ComponentSystem], dep: str) -> bool:
     """Is ``dep`` a STATE variable of the (partly flattened) component tables?
 
     A state is the thing that carries an initial condition, which is the whole of
-    what a bare-name match decides between. An observed carries none.
+    what a bare-name match decides between. An observed carries none, one that
+    materializes and so is in both tables included.
     """
     comp = components.get(dep.split(".", 1)[0])
-    return comp is not None and dep in comp.state_vars
+    return comp is not None and dep in comp.state_vars and dep not in comp.observed
 
 
 def _bare_name_owner(
@@ -2755,9 +2805,49 @@ def _bare_name_owner(
     return target_dep
 
 
-def _is_d_lhs(lhs: Expr) -> bool:
-    """Whether an equation's left-hand side is a time derivative ``D(x, t)``."""
-    return isinstance(lhs, ExprNode) and lhs.op == "D"
+def _sides_writing_the_same_cells(
+    a_equations: list[FlattenedEquation],
+    positions: list[int],
+    b_lhs: Expr | None,
+    shape: list[str] | None,
+    index_sets: dict[str, Any],
+) -> tuple[int, Expr, Expr] | None:
+    """The one of A's equations at ``positions``, all for the variable of
+    ``b_lhs``, that B's equation is added to (esm-libraries-spec §4.7.1 step 3):
+    the last that writes the same elements in the same loops. Its position and the
+    two left-hand sides, each with its own loops, or None."""
+    for i in reversed(positions):
+        a_lhs = with_own_loops(a_equations[i].lhs, a_equations[i].rhs)
+        if None not in (a_lhs, b_lhs) and same_cells(a_lhs, b_lhs, shape, index_sets):
+            return i, a_lhs, b_lhs
+    return None
+
+
+def _merged_lhs(a_lhs: Expr, b_lhs: Expr, target: str, shape: list[str] | None) -> Expr:
+    """The left-hand side of two merged equations for ``target``
+    (esm-libraries-spec §4.7.1 step 4): the derivative one if there is one, A's
+    when both or neither are. When one of them is for a whole variable that
+    declares a ``shape``, so is the merged one, ``D(target)`` or ``target``: the
+    other covers the same elements."""
+    lhs = a_lhs if _derivative_node(a_lhs) or not _derivative_node(b_lhs) else b_lhs
+    if not shape or not any(_is_whole_variable(side) for side in (a_lhs, b_lhs)):
+        return lhs
+    derivative = _derivative_node(lhs)
+    return target if derivative is None else replace(derivative, args=[target])
+
+
+def _is_whole_variable(lhs: Expr) -> bool:
+    """``x`` or ``D(x)``, not an element or a per-cell form."""
+    node = _derivative_node(lhs)
+    return isinstance(lhs, str) or (lhs is node and isinstance(node.args[0], str))
+
+
+def _declared_shape(components: OrderedDict[str, _ComponentSystem], name: str) -> list[str] | None:
+    for comp in components.values():
+        for table in (comp.state_vars, comp.observed, comp.parameters):
+            if name in table:
+                return table[name].shape
+    return None
 
 
 def _report_operator_compose_merge(
@@ -2897,6 +2987,10 @@ def _reattribute_merged_equations(
             dep = _lhs_dependent_var(eq.lhs)
             if dep is not None:
                 owner = dep.split(".", 1)[0]
+                # Translation can turn the surviving definition into an ODE.
+                component = components.get(owner)
+                if component and dep in component.observed and _derivative_node(eq.lhs):
+                    component.state_vars[dep] = replace(component.observed.pop(dep), type="state")
         if owner is None or owner == a_name or owner not in components:
             kept.append(eq)
         else:
@@ -3572,6 +3666,7 @@ def _collect_components(
     # SOURCE's `temporal` block.
     doc_data_sources = getattr(esm_file, "data_sources", None) or {}
     coordinates = _document_coordinates(esm_file)
+    dotted = dotted_targets(esm_file.models)
     for name, model in esm_file.models.items():
         components[name] = _collect_model(
             name,
@@ -3579,6 +3674,7 @@ def _collect_components(
             data_sources=doc_data_sources,
             index_sets=esm_file.index_sets,
             coordinates=coordinates,
+            dotted=dotted,
         )
         source_systems.append(name)
     for name, rs in esm_file.reaction_systems.items():
@@ -3680,7 +3776,10 @@ def _apply_couplings(
 
     for oc in operator_compose_entries:
         _expand_operator_compose_placeholders(components, oc)
-        _compose_renames(merged_renames, _apply_operator_compose(components, oc, merged_renames))
+        _compose_renames(
+            merged_renames,
+            _apply_operator_compose(components, oc, merged_renames, esm_file.index_sets),
+        )
 
     metadata.merged_variable_renames.update(merged_renames)
 

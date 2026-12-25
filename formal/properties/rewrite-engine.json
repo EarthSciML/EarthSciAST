@@ -9,12 +9,36 @@
       "theorem": "Esm.Rewrite.select_ignores_ineligible"
     },
     {
-      "id": "P-rewrite-declaration-order-tie",
+      "id": "P-rewrite-declaration-order-tie-same-owner",
       "clauses": ["spec.9.6.3.fixpoint-byte-identical"],
-      "statement": "Among two eligible definitions with the same priority and the same presence of a where clause, the first definition wins.",
-      "lean_statement": "∀ (matcher : Esm.Rewrite.MatchRule) (shadowed : List String) (term : Esm.Document.Json) (first second : Esm.Rewrite.Rule) (firstCapture secondCapture : Esm.Rewrite.Bindings), matcher shadowed first term = some firstCapture → matcher shadowed second term = some secondCapture → first.priority = second.priority → first.constraints.isSome = second.constraints.isSome → Esm.Rewrite.select [first, second] matcher shadowed term = some (first, firstCapture)",
+      "statement": "Among two eligible definitions of one owner with the same priority and the same presence of a where clause, the first definition wins.",
+      "lean_statement": "∀ (matcher : Esm.Rewrite.MatchRule) (shadowed : List String) (term : Esm.Document.Json) (first second : Esm.Rewrite.Rule) (firstCapture secondCapture : Esm.Rewrite.Bindings), matcher shadowed first term = some firstCapture → matcher shadowed second term = some secondCapture → first.mounts = second.mounts → first.distance = second.distance → first.priority = second.priority → first.constraints.isSome = second.constraints.isSome → Esm.Rewrite.select [first, second] matcher shadowed term = some (first, firstCapture)",
       "status": "proven",
-      "theorem": "Esm.Rewrite.select_declaration_tie"
+      "theorem": "Esm.Rewrite.select_declaration_tie_same_owner"
+    },
+    {
+      "id": "P-rewrite-nearest-owner",
+      "clauses": ["spec.9.6.3.nearest-owner-selected"],
+      "statement": "Among two eligible definitions with the same priority and no mount between their owners, the one whose owner is nearer to the node wins, whichever is declared first and whichever carries a where clause.",
+      "lean_statement": "∀ (matcher : Esm.Rewrite.MatchRule) (shadowed : List String) (term : Esm.Document.Json) (near far : Esm.Rewrite.Rule) (nearCapture farCapture : Esm.Rewrite.Bindings), matcher shadowed near term = some nearCapture → matcher shadowed far term = some farCapture → near.mounts = far.mounts → near.priority = far.priority → near.distance < far.distance → Esm.Rewrite.select [near, far] matcher shadowed term = some (near, nearCapture) ∧ Esm.Rewrite.select [far, near] matcher shadowed term = some (near, nearCapture)",
+      "status": "proven",
+      "theorem": "Esm.Rewrite.select_nearest_owner"
+    },
+    {
+      "id": "P-rewrite-higher-priority-over-nearest",
+      "clauses": ["spec.9.6.3.nearest-owner-selected"],
+      "statement": "Among two eligible definitions with no mount between their owners, the one with the higher priority wins at any distance: an enclosing component's definition can win over the subsystem's own.",
+      "lean_statement": "∀ (matcher : Esm.Rewrite.MatchRule) (shadowed : List String) (term : Esm.Document.Json) (high low : Esm.Rewrite.Rule) (highCapture lowCapture : Esm.Rewrite.Bindings), matcher shadowed high term = some highCapture → matcher shadowed low term = some lowCapture → high.mounts = low.mounts → high.priority > low.priority → Esm.Rewrite.select [high, low] matcher shadowed term = some (high, highCapture) ∧ Esm.Rewrite.select [low, high] matcher shadowed term = some (high, highCapture)",
+      "status": "proven",
+      "theorem": "Esm.Rewrite.select_higher_priority"
+    },
+    {
+      "id": "P-rewrite-selected-unbeaten",
+      "clauses": ["spec.9.6.3.fixpoint-byte-identical", "spec.9.6.3.nearest-owner-selected"],
+      "statement": "In every sequence of definitions, no eligible definition comes before the selected one in the order of mounts, priority, owner distance and where clause.",
+      "lean_statement": "∀ (matcher : Esm.Rewrite.MatchRule) (shadowed : List String) (term : Esm.Document.Json) (rules : List Esm.Rewrite.Rule) (winner : Esm.Rewrite.Rule) (capture : Esm.Rewrite.Bindings), Esm.Rewrite.select rules matcher shadowed term = some (winner, capture) → ∀ rule ∈ rules, matcher shadowed rule term ≠ none → Esm.Rewrite.outranks rule winner = false",
+      "status": "proven",
+      "theorem": "Esm.Rewrite.select_unbeaten"
     },
     {
       "id": "P-rewrite-success-fits-depth-budget",
@@ -39,6 +63,18 @@
       "lean_statement": "∀ (independent : String) (shapes : Esm.Rewrite.ShapeEnv) (instanceArgs : Esm.Rewrite.InstanceEnv) (shadowed : List String) (rule : Esm.Rewrite.Rule) (fields : List (String × Esm.Document.Json)), Esm.Rewrite.eligibleWithTime independent shapes instanceArgs shadowed rule (.obj ((\"op\", .str \"apply_operator\") :: fields)) = none",
       "status": "proven",
       "theorem": "Esm.Rewrite.eligible_reference_root"
+    }
+  ],
+  "superseded_properties": [
+    {
+      "id": "P-rewrite-declaration-order-tie",
+      "clauses": ["spec.9.6.3.fixpoint-byte-identical"],
+      "statement": "Among two eligible definitions with the same priority and the same presence of a where clause, the first definition wins.",
+      "lean_statement": "∀ (matcher : Esm.Rewrite.MatchRule) (shadowed : List String) (term : Esm.Document.Json) (first second : Esm.Rewrite.Rule) (firstCapture secondCapture : Esm.Rewrite.Bindings), matcher shadowed first term = some firstCapture → matcher shadowed second term = some secondCapture → first.priority = second.priority → first.constraints.isSome = second.constraints.isSome → Esm.Rewrite.select [first, second] matcher shadowed term = some (first, firstCapture)",
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Rewrite.select_declaration_tie",
+      "superseded_by": ["P-rewrite-declaration-order-tie-same-owner", "P-rewrite-nearest-owner"],
+      "reason": "Q-178 ruled (2026-12-23) that at equal priority the definition of the nearest component is selected. Two definitions with the same priority and the same presence of a where clause can now belong to different components, and then the nearer one wins whichever is declared first."
     }
   ]
 }
