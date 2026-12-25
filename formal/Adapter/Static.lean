@@ -13,7 +13,8 @@ order as binary64 bit patterns. Each value comes from `Esm.Expr.eval` on the
 model's parsed equations at the assertion's time and parameter overrides.
 This covers binary64 scalar and shaped parameters and observations whose
 values require no solve or angle-unit conversion, and recurrences (esm-spec
-§4.3.1.1, §4.3.1.2), whose members may be binary32.
+§4.3.1.1, §4.3.1.2), whose members may be binary32. A model may apply the
+definitions of the library files it imports; only this file mode reads them.
 
 `esm-lean recurrences` reads a JSON array of documents on stdin and reports the
 recurrences of each, or the `(code, path)` of its first recurrence or
@@ -153,19 +154,50 @@ private partial def alignNamed (shapes : Shapes) (targetAxes : Option (List Stri
       (← alignNamed localShapes none body) args
   | _ => pure ast
 
+private def operation (node : Json) : String :=
+  (node.getObjValAs? String "op").toOption.getD ""
+
 private abbrev TemplateScope := List (String × Template)
 
 /-- A component's own match-less templates (§9.6.1). A rewrite rule is refused. -/
 private def templateScope (component : Json) : Except String TemplateScope := do
   let mut scope := []
-  for field in ["operators", "expression_templates"] do
-    if let .ok entries := component.getObjVal? field then
-      for (name, entry) in (← entries.getObj?).toArray do
-        for (key, _) in (← entry.getObj?).toArray do
-          unless ["params", "body", "description"].contains key do
-            unsupported s!"template {name} has the field {key}"
-        checkConstantUnits s!"template {name}" (entry.getObjValD "body")
-        scope := (name, ← Templates.templateOf entry) :: scope
+  for (name, entry) in ← Templates.definitionEntries component do
+    for (key, _) in (← entry.getObj?).toArray do
+      unless ["params", "body", "description"].contains key do
+        unsupported s!"template {name} has the field {key}"
+    checkConstantUnits s!"template {name}" (entry.getObjValD "body")
+    scope := (name, ← Templates.templateOf entry) :: scope
+  return scope
+
+/-- The names of the definitions an expression applies. -/
+private partial def appliedNames : Json → List String
+  | .arr items => items.toList.flatMap appliedNames
+  | .obj fields =>
+    let node := Json.obj fields
+    let nested := fields.toArray.toList.flatMap fun (_, child) => appliedNames child
+    if ["apply_operator", "apply_expression_template"].contains (operation node) then
+      ((node.getObjValAs? String "name").toOption.toList) ++ nested
+    else nested
+  | _ => []
+
+/-- The definitions of the libraries a component imports. A library body may
+apply every definition of its file (§9.7.3); the component itself may apply only
+the names each import admits, and naming another one is refused. -/
+private def importedScope (dir : System.FilePath) (component : Json) :
+    ExceptT String IO TemplateScope := do
+  let mut scope := []
+  let mut admitted := (← liftExcept (Templates.definitionEntries component)).map Prod.fst
+  for (library, only) in ← Templates.importedLibraries dir component do
+    for field in ["operator_imports", "expression_template_imports"] do
+      if (library.getObjVal? field).isOk then
+        liftExcept (unsupported "an imported library that imports another")
+    let definitions ← liftExcept (templateScope library)
+    scope := definitions ++ scope
+    admitted := (definitions.map Prod.fst).filter (fun name => only.all (·.contains name)) ++ admitted
+  for name in appliedNames (component.getObjValD "equations") do
+    unless admitted.contains name do
+      liftExcept (unsupported s!"operator {name} is not defined or imported")
   return scope
 
 /-- A definition as authored, with its template references expanded (§9.6.4). -/
@@ -177,9 +209,6 @@ private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (ex
 private def lowerExpression (scope : Joins.Scope) (name : String) (ast : Ast) :
     Except String Ast :=
   alignNamed scope.shapes (scope.shapes.lookup name) ast
-
-private def operation (node : Json) : String :=
-  (node.getObjValAs? String "op").toOption.getD ""
 
 private partial def variableHead (node : Json) (throughDerivative : Bool := false) : Option String := do
   if let .ok name := node.getStr? then return name
@@ -322,12 +351,16 @@ structure Model where
   float32 : List String
   deriving Inhabited
 
-def readModel (doc component : Json) (modelName : String) : Except String Model := do
+/-- Read one model. `imports` holds the definitions of its libraries
+(`importedScope`); without it a model that imports any is refused. -/
+def readModel (doc component : Json) (modelName : String)
+    (imports : Option TemplateScope := none) : Except String Model := do
   for field in ["coupling", "subsystems"] do
     if (doc.getObjVal? field).isOk then unsupported s!"document uses {field}"
-  for field in ["events", "operator_imports", "expression_template_imports", "subsystems"] do
+  let importFields := if imports.isSome then [] else ["operator_imports", "expression_template_imports"]
+  for field in ["events", "subsystems"] ++ importFields do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
-  let templates ← templateScope component
+  let templates := (← templateScope component) ++ imports.getD []
   let domain := doc.getObjValD "domain"
   if isFloat32 domain then refuseFloat32 "domain.element_type"
   let independent := (domain.getObjValAs? String "independent_variable").toOption.getD "t"
@@ -371,6 +404,8 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
         throw s!"{name} is not a declared unknown"
       checkConstantUnits s!"equation {name}" expr
       if ValueInvention.isProducer expr then
+        unless (appliedNames expr).isEmpty do
+          unsupported s!"{name} invents an index set with an applied operator"
         producers := (name, expr) :: producers
       else
         equations := (name, expr) :: equations
@@ -582,7 +617,12 @@ private def reduceField (name op : String) (field : Val Float) : Except String F
   | "mean" | "integral" => pure (values.foldl (· + ·) 0 / Float.ofNat values.length)
   | _ => unsupported s!"assertion reduction {op}"
 
-private def evalRequest (model : Model) (tests : Array Json) (request : Json) : Except String Json := do
+/-- The values already computed for a request list, by variable, time and
+overrides: the assertions on one array share its evaluation. -/
+private abbrev ValueCache := List ((String × UInt64 × String) × Val Float)
+
+private def evalRequest (model : Model) (tests : Array Json) (request : Json) :
+    StateT ValueCache (Except String) Json := do
   let testId ← request.getObjValAs? String "test_id"
   let idx ← request.getObjValAs? Nat "assertion_idx"
   let some test := tests.find? (fun test => (test.getObjValAs? String "id").toOption == some testId)
@@ -604,7 +644,14 @@ private def evalRequest (model : Model) (tests : Array Json) (request : Json) : 
   let indices ← match coords with
     | some coords => coordinateSubscripts model name coords
     | none => pure elements
-  let value ← model.value name atTime (test.getObjValD "parameter_overrides")
+  let overrides := test.getObjValD "parameter_overrides"
+  let key := (name, atTime.toBits, overrides.compress)
+  let value ← match (← get).lookup key with
+    | some value => pure value
+    | none =>
+      let value ← model.value name atTime overrides
+      modify ((key, value) :: ·)
+      pure value
   let result ← match reduce with
     | some op => reduceField name op value
     | none =>
@@ -612,18 +659,23 @@ private def evalRequest (model : Model) (tests : Array Json) (request : Json) : 
       scalar name cell
   return .str (toString result.toBits)
 
-private def evaluateRequests (doc : Json) (name : String) (requests : Json) : Except String Json := do
+private def evaluateRequests (doc : Json) (name : String) (requests : Json)
+    (imports : Option TemplateScope := none) : Except String Json := do
   let component ← (← doc.getObjVal? "models").getObjVal? name
-  let model ← readModel doc component name
+  let model ← readModel doc component name imports
   let tests ← (← component.getObjVal? "tests").getArr?
-  return .arr (← (← requests.getArr?).mapM (evalRequest model tests))
+  return .arr (← ((← requests.getArr?).mapM (evalRequest model tests)).run' [])
 
 def main : List String → IO UInt32
   | [path, name] => do
     let source ← IO.FS.readFile path
     let input ← (← IO.getStdin).readToEnd
-    let result := do evaluateRequests (← Json.parse source) name (← Json.parse input)
-    match result with
+    let run : ExceptT String IO Json := do
+      let doc ← liftExcept (Json.parse source)
+      let component ← liftExcept (do (← doc.getObjVal? "models").getObjVal? name)
+      let imports ← importedScope ((System.FilePath.mk path).parent.getD ".") component
+      liftExcept (evaluateRequests doc name (← liftExcept (Json.parse input)) imports)
+    match ← run.run with
     | .ok values => IO.println values.compress; return 0
     | .error message => IO.eprintln message; return 1
   | _ => do
