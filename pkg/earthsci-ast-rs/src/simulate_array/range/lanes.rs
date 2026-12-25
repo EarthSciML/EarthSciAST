@@ -64,10 +64,24 @@ fn input_var(k: usize) -> String {
 /// its lane's entry.
 const LANE_T: &str = "__lane_t";
 
+/// The start of the name of the block that holds one row per lane of an array
+/// that differs between the lanes ([`RhsProgram::lanes_with_inputs`]).
+const LANE_ROW: &str = "__lane_row_";
+
+fn row_var(array: &str) -> String {
+    format!("{LANE_ROW}{array}")
+}
+
 /// Whether the lane rewrite made the name `x`: the lane index, or a block with
-/// one value per lane (its time, a cell coordinate, a hoisted read).
+/// one value or one row per lane (its time, a cell coordinate, a hoisted read).
 fn is_lane_name(x: &str, lane: &str) -> bool {
-    x == lane || x == LANE_T || x.starts_with("__cell_") || x.starts_with("__lane_input_")
+    x == lane || x.starts_with("__cell_") || is_lane_value(x)
+}
+
+/// Whether `x` is a block of the lane program that the gather program does not
+/// hold: a lane's time, a hoisted read or a row.
+fn is_lane_value(x: &str) -> bool {
+    x == LANE_T || x.starts_with("__lane_input_") || x.starts_with(LANE_ROW)
 }
 
 fn lane_index(v: &str, lane: &str) -> Expr {
@@ -115,7 +129,11 @@ struct LaneInner {
     sets: Vec<String>,
     /// The global extent of each lane set, for validating `cells`.
     extents: Vec<i64>,
+    /// The values the gather writes for each lane: one per hoisted read, then
+    /// the rows.
     n_inputs: usize,
+    /// What those values are, to tell whether another program's fit.
+    row: Arc<InputRow>,
     n_params: usize,
     declared: Arc<HashSet<String>>,
     /// Lane programs use the document precision for all variables.
@@ -123,6 +141,28 @@ struct LaneInner {
     /// What each pass did for the lane and gather programs together
     /// ([`LaneProgram::passes`]).
     pass_records: Vec<crate::passes::PassRecord>,
+}
+
+/// What one lane's gathered values are: equal for the programs of one document
+/// and set of names built for different capacities.
+#[derive(PartialEq)]
+struct InputRow {
+    /// The program the lanes were made from.
+    source: u64,
+    sets: Vec<String>,
+    gathers: Vec<Expr>,
+    rows: Vec<InputBlock>,
+}
+
+/// One row per lane of an array that differs between the lanes: its axes
+/// outside the lane's sets, each `1..=n`, at the lane's own cell.
+#[derive(Clone, PartialEq)]
+struct InputBlock {
+    array: String,
+    /// The array at the lane's cell and the row's own symbols.
+    read: Expr,
+    symbols: Vec<String>,
+    extents: Vec<usize>,
 }
 
 /// How a lane program reads `t` (U19).
@@ -236,6 +276,10 @@ pub(super) struct GatherBufs {
 /// were gathered from. `Send`, like a workspace.
 pub struct LaneInputs {
     owner: u64,
+    row: Arc<InputRow>,
+    /// The last program whose rows were found to be these.
+    fits: u64,
+    capacity: usize,
     forcing: Option<ForcingSet>,
     bufs: GatherBufs,
     /// Scratch for rounding the gather's parameters.
@@ -251,7 +295,9 @@ impl std::fmt::Debug for LaneInputs {
 }
 
 impl LaneInputs {
-    /// The gathered values: hoisted read `k`'s lanes at `k * capacity ..`.
+    /// The gathered values, a table of the lanes by the values of one lane:
+    /// value `k`'s lanes at `k * capacity ..`. The hoisted reads come first,
+    /// then the rows of the arrays that differ between the lanes.
     pub fn values(&self) -> &[f64] {
         &self.bufs.values
     }
@@ -284,7 +330,7 @@ impl LaneProgram {
         check_owner(ws, self.inner.id)
     }
 
-    /// The number of hoisted reads the pre-gather plan fills.
+    /// The number of values the pre-gather plan fills for each lane.
     pub fn n_lane_inputs(&self) -> usize {
         self.inner.n_inputs
     }
@@ -506,6 +552,9 @@ impl LaneProgram {
     pub fn lane_inputs(&self) -> LaneInputs {
         LaneInputs {
             owner: self.inner.id,
+            row: Arc::clone(&self.inner.row),
+            fits: self.inner.id,
+            capacity: self.inner.capacity,
             forcing: None,
             bufs: self.gather_bufs(),
             params: Vec::new(),
@@ -543,6 +592,88 @@ impl LaneProgram {
         // Kept so the evaluation reads the set these inputs came from (a
         // clone is reference counts, not an allocation).
         inputs.forcing = Some(forcing.clone());
+        Ok(())
+    }
+
+    /// Copy the values gathered for lane `from_lane` of `from` into lane `lane`
+    /// of `inputs` (both counted from 0), whatever the other lanes hold. With
+    /// [`RhsProgram::lanes_with_inputs`] the lanes of one call may so come from
+    /// gathers with other parameters and forcing sets, those of other columns.
+    /// The first lane copied into buffers that hold no gather fills them all,
+    /// so the lanes past a call's `n` hold values that can be evaluated.
+    ///
+    /// `from` may belong to a program of another capacity made from the same
+    /// program with the same lane sets and names. An array the lane program
+    /// reads for all lanes at once must hold the same values in both forcing
+    /// sets, or the copy is refused; the parameters not gathered per lane are
+    /// those the evaluation is given.
+    pub fn copy_lane_inputs(
+        &self,
+        inputs: &mut LaneInputs,
+        lane: usize,
+        from: &LaneInputs,
+        from_lane: usize,
+    ) -> Result<(), RhsError> {
+        let inner = &*self.inner;
+        if inputs.owner != inner.id {
+            return Err(RhsError::ForeignProgram {
+                what: "lane inputs",
+            });
+        }
+        if inputs.fits != from.owner {
+            if *inputs.row != *from.row {
+                return Err(RhsError::ForeignProgram {
+                    what: "lane inputs to copy from",
+                });
+            }
+            inputs.fits = from.owner;
+        }
+        let Some(theirs) = &from.forcing else {
+            return Err(RhsError::NotGathered);
+        };
+        let from_capacity = from.capacity;
+        if lane >= inner.capacity {
+            return Err(shape("lane", inner.capacity, lane));
+        }
+        if from_lane >= from_capacity {
+            return Err(shape("from_lane", from_capacity, from_lane));
+        }
+        let first = match &inputs.forcing {
+            None => true,
+            Some(ours) => {
+                if ours.epoch() != theirs.epoch() {
+                    for &k in &inner.slot_of[PROG] {
+                        let (a, b) = (&ours.bufs()[k as usize], &theirs.bufs()[k as usize]);
+                        let same = Arc::ptr_eq(a, b)
+                            || a.iter()
+                                .zip(b.iter())
+                                .all(|(x, y)| x.to_bits() == y.to_bits());
+                        if !same {
+                            return Err(RhsError::ForcingSignature {
+                                detail: format!(
+                                    "all lanes of a call read one `{0}`, and it differs between \
+                                     these two sets; name `{0}` in `lanes_with_inputs`",
+                                    inner.forcing_signature.slots()[k as usize].name
+                                ),
+                            });
+                        }
+                    }
+                }
+                false
+            }
+        };
+        let theirs = first.then(|| theirs.clone());
+        let columns = from.bufs.values.chunks_exact(from_capacity);
+        for (to, from) in (inputs.bufs.values.chunks_exact_mut(inner.capacity)).zip(columns) {
+            if first {
+                to.fill(from[from_lane]);
+            } else {
+                to[lane] = from[from_lane];
+            }
+        }
+        if first {
+            inputs.forcing = theirs;
+        }
         Ok(())
     }
 
@@ -828,6 +959,9 @@ struct Rewriter<'a> {
     /// The observeds that depend on a state or on `t`, which no hoisted
     /// read mentions: the gather program computes neither.
     no_hoist: &'a HashSet<String>,
+    /// The parameters, forcing slots and state-free observeds of them that
+    /// differ between the lanes: read only through the lane's own values.
+    own: &'a HashSet<String>,
     sets: &'a [String],
     sizes: &'a HashMap<String, i64>,
     cells: bool,
@@ -1060,6 +1194,9 @@ struct LScope {
     subscript: bool,
     /// Hoist nothing: the value is evaluated only when some lane takes it.
     in_place: bool,
+    /// In a subscript of a read the gather program is to make, where what
+    /// differs between the lanes is read as it is.
+    gathering: bool,
 }
 
 impl LScope {
@@ -1204,8 +1341,44 @@ impl Rewriter<'_> {
                 _ => None,
             };
         }
-        (self.lane_vars.contains(v) && self.axes.get(v).is_some_and(|a| !a.is_empty()))
-            .then(|| v.to_string())
+        let lane = self.lane_vars.contains(v) || (self.own.contains(v) && !sc.gathering);
+        (lane && self.axes.get(v).is_some_and(|a| !a.is_empty())).then(|| v.to_string())
+    }
+
+    /// The block of the lane program that holds the lane array `root`.
+    fn lane_block(&self, root: &str) -> String {
+        if self.own.contains(root) {
+            row_var(root)
+        } else {
+            root.to_string()
+        }
+    }
+
+    /// The read of the array `v`, which differs between the lanes, as a value
+    /// the gather program finds for each lane; `None` when a subscript is not
+    /// decided by the lane's cell alone.
+    fn own_read(&mut self, v: &str, subs: &[Expr], sc: &LScope) -> RResult<Option<Expr>> {
+        let gathering = LScope {
+            in_place: true,
+            gathering: true,
+            subscript: false,
+            ..sc.clone()
+        };
+        let mut args = vec![Expr::Variable(v.to_string())];
+        for s in subs {
+            args.push(self.expr(s, &gathering)?);
+        }
+        let read = op_node("index", args);
+        let varies = mentions(&read, &mut |x| {
+            sc.is_loop(x) || x == "t" || is_lane_value(x) || self.no_hoist.contains(x)
+        });
+        Ok((!varies).then(|| self.lane_input(read)))
+    }
+
+    /// `read`, one value per lane, as a value the gather program fills.
+    fn lane_input(&mut self, read: Expr) -> Expr {
+        let k = self.gathers.add(read);
+        lane_index(&input_var(k), self.lane)
     }
 
     /// The lane set along which the subscript `s` is the lane's own cell: a
@@ -1279,7 +1452,12 @@ impl Rewriter<'_> {
                 _ => None,
             };
             let bound = match root {
-                Some(root) => Some(LBound::Array(root)),
+                Some(root) => {
+                    if self.own.contains(&root) && self.frame.is_none() {
+                        bindings.insert(p.clone(), Expr::Variable(row_var(&root)));
+                    }
+                    Some(LBound::Array(root))
+                }
                 None if matches!(b, Expr::Variable(v)
                     if !sc.is_loop(v) && sc.alias(v).is_none() && sc.lane_set(v).is_none()
                     && self.frame.as_ref().map_or_else(|| self.lane_scalars.contains(v),
@@ -1678,8 +1856,11 @@ impl Rewriter<'_> {
                 if self.lane_scalars.contains(v) {
                     return Ok(lane_index(v, self.lane));
                 }
-                if self.lane_vars.contains(v) && self.axes.get(v).is_some_and(|a| !a.is_empty()) {
+                if self.lane_array(v, sc).is_some() {
                     return self.refuse(format_args!("reads the array `{v}` whole"));
+                }
+                if self.own.contains(v) && !sc.gathering && !sc.is_loop(v) {
+                    return Ok(self.lane_input(e.clone()));
                 }
                 Ok(e.clone())
             }
@@ -1760,11 +1941,22 @@ impl Rewriter<'_> {
         match base {
             Expr::Variable(v) if lane_root.is_some() => {
                 let root = lane_root.expect("checked");
+                let own_array = self.own.contains(&root);
+                if own_array
+                    && self.frame.is_none()
+                    && let Some(read) = self.own_read(v, subs, sc)?
+                {
+                    return Ok(read);
+                }
                 let axes = self.axes.get(&root).cloned().unwrap_or_default();
                 if axes.len() != subs.len() {
                     return self.refuse(format_args!("reads `{v}` at the wrong rank"));
                 }
-                let mut new_args = vec![base.clone(), Expr::Variable(self.lane.to_string())];
+                let block = match &self.frame {
+                    None => Expr::Variable(self.lane_block(&root)),
+                    Some(_) => base.clone(),
+                };
+                let mut new_args = vec![block, Expr::Variable(self.lane.to_string())];
                 for (d, s) in subs.iter().enumerate() {
                     match axes[d]
                         .as_deref()
@@ -1777,6 +1969,15 @@ impl Rewriter<'_> {
                                 || (self.sizes.get(set) == Some(&1)
                                     && sc.literal_index(s) == Some(1));
                             if !own {
+                                if own_array {
+                                    return self.refuse(format_args!(
+                                        "reads `{root}`, which differs between the lanes, along \
+                                         the lane set `{set}` at a cell the gather of the lanes' \
+                                         inputs cannot find; read it at the lane's own cell, or, \
+                                         outside an operator's body, at a cell that the lane's own \
+                                         cell and state-free values decide"
+                                    ));
+                                }
                                 (self.off_cell)(&root, d);
                                 return self.refuse(format_args!(
                                     "reads `{v}` off its own lane's cell along `{set}`, which is \
@@ -3712,6 +3913,7 @@ fn rewrite(
     shapes: &crate::simulate_array::ShapeTable,
     timing: &Timing,
     no_hoist: &HashSet<String>,
+    own: &HashSet<String>,
     sets: &[String],
     sizes: &HashMap<String, i64>,
     cells: bool,
@@ -3728,6 +3930,7 @@ fn rewrite(
         lane_scalars: &timing.lane_scalars,
         timed: timing.timed,
         no_hoist,
+        own,
         sets,
         sizes,
         cells,
@@ -3805,6 +4008,18 @@ fn rewrite(
             | AlgebraicRule::Recurrence { var, .. } => var,
         };
         if !dependent.contains(var) {
+            // One of what differs between the lanes is the gather's alone.
+            if own.contains(var) {
+                continue;
+            }
+            if let Some(x) = first_own(rule_body(rule), own) {
+                rw.rule = var.clone();
+                return rw.refuse(format_args!(
+                    "depends on the time and has no lane form, so it is computed over the whole \
+                     domain once per call, and it reads `{x}`, which differs between the lanes; \
+                     share `{x}` between the lanes, or write the observed at the lane's own cell"
+                ));
+            }
             observed.push(rule.clone());
             continue;
         }
@@ -4005,6 +4220,25 @@ fn rewrite(
     })
 }
 
+fn rule_body(rule: &AlgebraicRule) -> &Expr {
+    match rule {
+        AlgebraicRule::Scalar { body, .. }
+        | AlgebraicRule::ArrayLoop { body, .. }
+        | AlgebraicRule::Recurrence { body, .. } => body,
+    }
+}
+
+/// The first name, in order, that `e` reads of those that differ between the
+/// lanes.
+fn first_own(e: &Expr, own: &HashSet<String>) -> Option<String> {
+    if own.is_empty() {
+        return None;
+    }
+    (crate::expression::free_variables(e).into_iter())
+        .filter(|x| own.contains(x))
+        .min()
+}
+
 /// Whether any rule of the program reads `t` (by name; a loop symbol
 /// spelled `t` counts too, which only costs a second program).
 fn reads_t(compiled: &ProgramModel) -> bool {
@@ -4119,6 +4353,7 @@ pub(super) fn build(
     capacity: usize,
     automatic: bool,
     arrays: &[String],
+    inputs: &[String],
 ) -> Result<LaneProgram, SimulateError> {
     let compiled = &*prog.inner.model;
     let precision = plain_precision(compiled, "lane")?;
@@ -4188,6 +4423,25 @@ pub(super) fn build(
                 .all(|(s, &n)| sizes.get(s) == Some(&(n as i64)))
         {
             axes.insert(name.clone(), table.iter().cloned().map(Some).collect());
+        }
+    }
+    // What differs between the lanes and is gathered for each.
+    let mut own: HashSet<String> = HashSet::new();
+    let mut own_slots: Vec<&ForcingSlot> = Vec::new();
+    for name in inputs {
+        if !own.insert(name.clone()) {
+            continue;
+        }
+        if let Some(slot) = prog.inner.slots.iter().find(|s| s.name == *name) {
+            let array_axes = axes.entry(name.clone()).or_default();
+            if array_axes.is_empty() {
+                *array_axes = vec![None; slot.shape.len()];
+            }
+            own_slots.push(slot);
+        } else if !compiled.param_names.contains(name) {
+            return Err(build_error(format!(
+                "`lanes`: `{name}` is neither a scalar parameter nor a forcing slot of this program"
+            )));
         }
     }
     // The run-time arrays held per lane are states from here on.
@@ -4322,6 +4576,15 @@ pub(super) fn build(
     // reads), one value per call; the program then serves a batch at one
     // time only, and a batch at mixed times is an error naming why.
     let no_hoist = lane_dependent(compiled);
+    // The state-free observeds of what differs between the lanes differ too.
+    if !own.is_empty() {
+        for rule in &compiled.observed_rules {
+            let var = observed_var(rule);
+            if !no_hoist.contains(var) && first_own(rule_body(rule), &own).is_some() {
+                own.insert(var.to_string());
+            }
+        }
+    }
     let cap = capacity as i64;
     let mut lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
     let mut rewrite_with = |timed: bool, whole: &HashSet<String>| loop {
@@ -4342,6 +4605,7 @@ pub(super) fn build(
             &prog.inner.shapes,
             &timing,
             &no_hoist,
+            &own,
             &sets,
             &sizes,
             cells_mode,
@@ -4369,7 +4633,14 @@ pub(super) fn build(
     let (rw, timing) = if reads_t(compiled) {
         per_lane_times(compiled, &no_hoist, |whole| rewrite_with(true, whole)).or_else(|why| {
             Ok::<_, SimulateError>((
-                rewrite_with(false, &HashSet::new())?,
+                rewrite_with(false, &HashSet::new()).map_err(|e| {
+                    // The rewrite at one time refuses what `why` left whole.
+                    if own.is_empty() {
+                        e
+                    } else {
+                        refused(why.clone())
+                    }
+                })?,
                 LaneTime::Once(Some(why)),
             ))
         })?
@@ -4434,6 +4705,17 @@ pub(super) fn build(
             },
         );
     }
+    let add_row = |shapes: &mut IndexMap<String, VarShape>, row: &InputBlock, at: &mut usize| {
+        let mut extents = vec![capacity];
+        extents.extend(&row.extents);
+        let shape = VarShape {
+            origin: vec![1; extents.len()],
+            shape: extents,
+            flat_offset: *at,
+        };
+        *at += shape.shape.iter().product::<usize>();
+        shapes.insert(row_var(&row.array), shape);
+    };
     let add = |shapes: &mut IndexMap<String, VarShape>, name: String, at: &mut usize| {
         shapes.insert(
             name,
@@ -4445,21 +4727,58 @@ pub(super) fn build(
         );
         *at += capacity;
     };
-    let n_inputs = rw.gathers.len();
+    // Only the observeds the rewritten rules read: a state-free observed
+    // every read of which is hoisted lives in the gather program alone.
+    let roots: Vec<&Expr> = rw.rhs.iter().flat_map(rhs_exprs).collect();
+    let mut read: BTreeSet<String> = BTreeSet::new();
+    if !own.is_empty() {
+        for e in &roots {
+            read.extend(crate::expression::free_variables(e));
+        }
+    }
+    let observed = reached(roots, rw.observed);
+    if !own.is_empty() {
+        for rule in &observed {
+            read.extend(crate::expression::free_variables(rule_body(rule)));
+        }
+    }
+    if let Some(x) = read.iter().find(|x| own.contains(*x)) {
+        return Err(refused(format!(
+            "lane: `{x}` differs between the lanes, and a rule reads it in a form that cannot be \
+             gathered for each lane; read it as a scalar or at subscripts"
+        )));
+    }
+    let rows: Vec<InputBlock> = (read.iter().filter_map(|x| x.strip_prefix(LANE_ROW)))
+        .map(|array| {
+            input_block(array, &axes[array], &own_slots, &sets, &sizes, &rw.lane).ok_or_else(|| {
+                refused(format!(
+                    "lane: `{array}` differs between the lanes, and the extent of one of its axes \
+                     is not known; declare its `shape`"
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let row_len = |b: &InputBlock| b.extents.iter().product::<usize>();
+    let n_gathers = rw.gathers.len();
+    let n_inputs = n_gathers + rows.iter().map(row_len).sum::<usize>();
     let mut at = layout.u_len + layout.aux_len;
     for s in &sets {
         add(&mut var_shapes, cell_var(s), &mut at);
     }
     add(&mut var_shapes, LANE_T.to_string(), &mut at);
-    for k in 0..n_inputs {
+    for k in 0..n_gathers {
         add(&mut var_shapes, input_var(k), &mut at);
+    }
+    for row in &rows {
+        add_row(&mut var_shapes, row, &mut at);
     }
     let held: HashSet<String> = aux
         .iter()
         .cloned()
         .chain(sets.iter().map(|s| cell_var(s)))
         .chain(std::iter::once(LANE_T.to_string()))
-        .chain((0..n_inputs).map(input_var))
+        .chain((0..n_gathers).map(input_var))
+        .chain(rows.iter().map(|r| row_var(&r.array)))
         .collect();
     let empty = TileLowering {
         states: Vec::new(),
@@ -4480,39 +4799,48 @@ pub(super) fn build(
             .map_err(|d| declined_error(&d, "lane"))
     };
     let gathers = rw.gathers;
-    // Only the observeds the rewritten rules read: a state-free observed
-    // every read of which is hoisted lives in the gather program alone.
-    let roots: Vec<&Expr> = rw.rhs.iter().flat_map(rhs_exprs).collect();
-    let observed = reached(roots, rw.observed);
-    // The gather program: one rule per hoisted read, writing its lanes.
+    // The gather program: one rule per hoisted read and per row, writing its
+    // lanes.
     let mut gshapes: IndexMap<String, VarShape> = IndexMap::new();
     let mut gat = 0usize;
-    for k in 0..n_inputs {
+    for k in 0..n_gathers {
         add(&mut gshapes, input_var(k), &mut gat);
+    }
+    for row in &rows {
+        add_row(&mut gshapes, row, &mut gat);
     }
     for s in &sets {
         add(&mut gshapes, cell_var(s), &mut gat);
     }
     // The gather program's `du` is the inputs alone, so the cells follow
     // them in its state; the call passes the cells there.
-    let grules: Vec<RhsRule> = gathers
-        .iter()
-        .enumerate()
-        .map(|(k, g)| RhsRule::ArrayLoop {
-            var_name: input_var(k),
-            output_idx_names: vec![rw.lane.clone()],
-            output_ranges: vec![(1, cap)],
-            lhs_idx_exprs: vec![Expr::Variable(rw.lane.clone())],
-            body: Box::new(g.clone()),
+    let fill = |var_name: String, symbols: &[String], extents: &[usize], body: &Expr| {
+        let output_idx_names: Vec<String> = std::iter::once(rw.lane.clone())
+            .chain(symbols.iter().cloned())
+            .collect();
+        RhsRule::ArrayLoop {
+            var_name,
+            lhs_idx_exprs: (output_idx_names.iter())
+                .map(|s| Expr::Variable(s.clone()))
+                .collect(),
+            output_idx_names,
+            output_ranges: std::iter::once((1, cap))
+                .chain(extents.iter().map(|&n| (1, n as i64)))
+                .collect(),
+            body: Box::new(body.clone()),
             contract_names: Vec::new(),
             contract_dims: Vec::new(),
             reduce: crate::faq::ReduceKind::Sum,
             filter: None,
             overlap: Vec::new(),
-        })
+        }
+    };
+    let grules: Vec<RhsRule> = (gathers.iter().enumerate())
+        .map(|(k, g)| fill(input_var(k), &[], &[], g))
+        .chain((rows.iter()).map(|r| fill(row_var(&r.array), &r.symbols, &r.extents, &r.read)))
         .collect();
     let gobserved = reached(
-        gathers.iter().collect(),
+        gathers.iter().chain(rows.iter().map(|r| &r.read)).collect(),
         compiled
             .observed_rules
             .iter()
@@ -4548,7 +4876,16 @@ pub(super) fn build(
             }
         }
     }
-    let mut lane_shell = shell(compiled, var_shapes, rw.rhs, observed, held);
+    // The lane program itself holds none of what differs between the lanes, so
+    // no rule of it can read one lane's for all.
+    let without_own;
+    let lane_model = if own.is_empty() {
+        compiled
+    } else {
+        without_own = compiled.with_slots_as_states(&own_slots);
+        &without_own
+    };
+    let mut lane_shell = shell(lane_model, var_shapes, rw.rhs, observed, held);
     // An array held per lane stays a forcing slot of the lane program, with the
     // lane axis first: what depends on it alone runs once per forcing set.
     let forcing_signature = prog
@@ -4613,6 +4950,12 @@ pub(super) fn build(
             extents: sets.iter().map(|s| sizes[s]).collect(),
             sets,
             n_inputs,
+            row: Arc::new(InputRow {
+                source: prog.inner.id,
+                sets: kind.sets().to_vec(),
+                gathers,
+                rows,
+            }),
             n_params: compiled.param_names.len(),
             declared: Arc::clone(&prog.inner.declared),
             precision,
@@ -4866,6 +5209,41 @@ fn observed_var(rule: &AlgebraicRule) -> &str {
         | AlgebraicRule::ArrayLoop { var, .. }
         | AlgebraicRule::Recurrence { var, .. } => var,
     }
+}
+
+/// The row of `array`, whose axes are `axes`, that a lane holds: the array at
+/// the lane's cell, over its other axes. `None` when an axis has no known
+/// extent.
+fn input_block(
+    array: &str,
+    axes: &[Option<String>],
+    slots: &[&ForcingSlot],
+    sets: &[String],
+    sizes: &HashMap<String, i64>,
+    lane: &str,
+) -> Option<InputBlock> {
+    let slot = slots.iter().find(|s| s.name == array);
+    let mut args = vec![Expr::Variable(array.to_string())];
+    let (mut symbols, mut extents) = (Vec::new(), Vec::new());
+    for (d, axis) in axes.iter().enumerate() {
+        if let Some(set) = axis.as_ref().filter(|s| sets.contains(s)) {
+            args.push(lane_index(&cell_var(set), lane));
+            continue;
+        }
+        extents.push(match slot {
+            Some(slot) => slot.shape[d],
+            None => usize::try_from(*sizes.get(axis.as_ref()?)?).ok()?,
+        });
+        let symbol = format!("{lane}_at_{d}");
+        args.push(Expr::Variable(symbol.clone()));
+        symbols.push(symbol);
+    }
+    Some(InputBlock {
+        array: array.to_string(),
+        read: op_node("index", args),
+        symbols,
+        extents,
+    })
 }
 
 /// The expressions of a right-hand-side rule.
