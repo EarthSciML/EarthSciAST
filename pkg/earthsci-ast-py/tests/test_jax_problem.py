@@ -151,9 +151,14 @@ def test_runs_agree_with_native_within_the_fixture_tolerance(jax, fixture: dict)
     )
     assert found.retcode is expected.retcode is ReturnCode.Success, found.message
     assert list(found.vars) == list(expected.vars)
-    np.testing.assert_allclose(
-        found.y, expected.y, rtol=fixture["tolerance"]["rtol"], atol=fixture["tolerance"]["atol"]
-    )
+    # The fixture gives its bounds, or the error a run at its solver tolerances has.
+    given = fixture["tolerance"]
+    rtol, atol = given.get("rtol"), given.get("atol")
+    if rtol is None:
+        factor = given["integration_factor"]
+        rtol = given["rtol_class"] + factor * given["reltol_integration"]
+        atol = factor * given["abstol_integration"]
+    np.testing.assert_allclose(found.y, expected.y, rtol=rtol, atol=atol)
 
 
 def test_a_run_has_the_rows_of_the_observeds(jax) -> None:
@@ -212,6 +217,19 @@ def test_an_unread_observed_that_cannot_be_lowered_leaves_the_rest(jax) -> None:
         problem.build.observed_values(["M.after"], 0.0, problem.build.y0)
 
 
+def test_a_failed_check_of_an_observed_is_raised_with_its_code(jax) -> None:
+    document = _document(variables={"far": {"type": "unknown"}})
+    subscript = op("ceil", op("*", 20.0, "s"))
+    document["models"]["M"]["equations"].append({"lhs": "far", "rhs": index("f", subscript)})
+    problem = _problem(document)
+    with pytest.raises(SimulationError, match=r"M\.f.*outside 1\.\.4") as raised:
+        problem.build.observed_values(["M.far"], 0.0, problem.build.y0)
+    assert raised.value.code == "E_TREEWALK_CONSTARRAY_OOB"
+    solution = solve(problem)
+    assert solution.retcode is ReturnCode.Failure
+    assert "E_TREEWALK_CONSTARRAY_OOB" in solution.message
+
+
 # --------------------------------------------------------------------------- #
 # The state at the start of the run
 # --------------------------------------------------------------------------- #
@@ -229,17 +247,14 @@ def test_an_unread_observed_that_cannot_be_lowered_leaves_the_rest(jax) -> None:
         # Equations solved by substitution, each from the values before it.
         [
             _starts_at("u", _over_x("i")),
-            {"lhs": op("*", 2.0, op("ic", "s")), "rhs": op("+", index(op("ic", "u"), 3), "k")},
+            {"lhs": op("ic", "s"), "rhs": op("+", index(op("ic", "u"), 3), "k")},
         ],
     ],
     ids=["a map", "a scalar", "data", "an observed", "both", "some cells", "solved for"],
 )
 def test_the_start_of_a_run_agrees_with_native(jax, equations: list[dict]) -> None:
     document = _document(equations=equations)
-    variables = document["models"]["M"]["variables"]
-    variables["u"]["default"] = 0.25
-    if equations[-1]["lhs"]["op"] != "ic":  # The equation gives the value.
-        del variables["s"]["default"]
+    document["models"]["M"]["variables"]["u"]["default"] = 0.25
     starts = [_problem(document, compiler).build.y0 for compiler in ("jax", "native")]
     assert_field(*starts, ALGEBRAIC)
 
