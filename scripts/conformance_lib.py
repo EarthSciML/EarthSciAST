@@ -96,6 +96,41 @@ TOLERANCE_CLASSES = {
 TRAJECTORY_TOLERANCE_CLASSES = {k: v for k, v in TOLERANCE_CLASSES.items() if k != "exact"}
 
 
+# The compilers that promise no bits (CONFORMANCE_SPEC §5.38.2), and the class
+# each is held to where a tier, a manifest or a golden asks for more. This table
+# is the ONE place a per-compiler tolerance is written: no golden, manifest or
+# document is edited to admit such a compiler.
+COMPILER_FLOOR_CLASS = {"jax": "algebraic"}
+
+
+def field_name(element: str) -> str:
+    """The variable a flat element name belongs to: ``u`` for ``u[1,2]``."""
+    return element.partition("[")[0]
+
+
+def field_scales(values: dict[str, float]) -> dict[str, float]:
+    """The largest finite magnitude of each field of an ``{element: value}`` map."""
+    scales: dict[str, float] = {}
+    for name, v in values.items():
+        field = field_name(name)
+        scales[field] = max(scales.get(field, 0.0), abs(v) if math.isfinite(v) else 0.0)
+    return scales
+
+
+def compiler_atol(compiler: str | None, atol: float, field_scale: float) -> float:
+    """``atol``, raised for a compiler of :data:`COMPILER_FLOOR_CLASS` to its
+    class's relative bound times the largest magnitude of the field compared.
+
+    Scaling by the field rather than by the element is what lets an exact zero
+    beside large entries come out as a rounding residue of those entries. Every
+    other compiler, and ``None``, gets ``atol`` back."""
+    name = COMPILER_FLOOR_CLASS.get(compiler or "")
+    if name is None:
+        return atol
+    cls = TOLERANCE_CLASSES[name]
+    return max(atol, cls["atol"], cls["rtol"] * field_scale)
+
+
 def values_agree(got: float, want: float, rtol: float, atol: float) -> bool:
     """The §5.38.2 pass predicate for one value: ``|got - want| <= atol +
     rtol*|want|``, with two NaNs, or the same infinity, agreeing.
