@@ -1,0 +1,11 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "mid", "description": "Mounts sub.esm as a subsystem: src_cells arrives from two mounts down."},
+ "models": {
+  "Mid": {
+   "variables": {"b": {"type": "unknown", "units": "1", "default": 0.0}},
+   "subsystems": {"S": {"ref": "./sub.esm"}},
+   "equations": [{"lhs": {"op": "D", "args": ["b"], "wrt": "t"}, "rhs": 0.0}]
+  }
+ }
+}
