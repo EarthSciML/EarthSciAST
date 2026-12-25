@@ -72,7 +72,7 @@ _MAX_BOXES = 256
 #: that are told apart. More than this is no stencil.
 _MAX_DISTANCES = 64
 
-_REDUCTION = "a reduction"
+REDUCTION = "a reduction"
 _GROUPS = "a reduction over groups"
 _RECURRENCE = "a recurrence"
 
@@ -379,7 +379,7 @@ def _forms_of(node: Node) -> tuple[Affine, ...]:
 def _over_box(node: Node) -> list[ValueId]:
     """The operands of a node of :data:`_OVER_BOX` that are over its box."""
     forms = _forms_of(node)
-    return [v for form in forms for v in _values_of(form)] if forms else list(operands(node))
+    return [v for form in forms for v in values_of(form)] if forms else list(operands(node))
 
 
 def axes_of(form: Affine) -> Axes:
@@ -423,7 +423,7 @@ class GatherPart:
     reaches: tuple[Reach, ...]
 
 
-def _values_of(form: Affine) -> list[ValueId]:
+def values_of(form: Affine) -> list[ValueId]:
     return [term.value for term, _ in form.terms if isinstance(term, IntegerValue)]
 
 
@@ -449,7 +449,7 @@ def _affine_span(form: Affine, spans: Sequence[Span]) -> Span | None:
     return moving[0][0].moved(low, high - low)
 
 
-def _runs(positions: np.ndarray) -> list[tuple[int, int]]:
+def unbroken_runs(positions: np.ndarray) -> list[tuple[int, int]]:
     """The unbroken ranges that ``positions`` fall in, as ``(start, stop)``."""
     found = np.unique(positions)
     if not found.size:
@@ -614,7 +614,7 @@ class DemandWalk:
             order = node.permutation
             return [(node.x, demand.over(spans[order.index(k)] for k in range(len(order))))]
         if isinstance(node, Fold):
-            terms = Span(0, frame.shape_of(node.x)[0], every=_REDUCTION)
+            terms = Span(0, frame.shape_of(node.x)[0], every=REDUCTION)
             return [(node.x, demand.over((terms, *spans))), (node.seed, alike(node.seed))]
         if isinstance(node, Scan):
             return [(node.x, demand), (node.seed, rest(node.seed))]
@@ -644,7 +644,7 @@ class DemandWalk:
         for form, rule in zip(node.subscripts, node.outside):
             if whole or not _is_known(frame, form, rule):
                 needs += [
-                    (v, demand if frame.shape_of(v) else demand.over(())) for v in _values_of(form)
+                    (v, demand if frame.shape_of(v) else demand.over(())) for v in values_of(form)
                 ]
         if not whole:
             needs += [(node.x, part.demand) for part in self.gather_parts(frame, node, demand)]
@@ -678,7 +678,7 @@ class DemandWalk:
         if not _is_known(frame, form, rule):
             why = "a subscript that is known only when the program runs"
             return [Reach(Span(0, extent, every=why), form)]
-        if not _values_of(form) and rule not in ("clamp", "periodic"):
+        if not values_of(form) and rule not in ("clamp", "periodic"):
             span = _affine_span(form, demand.spans)
             if span is not None:
                 span = span.clipped(0, extent)
@@ -749,7 +749,7 @@ class DemandWalk:
 def _is_known(frame: Frame, form: Affine, rule: Outside) -> bool:
     """Whether the positions ``form`` takes can be found now. Those a loop checks
     against its own array are left as they stand."""
-    values = _values_of(form)
+    values = values_of(form)
     constant = all(frame.type_of(v).cadence == Cadence.CONSTANT for v in values)
     return constant and not (values and rule == "error")
 
@@ -783,12 +783,12 @@ def _table_reaches(table: np.ndarray, extent: int, demand: Demand) -> list[Reach
             reaches = []
             for low, high in ends:
                 hit = (inside & (distance >= low) & (distance <= high)).any(axis=others)
-                for first, last in _runs(np.flatnonzero(hit) + span.start):
+                for first, last in unbroken_runs(np.flatnonzero(hit) + span.start):
                     reach = span.clipped(first, last).moved(low, high - low)
                     part = (axis, first, last)
                     reaches.append(Reach(reach.clipped(0, extent), None, table, part))
             return reaches
-    return [Reach(Span(*run, every=every), None, table) for run in _runs(table[inside])]
+    return [Reach(Span(*run, every=every), None, table) for run in unbroken_runs(table[inside])]
 
 
 # --------------------------------------------------------------------------- #
