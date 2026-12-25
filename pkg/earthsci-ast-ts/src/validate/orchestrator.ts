@@ -71,6 +71,8 @@ import {
 import {
   validateBroadcastFns,
   validateArrayBroadcastShapes,
+  validateDeclaredShapeCover,
+  validateOutputIndices,
   validateFaqBareArrayOperands,
 } from './array-checks.js'
 import { validateObservedCycles } from './observed-checks.js'
@@ -226,6 +228,8 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       errors.push(...validateRelationalNodesInContinuous(subsystem, subsystemPath))
       errors.push(...validateBroadcastFns(subsystem, subsystemPath))
       errors.push(...validateArrayBroadcastShapes(subsystem, subsystemPath))
+      errors.push(...validateDeclaredShapeCover(subsystem, subsystemPath, extents))
+      errors.push(...validateOutputIndices(subsystem, subsystemPath))
       errors.push(...validateFaqBareArrayOperands(subsystem, subsystemPath, authoredRhs))
       errors.push(...validateRecurrenceEquations(subsystem, subsystemPath, esmFile))
       errors.push(...validateObservedCycles(subsystem, subsystemPath, esmFile))
@@ -312,6 +316,8 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // wired — so both run on every model.
       errors.push(...validateBroadcastFns(model, modelPath))
       errors.push(...validateArrayBroadcastShapes(model, modelPath))
+      errors.push(...validateDeclaredShapeCover(model, modelPath, extents))
+      errors.push(...validateOutputIndices(model, modelPath))
       errors.push(...validateFaqBareArrayOperands(model, modelPath, authoredRhs))
 
       // esm-spec §4.3.1.1. A causal self-reference (recurrence): an equation

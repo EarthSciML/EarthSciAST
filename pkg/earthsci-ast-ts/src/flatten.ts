@@ -77,7 +77,7 @@ import {
   mapChildren,
   unboundNames,
 } from './expression.js'
-import { explicitInitialCondition, isInitializationEquation } from './initialization.js'
+import { explicitInitialCondition, icTarget, isInitializationEquation } from './initialization.js'
 import { forEachComponent } from './traverse.js'
 import {
   forEachParameterUpdate,
@@ -95,6 +95,17 @@ import { substitute } from './substitute.js'
 import { bareApplications, carryTemplateOrigin } from './template-origin.js'
 import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
+import {
+  cellsSet,
+  ForeignSetError,
+  mismatchDetails,
+  mismatchMessage,
+  placeInFrame,
+  repeatedMessage,
+  repeatedOutputIndices,
+  shapeMismatch,
+} from './shape-cover.js'
+import type { CoverTarget } from './shape-cover.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
 import { lowerReactionsToEquations } from './reactions.js'
 import {
@@ -3464,7 +3475,7 @@ function classifyFlattened(flat: FlattenedSystem): void {
  * so every intermediate pass still sees the equation list it always did and only
  * the FINAL, observable `equations` differs.
  */
-function collectFieldIcs(flat: FlattenedSystem): void {
+function collectFieldIcs(flat: FlattenedSystem, extents: ReadonlyMap<string, number>): void {
   const ics: FieldInitialCondition[] = []
   const system: FlattenedEquation[] = []
   const remaining: FlattenedEquation[] = []
@@ -3474,9 +3485,13 @@ function collectFieldIcs(flat: FlattenedSystem): void {
       continue
     }
     const explicit = explicitInitialCondition(eq.lhs, eq.rhs)
-    if (explicit !== null)
-      ics.push(carryTemplateOrigin(eq, { state: explicit.target, expr: explicit.value }))
-    else system.push(eq)
+    if (explicit !== null) {
+      const { target, value } = explicit
+      const expr = placeInitialValue(flat, extents, target, value)
+      ics.push(carryTemplateOrigin(eq, { state: target, expr }))
+    } else {
+      system.push(placeSolvedForm(flat, extents, eq))
+    }
   }
   // One initial condition per state (esm-libraries-spec §4.7.5 step 4
   // `field_ics`). Two -- an authored `ic(x)` and an operator's `ic(_var)`
@@ -3498,6 +3513,63 @@ function collectFieldIcs(flat: FlattenedSystem): void {
   flat.fieldIcs = ics
   flat.initializationEquations = system
   flat.equations = remaining
+}
+
+/**
+ * The value of an initial condition of `name` with its aggregations in
+ * `name`'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
+ * sets name, and repeated along the others and along singletons, as in an
+ * equation's right-hand side. An array written out in place that is shorter than
+ * `name` becomes an aggregation over the cells it sets.
+ */
+function placeInitialValue(
+  flat: FlattenedSystem,
+  extents: ReadonlyMap<string, number>,
+  name: string,
+  value: Expression,
+): Expression {
+  const shape = (flat.stateVariables[name] ?? flat.observedVariables[name])?.shape
+  if (!Array.isArray(shape) || shape.length === 0) return value
+  return placeForUnknown(cellsSet(value, shape, extents), name, shape)
+}
+
+/**
+ * {@link placeInFrame} for a value of the unknown `name` over `shape`, refusing
+ * an index set it lacks with `array_shape_mismatch`.
+ */
+function placeForUnknown(value: Expression, name: string, shape: readonly string[]): Expression {
+  try {
+    return placeInFrame(value, shape)
+  } catch (e) {
+    if (!(e instanceof ForeignSetError)) throw e
+    throw new FlattenError(
+      `An equation giving '${name}' its values holds an aggregation over [${e.sets.join(', ')}], and ` +
+        `'${name}', declared over [${shape.join(', ')}], has no index set '${e.foreign}' ` +
+        `(esm-spec §4.3.4)`,
+      ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+      { variable: name, result_shape: [...shape], missing_index_set: e.foreign },
+    )
+  }
+}
+
+/**
+ * An equation of the initialization system, the other side of a solved form
+ * (`ic(u) ~ e`, `e` reading starting values) in `u`'s frame too.
+ */
+function placeSolvedForm(
+  flat: FlattenedSystem,
+  extents: ReadonlyMap<string, number>,
+  eq: FlattenedEquation,
+): FlattenedEquation {
+  const left = icTarget(eq.lhs)
+  if (left !== null) {
+    return carryTemplateOrigin(eq, { ...eq, rhs: placeInitialValue(flat, extents, left, eq.rhs) })
+  }
+  const right = icTarget(eq.rhs)
+  if (right !== null) {
+    return carryTemplateOrigin(eq, { ...eq, lhs: placeInitialValue(flat, extents, right, eq.lhs) })
+  }
+  return eq
 }
 
 // ---------------------------------------------------------------------------
@@ -4358,8 +4430,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // 7. The remaining canonical step-4 fields, all over the FINISHED system so
   //    they see the equations coupling and the lift actually produced.
   classifyFlattened(flat)
-  collectFieldIcs(flat)
-  checkFlattenedBalance(flat)
+  const extents = indexSetExtents(flat)
+  collectFieldIcs(flat, extents)
+  checkFlattenedBalance(flat, extents)
   flat.templateRegistry = mergedTemplateRegistry(file)
 
   // 8. Bring a scaled ANGLE argument of `sin`/`cos`/`tan` to radians
@@ -4388,7 +4461,7 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
  * must then cover its index space exactly once, which {@link checkArrayCovers}
  * checks when every one of them is analysable.
  */
-function checkFlattenedBalance(flat: FlattenedSystem): void {
+function checkFlattenedBalance(flat: FlattenedSystem, extents: ReadonlyMap<string, number>): void {
   const unknowns = new Map<string, FlattenedVariable>()
   for (const group of [flat.stateVariables, flat.observedVariables]) {
     for (const [name, v] of Object.entries(group)) unknowns.set(name, v)
@@ -4459,6 +4532,71 @@ function checkFlattenedBalance(flat: FlattenedSystem): void {
     )
   }
   checkArrayCovers(flat, unknowns, arrayed, writes)
+  checkShapeCovers(flat, unknowns, extents)
+}
+
+/** The extent of each index set of `flat` that has one. */
+function indexSetExtents(flat: FlattenedSystem): Map<string, number> {
+  const extents = new Map<string, number>()
+  for (const [name, set] of Object.entries(flat.indexSets)) {
+    const { members } = set as { members?: unknown }
+    const size = intervalSize(set) ?? (Array.isArray(members) ? members.length : undefined)
+    if (size !== undefined) extents.set(name, size)
+  }
+  return extents
+}
+
+/**
+ * Refuse an `output_idx` that names a symbol twice (`repeated_output_index`,
+ * esm-spec §4.3.1), and a definition, a `D(u)` right-hand side or an explicit
+ * initial condition that does not cover the unknown's declared shape
+ * (`array_shape_mismatch`, §6.3, §11.4.3).
+ */
+function checkShapeCovers(
+  flat: FlattenedSystem,
+  unknowns: ReadonlyMap<string, FlattenedVariable>,
+  extents: ReadonlyMap<string, number>,
+): void {
+  const written: Array<[string, Expression, CoverTarget]> = []
+  const sides: Expression[] = []
+  for (const { lhs, rhs } of flat.equations) {
+    sides.push(lhs, rhs)
+    const write = lhsWrite(lhs, flat.indexSets)
+    if (write?.region.kind === 'whole') written.push([write.target, rhs, 'whole'])
+  }
+  for (const { lhs, rhs } of flat.initializationEquations) {
+    sides.push(lhs, rhs)
+    // One in solved form gives its unknown's starting value too.
+    const [left, right] = [icTarget(lhs), icTarget(rhs)]
+    if (left !== null) written.push([left, rhs, 'initial'])
+    else if (right !== null) written.push([right, lhs, 'initial'])
+  }
+  for (const { state, expr } of flat.fieldIcs) {
+    sides.push(expr)
+    written.push([state, expr, 'initial'])
+  }
+  for (const side of sides) {
+    const [repeated] = repeatedOutputIndices(side)
+    if (repeated === undefined) continue
+    const { outputs, symbol } = repeated
+    throw new FlattenError(repeatedMessage(outputs, symbol), ERROR_CODES.REPEATED_OUTPUT_INDEX, {
+      output_idx: outputs,
+      symbol,
+    })
+  }
+  for (const [name, value, target] of written) {
+    const shape = unknowns.get(name)?.shape ?? []
+    // Placing by name refuses an index set the shape lacks. An initial condition
+    // was placed when it was split out; a definition keeps the form it has.
+    if (target === 'whole' && shape.length > 0) placeForUnknown(value, name, shape)
+    const found = shapeMismatch(value, shape, target, extents)
+    if (found === undefined) continue
+    throw new FlattenError(
+      mismatchMessage(found, name, shape, target),
+      ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+      mismatchDetails(found, name, shape),
+    )
+  }
 }
 
 /** An expression as Typst math, for a message (`printMath` under its own names). */

@@ -3647,10 +3647,11 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	// The remaining canonical step-4 fields, all derived LAST over the finished
 	// system so they see the equations coupling and the lift actually produced.
 	classifyFlattened(flat)
-	if err := collectFieldICs(flat); err != nil {
+	lookup := flat.shapeLookup()
+	if err := collectFieldICs(flat, lookup); err != nil {
 		return nil, err
 	}
-	if err := checkFlattenedBalance(flat); err != nil {
+	if err := checkFlattenedBalance(flat, lookup); err != nil {
 		return nil, err
 	}
 	// A carried body reads no component name once closed (esm-spec §10.7), so
@@ -4287,7 +4288,7 @@ func classifyFlattened(flat *FlattenedSystem) {
 // intermediate pass still sees the same equation list it always did. Returns a
 // ConflictingDerivativeError when two explicit initial conditions name the same
 // state.
-func collectFieldICs(flat *FlattenedSystem) error {
+func collectFieldICs(flat *FlattenedSystem, lookup shapeLookup) error {
 	var ics []FieldIC
 	var system, remaining []FlattenedEquation
 	for _, eq := range flat.Equations {
@@ -4296,8 +4297,23 @@ func collectFieldICs(flat *FlattenedSystem) error {
 			continue
 		}
 		if target, value, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
+			value, err := lookup.placeInitialValue(target, value)
+			if err != nil {
+				return err
+			}
 			ics = append(ics, FieldIC{State: target, Expr: value})
 		} else {
+			// The other side of a solved form (`ic(u) ~ e`, `e` reading starting
+			// values) is put in `u`'s frame too.
+			var err error
+			if u, solved := icTarget(eq.LHS); solved {
+				eq.RHS, err = lookup.placeInitialValue(u, eq.RHS)
+			} else if u, solved := icTarget(eq.RHS); solved {
+				eq.LHS, err = lookup.placeInitialValue(u, eq.LHS)
+			}
+			if err != nil {
+				return err
+			}
 			system = append(system, eq)
 		}
 	}

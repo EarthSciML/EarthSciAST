@@ -770,7 +770,8 @@ the explicit initial conditions are returned as ordered `state => rhs` pairs,
 every other initialization equation is appended to `init` (esm-spec §11.4.3).
 `isobserved` names the observeds (`ic(y)` of one is never explicit); `sizes`
 the index-set sizes a `faq` right-hand side's cells are read with, for the
-per-cell conflict check.
+per-cell conflict check; `shape_of` an unknown's declared shape, whose axes the
+aggregations of its value are put on ([`_place_initial_value`](@ref)).
 
 §4.7.5 step 4 is normative that these entries are removed: an initial condition
 is a datum, not an equation of motion, so leaving it in `equations` makes that
@@ -783,7 +784,8 @@ FINAL, observable `equations` differs.
 """
 function _extract_field_ics!(
         pool::Vector{_FlatEq}, init::Vector{Equation} = Equation[];
-        isobserved = _no_observed, sizes::AbstractDict = Dict{String, Int}()
+        isobserved = _no_observed, sizes::AbstractDict = Dict{String, Int}(),
+        shape_of = _ -> nothing
     )
     ics = Pair{String, ASTExpr}[]
     remaining = _FlatEq[]
@@ -792,12 +794,13 @@ function _extract_field_ics!(
         if r.kind === :explicit
             # The entry leaves `equations` and its contributions together;
             # `field_ics` carries none.
-            push!(ics, r.target => r.oriented.rhs)
+            value = _place_initial_value(r.oriented.rhs, r.target, shape_of(r.target), sizes)
+            push!(ics, r.target => value)
         elseif r.kind === :system
             # Every other initialization equation (esm-spec §11.4.3), `ic(y) ~ e`
             # of an observed `y` included, leaves `equations` for
             # `initialization_equations` (esm-libraries-spec §4.7.5).
-            push!(init, fe.eq)
+            push!(init, _place_solved_form(fe.eq, r, shape_of, sizes))
         else
             push!(remaining, fe)
         end
@@ -1067,7 +1070,8 @@ left-hand sides write it as one equation (Q-149), provided their regions cover
 its index space exactly once ([`_region_cover_refusal`](@ref)); a gap, an
 overlap or an element written outside a declared space is refused under the
 same code. A left-hand side whose region cannot be analysed leaves that
-unknown's cover unchecked.
+unknown's cover unchecked. Last, a right-hand side that does not cover its
+unknown's declared shape is refused ([`_shape_cover_refusal`](@ref)).
 """
 function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
     unknown_vars = merge(flat.state_variables, flat.observed_variables)
@@ -1122,7 +1126,7 @@ function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
             ERROR_CODES.EQUATION_COUNT_MISMATCH, "[equation_count_mismatch] $msg"
         )
     end
-    return nothing
+    return _shape_cover_refusal(flat)
 end
 
 """
@@ -1632,7 +1636,8 @@ function _finish_flatten(st::FlattenState, pointwise)
     # last, so every pass above saw the list it always did.
     st.field_ics = _extract_field_ics!(
         st.equations, st.init_equations;
-        isobserved = n -> haskey(st.observeds, n), sizes = _index_set_sizes(st.index_sets)
+        isobserved = n -> haskey(st.observeds, n), sizes = _index_set_sizes(st.index_sets),
+        shape_of = n -> (v = get(st.states, n, get(st.observeds, n, nothing)); v === nothing ? nothing : v.shape)
     )
     # A scaled angle argument of `sin`/`cos`/`tan` to radians (esm-spec §4.8.3).
     _normalize_angle_arguments!(st)

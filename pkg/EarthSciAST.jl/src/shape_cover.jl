@@ -1,0 +1,384 @@
+# Whether what defines an arrayed unknown covers its declared shape (esm-spec
+# §6.3 `shape`, §4.3.1, §11.4.3), and whether an `output_idx` names each of its
+# symbols once (§4.3.1).
+#
+# region_cover.jl reads the left-hand sides of the equations writing an unknown
+# and counts a whole-variable one (`u`, `D(u)`) as covering everything. This
+# file reads the right-hand side of such an equation: an array it builds has
+# extents of its own, and they must be the declared ones. Checked at flatten by
+# `_shape_cover_refusal` and by `validate`. Mirrors Rust's `shape_cover`.
+
+# An array whose extents are not the declared ones. `covered` holds the
+# inclusive positions it covers on each axis.
+struct _ShapeMismatch
+    declared::Vector{Int}
+    covered::Vector{Tuple{Int, Int}}
+end
+
+_shape_mismatch_details(m::_ShapeMismatch, name, shape) = Dict{String, Any}(
+    "variable" => name, "result_shape" => collect(String, shape),
+    "declared_extents" => m.declared, "covered" => [[lo, hi] for (lo, hi) in m.covered]
+)
+
+function _shape_mismatch_text(m::_ShapeMismatch, name, shape, initial::Bool)
+    covered = join(("$lo:$hi" for (lo, hi) in m.covered), ", ")
+    what, rule = initial ?
+        (
+            "its initial condition",
+            "an initial condition sets elements of its declared shape only (esm-spec §11.4.3)",
+        ) :
+        (
+            "the right-hand side defining it",
+            "a right-hand side covers its declared shape exactly (esm-spec §6.3)",
+        )
+    return "'$name' declares shape [$(join(shape, ", "))] with extents " *
+        "[$(join(m.declared, ", "))], but $what covers [$covered]; $rule"
+end
+
+"""
+What a template application binds to one parameter, as far as the cover reads
+it: the mismatch it has as a whole right-hand side and as an operand (`nothing`
+for a binding that covers), and the index set it names. The mismatches are kept
+by value because a refusal shows their extents.
+"""
+struct _CoverParam
+    whole::Union{_ShapeMismatch, Nothing}
+    operand::Union{_ShapeMismatch, Nothing}
+    set::Union{String, Nothing}
+end
+
+# The body being read: its parameters, and the operands already read without a
+# mismatch (a loaded expression shares its repeated subtrees).
+struct _CoverFrame
+    params::Dict{String, _CoverParam}
+    clean::Base.IdSet{Any}
+end
+_CoverFrame(params = Dict{String, _CoverParam}()) = _CoverFrame(params, Base.IdSet{Any}())
+
+# What of a frame decides the result of reading a body in it, by value. With `p`
+# parameters and `c` distinct contributions in the document a body is read in at
+# most `c^p` frames, whatever the depth. An argument that covers contributes
+# `nothing`, so more than one frame takes arguments that do not cover, or that
+# name index sets; a document reaches the bound only by passing several of those
+# on in many orders, and is accepted if no value path reads them (a table that a
+# definition reads through `index`).
+function _cover_key(params::Dict{String, _CoverParam})
+    sig(m) = m === nothing ? nothing : (m.declared, m.covered)
+    return Set(Any[(k, sig(p.whole), sig(p.operand), p.set) for (k, p) in params])
+end
+
+_is_singleton_index(s) = s isa Integer && s == 1
+
+"""
+    _shape_cover_mismatch(rhs, shape, initial, size, ctx) -> Union{_ShapeMismatch, Nothing}
+
+The first array on the value path of `rhs` whose extents are not those of the
+declared `shape`; `nothing` when there is none or an extent is unknown. `size`
+gives an index set's extent or `nothing`; `ctx` (an [`_ElementwiseContext`](@ref))
+holds the definitions of the template references read.
+
+The value path is `rhs` itself, the operands of its elementwise operators, and
+the body of a definition it applies. An aggregation over distinct index sets is
+placed by name (esm-spec §4.3.4 rule 1), so it covers the shape in any order and
+repeats along the axes it leaves out; one the shape lacks is refused where it is
+placed ([`_place_named_producers`](@ref)). Any other array, a `makearray` and a
+literal one included, is placed by position. As the whole right-hand side it has
+the declared extents, or for an initial condition (`initial`) lies within them, a
+singleton output index repeating along its axis; as an operand it may also have
+one element on an axis or leave out trailing axes (§4.3.4 rule 2).
+
+A definition is read once for each distinct contribution of its parameters
+([`_CoverParam`](@ref)): a chain of definitions that each apply the next twice
+has `2^depth` paths. `bodies` holds the result of each such reading.
+"""
+function _shape_cover_mismatch(
+        rhs::ASTExpr, shape, initial::Bool, size, ctx;
+        bodies = Dict{Any, Union{_ShapeMismatch, Nothing}}()
+    )
+    (shape === nothing || isempty(shape)) && return nothing
+    axes = collect(String, shape)
+    declared = Union{Int, Nothing}[size(a) for a in axes]
+    find(e, operand, frame) = nothing
+    function find(e::VarExpr, operand, frame)
+        # A parameter of the definition is what the application binds to it.
+        p = get(frame.params, e.name, nothing)
+        return p === nothing ? nothing : operand ? p.operand : p.whole
+    end
+    function param(v, operand, frame)
+        # Below an operand everything is one.
+        whole = operand ? nothing : find(v, false, frame)
+        set = v isa VarExpr ? _bound_index_set(v.name, frame) : nothing
+        named = set !== nothing && (set in axes || size(set) !== nothing)
+        return _CoverParam(whole, find(v, true, frame), named ? set : nothing)
+    end
+    function find(e::OpExpr, operand, frame)
+        if e.op == "apply_operator"
+            t = _ew_template(ctx, e.name)
+            t === nothing && return nothing
+            params = Dict{String, _CoverParam}()
+            e.bindings === nothing ||
+                foreach(((k, v),) -> params[String(k)] = param(v, operand, frame), pairs(e.bindings))
+            key = (e.name, operand, _cover_key(params))
+            haskey(bodies, key) || (bodies[key] = find(last(t), operand, _CoverFrame(params)))
+            return bodies[key]
+        end
+        if _is_faq_op(e.op)
+            spans = _producer_spans(e, axes, size, frame; cells = initial && !operand)
+            return spans === nothing ? nothing : _compare_spans(spans, declared, initial, operand)
+        end
+        covered = _assembled_extents(e)
+        covered === nothing ||
+            return _compare_spans(Any[(1, n) for n in covered], declared, initial, operand)
+        _is_elementwise_node(e) || return nothing
+        for a in e.args
+            a in frame.clean && continue
+            m = find(a, true, frame)
+            m === nothing || return m
+            a isa OpExpr && push!(frame.clean, a)
+        end
+        return nothing
+    end
+    return find(rhs, false, _CoverFrame())
+end
+
+# The extents of an array written out in place, a `makearray` (esm-spec §4.3.2) or
+# a literal array: it covers `1:n` on each axis. `nothing` for any other node, a
+# scalar literal, and extents that are not known yet.
+function _assembled_extents(e::ASTExpr)
+    e isa OpExpr || return nothing
+    extents = e.op == "makearray" ? _makearray_extents(e) :
+        e.op == "const" ? _literal_extents(e.value) : nothing
+    return extents === nothing || isempty(extents) ? nothing : extents
+end
+
+# The extents of a literal array's nested lists, `nothing` when ragged.
+function _literal_extents(value)
+    value isa AbstractArray || return Int[]
+    ndims(value) == 1 || return collect(Int, size(value))
+    inner = [_literal_extents(item) for item in value]
+    any(ext -> ext === nothing || ext != first(inner), inner) && return nothing
+    return isempty(inner) ? [0] : Int[length(value); first(inner)]
+end
+
+"""
+    _cells_set(value, axes, size) -> ASTExpr
+
+`value`, the whole right-hand side of an initial condition, as an aggregation
+over the cells it covers when it is a literal array, or a `makearray` that is
+shorter than `axes`: it sets those cells (esm-spec §11.4.3), as an aggregation
+over inline intervals does.
+"""
+function _cells_set(value::ASTExpr, axes::Vector{String}, size)
+    covered = _assembled_extents(value)
+    (covered === nothing || length(covered) != length(axes)) && return value
+    # The build reads no whole literal array as an initial condition.
+    value.op == "const" ||
+        any(((n, axis),) -> n < something(size(axis), n), zip(covered, axes)) || return value
+    syms = ["_$(d)_$axis" for (d, axis) in enumerate(axes)]
+    return OpExpr(
+        "faq", ASTExpr[]; output_idx = Any[syms...],
+        ranges = Dict{String, Any}(s => [1, n] for (s, n) in zip(syms, covered)),
+        expr_body = OpExpr("index", ASTExpr[value, (VarExpr(s) for s in syms)...])
+    )
+end
+
+# The positions the `faq` `e` covers on each output axis: `(lo, hi)`,
+# `:repeats` for a singleton output index, `:unknown` for a range without an
+# extent here. `nothing` when `e` is not placed by position.
+function _producer_spans(e::OpExpr, shape::Vector{String}, size, frame; cells::Bool)
+    outs = e.output_idx
+    (outs === nothing || isempty(outs) || _first_repeated_index(outs) !== nothing) && return nothing
+    # A value-invention node's extent is the count of the values it finds.
+    (e.distinct === true || (e.expr_body isa OpExpr && e.expr_body.op == "distinct")) &&
+        return nothing
+    sets = _producer_index_sets(e)
+    if sets !== nothing
+        sets = String[_bound_index_set(s, frame) for s in sets]
+        allunique(sets) && (allunique(shape) || issubset(sets, shape)) && return nothing
+    end
+    return Any[_output_span(e, s, size, frame; cells) for s in outs]
+end
+
+# An index set a definition's parameter names is the one bound to it.
+function _bound_index_set(set::String, frame::_CoverFrame)
+    p = get(frame.params, set, nothing)
+    return p === nothing || p.set === nothing ? set : p.set
+end
+
+# A stepped range has one element per value, numbered `1:n` (esm-spec §4.3.1);
+# with `cells`, the whole right-hand side of an initial condition, it sets the
+# cells its values name.
+function _output_span(e::OpExpr, sym, size, frame; cells::Bool)
+    _is_singleton_index(sym) && return :repeats
+    r = (sym isa AbstractString && e.ranges !== nothing) ? get(e.ranges, String(sym), nothing) : nothing
+    if r isa IndexSetRef
+        n = isempty(r.of) ? size(_bound_index_set(String(r.from), frame)) : nothing
+        return n === nothing ? :unknown : (1, n)
+    end
+    (r isa AbstractVector && _is_const_int_range(r)) || return :unknown
+    length(r) == 2 && return (Int(r[1]), Int(r[2]))
+    (length(r) == 3 && r[2] != 0) || return :unknown
+    r[2] == 1 && return (Int(r[1]), Int(r[3]))
+    values = Int(r[1]):Int(r[2]):Int(r[3])
+    return cells && !isempty(values) ? extrema(values) : (1, length(values))
+end
+
+function _compare_spans(spans, declared, initial::Bool, operand::Bool)
+    function differs(span, want)
+        (span isa Tuple && want !== nothing) || return false
+        lo, hi = span
+        extent = max(hi - lo + 1, 0)
+        operand && return extent != want && extent != 1
+        return initial ? extent > 0 && (lo < 1 || hi > want) : extent != want
+    end
+    fits = length(spans) == length(declared) || (operand && length(spans) < length(declared))
+    fits && !any(((s, w),) -> differs(s, w), zip(spans, declared)) && return nothing
+    (any(isnothing, declared) || :unknown in spans) && return nothing
+    return _ShapeMismatch(
+        Int[declared...], Tuple{Int, Int}[s === :repeats ? (1, 1) : s for s in spans]
+    )
+end
+
+# The first symbol an `output_idx` names twice, or `nothing` (`1` is a singleton
+# axis, not a symbol).
+function _first_repeated_index(outs)
+    seen = Set{String}()
+    for s in outs
+        s isa AbstractString || continue
+        s in seen && return String(s)
+        push!(seen, String(s))
+    end
+    return nothing
+end
+
+_repeated_index_text(outs, sym) =
+    "output_idx [$(join(outs, ", "))] names the symbol '$sym' more than once; a symbol names " *
+    "one loop, so each output axis needs its own (esm-spec §4.3.1)"
+
+# The first `output_idx` in `e` that names a symbol twice, with that symbol.
+function _repeated_output_index(e::ASTExpr)
+    found = nothing
+    foreach_subexpr_once(e) do x
+        found === nothing && x isa OpExpr && x.output_idx !== nothing || return nothing
+        s = _first_repeated_index(x.output_idx)
+        s === nothing || (found = (x.output_idx, s))
+        nothing
+    end
+    return found
+end
+
+"""
+    _shape_cover_refusal(flat::FlattenedSystem) -> Union{FlattenRefusal, Nothing}
+
+The refusal of an `output_idx` that names a symbol twice
+(`repeated_output_index`, esm-spec §4.3.1), or of a definition, a `D(u)`
+right-hand side or a solved initial condition that does not cover the
+declared shape (`array_shape_mismatch`, §6.3, §11.4.3).
+"""
+function _shape_cover_refusal(flat::FlattenedSystem)
+    function repeated(site, e)
+        found = _repeated_output_index(e)
+        found === nothing && return nothing
+        code = ERROR_CODES.REPEATED_OUTPUT_INDEX
+        return FlattenRefusal(code, "[$code] $(site()): $(_repeated_index_text(found...))")
+    end
+    ctx = _ElementwiseContext(isempty(flat.template_registry) ? nothing : flat.template_registry)
+    for eqs in (flat.equations, flat.initialization_equations), eq in eqs, e in (eq.lhs, eq.rhs)
+        r = repeated(() -> "the equation of $(_ic_text(eq.lhs))", e)
+        r === nothing || return r
+    end
+    for (name, e) in flat.field_ics
+        r = repeated(() -> "the initial condition of $name", e)
+        r === nothing || return r
+    end
+    for name in keys(flat.template_registry)
+        t = _ew_template(ctx, name)
+        r = t === nothing ? nothing : repeated(() -> "the definition `$name`", last(t))
+        r === nothing || return r
+    end
+    sizes = _index_set_sizes(flat.index_sets)
+    size(s) = get(sizes, s, nothing)
+    function short(name, e, initial)
+        v = get(flat.state_variables, name, get(flat.observed_variables, name, nothing))
+        shape = v === nothing ? nothing : v.shape
+        m = _shape_cover_mismatch(e, shape, initial, size, ctx)
+        m === nothing && return nothing
+        code = ERROR_CODES.ARRAY_SHAPE_MISMATCH
+        return FlattenRefusal(code, "[$code] $(_shape_mismatch_text(m, name, shape, initial))")
+    end
+    for eq in flat.equations
+        name = _equation_target(eq.lhs)
+        r = name === nothing ? nothing : short(name, eq.rhs, false)
+        r === nothing || return r
+    end
+    for (name, e) in flat.field_ics
+        r = short(name, e, true)
+        r === nothing || return r
+    end
+    # An equation of the initialization system in solved form gives its unknown's
+    # starting value too.
+    for eq in flat.initialization_equations
+        left = _ic_lhs_variable(eq.lhs)
+        name = left === nothing ? _ic_lhs_variable(eq.rhs) : left
+        name === nothing && continue
+        r = short(name, left === nothing ? eq.lhs : eq.rhs, true)
+        r === nothing || return r
+    end
+    return nothing
+end
+
+"""
+    _place_initial_value(e, name, shape, sizes) -> ASTExpr
+
+The value of an initial condition of `name` with its aggregations in `name`'s
+frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index sets name, and
+repeated along the others and along singletons, as in an equation's right-hand
+side. An array written out in place becomes an aggregation over the cells it sets
+([`_cells_set`](@ref)); `sizes` holds the index-set sizes. Done at flatten, so
+that every reader of the system sees one box per axis.
+"""
+function _place_initial_value(e::ASTExpr, name, shape, sizes)
+    (shape === nothing || isempty(shape)) && return e
+    axes = collect(String, shape)
+    return _place_named_producers(
+        _cells_set(e, axes, s -> get(sizes, s, nothing)), String(name), axes
+    )
+end
+
+# An equation of the initialization system in solved form (`ic(u) ~ e`, `e`
+# reading starting values), with `e` in `u`'s frame too.
+function _place_solved_form(eq::Equation, role, shape_of, sizes)
+    role.target === nothing && return eq
+    flipped = _ic_lhs_variable(eq.lhs) != role.target
+    value = flipped ? eq.lhs : eq.rhs
+    placed = _place_initial_value(value, role.target, shape_of(role.target), sizes)
+    placed === value && return eq
+    return flipped ? Equation(placed, eq.rhs; _comment = eq._comment) :
+        Equation(eq.lhs, placed; _comment = eq._comment)
+end
+
+# The `validate` check of the same rule, for one component's equations. A
+# template reference is opaque here and an axis without a load-time extent is
+# skipped; flatten checks both.
+function _check_declared_shape_cover!(
+        errors::Vector{StructuralError}, file::EsmFile, model::Model, path::String
+    )
+    size(s) = _load_time_extent(file, s)
+    for (i, eq) in enumerate(model.equations)
+        role = _ic_role(eq)
+        initial = role.kind !== :dynamics
+        name = initial ? role.target : _equation_target(eq.lhs)
+        var = name === nothing ? nothing : get(model.variables, name, nothing)
+        var === nothing && continue
+        rhs = initial ? role.oriented.rhs : eq.rhs
+        m = _shape_cover_mismatch(rhs, var.shape, initial, size, nothing)
+        m === nothing && continue
+        _report!(
+            errors, ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+            _pointer(path, "equations", i, rhs === eq.rhs ? "rhs" : "lhs"),
+            _shape_mismatch_text(m, "$(_component_scope(path)).$name", var.shape, initial),
+            _shape_mismatch_details(m, name, var.shape)
+        )
+    end
+    return errors
+end

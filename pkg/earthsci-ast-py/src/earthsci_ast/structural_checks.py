@@ -61,6 +61,7 @@ from .classification import (
     _variables,
     algebraic_unknowns,
     declared_system_kind,
+    ic_target,
     inline_array_shape_fault,
     is_initial_condition,
     load_time_extent,
@@ -79,6 +80,7 @@ from .error_handling import (
     RAGGED_VALUES_NOT_GATHERED,
     RECURRENCE_GROUP_AXIS_MISMATCH,
     REFERENCE_MENTIONS_TIME_MESSAGE,
+    REPEATED_OUTPUT_INDEX,
     ErrorCode,
 )
 from .index_alignment import (
@@ -89,6 +91,7 @@ from .index_alignment import (
 from .esm_types import ExprNode
 from .expr_walk import iter_children, iter_free_names, lift_loops, lift_stencils, loop_symbols
 from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
+from .shape_cover import INITIAL, WHOLE, first_repeated, mismatch, repeated_message
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
 # ``earthsci_ast.parse.SchemaValidationError``, can be imported without
@@ -823,6 +826,18 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                         )
             for agg in _iter_aggregate_nodes(expr, set() if template_sites is not None else None):
                 ranges = agg.get("ranges") or {}
+
+                # --- repeated_output_index: a symbol names one loop (§4.3.1).
+                outputs = agg.get("output_idx")
+                outputs = outputs if isinstance(outputs, list) else []
+                repeated = first_repeated(outputs)
+                if repeated is not None:
+                    emit(
+                        REPEATED_OUTPUT_INDEX,
+                        pointer,
+                        repeated_message(outputs, repeated),
+                        {"output_idx": outputs, "symbol": repeated},
+                    )
 
                 # --- undefined_index_set: a {"from": NAME} not in the registry.
                 for spec in (
@@ -1730,6 +1745,43 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
                             "result_shape": list(target_axes),
                             "missing_index_set": axis,
                         },
+                    )
+                )
+
+
+def _check_declared_shape_cover(
+    data: dict[str, Any], extents: dict[str, int], errors: list
+) -> None:
+    """A definition, a ``D(u)`` right-hand side or a solved initial
+    condition covers the unknown's declared shape (``array_shape_mismatch``,
+    :mod:`.shape_cover`). An operator reference is opaque here, and an axis
+    without a load-time extent (``extents``) is skipped; flatten checks both."""
+    for mname, m in (data.get("models") or {}).items():
+        if not isinstance(m, dict):
+            continue
+        variables = m.get("variables") or {}
+        for i, eq in enumerate(m.get("equations") or []):
+            if not isinstance(eq, dict):
+                continue
+            lhs, rhs = eq.get("lhs"), eq.get("rhs")
+            if (name := ic_target(lhs)) is not None:
+                value, side, target = rhs, "rhs", INITIAL
+            elif (name := ic_target(rhs)) is not None:
+                value, side, target = lhs, "lhs", INITIAL
+            else:
+                side, target = "rhs", WHOLE
+                if isinstance(lhs, dict) and lhs.get("op") == "D" and lhs.get("args"):
+                    lhs = lhs["args"][0]
+                name, value = lhs, rhs
+            var = variables.get(name) if isinstance(name, str) else None
+            shape = var.get("shape") if isinstance(var, dict) else None
+            found = mismatch(value, shape, target, extents)
+            if found is not None:
+                errors.append(
+                    (
+                        _pointer(f"models/{pointer_token(mname)}/equations[{i}]/{side}"),
+                        found.message(resolve_in_component(mname, m, name), shape, target),
+                        found.details(name, shape),
                     )
                 )
 
@@ -4579,6 +4631,7 @@ def _validate_structural(
 
         extent_bound_index_sets = _extent_bound(data)
     extents = _load_time_extents(data, extent_bound_index_sets)
+    collect("array_shape_mismatch", lambda sub: _check_declared_shape_cover(data, extents, sub))
     collect("inline_test_semantics", lambda sub: _check_inline_tests(data, sub, extents))
     # Three statically-decidable aggregate defects (join_key_invalid_type,
     # relational_node_in_continuous, undefined_index_set). Each finding carries

@@ -176,6 +176,36 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
         "observed_expression_aligned"
     ),
     tier_doc!(
+        "declared_shape_cover",
+        "definition_covers",
+        "conformance/declared_shape_cover/fixtures/definition_covers.esm",
+        "DefinitionCovers"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "tendency_covers",
+        "conformance/declared_shape_cover/fixtures/tendency_covers.esm",
+        "TendencyCovers"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_covers",
+        "conformance/declared_shape_cover/fixtures/initial_condition_covers.esm",
+        "InitialConditionCovers"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_some_cells",
+        "conformance/declared_shape_cover/fixtures/initial_condition_some_cells.esm",
+        "InitialConditionSomeCells"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_solved",
+        "conformance/declared_shape_cover/fixtures/initial_condition_solved.esm",
+        "InitialConditionSolved"
+    ),
+    tier_doc!(
         "scalar_operator_semantics",
         "scalar_operator_semantics",
         "conformance/scalar_operator_semantics/fixtures/scalar_operator_semantics.esm",
