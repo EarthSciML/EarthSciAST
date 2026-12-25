@@ -51,6 +51,7 @@ from .flatten import (
     _integrated_state_names,
     flatten,
     infer_variable_shapes,
+    normalize_indexed_definitions,
 )
 from .index_alignment import (
     align_expression,
@@ -3203,6 +3204,7 @@ def _build_numpy_rhs(
     cadence boundary. They use ordinary array gathers even within a segment.
     Other supplied arrays are fixed inputs and use the const-array boundary
     policy."""
+    flat = normalize_indexed_definitions(flat)
     shapes = infer_variable_shapes(flat)
     # Prefer the concrete grid shapes assigned by the pointwise lift (esm-spec
     # §10.5). A lifted species' own operator makearray reads offset cells

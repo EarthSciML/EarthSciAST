@@ -3687,6 +3687,14 @@
       }
     },
     {
+      "name": "error_conflicting_derivative",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorConflictingDerivative"
+      }
+    },
+    {
       "name": "error_data_source_undefined",
       "kind": "constant",
       "tier": "extension",

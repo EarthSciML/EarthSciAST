@@ -12,6 +12,7 @@
  * `shape_cover`.
  */
 
+import { carryTemplateOrigin } from './template-origin.js'
 import { forEachChild, isExprNode } from './expression.js'
 import type { Expr } from './expression.js'
 import { isFloatLit, numericValue } from './numeric-literal.js'
@@ -328,7 +329,7 @@ export function placeInFrame(expr: Expression, axes: readonly string[]): Express
   if (!isElementwiseNode(expr) || expr.args === undefined) return expr
   const args = expr.args.map((arg) => placeInFrame(arg, axes))
   if (args.every((arg, i) => arg === expr.args![i])) return expr
-  return { ...expr, args } as Expression
+  return carryTemplateOrigin(expr, { ...expr, args } as Expression & object)
 }
 
 /**
@@ -390,5 +391,5 @@ function aggregationInFrame(node: Faq, axes: readonly string[]): Expression {
     ranges[sym] = { from: axis }
     return sym
   })
-  return { ...node, output_idx: outputIdx, ranges } as Expression
+  return carryTemplateOrigin(node, { ...node, output_idx: outputIdx, ranges } as Expression & object)
 }

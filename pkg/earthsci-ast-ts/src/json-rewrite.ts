@@ -8,6 +8,7 @@
 
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
 import { isObject } from './object-utils.js'
+import { carryTemplateOrigin } from './template-origin.js'
 
 /** Returned by a {@link rewriteJson} callback to keep a node and rewrite its children. */
 export const JSON_DESCEND: unique symbol = Symbol('json-descend')
@@ -80,7 +81,7 @@ export function rewriteJsonChildren(rw: JsonRewrite, n: unknown, keep?: string):
       if (rv !== v) changed = true
       out[k] = rv
     }
-    return changed ? out : n
+    return changed ? carryTemplateOrigin(n, out) : n
   }
   return n
 }

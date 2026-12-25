@@ -66,7 +66,7 @@ One line of JSON, followed by a newline:
 
 - `equations` holds the flattened equations in order. Each `lhs` and `rhs` is the
   binding's wire serialization of the expression, with every surviving template
-  reference expanded. Both bindings keep references through flatten, so each
+  reference expanded. Rust and Julia keep references through flatten, so each
   test expands first, as the planner does.
 - `field_ics` holds the field initial conditions in order, each its target
   state and its right-hand side, serialized the same way.
@@ -75,12 +75,12 @@ One line of JSON, followed by a newline:
 - The text is canonical: object keys sorted by code point, no whitespace,
   integers as written, and floats through `format_canonical_float`.
 
-Both bindings write these bytes exactly. The tests are:
+Rust and Julia write these bytes exactly. Their tests are:
 
 - Rust: `pkg/earthsci-ast-rs/tests/flatten_wire_conformance.rs`
 - Julia: `pkg/EarthSciAST.jl/test/flatten_wire_conformance_test.jl`
 
-Each test also writes the flattened system out as a document (one model per
+Each of those tests also writes the flattened system out as a document (one model per
 component, each field initial condition as an `ic(x)` equation), reads it back,
 and builds it under both compilers. The read-back system must give the
 original's initial state and right-hand side bit for bit, or be refused where
@@ -94,4 +94,9 @@ bytes. Both the Julia and the Rust binding keep references through flatten and
 check `refs_golden` and `golden`; each expands for the `golden` comparison only
 inside its test (Julia with `expand_flattened_refs`, Rust with a test-local
 expansion), never in flatten or the build. The Python, TypeScript and Go
-bindings do not run these cases yet.
+bindings expand references at load, so they check `golden` directly, as parsed
+JSON values, and write no `refs_golden`:
+
+- Python: `pkg/earthsci-ast-py/tests/test_flatten_wire_conformance.py`
+- TypeScript: `pkg/earthsci-ast-ts/src/flatten-wire-conformance.test.ts`
+- Go: `pkg/earthsci-ast-go/pkg/esm/flatten_wire_conformance_test.go`

@@ -83,6 +83,8 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
+import { bareApplications, carryTemplateOrigin } from './template-origin.js'
+import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 import {
   cellsSet,
@@ -115,12 +117,14 @@ import { expressionNames, printMath } from './document/index.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
 import {
+  INITIALIZATION_COORDINATE_NAMES,
   coupledTopLevelSystems,
   declarationKeyFindings,
   referenceScopeIndex,
   systemImplicitNames,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
+import { conflictingDerivativeSpecies } from './validate/coupling-checks.js'
 import { validateReactionReferenceIntegrity } from './validate/reaction-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
 import type { StructuralError } from './validate/types.js'
@@ -643,11 +647,16 @@ function isNumberExpr(e: unknown): boolean {
 }
 
 /** Pre-order walk over every node of an expression tree. */
-function walkNodes(expr: Expression | undefined, visit: (node: ExpressionNode) => void): void {
-  if (!isNode(expr)) return
+function walkNodes(
+  expr: Expression | undefined,
+  visit: (node: ExpressionNode) => void,
+  seen = new Set<ExpressionNode>(),
+): void {
+  if (!isNode(expr) || seen.has(expr)) return
+  seen.add(expr)
   visit(expr)
   mapChildren(expr, (child) => {
-    walkNodes(child as Expression, visit)
+    walkNodes(child as Expression, visit, seen)
     return child
   })
 }
@@ -792,6 +801,8 @@ function namespaceBound(
   locals: ReadonlySet<string> | undefined,
   bound: ReadonlySet<string>,
   renames: Record<string, string> | undefined,
+  scopes = new Map<string, Map<ExpressionNode, ExpressionNode>>(),
+  scope = bound.size ? JSON.stringify([...bound].sort()) : '[]',
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
@@ -807,6 +818,10 @@ function namespaceBound(
   }
 
   if (isNode(expr)) {
+    let memo = scopes.get(scope)
+    if (!memo) scopes.set(scope, (memo = new Map()))
+    const known = memo.get(expr)
+    if (known) return known
     // A node's loop symbols — its `output_idx` entries, `ranges` keys and an
     // `integral`'s `var`, whatever its `op` — are local to its children and
     // must not be namespaced. They are binder NAMES, not child expressions, so
@@ -819,6 +834,7 @@ function namespaceBound(
       for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
     }
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
+    const childScope = childBound === bound ? scope : JSON.stringify([...childBound].sort())
     let out = mapChildren(expr, (child) =>
       namespaceBound(
         child as Expression,
@@ -828,6 +844,8 @@ function namespaceBound(
         locals,
         childBound,
         renames,
+        scopes,
+        childScope,
       ),
     )
     const join = (expr as { join?: unknown }).join
@@ -839,6 +857,7 @@ function namespaceBound(
         join: namespaceJoin(join, new Set(binderSymbols(expr)), prefix, locals),
       } as ExpressionNode
     }
+    memo.set(expr, out)
     return out
   }
 
@@ -1023,6 +1042,11 @@ function renameNames(expr: Expression, renames: Record<string, string>): Express
   return renameJoinNames(substitute(expr, renames) as Expression, renames)
 }
 
+// A bare expansion is still an expression, even though its value is a string.
+function isNamedTransform(entry: CouplingEntry, transform: unknown): boolean {
+  return typeof transform === 'string' && !bareApplications(entry)?.has('rhs')
+}
+
 // ---------------------------------------------------------------------------
 // Coupling-rule descriptions
 // ---------------------------------------------------------------------------
@@ -1102,12 +1126,12 @@ function describeCoupling(entry: CouplingEntry): string {
     case 'couple':
       return `couple(${(e.systems as string[]).join(' <-> ')})`
     case 'variable_map': {
-      // A non-string transform is an EXPRESSION (esm-spec §8.6/§10.4). It is
+      // An expression transform (esm-spec §8.6/§10.4) is
       // reported by KIND rather than by body: the oracle renders its own typed
       // node's repr there, which no other binding can reproduce, and the tree
       // itself is already visible in `equations` as the target's definition.
       const transform = e.transform
-      const shown = typeof transform === 'string' ? transform : 'expression'
+      const shown = isNamedTransform(entry, transform) ? transform : 'expression'
       let rule = `variable_map(${String(e.from)} -> ${String(e.to)}, transform=${shown})`
       const factor = e.factor
       if (factor !== undefined && factor !== null) {
@@ -1211,7 +1235,7 @@ function checkVariableMapUnits(file: EsmFile, entries: CouplingEntry[]): void {
   for (const entry of entries) {
     if (entry.type !== 'variable_map') continue
     const e = entry as unknown as Record<string, unknown>
-    if (e.transform !== 'identity') continue
+    if (e.transform !== 'identity' || !isNamedTransform(entry, e.transform)) continue
     const src = lookupVariableUnits(file, String(e.from ?? ''))
     const tgt = lookupVariableUnits(file, String(e.to ?? ''))
     if (src === undefined || tgt === undefined || src === '' || tgt === '' || src === tgt) continue
@@ -1297,26 +1321,73 @@ function namespaceLhs(
   } as ExpressionNode
 }
 
+/**
+ * The coordinate names in scope in every equation of the document (esm-spec
+ * §4.9.1): (i) each key of `index_sets` and (ii) each axis a node names.
+ */
+function documentCoordinates(file: EsmFile): ReadonlySet<string> {
+  const names = new Set(Object.keys(file.index_sets ?? {}))
+  const collect = (equations: Equation[] | undefined): void => {
+    for (const eq of equations ?? []) {
+      spatialDimsInExpr(eq.lhs, names)
+      spatialDimsInExpr(eq.rhs, names)
+    }
+  }
+  const model = (m: Model): void => {
+    collect(m.equations)
+    Object.values(modelSubsystems(m)).forEach(model)
+  }
+  const reactions = (rs: ReactionSystem): void => {
+    collect(rs.constraint_equations)
+    Object.values(reactionSubsystems(rs)).forEach(reactions)
+  }
+  for (const m of Object.values(file.models ?? {})) if (!isSubsystemRef(m)) model(m as Model)
+  for (const rs of Object.values(file.reaction_systems ?? {})) {
+    if (!isSubsystemRef(rs)) reactions(rs as ReactionSystem)
+  }
+  return names
+}
+
+/**
+ * Namespace both sides of each equation and append it to `component`. A
+ * coordinate stays as written (esm-spec §4.9.1): a name of `coordinates`, or in
+ * an initialization equation a conventional one, that the component does not
+ * declare.
+ */
 function namespaceEquations(
   equations: Equation[],
   component: ComponentSystem,
   prefix: string,
+  coordinates: ReadonlySet<string>,
   subsystemKeys?: ReadonlySet<string>,
   locals?: ReadonlySet<string>,
 ): void {
-  const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
-    namespaceExpr(expr, prefix, LEAVE_ALONE, subsystemKeys, locals, bound)
+  const undeclared = [...coordinates].filter((name) => locals?.has(name) !== true)
+  const ordinary = new Set([...LEAVE_ALONE, ...undeclared])
+  const initialization = new Set([
+    ...ordinary,
+    ...[...INITIALIZATION_COORDINATE_NAMES].filter((name) => locals?.has(name) !== true),
+  ])
   for (const eq of equations) {
-    const rhs = namespace(eq.rhs)
-    component.equations.push({
-      lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
-      rhs,
-      sourceSystem: prefix,
-      // §4.7.5 steps 1-2: one contribution, authored by this component (a
-      // reaction system's derived ODEs included). `prefix` is the full dotted
-      // path, so it is both the slot owner and the origin.
-      contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
-    })
+    const leaveAlone = isInitializationEquation(eq) ? initialization : ordinary
+    const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
+      namespaceExpr(expr, prefix, leaveAlone, subsystemKeys, locals, bound)
+    // An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
+    // right-hand side too (esm-spec §6.3.1). A name the component declares is
+    // that variable there.
+    const frame = isNode(eq.lhs) && eq.lhs.op === 'faq' ? binderSymbols(eq.lhs) : []
+    const rhs = namespace(eq.rhs, new Set(frame.filter((name) => locals?.has(name) !== true)))
+    component.equations.push(
+      carryTemplateOrigin(eq, {
+        lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
+        rhs,
+        sourceSystem: prefix,
+        // §4.7.5 steps 1-2: one contribution, authored by this component (a
+        // reaction system's derived ODEs included). `prefix` is the full dotted
+        // path, so it is both the slot owner and the origin.
+        contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
+      }),
+    )
   }
 }
 
@@ -1432,7 +1503,7 @@ function flattenedVariableOf(
   if (variable.units !== undefined) out.units = variable.units
   if (variable.default !== undefined) out.default = variable.default
   if (variable.description !== undefined) out.description = variable.description
-  if (variable.shape !== undefined && variable.shape.length > 0) out.shape = [...variable.shape]
+  if (variable.shape !== undefined) out.shape = [...variable.shape]
   if (variable.update !== undefined) {
     out.update =
       updateScope === undefined
@@ -1605,6 +1676,7 @@ function collectModel(
   model: Model,
   fullPrefix: string,
   dataSources: Record<string, DataSource>,
+  coordinates: ReadonlySet<string>,
 ): ComponentSystem {
   const component = newComponent(fullPrefix)
 
@@ -1660,11 +1732,14 @@ function collectModel(
   // An observed unknown's defining relation is an ORDINARY equation with a
   // bare-variable LHS, so it travels through `equations` like any other.
   checkLocalHeadReferences(model, fullPrefix, subKeys)
-  namespaceEquations(model.equations ?? [], component, fullPrefix, subKeys, locals)
+  namespaceEquations(model.equations ?? [], component, fullPrefix, coordinates, subKeys, locals)
   component.loaderFields.push(...dataSourceFields(model.variables ?? {}, fullPrefix, dataSources))
 
   for (const [subName, subModel] of Object.entries(subs)) {
-    mergeComponent(component, collectModel(subModel, `${fullPrefix}.${subName}`, dataSources))
+    mergeComponent(
+      component,
+      collectModel(subModel, `${fullPrefix}.${subName}`, dataSources, coordinates),
+    )
   }
   return component
 }
@@ -1674,6 +1749,7 @@ function collectReactionSystem(
   rs: ReactionSystem,
   fullPrefix: string,
   dataSources: Record<string, DataSource>,
+  coordinates: ReadonlySet<string>,
 ): ComponentSystem {
   const component = newComponent(fullPrefix)
 
@@ -1728,14 +1804,25 @@ function collectReactionSystem(
       lowerReactionsToEquations(rs, (name) => qualifiedReference(name, fullPrefix, rs)),
       component,
       fullPrefix,
+      coordinates,
       undefined,
       locals,
     )
   }
-  namespaceEquations(rs.constraint_equations ?? [], component, fullPrefix, undefined, locals)
+  namespaceEquations(
+    rs.constraint_equations ?? [],
+    component,
+    fullPrefix,
+    coordinates,
+    undefined,
+    locals,
+  )
 
   for (const [subName, subRs] of Object.entries(reactionSubsystems(rs))) {
-    mergeComponent(component, collectReactionSystem(subRs, `${fullPrefix}.${subName}`, dataSources))
+    mergeComponent(
+      component,
+      collectReactionSystem(subRs, `${fullPrefix}.${subName}`, dataSources, coordinates),
+    )
   }
   return component
 }
@@ -1883,10 +1970,10 @@ function retargetPendingEntry(
   }
   if (entry.type === 'variable_map') {
     const out: Record<string, unknown> = { ...e, from: ren(e.from), to: ren(e.to) }
-    if (e.transform !== undefined && typeof e.transform !== 'string') {
+    if (e.transform !== undefined && !isNamedTransform(entry, e.transform)) {
       out.transform = renameNames(e.transform as Expression, renames)
     }
-    return out as unknown as CouplingEntry
+    return carryTemplateOrigin(entry, out) as unknown as CouplingEntry
   }
   return entry
 }
@@ -2602,12 +2689,14 @@ function applyVariableMapExpression(
   if (removed?.ub !== undefined) observed.ub = removed.ub
   targetComp.observed[e.to] = observed
   // The coupling entry authored this definition (§4.7.5 provenance table).
-  targetComp.equations.push({
-    lhs: e.to,
-    rhs: e.transform,
-    sourceSystem: targetComp.name,
-    contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
-  })
+  targetComp.equations.push(
+    carryTemplateOrigin(entry, {
+      lhs: e.to,
+      rhs: e.transform,
+      sourceSystem: targetComp.name,
+      contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
+    }),
+  )
 }
 
 type VariableMapBinding = { source: string; value: Expression }
@@ -2637,7 +2726,7 @@ function applyVariableMap(
   const fromVar = e.from
   const toVar = e.to
   if (fromVar === undefined || toVar === undefined || fromVar === '' || toVar === '') return
-  if (e.transform !== undefined && typeof e.transform !== 'string') {
+  if (e.transform !== undefined && !isNamedTransform(entry, e.transform)) {
     applyVariableMapExpression(components, entry, index, independent)
     return
   }
@@ -2810,14 +2899,15 @@ function collectComponents(file: EsmFile): {
   const sourceSystems: string[] = []
   const dataSources = (file.data_sources ?? {}) as Record<string, DataSource>
 
+  const coordinates = documentCoordinates(file)
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (isSubsystemRef(model)) continue
-    components[name] = collectModel(model as Model, name, dataSources)
+    components[name] = collectModel(model as Model, name, dataSources, coordinates)
     sourceSystems.push(name)
   }
   for (const [name, rs] of Object.entries(file.reaction_systems ?? {})) {
     if (isSubsystemRef(rs)) continue
-    components[name] = collectReactionSystem(rs as ReactionSystem, name, dataSources)
+    components[name] = collectReactionSystem(rs as ReactionSystem, name, dataSources, coordinates)
     sourceSystems.push(name)
   }
   return { components, sourceSystems }
@@ -3309,7 +3399,8 @@ function collectFieldIcs(flat: FlattenedSystem): void {
     const explicit = explicitInitialCondition(eq.lhs, eq.rhs)
     if (explicit !== null) {
       const { target, value } = explicit
-      ics.push({ state: target, expr: placeInitialValue(flat, target, value) })
+      const expr = placeInitialValue(flat, target, value)
+      ics.push(carryTemplateOrigin(eq, { state: target, expr }))
     } else {
       system.push(placeSolvedForm(flat, eq))
     }
@@ -3374,9 +3465,13 @@ function placeForUnknown(value: Expression, name: string, shape: readonly string
  */
 function placeSolvedForm(flat: FlattenedSystem, eq: FlattenedEquation): FlattenedEquation {
   const left = icTarget(eq.lhs)
-  if (left !== null) return { ...eq, rhs: placeInitialValue(flat, left, eq.rhs) }
+  if (left !== null) {
+    return carryTemplateOrigin(eq, { ...eq, rhs: placeInitialValue(flat, left, eq.rhs) })
+  }
   const right = icTarget(eq.rhs)
-  if (right !== null) return { ...eq, lhs: placeInitialValue(flat, right, eq.lhs) }
+  if (right !== null) {
+    return carryTemplateOrigin(eq, { ...eq, lhs: placeInitialValue(flat, right, eq.lhs) })
+  }
   return eq
 }
 
@@ -3797,40 +3892,6 @@ class LiftShapes {
 }
 
 /**
- * `_p0 … _p{n-1}`, with the prefix lengthened by `_` until no name in `exprs`
- * uses one of them.
- */
-function freshLiftLoops(exprs: Expression[], n: number): string[] {
-  const used = new Set<string>()
-  const visit = (e: Expression): void => {
-    if (typeof e === 'string') {
-      used.add(e)
-      return
-    }
-    if (!isNode(e)) return
-    const ranges = (e as { ranges?: unknown }).ranges
-    if (typeof ranges === 'object' && ranges !== null) {
-      for (const k of Object.keys(ranges)) used.add(k)
-    }
-    const outputIdx = (e as { output_idx?: unknown }).output_idx
-    if (Array.isArray(outputIdx)) {
-      for (const s of outputIdx) if (typeof s === 'string') used.add(s)
-    }
-    mapChildren(e, (child) => {
-      visit(child as Expression)
-      return child
-    })
-  }
-  exprs.forEach(visit)
-  let prefix = '_p'
-  for (;;) {
-    const loops = Array.from({ length: n }, (_, d) => `${prefix}${d}`)
-    if (!loops.some((l) => used.has(l))) return loops
-    prefix = `_${prefix}`
-  }
-}
-
-/**
  * How one lifted state's equation is rewritten: the index set of each grid
  * dimension, their sizes, and, for a state reached by an operator `makearray`,
  * the loop symbols read off it (`undefined`: fresh loops).
@@ -4104,7 +4165,7 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
     }
     const plan = plans.get(target)!
     const rank = plan.axes.length
-    const loops = plan.loops ?? freshLiftLoops([eq.lhs, eq.rhs], rank)
+    const loops = plan.loops ?? freshLoops([eq.lhs, eq.rhs], rank)
     const ranges: Record<string, { from: string }> = {}
     for (let d = 0; d < rank; d++) ranges[loops[d]] = { from: plan.axes[d] }
 
@@ -4224,6 +4285,13 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // Preflight: reject an `identity` variable_map bridging different declared
   // units (§4.7.6). Runs over the expanded list so imported edges are checked.
   checkVariableMapUnits(file, couplingEntries)
+  const conflicting = conflictingDerivativeSpecies(file, couplingEntries)
+  if (conflicting.length > 0) {
+    throw new ConflictingDerivativeError(
+      'species with both an explicit derivative equation and a reaction contribution: ' +
+        `${conflicting.join(', ')} (esm-libraries-spec §4.7.5)`,
+    )
+  }
 
   // 1. Collect every component into a per-system bag of variables + equations.
   const { components, sourceSystems } = collectComponents(file)
@@ -4270,6 +4338,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // 8. Bring a scaled ANGLE argument of `sin`/`cos`/`tan` to radians
   //    (esm-spec §4.8.3, issue #409). See `normalizeFlattenedAngleArguments`.
   normalizeFlattenedAngleArguments(flat)
+
+  // 9. Write the elementwise lift (esm-spec §9.6.11) into the equations.
+  liftElementwiseApplications(flat)
 
   return flat
 }

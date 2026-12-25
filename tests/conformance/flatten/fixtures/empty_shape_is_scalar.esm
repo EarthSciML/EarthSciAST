@@ -1,0 +1,85 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "empty_shape_is_scalar",
+    "description": "`y` declares `shape: []`, a declared scalar (esm-spec §4.3.1): its equation is not given the shape of what it reads, so `D(s) ~ y` reads a scalar and `s` is not lifted. `flat` declares `shape: []` and is defined by an application over the array `a`; §9.6.11 never lifts such a variable."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "sq": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "x",
+              "x"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "shape": [
+            "c"
+          ],
+          "default": 1.0
+        },
+        "y": {
+          "type": "unknown",
+          "shape": []
+        },
+        "flat": {
+          "type": "unknown",
+          "shape": []
+        },
+        "s": {
+          "type": "unknown",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "a",
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": "flat",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "sq",
+            "bindings": {
+              "x": "a"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "y"
+        }
+      ]
+    }
+  }
+}
