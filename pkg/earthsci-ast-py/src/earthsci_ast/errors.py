@@ -268,3 +268,21 @@ class DataSourceReaderUnresolvedError(EarthSciAstError, ValueError):
             f"sources to build in `loaders` to leave this one unread "
             f"(esm-spec §8.1.1)"
         )
+
+
+class RangeRestrictionError(SimulationError):
+    """An operator selection, a tile or a lane set that cannot be made (API_SPEC
+    §5.8, "Range-restricted right-hand sides").
+
+    ``code`` is one of the ``range_*`` codes of
+    :mod:`~earthsci_ast.error_handling`, and ``variable`` and ``index_set`` are
+    those the message names, where it names one.
+    """
+
+    def __init__(
+        self, code: str, message: str, *, variable: str | None = None, index_set: str | None = None
+    ) -> None:
+        self.code = code
+        self.variable = variable
+        self.index_set = index_set
+        super().__init__(f"{code}: {message}")
