@@ -2557,16 +2557,18 @@ def _integration_tolerances(
 
 
 def _narrow_states(prob: EsmProblem) -> tuple[list[str], int]:
-    """The integrated states stored in binary32, and the number of all of them."""
+    """The integrated states stored in binary32, and the number of all of them. A
+    state over an empty index set stores nothing and is neither."""
     build = prob.build
     if build is None and prob.segment_seed is not None:
         build = prob.segment_seed.build
     if build is None:
         return [], 0
-    narrow, names = build.narrow_states, build.state_names
+    narrow, slots = build.narrow_states, build.state_layout
     if narrow is None:
-        return [], len(names)
-    return [n for n in names if narrow[build.state_layout[n]].all()], len(names)
+        return [], len(build.state_names)
+    stored = [n for n in build.state_names if narrow[slots[n]].size]
+    return [n for n in stored if narrow[slots[n]].all()], len(stored)
 
 
 def _integrator_precision(prob: EsmProblem) -> IntegratorPrecision:

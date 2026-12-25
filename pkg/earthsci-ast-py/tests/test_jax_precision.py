@@ -721,3 +721,12 @@ def test_the_inline_tests_of_a_fixture_pass(fixture: str) -> None:
     results = run_inline_tests(str(FIXTURES / f"{fixture}.esm"), compiler="jax")
     assert results
     assert [r for r in results if not r.passed] == []
+
+
+def test_a_state_without_cells_has_no_precision() -> None:
+    """A binary64 document with a state over an empty index set integrates to a
+    tolerance that a binary32 state could not reach."""
+    path = CONFORMANCE / "array_expression_forms" / "fixtures" / "empty_index_set.esm"
+    solution = esa.solve(_problem(str(path), (0.0, 2.0)), reltol=1e-12)
+    assert solution.retcode == esa.ReturnCode.Success, solution.message
+    assert solution.precision.state == "Float64"
