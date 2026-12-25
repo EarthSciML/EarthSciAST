@@ -27,6 +27,8 @@ from .flatten import (
 )
 from .index_alignment import axis_sizes, promoted_axes
 from .numpy_interpreter import ragged_factor_scope
+from .precision import binary32_keys, effective_element_types, refuse_inexact_key, round_declared
+from .recurrence_group import stacked_element_types
 from .system_resolution import (
     _algebraically_defined_states,
     _align_named_operands,
@@ -37,7 +39,6 @@ from .system_resolution import (
     _collect_algebraic_substitutions,
     _const_input_boundaries,
     _detect_value_invention_states,
-    _element_types,
     _feed_back_vi_members,
     _fetch_gated_providers,
     _frontdoor_extents_and_members,
@@ -106,7 +107,10 @@ class PreparedSystem:
     var_index_sets: dict[str, str]
     #: Variable -> the index sets of its axes.
     var_axes: dict[str, tuple[str, ...]]
+    #: Variable -> its effective ``element_type``. Empty when all are binary64.
     element_types: dict[str, str]
+    #: The binary32 variables whose value reaches an equality or a join key.
+    narrow_keys: frozenset[str]
     #: Extents and members of the derived index sets.
     derived_extents: dict[str, int]
     vi_members: dict[str, np.ndarray]
@@ -126,6 +130,14 @@ class PreparedSystem:
     ic_time: float
     ic_inputs: dict[str, np.ndarray]
     ic_boundaries: dict[str, Sequence[str]]
+
+    @property
+    def narrow_states(self) -> np.ndarray:
+        """Which elements of the state are stored in binary32."""
+        narrow = np.zeros(self.total_size, dtype=bool)
+        for name in self.state_names:
+            narrow[self.state_layout[name]] = self.element_types.get(name) == "Float32"
+        return narrow
 
     def supplied_initial_values(self) -> Iterator[tuple[int | slice, float | np.ndarray]]:
         """The caller's initial values as ``(position or slice, value)`` pairs."""
@@ -341,9 +353,12 @@ def prepare_system(
             observed_eqs.append((_base, _bare_index_definition_rhs(_base, eq.lhs, eq.rhs, flat)))
         else:
             source_equations.append(eq)
+    # The working precision of each variable (esm-spec §11.3.1).
+    element_types = effective_element_types(flat)
     ordered_observed = _order_observed_equations(
-        observed_eqs, observed_names, _element_types(flat), flat=flat
+        observed_eqs, observed_names, element_types, flat=flat
     )
+    element_types = {**element_types, **stacked_element_types(ordered_observed, element_types)}
     for name, rhs in ordered_observed:
         var = flat.observed_variables.get(name)
         value = rhs.value if isinstance(rhs, ExprNode) and rhs.op == "const" else rhs
@@ -511,9 +526,22 @@ def prepare_system(
     # Declared 1-D index-set axis per variable — the table a §5.5.6 overlap gate
     # resolves its envelope factors through (numpy_interpreter._overlap_env_sym).
     var_index_sets = _var_index_sets(flat)
-    # Declared per-variable working precision (esm-spec §11.3.1): what a
-    # recurrence rounds its carried cell to at every step of the fold.
-    element_types = _element_types(flat)
+    # Data rounds once, where it enters (esm-spec §11.3.1). A key must survive that.
+    aliases = {alias: owners[0] for alias, owners in _bare_owners.items() if len(owners) == 1}
+    narrow_keys = binary32_keys(flat, element_types)
+
+    def round_on_entry(arrays: dict[str, Any], *others: dict[str, Any]) -> None:
+        for values in (arrays, *others):
+            for key in sorted(narrow_keys & values.keys()):
+                refuse_inexact_key(key, values[key])
+            round_declared(values, element_types, aliases)
+
+    for key, definition in ordered_observed:
+        if key in narrow_keys:
+            value = definition.value if getattr(definition, "op", "") == "const" else definition
+            if isinstance(value, (int, float, list)):
+                refuse_inexact_key(key, value)
+    round_on_entry(loader_arrays, param_values)
 
     # Value-invention front-door (RFC §5.3 / §6.1): materialize the
     # derived-index-set extents ONCE here through the relational engine, so a
@@ -590,6 +618,7 @@ def prepare_system(
             axis_valued_input_names.add(_k)
             if _v.ndim and _k not in refreshable_inputs:
                 const_param_names.add(_k)
+        round_on_entry(loader_arrays)
     axis_valued_names = frozenset(axis_valued_input_names)
 
     # esm-spec §10.10: a parameter with neither a default nor a supplied value
@@ -662,6 +691,7 @@ def prepare_system(
     ic_data = dict(loader_arrays)
     if ic_start_samples is not None:
         ic_data.update(ic_start_samples(ic_start_reads(flat, init_steps)))
+        round_on_entry(ic_data)
     return PreparedSystem(
         flat=flat,
         shapes=shapes,
@@ -683,6 +713,7 @@ def prepare_system(
         var_index_sets=var_index_sets,
         var_axes=var_axes,
         element_types=element_types,
+        narrow_keys=narrow_keys,
         derived_extents=derived_extents,
         vi_members=vi_members,
         value_invention_names=vi_var_names,

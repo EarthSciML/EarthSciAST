@@ -54,6 +54,7 @@ from .numpy_interpreter import (
     _resolve_range_spec,
     eval_expr,
 )
+from .precision import effective_element_types
 from .prepared_system import prepare_system, refuse_unset_states
 from .simulation_common import (
     DENSE_OUTPUT_MIN_POINTS,
@@ -65,6 +66,7 @@ from .simulation_common import (
     _retcode_from_scipy,
     solve_ivp,
 )
+from .state_precision import round_states, storing_states
 from .sympy_bridge import SimulationError
 from .system_resolution import (  # noqa: F401
     _algebraically_defined_states,
@@ -81,7 +83,6 @@ from .system_resolution import (  # noqa: F401
     _declared_shape_lookup,
     _detect_value_invention_states,
     _differentiated_lhs_target,
-    _element_types,
     _expr_referenced_names,
     _feed_back_vi_members,
     _fetch_gated_providers,
@@ -735,10 +736,14 @@ class _NumpyRhsBuild:
     # :func:`_var_index_sets`): what a §5.5.6 ``join.overlap`` gate resolves its
     # envelope factors through. Threaded into every EvalContext this build spawns.
     var_index_sets: dict[str, str] = field(default_factory=dict)
-    # Declared per-variable ``element_type`` (see :func:`_element_types`).
+    # Effective per-variable ``element_type`` (see
+    # :func:`~earthsci_ast.precision.effective_element_types`).
     # Threaded into every EvalContext this build spawns. Empty for every document
     # that declares no per-variable precision.
     element_types: dict[str, str] = field(default_factory=dict)
+    # The elements of the state that are stored in binary32. This interpreter
+    # evaluates none: a document that has one is refused before it is built.
+    narrow_states: np.ndarray | None = None
     # Value-invention derived-index-set extents (RFC §6.1), keyed by the producing
     # Did this system declare value-invention producer states (candidate-set
     # membership)? Such a system legitimately has an EMPTY ODE state
@@ -1025,7 +1030,7 @@ def start_of_run_observeds(
     definitions, states = _ic_observed_definitions(flat)
     observed_eqs = [(n, rhs) for n, rhss in definitions.items() if len(rhss) == 1 for rhs in rhss]
     ordered = _order_observed_equations(
-        observed_eqs, set(definitions), _element_types(flat), flat=flat
+        observed_eqs, set(definitions), effective_element_types(flat), flat=flat
     )
     return _buildtime_observed_arrays(
         pairs, ordered, states, param_values, {}, index_sets=flat.index_sets, t0=t0
@@ -2244,13 +2249,14 @@ def _simulate_with_numpy(
             fun=_limit_iters(rhs_function, maxiters),
             t_span=tspan,
             y0=y0,
-            method=method,
+            method=storing_states(method, build.narrow_states),
             rtol=rtol,
             atol=atol,
             dense_output=True,
         )
 
         t_out, y_out = _densify_solution(sol, tspan, saveat=saveat)
+        y_out = round_states(y_out, build.narrow_states)
 
         out_vars = list(build.elem_names)
         if build.ordered_observed and y_out.size:
