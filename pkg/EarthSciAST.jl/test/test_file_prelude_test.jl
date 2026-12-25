@@ -371,6 +371,7 @@ end
     # A struct is a name its file defines; a method on its instances is not.
     @test :UntypedRhs in tu_names && :ConstProvider in tu_names
     @test :rhs ∉ tu_names
+    @test :seeded_dual in dual_names
     @test :rhs_jacobian in dual_names && :rhs_jacobian ∉ tu_names
     @test !any(n -> endswith(String(n), "_LOADED"), union(tu_names, dual_names))
     @test :JSON3 in tu_gives && :Test ∉ tu_gives
