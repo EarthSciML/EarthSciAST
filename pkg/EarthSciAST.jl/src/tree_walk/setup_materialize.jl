@@ -357,7 +357,7 @@ end
 # e.g. the regridded `elev_xy`) and the scalar-parameter scope (its Real entries —
 # the grid spacing `dx`/`dy`, offsets, …) the build-time cell pipeline reads.
 function _setup_env_split(env::AbstractDict)
-    ca = Dict{String, AbstractArray{Float64}}()
+    ca = Dict{String, Any}()
     params = Dict{String, Float64}()
     for (k, v) in env
         ks = String(k)

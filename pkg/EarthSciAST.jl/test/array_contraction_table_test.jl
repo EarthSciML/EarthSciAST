@@ -13,9 +13,8 @@
 # off and expands every cell, and none of them reaches the per-cell build.
 
 using Test
-using ForwardDiff
 using JSON3
-include("testutils.jl")
+include("dual_helpers.jl")
 
 const _ACT = EarthSciAST
 const _ACT_REPO = normpath(joinpath(@__DIR__, "..", "..", ".."))

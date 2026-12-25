@@ -78,8 +78,10 @@ _ResolveCtx(
 _is_symbolic(rc::_ResolveCtx) = rc.nest_loops || !isempty(rc.bound)
 
 # Read-only sentinel — see the `_EMPTY_*` invariant block next to
-# `_EMPTY_DERIVED_EXTENTS`.
-const _EMPTY_CONST_ARRAYS = Dict{String, AbstractArray{Float64}}()
+# `_EMPTY_DERIVED_EXTENTS`. Every registry of const arrays the compile pipeline
+# resolves against has this one type, so the pipeline is compiled once and not
+# once per registry type.
+const _EMPTY_CONST_ARRAYS = Dict{String, Any}()
 
 # Empty scalar-parameter scope for a build-time cellwise evaluation with no
 # parameters bound (the common case). Shared so `_eval_cellwise` /

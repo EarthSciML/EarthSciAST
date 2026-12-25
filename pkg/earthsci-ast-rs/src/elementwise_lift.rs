@@ -108,6 +108,9 @@ impl CellMap {
 
 type CellwiseMap = Rc<CellMap>;
 
+/// What identifies a cellwise variant: the arguments of [`EwContext::cellwise`].
+type Variant = (String, Vec<String>, bool, usize);
+
 /// The index sets of each array an expression computes, in the order the
 /// array has them.
 type Spans = indexmap::IndexSet<Vec<String>>;
@@ -123,7 +126,7 @@ pub(crate) struct EwContext<'r> {
     bodies: HashMap<String, Option<ParamsBody>>,
     roles: HashMap<String, Rc<EwRoles>>,
     names: HashMap<String, Rc<HashSet<String>>>,
-    cellwise: HashMap<(String, Vec<String>, bool, usize), (String, CellwiseMap)>,
+    cellwise: HashMap<Variant, (String, CellwiseMap)>,
     body_axes: HashMap<(String, bool), Rc<Spans>>,
     body_extents: HashMap<String, Rc<Extents>>,
     /// The anonymous array each body binds to a parameter read as a value, and,
@@ -2392,7 +2395,7 @@ mod tests {
         let (axes, loops) = (vec!["c".to_string()], vec!["_p0".to_string()]);
         let mut reg = IndexMap::new();
         let mut ctx = EwContext::new(&mut reg);
-        let mut l = Lift::new(&mut ctx, &axes, &loops, &shapes, "x");
+        let mut l = Lift::new(&mut ctx, &axes, &loops, &shapes, &|_| None, "x");
         let body = intern_tree(&l.at_cell(&e, &BTreeSet::new(), true).expect("lift"));
         let Expr::Operator(n) = &body else { panic!() };
         let (Expr::Operator(a), Expr::Operator(b)) = (&n.args[0], &n.args[1]) else {

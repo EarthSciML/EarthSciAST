@@ -203,7 +203,7 @@ end
 function _build_discrete_materializer!(
         mut::DiscreteMaterializer,
         discrete_vars::Set{String}, discrete_defs::Dict{String, ASTExpr}, resolved_obs::Dict{String, ASTExpr},
-        cs::_CompileScope, p::Union{Nothing, NamedTuple}, n_states::Int
+        cs::_CompileScope, @nospecialize(p::Union{Nothing, NamedTuple}), n_states::Int
     )
     isempty(discrete_vars) && return nothing
     # Resolve scalar observeds before finding dependencies. This includes
