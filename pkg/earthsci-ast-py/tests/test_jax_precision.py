@@ -300,6 +300,31 @@ def test_derived_programs_compute_in_the_declared_types() -> None:
     _agree(values[N:], [u.sum()])
 
 
+def test_the_starting_state_and_the_reads_of_a_binary32_document() -> None:
+    initial = esa.initial_state(_problem(_reacting(), u0={"M.u": 0.7}))
+    np.testing.assert_array_equal(initial, np.full(N, np.float32(0.7)))
+    found, wanted = (
+        esa.element_reads(esa.rhs_program(_problem(_reacting(kind)))) for kind in ("Float32", None)
+    )
+    assert found.reads == wanted.reads
+
+
+def test_a_kernel_that_assigns_a_value_of_another_type_is_refused() -> None:
+    """Two states of different types, and a map that writes one from the other."""
+    variables = {
+        "a": _unknown(default=1.0, element_type="Float32"),
+        "b": _unknown(default=1.0),
+    }
+    problem = _problem(_document(variables, [(_d("a"), "a"), (_d("b"), "b")], None))
+    spec = {"name": "copy", "outputs": [{"assign": "M.a", "from": "M.b"}]}
+    with pytest.raises(PrecisionError, match="mixed_element_type.*M.a.*M.b"):
+        esa.compile_kernels(problem, [spec])
+    spec["outputs"][0]["from"] = _op("<", "M.b", 0.5)
+    kernel = esa.compile_kernels(problem, [spec])["copy"]
+    found = kernel([0.1, 0.1], [], [], 0.0, 0.1, kernel.source.default_forcing)
+    assert found.tolist() == [1.0, 0.1]
+
+
 # --------------------------------------------------------------------------- #
 # Documents with both precisions
 # --------------------------------------------------------------------------- #
