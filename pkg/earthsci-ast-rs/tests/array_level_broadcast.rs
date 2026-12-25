@@ -753,7 +753,8 @@ fn results_over_four(
         "models": {"M": {
             "operators": operators,
             "variables": {"u": unknown(json!(0.5)), "h": {"type": "unknown", "units": "1", "shape": ["i"]},
-                "s": {"type": "unknown", "units": "1"}, "g": {"type": "parameter", "units": "1", "default": 1.0}},
+                "s": {"type": "unknown", "units": "1"}, "g": {"type": "parameter", "units": "1", "default": 1.0},
+                "p": {"type": "parameter", "units": "1", "shape": ["i"], "default": 2.0}},
             "equations": equations,
             "tests": [{"id": "t", "time_span": {"start": 0, "end": 1}, "tolerance": {"rel": 1e-9},
                 "assertions": [{"variable": "u[4]", "time": 0.0, "expected": expected}]}]
@@ -789,10 +790,20 @@ fn results_over_four(
 #[test]
 fn a_literal_argument_read_as_a_value_is_refused_in_every_position() {
     use serde_json::json;
-    let operators = json!({"twice": {"params": ["x"], "body": {"op": "*", "args": [2, "x"]}}});
-    for value in [json!([7]), json!([1, 2, 3, 4])] {
-        let literal = json!({"op": "const", "args": [], "value": value});
-        let applied = json!({"op": "apply_operator", "args": [], "name": "twice", "bindings": {"x": literal}});
+    let literal = |value: serde_json::Value| json!({"op": "const", "args": [], "value": value});
+    let apply = |name: &str, bindings: serde_json::Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": bindings});
+    let operators = json!({
+        "twice": {"params": ["x"], "body": {"op": "*", "args": [2, "x"]}},
+        "profile": {"params": [], "body": literal(json!([1, 2, 3, 4]))},
+        "inner": {"params": [], "body": apply("twice", json!({"x": literal(json!([1, 2, 3, 4]))}))}
+    });
+    for applied in [
+        apply("twice", json!({"x": literal(json!([7]))})),
+        apply("twice", json!({"x": literal(json!([1, 2, 3, 4]))})),
+        // What a definition computes is an argument like any other.
+        apply("twice", json!({"x": apply("profile", json!({}))})),
+        apply("inner", json!({})),
+    ] {
         let of = |op: &str, v: &str| json!({"op": op, "args": [v]});
         for equation in [
             json!({"lhs": "h", "rhs": applied}),
@@ -824,6 +835,39 @@ fn an_initial_condition_chooses_between_a_literal_and_a_number() {
             json!({"lhs": {"op": "ic", "args": ["u"]}, "rhs": {"op": "*", "args": [2, chosen]}});
         for (compiler, passed, message) in results_over_four(json!({}), equation, expected) {
             assert!(passed, "{compiler}: {message}");
+        }
+    }
+}
+
+/// Beside an elementwise application, or in its definition's body, an array
+/// without named axes still needs the result's extents or one element (esm-spec
+/// §4.3.4 rule 2).
+#[test]
+fn a_short_operand_of_an_elementwise_application_is_refused() {
+    use serde_json::json;
+    let short = json!({"op": "const", "args": [], "value": [1, 2, 3]});
+    let apply = |name: &str| json!({"op": "apply_operator", "args": [], "name": name, "bindings": {"x": "p"}});
+    let operators = json!({
+        "twice": {"params": ["x"], "body": {"op": "*", "args": [2, "x"]}},
+        "scaled": {"params": ["x"], "body": {"op": "*", "args": ["x", short]}}
+    });
+    for rhs in [
+        json!({"op": "+", "args": [apply("twice"), short]}),
+        apply("scaled"),
+    ] {
+        for equation in [
+            json!({"lhs": "h", "rhs": rhs}),
+            json!({"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs}),
+            json!({"lhs": {"op": "ic", "args": ["u"]}, "rhs": rhs}),
+        ] {
+            for (compiler, _, message) in
+                results_over_four(operators.clone(), equation.clone(), 0.0)
+            {
+                assert!(
+                    message.contains("array_shape_mismatch"),
+                    "{compiler}: {equation}: {message}"
+                );
+            }
         }
     }
 }

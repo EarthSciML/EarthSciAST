@@ -546,11 +546,7 @@ fn repeated_operand(
     let Expr::Operator(node) = operand else {
         return None;
     };
-    let extents = if crate::faq::is_faq_op(&node.op) {
-        interval_extents(node, axes, set_size)?
-    } else {
-        assembled_extents(node)?.into_iter().map(Some).collect()
-    };
+    let extents = unnamed_extents(node, axes, set_size)?;
     let fits = |(n, axis): (&Option<i64>, &String)| {
         n.is_none_or(|n| n == 1 || set_size(axis).is_none_or(|m| m == n))
     };
@@ -562,23 +558,44 @@ fn repeated_operand(
     (through_index || !full).then(|| repeated(operand, &extents, axes))
 }
 
+/// The extents of an array that names no axes and is computed by `node` itself:
+/// a literal, a `reshape` or `makearray` result, or an aggregation placed by
+/// position ([`interval_extents`]). `None` for anything else.
+pub(crate) fn unnamed_extents(
+    node: &ExpressionNode,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<Vec<Option<i64>>> {
+    if crate::faq::is_faq_op(&node.op) {
+        return interval_extents(node, axes, set_size);
+    }
+    Some(assembled_extents(node)?.into_iter().map(Some).collect())
+}
+
+/// `array`, of the extents `extents`, read by position at `at`, the positions
+/// along the leading axes: at element 1 on an axis it has one element on, and
+/// without a subscript for a trailing axis it leaves out (esm-spec §4.3.4 rule
+/// 2).
+pub(crate) fn read_by_position(array: &Expr, extents: &[Option<i64>], at: &[String]) -> Expr {
+    let mut args = vec![array.clone()];
+    args.extend(extents.iter().zip(at).map(|(n, sym)| match n {
+        Some(1) => Expr::Integer(1),
+        _ => Expr::Variable(sym.clone()),
+    }));
+    Expr::operator(ExpressionNode {
+        op: "index".into(),
+        args,
+        ..Default::default()
+    })
+}
+
 /// `array`, of the extents `extents`, as an aggregation over `axes` that reads
-/// it by position: at element 1 on an axis it has one element on, and without a
-/// subscript for a trailing axis it leaves out (esm-spec §4.3.4 rule 2).
+/// it by position ([`read_by_position`]).
 fn repeated(array: &Expr, extents: &[Option<i64>], axes: &[String]) -> Expr {
     let syms: Vec<String> = (axes.iter().enumerate())
         .map(|(d, axis)| format!("_{}_{axis}", d + 1))
         .collect();
-    let mut args = vec![array.clone()];
-    args.extend(extents.iter().zip(&syms).map(|(n, sym)| match n {
-        Some(1) => Expr::Integer(1),
-        _ => Expr::Variable(sym.clone()),
-    }));
-    let read = ExpressionNode {
-        op: "index".into(),
-        args,
-        ..Default::default()
-    };
+    let read = read_by_position(array, extents, &syms);
     let sets = axes.iter().map(|axis| RangeSpec::IndexSetRef {
         from: axis.clone(),
         of: None,
@@ -587,7 +604,7 @@ fn repeated(array: &Expr, extents: &[Option<i64>], axes: &[String]) -> Expr {
         op: "faq".into(),
         ranges: Some(syms.iter().cloned().zip(sets).collect()),
         output_idx: Some(syms),
-        expr: Some(Box::new(Expr::operator(read))),
+        expr: Some(Box::new(read)),
         ..Default::default()
     })
 }
