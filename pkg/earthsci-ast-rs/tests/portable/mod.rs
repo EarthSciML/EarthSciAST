@@ -219,6 +219,18 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
     ),
     tier_doc!(
         "declared_shape_cover",
+        "definition_operand_of_definition",
+        "conformance/declared_shape_cover/fixtures/definition_operand_of_definition.esm",
+        "DefinitionOperandOfDefinition"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "definition_operand_chosen",
+        "conformance/declared_shape_cover/fixtures/definition_operand_chosen.esm",
+        "DefinitionOperandChosen"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
         "tendency_operand_repeats",
         "conformance/declared_shape_cover/fixtures/tendency_operand_repeats.esm",
         "TendencyOperandRepeats"
@@ -228,6 +240,18 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
         "tendency_operand_fewer_axes",
         "conformance/declared_shape_cover/fixtures/tendency_operand_fewer_axes.esm",
         "TendencyOperandFewerAxes"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "tendency_operand_of_definition",
+        "conformance/declared_shape_cover/fixtures/tendency_operand_of_definition.esm",
+        "TendencyOperandOfDefinition"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "tendency_operand_chosen",
+        "conformance/declared_shape_cover/fixtures/tendency_operand_chosen.esm",
+        "TendencyOperandChosen"
     ),
     tier_doc!(
         "declared_shape_cover",
@@ -243,6 +267,18 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
     ),
     tier_doc!(
         "declared_shape_cover",
+        "initial_condition_operand_of_definition",
+        "conformance/declared_shape_cover/fixtures/initial_condition_operand_of_definition.esm",
+        "InitialConditionOperandOfDefinition"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_operand_chosen",
+        "conformance/declared_shape_cover/fixtures/initial_condition_operand_chosen.esm",
+        "InitialConditionOperandChosen"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
         "initial_condition_solved_operand_repeats",
         "conformance/declared_shape_cover/fixtures/initial_condition_solved_operand_repeats.esm",
         "InitialConditionSolvedOperandRepeats"
@@ -252,6 +288,18 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
         "initial_condition_solved_operand_fewer_axes",
         "conformance/declared_shape_cover/fixtures/initial_condition_solved_operand_fewer_axes.esm",
         "InitialConditionSolvedOperandFewerAxes"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_solved_operand_of_definition",
+        "conformance/declared_shape_cover/fixtures/initial_condition_solved_operand_of_definition.esm",
+        "InitialConditionSolvedOperandOfDefinition"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "initial_condition_solved_operand_chosen",
+        "conformance/declared_shape_cover/fixtures/initial_condition_solved_operand_chosen.esm",
+        "InitialConditionSolvedOperandChosen"
     ),
     tier_doc!(
         "scalar_operator_semantics",

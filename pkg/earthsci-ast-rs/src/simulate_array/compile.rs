@@ -1367,7 +1367,7 @@ fn resolve_for_compile(
     // Range resolution erases the index-set names a producer's output
     // indices range over, so a producer an equation reads elementwise is put
     // in its target's frame by those names first.
-    place_named_producers(&mut model, shapes)?;
+    place_named_producers(&mut model, shapes, &vi_ops)?;
     let census = OpCensus::of(&model);
     if census.ranges {
         crate::faq::resolve_aggregate_ranges_with_extents(
@@ -1601,7 +1601,14 @@ pub(crate) fn build_instances(
     let sets = index_sets.clone();
     let sets2 = index_sets.clone();
     let extents = extents.clone();
+    let definitions = crate::operator_refs::Instances::new(registry.clone());
     crate::operator_refs::Instances::new(registry)
+        .with_rewrite(move |e| {
+            if let Some(even) = crate::shape_cover::arms_of_one_shape(e, &definitions) {
+                *e = even;
+            }
+            Ok(())
+        })
         .with_rewrite(move |e| {
             crate::join::resolve_expr_joins(e, &sets, &declared_shapes)
                 .map_err(|err| err.to_string())
@@ -6202,7 +6209,11 @@ pub(super) fn inline_region_aggregates(node: &ExpressionNode, loops: &[String]) 
 /// is [`CompileError::UnalignableArrayShape`], as a declared operand is; one
 /// that names an index set twice keeps its own frame. A singleton output index
 /// repeats along the target's axis ([`crate::shape_cover::place_in_frame`]).
-fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), CompileError> {
+fn place_named_producers(
+    model: &mut Model,
+    shapes: &ShapeTable,
+    operators: &Instances,
+) -> Result<(), CompileError> {
     use crate::shape_cover::Literals;
     for eq in &mut model.equations {
         let (target, literals) = match &eq.lhs {
@@ -6218,6 +6229,13 @@ fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), C
         };
         // Extents that do not fit are refused when the document is flattened.
         let size = |_: &str| None;
+        let scalar = |name: &str| shapes.axes(name).is_none();
+        let unnamed = crate::shape_cover::place_unnamed_references(
+            &eq.rhs, axes, &size, &scalar, literals, operators,
+        );
+        if let Some(rhs) = unnamed {
+            eq.rhs = rhs;
+        }
         let placed = crate::shape_cover::place_in_frame(&eq.rhs, axes, &size, literals).map_err(
             |foreign| CompileError::UnalignableArrayShape {
                 operand: format!("faq over [{}]", foreign.sets.join(", ")),

@@ -1683,6 +1683,68 @@
         }
       ],
       "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "definition_literal_argument",
+      "path": "fixtures/definition_literal_argument.esm",
+      "model": "DefinitionLiteralArgument",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition that applies a definition reading its parameter as a value to a literal array, which has no index sets (esm-spec §9.6.11)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "tendency_literal_argument",
+      "path": "fixtures/tendency_literal_argument.esm",
+      "model": "TendencyLiteralArgument",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative that applies a definition reading its parameter as a value to a literal array, which has no index sets (esm-spec §9.6.11)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
     }
   ]
 }

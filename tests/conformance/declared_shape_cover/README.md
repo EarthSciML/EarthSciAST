@@ -43,9 +43,13 @@ In each of the four positions, `*_operand_repeats` has operands with one element
 on a longer axis and `*_operand_fewer_axes` operands that leave the trailing axis
 out (§4.3.4 rule 2), with the value of each cell. Among them is a sum of one-cell
 boxes, `k: [1, 1]` to `k: [3, 3]`, each of which repeats along the axis.
+`*_operand_of_definition` has such operands computed by a definition, and
+`*_operand_chosen` has them as an arm of an `ifelse`, in place and in a
+definition. `*_literal_argument` binds a literal array to a parameter read as a
+value, which is refused (§9.6.11).
 Julia does not evaluate these yet, and Python not an operand that leaves an axis
 out (#1184). The manifest holds the three documents Julia refuses by code, and
-Rust's `portable` tests run all eight.
+Rust's `portable` tests run all sixteen.
 
 `flatten` makes these refusals in every binding. `validate` makes them where the
 extents are known when the document is loaded. The Go and TypeScript bindings,
