@@ -428,10 +428,9 @@ Outputs land in `conformance-results/`:
 All five bindings are REQUIRED, and the comparison step is never skipped for want
 of them. A binding named on `--languages` that produced no `results.json` is
 recorded as a coverage FAILURE against that binding, so the run goes red rather
-than quietly comparing whatever is left; with fewer than two results to compare
-at all the comparator errors out (`need at least 2 language implementations to
-compare`) and writes no analysis, which is likewise red. There has been no
-"at least two succeeded, carry on" clause since the harness audit.
+than quietly comparing whatever is left; with no result to check at all the
+comparator errors out and writes no analysis, which is likewise red. There has
+been no "at least two succeeded, carry on" clause since the harness audit.
 
 By default this re-runs each binding's own test suite before generating that
 binding's conformance outputs, which is what you want on a laptop: one command,
@@ -445,6 +444,26 @@ this job behind all five per-language jobs via `needs:` — skip the duplicate:
 That skips only the suite invocation. Every conformance producer still runs, and
 a producer that fails still fails the run. Do not pass it anywhere the suites
 have not actually been run: it removes a duplicate of the gate, not the gate.
+
+The run is the harness self-tests, then each binding's stages, then the
+comparison of what the bindings wrote. The parts can be run separately, on
+different machines if need be, by collecting the `conformance-results/`
+directories into one before the last step:
+
+```bash
+./scripts/test-conformance.sh --binding-only julia    # one binding's stages, graded
+./scripts/test-conformance.sh --binding-only rust
+./scripts/test-conformance.sh --compare-only julia,rust
+```
+
+`--binding-only` grades every output against its golden or pin, so it is a
+verdict on that binding by itself. `--compare-only` runs the harness self-tests
+and the two gates that compare bindings. The bindings it names MUST have
+outputs; any other binding without them is reported as not run, in the analysis
+(`not_run`) and in the HTML report, and does not fail the run.
+
+`--jobs <n>` runs up to `<n>` of a binding's stages at once. It changes neither
+which stages run nor how they are graded.
 
 Each stage's wall-clock is printed as it finishes, and again as a slowest-first
 table at the end of the run.
@@ -461,10 +480,11 @@ Re-run only the comparison against existing per-language results:
 python3 scripts/compare-conformance-outputs.py \
   --output-dir conformance-results \
   --languages julia typescript python \
+  --manifest conformance-results/corpus_manifest.json \
   --comparison-output analysis.json
 ```
 
-The pass/warn/fail thresholds used by the comparison are defined in `scripts/compare-conformance-outputs.py` — adjust them there if the overall consistency policy changes.
+Any divergence fails. There is no threshold (`scripts/compare-conformance-outputs.py`).
 
 ## 5. Cross-Language Comparison
 
