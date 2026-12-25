@@ -58,8 +58,11 @@ def test_fixtures_agree_with_the_interpreter(
 def test_an_overlap_over_an_axis_no_range_draws_fails(jax) -> None:
     fixture = fixtures_of("static_array_semantics")["static_overlap_unresolved_axis"]
     path = fixture_path("static_array_semantics", fixture)
+    # No derivative reads it, so it fails where its value is asked for.
+    build = esm_problem(path, (0.0, 1.0), compiler="jax").build
+    (name,) = build.static_skip_reasons
     with pytest.raises(Exception, match="E_TREEWALK_JOIN_OVERLAP"):
-        esm_problem(path, (0.0, 1.0), compiler="jax")
+        build.observed_values([name], 0.0, build.y0)
 
 
 # --------------------------------------------------------------------------- #
