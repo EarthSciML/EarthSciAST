@@ -1,0 +1,49 @@
+{
+  "fixture": "static_empty_output_axis",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "total",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "plane_total",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "rows[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "rows[2]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "rows[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "rows[4]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "rows[5]",
+      "actual": 5.0
+    }
+  ]
+}
