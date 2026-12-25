@@ -2563,9 +2563,10 @@ def _narrow_states(prob: EsmProblem) -> tuple[list[str], int]:
         build = prob.segment_seed.build
     if build is None:
         return [], 0
-    narrow = build.narrow_states
-    names = [] if narrow is None else build.state_names
-    return [n for n in names if narrow[build.state_layout[n]].all()], len(build.state_names)
+    narrow, names = build.narrow_states, build.state_names
+    if narrow is None:
+        return [], len(names)
+    return [n for n in names if narrow[build.state_layout[n]].all()], len(names)
 
 
 def _integrator_precision(prob: EsmProblem) -> IntegratorPrecision:

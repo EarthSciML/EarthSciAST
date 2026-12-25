@@ -565,9 +565,11 @@ def prepare_system(
 
     for key, definition in ordered_observed:
         if key in narrow_keys:
-            value = definition.value if getattr(definition, "op", "") == "const" else definition
-            if isinstance(value, (int, float, list)):
-                refuse_inexact_key(key, value)
+            literal: Any = definition
+            if isinstance(definition, ExprNode) and definition.op == "const":
+                literal = definition.value
+            if isinstance(literal, (int, float, list)):
+                refuse_inexact_key(key, literal)
     round_on_entry(loader_arrays, param_values)
 
     # Value-invention front-door (RFC §5.3 / §6.1): materialize the

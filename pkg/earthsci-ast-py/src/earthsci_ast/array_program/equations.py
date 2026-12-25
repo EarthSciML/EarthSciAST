@@ -130,8 +130,8 @@ def _lower_derivative(lowering: Lowering, eq: FlattenedEquation) -> Output | _Sc
     if not isinstance(lhs, ExprNode) or not _derivative_targets(lhs):
         lowering.refuse("its left-hand side is not a derivative")
     # The right-hand side is computed in the precision of the state.
-    (name,) = _derivative_targets(lhs)
-    scope = Scope(element_type=element_type_of(lowering.prepared, name))
+    state = next(iter(_derivative_targets(lhs)), "")
+    scope = Scope(element_type=element_type_of(lowering.prepared, state))
     body = lhs
     if is_aggregate_op(lhs.op):
         scope = _output_scope(lowering, lhs, scope)

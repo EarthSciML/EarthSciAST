@@ -450,12 +450,15 @@ class ArrayProblemBuild:
             _refuse_baked_change(program, old, new)
         inputs = old.refreshable_inputs | self._array_parameter_names()
         for name in sorted({*old.input_arrays, *new.input_arrays} - inputs):
-            before, after = old.input_arrays.get(name), new.input_arrays.get(name)
-            if before is not after and not np.array_equal(before, after, equal_nan=True):
+            if _is_changed(name, old, new):
                 raise _shaped_the_program(f"the array '{name}'")
-        if old.derived_extents != new.derived_extents or any(
-            not np.array_equal(members, new.vi_members.get(name))
-            for name, members in old.vi_members.items()
+        if (
+            old.derived_extents != new.derived_extents
+            or old.vi_members.keys() != new.vi_members.keys()
+            or any(
+                not np.array_equal(members, new.vi_members[name])
+                for name, members in old.vi_members.items()
+            )
         ):
             read = read_by_derived_sets(self._flat)[0]
             changed = [name for name in sorted(read) if _is_changed(name, old, new)]
@@ -469,10 +472,12 @@ def _shaped_the_program(what: str) -> SimulationError:
 
 def _is_changed(name: str, before: PreparedSystem, after: PreparedSystem) -> bool:
     """Whether the parameter ``name`` has another value."""
-    if name in before.input_arrays:
-        old, new = before.input_arrays[name], after.input_arrays[name]
+    old, new = before.input_arrays.get(name), after.input_arrays.get(name)
+    if old is not None and new is not None:
         return old is not new and not np.array_equal(old, new, equal_nan=True)
-    return name in before.param_values and before.param_values[name] != after.param_values[name]
+    if old is not None or new is not None:
+        return True
+    return before.param_values.get(name) != after.param_values.get(name)
 
 
 def _refuse_baked_change(
