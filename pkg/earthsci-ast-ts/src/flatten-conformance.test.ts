@@ -293,10 +293,12 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // implicit replacement (Q-148), unresolved translate endpoints (Q-154),
     // array cover gaps and overlaps (Q-149), and unresolved bound and equation
     // references (esm-spec §4.6, §6.3.2), and an explicit derivative that
-    // conflicts with a reaction (esm-libraries-spec §4.7.5), three composed
-    // derivatives and three composed definitions over different elements (§4.7.1), and a transform that calls a
-    // definition its mounted receiver does not have (esm-spec §10.4).
-    expect(corpus.refusals.length).toBe(39)
+    // conflicts with a reaction (esm-libraries-spec §4.7.5), competing
+    // derivatives across components or separate compositions, three composed
+    // derivatives and three composed definitions over different elements
+    // (§4.7.1), and a transform that calls a definition its mounted receiver
+    // does not have (esm-spec §10.4).
+    expect(corpus.refusals.length).toBe(40)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 

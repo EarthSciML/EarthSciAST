@@ -38,57 +38,25 @@
 //! to one: what the threaded speed gate holds a small problem to (README
 //! "Gates").
 
+#[path = "../support/counting_alloc.rs"]
+mod counting_alloc;
 mod fork_join;
 mod hand_loops;
 #[rustfmt::skip]
 mod pollu_box;
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use earthsci_ast::{CompileError, Compiler, ProblemOptions, Rhs, SimulateError, esm_problem};
 use hand_loops::HandLoop;
 use serde_json::{Map, Value, json};
 
-// ---------------------------------------------------------------------------
-// Counting allocator
-// ---------------------------------------------------------------------------
-
-/// Counts the bytes requested (allocations and reallocations) while
-/// `MEASURING` is set. Frees are not counted: the question is whether a
-/// steady call asks for memory.
-struct CountingAlloc;
-
-static BYTES: AtomicU64 = AtomicU64::new(0);
-static MEASURING: AtomicBool = AtomicBool::new(false);
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if MEASURING.load(Ordering::Relaxed) {
-            BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-        }
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if MEASURING.load(Ordering::Relaxed) {
-            BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
-        }
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static GLOBAL: CountingAlloc = CountingAlloc;
+static GLOBAL: counting_alloc::CountingAlloc = counting_alloc::CountingAlloc;
 
 // ---------------------------------------------------------------------------
 // Timing
@@ -781,16 +749,12 @@ fn measure_one(one: &One) -> Map<String, Value> {
     );
     let steady = median_time(|| rhs.eval_into(&state, 0.0, &mut dy));
     r.insert("steady_rhs_s".into(), json!(steady));
-    BYTES.store(0, Ordering::SeqCst);
-    MEASURING.store(true, Ordering::SeqCst);
-    for _ in 0..ALLOC_CALLS {
-        rhs.eval_into(&state, 0.0, &mut dy);
-    }
-    MEASURING.store(false, Ordering::SeqCst);
-    r.insert(
-        "allocs_per_call".into(),
-        json!(BYTES.load(Ordering::SeqCst) / ALLOC_CALLS),
-    );
+    let bytes = counting_alloc::bytes_requested(|| {
+        for _ in 0..ALLOC_CALLS {
+            rhs.eval_into(&state, 0.0, &mut dy);
+        }
+    });
+    r.insert("allocs_per_call".into(), json!(bytes / ALLOC_CALLS));
     if max_abs_diff(&dy, &native_dy) != 0.0 {
         return failed(
             r,

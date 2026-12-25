@@ -1,0 +1,51 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "TwoComponentsDefineOneUnknown",
+    "description": "Mini holds the equation D(Other.x) ~ 1 and none for its own y; Other holds D(x) ~ 2. Each model has as many equations as unknowns, so validate finds nothing (esm-spec 4.9.4, item 1). No coupling entry adds the two right-hand sides, so flatten MUST refuse the document with conflicting_derivative naming Other.x (esm-libraries-spec 4.7.6.10). Valid per model, refused at FLATTEN, like template_import_lib.esm."
+  },
+  "models": {
+    "Mini": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Other.x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1.0
+        }
+      ]
+    },
+    "Other": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 2.0
+        }
+      ]
+    }
+  }
+}
