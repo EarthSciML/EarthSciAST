@@ -57,7 +57,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",
@@ -84,7 +85,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",
@@ -112,7 +114,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",
@@ -139,7 +142,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",
@@ -165,7 +169,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",
@@ -194,7 +199,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",
@@ -225,7 +231,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",

@@ -978,7 +978,11 @@ MUST NOT evaluate it in place of the expression it was computed from. Export and
 lowering paths that hand the expression to a foreign system (the `mtk` and `sympy`
 compilers) and the XLA-class `xla` compiler are bound by the terms but not by their
 association, as for a scan (§4.3.1), and are held to the tolerance classes of
-CONFORMANCE_SPEC.md §5.38.2 rather than to bit identity. Fixture:
+CONFORMANCE_SPEC.md §5.38.2 rather than to bit identity. The `jax` compiler is
+bound by the terms and by their association: the program it emits performs the
+fold's operations in the fold's order. It is not bound to the bits, because a
+product and a sum in that program may still be contracted into a fused
+multiply-add, so it is held to the same tolerance classes. Fixture:
 `tests/conformance/scalar_operator_semantics/fixtures/nary_fold_order.esm`.
 
 **Deprecated ops (`deprecated_op`, normative).** Two core spellings are redundant
@@ -1254,6 +1258,28 @@ bounds, measured in binary64 steps.
 The Rust XLA CPU backend is exempt from the `^` accuracy bound for subnormal
 operands or correctly rounded subnormal results, since that backend can
 flush subnormals to zero (CONFORMANCE_SPEC.md §5.5.8).
+
+The `jax` compiler (API_SPEC.md §5.8) is exempt from the one-ulp bound, since
+JAX evaluates these functions with approximations of its own. In binary64 on a
+CPU, where the operands and the result are finite and normal, its results are
+instead within these distances of the true value:
+
+| Function | Bound |
+|---|---|
+| `sqrt` | correctly rounded |
+| `atan`, `acosh` | 8 ulps |
+| `^` | 10 ulps, the bound above |
+| `tanh`, `erfc` | 16 ulps |
+| every other function in the list above | 4 ulps |
+
+`log10` is exact at the whole powers of ten that binary64 holds exactly (`10^0`
+to `10^22`), so that `floor(log10(x))` counts digits correctly there. The
+compiler may contract a product and a sum into a fused multiply-add, which
+rounds once where the two operations round twice. A quotient whose exact value
+is a binary64 number comes out as that number. On a CPU it may treat a
+subnormal operand of any operation as a zero of the same sign, and may return a
+zero for a subnormal result. No bound is stated yet for another device.
+
 A cross-binding comparison of these results allows exactly these differences
 (CONFORMANCE_SPEC.md §5.5.8, §5.7.7). Under `"Float32"` the same rules hold in
 binary32 (CONFORMANCE_SPEC.md §5.18.1). Poles, overflow and out-of-domain
@@ -1274,7 +1300,8 @@ special-value requirement. Its symbolic lowering uses Julia's native
 operators, so it may raise a domain error for an expression such as
 `sqrt(-1)`.
 The Rust XLA CPU backend may also treat subnormal `^` operands as signed zeros
-when applying these special-value rules (CONFORMANCE_SPEC.md §5.5.8).
+when applying these special-value rules (CONFORMANCE_SPEC.md §5.5.8), and the
+`jax` compiler on a CPU may do so for the operands of every operation.
 The power-lowering pass may return NaN for a base of `−∞` and a literal
 exponent of the form `n + 1/2` with integer `n`, as specified in
 esm-libraries-spec §2.5.14.

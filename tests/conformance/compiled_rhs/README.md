@@ -1,11 +1,10 @@
 # Compiled Right-Hand-Side Conformance (`compiled_rhs`)
 
-The gate for the two compiled backends (Julia direct StableHLO emission through
-Reactant; Rust XlaBuilder emission through the `xla` crate): a compiled program
-must reproduce the **interpreter** right-hand side `f(u, p, t)` at fixed probe
+The gate for the three compiled backends (Julia direct StableHLO emission through
+Reactant; Rust XlaBuilder emission through the `xla` crate; Python's `jax`
+compiler): a compiled program must reproduce the **interpreter** right-hand side `f(u, p, t)` at fixed probe
 states within a written, per-class tolerance. It is also the cross-binding gate
-for the interpreters themselves, so it runs today, before either compiled lane
-has landed, and grows into the compiled gate as they do.
+for the interpreters themselves.
 
 Design decisions of record (2026-09-12/13) that this tier implements:
 
@@ -14,10 +13,12 @@ Design decisions of record (2026-09-12/13) that this tier implements:
 * A model a compiled path cannot lower completely is a **hard error** in that
   binding, not a fallback. The tier records such a refusal as a **named
   exclusion** in the report, never as a pass and never as a silent skip.
-* Precision-changing fixtures are **excluded** until both emitters lower them,
+* Precision-changing fixtures are **excluded** until the emitters lower them,
   and are listed in the manifest with that reason.
-* Python has no compiled backend in this plan; it participates with its
-  interpreter only.
+* Python's `jax` compiler is compared by tolerance and never bit for bit, so a
+  fixture of the `exact` class is held to `algebraic` there. The rule is
+  CONFORMANCE_SPEC.md §5.38.2, "The tolerance floor of a compiler", and it is
+  written once, as `compiler_atol` in `scripts/conformance_lib.py`.
 
 ## Shape
 
@@ -298,7 +299,7 @@ EARTHSCI_COMPILED_RHS_ADAPTER_JULIA="julia pkg/EarthSciAST.jl/scripts/compiled_r
   "reference_binding": "julia",
   "engines": {
     "interpreter": { "bindings_required": ["julia", "rust", "python"] },
-    "compiled":    { "bindings_required": [], "bindings_optional": ["julia", "rust"] }
+    "compiled":    { "bindings_required": [], "bindings_optional": ["julia", "rust", "python"] }
   },
   "tolerance_classes": {
     "algebraic":      { "rtol": 1e-13, "atol": 1e-300 },
@@ -347,9 +348,8 @@ Field rules:
 * `analytic_rhs` is optional per probe and is an anchor computed **without** any
   binding. Omit it rather than copy a binding's output into it.
 * `compiled_required` lists the bindings whose compiled engine must compile this
-  fixture. Since phase 2 (2026-09-13) every fixture lists both `julia` and
-  `rust`: both compiled engines compile the whole tier, so a refusal from
-  either is a failure. A refusal from a
+  fixture. Every fixture lists `python`, and every one but the two recurrences
+  lists `julia` and `rust` too. A refusal from a
   binding not listed is reported as an exclusion; a refusal from a listed binding
   fails the gate.
 * Tolerance semantics: a value passes when `|got - want| <= atol + rtol * |want|`.
@@ -454,7 +454,7 @@ Hooks per binding (compiled engine):
 |---|---|---|
 | Julia | `EarthSciASTReactantExt.direct_rhs` → `Reactant.@compile` (direct StableHLO emission, `pkg/EarthSciAST.jl/ext/reactant_direct/`) | the same `compiled_rhs_adapter.jl`, under its own `scripts/compiled_rhs_reactant_env`; `EARTHSCI_JULIA_XLA_DEVICE=cpu|gpu` (default `cpu`) picks the XLA client |
 | Rust | the XlaBuilder emitter over the tape (`pkg/earthsci-ast-rs/src/simulate_array/tape/xla_emit.rs`, runtime `src/xla_runtime.rs`) | the same `earthsci-compiled-rhs-adapter-rust`, built with `--features conformance-adapters,xla` and `XLA_EXTENSION_DIR` set. `EARTHSCI_XLA_PLATFORM=gpu` runs the same adapter on a CUDA device instead of the CPU — the emitter is platform-independent, so the tier's outcomes and tolerance classes are expected to be identical; `EARTHSCI_XLA_GPU_MEMORY_FRACTION` (default 0.75) and `EARTHSCI_XLA_GPU_PREALLOCATE=1` tune the device allocator. A GPU run additionally needs the `cuda12` extension and the CUDA libraries it hard-links: `pkg/earthsci-ast-rs/README.md` and `scripts/setup-xla-gpu-libs.sh`. |
-| Python | — | no compiled backend in this plan |
+| Python | `evaluate_rhs(…, compiler="jax")` | the same `compiled_rhs_adapter.py`. It needs the package's `jax` extra, Python 3.12 or newer and `JAX_ENABLE_X64=1`, and answers `unavailable`, naming what is missing, without them. JAX's own `JAX_PLATFORMS` picks the device |
 
 An adapter whose compiled engine has not landed, or whose runtime is not
 configured on this machine, answers `--engine compiled` with `unavailable` and a
@@ -488,7 +488,7 @@ contract, not a property of the hardware.
 --self-test                      # golden vs analytic anchors + negative controls; no bindings
 --write-golden --bindings julia  # (re)mint golden/<id>.json from the reference interpreter
 --bindings julia,rust,python --engine interpreter --output <report.json>
---bindings julia,rust --engine compiled --output <report.json>
+--bindings julia,rust,python --engine compiled --output <report.json>
 ```
 
 Exit codes: 0 all required bindings within tolerance (or self-test passed);
@@ -503,5 +503,5 @@ Normative text lives in `CONFORMANCE_SPEC.md` (§5.38). The first four classes
 above are the ruling of 2026-09-13. `exact` (zero) is for a fixture whose
 evaluation order fixes every bit — a causal recurrence with no multiply, which an
 XLA-class backend may contract into a fused multiply-add, and no in-body
-reduction, which it may reassociate (CONFORMANCE_SPEC §5.19.1). a fixture may carry a tighter or looser bound in
+reduction, which it may reassociate (CONFORMANCE_SPEC §5.19.1). A fixture may carry a tighter or looser bound in
 the manifest only with a written reason in its entry.

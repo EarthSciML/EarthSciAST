@@ -55,7 +55,8 @@
     ],
     "python": [
      "interpreter",
-     "native"
+     "native",
+     "jax"
     ],
     "rust": [
      "interpreter",
@@ -80,7 +81,7 @@
    "note": "Authored here. Lean and the native binding compilers score the same static assertions.",
    "required": {
     "julia": ["native"],
-    "python": ["native"],
+    "python": ["native", "jax"],
     "rust": ["native"]
    },
    "named_exclusions": []

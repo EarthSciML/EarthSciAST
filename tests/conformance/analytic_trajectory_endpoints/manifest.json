@@ -43,7 +43,8 @@
         ],
         "python": [
           "interpreter",
-          "native"
+          "native",
+          "jax"
         ]
       },
       "named_exclusions": []

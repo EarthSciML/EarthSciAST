@@ -1,0 +1,642 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "exact_calendar",
+    "description": "Templates of lib/calendar.esm at instants where the quotients they take the floor of are exact in binary64: `hour`, `minute` and `second` at every whole hour of 100 days, and `year`, `month` and `day` at the start of 100 eras of 400 years, which begin on March 1. A build that multiplies by the rounded reciprocal of a divisor instead of dividing answers the era before for some of them (146097 days to an era; 0400, 0800 and 1600 are the first). Each instant is built from the fields asked for, so the expected fields need no division. Each `*_misses` value counts the instants with a wrong field, so it is 0, and `midnights` counts the instants whose hour is 0, one a day. `first_day` and `first_era` are parameters, so no build folds the instants; the second test moves both back.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "conformance",
+      "datetime",
+      "expression-templates",
+      "standard-library",
+      "division"
+    ]
+  },
+  "index_sets": {
+    "day": {
+      "kind": "interval",
+      "size": 100
+    },
+    "hour_of_day": {
+      "kind": "interval",
+      "size": 24
+    },
+    "era": {
+      "kind": "interval",
+      "size": 100
+    }
+  },
+  "models": {
+    "ExactCalendar": {
+      "operator_imports": [
+        {
+          "ref": "esm:std/calendar.esm",
+          "only": [
+            "year",
+            "month",
+            "day",
+            "hour",
+            "minute",
+            "second"
+          ]
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 0
+      },
+      "variables": {
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "Trivial state, so the document has something to integrate."
+        },
+        "first_day": {
+          "type": "parameter",
+          "units": "1",
+          "default": 20000.0,
+          "description": "The first day, counted from the epoch."
+        },
+        "first_era": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.0,
+          "description": "The era before the first one, counted from March 1 of year 0."
+        },
+        "instant": {
+          "type": "unknown",
+          "units": "s",
+          "shape": [
+            "day",
+            "hour_of_day"
+          ],
+          "description": "UTC seconds at the start of each hour."
+        },
+        "era_start": {
+          "type": "unknown",
+          "units": "s",
+          "shape": [
+            "era"
+          ],
+          "description": "UTC seconds at the start of March 1 of each year divisible by 400."
+        },
+        "year_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Era starts whose `year` is not the year they were built from."
+        },
+        "month_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Era starts whose `month` is not 3."
+        },
+        "day_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Era starts whose `day` is not 1."
+        },
+        "hour_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose `hour` is not the hour they were built from."
+        },
+        "minute_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose `minute` is not 0."
+        },
+        "second_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose `second` is not 0."
+        },
+        "midnights": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose `hour` is 0."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "instant",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "d",
+              "h"
+            ],
+            "ranges": {
+              "d": {
+                "from": "day"
+              },
+              "h": {
+                "from": "hour_of_day"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                3600,
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        24,
+                        {
+                          "op": "+",
+                          "args": [
+                            "first_day",
+                            {
+                              "op": "-",
+                              "args": [
+                                "d",
+                                1
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "-",
+                      "args": [
+                        "h",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "era_start",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "e"
+            ],
+            "ranges": {
+              "e": {
+                "from": "era"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                86400,
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        146097,
+                        {
+                          "op": "+",
+                          "args": [
+                            "first_era",
+                            "e"
+                          ]
+                        }
+                      ]
+                    },
+                    719468
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "year_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "e": {
+                "from": "era"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "year",
+                      "bindings": {
+                        "t": {
+                          "op": "index",
+                          "args": [
+                            "era_start",
+                            "e"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        400,
+                        {
+                          "op": "+",
+                          "args": [
+                            "first_era",
+                            "e"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "month_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "e": {
+                "from": "era"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "month",
+                      "bindings": {
+                        "t": {
+                          "op": "index",
+                          "args": [
+                            "era_start",
+                            "e"
+                          ]
+                        }
+                      }
+                    },
+                    3
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "day_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "e": {
+                "from": "era"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "day",
+                      "bindings": {
+                        "t": {
+                          "op": "index",
+                          "args": [
+                            "era_start",
+                            "e"
+                          ]
+                        }
+                      }
+                    },
+                    1
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "hour_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "d": {
+                "from": "day"
+              },
+              "h": {
+                "from": "hour_of_day"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "hour",
+                      "bindings": {
+                        "t": {
+                          "op": "index",
+                          "args": [
+                            "instant",
+                            "d",
+                            "h"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "op": "-",
+                      "args": [
+                        "h",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "minute_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "d": {
+                "from": "day"
+              },
+              "h": {
+                "from": "hour_of_day"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "minute",
+                      "bindings": {
+                        "t": {
+                          "op": "index",
+                          "args": [
+                            "instant",
+                            "d",
+                            "h"
+                          ]
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "second_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "d": {
+                "from": "day"
+              },
+              "h": {
+                "from": "hour_of_day"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "second",
+                      "bindings": {
+                        "t": {
+                          "op": "index",
+                          "args": [
+                            "instant",
+                            "d",
+                            "h"
+                          ]
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "midnights",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "d": {
+                "from": "day"
+              },
+              "h": {
+                "from": "hour_of_day"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "hour",
+                      "bindings": {
+                        "t": {
+                          "op": "index",
+                          "args": [
+                            "instant",
+                            "d",
+                            "h"
+                          ]
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                1,
+                0
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "recent_days_and_eras",
+          "description": "Hours from 2024-10-04, eras from year 400.",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "year_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "month_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "day_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "hour_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "minute_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "second_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "midnights",
+              "time": 0.0,
+              "expected": 100.0
+            }
+          ]
+        },
+        {
+          "id": "before_the_epoch",
+          "description": "Hours from 1969-09-23, all before the epoch, and eras from year -39600.",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "parameter_overrides": {
+            "first_day": -100.0,
+            "first_era": -100.0
+          },
+          "assertions": [
+            {
+              "variable": "year_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "month_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "day_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "hour_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "minute_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "second_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "midnights",
+              "time": 0.0,
+              "expected": 100.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

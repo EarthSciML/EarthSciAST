@@ -588,6 +588,71 @@ jobs:
         if: ${{ !cancelled() && steps.sync-python.outcome == 'success' && matrix.python-version == '3.x' }}
         run: ruff format --check --diff src tests ../../scripts
 
+  # The Python package's `jax` compiler, which needs the optional `jax` extra:
+  # its tests, and its conformance legs (CONFORMANCE_SPEC.md §5.38, §5.44 and
+  # §5.45). `python-tests` installs without the extra, so there the same tests
+  # skip. No XLA flag is set: the tolerances are for the program a user gets.
+  python-jax:
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    timeout-minutes: 45
+    env:
+      JAX_ENABLE_X64: '1'
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Python
+        id: setup-python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # A key of its own: the extra's wheels are not in the cache `python-tests`
+      # saves.
+      - name: Restore Python dependencies
+        id: pip-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-jax-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('pkg/earthsci-ast-py/pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-jax-${{ steps.setup-python.outputs.python-version }}-
+
+      - name: Install Python dependencies with JAX
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e 'pkg/earthsci-ast-py[test,jax]'
+
+      - name: Save Python dependencies
+        if: ${{ github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
+
+      # The fixtures that need JAX skip without it, so make sure it is here.
+      - name: Check that the jax compiler is available
+        run: python -c "from earthsci_ast.compiler import resolve_compiler; print(resolve_compiler('jax'))"
+
+      - name: Run the jax compiler's tests
+        working-directory: pkg/earthsci-ast-py
+        run: pytest tests/test_jax_*.py tests/test_array_program_*.py tests/test_compiled_rhs_adapter.py -v --durations=30
+
+      # `!cancelled()` so a red test above still reports the conformance legs.
+      - name: Run the jax conformance legs
+        if: ${{ !cancelled() }}
+        run: ./scripts/test-conformance.sh --jax-only
+
+      - name: Upload the jax conformance reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: jax-conformance-reports
+          path: conformance-results/
+          if-no-files-found: ignore
+
   rust-tests:
     runs-on: ubuntu-latest
     needs: changes
