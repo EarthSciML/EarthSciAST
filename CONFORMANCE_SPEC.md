@@ -7195,7 +7195,8 @@ a failed, `null` or non-finite reference assertion by name; and that
 `unavailable` is RED only where required while a per-fixture
 `compiler_unavailable` is rejected. For the build properties (§5.45.6) it asserts
 that each one's failure, and each way of not reporting it, is RED unless the
-manifest excludes that property by name.
+manifest excludes that property by name, and that every committed lowering
+snapshot covers exactly the fixtures it should.
 
 The producer stages in `scripts/test-conformance.sh` are one per tier per
 binding per compiler, named `inline-tests <tier> <compiler> producer
@@ -7260,6 +7261,7 @@ equation derives is not visible from outside it.
 | `whole_model_rhs` | the build succeeds and its right-hand side evaluates, for every test the document declares |
 | `rhs_agreement` | that right-hand side has the same state elements as the same binding's `interpreter`'s, and every element agrees within the tier's class of §5.38.2 |
 | `rhs_zero_allocation` | a call of the in-place right-hand side allocates no heap memory once warm: the least of five calls after three |
+| `lowering_snapshot` | the compiled form the build chose is the one the binding's reviewed snapshot records |
 
 `rhs_agreement` is §5.44's question, whether two compilers of one binding agree,
 asked of every inline fixture at the one state where no integrator stands
@@ -7279,6 +7281,7 @@ the map leaves out is reported as `not_required`:
 | `whole_model_rhs` | every required one | Julia, Rust, Python |
 | `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia, Rust, Python |
 | `rhs_zero_allocation` | `native` | Julia, Rust |
+| `lowering_snapshot` | `native` | Julia, Rust |
 
 A binding is gated from the day its adapter reports `builds`; the runner's
 `PROPERTIES` table holds the same list, and the report names each property a
@@ -7291,9 +7294,45 @@ every call, so the property cannot hold there and is not measured.
 **What an adapter reports.** Beside `assertions`, a fixture's entry carries
 `builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element
 name to number (a non-finite one as the string `"NaN"`, `"Infinity"` or
-`"-Infinity"`), and `allocated_bytes` where the adapter measures it. A build it
+`"-Infinity"`), `allocated_bytes` where the adapter measures it, and `lowering`
+where the binding has a snapshot. A build it
 could not evaluate is the row `{test_id, error}`. The adapter grades nothing and
 reads no exclusion.
+
+**The lowering snapshot.** The other properties say a compiled right-hand side is
+right; this one says which compiled form it took: the tier each rule landed on
+and the tiers that declined it, how many kernels of which shape the build made,
+which rewrites fired, what was folded. A change that sends a fused contraction
+back to an unrolled one leaves every value alone and is visible here. The
+summary is each binding's own, in the vocabulary of its public compiler report,
+and is never compared between bindings. It also holds the form of an observed
+that is compiled when an assertion reads it, so an adapter whose binding does
+that (Julia's) takes the summary once the fixture's assertions have been read:
+
+| Binding | Summary |
+|---|---|
+| Julia | `Internal.lowering_summary`: `rules`, `counts`, `structure`, `kernels`, `passes`, `parameters` |
+| Rust | `EsmProblem::compiler_report`: `rules`, `fusion`, `passes` |
+
+A summary MUST be a function of the document and the compiler alone: the same on
+every platform, at every thread count and on every supported release of the
+language. It holds names, counts and closed vocabularies, and no address, time,
+byte size, hash order or free text.
+
+The snapshot is `lowering/<binding>.json` beside the tier's manifest. Per
+fixture it lists the distinct summaries, each with the tests whose build has it.
+It holds exactly the fixtures the property gates that conform by building, which
+the self-test checks; a build with no reviewed entry fails. A fixture whose
+conforming outcome is a fault or a named refusal has no entry (its report record
+is `refused`), and a tier of only such fixtures has no snapshot file.
+
+A snapshot is not an oracle. It says that the compiled form did not change
+unnoticed, not that the form is the right one. A difference fails with a diff of
+the fixture's entry. A deliberate change is accepted by regenerating the
+binding's snapshots, `./scripts/test-conformance.sh --write-lowering <binding>`,
+and committing the result with the change that caused it, so that the pull
+request shows the new form beside its cause and a reviewer accepts both. The
+command writes nothing for a tier where a build could not be described.
 
 **Never a silent skip.** A missing `builds`, a missing test, a missing or
 malformed value, and an `error` row are each a FAILURE of every property that

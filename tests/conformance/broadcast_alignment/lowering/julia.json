@@ -1,0 +1,478 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "anonymous_shape_positional": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 3
+          },
+          "kernels": {
+            "box of rank 3: loop loop x3": 1,
+            "box of rank 3: loop loop x3, state table x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 5
+          },
+          "rules": [
+            "equation D(anonymous_shape_positional.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(anonymous_shape_positional.dq)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(anonymous_shape_positional.w1)[_mo0=2]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2,
+            "n_mat_array_cells": 2,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "anonymous_shape_positional_t1"
+        ]
+      }
+    ],
+    "bare_axis_permuted_operand": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 3: state table x1": 1
+          },
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "equation D(bare_axis_permuted_operand.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(bare_axis_permuted_operand.wT)[_mo0=2,_mo1=3]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 6,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "bare_axis_permuted_operand_t1"
+        ]
+      }
+    ],
+    "bare_mixed_rank_product": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 3
+          },
+          "kernels": {
+            "box of rank 3: state table x2": 1
+          },
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "equation D(bare_mixed_rank_product.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(bare_mixed_rank_product.w2)[_mo0=3,_mo1=2]: affine",
+            "equation D(bare_mixed_rank_product.z1)[_mo0=2]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "bare_mixed_rank_product_t1"
+        ]
+      }
+    ],
+    "bare_rank_lift": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 3: state table x1": 1
+          },
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "equation D(bare_rank_lift.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(bare_rank_lift.w1)[_mo0=2]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 2,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "bare_rank_lift_t1"
+        ]
+      }
+    ],
+    "broadcast_node_mixed_rank": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 3
+          },
+          "kernels": {
+            "box of rank 3: state table x2": 1
+          },
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "equation D(broadcast_node_mixed_rank.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(broadcast_node_mixed_rank.w2)[_mo0=3,_mo1=2]: affine",
+            "equation D(broadcast_node_mixed_rank.z1)[_mo0=2]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "broadcast_node_mixed_rank_t1"
+        ]
+      }
+    ],
+    "definition_sides_by_position": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed DefinitionSidesByPosition.by_name: output_compiled",
+            "observed DefinitionSidesByPosition.renamed: output_compiled",
+            "observed DefinitionSidesByPosition.shifted: output_compiled_once",
+            "observed DefinitionSidesByPosition.swapped: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "derivative_sides_by_position": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 7,
+            "affine_reduce": 1,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 6,
+            "scan": 1,
+            "scan_fused": 1
+          },
+          "kernels": {
+            "box of rank 1: loop loop x1": 3,
+            "box of rank 2: loop loop x2": 1,
+            "box of rank 2: loop loop x3, run-time reduction": 1,
+            "listed cells: const box x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 1,
+            "interning": 6
+          },
+          "rules": [
+            "equation D(DerivativeSidesByPosition.filtered)[k=5]: scan",
+            "equation D(DerivativeSidesByPosition.renamed)[k=5]: affine",
+            "equation D(DerivativeSidesByPosition.shifted)[i=2]: affine",
+            "equation D(DerivativeSidesByPosition.shifted)[i=3]: affine",
+            "equation D(DerivativeSidesByPosition.summed)[i=2,j=3]: affine",
+            "equation D(DerivativeSidesByPosition.swapped)[i=2,j=3]: affine",
+            "equation D(DerivativeSidesByPosition.tiled)[i=2]: affine",
+            "equation D(DerivativeSidesByPosition.tiled)[i=3]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 6,
+            "n_classmerge_blocked": 2,
+            "n_classmerge_in": 7,
+            "n_scan_folds": 1
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "nested_producer_union": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "NestedProducerUnion.c",
+              "NestedProducerUnion.q"
+            ],
+            "numeric": [
+              "NestedProducerUnion.k"
+            ]
+          },
+          "passes": {
+            "interning": 9
+          },
+          "rules": [
+            "observed NestedProducerUnion.xr: output_compiled",
+            "observed NestedProducerUnion.zd: output_compiled_once",
+            "observed NestedProducerUnion.zi: output_compiled",
+            "observed NestedProducerUnion.zr: output_compiled",
+            "observed NestedProducerUnion.zt: output_compiled_once",
+            "observed NestedProducerUnion.zv: output_compiled",
+            "observed NestedProducerUnion.zw: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "union_axes"
+        ]
+      }
+    ],
+    "observed_expression_aligned": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 3
+          },
+          "kernels": {
+            "box of rank 3: state table x2": 1
+          },
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "equation D(observed_expression_aligned.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(observed_expression_aligned.w2)[_mo0=3,_mo1=2]: affine",
+            "equation D(observed_expression_aligned.z1)[_mo0=2]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "observed_expression_aligned_t1"
+        ]
+      }
+    ],
+    "permuted_static_alias": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed Probe.permuted: output_compiled_once"
+          ],
+          "structure": {}
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "reference_axes_permuted": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 11,
+            "cg_call_fn": 6,
+            "cg_call_shared": 8,
+            "cg_shared_nest": 11,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 11
+          },
+          "kernels": {
+            "box of rank 2: const box x1": 1,
+            "box of rank 2: const box x1, loop loop x2": 1,
+            "box of rank 2: loop loop x1": 1,
+            "box of rank 2: loop loop x2": 7,
+            "box of rank 2: loop loop x4": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "ReferenceAxesPermuted.w"
+            ]
+          },
+          "passes": {
+            "interning": 60
+          },
+          "rules": [
+            "equation D(ReferenceAxesPermuted.q_argument_beside_table)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_array_argument)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_both_orders)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_fewer_axes)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_named_by_parameter)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_negated_inside)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_negated_outside)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_nested)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_reference_argument)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_reference_argument_in_order)[_lp0=3,_lp1=2]: affine",
+            "equation D(ReferenceAxesPermuted.q_whole)[_lp0=3,_lp1=2]: affine",
+            "observed ReferenceAxesPermuted.x_array_argument: output_compiled",
+            "observed ReferenceAxesPermuted.x_both_orders: output_compiled",
+            "observed ReferenceAxesPermuted.x_fewer_axes: output_compiled",
+            "observed ReferenceAxesPermuted.x_named_by_parameter: output_compiled",
+            "observed ReferenceAxesPermuted.x_negated_inside: output_compiled",
+            "observed ReferenceAxesPermuted.x_negated_outside: output_compiled",
+            "observed ReferenceAxesPermuted.x_nested: output_compiled",
+            "observed ReferenceAxesPermuted.x_reference_argument: output_compiled",
+            "observed ReferenceAxesPermuted.x_reference_argument_in_order: output_compiled",
+            "observed ReferenceAxesPermuted.x_whole: output_compiled"
+          ],
+          "structure": {
+            "n_acc_cse_slots": 1,
+            "n_acc_kernels": 11,
+            "n_classmerge_in": 11,
+            "n_obs_inlined": 10
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "static_named_broadcast": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "StaticNamedBroadcast.c",
+              "StaticNamedBroadcast.q"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "observed StaticNamedBroadcast.named: output_compiled_once",
+            "observed StaticNamedBroadcast.product: output_compiled_once"
+          ],
+          "structure": {}
+        },
+        "tests": [
+          "named_axes"
+        ]
+      }
+    ],
+    "unary_broadcast_fn": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 3: state affine x1": 2
+          },
+          "parameters": {
+            "numeric": [
+              "unary_broadcast_fn.a"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation D(unary_broadcast_fn.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(unary_broadcast_fn.dq)[_lp0=3,_lp1=2,_lp2=2]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2
+          }
+        },
+        "tests": [
+          "unary_broadcast_applies_its_fn"
+        ]
+      }
+    ],
+    "undeclared_operand_state": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 2: const box x1, state table x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "UndeclaredOperandState.c",
+              "UndeclaredOperandState.q"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation D(UndeclaredOperandState.w)[_mo0=2]: affine",
+            "equation D(UndeclaredOperandState.x)[_lp0=3,_lp1=2]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 2,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ]
+  }
+}

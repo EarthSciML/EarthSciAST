@@ -1,0 +1,201 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "bin_skolem_count_ode": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 9
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 1,
+            "kept_reach": 14,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed BinSkolemCountODE.src_bin_c1: const, taped",
+            "observed BinSkolemCountODE.src_bin_c2: const, taped",
+            "observed BinSkolemCountODE.src_lat: const, taped",
+            "observed BinSkolemCountODE.src_lon: const, taped",
+            "observed BinSkolemCountODE.tgt_bin_c1: const, taped",
+            "observed BinSkolemCountODE.tgt_bin_c2: const, taped",
+            "observed BinSkolemCountODE.tgt_lat: const, taped",
+            "observed BinSkolemCountODE.tgt_lon: const, taped",
+            "state derivative D(BinSkolemCountODE.n_pairs): continuous, taped"
+          ]
+        },
+        "tests": [
+          "bin_skolem_count_ode"
+        ]
+      }
+    ],
+    "edge_enumeration_ode": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 18,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed EdgeEnumerationODE.dc: const, taped",
+            "observed EdgeEnumerationODE.dv: const, taped",
+            "observed EdgeEnumerationODE.edges_on_cell: const, taped",
+            "observed EdgeEnumerationODE.n_edges_on_cell: const, taped",
+            "observed EdgeEnumerationODE.n_verts_on_face: const, taped",
+            "observed EdgeEnumerationODE.verts_on_face: const, taped",
+            "state derivative D(EdgeEnumerationODE.area_eff): continuous, taped",
+            "state derivative D(EdgeEnumerationODE.n_edges): continuous, taped"
+          ]
+        },
+        "tests": [
+          "edge_enumeration_ode"
+        ]
+      }
+    ],
+    "nearest_generator_ode": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 6,
+            "fuse": 2,
+            "kept_reach": 12,
+            "shared_constants": 4,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed NearestGeneratorODE.assign: const, taped",
+            "observed NearestGeneratorODE.gx: const, taped",
+            "observed NearestGeneratorODE.gy: const, taped",
+            "observed NearestGeneratorODE.px: const, taped",
+            "observed NearestGeneratorODE.py: const, taped",
+            "state derivative D(NearestGeneratorODE.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "nearest_generator_ode"
+        ]
+      }
+    ],
+    "overlap_gated_regrid_ode": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 16,
+            "fuse": 35,
+            "kept_reach": 21,
+            "shared_constants": 40,
+            "value_numbering": 90
+          },
+          "rules": [
+            "observed OverlapGatedRegrid.A_ij: const, taped",
+            "observed OverlapGatedRegrid.A_j: const, taped",
+            "observed OverlapGatedRegrid.F_src: const, taped",
+            "observed OverlapGatedRegrid.F_tgt: const, taped",
+            "observed OverlapGatedRegrid.src_poly: const, taped",
+            "observed OverlapGatedRegrid.tgt_poly: const, taped",
+            "state derivative D(OverlapGatedRegrid.area_state): continuous, taped",
+            "state derivative D(OverlapGatedRegrid.regrid_state): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_gated_regrid_ring_params_ode": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 13,
+            "instructions": 55
+          },
+          "passes": {
+            "fuse": 79,
+            "kept_reach": 39,
+            "shared_constants": 84,
+            "value_numbering": 71
+          },
+          "rules": [
+            "observed OverlapGatedRegridRingParams.A_ij: const, taped",
+            "observed OverlapGatedRegridRingParams.A_j: const, taped",
+            "observed OverlapGatedRegridRingParams.F_tgt: const, taped",
+            "observed OverlapGatedRegridRingParams.src_poly: const, taped",
+            "observed OverlapGatedRegridRingParams.tgt_poly: const, taped",
+            "state derivative D(OverlapGatedRegridRingParams.area_state): continuous, taped",
+            "state derivative D(OverlapGatedRegridRingParams.regrid_state): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "polygon_intersection_area_padded_ring": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "const_dedup": 9,
+            "fuse": 36,
+            "kept_reach": 10,
+            "shared_constants": 80,
+            "value_numbering": 56
+          },
+          "rules": [
+            "initial condition PolygonIntersectionAreaPaddedRing.area_state: const, vectorized",
+            "observed PolygonIntersectionAreaPaddedRing.overlap_area: const, taped",
+            "observed PolygonIntersectionAreaPaddedRing.src_poly: const, taped",
+            "observed PolygonIntersectionAreaPaddedRing.src_poly_stack: const, taped",
+            "observed PolygonIntersectionAreaPaddedRing.tgt_poly: const, taped",
+            "observed PolygonIntersectionAreaPaddedRing.tgt_poly_stack: const, taped",
+            "state derivative D(PolygonIntersectionAreaPaddedRing.area_state): continuous, taped"
+          ]
+        },
+        "tests": [
+          "padded_ring_overlap_area"
+        ]
+      }
+    ],
+    "polygon_intersection_area_planar": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "const_dedup": 9,
+            "fuse": 33,
+            "kept_reach": 10,
+            "shared_constants": 80,
+            "value_numbering": 56
+          },
+          "rules": [
+            "initial condition PolygonIntersectionAreaPlanar.area_state: const, vectorized",
+            "observed PolygonIntersectionAreaPlanar.overlap_area: const, taped",
+            "observed PolygonIntersectionAreaPlanar.src_poly: const, taped",
+            "observed PolygonIntersectionAreaPlanar.src_poly_stack: const, taped",
+            "observed PolygonIntersectionAreaPlanar.tgt_poly: const, taped",
+            "observed PolygonIntersectionAreaPlanar.tgt_poly_stack: const, taped",
+            "state derivative D(PolygonIntersectionAreaPlanar.area_state): continuous, taped"
+          ]
+        },
+        "tests": [
+          "planar_overlap_area"
+        ]
+      }
+    ]
+  }
+}

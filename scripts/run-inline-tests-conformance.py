@@ -35,10 +35,12 @@ A third gate is about the BUILD the assertions ran on (CONFORMANCE_SPEC
 §5.45.6): the adapter evaluates the right-hand side of each test's whole-model
 problem at its initial state, and the runner requires that it could
 (``whole_model_rhs``), that every compiler's agrees with the same binding's
-interpreter's (``rhs_agreement``), and that a repeated call of a compiled one
-allocates nothing (``rhs_zero_allocation``).
+interpreter's (``rhs_agreement``), that a repeated call of a compiled one
+allocates nothing (``rhs_zero_allocation``), and that the compiled form each
+``native`` build chose is the reviewed one in ``lowering/<binding>.json``
+(``lowering_snapshot``).
 
-Three modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
+Four modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
 
   * ``--self-test`` — no live bindings. Validates the manifest and both ledgers,
     and checks every COMMITTED golden against the DOCUMENT's own `expected`
@@ -52,6 +54,9 @@ Three modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
     the reference is a decision of record, not a flag. It also refuses — and
     writes nothing — if any reference assertion failed or has a ``null`` or
     non-finite ``actual``.
+  * ``--write-lowering --bindings <one> --compiler native`` — rewrite
+    ``lowering/<binding>.json`` from that binding's own builds and print what
+    changed. The diff is reviewed in the pull request that makes the change.
   * producers (``--bindings julia,rust,python --compiler native``) — dispatch
     each binding's adapter once and gate every fixture.
 
@@ -91,6 +96,7 @@ Exit codes:
 from __future__ import annotations
 
 import copy
+import difflib
 import heapq
 import json
 import math
@@ -162,7 +168,14 @@ PROPERTIES: dict[str, dict[str, tuple[str, ...] | None]] = {
     "whole_model_rhs": {"julia": None, "rust": None, "python": None},
     "rhs_agreement": {"julia": None, "rust": None, "python": None},
     "rhs_zero_allocation": {"julia": ("native",), "rust": ("native",)},
+    "lowering_snapshot": {"julia": ("native",), "rust": ("native",)},
 }
+
+# The compiler `lowering_snapshot` describes, the command that rewrites every
+# tier's snapshot of one binding, and how much of one fixture's diff is printed.
+LOWERING_COMPILER = "native"
+LOWERING_COMMAND = "./scripts/test-conformance.sh --write-lowering {binding}"
+LOWERING_DIFF_LINES = 60
 
 # How a report counts each property's records; `ok_no_state` is the part of `ok`
 # whose right-hand side has no elements.
@@ -982,6 +995,85 @@ def _rhs_zero_allocation(rhs: _RhsByTest, rows: dict[str, dict]) -> tuple[int, l
     return elements, problems
 
 
+def lowering_path(manifest_path: Path, binding: str) -> Path:
+    return manifest_path.parent / "lowering" / f"{binding}.json"
+
+
+def load_lowering(manifest_path: Path, binding: str) -> dict:
+    """The reviewed snapshot of one binding, fixture id to entry; empty when
+    there is none, which then fails every fixture the property gates."""
+    path = lowering_path(manifest_path, binding)
+    if not path.is_file():
+        return {}
+    try:
+        snapshot = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise ManifestError(f"failed to load lowering snapshot {path}: {e}") from e
+    header = (binding, LOWERING_COMPILER)
+    if (
+        not isinstance(snapshot, dict)
+        or (snapshot.get("binding"), snapshot.get("compiler")) != header
+        or not isinstance(snapshot.get("fixtures"), dict)
+    ):
+        raise ManifestError(f"{path}: not a lowering snapshot of {'/'.join(header)}")
+    return snapshot["fixtures"]
+
+
+def lowering_entry(tests: list[str], rows: dict[str, dict]) -> tuple[list[dict], list[str]]:
+    """One fixture's snapshot entry from its `builds` rows: the distinct
+    lowerings, each with the tests whose build has it, in document order. A
+    build that reported none is a problem, never an absence."""
+    entry: list[dict] = []
+    problems: list[str] = []
+    for t in tests:
+        row = rows.get(t) or {}
+        lowering = row.get("lowering")
+        if "error" in row:
+            problems.append(f"{t}: the build could not be described: {row['error']}")
+        elif not isinstance(lowering, dict) or not lowering:
+            problems.append(f"{t}: the adapter reported no `lowering`")
+        else:
+            group = next((g for g in entry if g["lowering"] == lowering), None)
+            if group is None:
+                entry.append({"tests": [t], "lowering": lowering})
+            else:
+                group["tests"].append(t)
+    return entry, problems
+
+
+def _lowering_text(value: Any) -> str:
+    return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False)
+
+
+def lowering_diff(old: Any, new: Any) -> list[str]:
+    """A unified diff of two snapshot entries, or `[]` when they are equal."""
+    if old == new:
+        return []
+    lines = list(
+        difflib.unified_diff(
+            [] if old is None else _lowering_text(old).splitlines(),
+            [] if new is None else _lowering_text(new).splitlines(),
+            "reviewed snapshot",
+            "this build",
+            lineterm="",
+        )
+    )
+    more = len(lines) - LOWERING_DIFF_LINES
+    return lines if more <= 0 else [*lines[:LOWERING_DIFF_LINES], f"... {more} more line(s)"]
+
+
+def _lowering_snapshot(
+    tests: list[str], rows: dict[str, dict], reviewed: Any
+) -> tuple[int, list[str]]:
+    entry, problems = lowering_entry(tests, rows)
+    if not problems and reviewed is None:
+        problems.append("no reviewed lowering snapshot covers this fixture")
+    elif not problems and entry != reviewed:
+        diff = "\n".join(f"          {line}" for line in lowering_diff(reviewed, entry))
+        problems.append(f"the compiled form is not the reviewed one:\n{diff}")
+    return len(tests), problems
+
+
 def check_properties(
     fx: dict,
     produced: Any,
@@ -990,13 +1082,16 @@ def check_properties(
     binding: str,
     compiler: str,
     rhs_class: str = DEFAULT_RHS_CLASS,
+    lowering: Any = None,
 ) -> dict[str, dict]:
     """Grade every build property that gates this fixture, one record each:
-    `ok` / `fail` / `excluded`, with the number of state elements it covered;
+    `ok` / `fail` / `excluded`, with the number of state elements (for
+    `lowering_snapshot`, of builds) it covered;
     `refused`, a fixture this compiler declines, which has no build and which
     `compare_fixture` has already gated; or `not_required`, a compiler the
     fixture's `required` map leaves out. `reference` is the same binding's
-    interpreter entry."""
+    interpreter entry, `lowering` the fixture's entry in the binding's reviewed
+    snapshot."""
     out: dict[str, dict] = {}
     tests = list(dict.fromkeys(a["test_id"] for a in authored))
     rows, malformed = _builds_by_test(produced)
@@ -1016,6 +1111,8 @@ def check_properties(
             elements, problems = _whole_model_rhs(rhs)
         elif prop == "rhs_agreement":
             elements, problems = _rhs_agreement(rhs, reference, rhs_class)
+        elif prop == "lowering_snapshot":
+            elements, problems = _lowering_snapshot(tests, rows, lowering)
         else:
             elements, problems = _rhs_zero_allocation(rhs, rows)
         problems = malformed + problems
@@ -1245,6 +1342,9 @@ def run_suite(
             gated_as_required(b, required, adapters[b]),
         )
         if adapters[b].get("adapter_status") == "ok":
+            snapshot = {}
+            if property_covers("lowering_snapshot", b, compiler):
+                snapshot = load_lowering(manifest_path, b)
             report["property_exclusions"].extend(
                 gate_properties(
                     b,
@@ -1255,6 +1355,7 @@ def run_suite(
                     authored,
                     compiler,
                     manifest["tolerances"].get("rhs_class", DEFAULT_RHS_CLASS),
+                    snapshot,
                 )
             )
         report["bindings"][b] = b_report
@@ -1341,6 +1442,7 @@ def gate_properties(
     authored: dict[str, list[dict]],
     compiler: str,
     rhs_class: str,
+    lowerings: dict,
 ) -> list[dict]:
     """Add each fixture's property records to `b_report`, failing it where one
     fails, and return the property exclusions the run used."""
@@ -1356,6 +1458,7 @@ def gate_properties(
             binding,
             compiler,
             rhs_class,
+            lowerings.get(fid),
         )
         if records:
             b_report["fixtures"][fid]["properties"] = records
@@ -1422,6 +1525,11 @@ def print_report(report: dict) -> None:
                 f"      property {prop}: {t['ok']} hold ({t['ok_no_state']} with no state to "
                 f"evaluate), {t['fail']} fail, {t['excluded']} excluded, {t['refused']} refused, "
                 f"{t['not_required']} not required"
+            )
+        if br.get("properties", {}).get("lowering_snapshot", {}).get("fail"):
+            print(
+                f"      the compiled form differs from the reviewed snapshot. If that is meant, "
+                f"run `{LOWERING_COMMAND.format(binding=b)}` and review the diff it writes"
             )
         if br.get("properties_not_gated"):
             print(f"      properties not gated for {b}: {', '.join(br['properties_not_gated'])}")
@@ -1554,6 +1662,81 @@ def mint_golden(fx: dict, entry: Any) -> tuple[dict | None, list[str]]:
         "reference_compiler": REFERENCE_COMPILER,
         "assertions": sorted(rows, key=_key),
     }, []
+
+
+# === Lowering snapshots (CONFORMANCE_SPEC §5.45.6) ========================
+
+
+def snapshot_covers(fx: dict, binding: str) -> bool:
+    """Whether a binding's snapshot holds this fixture: the property gates it,
+    and its conforming outcome is a build rather than a fault."""
+    return (
+        property_applies("lowering_snapshot", fx, binding, LOWERING_COMPILER)
+        and expected_fault_code(fx, binding) is None
+        and property_exclusion(fx, "lowering_snapshot", binding, LOWERING_COMPILER) is None
+    )
+
+
+def write_lowering_mode(args: Any) -> int | None:
+    """Rewrite one binding's snapshot from its own builds and print what
+    changed. Nothing is written unless every fixture's builds were described."""
+    if not args.write_lowering:
+        return None
+    binding = args.bindings.strip()
+    if binding not in PROPERTIES["lowering_snapshot"] or args.compiler != LOWERING_COMPILER:
+        _eprint(
+            f"error: --write-lowering takes --compiler {LOWERING_COMPILER} and one of "
+            f"--bindings {', '.join(PROPERTIES['lowering_snapshot'])}"
+        )
+        return 2
+    try:
+        manifest = load_manifest(args.manifest)
+        old = load_lowering(args.manifest, binding)
+        authored = {
+            fx["id"]: authored_assertions(args.manifest, fx)
+            for fx in manifest["fixtures"]
+            if snapshot_covers(fx, binding)
+        }
+    except ManifestError as e:
+        _eprint(f"manifest error: {e}")
+        return 2
+    harness = InlineTestsHarness(LOWERING_COMPILER)
+    if args.adapter_output is not None:
+        payload = harness.read_output(binding, args.adapter_output, None, None)
+    else:
+        payload = harness.collect([binding], args.manifest, args.timeout)[binding]
+    if payload.get("adapter_status") != "ok":
+        _eprint(f"error: the {binding} adapter did not run: {payload.get('error')}")
+        if payload.get("stderr"):
+            _eprint(payload["stderr"])
+        return 1
+    new: dict[str, list[dict]] = {}
+    problems: list[str] = []
+    for fid, assertions in authored.items():
+        rows, malformed = _builds_by_test(payload["fixtures"].get(fid))
+        tests = list(dict.fromkeys(a["test_id"] for a in assertions))
+        new[fid], why = lowering_entry(tests, rows)
+        problems.extend(f"{fid}: {p}" for p in malformed + why)
+    if problems:
+        for p in problems:
+            _eprint(f"error: {p}")
+        _eprint(f"error: refusing to write the snapshot; {len(problems)} problem(s) above")
+        return 1
+    path = lowering_path(args.manifest, binding)
+    if not new and not old:
+        print(f"{path}: no fixture of this tier has a {binding} build to describe")
+        return 0
+    changed = 0
+    for fid in sorted(old.keys() | new.keys()):
+        if diff := lowering_diff(old.get(fid), new.get(fid)):
+            changed += 1
+            print(f"{manifest['category']}/{fid}:")
+            print("\n".join(f"  {line}" for line in diff))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot = {"binding": binding, "compiler": LOWERING_COMPILER, "fixtures": new}
+    path.write_text(_lowering_text(snapshot) + "\n")
+    print(f"{path}: {len(new)} fixture(s), {changed} changed")
+    return 0
 
 
 # === Self-test ============================================================
@@ -1723,6 +1906,20 @@ def self_test(manifest_path: Path) -> int:
                 f"{fid}/lean-missing-array-element",
                 "a missing retained array element passed comparison",
             )
+
+    for binding in PROPERTIES["lowering_snapshot"]:
+        want = {fx["id"] for fx in manifest["fixtures"] if snapshot_covers(fx, binding)}
+        try:
+            held = set(load_lowering(manifest_path, binding))
+        except ManifestError as e:
+            check(False, f"lowering/{binding}/shape", str(e))
+            continue
+        check(
+            held == want,
+            f"lowering/{binding}/covers-the-manifest",
+            f"no snapshot of {sorted(want - held)[:4]}, snapshot of no gated fixture "
+            f"{sorted(held - want)[:4]}; run `{LOWERING_COMMAND.format(binding=binding)}`",
+        )
 
     if failures:
         print(f"\nself-test: {len(failures)} FAILURE(S)")
@@ -2068,14 +2265,25 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
                 "test_id": t,
                 "rhs": {"M.a": 1.0, "M.b": "Infinity", "M.c": "NaN"},
                 "allocated_bytes": 0,
+                "lowering": {"rules": ["equation D(M.a): affine"], "kernels": {"box": 2}},
             }
             for t in tests
         ]
         rows[0].update(patch)
         return {"builds": rows}
 
-    def grade(got: Any, ref: Any = None, f: dict = fx, compiler: str = "native") -> dict:
-        records = check_properties(f, got, ref or entry(), authored, binding, compiler)
+    reviewed, _ = lowering_entry(tests, _builds_by_test(entry())[0])
+
+    def grade(
+        got: Any,
+        ref: Any = None,
+        f: dict = fx,
+        compiler: str = "native",
+        lowering: Any = reviewed,
+    ) -> dict:
+        records = check_properties(
+            f, got, ref or entry(), authored, binding, compiler, lowering=lowering
+        )
         return {p: r["status"] for p, r in records.items()}
 
     def rhs(value: Any) -> dict:
@@ -2085,6 +2293,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
     ok = dict.fromkeys(gating, "ok")
     failed = dict.fromkeys(gating, "fail")
     allocation_failed = {p: "fail" if p == "rhs_zero_allocation" else "ok" for p in gating}
+    lowering_failed = {p: "fail" if p == "lowering_snapshot" else "ok" for p in gating}
 
     class CountedRhs(dict):
         reads = 0
@@ -2139,7 +2348,23 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
             grade(entry(allocated_bytes=None)),
             allocation_failed,
         ),
-        ("non-number", grade(entry(**rhs(None))), failed),
+        (
+            "another-tier",
+            grade(entry(lowering={"rules": ["equation D(M.a): scan"], "kernels": {"box": 2}})),
+            lowering_failed,
+        ),
+        (
+            "another-kernel-count",
+            grade(entry(lowering={"rules": ["equation D(M.a): affine"], "kernels": {"box": 3}})),
+            lowering_failed,
+        ),
+        ("unreported-lowering", grade(entry(lowering=None)), lowering_failed),
+        ("unreviewed-lowering", grade(entry(), lowering=None), lowering_failed),
+        (
+            "non-number",
+            grade(entry(**rhs(None))),
+            {p: "ok" if p == "lowering_snapshot" else "fail" for p in gating},
+        ),
         ("errored-build", grade(errored), failed),
         ("missing-test", grade(missing), failed),
         ("repeated-test", grade({"builds": entry()["builds"] * 2}), failed),
@@ -2169,12 +2394,31 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
     for label, got, want in cases:
         check(got == want, f"control/property/{binding}/{label}", f"graded {got}; want {want}")
 
+    if "lowering_snapshot" in gating:
+        seeded = entry()
+        for row in seeded["builds"]:
+            row["lowering"] = {"rules": ["equation D(M.a): scan"], "kernels": {"box": 2}}
+        record = check_properties(
+            fx, seeded, entry(), authored, binding, "native", lowering=reviewed
+        )["lowering_snapshot"]
+        text = "\n".join(record.get("problems", []))
+        check(
+            all(
+                any(line.lstrip().startswith(sign) and form in line for line in text.splitlines())
+                for sign, form in (("-", "D(M.a): affine"), ("+", "D(M.a): scan"))
+            ),
+            f"control/property/{binding}/lowering-diff-names-both-forms",
+            text,
+        )
+
     entries = [
         {"property": p, "binding": binding, "compilers": ["native"], "reason": "synthetic"}
         for p in gating
     ]
     excused = {**fx, "property_exclusions": entries}
-    clean = check_properties(excused, entry(), entry(), authored, binding, "native")
+    clean = check_properties(
+        excused, entry(), entry(), authored, binding, "native", lowering=reviewed
+    )
     check(
         grade(errored, f=excused) == dict.fromkeys(gating, "excluded")
         and all(r["status"] == "ok" and "stale_exclusion" in r for r in clean.values()),
@@ -2226,6 +2470,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
             {fx["id"]: authored},
             "native",
             DEFAULT_RHS_CLASS,
+            {fx["id"]: reviewed},
         )
         gates[label] = (b_report["status"], len(used))
     check(
@@ -2531,6 +2776,15 @@ def parse_args(argv: list[str]) -> Any:
             f"Refused from any other binding or compiler."
         ),
     )
+    p.add_argument(
+        "--write-lowering",
+        action="store_true",
+        help=(
+            f"Rewrite lowering/<binding>.json from one binding's own {LOWERING_COMPILER} builds "
+            f"and print what changed (CONFORMANCE_SPEC §5.45.6). With --adapter-output it reads "
+            f"an already-written output."
+        ),
+    )
     return p.parse_args(argv)
 
 
@@ -2554,9 +2808,10 @@ def main(argv: list[str] | None = None) -> int:
             f"{COMPILERS}. A typo is not a missing runtime."
         )
         return 2
-    rc = write_golden_mode(args)
-    if rc is not None:
-        return rc
+    for mode in (write_golden_mode, write_lowering_mode):
+        rc = mode(args)
+        if rc is not None:
+            return rc
     bindings = [b.strip() for b in args.bindings.split(",") if b.strip()]
     try:
         return run_suite(

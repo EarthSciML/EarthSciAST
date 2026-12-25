@@ -1,0 +1,431 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "bare_transpose_1x1": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed Probe.result: output_compiled_once"
+          ],
+          "structure": {}
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "broadcast_elementwise": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "equation BroadcastShapes.a[1]: scalar_codegen",
+            "equation BroadcastShapes.a[2]: scalar_codegen",
+            "equation BroadcastShapes.a[3]: scalar_codegen",
+            "equation BroadcastShapes.b[1]: scalar_codegen",
+            "equation BroadcastShapes.b[2]: scalar_codegen",
+            "equation BroadcastShapes.b[3]: scalar_codegen",
+            "equation BroadcastShapes.corner: scalar_codegen",
+            "equation BroadcastShapes.far: scalar_codegen",
+            "equation BroadcastShapes.middle: scalar_codegen"
+          ],
+          "structure": {
+            "n_scalar_entries": 9
+          }
+        },
+        "tests": [
+          "broadcast_shape_check"
+        ]
+      }
+    ],
+    "computed_array_argument": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 5,
+            "cg_call_fn": 4,
+            "cg_shared_nest": 4,
+            "cg_split_by_value": 2,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 6
+          },
+          "kernels": {
+            "box of rank 1": 1,
+            "box of rank 1: loop loop x1, state affine x2": 1,
+            "box of rank 1: loop loop x1, state table x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 1
+          },
+          "rules": [
+            "equation D(computed_array_argument.a)[_lp0=4]: affine",
+            "equation D(computed_array_argument.v) (hoisted array argument)[_mo0=5]: affine",
+            "equation D(computed_array_argument.v)[_lp0=4]: affine",
+            "equation D(computed_array_argument.w) (hoisted array argument)[_mo0=4]: affine",
+            "equation D(computed_array_argument.w)[_lp0=4]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 3,
+            "n_classmerge_in": 3,
+            "n_mat_array_cells": 9,
+            "n_mat_array_obs": 2,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "computed_array_arguments"
+        ]
+      }
+    ],
+    "concat_1d": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "equation Concat1D.a[1]: scalar_codegen",
+            "equation Concat1D.a[2]: scalar_codegen",
+            "equation Concat1D.a[3]: scalar_codegen",
+            "equation Concat1D.b[1]: scalar_codegen",
+            "equation Concat1D.b[2]: scalar_codegen",
+            "equation Concat1D.head: scalar_codegen",
+            "equation Concat1D.tail: scalar_codegen"
+          ],
+          "structure": {
+            "n_scalar_entries": 7
+          }
+        },
+        "tests": [
+          "concat_element_check"
+        ]
+      }
+    ],
+    "empty_index_set": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 3,
+            "empty_output": 2
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1,
+            "box of rank 1: state fixed x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 8,
+            "simplification": 2
+          },
+          "rules": [
+            "equation D(Probe.u)[i=0]: empty_output",
+            "equation D(Probe.v) (hoisted reduction)[_mo0=1]: affine",
+            "equation D(Probe.v)[j=2]: affine",
+            "equation D(Probe.w)[j=2,i=0]: empty_output",
+            "equation D(Probe.x)[j=2]: affine",
+            "observed Probe.count: output_compiled",
+            "observed Probe.prod: output_compiled",
+            "observed Probe.row: output_compiled"
+          ],
+          "structure": {
+            "n_acc_inv_slots": 1,
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2,
+            "n_mat_array_cells": 1,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "empty_axis"
+        ]
+      }
+    ],
+    "makearray_extent": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed Probe.padded: output_compiled",
+            "observed Probe.padded_last: output_compiled",
+            "observed Probe.shifted: output_compiled",
+            "observed Probe.shifted_first: output_compiled",
+            "observed Probe.vanished_sum: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "extent"
+        ]
+      }
+    ],
+    "makearray_past_extent": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed Probe.past_above: output_compiled",
+            "observed Probe.past_below: output_compiled",
+            "observed Probe.per_cell: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "past_extent"
+        ]
+      }
+    ],
+    "mixed_ode_algebraic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "equation D(MixedODEAlg.u)[i=5]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "analytical_t1"
+        ]
+      }
+    ],
+    "reshape_roundtrip": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "equation ReshapeRoundTrip.col: scalar_codegen",
+            "equation ReshapeRoundTrip.diff: scalar_codegen",
+            "equation ReshapeRoundTrip.u[1]: scalar_codegen",
+            "equation ReshapeRoundTrip.u[2]: scalar_codegen",
+            "equation ReshapeRoundTrip.u[3]: scalar_codegen",
+            "equation ReshapeRoundTrip.u[4]: scalar_codegen",
+            "equation ReshapeRoundTrip.u[5]: scalar_codegen",
+            "equation ReshapeRoundTrip.u[6]: scalar_codegen"
+          ],
+          "structure": {
+            "n_scalar_entries": 8
+          }
+        },
+        "tests": [
+          "roundtrip_and_column_major"
+        ]
+      }
+    ],
+    "shape_ops_symbolic_subscripts": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "array_contraction_codegen": 4,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 2,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 2": 1,
+            "listed cells": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 2,
+            "interning": 1,
+            "taken_branch": 1
+          },
+          "rules": [
+            "equation D(shape_ops_symbolic_subscripts.a)[i=3]: affine",
+            "equation D(shape_ops_symbolic_subscripts.b)[i=2]: affine",
+            "equation D(shape_ops_symbolic_subscripts.c)[i=2]: affine",
+            "equation D(shape_ops_symbolic_subscripts.q)[i=2]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(shape_ops_symbolic_subscripts.u)[i=2,j=3]: affine",
+            "equation D(shape_ops_symbolic_subscripts.v)[i=3]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(shape_ops_symbolic_subscripts.w)[j=3]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(shape_ops_symbolic_subscripts.z)[i=3]: array_contraction_codegen (declined: affine:positional_gather)",
+            "equation shape_ops_symbolic_subscripts.s: scalar_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_array_contractions": 4,
+            "n_classmerge_blocked": 1,
+            "n_classmerge_in": 4,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "symbolic_subscript_gathers"
+        ]
+      }
+    ],
+    "static_array_operators": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 6
+          },
+          "rules": [
+            "observed StaticArrayOperators.gap: output_compiled",
+            "observed StaticArrayOperators.joined: output_compiled",
+            "observed StaticArrayOperators.mapped: output_compiled",
+            "observed StaticArrayOperators.matrix: output_compiled",
+            "observed StaticArrayOperators.overlap: output_compiled",
+            "observed StaticArrayOperators.roundtrip: output_compiled",
+            "observed StaticArrayOperators.sample: output_compiled",
+            "observed StaticArrayOperators.transposed: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 8
+          }
+        },
+        "tests": [
+          "shape_operators"
+        ]
+      }
+    ],
+    "static_bare_transpose_2x3": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed Probe.result: output_compiled_once"
+          ],
+          "structure": {}
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "transpose_2d": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "equation Transpose2D.diff: scalar_codegen",
+            "equation Transpose2D.sample: scalar_codegen",
+            "equation Transpose2D.u[1,1]: scalar_codegen",
+            "equation Transpose2D.u[1,2]: scalar_codegen",
+            "equation Transpose2D.u[1,3]: scalar_codegen",
+            "equation Transpose2D.u[2,1]: scalar_codegen",
+            "equation Transpose2D.u[2,2]: scalar_codegen",
+            "equation Transpose2D.u[2,3]: scalar_codegen"
+          ],
+          "structure": {
+            "n_scalar_entries": 8
+          }
+        },
+        "tests": [
+          "transpose_element_check"
+        ]
+      }
+    ],
+    "weno_wide_stencil": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x12": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 3,
+            "simplification": 2
+          },
+          "rules": [
+            "equation D(WENO.u)[i=14]: affine",
+            "equation WENO.u[18]: scalar_codegen",
+            "equation WENO.u[19]: scalar_codegen",
+            "equation WENO.u[1]: scalar_codegen",
+            "equation WENO.u[20]: scalar_codegen",
+            "equation WENO.u[2]: scalar_codegen",
+            "equation WENO.u[3]: scalar_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 1,
+            "n_scalar_entries": 6
+          }
+        },
+        "tests": [
+          "zero_ic_stability"
+        ]
+      }
+    ]
+  }
+}
