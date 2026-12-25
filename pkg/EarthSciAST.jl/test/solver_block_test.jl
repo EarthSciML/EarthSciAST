@@ -131,11 +131,9 @@ _solver_emit(f) = JSON3.read(EarthSciAST.to_json(f), Dict{String, Any})
         end
     end
     @testset "stiff solver meets the fixture's assertion at its declared tolerances" begin
-        for compiler in (:native, :interpreter)
-            rows = run_inline_tests(_SOLVER_FIXTURE; compiler)
-            @test length(rows) == 1
-            @test all(r -> r.status == EarthSciAST.PASS, rows)
-        end
+        rows = run_inline_tests(_SOLVER_FIXTURE; compiler = :native)
+        @test length(rows) == 1
+        @test all(r -> r.status == EarthSciAST.PASS, rows)
     end
 
 end

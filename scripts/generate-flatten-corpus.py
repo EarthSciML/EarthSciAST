@@ -411,6 +411,18 @@ CASES: list[tuple[str, str, str]] = [
         "nested_event_scopes",
         "conformance/flatten/fixtures/nested_event_scopes.esm",
     ),
+    # --- one naming, shape or conflict rule each; the fixture's description
+    # quotes the rule ---------------------------------------------------------
+    *[
+        (tier, name, f"conformance/flatten/fixtures/{name}.esm")
+        for tier, name in (
+            ("coordinates", "coordinates_stay_bare"),
+            ("shapes", "empty_shape_is_scalar"),
+            ("loop_symbols", "indexed_definition_loop_symbols"),
+            ("loop_symbols", "makearray_loop_outside_subscript"),
+            ("reaction_system", "compose_exempts_explicit_derivative"),
+        )
+    ],
     # --- a `couple` replacement that defines an array unknown -----------------
     (
         "coupled",
@@ -545,6 +557,18 @@ CASES: list[tuple[str, str, str]] = [
     ("variable_bounds", "variable_bounds", "valid/variable_bounds.esm"),
     ("variable_bounds", "variable_bounds_coupled", "valid/variable_bounds_coupled.esm"),
     ("variable_bounds", "variable_bounds_renames", "valid/variable_bounds_renames.esm"),
+    # --- an edge rename and the components the mounted document mounts --------
+    # The leaf and a component it mounts declare one `lev`; the rename reaches both.
+    (
+        "mount_rename",
+        "rename_reaches_nested_mount",
+        "fixtures/mount_edge_rename_nested_scope/rename_scope_shared_axis.esm",
+    ),
+    (
+        "mount_rename",
+        "rename_reaches_nested_mount_toplevel",
+        "fixtures/mount_edge_rename_nested_scope/rename_scope_shared_axis_toplevel.esm",
+    ),
 ]
 
 # --- explicit refusals -------------------------------------------------------
@@ -836,21 +860,27 @@ REFUSALS: list[dict[str, str]] = [
             "`undefined_variable` (esm-spec §4.6), at load or at flatten."
         ),
     },
+    {
+        "fixture": "invalid/conflicting_derivative.esm",
+        "error": "ConflictingDerivativeError",
+        "reason": (
+            "`Loss` writes `D(Chem.O3)`, a species reaction R1 consumes, and no coupling sums "
+            "the two (esm-libraries-spec §4.7.5, conflict detection)."
+        ),
+    },
+    {
+        "fixture": "invalid/conflicting_derivative_separate_composes.esm",
+        "error": "ConflictingDerivativeError",
+        "reason": (
+            "`Loss` and `Chem` are named by two different `operator_compose` entries, so no "
+            "entry names both and none exempts the pair (esm-libraries-spec §4.7.5)."
+        ),
+    },
 ]
 
 # Tiers requested for this corpus that no fixture in the shared tree supports.
 # Named rather than silently dropped.
-UNCOVERED_TIERS: list[dict[str, str]] = [
-    {
-        "tier": "conflicting_derivative",
-        "reason": (
-            "ConflictingDerivativeError (step 4's pre-flight over-determination "
-            "check) has no fixture FILE in tests/: every binding builds the "
-            "conflicting document inline in its own suite. A shared fixture "
-            "would be worth adding, and this corpus would then pin the refusal."
-        ),
-    },
-]
+UNCOVERED_TIERS: list[dict[str, str]] = []
 
 
 # --- recording ---------------------------------------------------------------

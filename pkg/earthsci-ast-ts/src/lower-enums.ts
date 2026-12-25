@@ -29,6 +29,7 @@
 import type { EsmFile } from './types.js'
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
 import { EXPRESSION_CHILD_KEYS } from './expression.js'
+import { carryTemplateOrigin } from './template-origin.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 
 /** Shared source of truth for "which op fields carry child expressions". */
@@ -164,7 +165,7 @@ function lowerExprUncached(expr: object, enums: EnumsMap, memo: Map<object, unkn
       if (lv !== v) changed = true
       out[key] = lv
     }
-    return changed ? out : node
+    return changed ? carryTemplateOrigin(node, out) : node
   }
 
   // Plain object (no op): recurse into every value (catches nested

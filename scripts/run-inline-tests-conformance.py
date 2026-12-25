@@ -31,6 +31,13 @@ not a state element, and those are most of what a semantics fixture asserts.
 Delegating the assertion to each binding's own inline-test runner is also what
 makes the comparison meaningful: that runner IS the thing under test.
 
+A third gate is about the BUILD the assertions ran on (CONFORMANCE_SPEC
+§5.45.6): the adapter evaluates the right-hand side of each test's whole-model
+problem at its initial state, and the runner requires that it could
+(``whole_model_rhs``), that every compiler's agrees with the same binding's
+interpreter's (``rhs_agreement``), and that a repeated call of a compiled one
+allocates nothing (``rhs_zero_allocation``).
+
 Three modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
 
   * ``--self-test`` — no live bindings. Validates the manifest and both ledgers,
@@ -75,6 +82,7 @@ Exit codes:
        refusal and an unavailable OPTIONAL binding are green, and both are named
        in the report and on the console)
     1  a failed assertion, a value off the golden, an unnamed refusal, an error,
+       a build property that failed or was not reported and is not excluded,
        an `unavailable` from a required binding, a broken adapter, or a
        self-test failure
     2  a manifest or configuration error (no run attempted)
@@ -83,13 +91,14 @@ Exit codes:
 from __future__ import annotations
 
 import copy
+import heapq
 import json
 import math
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 # The shared harness (adapter discovery, the CLI skeleton, the report writer)
 # lives in scripts/conformance_lib.py; hyphenated runner filenames cannot import
@@ -100,6 +109,7 @@ from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap abo
     KNOWN_BINDINGS,
     NOT_CONFIGURED,
     REPO_ROOT,
+    TOLERANCE_CLASSES,
     AdapterHarness,
     ManifestError,
     _eprint,
@@ -107,6 +117,7 @@ from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap abo
     optional_exclusions,
     gated_as_required,
     optional_participant_controls,
+    values_agree,
     with_optional_bindings,
     write_report,
 )
@@ -142,6 +153,24 @@ NATIVE_OUT_OF_SCOPE_CODES = ("unsupported_construct", "unlowered_operator")
 # (Python) may leave native out of a fixture's `required` list, but only under
 # a named exclusion, so each of its native gaps stays listed and visible.
 NATIVE_STRICT_BINDINGS = ("julia", "rust")
+
+# The build properties of CONFORMANCE_SPEC §5.45.6, and the bindings each one
+# gates with the compilers it is about (`None`: every compiler the fixture's
+# `required` map names). A binding joins an entry when its adapter reports
+# `builds`; one that is absent is named in the report as not gated.
+PROPERTIES: dict[str, dict[str, tuple[str, ...] | None]] = {
+    "whole_model_rhs": {"julia": None},
+    "rhs_agreement": {"julia": None},
+    "rhs_zero_allocation": {"julia": ("native",)},
+}
+
+# How a report counts each property's records; `ok_no_state` is the part of `ok`
+# whose right-hand side has no elements.
+PROPERTY_STATUSES = ("ok", "ok_no_state", "fail", "excluded", "refused", "not_required")
+
+# The §5.38.2 class `rhs_agreement` compares under where a manifest's
+# `tolerances.rhs_class` names no other.
+DEFAULT_RHS_CLASS = "algebraic"
 
 # The §6.6.4 default when no level supplies a bound.
 DEFAULT_ASSERTION_REL = 1e-6
@@ -197,6 +226,11 @@ def load_manifest(path: Path) -> dict:
     for key in ("golden_rtol", "golden_atol"):
         if not isinstance(tol.get(key), (int, float)):
             raise ManifestError(f"{path}: tolerances.{key} must be a number")
+    if tol.get("rhs_class", DEFAULT_RHS_CLASS) not in TOLERANCE_CLASSES:
+        raise ManifestError(
+            f"{path}: tolerances.rhs_class {tol['rhs_class']!r} is not a "
+            f"CONFORMANCE_SPEC §5.38.2 class {tuple(TOLERANCE_CLASSES)}"
+        )
 
     fixtures = manifest.get("fixtures")
     if not isinstance(fixtures, list) or not fixtures:
@@ -216,6 +250,7 @@ def load_manifest(path: Path) -> dict:
                 raise ManifestError(f"{path}: fixtures[{fid}].{key} must be a non-empty string")
         _validate_golden_field(path, fid, fx)
         _validate_ledgers(path, fid, fx, required)
+        _validate_property_exclusions(path, fid, fx)
         scope = fx.get("lean_assertion_exclusions", {})
         if not isinstance(scope, dict) or any(
             not name or not isinstance(reason, str) or not reason.strip()
@@ -416,6 +451,64 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
                     else ""
                 )
             )
+
+
+def property_covers(prop: str, binding: str, compiler: str) -> bool:
+    """Whether `prop` is about this compiler, in a binding whose adapter reports
+    it. The interpreter is what `rhs_agreement` compares against, so it is never
+    the side compared."""
+    if binding not in PROPERTIES[prop]:
+        return False
+    if prop == "rhs_agreement" and compiler == REFERENCE_COMPILER:
+        return False
+    compilers = PROPERTIES[prop][binding]
+    return compilers is None or compiler in compilers
+
+
+def property_applies(prop: str, fx: dict, binding: str, compiler: str) -> bool:
+    """Whether `prop` gates this fixture: it covers the compiler, and the
+    fixture's `required` map says every compiler it needs must run the document
+    (`rhs_agreement` needs the interpreter as well)."""
+    needed = {compiler, REFERENCE_COMPILER} if prop == "rhs_agreement" else {compiler}
+    required = (fx.get("required") or {}).get(binding) or []
+    return property_covers(prop, binding, compiler) and needed <= set(required)
+
+
+def _validate_property_exclusions(path: Path, fid: str, fx: dict) -> None:
+    """`property_exclusions` has `named_exclusions`' shape with `property` in
+    place of `code`. An entry for a property that does not gate the binding and
+    compiler excuses nothing, so it is an error rather than a silent no-op."""
+    entries = fx.get("property_exclusions", [])
+    if not isinstance(entries, list):
+        raise ManifestError(f"{path}: fixtures[{fid}].property_exclusions must be an array")
+    seen: set[tuple] = set()
+    for ex in entries:
+        where = f"{path}: fixtures[{fid}].property_exclusions"
+        if not isinstance(ex, dict):
+            raise ManifestError(f"{where} holds a non-object")
+        prop, binding, compilers = ex.get("property"), ex.get("binding"), ex.get("compilers")
+        if prop not in PROPERTIES:
+            raise ManifestError(f"{where} names unknown property {prop!r}; {tuple(PROPERTIES)}")
+        if not isinstance(compilers, list) or not compilers:
+            raise ManifestError(f"{where}: the {prop} entry for {binding!r} must list compilers")
+        if not isinstance(ex.get("reason"), str) or not ex["reason"].strip():
+            raise ManifestError(f"{where}: the {prop} entry for {binding!r} needs a reason")
+        for c in compilers:
+            if not property_applies(prop, fx, binding, c):
+                raise ManifestError(
+                    f"{where} excludes {prop} for {binding}/{c}, which it does not gate"
+                )
+            if (prop, binding, c) in seen:
+                raise ManifestError(f"{where} excludes {prop} for {binding}/{c} twice")
+            seen.add((prop, binding, c))
+
+
+def property_exclusion(fx: dict, prop: str, binding: str, compiler: str) -> str | None:
+    """The reason this property is excluded here, or None."""
+    for ex in fx.get("property_exclusions") or []:
+        if (ex["property"], ex["binding"]) == (prop, binding) and compiler in ex["compilers"]:
+            return ex["reason"]
+    return None
 
 
 def excluded_reason(fx: dict, binding: str, compiler: str) -> dict | None:
@@ -791,6 +884,157 @@ def compare_fixture(
     return record
 
 
+# === Build properties (CONFORMANCE_SPEC §5.45.6) ==========================
+
+
+def _builds_by_test(produced: Any) -> tuple[dict[str, dict], list[str]]:
+    """An adapter entry's `builds` rows keyed by test id, and what is malformed
+    about them."""
+    rows = produced.get("builds") if isinstance(produced, dict) else None
+    if not isinstance(rows, list):
+        return {}, ["the adapter reported no `builds` for this fixture"]
+    out: dict[str, dict] = {}
+    problems: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("test_id"), str):
+            problems.append(f"malformed `builds` row {row!r}")
+        elif row["test_id"] in out:
+            problems.append(f"{row['test_id']}: reported twice")
+        else:
+            out[row["test_id"]] = row
+    return out, problems
+
+
+def _rhs_values(row: dict | None) -> tuple[dict[str, float], str | None]:
+    """One `builds` row's right-hand side as numbers, or why there is none."""
+    if row is None:
+        return {}, "the adapter reported no right-hand side"
+    if "error" in row:
+        return {}, f"the right-hand side could not be evaluated: {row['error']}"
+    if not isinstance(row.get("rhs"), dict):
+        return {}, "the row carries no `rhs` object"
+    try:
+        return {str(k): _num(v) for k, v in row["rhs"].items()}, None
+    except (TypeError, ValueError) as e:
+        return {}, f"a right-hand-side value is not a number: {e}"
+
+
+_RhsByTest = dict[str, tuple[dict[str, float], Optional[str]]]
+
+
+def _whole_model_rhs(rhs: _RhsByTest) -> tuple[int, list[str]]:
+    elements, problems = 0, []
+    for t, (values, why) in rhs.items():
+        elements += len(values)
+        if why is not None:
+            problems.append(f"{t}: {why}")
+    return elements, problems
+
+
+def _rhs_agreement(rhs: _RhsByTest, reference: Any, rhs_class: str) -> tuple[int, list[str]]:
+    """Every element of the interpreter's right-hand side, within the §5.38.2
+    class band, with no element on one side only."""
+    ref_rows, problems = _builds_by_test(reference)
+    problems = [f"{REFERENCE_COMPILER}: {p}" for p in problems]
+    cls = TOLERANCE_CLASSES[rhs_class]
+    elements = 0
+    for t, (got, why) in rhs.items():
+        want, ref_why = _rhs_values(ref_rows.get(t))
+        if why is not None or ref_why is not None:
+            problems.append(f"{t}: {why or f'{REFERENCE_COMPILER}: {ref_why}'}")
+            continue
+        if got.keys() != want.keys():
+            differing = (
+                name
+                for left, right in ((got, want), (want, got))
+                for name in left
+                if name not in right
+            )
+            problems.append(
+                f"{t}: the state elements differ from the {REFERENCE_COMPILER}'s: "
+                f"{heapq.nsmallest(4, differing)}"
+            )
+            continue
+        scale = max((abs(v) for v in want.values() if math.isfinite(v)), default=0.0)
+        atol = cls["atol_scaled"] * scale if "atol_scaled" in cls else cls["atol"]
+        off = [n for n in want if not values_agree(got[n], want[n], cls["rtol"], atol)]
+        elements += len(want)
+        if off:
+            n = off[0]
+            problems.append(
+                f"{t}: {len(off)} of {len(want)} element(s) outside the {rhs_class} band around "
+                f"the {REFERENCE_COMPILER}'s: {n} = {got[n]!r}, not {want[n]!r}"
+            )
+    return elements, problems
+
+
+def _rhs_zero_allocation(rhs: _RhsByTest, rows: dict[str, dict]) -> tuple[int, list[str]]:
+    elements, problems = 0, []
+    for t, (values, why) in rhs.items():
+        n = (rows.get(t) or {}).get("allocated_bytes")
+        elements += len(values)
+        if why is not None:
+            problems.append(f"{t}: {why}")
+        elif isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            problems.append(f"{t}: `allocated_bytes` is {n!r}, not a byte count")
+        elif n:
+            problems.append(f"{t}: a warm right-hand-side call allocates {n} bytes")
+    return elements, problems
+
+
+def check_properties(
+    fx: dict,
+    produced: Any,
+    reference: Any,
+    authored: list[dict],
+    binding: str,
+    compiler: str,
+    rhs_class: str = DEFAULT_RHS_CLASS,
+) -> dict[str, dict]:
+    """Grade every build property that gates this fixture, one record each:
+    `ok` / `fail` / `excluded`, with the number of state elements it covered;
+    `refused`, a fixture this compiler declines, which has no build and which
+    `compare_fixture` has already gated; or `not_required`, a compiler the
+    fixture's `required` map leaves out. `reference` is the same binding's
+    interpreter entry."""
+    out: dict[str, dict] = {}
+    tests = list(dict.fromkeys(a["test_id"] for a in authored))
+    rows, malformed = _builds_by_test(produced)
+    rhs = None
+    for prop in PROPERTIES:
+        if not property_covers(prop, binding, compiler):
+            continue
+        if isinstance(produced, dict) and produced.get("status") == "refused":
+            out[prop] = {"status": "refused", "code": str(produced.get("code") or "")}
+            continue
+        if not property_applies(prop, fx, binding, compiler):
+            out[prop] = {"status": "not_required"}
+            continue
+        if rhs is None:
+            rhs = {t: _rhs_values(rows.get(t)) for t in tests}
+        if prop == "whole_model_rhs":
+            elements, problems = _whole_model_rhs(rhs)
+        elif prop == "rhs_agreement":
+            elements, problems = _rhs_agreement(rhs, reference, rhs_class)
+        else:
+            elements, problems = _rhs_zero_allocation(rhs, rows)
+        problems = malformed + problems
+        reason = property_exclusion(fx, prop, binding, compiler)
+        record: dict[str, Any] = {"status": "ok", "elements": elements}
+        if problems:
+            record.update({"status": "fail", "problems": problems})
+        if reason is not None:
+            if problems:
+                record.update({"status": "excluded", "reason": reason})
+            else:
+                record["stale_exclusion"] = (
+                    f"{prop} is excluded for {binding}/{compiler} but holds; the entry is "
+                    f"stale and should be trimmed"
+                )
+        out[prop] = record
+    return out
+
+
 # === Adapter harness ======================================================
 
 
@@ -865,16 +1109,19 @@ class InlineTestsHarness(AdapterHarness):
             )
         if not isinstance(payload, dict):
             return self._broken(binding, "invalid_output", "adapter output is not an object")
+        for field, expected in (("binding", binding), ("compiler", self.compiler)):
+            if payload.get(field) != expected:
+                return self._broken(
+                    binding,
+                    "invalid_output",
+                    f"adapter reported {field} {payload.get(field)!r}, expected {expected!r}",
+                )
         if payload.get("status") == "unavailable":
-            payload.setdefault("binding", binding)
-            payload.setdefault("compiler", self.compiler)
             payload.setdefault("fixtures", {})
             payload["adapter_status"] = "unavailable"
             return payload
         if "fixtures" not in payload:
             return self._broken(binding, "invalid_output", "adapter output missing 'fixtures'")
-        payload.setdefault("binding", binding)
-        payload.setdefault("compiler", self.compiler)
         payload["adapter_status"] = "ok"
         # A non-zero exit WITH a parsable report is read and gated anyway:
         # the per-fixture entries say which fixture broke, and discarding
@@ -903,6 +1150,7 @@ def run_suite(
     timeout: float | None,
     compiler: str,
     adapter_output: Path | None = None,
+    reference_output: Path | None = None,
 ) -> int:
     manifest = load_manifest(manifest_path)
     fixtures = manifest["fixtures"]
@@ -947,6 +1195,32 @@ def run_suite(
     else:
         adapters = harness.collect(bindings, manifest_path, timeout)
 
+    # `rhs_agreement` needs the same binding's interpreter answer beside this one.
+    references: dict[str, dict] = {}
+    comparing = [
+        b
+        for b in bindings
+        if adapters[b].get("adapter_status") == "ok"
+        and any(property_applies("rhs_agreement", fx, b, compiler) for fx in fixtures)
+    ]
+    if comparing:
+        reference_harness = InlineTestsHarness(REFERENCE_COMPILER)
+        if reference_output is not None:
+            if len(bindings) != 1:
+                _eprint("error: --reference-output belongs to ONE binding; name it with --bindings")
+                return 2
+            references = {
+                b: reference_harness.read_output(b, reference_output, None, None) for b in comparing
+            }
+        elif adapter_output is not None:
+            _eprint(
+                f"error: grading a {compiler} --adapter-output needs the same binding's "
+                f"{REFERENCE_COMPILER} output (--reference-output) for the rhs_agreement property"
+            )
+            return 2
+        else:
+            references = reference_harness.collect(comparing, manifest_path, timeout)
+
     report: dict[str, Any] = {
         "manifest_path": str(manifest_path),
         "category": manifest["category"],
@@ -954,6 +1228,7 @@ def run_suite(
         "status": "ok",
         "bindings": {},
         "named_exclusions": [],
+        "property_exclusions": [],
         "optional_exclusions": optional_exclusions(adapters),
     }
     overall_ok = True
@@ -969,6 +1244,19 @@ def run_suite(
             compiler,
             gated_as_required(b, required, adapters[b]),
         )
+        if adapters[b].get("adapter_status") == "ok":
+            report["property_exclusions"].extend(
+                gate_properties(
+                    b,
+                    b_report,
+                    adapters[b],
+                    references.get(b, {}),
+                    fixtures,
+                    authored,
+                    compiler,
+                    manifest["tolerances"].get("rhs_class", DEFAULT_RHS_CLASS),
+                )
+            )
         report["bindings"][b] = b_report
         report["named_exclusions"].extend(exclusions)
         if b_report["status"] == "fail":
@@ -1044,6 +1332,56 @@ def gate_binding(
     return b_report, exclusions
 
 
+def gate_properties(
+    binding: str,
+    b_report: dict,
+    ar: dict,
+    reference: dict,
+    fixtures: list[dict],
+    authored: dict[str, list[dict]],
+    compiler: str,
+    rhs_class: str,
+) -> list[dict]:
+    """Add each fixture's property records to `b_report`, failing it where one
+    fails, and return the property exclusions the run used."""
+    exclusions: list[dict] = []
+    totals: dict[str, dict[str, int]] = {}
+    for fx in fixtures:
+        fid = fx["id"]
+        records = check_properties(
+            fx,
+            (ar.get("fixtures") or {}).get(fid),
+            (reference.get("fixtures") or {}).get(fid),
+            authored[fid],
+            binding,
+            compiler,
+            rhs_class,
+        )
+        if records:
+            b_report["fixtures"][fid]["properties"] = records
+        for prop, rec in records.items():
+            t = totals.setdefault(prop, dict.fromkeys(PROPERTY_STATUSES, 0))
+            t[rec["status"]] += 1
+            if rec["status"] == "ok" and not rec["elements"]:
+                t["ok_no_state"] += 1
+            if rec["status"] == "fail":
+                b_report["status"] = "fail"
+            elif rec["status"] == "excluded":
+                exclusions.append(
+                    {
+                        "binding": binding,
+                        "compiler": compiler,
+                        "fixture": fid,
+                        "property": prop,
+                        "reason": rec["reason"],
+                        "problems": rec["problems"],
+                    }
+                )
+    b_report["properties"] = totals
+    b_report["properties_not_gated"] = [p for p in PROPERTIES if binding not in PROPERTIES[p]]
+    return exclusions
+
+
 def print_report(report: dict) -> None:
     print("=== Inline-Test Conformance Report ===")
     print(f"category: {report['category']}")
@@ -1071,6 +1409,22 @@ def print_report(report: dict) -> None:
             if fr.get("status") != "ok":
                 for p in fr.get("problems") or [fr.get("status")]:
                     print(f"      FAIL {fid}: {p}")
+            for prop, rec in fr.get("properties", {}).items():
+                if rec["status"] == "fail":
+                    for p in rec["problems"]:
+                        print(f"      FAIL {fid} [{prop}]: {p}")
+                elif rec["status"] == "excluded":
+                    print(f"      PROPERTY EXCLUSION {fid} [{prop}]: {rec['reason']}")
+                elif rec.get("stale_exclusion"):
+                    print(f"      NOTE {fid}: {rec['stale_exclusion']}")
+        for prop, t in br.get("properties", {}).items():
+            print(
+                f"      property {prop}: {t['ok']} hold ({t['ok_no_state']} with no state to "
+                f"evaluate), {t['fail']} fail, {t['excluded']} excluded, {t['refused']} refused, "
+                f"{t['not_required']} not required"
+            )
+        if br.get("properties_not_gated"):
+            print(f"      properties not gated for {b}: {', '.join(br['properties_not_gated'])}")
     if report.get("named_exclusions"):
         print(f"named exclusions: {len(report['named_exclusions'])}")
     for ex in report.get("optional_exclusions") or []:
@@ -1461,6 +1815,7 @@ def self_test(manifest_path: Path) -> int:
     _golden_controls(check, fx, authored, golden, good, rtol, atol)
     _availability_controls(check, manifest, fx, golden, authored, good, rtol, atol)
     _optional_participant_controls(check, manifest, fx, golden, authored, rtol, atol)
+    _property_controls(check, fx, authored)
 
     if failures:
         print(f"\nself-test: {len(failures)} FAILURE(S)")
@@ -1681,6 +2036,194 @@ def _golden_controls(
         )
     minted, why = mint_golden(fx, {"status": "refused", "code": "x", "reason": "y"})
     check(minted is None and why, "control/mint/refusal-refused", "a refusal minted a golden")
+
+
+def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
+    """The build properties of §5.45.6 on synthetic `builds` rows: what holds,
+    what must fail, and that nothing is skipped without a named exclusion."""
+    fx = {**fx, "required": {"julia": ["interpreter", "native"], "rust": ["native"]}}
+    fx.pop("property_exclusions", None)
+    tests = list(dict.fromkeys(a["test_id"] for a in authored))
+
+    def entry(**patch: Any) -> dict:
+        rows = [
+            {
+                "test_id": t,
+                "rhs": {"M.a": 1.0, "M.b": "Infinity", "M.c": "NaN"},
+                "allocated_bytes": 0,
+            }
+            for t in tests
+        ]
+        rows[0].update(patch)
+        return {"builds": rows}
+
+    def grade(got: Any, ref: Any = None, f: dict = fx, compiler: str = "native") -> dict:
+        records = check_properties(f, got, ref or entry(), authored, "julia", compiler)
+        return {p: r["status"] for p, r in records.items()}
+
+    def rhs(value: Any) -> dict:
+        return {"rhs": {"M.a": value, "M.b": "Infinity", "M.c": "NaN"}}
+
+    ok = dict.fromkeys(PROPERTIES, "ok")
+    failed = dict.fromkeys(PROPERTIES, "fail")
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "native.json"
+        path.write_text(json.dumps({"binding": "julia", "compiler": "native", "fixtures": {}}))
+        for binding, compiler in (("julia", "interpreter"), ("rust", "native")):
+            report = InlineTestsHarness(compiler).read_output(binding, path, None, None)
+            check(
+                report["adapter_status"] == "invalid_output",
+                f"control/reject-native-julia-as-{binding}-{compiler}",
+                str(report),
+            )
+
+    class CountedRhs(dict):
+        reads = 0
+
+        def items(self):
+            self.reads += 1
+            return super().items()
+
+    cells = CountedRhs.fromkeys(["z", "y", "a", "b", "c"], 1.0)
+    records = check_properties(
+        fx, entry(rhs=cells), entry(rhs={"d": 1.0}), authored, "julia", "native"
+    )
+    check(cells.reads == 1, "control/read-rhs-once", str(cells.reads))
+    problems = records["rhs_agreement"].get("problems", [])
+    check(
+        len(problems) == 1 and problems[0].endswith("['a', 'b', 'c', 'd']"),
+        "control/four-state-mismatches",
+        str(problems),
+    )
+
+    ulp = math.nextafter(1.0, 2.0)
+    missing = {"builds": entry()["builds"][1:]}
+    errored = {"builds": [{"test_id": t, "error": "synthetic"} for t in tests]}
+    cases = [
+        ("clean-build-holds", grade(entry()), ok),
+        ("last-bit-is-inside-the-band", grade(entry(**rhs(ulp))), ok),
+        ("no-state-holds", grade(entry(rhs={}), entry(rhs={})), ok),
+        (
+            "value-off-the-interpreter",
+            grade(entry(**rhs(1.0 + 1e-9))),
+            {**ok, "rhs_agreement": "fail"},
+        ),
+        (
+            "infinity-off-the-interpreter",
+            grade(entry(**rhs("inf"))),
+            {**ok, "rhs_agreement": "fail"},
+        ),
+        ("missing-element", grade(entry(rhs={"M.a": 1.0})), {**ok, "rhs_agreement": "fail"}),
+        ("missing-reference", grade(entry(), errored), {**ok, "rhs_agreement": "fail"}),
+        (
+            "unreported-reference",
+            grade(entry(), {"assertions": []}),
+            {**ok, "rhs_agreement": "fail"},
+        ),
+        (
+            "allocating-call",
+            grade(entry(allocated_bytes=16)),
+            {**ok, "rhs_zero_allocation": "fail"},
+        ),
+        (
+            "unreported-allocation",
+            grade(entry(allocated_bytes=None)),
+            {**ok, "rhs_zero_allocation": "fail"},
+        ),
+        ("non-number", grade(entry(**rhs(None))), failed),
+        ("errored-build", grade(errored), failed),
+        ("missing-test", grade(missing), failed),
+        ("repeated-test", grade({"builds": entry()["builds"] * 2}), failed),
+        ("unreported-builds", grade({"assertions": []}), failed),
+        ("missing-fixture", grade(None), failed),
+        (
+            "refused-document-has-no-build",
+            grade({"status": "refused", "code": "synthetic"}),
+            dict.fromkeys(PROPERTIES, "refused"),
+        ),
+        (
+            "interpreter-is-the-reference",
+            grade(entry(), compiler="interpreter"),
+            {"whole_model_rhs": "ok"},
+        ),
+        (
+            "unrequired-compiler-is-reported",
+            grade(errored, compiler="xla"),
+            {"whole_model_rhs": "not_required", "rhs_agreement": "not_required"},
+        ),
+        (
+            "agreement-needs-a-required-interpreter",
+            grade(entry(), errored, {**fx, "required": {"julia": ["native"]}}),
+            {**ok, "rhs_agreement": "not_required"},
+        ),
+    ]
+    for label, got, want in cases:
+        check(got == want, f"control/property/{label}", f"graded {got}; want {want}")
+
+    entries = [
+        {"property": p, "binding": "julia", "compilers": ["native"], "reason": "synthetic"}
+        for p in PROPERTIES
+    ]
+    excused = {**fx, "property_exclusions": entries}
+    clean = check_properties(excused, entry(), entry(), authored, "julia", "native")
+    check(
+        grade(errored, f=excused) == dict.fromkeys(PROPERTIES, "excluded")
+        and all(r["status"] == "ok" and "stale_exclusion" in r for r in clean.values()),
+        "control/property/named-exclusion",
+        "an excluded failure was not reported as an exclusion, or a stale entry not noted",
+    )
+    one = {**fx, "property_exclusions": entries[:1]}
+    got = grade(errored, f=one)
+    check(
+        got == {**failed, entries[0]["property"]: "excluded"},
+        "control/property/exclusion-covers-one-property",
+        f"excluding {entries[0]['property']} alone graded {got}",
+    )
+
+    def rejected(**patch: Any) -> bool:
+        bad = {**fx, "property_exclusions": [{**entries[0], **patch}]}
+        try:
+            _validate_property_exclusions(Path("<self-test>"), fx["id"], bad)
+        except ManifestError:
+            return True
+        return False
+
+    patches = [
+        {"property": "synthetic"},
+        {"reason": " "},
+        {"compilers": []},
+        {"compilers": ["xla"]},
+        {"compilers": ["native", "native"]},
+        {"binding": "rust"},
+        {"property": "rhs_agreement", "compilers": ["interpreter"]},
+        {"property": "rhs_zero_allocation", "compilers": ["interpreter"]},
+    ]
+    accepted = [p for p in patches if not rejected(**p)]
+    check(
+        not accepted and not rejected(),
+        "control/property/malformed-exclusion-is-a-manifest-error",
+        f"accepted {accepted}; the well-formed entry rejected: {rejected()}",
+    )
+    # The gate itself: a failed property fails the binding, an excluded one does not.
+    gates = {}
+    for label, f in (("fails", fx), ("excluded", excused)):
+        b_report = {"status": "ok", "fixtures": {fx["id"]: {"status": "ok"}}}
+        used = gate_properties(
+            "julia",
+            b_report,
+            {"fixtures": {fx["id"]: errored}},
+            {"fixtures": {fx["id"]: entry()}},
+            [f],
+            {fx["id"]: authored},
+            "native",
+            DEFAULT_RHS_CLASS,
+        )
+        gates[label] = (b_report["status"], len(used))
+    check(
+        gates == {"fails": ("fail", 0), "excluded": ("ok", len(PROPERTIES))},
+        "control/property/gate",
+        f"gated as {gates}",
+    )
 
 
 def _optional_participant_controls(
@@ -1961,6 +2504,17 @@ def parse_args(argv: list[str]) -> Any:
         ),
     )
     p.add_argument(
+        "--reference-output",
+        type=Path,
+        default=None,
+        help=(
+            "This binding's already-written INTERPRETER output, which the rhs_agreement "
+            "property compares against (CONFORMANCE_SPEC §5.45.6). Required with "
+            "--adapter-output for another compiler; without it the runner launches the "
+            "adapter once more under the interpreter."
+        ),
+    )
+    p.add_argument(
         "--write-golden",
         action="store_true",
         help=(
@@ -2003,6 +2557,7 @@ def main(argv: list[str] | None = None) -> int:
             args.timeout,
             args.compiler,
             args.adapter_output,
+            args.reference_output,
         )
     except ManifestError as e:
         _eprint(f"manifest error: {e}")

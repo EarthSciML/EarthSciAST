@@ -15,8 +15,20 @@ WORKFLOW = ROOT / ".github" / "workflows" / "xla-backends.yml"
 class XLAWorkflow(unittest.TestCase):
     def setUp(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
-        steps = workflow["jobs"]["julia-xla"]["steps"]
+        self.job = workflow["jobs"]["julia-xla"]
+        steps = self.job["steps"]
         self.setup_shell = next(step["run"] for step in steps if step.get("id") == "reactant-setup")
+
+    def test_julia_optimization_level(self):
+        self.assertEqual(self.job["env"]["JULIA_XLA_OPT_LEVEL"], "-O0")
+        steps = self.job["steps"]
+        suite = next(step for step in steps if step.get("name") == "Reactant test suite")
+        producer = next(step for step in steps if step.get("id") == "producer")
+        adapter = producer["env"]["EARTHSCI_COMPILED_RHS_ADAPTER_JULIA"]
+
+        self.assertIn('julia --project="$project" "$JULIA_XLA_OPT_LEVEL" -e ', self.setup_shell)
+        self.assertTrue(suite["run"].startswith('julia "$JULIA_XLA_OPT_LEVEL" '))
+        self.assertTrue(adapter.startswith("julia ${{ env.JULIA_XLA_OPT_LEVEL }} "))
 
     def test_reactant_setup_instantiates_via_precompile(self):
         self.assertIn("Pkg.precompile()", self.setup_shell)
@@ -44,6 +56,7 @@ class XLAWorkflow(unittest.TestCase):
                 "#!/bin/bash\n"
                 "set -eu\n"
                 '[[ "$1" == --project=* ]]\n'
+                '[[ "$2" == -O0 ]]\n'
                 'manifest="${1#--project=}/Manifest.toml"\n'
                 'if [[ -f "$manifest" ]]; then\n'
                 '    cat "$manifest"\n'
@@ -69,6 +82,7 @@ class XLAWorkflow(unittest.TestCase):
                         env={
                             **os.environ,
                             "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                            "JULIA_XLA_OPT_LEVEL": self.job["env"]["JULIA_XLA_OPT_LEVEL"],
                             "REACTANT_CACHE_KEY": cache_key,
                             "REACTANT_PROJECT_PREFIX": prefix,
                             "REFRESH_REACTANT_MANIFEST": refresh,

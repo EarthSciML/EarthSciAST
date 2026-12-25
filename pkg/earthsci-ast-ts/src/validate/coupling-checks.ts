@@ -1060,3 +1060,70 @@ export function validateCouplingExpressions(esmFile: EsmFile): StructuralError[]
 
   return errors
 }
+
+/**
+ * The species, sorted by qualified name, that an explicit `D(X)` equation of a
+ * model and a reaction both determine (esm-libraries-spec §4.7.5, "Conflict
+ * detection"). A species is exempt when one `operator_compose` entry of
+ * `coupling` names both the top-level component that holds the equation and the
+ * species' top-level reaction system: that entry sums the two right-hand sides.
+ */
+export function conflictingDerivativeSpecies(
+  esmFile: EsmFile,
+  coupling: readonly CouplingEntry[],
+): string[] {
+  const explicit: { species: string; top: string }[] = []
+  const reacting = new Set<string>()
+  const walk = (component: Model | ReactionSystem, path: string): void => {
+    if ('ref' in component) return // an unresolved mount
+    for (const eq of (component as Model).equations ?? []) {
+      const name = derivativeTarget(eq.lhs)
+      if (name === undefined) continue
+      explicit.push({ species: name.includes('.') ? name : `${path}.${name}`, top: topOf(path) })
+    }
+    for (const reaction of (component as ReactionSystem).reactions ?? []) {
+      for (const entry of [...(reaction.substrates ?? []), ...(reaction.products ?? [])]) {
+        reacting.add(`${path}.${entry.species}`)
+      }
+    }
+    for (const [key, child] of Object.entries(component.subsystems ?? {})) {
+      walk(child as Model | ReactionSystem, `${path}.${key}`)
+    }
+  }
+  for (const block of [esmFile.models, esmFile.reaction_systems]) {
+    for (const [name, component] of Object.entries(block ?? {})) {
+      walk(component as Model | ReactionSystem, name)
+    }
+  }
+  const composed = coupling.flatMap((entry) =>
+    entry.type === 'operator_compose' ? [new Set<string>(entry.systems)] : [],
+  )
+  const conflicting = explicit.filter(
+    ({ species, top }) =>
+      reacting.has(species) &&
+      !composed.some((systems) => systems.has(top) && systems.has(topOf(species))),
+  )
+  return [...new Set(conflicting.map(({ species }) => species))].sort()
+}
+
+/** The top-level component a qualified name belongs to. */
+function topOf(path: string): string {
+  return path.split('.', 1)[0]!
+}
+
+/**
+ * `conflicting_derivative` (esm-libraries-spec §4.7.5), the check flatten makes.
+ * It spans two top-level blocks, so it is reported at the document root. A
+ * document with a `coupling_import` is left to flatten: the library may supply
+ * the exempting `operator_compose`.
+ */
+export function validateConflictingDerivatives(esmFile: EsmFile): StructuralError[] {
+  const coupling = esmFile.coupling ?? []
+  if (coupling.some((entry) => entry.type === 'coupling_import')) return []
+  return conflictingDerivativeSpecies(esmFile, coupling).map((name) => ({
+    path: '',
+    code: ERROR_CODES.CONFLICTING_DERIVATIVE,
+    message: `Species '${name}' has both an explicit derivative equation and a reaction contribution`,
+    details: {},
+  }))
+}

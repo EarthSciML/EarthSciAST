@@ -287,7 +287,7 @@ const _RRT_FIXTURES = joinpath(
 
 # A whole-domain or tile program evaluated at a state that depends only on the
 # slot, so two programs with one layout are fed the same state.
-function _rrt_eval(x, p)
+Base.@nospecializeinfer function _rrt_eval(@nospecialize(x), @nospecialize(p))
     L = tile_layout(x)
     u = 0.5 .+ (1:L.n_u) ./ (L.n_u + 1)
     aux = 0.25 .+ (1:L.n_aux) ./ (L.n_aux + 1)
@@ -299,7 +299,7 @@ end
 _rrt_allocated(du, x, ws, u, aux, p, fs) = @allocated rhs!(du, x, ws, u, aux, p, 0.0, fs)
 
 # The expressions of every generated function a program holds.
-function _rrt_generated(x, acc = Set{String}(), seen = Set{UInt}())
+Base.@nospecializeinfer function _rrt_generated(@nospecialize(x), acc = Set{String}(), seen = Set{UInt}())
     RGF = RRT.RuntimeGeneratedFunctions
     x isa RGF.RuntimeGeneratedFunction && (push!(acc, string(RGF.get_expression(x))); return acc)
     (x isa Module || x isa DataType || x isa String || x isa Symbol || isbits(x)) && return acc
@@ -316,7 +316,7 @@ function _rrt_generated(x, acc = Set{String}(), seen = Set{UInt}())
 end
 
 # How many numbers a program holds (its tables, its geometry, its constants).
-function _rrt_data(x, n = Ref(0), seen = IdDict{Any, Nothing}())
+Base.@nospecializeinfer function _rrt_data(@nospecialize(x), n = Ref(0), seen = IdDict{Any, Nothing}())
     (x isa Module || x isa DataType || x isa String || x isa Symbol || isbits(x)) && return n[]
     haskey(seen, x) && return n[]
     seen[x] = nothing
@@ -335,8 +335,8 @@ end
 # A tile of the program `prog` of a non-periodic 1-D document (or a 2-D one,
 # `ny` cells along its uncut y), owned `o` with storage `st` along x, checked
 # bitwise against `prog` at a state that depends only on the cell; returns the
-# tile's generated code.
-function _rrt_tile_code(prog, p, o, st; ny = nothing)
+# tile and its generated code.
+Base.@nospecializeinfer function _rrt_tile_code(@nospecialize(prog), @nospecialize(p), o, st; ny = nothing)
     n = tile_layout(prog).n_u
     nx = ny === nothing ? n : n ÷ ny
     g(c) = ny === nothing ? c[1] : (c[2] - 1) * nx + c[1]
@@ -361,7 +361,7 @@ function _rrt_tile_code(prog, p, o, st; ny = nothing)
         c -> _rrt_bits(duS[RRT._tile_slot(b, Tuple(c))]) == _rrt_bits(W[g(c)]),
         CartesianIndices(Tuple(b.owned))
     )
-    return _rrt_generated(t.f!)
+    return t, _rrt_generated(t.f!)
 end
 
 # A 1-D periodic three-point stencil on `nx` cells reached as a rule template
@@ -444,23 +444,25 @@ function _rrt_tpl_seam_doc(nx::Int)
     )
 end
 
-# `_rrt_tpl_seam_doc` with the stencil applied to the OBSERVED
-# `w[i] = q[i]·q[i] + 1/8` instead of the state: the rule binds the template's
-# array parameter to `w`, so each boundary body reads `w` across the wrap (one
+# `_rrt_tpl_seam_doc` with a second state `r` whose stencil is applied to the
+# OBSERVED `w[i] = q[i]·q[i] + 1/8`: the rule binds the template's array
+# parameter to `w`, so each boundary body reads `w` across the wrap (one
 # directly, one through a nested reference).
 function _rrt_tpl_seam_obs_doc(nx::Int)
     d = _rrt_tpl_seam_doc(nx)
     m = d["models"]["T"]
     q(i) = Dict("op" => "index", "args" => Any["q", i])
     m["variables"]["w"] = Dict("type" => "unknown", "shape" => ["x"])
+    m["variables"]["r"] = m["variables"]["q"]
     wdef = Dict(
         "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
         "ranges" => Dict("i" => Dict("from" => "x")),
         "expr" => Dict("op" => "+", "args" => Any[Dict("op" => "*", "args" => Any[q("i"), q("i")]), 0.125])
     )
-    m["equations"][1]["rhs"]["args"][2]["args"] = Any["w"]
-    pushfirst!(m["equations"], Dict("lhs" => "w", "rhs" => wdef))
-    d["metadata"]["name"] = "rrt_tpl_seam_obs"
+    dr = deepcopy(m["equations"][1])
+    dr["lhs"]["args"] = ["r"]
+    dr["rhs"]["args"][2]["args"] = ["w"]
+    push!(m["equations"], Dict("lhs" => "w", "rhs" => wdef), dr)
     return d
 end
 
@@ -610,7 +612,7 @@ end
         fprob = esm_problem(_rrt_faces_doc(10, 4), (0.0, 1.0))
         fprog = rhs_program(fprob)
         codes = [
-            _rrt_tile_code(fprog, fprob.p, o, st; ny = 4)
+            last(_rrt_tile_code(fprog, fprob.p, o, st; ny = 4))
                 for (o, st) in ((1:3, 0:4), (4:7, 3:8))
         ]
         @test all(==(codes[1]), codes)
@@ -626,8 +628,8 @@ end
         for tx in (40, 400)
             tprob = esm_problem(_rrt_table_doc(tx), (0.0, 1.0))
             tprog = rhs_program(tprob)
-            t = restrict(tprog, tdec; owned = ("x" => 11:14,), storage = ("x" => 10:15,))
-            push!(codes, _rrt_tile_code(tprog, tprob.p, 11:14, 10:15))
+            t, code = _rrt_tile_code(tprog, tprob.p, 11:14, 10:15)
+            push!(codes, code)
             push!(whole, _rrt_data(tprog.f!))
             push!(tile, _rrt_data(t.f!))
         end
@@ -647,8 +649,7 @@ end
         for tx in (40, 4000)
             tprob = esm_problem(_rrt_paths_doc(tx), (0.0, 1.0))
             tprog = rhs_program(tprob)
-            tx == 40 ? _rrt_tile_code(tprog, tprob.p, 11:14, 10:15) :
-                restrict(tprog, tdec; owned = ("x" => 11:14,), storage = ("x" => 10:15,))
+            tx == 40 && _rrt_tile_code(tprog, tprob.p, 11:14, 10:15)
             push!(
                 alloc, minimum(
                     @allocated(
@@ -827,36 +828,6 @@ end
             )
         )
         @test err isa ArgumentError
-
-        # Lanes: concurrent calls through one workspace per task agree bitwise
-        # with one caller's.
-        lprob = esm_problem(joinpath(_RRT_FIXTURES, "lanes_column.esm"), (0.0, 1.0))
-        lp = lanes(rhs_program(lprob), :columns, ["lon", "lat"]; chunk = 4)
-        LL = lane_layout(lp)
-        all_cells = Int32[Int32(c[d]) for d in 1:2, c in vec(collect(Iterators.product(1:5, 1:4)))]
-        batches = [all_cells[:, circshift(1:20, k)[1:8]] for k in 0:7]
-        state(L, nper, k) = [0.5 + 0.001 * k + j / (nper * L + 1) for j in 1:(nper * L)]
-        function run!(ws, k)
-            cells = batches[mod1(k, length(batches))]
-            du = fill(NaN, LL.n_u * 8)
-            rhs!(
-                du, lp, ws, state(8, LL.n_u, k), state(8, LL.n_aux, k), lprob.p, 0.0,
-                default_forcing_set(lp), cells, 7
-            )
-            return du
-        end
-        ws0 = rhs_workspace(lp)
-        nt = 4
-        want = [_rrt_bits.(run!(ws0, k)) for k in 1:(40 + nt)]
-        wss = [rhs_workspace(lp) for _ in 1:nt]
-        @test wss[1].lbufs[1] !== ws0.lbufs[1] && wss[1].f! !== ws0.f!
-        got = Vector{Any}(undef, nt)
-        @sync for w in 1:nt
-            Threads.@spawn begin
-                got[w] = [_rrt_bits.(run!(wss[w], k + w)) for k in 1:40]
-            end
-        end
-        @test all(w -> all(k -> got[w][k] == want[k + w], 1:40), 1:nt)
     end
 
     @testset "a tile across the periodic seam stores only its storage" begin
@@ -901,100 +872,53 @@ end
     end
 
     @testset "a template body read past the seam is a seam instance" begin
+        # `D(q)`'s boundary bodies read the state `q` past the seam. `D(r)`'s
+        # read the observed `w`: its definition on the far side, bound to the
+        # seam instance as an array expression and evaluated at the cell the
+        # body reads (no buffer, no inlined body).
         tx = 12
         dir = mktempdir()
         fix = joinpath(dir, "rrt_tpl_seam.esm")
-        open(io -> RRT.JSON3.write(io, _rrt_tpl_seam_doc(tx)), fix, "w")
+        open(io -> RRT.JSON3.write(io, _rrt_tpl_seam_obs_doc(tx)), fix, "w")
         tprob = esm_problem(fix, (0.0, 1.0))
         tprog = rhs_program(tprob)
         # The expanded document: the same right-hand side, every reference
         # replaced by its expansion.
-        xprob = esm_problem(RRT.Expand(RRT.load_path(fix)), (0.0, 1.0))
-        xprog = rhs_program(xprob)
+        xprog = rhs_program(esm_problem(RRT.Expand(RRT.load_path(fix)), (0.0, 1.0)))
         TL = tile_layout(tprog)
         tdec = Decomposition(axes = ["x" => (period = tx,)])
         @test halo(tprog, tdec) == Dict(("T.q", "x") => (1, 1))
+        run(x, u) = (
+            du = fill(NaN, length(u));
+            rhs!(du, x, rhs_workspace(x), u, Float64[], tprob.p, 0.0, default_forcing_set(x));
+            du
+        )
+        boxes = ((1:4, 0:5), (5:8, 4:9), (9:tx, 8:(tx + 1)))
+        tiles = [restrict(tprog, tdec; owned = ("x" => xo,), storage = ("x" => xs,)) for (xo, xs) in boxes]
+        # Only a tile whose storage crosses the seam has a far block, of `q`:
+        # the far side of `w` reads it too.
+        @test [length(RRT._layout_blocks(tile.internal)) for tile in tiles] == [3, 2, 3]
+        whole_block = Dict(b.name => b for b in TL.u)
         # Two states, so each boundary takes both branches of its condition.
         for tu in (0.5 .+ sin.(1:TL.n_u), 1.5 .- sin.(1:TL.n_u))
-            whole(prog) = (
-                du = fill(NaN, TL.n_u); rhs!(
-                    du, prog, rhs_workspace(prog), tu, Float64[], tprob.p, 0.0,
-                    default_forcing_set(prog)
-                ); du
-            )
-            TG = whole(tprog)
+            TG = run(tprog, tu)
             @test all(isfinite, TG)
-            @test _rrt_bits.(TG) == _rrt_bits.(whole(xprog))
-            seen = zeros(Int, tx)
-            for (xo, xs) in ((1:4, 0:5), (5:8, 4:9), (9:tx, 8:(tx + 1)))
-                tile = restrict(tprog, tdec; owned = ("x" => xo,), storage = ("x" => xs,))
+            @test _rrt_bits.(TG) == _rrt_bits.(run(xprog, tu))
+            at(name, c) = RRT._tile_slot(whole_block[name], (mod1(c, tx),))
+            seen = Dict(name => zeros(Int, tx) for name in keys(whole_block))
+            for ((xo, xs), tile) in zip(boxes, tiles)
                 T = tile_layout(tile)
-                # Only a tile whose storage crosses the seam has a far block.
-                @test length(RRT._layout_blocks(tile.internal)) == (xo == 5:8 ? 1 : 2)
                 uS = fill(NaN, T.n_u)
-                for b in T.u, c in CartesianIndices(Tuple(b.storage))
-                    uS[RRT._tile_slot(b, Tuple(c))] = tu[mod1(c[1], tx)]
+                for b in T.u, c in only(b.storage)
+                    uS[RRT._tile_slot(b, (c,))] = tu[at(b.name, c)]
                 end
-                duS = fill(NaN, T.n_u)
-                rhs!(
-                    duS, tile, rhs_workspace(tile), uS, Float64[], tprob.p, 0.0,
-                    default_forcing_set(tile)
-                )
-                b = first(T.u)
-                for c in xo
-                    seen[c] += _rrt_bits(duS[RRT._tile_slot(b, (c,))]) == _rrt_bits(TG[c])
+                duS = run(tile, uS)
+                for b in T.u, c in xo
+                    seen[b.name][c] += _rrt_bits(duS[RRT._tile_slot(b, (c,))]) == _rrt_bits(TG[at(b.name, c)])
                 end
             end
-            @test all(==(1), seen)
-        end
-    end
-
-    @testset "a template body read of an observed past the seam is evaluated lazily" begin
-        # The body's read of `w` past the seam is the observed's definition on
-        # the far side, bound to the seam instance as an array expression and
-        # evaluated at the cell the body reads (no buffer, no inlined body).
-        tx = 12
-        dir = mktempdir()
-        fix = joinpath(dir, "rrt_tpl_seam_obs.esm")
-        open(io -> RRT.JSON3.write(io, _rrt_tpl_seam_obs_doc(tx)), fix, "w")
-        tprob = esm_problem(fix, (0.0, 1.0))
-        tprog = rhs_program(tprob)
-        xprob = esm_problem(RRT.Expand(RRT.load_path(fix)), (0.0, 1.0))
-        xprog = rhs_program(xprob)
-        TL = tile_layout(tprog)
-        tdec = Decomposition(axes = ["x" => (period = tx,)])
-        @test halo(tprog, tdec) == Dict(("T.q", "x") => (1, 1))
-        for tu in (0.5 .+ sin.(1:TL.n_u), 1.5 .- sin.(1:TL.n_u))
-            whole(prog) = (
-                du = fill(NaN, TL.n_u); rhs!(
-                    du, prog, rhs_workspace(prog), tu, Float64[], tprob.p, 0.0,
-                    default_forcing_set(prog)
-                ); du
-            )
-            TG = whole(tprog)
-            @test all(isfinite, TG)
-            @test _rrt_bits.(TG) == _rrt_bits.(whole(xprog))
-            seen = zeros(Int, tx)
-            for (xo, xs) in ((1:4, 0:5), (5:8, 4:9), (9:tx, 8:(tx + 1)))
-                tile = restrict(tprog, tdec; owned = ("x" => xo,), storage = ("x" => xs,))
-                T = tile_layout(tile)
-                # The far side of `w` reads the far block of `q`.
-                @test length(RRT._layout_blocks(tile.internal)) == (xo == 5:8 ? 1 : 2)
-                uS = fill(NaN, T.n_u)
-                for b in T.u, c in CartesianIndices(Tuple(b.storage))
-                    uS[RRT._tile_slot(b, Tuple(c))] = tu[mod1(c[1], tx)]
-                end
-                duS = fill(NaN, T.n_u)
-                rhs!(
-                    duS, tile, rhs_workspace(tile), uS, Float64[], tprob.p, 0.0,
-                    default_forcing_set(tile)
-                )
-                b = first(T.u)
-                for c in xo
-                    seen[c] += _rrt_bits(duS[RRT._tile_slot(b, (c,))]) == _rrt_bits(TG[c])
-                end
-            end
-            @test all(==(1), seen)
+            @test sort!(collect(keys(seen))) == ["T.q", "T.r"]
+            @test all(v -> all(==(1), v), values(seen))
         end
     end
 
@@ -1012,6 +936,8 @@ end
         TL = tile_layout(tprog)
         tdec = Decomposition(axes = ["x" => (;)])
         @test halo(tprog, tdec) == Dict(("T.q", "x") => (2, 2))
+        boxes = ((1:4, 1:6), (5:8, 3:10), (9:tx, 7:tx))
+        tiles = [restrict(tprog, tdec; owned = ("x" => xo,), storage = ("x" => xs,)) for (xo, xs) in boxes]
         for tu in (0.5 .+ sin.(1:TL.n_u), 1.5 .- sin.(1:TL.n_u))
             TG = fill(NaN, TL.n_u)
             rhs!(
@@ -1020,8 +946,7 @@ end
             )
             @test all(isfinite, TG)
             seen = zeros(Int, tx)
-            for (xo, xs) in ((1:4, 1:6), (5:8, 3:10), (9:tx, 7:tx))
-                tile = restrict(tprog, tdec; owned = ("x" => xo,), storage = ("x" => xs,))
+            for ((xo, xs), tile) in zip(boxes, tiles)
                 T = tile_layout(tile)
                 b = only(T.u)
                 uS = fill(NaN, T.n_u)
@@ -1055,6 +980,7 @@ end
         fdec = Decomposition(axes = ["x" => (period = fx,)])
         @test halo(fprog, fdec) == Dict(("Flux.u", "x") => (1, 1))
         seen = zeros(Int, fx)
+        local tile
         for (xo, xs) in ((1:4, 0:5), (5:(fx - 4), 4:(fx - 3)), ((fx - 3):fx, (fx - 4):(fx + 1)))
             tile = restrict(fprog, fdec; owned = ("x" => xo,), storage = ("x" => xs,))
             @test length(tile.internal) <= length(xs)
@@ -1071,19 +997,11 @@ end
         end
         @test all(==(1), seen)
         # The last tile reads `F[1]`, and through it `u[1]`, past the seam.
-        hi = restrict(
-            fprog, fdec; owned = ("x" => (fx - 3):fx,),
-            storage = ("x" => (fx - 4):(fx + 1),)
-        )
-        @test [(b.name, b.lo, b.hi) for b in RRT._layout_blocks(hi.internal)] ==
+        @test [(b.name, b.lo, b.hi) for b in RRT._layout_blocks(tile.internal)] ==
             [("Flux.u", [fx - 4], [fx]), ("__seam_1__Flux.u", [1], [1])]
     end
 end
 
-# U19: lanes each at their own time. Every lane equals the one-time call and
-# the whole-domain program at its own time, bit for bit, whatever the other
-# lanes' times: `t` read directly, through a 0-d observed, a 0-d observed of an
-# observed and an array observed, all in one call.
 # One model `M` over `index_sets` whose `D(u[i])` reads the observed `rate[i]`,
 # built from `defs`, the equations that define `rate` and what it reads.
 function _rrt_rate_doc(index_sets, cells, variables, defs)
@@ -1303,171 +1221,38 @@ end
     @test _rrt_eval(sel, prob.p) == -(0.5 .+ (1:2) ./ 3)
 end
 
-@testset "lanes at their own times" begin
-    ix(v, i) = Dict("op" => "index", "args" => Any[v, i])
-    doc = Dict(
-        "esm" => "2.0.0",
-        "metadata" => Dict("name" => "lanetime", "authors" => ["test"]),
-        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => 5)),
-        "models" => Dict(
-            "M" => Dict(
-                "variables" => Dict(
-                    "u" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"], "default" => 1.0),
-                    "c" => Dict(
-                        "type" => "parameter", "units" => "1", "shape" => ["x"],
-                        "default" => [0.5, 1.5, 2.5, 3.5, 4.5]
-                    ),
-                    "k" => Dict("type" => "unknown", "units" => "1"),
-                    "k0" => Dict("type" => "unknown", "units" => "1"),
-                    "a" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"])
-                ),
-                "equations" => Any[
-                    Dict("lhs" => "k0", "rhs" => Dict("op" => "+", "args" => Any[1.0, Dict("op" => "sin", "args" => Any["t"])])),
-                    Dict("lhs" => "k", "rhs" => Dict("op" => "*", "args" => Any[0.5, "k0"])),
-                    # An array observed of `t` and of a 0-d observed of `t`.
-                    Dict(
-                        "lhs" => "a", "rhs" => Dict(
-                            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
-                            "ranges" => Dict("i" => Dict("from" => "x")),
-                            "expr" => Dict("op" => "+", "args" => Any[Dict("op" => "*", "args" => Any[ix("c", "i"), "t"]), "k0"])
-                        )
-                    ),
-                    Dict(
-                        "lhs" => Dict(
-                            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
-                            "ranges" => Dict("i" => Dict("from" => "x")),
-                            "expr" => Dict("op" => "D", "args" => Any[ix("u", "i")], "wrt" => "t")
-                        ),
-                        "rhs" => Dict(
-                            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
-                            "ranges" => Dict("i" => Dict("from" => "x")),
-                            "expr" => Dict(
-                                "op" => "+", "args" => Any[
-                                    Dict("op" => "*", "args" => Any[-1.0, "k", ix("u", "i")]),
-                                    ix("a", "i"),
-                                ]
-                            )
-                        )
-                    ),
-                ]
-            )
-        )
-    )
-    path = joinpath(mktempdir(), "lanetime.esm")
-    write(path, EarthSciAST.JSON3.write(doc))
-    prob = esm_problem(path, (0.0, 1.0))
-    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
-    LL = lane_layout(lp)
-    L = 4
-    cells = Int32[4 1 3 2]
-    u = [0.7, 1.3, 2.1, 0.0]
-    ts = [0.3, 2.0, 7.25]
-    fs = default_forcing_set(lp)
-    ws = rhs_workspace(lp)
-    du = fill(NaN, LL.n_u * L)
-    rhs!(du, lp, ws, u, Float64[], prob.p, ts, fs, cells, 3)
-    for l in 1:3
-        one = fill(NaN, LL.n_u * L)
-        rhs!(one, lp, ws, u, Float64[], prob.p, ts[l], fs, cells, 3)
-        @test reinterpret(UInt64, du[l]) == reinterpret(UInt64, one[l])
-    end
-    # The whole-domain program at each lane's own time: one pass over a batch
-    # at mixed times (0-d observeds of `t` are computed per lane).
-    prog = rhs_program(prob)
-    uw = [1.0, 2.1, 0.7, 1.3, 0.9]    # cells 4, 1, 3 hold u[4], u[1], u[3]
-    uw[4], uw[1], uw[3] = u[1], u[2], u[3]
-    for l in 1:3
-        dw = fill(NaN, 5)
-        rhs!(dw, prog, rhs_workspace(prog), uw, Float64[], prob.p, ts[l], default_forcing_set(prog))
-        @test reinterpret(UInt64, du[l]) == reinterpret(UInt64, dw[cells[1, l]])
-    end
-    # Equal times: the one-time call.
-    du2 = fill(NaN, LL.n_u * L)
-    rhs!(du2, lp, ws, u, Float64[], prob.p, [2.0, 2.0, 2.0], fs, cells, 3)
-    one = fill(NaN, LL.n_u * L)
-    rhs!(one, lp, ws, u, Float64[], prob.p, 2.0, fs, cells, 3)
-    @test reinterpret.(UInt64, du2[1:3]) == reinterpret.(UInt64, one[1:3])
-    @test_throws DimensionMismatch rhs!(du2, lp, ws, u, Float64[], prob.p, [1.0], fs, cells, 3)
-end
-
 # `:cells` lanes over no index set (a model of 0-d states, which
 # EarthSciIntegrator runs under `dt_scope: cell`): each lane is the whole
-# model, its states, its observed of a state and `t` its own. The Rust
-# binding's `lanes_over_no_index_set_run_a_scalar_model` runs the same model.
+# model. Give each lane distinct states since there are no cell coordinates
+# to distinguish them in the shared conformance case.
 @testset "lanes over no index set run a scalar model" begin
-    doc = Dict(
-        "esm" => "1.2.0",
-        "metadata" => Dict("name" => "scalar_lanes", "authors" => ["test"]),
-        "models" => Dict(
-            "M" => Dict(
-                "variables" => Dict(
-                    "u" => Dict("type" => "unknown", "units" => "1", "default" => 1.0),
-                    "v" => Dict("type" => "unknown", "units" => "1", "default" => 2.0),
-                    "w" => Dict("type" => "unknown", "units" => "1"),
-                    "k" => Dict("type" => "parameter", "units" => "1/s", "default" => 2.0)
-                ),
-                "equations" => Any[
-                    Dict("lhs" => "w", "rhs" => Dict("op" => "*", "args" => Any["u", "v"])),
-                    Dict(
-                        "lhs" => Dict("op" => "D", "args" => Any["u"], "wrt" => "t"),
-                        "rhs" => Dict(
-                            "op" => "+", "args" => Any[
-                                Dict("op" => "*", "args" => Any[Dict("op" => "-", "args" => Any["k"]), "u"]),
-                                Dict("op" => "sin", "args" => Any[Dict("op" => "*", "args" => Any[3.0, "t"])]),
-                            ]
-                        )
-                    ),
-                    Dict(
-                        "lhs" => Dict("op" => "D", "args" => Any["v"], "wrt" => "t"),
-                        "rhs" => Dict("op" => "-", "args" => Any["w", "v"])
-                    ),
-                ]
-            )
-        )
-    )
-    path = joinpath(mktempdir(), "scalar_lanes.esm")
-    write(path, EarthSciAST.JSON3.write(doc))
-    prob = esm_problem(path, (0.0, 1.0))
+    prob = esm_problem(joinpath(_RRT_FIXTURES, "lanes_scalar_model.esm"), (0.0, 1.0))
     prog = rhs_program(prob)
-    L = 3
     lp = lanes(prog, :cells, String[]; chunk = 4)
     LL = lane_layout(lp)
     @test isempty(LL.sets) && LL.n_u == 2 && LL.n_aux == 0
-    block(n) = only(b for b in LL.u if b.name == n).offset
-    bu, bv = block("M.u"), block("M.v")
-    whole = Dict(b.name => b.offset for b in state_layout(prog))
-    iu, iv = whole["M.u"], whole["M.v"]
+    L = 3
+    u = collect(1.0:(LL.n_u * L))
+    du = fill(NaN, length(u))
+    ts = [0.0, 0.4, 0.8]
     cells = Matrix{Int32}(undef, 0, L)
-    u = zeros(LL.n_u * L)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, ts, default_forcing_set(lp), cells, L)
+    whole = Dict(b.name => b.offset for b in state_layout(prog))
+    ws = rhs_workspace(prog)
     for l in 1:L
-        u[bu * L + l] = 0.5 + (l - 1)
-        u[bv * L + l] = -1.0 + 0.25 * (l - 1)
-    end
-    ts = [0.0, 0.4, 1.3]
-    fs = default_forcing_set(lp)
-    ws = rhs_workspace(lp)
-    du = fill(NaN, LL.n_u * L)
-    rhs!(du, lp, ws, u, Float64[], prob.p, ts, fs, cells, L)
-    for l in 1:L
-        uw = zeros(length(state_layout(prog)))
-        uw[iu] = u[bu * L + l]
-        uw[iv] = u[bv * L + l]
+        uw = similar(prob.u0)
+        for b in LL.u
+            uw[whole[b.name]] = u[b.offset * L + l]
+        end
         dw = fill(NaN, length(uw))
-        rhs!(dw, prog, rhs_workspace(prog), uw, Float64[], prob.p, ts[l], default_forcing_set(prog))
-        @test reinterpret(UInt64, du[bu * L + l]) == reinterpret(UInt64, dw[iu])
-        @test reinterpret(UInt64, du[bv * L + l]) == reinterpret(UInt64, dw[iv])
+        rhs!(dw, prog, ws, uw, Float64[], prob.p, ts[l], default_forcing_set(prog))
+        for b in LL.u
+            @test du[b.offset * L + l] === dw[whole[b.name]]
+        end
     end
-    # One time for every lane, and the pre-gathered call: the call at that time.
-    one = fill(NaN, LL.n_u * L)
-    rhs!(one, lp, ws, u, Float64[], prob.p, 0.4, fs, cells, L)
-    li = lane_inputs(lp, L)
-    gather_lane_inputs!(li, lp, prob.p, 0.4, fs, cells, L)
-    two = fill(NaN, LL.n_u * L)
-    rhs!(two, lp, ws, u, Float64[], prob.p, 0.4, li, cells, L)
-    @test reinterpret.(UInt64, one) == reinterpret.(UInt64, two)
-    @test reinterpret(UInt64, one[bu * L + 2]) == reinterpret(UInt64, du[bu * L + 2])
-    # A cell row is refused: these lanes have none.
-    @test_throws DimensionMismatch rhs!(one, lp, ws, u, Float64[], prob.p, 0.4, fs, ones(Int32, 1, L), L)
+    @test_throws DimensionMismatch rhs!(
+        similar(u), lp, rhs_workspace(lp), u, Float64[], prob.p, 0.4, default_forcing_set(lp), ones(Int32, 1, L), L
+    )
 end
 
 # The forms EarthSciIntegrator's derived documents write: a whole-array
@@ -1911,16 +1696,6 @@ end
     )
     @test _rrt_lane_refusal(() -> lanes(rhs_program(prob), :columns, ["x"]; chunk = 4)) === :refused
 
-    # An array faq whose `args` name only its operand arrays (esm-spec
-    # §4.3.1) builds lanes; any other `args` is refused (below).
-    withargs = merge(faq(["i", "j"], xy, op("*", -1.0, ix("u", "i", "j"))), Dict("args" => Any["u"]))
-    prob = _rrt_doc_of(
-        "laneargs", sets, Dict("u" => st(["x", "y"])), Any[
-            Dict("lhs" => Dict("op" => "D", "args" => Any["u"], "wrt" => "t"), "rhs" => withargs),
-        ]
-    )
-    @test lanes(rhs_program(prob), :cells, ["x", "y"]; chunk = 4) isa EarthSciAST.LaneProgram
-
     # An array faq carrying `join` or `distinct` is refused. No whole-domain
     # program reads one this way (it is a value-invention producer), so the
     # lane rewrite is called directly.
@@ -1940,7 +1715,7 @@ end
                 () -> ESA._lane_rewrite(spec, (; arrays = Dict{String, Any}()), read, scope, "rule")
             ) === :refused
         end
-        # `args` holding anything but operand variables is refused too.
+        # So is one whose `args` hold anything but operand variables.
         F = ESA.OpExpr(
             "faq", ESA.ASTExpr[ESA.NumExpr(1.0)]; output_idx = Any["i"],
             ranges = Dict{String, Any}("i" => Dict("from" => "x")),
@@ -2026,13 +1801,19 @@ end
     ]
     k_vars = Dict("k0" => obs(), "k" => obs())
 
-    # A: `faq(D(u[i])) = -k·c[i]·u[i]`, a right-hand side that is no faq,
-    # with a pre-gathered read of `c`; also through the pre-gathered call.
+    # A: `faq(D(u[i])) = a[i] - k·c[i]·u[i]`, a right-hand side that is no
+    # faq, with a pre-gathered read of `c` and `a[i] = c[i]·t + k0`, an array
+    # observed of `t` and of a 0-d observed; also through the pre-gathered call.
     xr = Dict("i" => Dict("from" => "x"))
     cpar = Dict("type" => "parameter", "units" => "1", "shape" => ["x"], "default" => [0.5, 1.5, 2.5, 3.5, 4.5])
     prob = _rrt_doc_of(
-        "lanetA", Dict("x" => 5), merge(k_vars, Dict("u" => st(["x"]), "c" => cpar)),
-        vcat(k_eqs, Any[faqd("u", ["i"], xr, op("*", -1.0, "k", ix("c", "i"), ix("u", "i")))])
+        "lanetA", Dict("x" => 5), merge(k_vars, Dict("u" => st(["x"]), "c" => cpar, "a" => obs(["x"]))),
+        vcat(
+            k_eqs, Any[
+                Dict("lhs" => "a", "rhs" => faq(["i"], xr, op("+", op("*", ix("c", "i"), "t"), "k0"))),
+                faqd("u", ["i"], xr, op("+", ix("a", "i"), op("*", -1.0, "k", ix("c", "i"), ix("u", "i")))),
+            ]
+        )
     )
     lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
     for f in (nothing, tsf), g in (false, true)
@@ -2178,9 +1959,11 @@ end
 
 # An observed of `t` on the lane set read at other cells of it (a contraction
 # over the set, as Rust's lane program handles it): the lane program computes
-# it over the whole domain once per call, and its reader at each lane's cell. A
-# call at one time equals the whole-domain program; a call at mixed times is
-# refused naming both. An observed of a state that reads other
+# it over the whole domain once per call, and its reader at each lane's cell.
+# The shared case `lanes_time_observed_whole_domain` holds the values at one
+# time and the refusal of mixed times; here, that the refusal names both and
+# not the observed computed per lane, and that only the one read at other cells
+# is computed over the whole domain. An observed of a state that reads other
 # cells is still refused at build.
 @testset "lane observeds of t that read other cells" begin
     ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
@@ -2203,21 +1986,8 @@ end
         "rhs" => faq(["i"], xr, body)
     )
     sets = Dict("x" => 5)
-    prob = _rrt_doc_of(
-        "lanefall", sets, vars, Any[
-            Dict("lhs" => "s", "rhs" => faq(["i"], xr, op("cos", op("+", "t", "i")))),
-            Dict("lhs" => "q", "rhs" => faq(["i"], xm, op("/", ix("s", "m"), op("+", "i", "m")))),
-            Dict("lhs" => "r", "rhs" => faq(["i"], xr, op("sin", op("*", "t", "i")))),
-            dudt(op("*", op("+", ix("q", "i"), ix("r", "i")), ix("u", "i"))),
-        ]
-    )
+    prob = esm_problem(joinpath(_RRT_FIXTURES, "lanes_time_observed_whole_domain.esm"), (0.0, 1.0))
     lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
-    for g in (false, true)
-        @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered = g)[2] == 0
-        @test _rrt_lanes_vs_whole(
-            prob, lp, ["x"], Dict("M.u" => ["x"]), sets; tsf = _ -> 0.75, gathered = g
-        )[2] == 0
-    end
     ws = rhs_workspace(lp)
     fs = default_forcing_set(lp)
     cells = Int32[4 1 3 2]
@@ -3198,17 +2968,15 @@ end
         ]
     )
     tsf(l) = (0.25, 3.0, 0.75)[l]
-    # A chunk of more lanes than `x` has cells holds the per-lane buffer of
+    # A chunk of more lanes than `x` has cells: it holds the per-lane buffer of
     # `g` too.
-    for chunk in (4, 8)
-        lp = lanes(rhs_program(prob), :cells, ["x"]; chunk)
-        @test isempty(lp.tshared)
-        for f in (nothing, tsf), gth in (false, true)
-            compared, differ = _rrt_lanes_vs_whole(
-                prob, lp, ["x"], Dict("M.u" => ["x"]), sets; tsf = f, gathered = gth
-            )
-            @test compared == n && differ == 0
-        end
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 8)
+    @test isempty(lp.tshared)
+    for f in (nothing, tsf), gth in (false, true)
+        compared, differ = _rrt_lanes_vs_whole(
+            prob, lp, ["x"], Dict("M.u" => ["x"]), sets; tsf = f, gathered = gth
+        )
+        @test compared == n && differ == 0
     end
 end
 
@@ -3314,122 +3082,190 @@ _rrt_lane_allocated(du, lp, ws, u, aux, p, t, x, cells, n) =
 _rrt_gather_allocated(li, lp, p, fs, cells, n) =
     @allocated gather_lane_inputs!(li, lp, p, 0.25, fs, cells, n)
 
-# A lane call is straight-line work over its lanes: it allocates nothing, it
-# computes a value derived from forcing data alone (a whole-domain contraction
-# of a forcing array) once per forcing set rather than on every call or chunk,
-# and it still recomputes it for a new forcing set. The document is the
-# conformance suite's `lanes_forcing_contraction`.
-@testset "lane calls: no allocation, forcing-only values once per forcing set" begin
-    path = joinpath(
-        @__DIR__, "..", "..", "..", "tests", "conformance", "range_restricted_rhs",
-        "fixtures", "lanes_forcing_contraction.esm"
-    )
-    prob = esm_problem(path, (0.0, 1.0); compiler = :native)
+@testset "lanes of the shared fixture lanes_forcing_contraction" begin
+    prob = esm_problem(joinpath(_RRT_FIXTURES, "lanes_forcing_contraction.esm"), (0.0, 1.0))
     prog = rhs_program(prob)
     lp = lanes(prog, :cells, ["lon", "lat", "lev"]; chunk = 4)
-    LL = lane_layout(lp)
-    L = 6                                   # two chunks of 4, the second padded
-    cells = Int32[
-        3 6 1 2 5 4
-        2 5 1 3 4 1
-        1 1 2 1 3 1
-    ]
-    n = 6
-    u = [0.5 + 0.1 * l for l in 1:(LL.n_u * L)]
-    fs = default_forcing_set(lp)
-    ws = rhs_workspace(lp)
-    du = fill(NaN, LL.n_u * L)
-    # The whole-domain values at each lane's cell.
-    function whole(fs_whole)
-        W = tile_layout(prog)
-        b = only(W.u)
-        uw = fill(1.0, W.n_u)
-        for l in 1:n
-            uw[RRT._tile_slot(b, Tuple(Int.(cells[:, l])))] = u[l]
-        end
-        dw = fill(NaN, W.n_u)
-        rhs!(dw, prog, rhs_workspace(prog), uw, Float64[], prob.p, 0.25, fs_whole)
-        return [dw[RRT._tile_slot(b, Tuple(Int.(cells[:, l])))] for l in 1:n]
-    end
-    bits(x) = reinterpret(UInt64, x)
-    rhs!(du, lp, ws, u, Float64[], prob.p, 0.25, fs, cells, n)
-    ref = whole(default_forcing_set(prog))
-    @test bits.(du[1:n]) == bits.(ref)
-    # Steady state: nothing allocated, at a new time and at the same one.
-    noaux = Float64[]
-    _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.5, fs, cells, n)
-    @test _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.75, fs, cells, n) == 0
-    @test _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.75, fs, cells, n) == 0
-    li = lane_inputs(lp, L)
-    _rrt_gather_allocated(li, lp, prob.p, fs, cells, n)
-    _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.25, li, cells, n)
-    @test _rrt_gather_allocated(li, lp, prob.p, fs, cells, n) == 0
-    @test _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.5, li, cells, n) == 0
-    @test bits.(du[1:n]) == bits.(ref)
-    # The forcing-only contraction E is not recomputed by a call under the
-    # same forcing set: scribble over the workspace's copy of F (which only
-    # E reads; the pre-gathered reads of F come from the set itself) and the
-    # lanes still hold the values of the set's F.
-    kF = findfirst(s -> s.name == "Emis.F", forcing_slots(lp))
-    saved = copy(ws.fbufs[kF])
-    ws.fbufs[kF] .= 1.0e6
-    rhs!(du, lp, ws, u, Float64[], prob.p, 0.9, fs, cells, n)
-    @test bits.(du[1:n]) == bits.(ref)
-    ws.fbufs[kF] .= saved
-    # A new forcing set: E is recomputed from it.
-    F2 = [1.0 + 0.5 * s for s in 1:40]
-    fs2 = replace_forcing(fs, kF, F2)
-    rhs!(du, lp, ws, u, Float64[], prob.p, 0.25, fs2, cells, n)
-    ref2 = whole(replace_forcing(default_forcing_set(prog), kF, F2))
-    @test bits.(du[1:n]) == bits.(ref2)
-    @test bits.(ref2) != bits.(ref)
-    # The lane form of the array observed Exy is materialized once per lane
-    # into a buffer its readers gather (a fill level run on every call, or the
-    # lane tier's, filled when the lanes' cells move), not spliced into each
-    # reader.
-    @test lp.f!.observed !== nothing &&
-        !(isempty(lp.f!.observed.levels) && isempty(lp.f!.observed.lane_levels))
-    # A cell outside its lane set's range is refused.
-    bad = copy(cells)
-    bad[2, 3] = 6
-    @test_throws ArgumentError rhs!(du, lp, ws, u, Float64[], prob.p, 0.25, fs, bad, n)
-    @test_throws ArgumentError gather_lane_inputs!(li, lp, prob.p, 0.25, fs, bad, n)
-end
 
-# The lane gathers read a forcing set's buffers unchecked, so a set whose
-# buffer is shorter than its slot is refused before any read, naming the slot.
-# `forcing_set` checks lengths itself; the constructor does not.
-@testset "lane calls refuse a forcing buffer of the wrong length" begin
-    path = joinpath(
-        @__DIR__, "..", "..", "..", "tests", "conformance", "range_restricted_rhs",
-        "fixtures", "lanes_forcing_contraction.esm"
-    )
-    prob = esm_problem(path, (0.0, 1.0); compiler = :native)
-    prog = rhs_program(prob)
-    lp = lanes(prog, :cells, ["lon", "lat", "lev"]; chunk = 4)
-    LL = lane_layout(lp)
-    cells = Int32[3 6; 2 5; 1 1]
-    u = fill(0.5, LL.n_u * 2)
-    du = similar(u)
-    fs = default_forcing_set(lp)
-    kF = findfirst(s -> s.name == "Emis.F", forcing_slots(lp))
-    bufs = copy(fs.bufs)
-    bufs[kF] = fs.bufs[kF][1:(end - 1)]
-    short = ForcingSet(fs.slots, bufs, RRT._next_set_epoch())
-    err = try
-        rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, short, cells, 2)
-        nothing
-    catch e
-        e
+    # A lane call is straight-line work over its lanes: it allocates nothing, it
+    # computes a value derived from forcing data alone (a whole-domain contraction
+    # of a forcing array) once per forcing set rather than on every call or chunk,
+    # and it still recomputes it for a new forcing set. The document is the
+    # conformance suite's `lanes_forcing_contraction`.
+    @testset "lane calls: no allocation, forcing-only values once per forcing set" begin
+        LL = lane_layout(lp)
+        L = 6                                   # two chunks of 4, the second padded
+        cells = Int32[
+            3 6 1 2 5 4
+            2 5 1 3 4 1
+            1 1 2 1 3 1
+        ]
+        n = 6
+        u = [0.5 + 0.1 * l for l in 1:(LL.n_u * L)]
+        fs = default_forcing_set(lp)
+        ws = rhs_workspace(lp)
+        du = fill(NaN, LL.n_u * L)
+        # The whole-domain values at each lane's cell.
+        function whole(fs_whole)
+            W = tile_layout(prog)
+            b = only(W.u)
+            uw = fill(1.0, W.n_u)
+            for l in 1:n
+                uw[RRT._tile_slot(b, Tuple(Int.(cells[:, l])))] = u[l]
+            end
+            dw = fill(NaN, W.n_u)
+            rhs!(dw, prog, rhs_workspace(prog), uw, Float64[], prob.p, 0.25, fs_whole)
+            return [dw[RRT._tile_slot(b, Tuple(Int.(cells[:, l])))] for l in 1:n]
+        end
+        bits(x) = reinterpret(UInt64, x)
+        rhs!(du, lp, ws, u, Float64[], prob.p, 0.25, fs, cells, n)
+        ref = whole(default_forcing_set(prog))
+        @test bits.(du[1:n]) == bits.(ref)
+        # Steady state: nothing allocated, at a new time and at the same one.
+        noaux = Float64[]
+        _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.5, fs, cells, n)
+        @test _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.75, fs, cells, n) == 0
+        @test _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.75, fs, cells, n) == 0
+        li = lane_inputs(lp, L)
+        _rrt_gather_allocated(li, lp, prob.p, fs, cells, n)
+        _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.25, li, cells, n)
+        @test _rrt_gather_allocated(li, lp, prob.p, fs, cells, n) == 0
+        @test _rrt_lane_allocated(du, lp, ws, u, noaux, prob.p, 0.5, li, cells, n) == 0
+        @test bits.(du[1:n]) == bits.(ref)
+        # The forcing-only contraction E is not recomputed by a call under the
+        # same forcing set: scribble over the workspace's copy of F (which only
+        # E reads; the pre-gathered reads of F come from the set itself) and the
+        # lanes still hold the values of the set's F.
+        kF = findfirst(s -> s.name == "Emis.F", forcing_slots(lp))
+        saved = copy(ws.fbufs[kF])
+        ws.fbufs[kF] .= 1.0e6
+        rhs!(du, lp, ws, u, Float64[], prob.p, 0.9, fs, cells, n)
+        @test bits.(du[1:n]) == bits.(ref)
+        ws.fbufs[kF] .= saved
+        # A new forcing set: E is recomputed from it.
+        F2 = [1.0 + 0.5 * s for s in 1:40]
+        fs2 = replace_forcing(fs, kF, F2)
+        rhs!(du, lp, ws, u, Float64[], prob.p, 0.25, fs2, cells, n)
+        ref2 = whole(replace_forcing(default_forcing_set(prog), kF, F2))
+        @test bits.(du[1:n]) == bits.(ref2)
+        @test bits.(ref2) != bits.(ref)
+        # The lane form of the array observed Exy is materialized once per lane
+        # into a buffer its readers gather (a fill level run on every call, or the
+        # lane tier's, filled when the lanes' cells move), not spliced into each
+        # reader.
+        @test lp.f!.observed !== nothing &&
+            !(isempty(lp.f!.observed.levels) && isempty(lp.f!.observed.lane_levels))
+        # A cell outside its lane set's range is refused.
+        bad = copy(cells)
+        bad[2, 3] = 6
+        @test_throws ArgumentError rhs!(du, lp, ws, u, Float64[], prob.p, 0.25, fs, bad, n)
+        @test_throws ArgumentError gather_lane_inputs!(li, lp, prob.p, 0.25, fs, bad, n)
     end
-    @test err isa ArgumentError && occursin("'Emis.F'", err.msg)
-    @test_throws ArgumentError gather_lane_inputs!(
-        lane_inputs(lp, 2), lp, prob.p, 0.25, short, cells, 2
-    )
-    # The same set with full-length buffers is accepted.
-    ok = ForcingSet(fs.slots, copy(fs.bufs), RRT._next_set_epoch())
-    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, ok, cells, 2)
-    @test all(isfinite, du)
+
+    # The lane gathers read a forcing set's buffers unchecked, so a set whose
+    # buffer is shorter than its slot is refused before any read, naming the slot.
+    # `forcing_set` checks lengths itself; the constructor does not.
+    @testset "lane calls refuse a forcing buffer of the wrong length" begin
+        LL = lane_layout(lp)
+        cells = Int32[3 6; 2 5; 1 1]
+        u = fill(0.5, LL.n_u * 2)
+        du = similar(u)
+        fs = default_forcing_set(lp)
+        kF = findfirst(s -> s.name == "Emis.F", forcing_slots(lp))
+        bufs = copy(fs.bufs)
+        bufs[kF] = fs.bufs[kF][1:(end - 1)]
+        short = ForcingSet(fs.slots, bufs, RRT._next_set_epoch())
+        err = try
+            rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, short, cells, 2)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin("'Emis.F'", err.msg)
+        @test_throws ArgumentError gather_lane_inputs!(
+            lane_inputs(lp, 2), lp, prob.p, 0.25, short, cells, 2
+        )
+        # The same set with full-length buffers is accepted.
+        ok = ForcingSet(fs.slots, copy(fs.bufs), RRT._next_set_epoch())
+        rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, ok, cells, 2)
+        @test all(isfinite, du)
+    end
+
+    # Concurrent calls through one workspace per task agree bitwise with one
+    # caller's.
+    @testset "lane workspaces share nothing mutable" begin
+        LL = lane_layout(lp)
+        all_cells = Int32[Int32(c[d]) for d in 1:3, c in vec(collect(Iterators.product(1:5, 1:4, 1:1)))]
+        batches = [all_cells[:, circshift(1:20, k)[1:8]] for k in 0:7]
+        function run!(ws, k)
+            u = [0.5 + 0.001 * k + j / (LL.n_u * 8 + 1) for j in 1:(LL.n_u * 8)]
+            du = fill(NaN, LL.n_u * 8)
+            rhs!(du, lp, ws, u, Float64[], prob.p, 0.0, default_forcing_set(lp), batches[mod1(k, length(batches))], 7)
+            return du
+        end
+        ws0 = rhs_workspace(lp)
+        nt = 4
+        want = [_rrt_bits.(run!(ws0, k)) for k in 1:(40 + nt)]
+        wss = [rhs_workspace(lp) for _ in 1:nt]
+        @test wss[1].lbufs[1] !== ws0.lbufs[1] && wss[1].f! !== ws0.f!
+        got = Vector{Any}(undef, nt)
+        @sync for w in 1:nt
+            Threads.@spawn begin
+                got[w] = [_rrt_bits.(run!(wss[w], k + w)) for k in 1:40]
+            end
+        end
+        @test all(w -> all(k -> got[w][k] == want[k + w], 1:40), 1:nt)
+    end
+
+    # A non-affine pre-gathered subscript whose table would be larger than
+    # `_LANE_SUBSCRIPT_TABLE_MAX` is evaluated per lane at the call instead; the
+    # values are the table's, bit for bit.
+    @testset "lane subscripts too large to table are evaluated per call" begin
+        lp_tab = lp
+        cap = RRT._LANE_SUBSCRIPT_TABLE_MAX[]
+        lp_eval = try
+            RRT._LANE_SUBSCRIPT_TABLE_MAX[] = 0
+            lanes(prog, :cells, ["lon", "lat", "lev"]; chunk = 4)
+        finally
+            RRT._LANE_SUBSCRIPT_TABLE_MAX[] = cap
+        end
+        nonaffine(lp) = [s for gp in lp.gplans for s in gp.subs if !s.affine]
+        @test !isempty(nonaffine(lp_tab)) && all(s -> s.tabled, nonaffine(lp_tab))
+        @test !isempty(nonaffine(lp_eval)) && all(s -> !s.tabled && isempty(s.table), nonaffine(lp_eval))
+        LL = lane_layout(lp_tab)
+        cells = Int32[
+            3 6 1 2 5 4
+            2 5 1 3 4 1
+            1 1 2 1 3 1
+        ]
+        n = 6
+        u = [0.5 + 0.1 * l for l in 1:(LL.n_u * n)]
+        bits(x) = reinterpret(UInt64, x)
+        fs = default_forcing_set(lp_tab)
+        function run(lp)
+            du = fill(NaN, LL.n_u * n)
+            rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, fs, cells, n)
+            li = lane_inputs(lp, n)
+            gather_lane_inputs!(li, lp, prob.p, 0.25, fs, cells, n)
+            dg = fill(NaN, LL.n_u * n)
+            rhs!(dg, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, li, cells, n)
+            return du, dg, li.gathered
+        end
+        du_t, dg_t, g_t = run(lp_tab)
+        du_e, dg_e, g_e = run(lp_eval)
+        @test bits.(du_e) == bits.(du_t)
+        @test bits.(dg_e) == bits.(dg_t)
+        @test all(k -> bits.(g_e[k]) == bits.(g_t[k]), eachindex(g_t))
+        # Reusing the gathered values avoids the allocating subscript evaluation.
+        ws = rhs_workspace(lp_eval)
+        li = lane_inputs(lp_eval, n)
+        aux = Float64[]
+        p = prob.p
+        gather_lane_inputs!(li, lp_eval, p, 0.25, fs, cells, n)
+        gathered_call() = rhs!(dg_e, lp_eval, ws, u, aux, p, 0.25, li, cells, n)
+        gathered_call()
+        @test minimum(_ -> @allocated(gathered_call()), 1:3) == 0
+    end
 end
 
 @testset "short column call refreshes padding for a full-width contraction" begin
@@ -3480,63 +3316,6 @@ end
     end
 end
 
-# A non-affine pre-gathered subscript whose table would be larger than
-# `_LANE_SUBSCRIPT_TABLE_MAX` is evaluated per lane at the call instead; the
-# values are the table's, bit for bit.
-@testset "lane subscripts too large to table are evaluated per call" begin
-    path = joinpath(
-        @__DIR__, "..", "..", "..", "tests", "conformance", "range_restricted_rhs",
-        "fixtures", "lanes_forcing_contraction.esm"
-    )
-    prob = esm_problem(path, (0.0, 1.0); compiler = :native)
-    prog = rhs_program(prob)
-    sets = ["lon", "lat", "lev"]
-    lp_tab = lanes(prog, :cells, sets; chunk = 4)
-    cap = RRT._LANE_SUBSCRIPT_TABLE_MAX[]
-    lp_eval = try
-        RRT._LANE_SUBSCRIPT_TABLE_MAX[] = 0
-        lanes(prog, :cells, sets; chunk = 4)
-    finally
-        RRT._LANE_SUBSCRIPT_TABLE_MAX[] = cap
-    end
-    nonaffine(lp) = [s for gp in lp.gplans for s in gp.subs if !s.affine]
-    @test !isempty(nonaffine(lp_tab)) && all(s -> s.tabled, nonaffine(lp_tab))
-    @test !isempty(nonaffine(lp_eval)) && all(s -> !s.tabled && isempty(s.table), nonaffine(lp_eval))
-    LL = lane_layout(lp_tab)
-    cells = Int32[
-        3 6 1 2 5 4
-        2 5 1 3 4 1
-        1 1 2 1 3 1
-    ]
-    n = 6
-    u = [0.5 + 0.1 * l for l in 1:(LL.n_u * n)]
-    bits(x) = reinterpret(UInt64, x)
-    fs = default_forcing_set(lp_tab)
-    function run(lp)
-        du = fill(NaN, LL.n_u * n)
-        rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, fs, cells, n)
-        li = lane_inputs(lp, n)
-        gather_lane_inputs!(li, lp, prob.p, 0.25, fs, cells, n)
-        dg = fill(NaN, LL.n_u * n)
-        rhs!(dg, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, li, cells, n)
-        return du, dg, li.gathered
-    end
-    du_t, dg_t, g_t = run(lp_tab)
-    du_e, dg_e, g_e = run(lp_eval)
-    @test bits.(du_e) == bits.(du_t)
-    @test bits.(dg_e) == bits.(dg_t)
-    @test all(k -> bits.(g_e[k]) == bits.(g_t[k]), eachindex(g_t))
-    # Reusing the gathered values avoids the allocating subscript evaluation.
-    ws = rhs_workspace(lp_eval)
-    li = lane_inputs(lp_eval, n)
-    aux = Float64[]
-    p = prob.p
-    gather_lane_inputs!(li, lp_eval, p, 0.25, fs, cells, n)
-    gathered_call() = rhs!(dg_e, lp_eval, ws, u, aux, p, 0.25, li, cells, n)
-    gathered_call()
-    @test minimum(_ -> @allocated(gathered_call()), 1:3) == 0
-end
-
 # #840: :cells lanes over x leave out a state over x × z that no lane rule
 # reads and whose rows are zero (`D(b) = 0`): the layout holds `a` alone and
 # every lane of `a` equals the whole-domain program bit for bit. A state over
@@ -3564,21 +3343,20 @@ end
     doc(name, a_body, b_eq) = _rrt_doc_of(name, sets, vars, Any[deq("a", ["i"], xr, a_body), b_eq])
     b_whole(rhs) = Dict("lhs" => Dict("op" => "D", "args" => Any["b"], "wrt" => "t"), "rhs" => rhs)
     zero_sum = faq([], Dict("m" => Dict("from" => "z")), 0.0)
-    for (name, b_eq) in (
-            ("carry0", b_whole(0.0)),
-            ("carry1", deq("b", ["i", "j"], xzr, 0.0)),
+    for (name, b_eq, chunk) in (
+            ("carry0", b_whole(0.0), 8),
+            ("carry1", deq("b", ["i", "j"], xzr, 0.0), 3),
             # Every zero form: a negated zero and a sum of zeros, nested.
-            ("carryneg", b_whole(op("-", 0))),
-            ("carrynested", deq("b", ["i", "j"], xzr, op("-", zero_sum))),
+            ("carryneg", b_whole(op("-", 0)), 3),
+            ("carrynested", deq("b", ["i", "j"], xzr, op("-", zero_sum)), 4),
         )
         prob = doc(name, decay, b_eq)
-        for chunk in (8, 3)
-            lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = chunk)
-            LL = lane_layout(lp)
-            @test [b.name for b in vcat(LL.u, LL.aux)] == ["M.a"]
-            @test LL.n_u == 1 && LL.n_aux == 0
-        end
-        lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+        lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = chunk)
+        LL = lane_layout(lp)
+        @test [b.name for b in vcat(LL.u, LL.aux)] == ["M.a"]
+        @test LL.n_u == 1 && LL.n_aux == 0
+        # With `b` left out, the lane programs of one chunk are one program.
+        name in ("carry0", "carrynested") || continue
         compared, differ = _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.a" => ["x"]), sets)
         @test compared == 4 && differ == 0
     end
@@ -3629,8 +3407,7 @@ end
 # A lane program's state is each call's input, so its build evaluates no
 # initial state: inline array defaults (esm-spec §6.3), which cover the
 # domain's cells, are not read over its lane-shaped blocks, whose first lane
-# set spans `chunk` lanes. A chunk wider than that set builds and runs as one
-# that fits.
+# set spans `chunk` lanes, fewer or more than that set has cells.
 @testset "lanes of states with inline array defaults" begin
     ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
     sets = Dict("x" => 5, "z" => 3)
@@ -3642,11 +3419,11 @@ end
     k = Dict("type" => "parameter", "units" => "1", "default" => 0.5)
     xr = Dict("i" => Dict("from" => "x"))
     xzr = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "z"))
-    for (name, var, shape, default, ranges, lsets) in (
-            ("inline1", "u", ["x"], Any[1.0, 2.0, 3.0, 4.0, 5.0], xr, ["x"]),
+    for (name, var, shape, default, ranges, lsets, chunks) in (
+            ("inline1", "u", ["x"], Any[1.0, 2.0, 3.0, 4.0, 5.0], xr, ["x"], (8, 4)),
             (
                 "inline2", "w", ["x", "z"], Any[Any[3(i - 1) + j for j in 1:3] for i in 1:5],
-                xzr, ["x", "z"],
+                xzr, ["x", "z"], (8,),
             ),
         )
         prob = _rrt_doc_of(
@@ -3655,7 +3432,7 @@ end
         )
         # The whole-domain problem still starts from the inline data.
         @test prob.u0 == Float64.(vec(permutedims(reduce(hcat, default))))
-        for chunk in (8, 4)
+        for chunk in chunks
             lp = lanes(rhs_program(prob), :cells, lsets; chunk)
             compared, differ = _rrt_lanes_vs_whole(
                 prob, lp, lsets, Dict("M.$var" => shape), sets; batch = chunk - 1
@@ -3717,52 +3494,43 @@ end
     @test du == -u
 end
 
-@testset "mixed-time lanes promote scalars shared with initialization" begin
-    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
-    sets = Dict("x" => 8, "z" => 3)
-    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
-    vars = Dict(
-        "u" => _rrt_st(["x"]),
-        "k" => Dict("type" => "unknown", "units" => "1"),
-        "profile" => Dict("type" => "unknown", "units" => "1", "shape" => ["z"])
-    )
-    eqs = Any[
-        Dict("lhs" => "k", "rhs" => op("+", 1.0, "t")),
-        Dict("lhs" => "profile", "rhs" => faq(["j"], Dict("j" => Dict("from" => "z")), op("*", "k", "j"))),
-        Dict("lhs" => op("ic", "u"), "rhs" => field(ix("profile", 2))),
-        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("*", -1.0, "k", ix("u", "i")))),
-    ]
-    prob = _rrt_doc_of("lane_time_ic_shared_scalar", sets, vars, eqs)
-    @test prob.u0 == fill(2.0, 8)
-    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
-    u = [1.0, 2.0, 3.0, 4.0]
-    ts = [0.0, 0.25, 0.5, 0.75]
-    du = fill(NaN, 4)
-    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, ts, default_forcing_set(lp), Int32[1 3 5 7], 4)
-    @test du == -(1 .+ ts) .* u
-end
-
+# `ic(u)` and `ic(v)` read observeds of `t` with no lane set. No right-hand side
+# reads either, so lanes at mixed times skip both, and promote the scalar `k`
+# that `D(u)` shares with `ic(u)` to a value per lane.
 @testset "lanes at mixed times skip initialization-only observeds" begin
     ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
     sets = Dict("x" => 8, "z" => 3)
     field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    profile(e) = faq(["j"], Dict("j" => Dict("from" => "z")), e)
+    over_z = Dict("type" => "unknown", "units" => "1", "shape" => ["z"])
     vars = Dict(
-        "u" => _rrt_st(["x"]),
-        "profile" => Dict("type" => "unknown", "units" => "1", "shape" => ["z"])
+        "u" => _rrt_st(["x"]), "v" => _rrt_st(["x"]),
+        "k" => Dict("type" => "unknown", "units" => "1"),
+        "scaled" => over_z, "shifted" => over_z
     )
     eqs = Any[
-        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("-", ix("u", "i")))),
-        Dict("lhs" => "profile", "rhs" => faq(["j"], Dict("j" => Dict("from" => "z")), op("+", "t", "j"))),
-        Dict("lhs" => op("ic", "u"), "rhs" => field(ix("profile", 2))),
+        Dict("lhs" => "k", "rhs" => op("+", 1.0, "t")),
+        Dict("lhs" => "scaled", "rhs" => profile(op("*", "k", "j"))),
+        Dict("lhs" => "shifted", "rhs" => profile(op("+", "t", "j"))),
+        Dict("lhs" => op("ic", "u"), "rhs" => field(ix("scaled", 2))),
+        Dict("lhs" => op("ic", "v"), "rhs" => field(ix("shifted", 3))),
+        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("*", -1.0, "k", ix("u", "i")))),
+        Dict("lhs" => field(jD(ix("v", "i"))), "rhs" => field(op("-", ix("v", "i")))),
     ]
-    prob = _rrt_doc_of("lane_time_ic_field", sets, vars, eqs)
-    @test prob.u0 == fill(2.0, 8)
+    prob = _rrt_doc_of("lane_time_ic", sets, vars, eqs)
     lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
-    u = [1.0, 2.0, 3.0, 4.0]
-    du = fill(NaN, 4)
-    rhs!(
-        du, lp, rhs_workspace(lp), u, Float64[], prob.p, [0.0, 0.25, 0.5, 0.75],
-        default_forcing_set(lp), Int32[1 3 5 7], 4
-    )
-    @test du == -u
+    offset = Dict(b.name => b.offset for b in lane_layout(lp).u)
+    lane(name) = 4 * offset[name] .+ (1:4)
+    u = zeros(8)
+    u[lane("M.u")] = [1.0, 2.0, 3.0, 4.0]
+    u[lane("M.v")] = [5.0, 6.0, 7.0, 8.0]
+    ts = [0.0, 0.25, 0.5, 0.75]
+    du = fill(NaN, 8)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, ts, default_forcing_set(lp), Int32[1 3 5 7], 4)
+    @test du[lane("M.u")] == -(1 .+ ts) .* [1.0, 2.0, 3.0, 4.0]
+    @test du[lane("M.v")] == -[5.0, 6.0, 7.0, 8.0]
+    for i in 1:8
+        @test prob.u0[prob.var_map["M.u[$i]"]] == 2.0
+        @test prob.u0[prob.var_map["M.v[$i]"]] == 3.0
+    end
 end

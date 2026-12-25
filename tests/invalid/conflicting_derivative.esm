@@ -1,0 +1,70 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ConflictingDerivative",
+    "description": "`Loss` writes `D(Chem.O3)` and reaction R1 consumes O3, with no `operator_compose` to sum them (esm-libraries-spec §4.7.5, \"Conflict detection\")."
+  },
+  "models": {
+    "Loss": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.O3"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "Chem.O3"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "O3": {
+          "units": "mol/mol",
+          "default": 4e-08
+        }
+      },
+      "parameters": {
+        "j": {
+          "units": "1/s",
+          "default": 0.01
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "O3",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": "j"
+        }
+      ]
+    }
+  }
+}

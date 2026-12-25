@@ -768,8 +768,9 @@ func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map
 	}
 	for _, m := range mounts {
 		delete(m.sub, "operators")
+		shapeEnv := componentShapeEnv(m.sub)
 		for _, k := range sortedKeys(m.sub) {
-			res, err := expandAll(m.sub[k], named, key+"."+m.path+"."+k)
+			res, err := expandAllMarked(m.sub[k], named, key+"."+m.path+"."+k, shapeEnv)
 			if err != nil {
 				return err
 			}
@@ -808,8 +809,9 @@ func (esm *ESMFile) landTypedTopLevelTemplates(section, name string, comp map[st
 	}
 	delete(comp, "operators")
 	key := section + "." + name
+	shapeEnv := componentShapeEnv(comp)
 	for _, k := range sortedKeys(comp) {
-		res, err := expandAll(comp[k], tpl, key+"."+k)
+		res, err := expandAllMarked(comp[k], tpl, key+"."+k, shapeEnv)
 		if err != nil {
 			return err
 		}
