@@ -196,6 +196,41 @@ def test_every_operation_rounds_by_itself() -> None:
     assert problem.build.observed_values(["P.y"], 0.0, problem.build.y0)["P.y"].tolist() == [wanted]
 
 
+def test_exemption_subnormal_numbers_are_zero_on_the_cpu(jax: Any) -> None:
+    """Documents what the ``jax`` compiler is exempt from and requires it of no
+    backend: IEEE 754 keeps binary32 numbers below 2**-126, and JAX's CPU backend
+    computes, compares and converts them as zeros. An operation that only moves a
+    value keeps them. A change here is a change of what the specification has to say
+    and not an error."""
+    if jax.default_backend() != "cpu":
+        pytest.skip(f"stated for the backend 'cpu' and not for '{jax.default_backend()}'")
+    least = float(np.finfo(np.float32).tiny)
+    # ``x`` is subnormal, and ``y`` is the least number that is not.
+    expected = [
+        (_op("+", "M.x", "M.x"), 0.0),  # A subnormal operand; the sum is ``least``.
+        (_op("*", "M.y", 0.5), 0.0),  # A subnormal result.
+        (_op("ifelse", _op(">", "M.x", 0), 1, 0), 0.0),
+        (_op("ifelse", _op("==", "M.x", 0), 1, 0), 1.0),
+        (_op("-", "M.x"), -least / 2),  # Moved.
+        (_op("ifelse", _op(">", "M.y", 0), 1, 0), 1.0),
+    ]
+    variables = {name: _unknown(default=1.0) for name in ("x", "y")}
+    problem = _problem(_document(variables, [(_d(v), _op("-", v)) for v in variables]))
+    spec = {"name": "g", "outputs": [{"expr": expression} for expression, _ in expected]}
+    kernel = esa.compile_kernels(problem, [spec])["g"]
+    found = kernel([least / 2, least], [], [], 0.0, 0.1, kernel.source.default_forcing)
+    assert found.tolist() == [value for _, value in expected]
+
+    x = np.array([least / 2, least])
+    widened = jax.jit(lambda v: v.astype("float64"))(x.astype(np.float32))
+    narrowed = jax.jit(lambda v: v.astype("float32"))(x)
+    assert (widened.tolist(), narrowed.tolist()) == ([0.0, least], [0.0, least])
+    # A comparison that is compiled together with the conversion of its operand may
+    # see the value from before it, so that both of these hold.
+    assert jax.jit(lambda v: v.astype("float32") > 0)(x).tolist() == [True, True]
+    assert jax.jit(lambda v: v.astype("float32") == 0)(x).tolist() == [True, False]
+
+
 # --------------------------------------------------------------------------- #
 # The types of a program
 # --------------------------------------------------------------------------- #
