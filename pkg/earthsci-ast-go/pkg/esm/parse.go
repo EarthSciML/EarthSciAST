@@ -146,7 +146,7 @@ func LoadPath(path string, opts ...LoadOption) (*ESMFile, error) {
 	data = []byte(prepared)
 
 	var rootMetaEnv map[string]int64
-	var staged map[string]IndexSet
+	var staged *indexSetRegistry
 	var mountOpts []LoadOption
 	var lifted map[string]bool
 	if rootView != nil {

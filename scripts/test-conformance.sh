@@ -1219,6 +1219,39 @@ _inline_tests_scope_excludes() {
     python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])).get("scope_excluded", {}) else 1)' "$1" "$2"
 }
 
+# Launch a binding's inline-test adapter with the given arguments, its output in
+# the named log. A failed launch is shown, not returned: whatever outputs it
+# wrote or did not write are graded either way.
+_launch_inline_tests_adapter() {
+    local binding="$1" log_path="$2" rc=0
+    shift 2
+    case "$binding" in
+        julia)
+            julia "$(_inline_tests_adapter_path julia)" "$@" > "$log_path" 2>&1 || rc=$?
+            ;;
+        rust)
+            eval "$(rust_adapter_command earthsci-inline-tests-adapter-rust) \"\$@\"" \
+                > "$log_path" 2>&1 || rc=$?
+            ;;
+        python)
+            # PYTHONPATH is pinned to this worktree's package src so the
+            # adapter resolves from this checkout and not from a stray
+            # editable install pointing at another worktree.
+            env PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}" \
+                python3 -m earthsci_ast.cli.inline_tests_adapter "$@" > "$log_path" 2>&1 || rc=$?
+            ;;
+    esac
+    if [ "$rc" -ne 0 ]; then
+        warning "The $binding inline-test adapter exited with status $rc; last lines of $log_path:"
+        tail -n 40 "$log_path"
+    fi
+}
+
+# Grade one binding under one compiler on every tier. The adapter outputs stay
+# in `raw_<binding>_<compiler>`, because every other compiler's right-hand side
+# is compared with the same binding's interpreter output (CONFORMANCE_SPEC
+# §5.45.6), so the interpreter stage of a binding runs first. The Julia adapter
+# has already written its outputs in one launch.
 _run_inline_tests_stage() {
     local binding="$1" compiler="$2"
     local adapter dir tier manifest report rc=0 note raw_dir
@@ -1246,28 +1279,16 @@ _run_inline_tests_stage() {
             continue
         fi
         log "Running inline-test conformance ($tier / $binding / $compiler)..."
-        case "$binding" in
-            julia)
-                python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" \
-                    --bindings "$binding" --compiler "$compiler" --output "$report" \
-                    --adapter-output "$raw_dir/$tier.json" \
-                    --reference-output "$OUTPUT_DIR/inline_tests/raw_julia_interpreter/$tier.json" || rc=$?
-                ;;
-            rust)
-                env EARTHSCI_INLINE_TESTS_ADAPTER_RUST="$(rust_adapter_command earthsci-inline-tests-adapter-rust)" \
-                    python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" \
-                        --bindings "$binding" --compiler "$compiler" --output "$report" || rc=$?
-                ;;
-            python)
-                # PYTHONPATH is pinned to this worktree's package src so the
-                # adapter resolves from this checkout and not from a stray
-                # editable install pointing at another worktree.
-                env EARTHSCI_INLINE_TESTS_ADAPTER_PYTHON="python3 -m earthsci_ast.cli.inline_tests_adapter" \
-                    PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}" \
-                    python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" \
-                        --bindings "$binding" --compiler "$compiler" --output "$report" || rc=$?
-                ;;
-        esac
+        if [ "$binding" != julia ]; then
+            mkdir -p "$raw_dir" || return 1
+            rm -f "$raw_dir/$tier.json"
+            _launch_inline_tests_adapter "$binding" "$raw_dir/$tier.log" --compiler "$compiler" \
+                --manifest "$manifest" --output "$raw_dir/$tier.json"
+        fi
+        python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" \
+            --bindings "$binding" --compiler "$compiler" --output "$report" \
+            --adapter-output "$raw_dir/$tier.json" \
+            --reference-output "$OUTPUT_DIR/inline_tests/raw_${binding}_interpreter/$tier.json" || rc=$?
         note="$(_inline_tests_report_ledgers "$report")"
         if [ -n "$note" ]; then
             while IFS= read -r line; do
@@ -1286,9 +1307,8 @@ run_inline_tests_conformance_julia() {
         error "Julia's toolchain is missing — the inline-test gate requires it"
         return 1
     fi
-    local adapter log_path compiler tier manifest raw_dir rc=0
+    local log_path compiler tier manifest raw_dir rc=0
     local -a batch_args=() compiler_args=()
-    adapter="$(_inline_tests_adapter_path julia)"
     log_path="$OUTPUT_DIR/inline_tests/julia_adapter.log"
     for compiler in interpreter native; do
         compiler_args=(--compiler "$compiler")
@@ -1311,10 +1331,7 @@ run_inline_tests_conformance_julia() {
     # Grade both batches even when an adapter failure left only some reports.
     if [ "${#batch_args[@]}" -gt 0 ]; then
         log "Running the Julia inline-test adapter for both baseline compilers..."
-        if ! julia "$adapter" "${batch_args[@]}" > "$log_path" 2>&1; then
-            warning "Julia inline-test adapter exited non-zero; last lines of $log_path:"
-            tail -n 40 "$log_path"
-        fi
+        _launch_inline_tests_adapter julia "$log_path" "${batch_args[@]}"
     fi
     _run_inline_tests_stage julia interpreter || rc=1
     _run_inline_tests_stage julia native || rc=1
