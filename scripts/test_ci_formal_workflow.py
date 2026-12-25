@@ -52,9 +52,14 @@ class FormalWorkflow(unittest.TestCase):
             manifest = root / "Manifest.toml"
             output = root / "output"
             marker = root / "julia-install-start"
-            env = dict(os.environ, HOME=directory, RUNNER_TEMP=directory,
-                       ESM_JULIA_CONFORMANCE_ENV=directory, GITHUB_OUTPUT=str(output),
-                       REFRESH_MANIFEST="false")
+            env = dict(
+                os.environ,
+                HOME=directory,
+                RUNNER_TEMP=directory,
+                ESM_JULIA_CONFORMANCE_ENV=directory,
+                GITHUB_OUTPUT=str(output),
+                REFRESH_MANIFEST="false",
+            )
             for newer, replaced, expected in (
                 (None, False, ""),
                 ("ji", False, ""),
@@ -64,9 +69,14 @@ class FormalWorkflow(unittest.TestCase):
                 with self.subTest(newer=newer, replaced=replaced):
                     manifest.write_text("restored")
                     output.write_text("")
-                    stub = 'julia() { echo resolved > Manifest.toml; }' if replaced else "julia() { :; }"
-                    subprocess.run(["bash", "-ec", stub + "\n" + install["run"]],
-                                   cwd=root, env=env, check=True)
+                    stub = (
+                        "julia() { echo resolved > Manifest.toml; }"
+                        if replaced
+                        else "julia() { :; }"
+                    )
+                    subprocess.run(
+                        ["bash", "-ec", stub + "\n" + install["run"]], cwd=root, env=env, check=True
+                    )
                     start = marker.stat().st_mtime
                     for suffix in ("ji", "so"):
                         path = images / f"package.{suffix}"
