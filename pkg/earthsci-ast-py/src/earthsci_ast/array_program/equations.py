@@ -13,9 +13,9 @@ from . import reductions as _reductions  # noqa: F401
 from ..classification import _derivative_targets
 from ..esm_types import ExprNode, is_aggregate_op
 from ..simulation_array import rule_label
-from .constants import ConstantEvaluator, evaluate_observeds, fixed_observeds
+from .constants import ConstantEvaluator, begin_observeds
 from .expressions import Lowering
-from .names import StateLayout, order_live_observeds, state_blocks
+from .names import StateLayout, state_blocks
 from .nodes import (
     Affine,
     ArrayProgram,
@@ -66,16 +66,10 @@ def lower_system(
     lowering = Lowering(prepared, plan_target(target, prepared), evaluate)
     equations = prepared.driver_equations if options.derivatives else []
     roots = [e for eq in equations for e in (eq.lhs, eq.rhs)]
-    live, _ = order_live_observeds(prepared, lowering.names, [*roots, *options.observeds])
-    fixed = fixed_observeds(lowering)
-    evaluate_observeds(lowering, [name for name in live if name in fixed])
+    live = begin_observeds(lowering, [*roots, *options.observeds])
     for name in live:
         lowering.variable(name)
-    written: list[Output | _Scattered] = []
-    for eq in equations:
-        with lowering.rule_scope(rule_label(eq)):
-            written.append(_lower_derivative(lowering, eq))
-    outputs = _join_scattered(lowering, written)
+    outputs = lower_derivatives(lowering, equations)
     for name in options.observeds:
         value = lowering.variable(name)
         shape = lowering.builder.shape_of(value)
@@ -93,6 +87,15 @@ def lower_system(
     )
     verify(program)
     return program
+
+
+def lower_derivatives(lowering: Lowering, equations: Sequence[FlattenedEquation]) -> list[Output]:
+    """The boxes of the derivatives that ``equations`` write."""
+    written: list[Output | _Scattered] = []
+    for eq in equations:
+        with lowering.rule_scope(rule_label(eq)):
+            written.append(_lower_derivative(lowering, eq))
+    return _join_scattered(lowering, written)
 
 
 @dataclass(frozen=True)
