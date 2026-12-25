@@ -37,7 +37,13 @@ from collections.abc import Callable, Iterable
 
 from .esm_types import Expr, ExprNode
 from .expr_walk import fresh_loops
-from .flatten import Contribution, FlattenedEquation, FlattenedSystem, _union_origins
+from .flatten import (
+    Contribution,
+    FlattenedEquation,
+    FlattenedSystem,
+    _index_set_extents,
+    _union_origins,
+)
 from .op_registry import resolve_alias, scalar_fn_names
 from .shape_cover import positional_extents
 
@@ -191,11 +197,19 @@ def _union_axes(reads: Iterable[tuple[Operand, bool]], shapes: Shapes) -> list[s
 class _Cell:
     """A right-hand side read at one cell of a lift's grid."""
 
-    def __init__(self, target: str, axes: list[str], loops: list[str], shapes: Shapes) -> None:
+    def __init__(
+        self,
+        target: str,
+        axes: list[str],
+        loops: list[str],
+        shapes: Shapes,
+        sizes: dict[str, int],
+    ) -> None:
         self.target = target
         self.axes = axes
         self.loops = loops
         self.shapes = shapes
+        self.sizes = sizes
         self.memo: dict[tuple[int, bool, frozenset[str]], Expr] = {}
 
     def _loops_of(self, shape: list[str], what: str) -> list[Expr]:
@@ -218,9 +232,13 @@ class _Cell:
         """``array``, which names no axes, read at the cell by position: at its
         one element on an axis of extent 1, and without a subscript for a trailing
         axis it leaves out (esm-spec §4.3.4 rule 2)."""
-        if len(extents) > len(self.axes):
+        sizes = [self.sizes.get(axis) for axis in self.axes]
+        if len(extents) > len(sizes) or any(
+            n not in (None, 1) and size not in (None, n)
+            for n, size in zip(extents, sizes, strict=False)
+        ):
             raise ElementwiseLiftError(
-                f"array_shape_mismatch: '{self.target}': an array of {len(extents)} axes is an "
+                f"array_shape_mismatch: '{self.target}': an array of extents {extents} is an "
                 f"operand of a result over {self.axes} (esm-spec §4.3.4)"
             )
         subscripts: list[Expr] = [
@@ -281,7 +299,9 @@ class _Cell:
         return expr
 
 
-def _lifted_rhs(rhs: Expr, target: str, axes: list[str], shapes: Shapes) -> ExprNode:
+def _lifted_rhs(
+    rhs: Expr, target: str, axes: list[str], shapes: Shapes, sizes: dict[str, int]
+) -> ExprNode:
     """``rhs`` lifted over ``axes``: a ``faq`` over them of ``rhs`` read at the
     cell."""
     if len(set(axes)) != len(axes):
@@ -295,7 +315,7 @@ def _lifted_rhs(rhs: Expr, target: str, axes: list[str], shapes: Shapes) -> Expr
         args=[],
         output_idx=list(loops),
         ranges={loop: {"from": axis} for loop, axis in zip(loops, axes)},
-        expr=_Cell(target, axes, loops, shapes).read(rhs),
+        expr=_Cell(target, axes, loops, shapes, sizes).read(rhs),
     )
 
 
@@ -337,6 +357,7 @@ def _lift(
     if not any(_holds_application(rhs, seen) for rhs in sides):
         return None
 
+    sizes = _index_set_extents(flat)
     variables = {**flat.parameters, **flat.state_variables, **flat.observed_variables}
     shapes: Shapes = {n: list(v.shape) for n, v in variables.items() if v.shape}
     reads = [_reads(eq.rhs, _lhs_name(eq.lhs)) for eq in flat.equations]
@@ -365,13 +386,13 @@ def _lift(
         axes = _declared_shape(variables, eq.lhs)
         if axes is None:
             axes = lifted[eq.lhs] = _union_axes(operands, shapes)
-        rhs = _lifted_rhs(eq.rhs, eq.lhs, axes, shapes)
+        rhs = _lifted_rhs(eq.rhs, eq.lhs, axes, shapes, sizes)
         origins = _union_origins(eq.contributions)
         equations.append(
             dataclasses.replace(eq, rhs=rhs, contributions=[Contribution(rhs, origins)])
         )
     field_ics = [
-        (name, _lifted_rhs(rhs, f"ic({name})", axes, shapes))
+        (name, _lifted_rhs(rhs, f"ic({name})", axes, shapes, sizes))
         if (axes := _declared_shape(variables, name)) and applied(operands)
         else (name, rhs)
         for (name, rhs), operands in zip(flat.field_ics, ic_reads)

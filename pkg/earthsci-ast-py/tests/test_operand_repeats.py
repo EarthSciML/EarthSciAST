@@ -13,6 +13,7 @@ import pytest
 
 from earthsci_ast.inline_tests import run_inline_tests
 from earthsci_ast.parse import load_string
+from earthsci_ast.structural_checks import StructuralValidationError
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests" / "conformance" / "declared_shape_cover" / "fixtures"
@@ -25,7 +26,7 @@ def _results(document: Path | dict, compiler: str) -> list:
 
 
 @pytest.mark.parametrize("compiler", COMPILERS)
-@pytest.mark.parametrize("name", sorted(p.stem for p in FIXTURES.glob("*_operand_[rfoc]*.esm")))
+@pytest.mark.parametrize("name", sorted(p.stem for p in FIXTURES.glob("*_operand_[rfocb]*.esm")))
 def test_an_operand_repeats(name: str, compiler: str) -> None:
     results = _results(FIXTURES / f"{name}.esm", compiler)
     assert results and all(r.passed for r in results), [r for r in results if not r.passed][:3]
@@ -46,6 +47,8 @@ def _literal(value: list) -> dict:
 OPERATORS = {
     "twice": {"params": ["x"], "body": _op("*", 2, "x")},
     "profile": {"params": [], "body": _literal([10, 20, 30, 40])},
+    "inner": {"params": [], "body": _apply("twice", x=_literal([10, 20, 30, 40]))},
+    "short": {"params": ["factor"], "body": _op("*", "factor", _literal([1, 2, 3]))},
     "scaled": {"params": ["factor"], "body": _op("*", "factor", _literal([10, 20, 30, 40]))},
 }
 GRID = {"i": {"from": "lat"}, "k": {"from": "lev"}}
@@ -122,12 +125,19 @@ POSITIONS = ("definition", "tendency", "initial", "solved")
 @pytest.mark.parametrize("compiler", COMPILERS)
 @pytest.mark.parametrize("position", POSITIONS)
 @pytest.mark.parametrize(
-    "literal", [[[7]], [10, 20, 30, 40], [[1, 2, 3]] * 4], ids=["one", "column", "full"]
+    "value",
+    [
+        _apply("twice", x=_literal([[7]])),
+        _apply("twice", x=_literal([10, 20, 30, 40])),
+        _apply("twice", x=_literal([[1, 2, 3]] * 4)),
+        _apply("twice", x=_apply("profile")),
+        _apply("inner"),
+    ],
+    ids=["one", "column", "full", "of_a_definition", "in_a_body"],
 )
 def test_a_literal_argument_read_as_a_value_is_refused(
-    literal: list, position: str, compiler: str
+    value: dict, position: str, compiler: str
 ) -> None:
-    value = _apply("twice", x=_literal(literal))
     results = _results(_document(position, value, lambda i, k: 0.0), compiler)
     assert not any(r.passed for r in results)
     assert "array_shape_mismatch" in results[0].message
@@ -157,3 +167,20 @@ def test_a_literal_beside_an_elementwise_application_is_read_at_the_cell(
     for what, (value, expected) in cases.items():
         results = _results(_document(position, value, expected), compiler)
         assert results and all(r.passed for r in results), (what, results[:2])
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+@pytest.mark.parametrize("position", POSITIONS)
+def test_a_short_operand_of_an_elementwise_application_is_refused(
+    position: str, compiler: str
+) -> None:
+    for value in (
+        _op("+", _apply("twice", x="w"), _literal([1, 2, 3])),
+        _apply("short", factor="w"),
+    ):
+        document = _document(position, value, lambda i, k: 0.0)
+        try:
+            message = _results(document, compiler)[0].message
+        except StructuralValidationError as e:  # loading refuses what it can see
+            message = str([code for code, _ in e.findings])
+        assert "array_shape_mismatch" in message
