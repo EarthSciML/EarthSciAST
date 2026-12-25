@@ -444,7 +444,9 @@
       },
       "named_exclusions": [],
       "lean_assertion_exclusions": {
-        "count": "An integrated state."
+        "count": "An integrated state.",
+        "pow_negzero_odd": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`.",
+        "pow_negzero_negodd": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`."
       },
       "cases": [
         {
@@ -581,7 +583,10 @@
       },
       "named_exclusions": [],
       "lean_assertion_exclusions": {
-        "count": "An integrated state."
+        "count": "An integrated state.",
+        "from_neg_zero": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`.",
+        "from_neg_element": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`.",
+        "element_times_one": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`."
       },
       "cases": [
         {
