@@ -105,11 +105,30 @@ end
 # The output-time tiers an `observed_field` row can carry.
 const _OUTPUT_TIERS = (:output_compiled, :output_compiled_once, :output_percell)
 
-# The output-time route, reported in the problem's compiler report and, for the
-# build-time read (no `u`, no `t`), memoized on the problem's build. The first
-# read of a name in this build files one `:observed` row saying which route
-# served it, from what THIS call did (`_counting_program_reads`,
-# `_counting_percell`). A memoized read at the same forcing epoch returns the
+# `read()`, an output-time read of the observed `name` of `build` (`nothing` when
+# it has none), reported in the build's compiler report: the first read of a name
+# files one `:observed` row saying which route served it, from what THIS call did
+# (`_counting_program_reads`, `_counting_percell`).
+function _filing_output_read(read, build::_ProblemBuild, name::String)
+    (v, nprog), percell = _counting_percell(() -> _counting_program_reads(read))
+    v === nothing && return nothing
+    lock(build.observed_lock) do
+        rules = build.products.compiler_report.rules
+        if !any(
+                r -> r.kind === :observed && r.rule == name && r.tier in _OUTPUT_TIERS,
+                rules
+            )
+            tier = nprog > 0 ? :output_compiled :
+                percell > 0 ? :output_percell : :output_compiled_once
+            push!(rules, CompilerRuleRecord(name, :observed, tier))
+        end
+    end
+    return v
+end
+
+# The output-time route, reported in the problem's compiler report
+# (`_filing_output_read`) and, for the build-time read (no `u`, no `t`),
+# memoized on the problem's build. A memoized read at the same forcing epoch returns the
 # stored field without evaluating anything: that read is state-free, so only an
 # in-place refresh of a live buffer (which bumps the epoch) can move it. A
 # `remake` of the problem shares the build and so the memo: the build-time read
@@ -143,23 +162,11 @@ function _observed_field_memo(
         hit = lock(() -> get(build.observed_memo, name, nothing), build.observed_lock)
         hit !== nothing && hit.epoch == epoch && return copy(hit.value)
     end
-    (v, nprog), percell = _counting_percell() do
-        _counting_program_reads() do
-            _observed_field_impl(prob, name; u, t, p, shaped)
-        end
+    v = _filing_output_read(build, name) do
+        _observed_field_impl(prob, name; u, t, p, shaped)
     end
-    lock(build.observed_lock) do
-        # One row per name per build, filed into this build's report.
-        rules = build.products.compiler_report.rules
-        if !any(
-                r -> r.kind === :observed && r.rule == name && r.tier in _OUTPUT_TIERS,
-                rules
-            )
-            tier = nprog > 0 ? :output_compiled :
-                percell > 0 ? :output_percell : :output_compiled_once
-            push!(rules, CompilerRuleRecord(name, :observed, tier))
-        end
-        memoizable && (build.observed_memo[name] = _ObservedMemo(epoch, copy(v)))
+    memoizable && lock(build.observed_lock) do
+        build.observed_memo[name] = _ObservedMemo(epoch, copy(v))
     end
     return v
 end
