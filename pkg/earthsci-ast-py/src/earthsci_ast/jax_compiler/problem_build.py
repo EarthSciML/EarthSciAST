@@ -41,9 +41,10 @@ def evaluate_constants(program: ArrayProgram) -> list[np.ndarray]:
     return [np.asarray(value[output.name]) for output in program.outputs]
 
 
-def _checked(program: ArrayProgram, output: FragmentOutput) -> Any:
-    """The value of ``output``. Raises the first check of ``program`` that failed."""
-    fault = first_fault(program, output.checks)
+def _checked(program: ArrayProgram, output: FragmentOutput, cells: Any = None) -> Any:
+    """The value of ``output``. Raises the first check of ``program`` that failed,
+    naming the cell of a lane from ``cells``."""
+    fault = first_fault(program, output.checks, cells)
     if fault is not None:
         raise fault
     return output.value
@@ -57,11 +58,13 @@ class CompiledPrograms:
         self._functions: dict[str, Callable[..., FragmentOutput]] = {}
         self._constants: dict[str, list[np.ndarray]] = {}
 
-    def run(self, program: ArrayProgram, *arguments: Any) -> Any:
-        """The value of ``program``. Raises the first of its checks that fails."""
+    def run(self, program: ArrayProgram, *arguments: Any, cells: Any = None) -> Any:
+        """The value of ``program``. Raises the first of its checks that fails.
+        A program over lanes takes ``cells`` last, or with ``active`` after it, and
+        given here as well they are named in the message."""
         if program.signature not in self._functions:
             self._functions[program.signature] = jax.jit(emit(program))
-        return _checked(program, self._functions[program.signature](*arguments))
+        return _checked(program, self._functions[program.signature](*arguments), cells)
 
     def constants(self, program: ArrayProgram) -> list[np.ndarray]:
         """What :func:`evaluate_constants` gives, computed once."""

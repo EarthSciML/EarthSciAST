@@ -1,14 +1,15 @@
 """Range-restricted right-hand sides in Python (CONFORMANCE_SPEC §5.50).
 
-Under ``compiler="jax"`` Python selects an operator, reports its halo and
-restricts it to a tile, and runs the cases of the suite that ask for these.
+Under ``compiler="jax"`` Python selects an operator, reports its halo, restricts
+it to a tile and evaluates it over lanes, and runs the cases of the suite that ask
+for these.
 Under any other compiler every entry point of API_SPEC §5.8 "Range-restricted
 right-hand sides" raises ``compiler_unavailable``, naming the call.
 
 The suite compares bit for bit. A program of the ``jax`` compiler is compiled as
 one piece, and XLA rounds the same expression differently in another program, so
-here a tile is compared with the whole domain at the tolerance of the operations
-it does.
+here a tile or a lane is compared with the whole domain at the tolerance of the
+operations it does.
 """
 
 from __future__ import annotations
@@ -19,13 +20,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from array_program_helpers import ALGEBRAIC
+from array_program_helpers import ALGEBRAIC, TRANSCENDENTAL
+from lane_helpers import assert_at_cells, assert_lanes, expected_in_lanes, lane_inputs
 from public_program_helpers import assert_same_fields
 from tile_helpers import evaluated, global_fields, owned_cells, packed, reassembled, whole
 
 import earthsci_ast as esa
 from earthsci_ast.error_handling import COMPILER_UNAVAILABLE
-from earthsci_ast.errors import RangeRestrictionError
+from earthsci_ast.errors import RangeRestrictionError, SimulationError
 
 SUITE = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "range_restricted_rhs"
 MANIFEST = json.loads((SUITE / "manifest.json").read_text())
@@ -97,8 +99,8 @@ def test_entry_point_raises_compiler_unavailable(prob, name, call):
 # The suite under `jax`
 # --------------------------------------------------------------------------- #
 
-#: The kinds that ask for a lane program or for the reads of single elements.
-OTHER_KINDS = {"lanes", "lanes_error", "element_reads", "element_reads_cost"}
+#: The kinds that ask for the reads of single elements.
+OTHER_KINDS = {"element_reads", "element_reads_cost"}
 
 
 @functools.cache
@@ -206,6 +208,80 @@ def _halo_error(op, case):
     _assert_refused(case, lambda: esa.halo(op, _decomposition(case["decomposition"])))
 
 
+def _lane_program(op, case, times="shared") -> esa.LaneProgram:
+    kind, sets = case["lane_kind"], case["lane_sets"]
+    return esa.lanes(op, kind, sets, capacity=case["capacity"], times=times)
+
+
+def _assert_lane_layout(op: esa.RhsProgram, program: esa.LaneProgram, case: dict) -> None:
+    """The blocks are those of the operator in its order, one after another, with
+    the axes that are not lane sets."""
+    layout = esa.lane_layout(program)
+    assert layout.sets == tuple(case["lane_sets"])
+    for blocks, whole_blocks, length in (
+        (layout.u, op.state_layout, layout.n_u),
+        (layout.aux, op.aux_layout, layout.n_aux),
+    ):
+        whole_names = [block.name for block in whole_blocks]
+        assert [b.name for b in blocks] == [n for n in whole_names if n in {b.name for b in blocks}]
+        offset = 0
+        for block in blocks:
+            assert not set(block.sets) & set(layout.sets)
+            assert block.offset == offset
+            offset += int(np.prod(block.extents))
+        assert length == offset
+
+
+def _assert_cells(op: esa.RhsProgram, case: dict, fields: dict, cells: np.ndarray) -> None:
+    """The cells of a batch, on buffers over the whole domain."""
+    program = esa.cell_program(op, case["lane_sets"], capacity=case["capacity"])
+    u, aux = packed(op.state_layout, fields), packed(op.aux_layout, fields)
+    arguments = u, aux, esa.parameter_vector(op), 0.0, esa.default_forcing_set(op)
+    found = program(*arguments, cells)
+    whole, zeros = op(*arguments), np.zeros(op.n_states)
+    assert_at_cells(op, case["lane_sets"], found, whole, zeros, cells, TRANSCENDENTAL)
+
+
+def _lanes(op, case):
+    shared = _lane_program(op, case)
+    _assert_lane_layout(op, shared, case)
+    fields = global_fields(op)
+    p, forcing = esa.parameter_vector(op), esa.default_forcing_set(op)
+    # One of the fixtures' functions of the time at most, in sums and products.
+    for batch in case["batches"]:
+        cells = np.array(batch["cells"], np.int32).reshape(case["capacity"], -1).T
+        count, times = batch["n"], batch.get("times", 0.0)
+        program = _lane_program(op, case, "per_lane") if "times" in batch else shared
+        u, aux = lane_inputs(op, program, fields, cells)
+        expected = expected_in_lanes(op, program, fields, cells, times)
+        found = program(u, aux, p, times, forcing, cells)
+        # A batch that the other bindings refuse, because an observed of the time
+        # has no lane form there, is computed at each lane's own time here.
+        assert_lanes(program, found, expected, TRANSCENDENTAL, count)
+        active = np.arange(case["capacity"]) < count
+        masked = program(u, aux, p, times, forcing, cells, active)
+        assert_lanes(program, masked, expected, TRANSCENDENTAL, count)
+        assert not masked.reshape(-1, case["capacity"])[:, count:].any()
+        if "times" not in batch:
+            _assert_cells(op, case, fields, cells[:, :count])
+        control = case.get("negative_control") or {}
+        if control.get("batch") == batch["id"]:
+            swapped = np.arange(case["capacity"])
+            first, second = (lane - 1 for lane in control["swap_lanes"])
+            swapped[[first, second]] = second, first
+            u, aux = (v.reshape(-1, case["capacity"])[:, swapped].ravel() for v in (u, aux))
+            other = program(u, aux, p, times, forcing, cells)
+            with pytest.raises(AssertionError):
+                assert_lanes(program, other, expected, TRANSCENDENTAL, count)
+
+
+def _lanes_error(op, case):
+    with pytest.raises(SimulationError) as info:
+        _lane_program(op, case)
+    assert info.value.code == case["expect_error"]["code"]
+    assert "lane" in str(info.value)
+
+
 def _selection_sum(prog, case):
     for eq in prog.source.prepared.source_equations:
         name = eq.rhs.expr and eq.lhs.expr.args[0].args[0]
@@ -248,6 +324,8 @@ CHECKS = {
     "tile_error": _tile_error,
     "halo_ok": _halo_ok,
     "halo_error": _halo_error,
+    "lanes": _lanes,
+    "lanes_error": _lanes_error,
 }
 #: The same, of the whole right-hand side.
 SELECTION_CHECKS = {

@@ -137,23 +137,36 @@ class Program:
 
         ``rest`` is what the fragment takes after ``forcing``.
         """
+        return self._run(u, aux, p, t, forcing, *rest)
+
+    def _run(
+        self, u: Any, aux: Any, p: Any, t: Any, forcing: ForcingSet, *rest: Any, cells: Any = None
+    ) -> np.ndarray:
+        """The compiled call. ``cells`` are those of lanes, for the message of a check."""
         # The 64-bit mode may have been turned off since the program was built.
         require_jax()
         arguments = (
             _vector("u", u, self.n_states),
             _vector("aux", aux, _length(self.aux_layout)),
-            _vector("p", p, len(self.parameters)),
+            self.checked_arguments(p, forcing),
         )
-        self.refuse_baked_change(arguments[2])
+        time = np.asarray(t, dtype=np.float64)
+        value = self.source.compiled.run(
+            self.program, *arguments, time, forcing.buffers, *rest, cells=cells
+        )
+        return np.asarray(value)
+
+    def checked_arguments(self, p: Any, forcing: ForcingSet) -> np.ndarray:
+        """``p`` as a vector. Raises if it or ``forcing`` does not go with the program."""
+        parameters = _vector("p", p, len(self.parameters))
+        self.refuse_baked_change(parameters)
         if forcing.slots != self.forcing_slots:
             raise SimulationError(
                 "this forcing set was made for other slots: "
                 f"{_shown(forcing.slots)}, where the program has {_shown(self.forcing_slots)}"
             )
         self.refuse_baked_forcing_change(forcing)
-        time = np.asarray(t, dtype=np.float64)
-        value = self.source.compiled.run(self.program, *arguments, time, forcing.buffers, *rest)
-        return np.asarray(value)
+        return parameters
 
     def refuse_baked_change(self, p: np.ndarray) -> None:
         """Raise if ``p`` changes a parameter whose value shaped the program."""

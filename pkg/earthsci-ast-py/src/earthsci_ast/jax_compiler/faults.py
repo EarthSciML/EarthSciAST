@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -92,23 +92,33 @@ def _choose(condition: jax.Array, first: FaultRecord, second: FaultRecord) -> Fa
     )
 
 
+def faults_where(active: jax.Array, record: FaultRecord) -> FaultRecord:
+    """``record`` without the faults of the lanes that are not ``active``."""
+    return _choose(jnp.asarray(active, bool), record, no_fault(record.index.shape))
+
+
 def combine_faults(first: FaultRecord, second: FaultRecord) -> FaultRecord:
     """The earlier of two records: ``first`` if it holds a fault, else
     ``second``. Traceable, and elementwise over lanes."""
     return _choose(first.index >= 0, first, second)
 
 
-def first_fault(program: ArrayProgram, record: FaultRecord) -> ProgramFaultError | None:
+def first_fault(
+    program: ArrayProgram, record: FaultRecord, cells: Any = None
+) -> ProgramFaultError | None:
     """The exception a record stands for, or ``None``. Runs on the host. Of a
     record with a leading axis, this is the fault of the first lane that has one,
-    and the message names the lane, counted from zero."""
+    and the message names the lane, counted from zero. Given the ``cells`` of a
+    program over lanes, it names the lane's cell of the whole domain too."""
     failed = np.asarray(record.index) >= 0
     if not failed.any():
         return None
     lane = np.unravel_index(int(np.argmax(failed)), failed.shape)
     check = program.checks[int(np.asarray(record.index)[lane])]
     details = np.asarray(record.details)[lane].tolist()
-    where = f" (lane {', '.join(map(str, lane))})" if lane else ""
-    return ProgramFaultError(
-        check.code, f"{check.template.format(*details)} in {check.rule}{where}"
-    )
+    where = f"lane {', '.join(map(str, lane))}" if lane else ""
+    if cells is not None and isinstance(program.target, LaneTarget):
+        cell = zip(program.target.sets, np.asarray(cells)[:, lane[0]].tolist())
+        where = ", ".join([where, *(f"{name} {index}" for name, index in cell)])
+    message = f"{check.template.format(*details)} in {check.rule}"
+    return ProgramFaultError(check.code, f"{message} ({where})" if where else message)
