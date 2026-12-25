@@ -32,20 +32,6 @@ from earthsci_ast.simulation_array import evaluate_rhs
 MANIFEST = json.loads((CONFORMANCE_DIR / "compiled_rhs" / "manifest.json").read_text())
 
 
-@pytest.fixture
-def compilations(jax):
-    """The duration of every compilation JAX does, as it does them."""
-    done: list[float] = []
-
-    def listen(event: str, duration: float, **_: object) -> None:
-        if event == "/jax/core/compile/backend_compile_duration":
-            done.append(duration)
-
-    jax.monitoring.register_event_duration_secs_listener(listen)
-    yield done
-    jax.monitoring.unregister_event_duration_listener(listen)
-
-
 def _index(name: str, *subscripts: object) -> dict:
     return {"op": "index", "args": [name, *subscripts]}
 

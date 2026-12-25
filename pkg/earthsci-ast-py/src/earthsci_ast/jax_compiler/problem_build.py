@@ -23,6 +23,7 @@ from ..compiler import CompilerRefusedRuleError, RuleTier, active_policy, use_po
 from ..esm_types import Expr
 from ..expr_walk import iter_free_names
 from ..flatten import FlattenedSystem
+from ..numpy_interpreter import DocumentFaultError, NumpyInterpreterError
 from ..prepared_system import PreparedSystem, prepare_system, refuse_unset_states
 from ..simulation_array import _element_names, _time_varying_observeds, refuse_ic_reads_state
 from ..sympy_bridge import SimulationError
@@ -114,8 +115,8 @@ class ArrayProblemBuild:
         self.program = self._lower(LoweringOptions())
         #: Why each observed that has no value has none.
         _, self.static_skip_reasons = order_live_observeds(prepared, self._names, ())
-        #: The refusals of the observeds that cannot be lowered.
-        self._refused: dict[str, CompilerRefusedRuleError] = {}
+        #: The errors of the observeds that cannot be lowered.
+        self._refused: dict[str, SimulationError | NumpyInterpreterError] = {}
         self._observeds = self._lower_observeds()
         self._observed_programs: dict[tuple[str, ...], ArrayProgram] = {}
         self.forcing: ForcingSet = default_forcing(self.program, prepared.input_arrays)
@@ -158,16 +159,31 @@ class ArrayProblemBuild:
         while True:
             try:
                 return self._lower(LoweringOptions(derivatives=False, observeds=tuple(wanted)))
-            except CompilerRefusedRuleError as refusal:
-                cause = refusal.rule.removeprefix("observed ")
+            except (CompilerRefusedRuleError, NumpyInterpreterError) as error:
+                cause = self._observed_that_raised(error, wanted)
                 if cause not in wanted:
                     raise
                 for name, definition in self.ordered_observed:
                     reads = iter_free_names(definition, seen=set())
                     if name == cause or any(read in self._refused for read in reads):
-                        self._refused.setdefault(name, refusal)
-                        self.static_skip_reasons.setdefault(name, str(refusal))
+                        self._refused.setdefault(name, error)
+                        self.static_skip_reasons.setdefault(name, str(error))
                 wanted = [name for name in wanted if name not in self._refused]
+
+    def _observed_that_raised(self, error: Exception, wanted: Sequence[str]) -> str | None:
+        """The first observed whose lowering raises ``error``. A refusal names it; an
+        error the NumPy compilers raise too does not. A fault of the document is no
+        observed's: it refuses the document."""
+        if isinstance(error, CompilerRefusedRuleError):
+            return error.rule.removeprefix("observed ")
+        if isinstance(error, DocumentFaultError):
+            return None
+        for name in wanted:
+            try:
+                self._lower(LoweringOptions(derivatives=False, observeds=(name,)))
+            except NumpyInterpreterError:
+                return name
+        return None
 
     def _report(self) -> None:
         policy = active_policy()
@@ -179,7 +195,7 @@ class ArrayProblemBuild:
             for rule in program.rules:
                 policy.report.add(RuleTier(rule, phase, "array_program"))
         for name, refusal in self._refused.items():
-            why = (("array_program", refusal.reason),)
+            why = (("array_program", getattr(refusal, "reason", str(refusal))),)
             policy.report.add(RuleTier(f"observed {name}", "observed-output", "refused", why))
 
     # -- the state at the start of the run ---------------------------------------- #

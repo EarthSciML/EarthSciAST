@@ -159,3 +159,17 @@ def jax():
     module.config.update("jax_enable_x64", True)
     yield module
     module.config.update("jax_enable_x64", before)
+
+
+@pytest.fixture
+def compilations(jax):
+    """The duration of every compilation JAX does, as it does them."""
+    done: list[float] = []
+
+    def listen(event: str, duration: float, **_: object) -> None:
+        if event == "/jax/core/compile/backend_compile_duration":
+            done.append(duration)
+
+    jax.monitoring.register_event_duration_secs_listener(listen)
+    yield done
+    jax.monitoring.unregister_event_duration_listener(listen)
