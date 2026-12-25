@@ -1,0 +1,74 @@
+"""Regression tests for declared inline-test results."""
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+script = Path(__file__).with_name("run-inline-tests-conformance.py")
+spec = importlib.util.spec_from_file_location("inline_tests", script)
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+class DeclaredCases(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "manifest.json"
+        source = runner.REPO_ROOT / "tests/conformance/assertion_nonfinite/manifest.json"
+        self.manifest = runner.read_json(source)
+        self.fx = self.manifest["fixtures"][0]
+        self.fx["path"] = "case.esm"
+        self.case = self.fx["cases"][0]
+        self.fx["cases"] = [self.case]
+        self.assertion = {"variable": self.case["variable"], "expected": 1.0}
+
+    def write_fixture(self):
+        test = {"id": self.case["test_id"], "assertions": [self.assertion]}
+        doc = {"models": {self.fx["model"]: {"tests": [test]}}}
+        self.path.with_name("case.esm").write_text(json.dumps(doc))
+        self.path.write_text(json.dumps(self.manifest))
+
+    def test_golden_band_crosses_exact_document_boundary(self):
+        self.case.update(actual=1.0000000005, passed=False)
+        self.assertion["tolerance"] = {"rel": 0, "abs": 0}
+        self.write_fixture()
+        authored = runner.authored_assertions(self.path, self.fx)
+        entry = runner._oracle_entry(authored)
+        golden = {"assertions": [self.case]}
+        args = (golden, authored, 1e-9, 0, "julia", "native")
+        self.assertEqual(runner.compare_fixture(self.fx, entry, *args)["status"], "ok")
+        entry["assertions"][0]["actual"] = 1.0
+        self.assertEqual(runner.compare_fixture(self.fx, entry, *args)["status"], "fail")
+
+    def test_write_rejects_wrong_variable_before_adapter(self):
+        self.case["variable"] = "missing"
+        self.write_fixture()
+        with patch.object(runner, "InlineTestsHarness") as harness:
+            args = ["--write-golden", "--manifest", str(self.path)]
+            rc = runner.main(args + ["--bindings", "julia", "--compiler", "interpreter"])
+            self.assertEqual(rc, 2)
+            harness.assert_not_called()
+
+    def test_fully_declared_oracle(self):
+        self.fx.update(golden=None, authored_oracle="NaN fails against a finite expectation")
+        self.case.update(actual="NaN", passed=False)
+        self.write_fixture()
+        self.assertEqual(runner.self_test(self.path), 0)
+
+    def test_document_requires_finite_numbers(self):
+        for field in ("expected", "rel", "abs"):
+            with self.subTest(field=field):
+                self.assertion["expected"] = "Infinity" if field == "expected" else 1.0
+                self.case.update(actual="Infinity", passed=field == "expected")
+                self.assertion["tolerance"] = {} if field == "expected" else {field: "Infinity"}
+                self.write_fixture()
+                with self.assertRaisesRegex(runner.ManifestError, "finite number"):
+                    runner.authored_assertions(self.path, self.fx)
+
+
+if __name__ == "__main__":
+    unittest.main()

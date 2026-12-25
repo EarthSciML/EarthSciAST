@@ -630,6 +630,12 @@ def json_number(x: float) -> float | str:
     return "NaN" if math.isnan(x) else "Infinity" if x > 0 else "-Infinity"
 
 
+def _document_number(v: Any) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ValueError(f"{v!r} is not a finite number")
+    return float(v)
+
+
 def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
     """Every assertion the DOCUMENT declares for the fixture's model, flattened
     to `{test_id, assertion_idx, variable, expected, rtol, atol, declared}`,
@@ -657,10 +663,10 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
             a_tol = a.get("tolerance") or {}
             where = f"fixture {fx['id']}: {test.get('id')}#{i}"
             try:
-                expected = _num(a.get("expected"))
-                rtol = _num(_resolve_bound("rel", a_tol, test_tol, model_tol))
-                atol = _num(_resolve_bound("abs", a_tol, test_tol, model_tol))
-            except (TypeError, ValueError) as e:
+                expected = _document_number(a.get("expected"))
+                rtol = _document_number(_resolve_bound("rel", a_tol, test_tol, model_tol))
+                atol = _document_number(_resolve_bound("abs", a_tol, test_tol, model_tol))
+            except (ValueError, OverflowError) as e:
                 raise ManifestError(
                     f"{where}: `expected` and every tolerance bound must be numbers "
                     f"(esm-schema `Assertion`): {e}"
@@ -944,10 +950,10 @@ def compare_fixture(
         # The runner's OWN verdict on the authored expectation. `passed` is the
         # binding's word for it, and a binding whose predicate is broken would
         # otherwise be trusted by the one gate a no-golden fixture has.
-        if case is None and not within(actual, want["expected"], want["rtol"], want["atol"]):
+        if within(actual, want["expected"], want["rtol"], want["atol"]) is not passed:
             problems.append(
-                f"{label}: the binding reported PASSED, but actual {actual!r} is outside "
-                f"the document's band around expected {want['expected']!r} "
+                f"{label}: the binding reported passed={passed} for actual {actual!r} vs "
+                f"the document's expected {want['expected']!r} "
                 f"(rel {want['rtol']!r}, abs {want['atol']!r}); the binding's §6.6.3 "
                 f"predicate disagrees with the spec's"
             )
@@ -1591,6 +1597,9 @@ def write_golden_mode(args: Any) -> int | None:
         return 2
     try:
         manifest = load_manifest(args.manifest)
+        for fx in manifest["fixtures"]:
+            if fx.get("cases"):
+                authored_assertions(args.manifest, fx)
     except ManifestError as e:
         _eprint(f"manifest error: {e}")
         return 2
@@ -1803,12 +1812,13 @@ def self_test(manifest_path: Path) -> int:
                     f"{fid}/authored-oracle",
                     "an exact answer did not pass the authored oracle",
                 )
-                ordinary = next(i for i, a in enumerate(authored) if a["declared"] is None)
-                good["assertions"][ordinary]["actual"] = "NaN"
+                index = next((i for i, a in enumerate(authored) if a["declared"] is None), 0)
+                row = good["assertions"][index]
+                row["actual"] = "Infinity" if row["actual"] == "NaN" else "NaN"
                 check(
                     compare_fixture(fx, good, *args)["status"] == "fail",
-                    f"{fid}/authored-oracle-refuses-nan",
-                    "a non-finite answer passed the authored oracle",
+                    f"{fid}/authored-oracle-refuses-wrong-value",
+                    "an incorrect answer passed the authored oracle",
                 )
                 continue
             print(
