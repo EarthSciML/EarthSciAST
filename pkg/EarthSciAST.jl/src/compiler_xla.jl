@@ -8,8 +8,9 @@
 # the deliberately simple oracle the other compilers are checked against;
 # `native` is the universally fast option with no heavy external dependency,
 # which is why it is the default; `sympy` and `mtk` are specialty compilers that
-# work only for some documents; `:xla` is the one that needs Reactant, and with
-# it an XLA runtime, in the session.
+# work only for some documents; `jax` needs JAX, and only the Python binding
+# offers it; `:xla` is the one that needs Reactant, and with it an XLA runtime,
+# in the session.
 #
 # WHAT IS IN THIS FILE AND WHAT IS NOT. Everything here is Reactant-FREE: the
 # availability answer, the device choice, the refusal vocabulary and the report

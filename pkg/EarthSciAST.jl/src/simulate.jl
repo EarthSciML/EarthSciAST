@@ -1313,7 +1313,7 @@ Keywords (API_SPEC §5.8):
   build. An `ic` right-hand side reads data-fed parameters at `tspan[1]` whatever
   `sample_time` is (esm-libraries-spec §2.5.2).
 * `compiler::Symbol = :native` — one of `:native`, `:interpreter`, `:xla`, `:mtk`,
-  `:sympy` (esm-libraries-spec §2.5.10); read back with [`compiler`](@ref) and
+  `:sympy`, `:jax` (esm-libraries-spec §2.5.10); read back with [`compiler`](@ref) and
   [`compiler_report`](@ref). `:native` is strict: where one of its compiled tiers
   declines, the build raises `compiler_refused_rule` naming the rule and reason
   instead of falling back to a slower path. It refuses events, implicit equations
@@ -1325,7 +1325,7 @@ Keywords (API_SPEC §5.8):
   its solution by the compiled system's symbols (`prob.var_map` and
   [`observed_field`](@ref) give the document names). `:xla` needs `using Reactant`.
   A compiler this session cannot run raises `compiler_unavailable` (`:sympy`
-  always does in Julia); a value outside the vocabulary raises `compiler_unknown`.
+  and `:jax` always do in Julia); a value outside the vocabulary raises `compiler_unknown`.
   Both are raised before the document is loaded. The Simulation Runners page has
   the details.
 * `strip` — classes of construct to remove before the build (`"algebraic"`,
