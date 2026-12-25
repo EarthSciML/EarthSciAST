@@ -1,0 +1,26 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "measure",
+    "description": "One definition whose body writes an operator the file does not define."
+  },
+  "operators": {
+    "doubled_measure": {
+      "params": [
+        "x"
+      ],
+      "body": {
+        "op": "*",
+        "args": [
+          2,
+          {
+            "op": "measure",
+            "args": [
+              "x"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

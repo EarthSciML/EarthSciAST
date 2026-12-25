@@ -280,10 +280,15 @@ end
     for compiler in (:interpreter, :native)
         prob = E.esm_problem(ramp(nothing), (0.0, 1.0); compiler = compiler)
         @test E.observed_field(prob, "M.ramp"; u = [2.0], t = 0.0) == [2.0, 4.0]
-        @test_throws E.DimensionPromotionError E.esm_problem(
-            ramp("c"), (0.0, 1.0);
-            compiler = compiler
-        )
+        # Two elements for the three of `c`: the definition does not cover its
+        # declared shape (esm-spec §6.3).
+        err = try
+            E.esm_problem(ramp("c"), (0.0, 1.0); compiler = compiler)
+            nothing
+        catch e
+            e
+        end
+        @test err isa E.FlattenRefusal && err.code == "array_shape_mismatch"
     end
 end
 

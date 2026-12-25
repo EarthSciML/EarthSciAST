@@ -33,8 +33,9 @@
 
 use crate::common::canon;
 use earthsci_ast::SystemKind;
-use earthsci_ast::load_path;
+use earthsci_ast::extension::lower_expression_templates::emit_document;
 use earthsci_ast::{FlattenError, FlattenedSystem, flatten};
+use earthsci_ast::{LoadOptions, load_document_with_options, load_path};
 use earthsci_ast::{ModelVariable, ParameterUpdateSpec, VariableBound};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -501,6 +502,41 @@ fn flatten_matches_the_shared_corpus() {
     );
 }
 
+/// esm-spec §9.6.4 rules 3 and 5: a definition rewritten in two scopes has two
+/// entries in the emitted document, which loads to the same system and emits the
+/// same text.
+#[test]
+fn an_emitted_document_keeps_the_scopes_of_its_definitions() {
+    let corpus = corpus();
+    let mut seen = 0usize;
+    for case in corpus["cases"].as_array().expect("corpus has cases") {
+        let fixture = case["fixture"].as_str().unwrap();
+        // `emit_document` leaves a `{ref}` as it is.
+        if !fixture.contains("/subsystem_scope/") || fixture.contains("mounted") {
+            continue;
+        }
+        seen += 1;
+        let path = tests_dir().join(fixture);
+        let base = path.parent().unwrap();
+        let authored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let emitted = emit_document(&authored, base).expect("emits");
+        assert!(!emitted.to_string().contains("__esm"), "{fixture}");
+        assert_eq!(emit_document(&emitted, base).unwrap(), emitted, "{fixture}");
+        let options = LoadOptions {
+            base_path: Some(base.to_path_buf()),
+            ..LoadOptions::default()
+        };
+        let system = |document| {
+            let file = load_document_with_options(document, &options)
+                .unwrap_or_else(|e| panic!("{fixture}: {e}"));
+            record(&flatten(&file).expect("flattens"), &BTreeSet::new())
+        };
+        assert_eq!(system(&emitted), system(&authored), "{fixture}");
+    }
+    assert!(seen > 0, "the corpus has the subsystem_scope cases");
+}
+
 /// Every document the corpus records as a REFUSAL must be refused here too.
 ///
 /// The corpus names the oracle's exception CLASS; Rust's taxonomy is its own,
@@ -512,18 +548,27 @@ fn flatten_matches_the_shared_corpus() {
 /// a `VariableMapShapeConflictError` one `FlattenError::VariableMapShapeConflict`,
 /// and an `EquationCountMismatchError` one carrying `equation_count_mismatch`.
 /// An entry that names a `code` must be refused with that diagnostic code, at
-/// load or at flatten.
+/// load or at flatten, and its message contains each of the entry's `names`.
 #[test]
 fn corpus_refusals_are_refused() {
     let corpus = corpus();
     let mut failures = Vec::new();
     for entry in corpus["refusals"].as_array().expect("corpus has refusals") {
         let rel = entry["fixture"].as_str().unwrap();
+        let unnamed = |message: String| -> Vec<String> {
+            let names = entry["names"].as_array().into_iter().flatten();
+            names
+                .map(|name| name.as_str().unwrap())
+                .filter(|name| !message.contains(name))
+                .map(|name| format!("{rel}: {message} does not name {name}"))
+                .collect()
+        };
         let path = tests_dir().join(rel);
         match load_path(&path) {
             // Refused at load — never reaches step 4. A pinned code must be
             // the load refusal's own or one of the findings it located.
             Err(e) => {
+                failures.extend(unnamed(e.to_string()));
                 if let Some(code) = entry["code"].as_str()
                     && e.code() != Some(code)
                     && !e.findings().iter().any(|f| f.code.to_string() == code)
@@ -541,6 +586,7 @@ fn corpus_refusals_are_refused() {
                     entry["error"]
                 )),
                 Err(e) => {
+                    failures.extend(unnamed(e.to_string()));
                     let same_class = match entry["error"].as_str() {
                         Some("ConflictingDerivativeError") => {
                             matches!(e, FlattenError::ConflictingDerivative { .. })

@@ -84,6 +84,8 @@ REFUSAL_CODES = (
     "array_shape_mismatch",
     "compiler_refused_rule",
     "compiler_unavailable",
+    "conflicting_derivative",
+    "repeated_output_index",
     "unevaluable_operator",
     "unlowered_operator",
     "unsupported_construct",

@@ -132,18 +132,11 @@ function load_path(
 end
 
 # Does the raw document `doc` import expression templates (`expression_template_imports`
-# at the root or on a model / reaction system)?
+# at the root, or on a model, a reaction system or a subsystem of one)?
 function _has_template_imports(doc)::Bool
     _is_object(doc) || return false
     _raw_get(doc, "operator_imports", nothing) === nothing || return true
-    for section in ("models", "reaction_systems")
-        comps = _raw_get(doc, section, nothing)
-        _is_object(comps) || continue
-        for (_, comp) in pairs(comps)
-            _raw_get(comp, "operator_imports", nothing) === nothing || return true
-        end
-    end
-    return false
+    return any(((_, node),) -> _raw_get(node, "operator_imports") !== nothing, _import_scopes(doc))
 end
 
 # The typed document of a raw dict for the build-side front doors that coerce
@@ -219,10 +212,11 @@ function _load_document(
     _check_authored_document(raw_data, :root)
     # 2. Every §4.7 mount, both forms, through the edge pipeline. Only content
     #    moves now; the mounts' `index_sets` are staged until the root closes.
-    ctx = _root_mount_context(raw_data, metaparameters, source)
-    doc = raw_data
-    if _document_has_mount(raw_data)
-        doc = _to_ordered(raw_data)
+    has_mount = _document_has_mount(raw_data)
+    doc = has_mount ? _to_ordered(raw_data) : raw_data
+    # The context holds `doc`'s coupling entries, whose transforms a mount resolves.
+    ctx = _root_mount_context(doc, metaparameters, source)
+    if has_mount
         _inline_mounts!(doc, base, ctx)
         _strip_mount_provenance!(doc)
     end
@@ -1098,7 +1092,7 @@ function _rename_field_inplace!(node, old::String, new::String)
             )
         )
     end
-    entries = collect(pairs(node))
+    entries = _dict_entries(node)
     empty!(node)
     for (k, v) in entries
         if k == ok

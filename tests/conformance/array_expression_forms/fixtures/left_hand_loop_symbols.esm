@@ -1,0 +1,630 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "left_hand_loop_symbols",
+    "description": "esm-spec §4.3, §6.3.1: the loop symbols of a left-hand `faq` are bound over the whole equation, so the right-hand side may use one without a `faq` of its own: as a number (`twice`, `scaled`, `picked`), as a subscript (`reversed`), beside a reduction (`offset`) and inside one (`weighted`), over two loops (`grid`). The component also declares a parameter `k` (7 m): on the right-hand sides of those equations `k` is the loop, and in `outside`, which has no such loop, it is the parameter."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "m",
+          "default": 7.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "twice": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "scaled": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "picked": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "reversed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "offset": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "weighted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "grid": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ]
+        },
+        "outside": {
+          "type": "unknown",
+          "units": "m"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "u",
+                "m"
+              ]
+            },
+            "ranges": {
+              "m": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "m"
+              ]
+            },
+            "ranges": {
+              "m": {
+                "from": "x"
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "twice",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "scaled",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "picked",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": "<",
+                "args": [
+                  "k",
+                  2
+                ]
+              },
+              1,
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "reversed",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "index",
+            "args": [
+              "u",
+              {
+                "op": "-",
+                "args": [
+                  4,
+                  "k"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "offset",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              "k",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "q"
+                  ]
+                },
+                "ranges": {
+                  "q": {
+                    "from": "x"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "weighted",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "q"
+                  ]
+                }
+              ]
+            },
+            "ranges": {
+              "q": {
+                "from": "x"
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "j"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "grid",
+                "k",
+                "j"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              },
+              "j": {
+                "from": "y"
+              }
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  100,
+                  "j"
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "outside",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "k"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "every element at the start",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "twice",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 2
+            },
+            {
+              "variable": "twice",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 4
+            },
+            {
+              "variable": "twice",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 6
+            },
+            {
+              "variable": "scaled",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 10
+            },
+            {
+              "variable": "scaled",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 40
+            },
+            {
+              "variable": "scaled",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 90
+            },
+            {
+              "variable": "picked",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 1
+            },
+            {
+              "variable": "picked",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 20
+            },
+            {
+              "variable": "picked",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 30
+            },
+            {
+              "variable": "reversed",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 30
+            },
+            {
+              "variable": "reversed",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 20
+            },
+            {
+              "variable": "reversed",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 10
+            },
+            {
+              "variable": "offset",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 61
+            },
+            {
+              "variable": "offset",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 62
+            },
+            {
+              "variable": "offset",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 63
+            },
+            {
+              "variable": "weighted",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 60
+            },
+            {
+              "variable": "weighted",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 120
+            },
+            {
+              "variable": "weighted",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 180
+            },
+            {
+              "variable": "grid",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 1
+              },
+              "expected": 110
+            },
+            {
+              "variable": "grid",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 2
+              },
+              "expected": 210
+            },
+            {
+              "variable": "grid",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 1
+              },
+              "expected": 120
+            },
+            {
+              "variable": "grid",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 2
+              },
+              "expected": 220
+            },
+            {
+              "variable": "grid",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 1
+              },
+              "expected": 130
+            },
+            {
+              "variable": "grid",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 2
+              },
+              "expected": 230
+            },
+            {
+              "variable": "outside",
+              "time": 0.0,
+              "expected": 21
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -153,6 +153,7 @@ var transformingFixtures = map[string]string{
 	// `operators` / `operator_imports` blocks are
 	// consumed, so the emitted equations are the expanded ones.
 	"advection_reaction_loaded_ic_bc.esm":       "eager expression-template expansion",
+	"bare_index_definition_called.esm":          "eager expression-template expansion",
 	"derivative_trailing_boundary_operands.esm": "eager expression-template expansion",
 	"expression_templates_arrhenius.esm":        "eager expression-template expansion",
 	"ragged_member_gather_template.esm":         "eager expression-template expansion",
@@ -194,6 +195,7 @@ var transformingFixtures = map[string]string{
 	"mount_rename_two_columns.esm":               "subsystem ref resolution + index_sets merge under a mount-edge index_set_rename",
 	"mount_rename_two_columns_toplevel.esm":      "top-level `models.<k>` {ref} resolution + index_sets merge under a mount-edge index_set_rename",
 	"units_mount_subsystem_consistent.esm":       "subsystem ref resolution",
+	"mounted_operator_application.esm":           "subsystem ref resolution",
 	"units_mount_toplevel_consistent.esm":        "top-level `models.<k>` {ref} resolution",
 	"units_array_mount_index_faq_consistent.esm": "top-level `models.<k>` {ref} resolution + index_sets merge",
 	"version_gate_older_mounts_newer.esm":        "subsystem ref resolution",
