@@ -22,6 +22,7 @@ using Test
 using EarthSciAST
 using ForwardDiff
 include("testutils.jl")
+include("dual_testutils.jl")
 const ESM = EarthSciAST
 
 # The build flattens its model into component `M`, so every declared name it

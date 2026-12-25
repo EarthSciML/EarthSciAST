@@ -80,6 +80,18 @@ const _PRELUDE_TESTUTILS_INCLUDES = ("testutils.jl", "../testutils.jl")
 # comment or a docstring is simply not in the tree.
 # ---------------------------------------------------------------------------
 
+function _prelude_def_name(x)
+    x isa Symbol && return x
+    x isa Expr || return nothing
+    if x.head === :call && !isempty(x.args)
+        # In (obj::T)(args...), obj is a local argument of the call method.
+        Meta.isexpr(x.args[1], :(::)) && return nothing
+        return _prelude_def_name(x.args[1])
+    end
+    x.head in (:where, :(::)) && !isempty(x.args) && return _prelude_def_name(x.args[1])
+    return nothing
+end
+
 """
     _prelude_facts(path) -> NamedTuple
 
@@ -124,13 +136,6 @@ function _prelude_facts(path::AbstractString)
         m = modname(e)
         return m === nothing || push!(bound, m)
     end
-    function def_name(x)
-        x isa Symbol && return x
-        x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
-        x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
-        return nothing
-    end
 
     function walk(e)
         e isa Symbol && (push!(symbols, e); return)
@@ -152,7 +157,7 @@ function _prelude_facts(path::AbstractString)
                 :function, :macro, :(=), :const, :struct, :abstract,
                 :global, :local,
             )
-            n = def_name(isempty(e.args) ? nothing : e.args[1])
+            n = _prelude_def_name(isempty(e.args) ? nothing : e.args[1])
             n === nothing || push!(defined, n)
         end
         for a in e.args
@@ -166,9 +171,9 @@ function _prelude_facts(path::AbstractString)
 end
 
 """
-    _testutils_exports() -> Set{Symbol}
+    _testutils_exports(filename) -> Set{Symbol}
 
-The names testutils.jl defines, read from testutils.jl — so a helper added there
+The names the given helper file defines, read from its source — so a helper added there
 is covered without touching this file.
 
 TOP-LEVEL definitions only. testutils.jl wraps its whole body in an
@@ -177,15 +182,8 @@ the first definition: a local `x` inside `_stencil_model`'s body is not a name
 anyone can borrow, and counting it would flag every file in the tree that
 happens to use an `x`.
 """
-function _testutils_exports()
+function _testutils_exports(filename)
     out = Set{Symbol}()
-    function def_name(x)
-        x isa Symbol && return x
-        x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
-        x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
-        return nothing
-    end
     function toplevel(e)
         e isa Expr || return
         if e.head in (:toplevel, :block, :if, :module)
@@ -195,12 +193,12 @@ function _testutils_exports()
         elseif e.head === :const && !isempty(e.args)
             toplevel(e.args[1])
         elseif e.head in (:function, :macro, :(=), :struct)
-            n = def_name(e.args[1])
+            n = _prelude_def_name(e.args[1])
             n === nothing || push!(out, n)
         end
         return
     end
-    path = joinpath(_PRELUDE_TEST_DIR, "testutils.jl")
+    path = joinpath(_PRELUDE_TEST_DIR, filename)
     toplevel(Meta.parseall(read(path, String); filename = path))
     delete!(out, :ESM_TESTUTILS_LOADED)   # the include guard, not a helper
     return out
@@ -282,12 +280,12 @@ function _prelude_lines(path::AbstractString)
 end
 
 """
-    _missing_prelude(path, tu_names, tu_gives, pkgs) -> Vector{String}
+    _missing_prelude(path, tu_names, dual_names, tu_gives, pkgs) -> Vector{String}
 
 The lines `path` should carry and does not, each spelled as the line to add.
 """
 function _missing_prelude(
-        path::AbstractString, tu_names::Set{Symbol},
+        path::AbstractString, tu_names::Set{Symbol}, dual_names::Set{Symbol},
         tu_gives::Set{Symbol}, pkgs::Set{Symbol}
     )
     f = _prelude_facts(path)
@@ -307,14 +305,17 @@ function _missing_prelude(
         )
     end
 
-    # (3) a name testutils.jl defines, without the include that defines it.
-    borrowed = sort!(String.(collect(setdiff(intersect(f.symbols, tu_names), f.defined))))
-    isempty(borrowed) || has_tu ||
-        push!(
-        missing_lines,
-        "include(\"$(dirname(path) in _PRELUDE_SUBSUITES ? "../" : "")testutils.jl\")" *
-            "   # uses " * join(borrowed, ", ")
-    )
+    # (3) a name a helper file defines, without the include that defines it.
+    prefix = dirname(path) in _PRELUDE_SUBSUITES ? "../" : ""
+    for (file, names) in (("testutils.jl", tu_names), ("dual_testutils.jl", dual_names))
+        target = prefix * file
+        target in f.includes && continue
+        borrowed = sort!(String.(collect(setdiff(intersect(f.symbols, names), f.defined))))
+        isempty(borrowed) || push!(
+            missing_lines,
+            "include(\"$target\")   # uses " * join(borrowed, ", ")
+        )
+    end
 
     # (4) `SomeModule.something` for a package this project declares, unless the
     #     file imports it or the prelude it includes already did.
@@ -326,10 +327,13 @@ function _missing_prelude(
 end
 
 @testset "every test file carries the prelude it uses" begin
-    tu_names = _testutils_exports()
+    tu_names = _testutils_exports("testutils.jl")
+    dual_names = _testutils_exports("dual_testutils.jl")
     tu_gives = _testutils_provides()
     pkgs = _declared_packages()
     @test :TESTUTILS_REPO_ROOT in tu_names && :_require_fixture in tu_names
+    @test :dual_derivative in dual_names && :rhs_jacobian in dual_names
+    @test :rhs ∉ tu_names  # receiver of the UntypedRhs call method
     @test :JSON3 in tu_gives && :Test ∉ tu_gives
     @test :Test in pkgs && :EarthSciAST in pkgs   # Project.toml was really read
 
@@ -345,7 +349,7 @@ end
 
     offenders = String[]
     for f in files
-        lines = _missing_prelude(f, tu_names, tu_gives, pkgs)
+        lines = _missing_prelude(f, tu_names, dual_names, tu_gives, pkgs)
         isempty(lines) && continue
         push!(
             offenders,

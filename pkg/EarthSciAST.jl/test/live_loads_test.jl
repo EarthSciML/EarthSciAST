@@ -13,6 +13,7 @@
 #      and a program workspace reads the forcing set it is handed.
 using Test
 include("testutils.jl")
+include("dual_testutils.jl")
 using EarthSciAST
 using ForwardDiff
 const LLA = EarthSciAST

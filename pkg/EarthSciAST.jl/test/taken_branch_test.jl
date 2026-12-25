@@ -26,6 +26,7 @@ using Test
 using EarthSciAST
 using ForwardDiff
 include("testutils.jl")
+include("dual_testutils.jl")
 
 const _TB = EarthSciAST
 const _TB_NLEV = 7

@@ -26,6 +26,7 @@ using DiffEqCallbacks            # loads EarthSciASTCallbacksExt
 using SciMLBase
 import OrdinaryDiffEqRosenbrock as ODERos
 include("testutils.jl")
+include("dual_testutils.jl")
 include("threaded_checks.jl")
 const ESM = EarthSciAST
 

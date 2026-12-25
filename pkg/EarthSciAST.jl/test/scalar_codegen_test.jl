@@ -20,6 +20,7 @@ using Test
 using EarthSciAST
 using ForwardDiff
 include("testutils.jl")
+include("dual_testutils.jl")
 const ESM = EarthSciAST
 
 _scg_n(x) = NumExpr(Float64(x))
