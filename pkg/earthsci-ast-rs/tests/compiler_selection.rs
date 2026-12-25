@@ -81,7 +81,7 @@ fn build_with_u0(
 // ---------------------------------------------------------------------------
 
 /// The members this binding never provides, whatever it was built with:
-/// `mtk` is Julia's and `sympy` is Python's.
+/// `mtk` is Julia's, and `sympy` and `jax` are Python's.
 ///
 /// `xla` is NOT in this list. It is the one member whose availability is a
 /// property of the BUILD — the `xla` Cargo feature plus a usable runtime — so
@@ -89,7 +89,11 @@ fn build_with_u0(
 #[test]
 fn a_compiler_this_binding_does_not_provide_is_refused_not_substituted() {
     let path = fixture("tests/simulation/simple_ode.esm");
-    for compiler in [Compiler::Mtk, Compiler::Sympy] {
+    for (compiler, provider) in [
+        (Compiler::Mtk, "Julia binding"),
+        (Compiler::Sympy, "Python binding"),
+        (Compiler::Jax, "Python binding"),
+    ] {
         let err = match build(&path, compiler) {
             Err(e) => e,
             Ok(_) => panic!("{compiler} must be refused, not built"),
@@ -105,12 +109,9 @@ fn a_compiler_this_binding_does_not_provide_is_refused_not_substituted() {
                 details,
             } => {
                 assert_eq!(c, compiler.as_str());
-                // §2.5.10: the message names what would have to be loaded or
-                // built. A refusal that does not is a dead end.
-                assert!(
-                    details.contains("Julia") || details.contains("Python"),
-                    "{compiler}: {details}"
-                );
+                // §2.5.10: the message names what would provide it. A refusal
+                // that does not is a dead end.
+                assert!(details.contains(provider), "{compiler}: {details}");
             }
             other => panic!("{compiler} must raise CompilerUnavailable, got {other:?}"),
         }

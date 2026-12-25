@@ -110,7 +110,7 @@ COMPILER_AGREEMENT_ONLY=""
 # not a compiler nobody implements, and the two must not arrive at the same
 # answer — so an unknown value exits 2 rather than running zero stages and
 # reporting a green empty run.
-COMPILER_AGREEMENT_VOCABULARY="interpreter native xla mtk sympy"
+COMPILER_AGREEMENT_VOCABULARY="interpreter native xla mtk sympy jax"
 
 usage() {
     cat <<'USAGE'
@@ -126,7 +126,7 @@ Usage: test-conformance.sh [--skip-binding-suites]
                           that one compiler's producer stages; skip every other
                           stage, the per-binding test suites included.
                           <compiler> is one of: interpreter, native, xla, mtk,
-                          sympy. Which bindings run is read from the tier's
+                          sympy, jax. Which bindings run is read from the tier's
                           manifest (`bindings_required` + `bindings_optional`),
                           so this option cannot drift from the ledger. A binding
                           that is only OPTIONAL for the compiler and whose

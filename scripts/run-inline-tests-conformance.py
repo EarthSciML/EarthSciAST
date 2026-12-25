@@ -123,7 +123,7 @@ REFERENCE_COMPILER = "interpreter"
 
 # API_SPEC §5.8's closed compiler vocabulary. A value outside it is a typo, and
 # a typo must not read like a missing runtime.
-COMPILERS = ("interpreter", "native", "xla", "mtk", "sympy")
+COMPILERS = ("interpreter", "native", "xla", "mtk", "sympy", "jax")
 
 # The diagnostic code that says a COMPILER is missing here, as opposed to one
 # that cannot run a document. It is only ever the whole-output `unavailable`.

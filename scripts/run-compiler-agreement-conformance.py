@@ -100,7 +100,7 @@ DEFAULT_OUTPUT = Path("conformance-results/compiler_agreement/report.json")
 # API_SPEC.md §5.8's closed vocabulary. A manifest naming anything else is a
 # manifest error rather than a new compiler: the vocabulary is closed precisely so
 # a typo cannot quietly become a tier nobody gates.
-COMPILERS = ("interpreter", "native", "xla", "mtk", "sympy")
+COMPILERS = ("interpreter", "native", "xla", "mtk", "sympy", "jax")
 
 # The compilers no fixture's `required` map can excuse. The interpreter is the
 # oracle, complete over the evaluable core; `native` is required for every

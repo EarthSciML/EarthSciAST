@@ -376,8 +376,8 @@ with no heavy external dependencies** — the codegen a binding already carries,
 its own tape, its own vectorized array library — which is exactly why it is the
 default: it is the one member that is both fast and always available. The
 remaining members are **specialty compilers**, each special in one of two ways:
-`sympy` and `mtk` work only for some documents, and `xla` requires a heavy
-external dependency to exist at all. A binding MUST NOT make `native` depend on
+`sympy` and `mtk` work only for some documents, and `xla` and `jax` require a
+heavy external dependency to exist at all. A binding MUST NOT make `native` depend on
 something a caller has to install, and MUST NOT make `interpreter` fast at the
 cost of sharing machinery with the compilers it checks.
 
@@ -557,7 +557,7 @@ among them by inspecting the document, silently. **`compiler` makes the choice
 the caller's and the outcome readable.**
 
 **The vocabulary is closed**, and the same in every binding:
-`interpreter`, `native`, `xla`, `mtk`, `sympy`. `API_SPEC.md` §5.8 carries the
+`interpreter`, `native`, `xla`, `mtk`, `sympy`, `jax`. `API_SPEC.md` §5.8 carries the
 per-binding spelling and the per-binding coverage table; this section states
 what each value MEANS, which is the part a binding must not reinterpret.
 
@@ -609,6 +609,14 @@ what each value MEANS, which is the part a binding must not reinterpret.
   documents.* A lambdified SymPy **scalar** right-hand side. It refuses array
   documents, and it refuses an algebraic constraint it cannot solve rather than
   dropping the equation.
+- **`jax`** — *a specialty compiler, and the kind that needs a heavy external
+  dependency.* A right-hand side compiled through JAX, offered by the Python
+  binding only. As for `xla`, its availability is a property of the
+  installation and the process, not of the document: without JAX, on a Python
+  older than 3.12, or with JAX's 64-bit mode off, the binding answers
+  `compiler_unavailable` naming what is missing. Naming it changes how the
+  right-hand side is evaluated, not who integrates it: `solve` runs the same
+  host integrator as the binding's other compilers.
 
 **The default is `native`, and it is strict.** A binding MUST build under
 `native` when no compiler is named. It MUST NOT choose `interpreter`, or any
@@ -3016,7 +3024,7 @@ faster["Box.T_air"][-1]   # 2097.5
 
 **Solving.** `alg` is a SciPy `solve_ivp` method name and defaults to `"LSODA"`. `abstol` and `reltol` resolve per esm-spec §2.2.2: an explicit argument wins, then the document's `solver` block, then the defaults `abstol = 1e-6`, `reltol = 1e-4`. `saveat` is a list of output times or a scalar step. A run that fails comes back with a non-`Success` `retcode` and a `message`, not an exception. `remake`, `init` / `step` / `solve_all` and `EnsembleProblem` follow §2.5.5, §2.5.6 and §2.5.8. `Solution.plot()` draws the trajectories when the `plot` extra is installed.
 
-**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
+**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"jax"` compiles the right-hand side through JAX, while `solve` still integrates on the host with SciPy; a rule it cannot lower raises `compiler_refused_rule` at construction. It needs Python 3.12 or newer, the `jax` extra, and JAX's 64-bit mode (`JAX_ENABLE_X64=1`, or `jax.config.update("jax_enable_x64", True)` before the Problem is built), and raises `CompilerUnavailableError` without them. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
 
 **What is refused.** Every refusal happens at construction, not mid-run:
 
