@@ -1231,7 +1231,7 @@ fn mount_rename_walk(x: &mut Value, m: &IndexMap<String, String>) {
 /// An absent, `null` or empty map is the identity and leaves `doc` untouched,
 /// which is what makes the field purely additive.
 ///
-/// `nested_contributed` names the index sets that reached `doc["index_sets"]`
+/// `nested_axes` holds the index sets that reached `doc["index_sets"]`
 /// through a mount NESTED INSIDE the referenced document, not through its own
 /// declarations or its own `expression_template_imports`. They are excluded
 /// from this edge's vocabulary: §4.7 says "step 2 covers what THIS referenced
@@ -1242,12 +1242,13 @@ fn mount_rename_walk(x: &mut Value, m: &IndexMap<String, String>) {
 /// other bindings — which never see the nested contribution at this point
 /// because they resolve the leaf's nested `{ref}`s after the rename. This
 /// binding resolves them before it (issue #311, so the §9.6.3 fixpoint can
-/// reach them), so the exclusion has to be explicit.
+/// reach them), so the exclusion has to be explicit. The diagnostic points to
+/// the nested edge.
 pub(crate) fn apply_mount_index_set_rename(
     doc: &mut Value,
     edge: &Map<String, Value>,
     where_: &str,
-    nested_contributed: &std::collections::BTreeSet<String>,
+    nested_axes: &std::collections::BTreeMap<String, Vec<crate::ref_loading::NestedAxisEdge>>,
 ) -> Result<(), ExpressionTemplateError> {
     let raw = edge.get("index_set_rename");
     if raw.is_none_or(Value::is_null) {
@@ -1260,22 +1261,26 @@ pub(crate) fn apply_mount_index_set_rename(
         .and_then(|v| v.as_object())
         .map(|o| {
             o.keys()
-                .filter(|k| !nested_contributed.contains(*k))
+                .filter(|k| !nested_axes.contains_key(*k))
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
 
     // Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
-    for key in requested.keys() {
+    for (key, to) in &requested {
         if !declared.iter().any(|d| d == key) {
+            let advice = nested_axes
+                .get(key)
+                .map(|nested| format!(". {}", crate::ref_loading::rename_advice(nested, key, to)))
+                .unwrap_or_default();
             return Err(err(
                 codes::SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,
                 format!(
                     "{where_}: `index_set_rename` names index set '{key}', which the resolved \
                      mounted document does not declare (it declares: {}). Keys speak the \
                      MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 \
-                     \"Mount-edge index-set renaming\")",
+                     \"Mount-edge index-set renaming\"){advice}",
                     if declared.is_empty() {
                         "none".to_string()
                     } else {
@@ -1333,7 +1338,7 @@ pub(crate) fn apply_mount_index_set_rename(
             // equality is idempotent, a disagreement is the §4.7 merge rule's
             // own `subsystem_index_set_conflict`; the other bindings reach the
             // same two verdicts because the nested contribution arrives after
-            // their rename and meets it in `merge_subsystem_index_sets`.
+            // their rename and meets it in the index-set merge.
             if let Some(existing) = renamed.get(&final_name)
                 && !crate::ref_loading::index_set_decls_equal(existing, &decl)
             {

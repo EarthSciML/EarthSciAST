@@ -14,9 +14,10 @@
  * mount's `lev`" at the edge.
  */
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import { renameExample } from './template-imports.js'
 import { resolveSubsystemRefsSync } from './ref-loading.js'
 import { loadPath, loadString, raiseFaqVersionFloor } from './parse.js'
 import { toJson } from './serialize.js'
@@ -508,5 +509,100 @@ describe('index_set_rename leaves an axis spelled like an Object.prototype key a
     expect(Object.keys(doc.index_sets).sort()).toEqual(['constructor', 'soil_lev'])
     expect(doc.models.Col.variables.u.shape).toEqual(['soil_lev'])
     expect(doc.models.Col.variables.w.shape).toEqual(['constructor'])
+  })
+})
+
+// Issue #1230: a diagnostic about an axis only a nested mount contributes points
+// to that mount's edge, the one place a rename is accepted.
+describe("diagnostics about a nested mount's axis", () => {
+  /** A copy of the shared fixtures a test may edit. */
+  function fixtures(): string {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'esm-nested-axis-')))
+    cpSync(path.join(TESTS, 'fixtures/mount_nested_axis_messages'), dir, { recursive: true })
+    return dir
+  }
+
+  function load(dir: string, name: string): Record<string, { size?: number }> {
+    const file = loadPath(path.join(dir, name))
+    resolveSubsystemRefsSync(file, dir)
+    return file.index_sets as Record<string, { size?: number }>
+  }
+
+  function refusal(dir: string, name: string): { code?: string; message: string } {
+    try {
+      load(dir, name)
+    } catch (e) {
+      return e as { code?: string; message: string }
+    }
+    throw new Error(`${name} loaded`)
+  }
+
+  /** Write the edge `message` suggests into the file it names; returns both. */
+  function followAdvice(message: string): { file: string; edge: Record<string, unknown> } {
+    const found = /nested mount's edge, in (.+), not at the outer edge: (\{.*?\}\})\./.exec(message)
+    expect(found, message).not.toBeNull()
+    const file = found![1]!
+    const edge = JSON.parse(found![2]!) as Record<string, unknown>
+    const put = (node: unknown): void => {
+      if (typeof node !== 'object' || node === null) return
+      if ((node as { ref?: unknown }).ref === edge.ref) Object.assign(node, edge)
+      Object.values(node).forEach(put)
+    }
+    const doc: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    put(doc)
+    writeFileSync(file, JSON.stringify(doc))
+    return { file, edge }
+  }
+
+  it.each([
+    ['conflict_nested.esm', './sub.esm', 'sub.esm', 'src_cells_2'],
+    ['conflict_nested_subsystem.esm', './sub.esm', 'sub.esm', 'src_cells_2'],
+    ['conflict_nested_twice.esm', './mid.esm', 'sub.esm', 'src_cells_2'],
+    ['conflict_nested_renamed.esm', './sub_cells.esm', 'sub_cells.esm', 'cells_2'],
+  ])(
+    '%s: the conflict points to the edge that can rename the axis',
+    (root, through, holder, to) => {
+      const dir = fixtures()
+      const err = refusal(dir, root)
+      expect(err.code).toBe('subsystem_index_set_conflict')
+      expect(err.message).toContain(`from subsystem ref '${through}'`)
+      const { file, edge } = followAdvice(err.message)
+      expect(file).toBe(path.join(dir, holder))
+      expect(edge).toEqual({ ref: './leaf.esm', index_set_rename: { src_cells: to } })
+      expect(load(dir, root)[to]?.size).toBe(77)
+    },
+  )
+
+  it('renames both contributors to a shared nested axis', () => {
+    const dir = fixtures()
+    const root = 'conflict_shared.esm'
+    const { message } = refusal(dir, root)
+    for (const line of message.split('\n')) {
+      if (line.includes("nested mount's edge")) followAdvice(line)
+    }
+    expect(load(dir, root).cells_2?.size).toBe(77)
+  })
+
+  it('preserves backslashes and quotes in a suggested ref', () => {
+    const ref = '..\\mesh\\a"leaf.esm'
+    expect(JSON.parse(renameExample(ref, 'cells', 'cells_2')).ref).toBe(ref)
+  })
+
+  it('a conflict over an axis the mounted document declares itself suggests this edge', () => {
+    const err = refusal(fixtures(), 'conflict_direct.esm')
+    expect(err.message).toMatch(
+      /, e\.g\. \{"ref": "\.\/leaf\.esm", "index_set_rename": \{"src_cells": "src_cells_2"\}\}\.$/,
+    )
+  })
+
+  it('renaming the axis on the outer edge points to the nested edge', () => {
+    const dir = fixtures()
+    const err = refusal(dir, 'rename_nested.esm')
+    expect(err.code).toBe('subsystem_index_set_rename_unknown_name')
+    const { file, edge } = followAdvice(err.message)
+    expect(file).toBe(path.join(dir, 'sub.esm'))
+    expect(edge).toEqual({ ref: './leaf.esm', index_set_rename: { src_cells: 'src_cells_leaf' } })
+    // The same document without the outer rename.
+    expect(load(dir, 'conflict_nested.esm').src_cells_leaf?.size).toBe(77)
   })
 })
