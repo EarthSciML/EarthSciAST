@@ -358,6 +358,10 @@ pub(super) fn finish_program(
             + super::super::narrow::narrow_call_subscripts(prog);
         counts.note(Pass::Narrow, n);
     }
+    if passes.on(Pass::ReadAxes) {
+        let n = super::super::narrow_work::compute_over_read_axes(prog);
+        counts.note(Pass::ReadAxes, n);
+    }
     if passes.on(Pass::SharedConstants) {
         let n = super::super::shared_consts::share_constants(prog);
         counts.note(Pass::SharedConstants, n);

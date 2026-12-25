@@ -112,6 +112,7 @@ pub(crate) enum Pass {
     StateLayout,
     Reroll,
     Narrow,
+    ReadAxes,
     SharedConstants,
     Prune,
     Fuse,
@@ -123,7 +124,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 19] = [
+    pub(crate) const ALL: [Pass; 20] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -136,6 +137,7 @@ impl Pass {
         Pass::StateLayout,
         Pass::Reroll,
         Pass::Narrow,
+        Pass::ReadAxes,
         Pass::SharedConstants,
         Pass::Prune,
         Pass::Fuse,
@@ -167,7 +169,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 19] = [
+pub const PASSES: [PassInfo; 20] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -280,6 +282,15 @@ pub const PASSES: [PassInfo; 19] = [
         summary: "a build-time value that varies along only some axes of its box is kept at \
                   its natural size and read with stride 0 along the rest, as is a data \
                   subscript the call broadcasts over a table read",
+    },
+    PassInfo {
+        name: "read_axes",
+        level: PassLevel::Backend,
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "arithmetic of the call that does not vary along some axes of its box is \
+                  computed once along them and read with stride 0",
     },
     PassInfo {
         name: "shared_constants",

@@ -91,6 +91,9 @@ mod makearray_index_tests;
 mod narrow;
 #[cfg(test)]
 mod narrow_tests;
+mod narrow_work;
+#[cfg(test)]
+mod narrow_work_tests;
 #[cfg(test)]
 mod passes_tests;
 mod prepared;

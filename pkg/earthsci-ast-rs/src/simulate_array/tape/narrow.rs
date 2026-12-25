@@ -541,7 +541,12 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) -> usize {
     narrowed
 }
 
-fn push_slot(prog: &mut TapeProgram, shape: &[usize], origin: &[i64], cadence: Cadence) -> SlotId {
+pub(super) fn push_slot(
+    prog: &mut TapeProgram,
+    shape: &[usize],
+    origin: &[i64],
+    cadence: Cadence,
+) -> SlotId {
     let id = prog.tables.slots.len() as SlotId;
     prog.tables.slots.push(SlotDesc {
         shape: shape.iter().copied().collect(),
@@ -553,7 +558,7 @@ fn push_slot(prog: &mut TapeProgram, shape: &[usize], origin: &[i64], cadence: C
     id
 }
 
-fn push_plan(prog: &mut TapeProgram, plan: GatherPlan) -> u32 {
+pub(super) fn push_plan(prog: &mut TapeProgram, plan: GatherPlan) -> u32 {
     let ix = prog.tables.plans.len() as u32;
     prog.tables.plans.push(plan);
     ix

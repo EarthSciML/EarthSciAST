@@ -86,9 +86,9 @@ registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
 while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
+`reroll`, `narrow`, `read_axes`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
 `call_batching`. This is the order the build already used; making them passes
-did not reorder anything. `shared_constants` (§4.6) was added later.
+did not reorder anything. `shared_constants` (§4.6) and `read_axes` were added later.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -161,6 +161,7 @@ when it ran in any of them, with the firings summed.
 | `state_layout` | tape, xla | always on where the compiled model asked for it |
 | `reroll` | tape | always on for a fused build |
 | `narrow` | tape | always on for a fused build |
+| `read_axes` | tape | new (EarthSciIntegrator#321); before it, arithmetic was computed over the whole box of its readers |
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
