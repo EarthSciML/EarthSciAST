@@ -442,6 +442,18 @@ end
         @test reshape(_liftref_rates(doc, :native), 2, 3, 3) ==
             [expected * (i == j) for x in 1:2, i in 1:3, j in 1:3]
     end
+    @testset "many lifted array parameters and one scalar" begin
+        arrays = ["a$i" for i in 1:64]
+        reads = [_liftref_op("index", a, "pos") for a in arrays]
+        op = Dict("params" => [arrays; "pos"], "body" => _liftref_op("+", reads...))
+        bindings = Dict(Symbol(a) => "q" for a in arrays)
+        doc = _liftref_mount(
+            Dict("total" => op),
+            Dict("q" => q, "u" => Dict("type" => "unknown", "default" => 0.0)),
+            [Dict("lhs" => rate, "rhs" => _liftref_call("total"; bindings..., pos = 2))]
+        )
+        @test _liftref_rates(doc, :native) == fill(20 * length(arrays), 2)
+    end
     @testset "index into an array alias" begin
         doc = _liftref_mount(
             Dict("alias" => Dict("params" => ["a"], "body" => "a")),

@@ -1562,9 +1562,10 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
         union!(used, qs)
         es = _fresh_loops(used, length(own_axes))
         bctx = _LiftBodyCtx(Set{String}(params), Set{String}(), Any[], union(used, es), param_bounds)
+        lifted_params = Set{String}(lifted_arr)
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, es, own_axes, cell.where, cell.index_sets;
-            refs, params = Set{String}(lifted_arr), value_params = Set{String}(p for p in params if !(p in lifted_arr)),
+            refs, params = lifted_params, value_params = Set{String}(p for p in params if !(p in lifted_params)),
             ctx = bctx, stored_variables = cell.stored_variables
         )
         newbody = whole ? _lift_whole_body(bcell, body, Set{String}()) : _lift_at_cell(bcell, body)
