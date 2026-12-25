@@ -100,13 +100,13 @@
     "by_binding": {
       "julia": 396,
       "typescript": 244,
-      "python": 284,
+      "python": 313,
       "rust": 474,
       "go": 488
     },
     "by_tier": {
-      "extension": 785,
-      "stable": 329
+      "extension": 770,
+      "stable": 344
     }
   },
   "planned": [
@@ -560,6 +560,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "AxisRead",
+        "python": "AxisRead",
         "rust": "AxisRead"
       }
     },
@@ -910,6 +911,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "CellElements",
+        "python": "CellElements",
         "rust": "CellElements"
       }
     },
@@ -933,8 +935,9 @@
     {
       "name": "cell_program",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "CellProgram",
         "rust": "CellProgram"
       }
     },
@@ -2836,6 +2839,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "Decomposition",
+        "python": "Decomposition",
         "rust": "Decomposition"
       }
     },
@@ -3409,6 +3413,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "ElementRead",
+        "python": "ElementRead",
         "rust": "ElementRead"
       }
     },
@@ -3427,6 +3432,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "ElementReads",
+        "python": "ElementReads",
         "rust": "ElementReads"
       }
     },
@@ -4782,9 +4788,10 @@
     {
       "name": "forcing_epoch",
       "kind": "function",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
-        "julia": "forcing_epoch"
+        "julia": "forcing_epoch",
+        "python": "forcing_epoch"
       }
     },
     {
@@ -4793,6 +4800,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "forcing_from_sample",
+        "python": "forcing_from_sample",
         "rust": "forcing_from_sample"
       }
     },
@@ -4819,6 +4827,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "ForcingSet",
+        "python": "ForcingSet",
         "rust": "ForcingSet"
       }
     },
@@ -4828,6 +4837,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "ForcingSlot",
+        "python": "ForcingSlot",
         "rust": "ForcingSlot"
       }
     },
@@ -5176,8 +5186,9 @@
     {
       "name": "initial_state",
       "kind": "function",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "initial_state",
         "rust": "initial_state"
       }
     },
@@ -5365,6 +5376,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "Kernel",
+        "python": "Kernel",
         "rust": "Kernel"
       }
     },
@@ -5374,15 +5386,17 @@
       "tier": "stable",
       "bindings": {
         "julia": "KernelBlock",
+        "python": "KernelBlock",
         "rust": "KernelBlock"
       }
     },
     {
       "name": "kernel_layout",
       "kind": "function",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
-        "julia": "kernel_layout"
+        "julia": "kernel_layout",
+        "python": "kernel_layout"
       }
     },
     {
@@ -5407,6 +5421,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "KernelSet",
+        "python": "KernelSet",
         "rust": "KernelSet"
       }
     },
@@ -5446,8 +5461,9 @@
     {
       "name": "lane_block",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "LaneBlock",
         "rust": "LaneBlock"
       }
     },
@@ -5478,24 +5494,27 @@
     {
       "name": "lane_layout",
       "kind": "function",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
-        "julia": "lane_layout"
+        "julia": "lane_layout",
+        "python": "lane_layout"
       }
     },
     {
       "name": "lane_layout",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "LaneLayout",
         "rust": "LaneLayout"
       }
     },
     {
       "name": "lane_program",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "LaneProgram",
         "rust": "LaneProgram"
       }
     },
@@ -6362,6 +6381,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "ParamSlot",
+        "python": "ParamSlot",
         "rust": "ParamSlot"
       }
     },
@@ -6446,9 +6466,10 @@
     {
       "name": "parameter_vector",
       "kind": "function",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
-        "julia": "parameter_vector"
+        "julia": "parameter_vector",
+        "python": "parameter_vector"
       }
     },
     {
@@ -7168,6 +7189,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "ReadRun",
+        "python": "ReadRun",
         "rust": "ReadRun"
       }
     },
@@ -7542,9 +7564,10 @@
     {
       "name": "replace_forcing",
       "kind": "function",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
-        "julia": "replace_forcing"
+        "julia": "replace_forcing",
+        "python": "replace_forcing"
       }
     },
     {
@@ -7740,8 +7763,9 @@
     {
       "name": "rhs_program",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "RhsProgram",
         "rust": "RhsProgram"
       }
     },
@@ -8406,6 +8430,7 @@
       "tier": "stable",
       "bindings": {
         "julia": "StateBlock",
+        "python": "StateBlock",
         "rust": "StateBlock"
       }
     },
@@ -8919,8 +8944,9 @@
     {
       "name": "tile_block",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "TileBlock",
         "rust": "TileBlock"
       }
     },
@@ -8943,24 +8969,27 @@
     {
       "name": "tile_layout",
       "kind": "function",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
-        "julia": "tile_layout"
+        "julia": "tile_layout",
+        "python": "tile_layout"
       }
     },
     {
       "name": "tile_layout",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "TileLayout",
         "rust": "TileLayout"
       }
     },
     {
       "name": "tile_program",
       "kind": "type",
-      "tier": "extension",
+      "tier": "stable",
       "bindings": {
+        "python": "TileProgram",
         "rust": "TileProgram"
       }
     },
