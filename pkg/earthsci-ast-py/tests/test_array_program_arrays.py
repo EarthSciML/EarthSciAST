@@ -56,7 +56,8 @@ def test_every_operator_has_a_lowerer_or_a_reason_not_to() -> None:
 # --------------------------------------------------------------------------- #
 
 COMPILED_RHS = json.loads((CONFORMANCE_DIR / "compiled_rhs" / "manifest.json").read_text())
-#: Fixtures whose construction needs an initial-condition equation or a recurrence.
+#: Two with an initial-condition equation, whose equations are tested below without
+#: it, and the recurrences, which have tests of their own.
 ELSEWHERE = {
     "pde_inline_observed_indexed_lhs",
     "pde_inline_observed_state_dependent",
@@ -126,8 +127,6 @@ INLINE_TIERS = {
     "interp_templates": ALGEBRAIC,
     "template_array_args": ALGEBRAIC,
 }
-#: Needs the table of a join.
-WITH_A_JOIN = {"stepped_join_keys"}
 
 
 def _inline_fixtures() -> list:
@@ -135,8 +134,7 @@ def _inline_fixtures() -> list:
     for tier in INLINE_TIERS:
         path = CONFORMANCE_DIR / tier / "manifest.json"
         for fixture in json.loads(path.read_text())["fixtures"]:
-            if fixture["id"] not in WITH_A_JOIN:
-                found.append(pytest.param(tier, path, fixture, id=f"{tier}-{fixture['id']}"))
+            found.append(pytest.param(tier, path, fixture, id=f"{tier}-{fixture['id']}"))
     return found
 
 
