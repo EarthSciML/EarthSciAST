@@ -125,7 +125,11 @@ def classify_names(prepared: PreparedSystem) -> NameTable:
         ),
         forcing=tuple(
             ForcingSlot(
-                n, kinds[n], tuple(prepared.input_arrays[n].shape), element_type_of(prepared, n)
+                n,
+                kinds[n],
+                tuple(prepared.input_arrays[n].shape),
+                element_type_of(prepared, n),
+                exact=not prepared.narrow_keys.isdisjoint((n, _owner(n, flat.parameters))),
             )
             for n in replaced
         ),

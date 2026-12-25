@@ -476,6 +476,8 @@ class ForcingSlot:
     kind: str
     shape: Shape
     element_type: ElementType = "float64"
+    #: Whether it is a binary32 key: values that binary32 cannot hold are refused.
+    exact: bool = False
 
 
 def vector_type(blocks: Iterable[StateBlock | ParameterSlot]) -> ElementType:

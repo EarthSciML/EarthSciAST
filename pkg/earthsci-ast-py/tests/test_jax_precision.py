@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 from pathlib import Path
 from typing import Any
@@ -323,6 +324,69 @@ def test_a_kernel_that_assigns_a_value_of_another_type_is_refused() -> None:
     kernel = esa.compile_kernels(problem, [spec])["copy"]
     found = kernel([0.1, 0.1], [], [], 0.0, 0.1, kernel.source.default_forcing)
     assert found.tolist() == [1.0, 0.1]
+
+
+class _Refreshed:
+    """Data that is 1 everywhere, read again at half the run."""
+
+    time_origin = datetime.datetime(2020, 1, 1)
+
+    def sample(self, t: float) -> np.ndarray:
+        return np.ones(N)
+
+    def refresh_times(self) -> list[datetime.datetime]:
+        return [self.time_origin + datetime.timedelta(seconds=0.5)]
+
+    def refresh(self, when: datetime.datetime) -> np.ndarray:
+        return self.sample(0.5)
+
+
+@pytest.mark.parametrize("fed_by_data", [False, True], ids=["array_parameter", "data"])
+def test_new_values_of_a_key_that_binary32_cannot_hold_are_refused(
+    jax: Any, fed_by_data: bool
+) -> None:
+    """``code`` is compared for equality and ``rate`` is not. 16777217 would become
+    16777216 (esm-spec §11.3.3)."""
+    shaped = {"type": "parameter", "shape": ["x"]}
+    variables = {"code": {**shaped}, "rate": {**shaped}, "u": _unknown("x", default=1.0)}
+    start = np.ones(N)
+    options: dict[str, Any] = {}
+    if fed_by_data:
+        for name in ("code", "rate"):
+            source = {"kind": "data", "source": "src", "from": {"file_variable": name}}
+            variables[name]["update"] = source
+        options["providers"] = {"M.code": _Refreshed(), "M.rate": _Refreshed()}
+    else:
+        for name in ("code", "rate"):
+            variables[name]["default"] = start.tolist()
+        options["runtime_array_parameters"] = True
+    rate = _op("ifelse", _op("==", "code", 1), "rate", 0)
+    document = _document(variables, [(_d("u"), rate)])
+    document["data_sources"] = {
+        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
+    }
+    problem = _problem(document, **options)
+    program = esa.rhs_program(problem)
+    slots, default = program.forcing_slots, program.source.default_forcing
+    assert [(slot.name, slot.exact) for slot in slots] == [("M.code", True), ("M.rate", False)]
+    inexact = np.full(N, 16777217.0)
+    build = problem.segment_seed.build if fed_by_data else problem.build
+    replace = build.with_forcing if fed_by_data else build.with_parameters
+    for refused in (
+        lambda values: esa.forcing_from_sample(values, slots[0]),
+        lambda values: esa.replace_forcing(default, 0, values),
+        lambda values: esa.replace_forcing(default, 0, jax.numpy.asarray(values)),
+        lambda values: esa.forcing_set(program, [values, start]),
+        lambda values: replace({"M.code": values}),
+    ):
+        refused(start + 1)
+        with pytest.raises(PrecisionError, match=r"'M\.code'") as error:
+            refused(inexact)
+        assert error.value.code == "key_precision_insufficient"
+    # Any other input is rounded.
+    held = esa.replace_forcing(default, 1, inexact)
+    assert set(held.buffers[1].tolist()) == {16777216.0}
+    replace({"M.rate": inexact})
 
 
 def _beyond(name: str) -> dict[str, Any]:

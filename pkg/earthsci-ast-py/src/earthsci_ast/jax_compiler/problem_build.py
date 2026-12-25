@@ -24,7 +24,7 @@ from ..esm_types import Expr
 from ..expr_walk import iter_free_names
 from ..flatten import FlattenedSystem
 from ..numpy_interpreter import DocumentFaultError, NumpyInterpreterError
-from ..precision import read_by_derived_sets, refuse_inexact_key
+from ..precision import read_by_derived_sets
 from ..prepared_system import PreparedSystem, prepare_system, refuse_unset_states
 from ..simulation_array import _element_names, _time_varying_observeds, refuse_ic_reads_state
 from ..state_precision import round_states
@@ -396,8 +396,6 @@ class ArrayProblemBuild:
         for name, sample in buffers.items():
             if name not in fed:
                 raise SimulationError(f"'{name}' is not a time-varying input of this system")
-            if name in self._prepared.narrow_keys:
-                refuse_inexact_key(name, sample)
         other = self._copy()
         other._replace_arrays(self.input_arrays, {n: np.array(b) for n, b in buffers.items()})
         return other
