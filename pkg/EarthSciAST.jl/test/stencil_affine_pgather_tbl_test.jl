@@ -18,9 +18,7 @@
 # path (a copied buffer would fail), matching stencil_affine_pgather_test.jl.
 using Test
 using EarthSciAST
-using ForwardDiff
-include("testutils.jl")
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 # The build flattens the model into component `M`: the state names it takes

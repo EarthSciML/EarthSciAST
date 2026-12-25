@@ -23,8 +23,7 @@ using JSON3
 import OrdinaryDiffEqTsit5
 const ESM = EarthSciAST
 
-include("testutils.jl")  # zero_alloc_harness.jl → rhs_alloc_bytes
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 
 _cse_n(x) = NumExpr(Float64(x))
 _cse_v(n) = VarExpr(n)

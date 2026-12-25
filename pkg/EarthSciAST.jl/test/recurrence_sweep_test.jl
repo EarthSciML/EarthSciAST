@@ -19,11 +19,9 @@
 using Test
 using EarthSciAST
 using JSON3
-using ForwardDiff
 using OrdinaryDiffEqTsit5
 
-include("testutils.jl")
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 
 const _RS = EarthSciAST
 const _RS_FIXTURES = vcat(

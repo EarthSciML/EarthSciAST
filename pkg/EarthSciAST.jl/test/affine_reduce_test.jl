@@ -19,9 +19,7 @@
 #     ghost along the contracted axis cuts it).
 
 using Test
-using ForwardDiff
-include("testutils.jl")
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 
 const _AR = EarthSciAST
 

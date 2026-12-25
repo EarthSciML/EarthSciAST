@@ -30,9 +30,7 @@
 #     nest's table-driven form.
 
 using Test
-using ForwardDiff
-include("testutils.jl")
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 include("zero_alloc_harness.jl")
 
 const _AC_ESS = EarthSciAST

@@ -1,9 +1,18 @@
+# Shared forward-mode derivative helpers for the EarthSciAST.jl suite.
+#
+# A test file that differentiates a built right-hand side or observed does
+# `include("dual_helpers.jl")` which also includes `testutils.jl`. These helpers
+# live separately because they load ForwardDiff, and with it the package's
+# ForwardDiff extension: files that do not differentiate stay clear of both, and
+# the sub-suites that include testutils.jl have no ForwardDiff in their
+# environments. The guard is per including module, as in testutils.jl.
 using Test
 using ForwardDiff
 include("testutils.jl")
 
-if !isdefined(@__MODULE__, :ESM_DUAL_TESTUTILS_LOADED)
-    const ESM_DUAL_TESTUTILS_LOADED = true
+if !isdefined(@__MODULE__, :ESM_DUAL_HELPERS_LOADED)
+
+    const ESM_DUAL_HELPERS_LOADED = true
 
     # ---------------------------------------------------------------------------
     # Forward-mode derivatives at one dual-number type.
@@ -16,10 +25,6 @@ if !isdefined(@__MODULE__, :ESM_DUAL_TESTUTILS_LOADED)
     # component per call at `Dual{Nothing, Float64, 1}`, so each right-hand side
     # compiles once, whatever differentiates it. Use them wherever the derivative
     # is what is tested; call ForwardDiff's own functions where that call is.
-    #
-    # They need `using ForwardDiff` in the calling file. This prelude does not load
-    # it: the package's ForwardDiff extension stays out of files that do not ask
-    # for it.
     # ---------------------------------------------------------------------------
 
     # `x` as a dual number with the given partials, under the one fixed tag.
@@ -39,4 +44,5 @@ if !isdefined(@__MODULE__, :ESM_DUAL_TESTUTILS_LOADED)
 
     # The state Jacobian of the right-hand side `f!` at `(u, p, t)`.
     rhs_jacobian(@nospecialize(f!), u, p, t) = dual_jacobian(uu -> rhs_du(f!, uu, p, t), u)
-end
+
+end # ESM_DUAL_HELPERS_LOADED guard

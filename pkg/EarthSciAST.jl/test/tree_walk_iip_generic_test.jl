@@ -37,8 +37,7 @@ using ForwardDiff
 using SciMLBase: ODEProblem, ReturnCode
 import OrdinaryDiffEqRosenbrock
 
-include("testutils.jl")
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 
 const ESM = EarthSciAST
 

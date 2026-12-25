@@ -21,8 +21,7 @@
 using Test
 using EarthSciAST
 using ForwardDiff
-include("testutils.jl")
-include("dual_testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 # Catastrophic magnitudes with sign flips (1e-8 … 1e8): a fold evaluated in a
