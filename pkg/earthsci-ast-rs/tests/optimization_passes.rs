@@ -187,6 +187,16 @@ fn switches_name_passes_and_nothing_else() {
         "a pass not named runs at its default"
     );
     assert_eq!(PassSwitches::parse(&s.to_string()).unwrap(), s);
+    for text in [
+        "read_axes.min_saved=256",
+        "fuse=off,read_axes.min_saved=256",
+    ] {
+        let s = PassSwitches::parse(text).unwrap();
+        assert_eq!(s.read_axes_min_saved(), 256);
+        assert_eq!(s.to_string(), text);
+    }
+    assert!(PassSwitches::parse("read_axes.min_saved=few").is_err());
+    assert_eq!(PassSwitches::default(), PassSwitches::new());
 }
 
 // ---- programs built from a Problem -----------------------------------------

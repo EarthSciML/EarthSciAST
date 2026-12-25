@@ -90,6 +90,19 @@ fn a_factor_is_computed_without_the_output_axis() {
     ab_check(d, -2.0, 2.0);
 }
 
+/// The pass's setting: a move saving fewer elements than it asks is not made.
+#[test]
+fn a_move_must_save_what_the_setting_asks() {
+    let saved = (NC * NE * NE - NC * NE) as u32;
+    for (least, moves) in [(saved, true), (saved + 1, false)] {
+        let mut compiled = compile(mixing_doc());
+        compiled.passes = compiled.passes.with_read_axes_min_saved(least);
+        let (_, report) = compiled.build_tape(&HashSet::new());
+        let fired = report.passes.iter().find(|r| r.name == "read_axes");
+        assert_eq!(fired.map_or(0, |r| r.fired) > 0, moves, "{least}");
+    }
+}
+
 /// A chain moves whole, each value over its own axes: `(x / s) + (s * s)`
 /// with the second term over `[c]` alone, then a select on both.
 #[test]

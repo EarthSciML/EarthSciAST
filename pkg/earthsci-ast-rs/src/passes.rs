@@ -400,23 +400,41 @@ impl fmt::Display for UnknownPass {
 
 impl std::error::Error for UnknownPass {}
 
+/// The text form's name of [`PassSwitches::read_axes_min_saved`].
+const READ_AXES_SETTING: &str = "read_axes.min_saved";
+
+/// The default of [`PassSwitches::read_axes_min_saved`].
+const READ_AXES_MIN_SAVED: u32 = 4096;
+
 /// Which passes a build runs: each pass's default, except where a switch says
 /// otherwise.
 ///
 /// A small `Copy` value, so a host that builds many documents keeps one and
 /// sets it on every [`crate::ProblemOptions`]. Its text form, `fuse=off,
 /// narrow=off`, is what [`PassSwitches::parse`] reads and `Display` writes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PassSwitches {
     /// A bit per pass a switch names.
     set: u32,
     /// For a named pass: on (1) or off (0).
     on: u32,
+    /// [`Self::read_axes_min_saved`].
+    read_axes_min_saved: u32,
+}
+
+impl Default for PassSwitches {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl PassSwitches {
     /// Every pass at its default.
-    pub const DEFAULT: PassSwitches = PassSwitches { set: 0, on: 0 };
+    pub const DEFAULT: PassSwitches = PassSwitches {
+        set: 0,
+        on: 0,
+        read_axes_min_saved: READ_AXES_MIN_SAVED,
+    };
 
     /// Every pass at its default.
     pub fn new() -> Self {
@@ -483,14 +501,29 @@ impl PassSwitches {
         }
     }
 
-    /// A bit per pass that runs: two switch sets that run the same passes
+    /// The `read_axes` pass's one setting: the fewest elements a value it moves
+    /// must save. A moved value costs an instruction of its own in every call,
+    /// which a call of one lane never earns back and a wide one does.
+    pub fn read_axes_min_saved(&self) -> u32 {
+        self.read_axes_min_saved
+    }
+
+    /// Set [`Self::read_axes_min_saved`]; the text form is
+    /// `read_axes.min_saved=<elements>`.
+    pub fn with_read_axes_min_saved(mut self, elements: u32) -> Self {
+        self.read_axes_min_saved = elements;
+        self
+    }
+
+    /// A bit per pass that runs, and the passes' setting: two switch sets that run the same passes
     /// (one naming a pass at its default, one leaving it unnamed) agree here,
     /// which is what a cache of built programs keys on.
-    pub(crate) fn effective(&self) -> u32 {
-        Pass::ALL
+    pub(crate) fn effective(&self) -> (u32, u32) {
+        let on = Pass::ALL
             .into_iter()
             .filter(|&p| self.on(p))
-            .fold(0, |m, p| m | p.bit())
+            .fold(0, |m, p| m | p.bit());
+        (on, self.read_axes_min_saved)
     }
 
     pub(crate) fn explicitly_off(&self, p: Pass) -> bool {
@@ -498,7 +531,7 @@ impl PassSwitches {
     }
 
     /// Read the text form: comma-separated `name=on` / `name=off` (also
-    /// `true`/`false`, `1`/`0`); spaces around the parts are ignored and an
+    /// `true`/`false`, `1`/`0`), and `read_axes.min_saved=<elements>`; spaces around the parts are ignored and an
     /// empty string sets nothing.
     pub fn parse(text: &str) -> Result<Self, PassSwitchError> {
         let mut s = Self::DEFAULT;
@@ -506,6 +539,11 @@ impl PassSwitches {
             let (name, value) = part
                 .split_once('=')
                 .ok_or_else(|| PassSwitchError::Malformed(part.to_string()))?;
+            if name.trim() == READ_AXES_SETTING {
+                s.read_axes_min_saved = (value.trim().parse())
+                    .map_err(|_| PassSwitchError::Malformed(part.to_string()))?;
+                continue;
+            }
             let on = match value.trim() {
                 "on" | "true" | "1" => true,
                 "off" | "false" | "0" => false,
@@ -532,6 +570,10 @@ impl fmt::Display for PassSwitches {
                 f.write_str(",")?;
             }
             write!(f, "{name}={}", if on { "on" } else { "off" })?;
+        }
+        if self.read_axes_min_saved != READ_AXES_MIN_SAVED {
+            let comma = if self.set == 0 { "" } else { "," };
+            write!(f, "{comma}{READ_AXES_SETTING}={}", self.read_axes_min_saved)?;
         }
         Ok(())
     }

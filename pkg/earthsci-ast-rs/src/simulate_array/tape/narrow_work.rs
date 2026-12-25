@@ -15,7 +15,9 @@
 //! - it is unguarded elementwise arithmetic (`Bin`, `Un`, `Neg`, `Select`)
 //!   with one definition, not exported;
 //! - its box is at least [`super::sink::MIN_BROADCAST_RATIO`] times what it
-//!   varies over, and the difference is at least [`MIN_SAVED`] elements;
+//!   varies over, and the difference is at least the pass's setting
+//!   ([`crate::passes::PassSwitches::read_axes_min_saved`]): a moved value
+//!   costs an instruction of its own in every call;
 //! - every reader is itself moved, or is arithmetic over the box that fusion
 //!   folds a broadcast into ([`super::fuse::arith_reader_fuses`]): no box is
 //!   written that was not written before;
@@ -41,11 +43,6 @@ use super::ir::*;
 use super::narrow::{push_plan, push_slot, variation_masks};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-
-/// The fewest elements a moved instruction must save. A moved value leaves its
-/// fused group, so it costs an instruction and a register load of its own in
-/// every call; below this the arithmetic saved does not pay for them.
-pub(super) const MIN_SAVED: usize = 4096;
 
 fn operands(ins: &Instr) -> SmallVec<[Operand; 3]> {
     match ins {
@@ -151,7 +148,7 @@ fn reads_own_reduction(prog: &TapeProgram) -> Vec<bool> {
 }
 
 /// Per slot the axes mask of the values that move (module docs).
-fn movable(prog: &TapeProgram, masks: &[u32], du: &DefUse) -> Vec<Option<u32>> {
+fn movable(prog: &TapeProgram, masks: &[u32], du: &DefUse, min_saved: usize) -> Vec<Option<u32>> {
     let mut moves: Vec<Option<u32>> = vec![None; prog.tables.slots.len()];
     let guarded = prog.guarded_positions();
     let chained = fuse::chained_tuple_instrs(prog);
@@ -185,7 +182,7 @@ fn movable(prog: &TapeProgram, masks: &[u32], du: &DefUse) -> Vec<Option<u32>> {
         let prec = fuse::prec_at(prog, pc);
         let readers = &du.readers[out as usize];
         if full < super::sink::MIN_BROADCAST_RATIO * narrow
-            || full - narrow < MIN_SAVED
+            || full - narrow < min_saved
             || readers.is_empty()
             || prog.exports.iter().any(|(_, e)| *e == out)
             || operands(ins).iter().any(|o| matches!(o, Operand::State(_)))
@@ -279,10 +276,10 @@ fn drop_unprofitable(prog: &TapeProgram, moves: &mut [Option<u32>], du: &DefUse)
 
 /// Move every value the module docs name. Runs on the unfused program after
 /// [`super::narrow`]. Returns how many instructions it moved.
-pub(super) fn compute_over_read_axes(prog: &mut TapeProgram) -> usize {
+pub(super) fn compute_over_read_axes(prog: &mut TapeProgram, min_saved: usize) -> usize {
     let masks = variation_masks(prog, prog.instrs.len());
     let du = DefUse::of(prog);
-    let mut moves = movable(prog, &masks, &du);
+    let mut moves = movable(prog, &masks, &du, min_saved);
     drop_unprofitable(prog, &mut moves, &du);
     let moved = moves.iter().flatten().count();
     if moved == 0 {
