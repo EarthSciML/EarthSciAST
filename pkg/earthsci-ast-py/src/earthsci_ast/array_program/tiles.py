@@ -355,7 +355,8 @@ class _Tile:
 
     def blocks(self, names: Sequence[str], whole: Sequence) -> tuple:
         shapes = {block.name: self._shape(block.name, block.shape) for block in whole}
-        return state_blocks(names, shapes, "public")
+        types = {block.name: block.element_type for block in whole}
+        return state_blocks(names, shapes, "public", types)
 
     def _shape(self, name: str, whole: Shape) -> Shape:
         """The extents of a state in storage."""

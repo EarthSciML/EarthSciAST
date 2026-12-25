@@ -24,8 +24,10 @@ from ..esm_types import Expr
 from ..expr_walk import iter_free_names
 from ..flatten import FlattenedSystem
 from ..numpy_interpreter import DocumentFaultError, NumpyInterpreterError
+from ..precision import refuse_inexact_key
 from ..prepared_system import PreparedSystem, prepare_system, refuse_unset_states
 from ..simulation_array import _element_names, _time_varying_observeds, refuse_ic_reads_state
+from ..state_precision import round_states
 from ..sympy_bridge import SimulationError
 from .emit import FragmentOutput, emit
 from .faults import first_fault
@@ -113,6 +115,8 @@ class ArrayProblemBuild:
         self.state_names = prepared.state_names
         self.shapes = prepared.shapes
         self.state_layout = prepared.state_layout
+        #: The elements of the state that are stored in binary32.
+        self.narrow_states = prepared.narrow_states
         self.ordered_observed: list[tuple[str, Expr]] = prepared.ordered_observed
         self._names = classify_names(prepared)
         self.program = self._lower(LoweringOptions())
@@ -215,7 +219,7 @@ class ArrayProblemBuild:
         # Which equations are solved depends on which values the caller gave.
         self._assign(y0, frozenset(self._initial_conditions), initialization_steps(prepared))
         refuse_unset_states(prepared, y0)
-        return y0
+        return round_states(y0, prepared.narrow_states)
 
     def _assign(self, y0: np.ndarray, stage: Any, assignments: Assignments) -> None:
         """Write the states ``assignments`` set into ``y0``."""
@@ -246,17 +250,17 @@ class ArrayProblemBuild:
     def rhs_function(self, t: float, y: Any) -> np.ndarray:
         """The derivative at ``(t, y)`` as a new array. Raises the first failed
         check, and for a derivative that is not finite."""
-        u = np.asarray(y, dtype=np.float64)
-        value = self._compiled.run(
-            self.program, u, _NOTHING, self._p, np.float64(t), self.forcing.buffers
-        )
-        du = np.array(value)
-        if du.dtype != np.float64:
+        if not jax.config.jax_enable_x64:
             raise SimulationError(
                 "JAX's 64-bit mode was turned off after this Problem was built with "
                 "compiler='jax'; turn it on again with "
                 "`jax.config.update('jax_enable_x64', True)`"
             )
+        u = np.asarray(y, dtype=np.float64)
+        value = self._compiled.run(
+            self.program, u, _NOTHING, self._p, np.float64(t), self.forcing.buffers
+        )
+        du = np.array(value, dtype=np.float64)
         if not np.isfinite(du).all():
             raise SimulationError("Non-finite derivatives encountered")
         return du
@@ -274,7 +278,7 @@ class ArrayProblemBuild:
         program = self._observed_program(names)
         u = np.asarray(y, dtype=np.float64)
         value = self._compiled.run(program, u, self._p, np.float64(t), self.forcing.buffers)
-        return {name: np.asarray(value[name]) for name in names}
+        return {name: np.asarray(value[name], dtype=np.float64) for name in names}
 
     @cached_property
     def _computable(self) -> dict[str, tuple[int, ...]]:
@@ -384,6 +388,8 @@ class ArrayProblemBuild:
         for name, sample in buffers.items():
             if name not in slots:
                 raise SimulationError(f"'{name}' is not a time-varying input of this system")
+            if name in self._prepared.narrow_keys:
+                refuse_inexact_key(name, sample)
             buffer = forcing_from_sample(sample, self.program.inputs.forcing[slots[name]])
             other.forcing = replace_forcing(other.forcing, slots[name], buffer)
         other.input_arrays = {**self.input_arrays, **{n: np.array(b) for n, b in buffers.items()}}

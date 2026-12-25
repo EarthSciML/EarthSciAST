@@ -17,11 +17,11 @@ from ..simulation_array import rule_label
 from .constants import ConstantEvaluator, begin_observeds
 from .equations import lower_derivatives
 from .expressions import Lowering
-from .names import state_blocks
+from .names import as_element_type, blocks_of, element_type_of
 from .nodes import (
     ArrayProgram,
     Assemble,
-    InputSignature,
+    ElementType,
     Output,
     ReadState,
     ReadStepSize,
@@ -51,6 +51,8 @@ class KernelExpression:
     axes: tuple[str, ...] = ()
     #: The extents the value fills; ``None`` for its own.
     shape: Shape | None = None
+    #: The precision it is computed in when nothing it reads has one.
+    element_type: ElementType = "float64"
 
 
 @dataclass(frozen=True)
@@ -71,19 +73,16 @@ class _KernelLowering(Lowering):
         self._inputs = inputs
         names = prepared.state_names
         #: The blocks of ``u`` and of ``z``.
-        self.state = state_blocks(
-            [n for n in names if n not in inputs.unknowns], prepared.shapes, "public"
-        )
-        self.unknowns = state_blocks(
-            [n for n in names if n in inputs.unknowns], prepared.shapes, "public"
-        )
+        self.state = blocks_of(prepared, [n for n in names if n not in inputs.unknowns], "public")
+        self.unknowns = blocks_of(prepared, [n for n in names if n in inputs.unknowns], "public")
 
     def _variable(self, kind: str, name: str, slot: int) -> ValueId:
         if name in self._inputs.step_sizes:
             return self.builder.add(ReadStepSize())
         if kind == "state" and name in self._inputs.unknowns:
             shape = self.prepared.shapes.get(name, ())
-            return self.builder.add(ReadState("z", name), ValueType(shape))
+            element_type = element_type_of(self.prepared, name)
+            return self.builder.add(ReadState("z", name), ValueType(shape, element_type))
         return super()._variable(kind, name, slot)
 
     def finish(self, values: Sequence[tuple[str, ValueId]], rules: Sequence[str]) -> ArrayProgram:
@@ -96,14 +95,7 @@ class _KernelLowering(Lowering):
         builder = self.builder
         program = builder.finish(
             WholeDomain(),
-            InputSignature(
-                state=self.state,
-                unknowns=self.unknowns,
-                parameters=self.names.parameters,
-                forcing=self.names.forcing,
-                step_size=True,
-                baked_parameters=tuple(sorted(self.baked_parameters)),
-            ),
+            self.signature(self.state, self.unknowns, step_size=True),
             [
                 Output("kernel", name, value, tuple((0, n) for n in builder.shape_of(value)))
                 for name, value in values
@@ -128,9 +120,11 @@ def lower_kernel(
         for o in outputs
     ]
     live = begin_observeds(lowering, expressions)
-    scope = Scope()
     values = []
     for output, expression in zip(outputs, expressions):
+        found = lowering.precisions.of(expression)
+        element_type = output.element_type if found is None else as_element_type(found)
+        scope = Scope(element_type=element_type)
         with lowering.rule_scope(output.label):
             value = lowering.materialize(lowering.expression(expression, scope), scope)
             if output.shape is not None:
@@ -155,8 +149,11 @@ def lower_derivative_kernel(
         whole = tuple((0, extent) for extent in block.shape)
         if pieces and pieces[-1][0] == whole:
             value = pieces[-1][1]
-        else:
+        elif pieces:
             value = lowering.builder.add(Assemble(block.shape, pieces))
+        else:
+            zero = lowering.builder.constant(0.0, block.element_type)
+            value = lowering.builder.broadcast(zero, block.shape)
         values.append((block.name, value))
     rules = [*(f"observed {name}" for name in live), *(rule_label(eq) for eq in equations)]
     return lowering.finish(values, rules)

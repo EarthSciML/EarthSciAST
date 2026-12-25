@@ -18,13 +18,17 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from ..array_program import ArrayProgram, LoweringOptions, WholeDomain, lower_system
-from ..array_program.nodes import ForcingSlot, ParameterSlot, StateBlock
+from ..array_program.nodes import (
+    ElementType,
+    ForcingSlot,
+    ParameterSlot,
+    StateBlock,
+    vector_type,
+)
 from ..compiler import use_policy
 from ..errors import SimulationError
-from ..esm_types import ExprNode
-from ..expr_walk import walk
+from ..precision import read_by_derived_sets
 from ..prepared_system import PreparedSystem, prepare_system
-from ..system_resolution import _expr_referenced_names
 from .forcing import ForcingSet, default_forcing
 from .runtime import require_jax
 
@@ -83,6 +87,22 @@ class Program:
         return self.program.inputs.aux
 
     @property
+    def state_type(self) -> ElementType:
+        """The type of ``u`` and of the derivative: binary32 when every state in it is,
+        else binary64, in which a binary32 state is exact."""
+        return vector_type(self.state_layout)
+
+    @property
+    def aux_type(self) -> ElementType:
+        """The type of ``aux``, by the rule of :attr:`state_type`."""
+        return vector_type(self.aux_layout)
+
+    @property
+    def parameter_type(self) -> ElementType:
+        """The type of ``p``, by the rule of :attr:`state_type`."""
+        return vector_type(self.parameters)
+
+    @property
     def parameters(self) -> tuple[ParameterSlot, ...]:
         """The entries of ``p``: the scalar parameters that no data feeds, by name,
         each with its declared default."""
@@ -139,8 +159,8 @@ class Program:
         # The 64-bit mode may have been turned off since the program was built.
         require_jax()
         arguments = (
-            _vector("u", u, self.n_states),
-            _vector("aux", aux, _length(self.aux_layout)),
+            _vector("u", u, self.n_states, self.state_type),
+            _vector("aux", aux, _length(self.aux_layout), self.aux_type),
             self.checked_arguments(p, forcing),
         )
         time = np.asarray(t, dtype=np.float64)
@@ -151,7 +171,7 @@ class Program:
 
     def checked_arguments(self, p: Any, forcing: ForcingSet) -> np.ndarray:
         """``p`` as a vector. Raises if it or ``forcing`` does not go with the program."""
-        parameters = _vector("p", p, len(self.parameters))
+        parameters = _vector("p", p, len(self.parameters), self.parameter_type)
         self.refuse_baked_change(parameters)
         if forcing.slots != self.forcing_slots:
             raise SimulationError(
@@ -167,7 +187,7 @@ class Program:
             return
         for slot, given in zip(self.parameters, p):
             held = self.baked_parameters.get(slot.name, given)
-            if given != held:
+            if np.dtype(slot.element_type).type(given) != held:
                 raise SimulationError(
                     f"parameter '{slot.name}' shaped the compiled program, which was built with "
                     f"{held} and is given {given}; build a new Problem to change it"
@@ -198,12 +218,12 @@ class RhsProgram(Program):
         """``u`` from a state in the Problem's element order, which is that of
         ``initial_state`` and of a solution's rows."""
         prepared = self.source.prepared
-        state = _vector("state", state, prepared.total_size)
+        state = _vector("state", state, prepared.total_size, self.state_type)
         blocks = [
             state[prepared.state_layout[block.name]].reshape(block.shape).ravel(order="F")
             for block in self.state_layout
         ]
-        return np.concatenate([np.zeros(0), *blocks])
+        return np.concatenate([np.zeros(0, self.state_type), *blocks])
 
 
 def _length(blocks: tuple[StateBlock, ...]) -> int:
@@ -214,8 +234,10 @@ def _shown(slots: tuple[ForcingSlot, ...]) -> str:
     return ", ".join(f"{slot.name} {slot.shape}" for slot in slots) or "none"
 
 
-def _vector(name: str, values: Any, length: int) -> np.ndarray:
-    array = np.asarray(values, dtype=np.float64)
+def _vector(
+    name: str, values: Any, length: int, element_type: ElementType = "float64"
+) -> np.ndarray:
+    array = np.asarray(values, dtype=element_type)
     if array.shape != (length,):
         raise SimulationError(
             f"`{name}` is a vector of {length} elements and is given with the shape {array.shape}"
@@ -260,7 +282,7 @@ def rhs_program(prob: Any) -> RhsProgram:
             build._compiled.constants,
         )
     forcing = default_forcing(program, prepared.input_arrays)
-    baked = _read_by_derived_sets(build._flat).intersection(fed)
+    baked = read_by_derived_sets(build._flat)[0].intersection(fed)
     return RhsProgram(program, ProgramSource(prepared, build._compiled, forcing, baked))
 
 
@@ -287,25 +309,6 @@ def _fed_parameters(flat: FlattenedSystem) -> list[str]:
         if any(r is not None and (r.from_source or r.handler) for r in rules):
             fed.append(name)
     return fed
-
-
-def _read_by_derived_sets(flat: FlattenedSystem) -> frozenset[str]:
-    """Every name that the producers of the derived index sets read, directly or
-    through other variables. Preparation evaluates a producer once, so the size of
-    its set is fixed."""
-    definitions = {eq.lhs: eq.rhs for eq in flat.equations if isinstance(eq.lhs, str)}
-    pending: list[Any] = [
-        node
-        for eq in flat.equations
-        for node in walk(eq.rhs)
-        if isinstance(node, ExprNode) and node.op == "faq" and node.distinct
-    ]
-    names: set[str] = set()
-    while pending:
-        found = _expr_referenced_names(pending.pop()) - names
-        names |= found
-        pending += [definitions[name] for name in found if name in definitions]
-    return frozenset(names)
 
 
 def drop_aliases(arrays: dict[str, np.ndarray], fed: list[str], flat: FlattenedSystem) -> None:
@@ -349,7 +352,7 @@ def parameter_vector(
 ) -> np.ndarray:
     """``p`` with the declared defaults and ``overrides``, by flattened name."""
     given = dict(overrides or {})
-    p = np.zeros(len(program.parameters))
+    p = np.zeros(len(program.parameters), vector_type(program.parameters))
     for index, slot in enumerate(program.parameters):
         value = given.pop(slot.name, slot.default)
         if value is None:

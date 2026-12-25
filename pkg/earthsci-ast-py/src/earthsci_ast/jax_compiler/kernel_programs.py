@@ -15,8 +15,8 @@ from ..array_program.kernels import (
     lower_derivative_kernel,
     lower_kernel,
 )
-from ..array_program.names import classify_names, state_blocks
-from ..array_program.nodes import ForcingSlot, ParameterSlot, StateBlock
+from ..array_program.names import as_element_type, blocks_of, classify_names, element_type_of
+from ..array_program.nodes import ForcingSlot, ParameterSlot, StateBlock, vector_type
 from ..array_program.selection import split_states
 from ..array_program.verify import verify
 from ..compiler import CompilerRefusedRuleError, use_policy
@@ -25,6 +25,7 @@ from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_free_names, map_children
 from ..parse import _parse_expression
 from ..power_lowering import lower_powers
+from ..precision import PrecisionRules, read_by_derived_sets
 from ..simplification import simplify_expressions
 from ..simulation_array import _resolve_index_set_shape
 from ..strip import StrippedConstructs, _declared_sets, _expr_sets, stripped
@@ -35,7 +36,6 @@ from .programs import (
     ProgramSource,
     RhsProgram,
     _length,
-    _read_by_derived_sets,
     _vector,
     rhs_program,
 )
@@ -71,8 +71,8 @@ class Kernel(Program):
         require_jax()
         value = self.source.compiled.run(
             self.program,
-            _vector("u", u, self.n_states),
-            _vector("z", z, _length(self.z_layout)),
+            _vector("u", u, self.n_states, self.state_type),
+            _vector("z", z, _length(self.z_layout), vector_type(self.z_layout)),
             self.checked_arguments(p, forcing),
             np.asarray(t, dtype=np.float64),
             np.asarray(dt, dtype=np.float64),
@@ -156,7 +156,7 @@ def compile_kernels(prob: Any, specs: Any) -> KernelSet:
                 labels, expressions = outputs.resolve()
                 program = lower_kernel(prepared, expressions, inputs, constants)
         kernels[spec.name] = Kernel(program, source, labels)
-    return KernelSet(kernels, rhs, state_blocks(z, prepared.shapes, "public"))
+    return KernelSet(kernels, rhs, blocks_of(prepared, z, "public"))
 
 
 def _step_sizes(spec: KernelSpec, prepared: PreparedSystem) -> frozenset[str]:
@@ -174,7 +174,7 @@ def _step_sizes(spec: KernelSpec, prepared: PreparedSystem) -> frozenset[str]:
                 f"kernel '{spec.name}': the `dt_params` entry '{name}' has a value that data "
                 "gave when the Problem was built"
             )
-        if name in _read_by_derived_sets(prepared.flat):
+        if name in read_by_derived_sets(prepared.flat)[0]:
             raise CompilerRefusedRuleError(
                 "jax",
                 f"kernel {spec.name}",
@@ -195,7 +195,12 @@ class _Outputs:
         passes: Collection[str],
     ) -> None:
         self._spec = spec
+        self._prepared = prepared
         self._flat = prepared.flat
+        domain = prepared.flat.domain
+        #: The precision of a value that nothing gives one.
+        self._element_type = as_element_type(None if domain is None else domain.element_type)
+        self._precisions = PrecisionRules(prepared.element_types)
         self._constructs = constructs
         self._state = state
         self._passes = passes
@@ -261,7 +266,12 @@ class _Outputs:
             shape = _resolve_index_set_shape(axes, self._flat.index_sets) if axes else ()
         value = self._expression(written, label)
         rule = self._rule(output.get("label", label))
-        return label, KernelExpression(f"out[{position}]", rule, value, tuple(axes), shape)
+        element_type = self._element_type
+        if "update" in output:
+            element_type = element_type_of(self._prepared, label)
+            self._precisions.check_equation(label, value)
+        name = f"out[{position}]"
+        return label, KernelExpression(name, rule, value, tuple(axes), shape, element_type)
 
     def _named(self, held: list[dict[str, Any]], key: str, name: str, what: str) -> dict[str, Any]:
         for entry in held:
@@ -339,7 +349,10 @@ class _Outputs:
         name = block.name
         axes = tuple(_declared_sets(name, self._flat) or ())
         value = self._expression(written, name)
-        self._assigned[name] = KernelExpression(name, self._rule(name), value, axes, block.shape)
+        self._precisions.check_equation(name, value)
+        self._assigned[name] = KernelExpression(
+            name, self._rule(name), value, axes, block.shape, block.element_type
+        )
 
     # -- expressions ----------------------------------------------------------------- #
 

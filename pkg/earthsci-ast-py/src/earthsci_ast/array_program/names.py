@@ -6,11 +6,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 from ..expr_walk import iter_free_names
 from ..recurrence import mentions
-from .nodes import ArrayProgram, ForcingSlot, ParameterSlot, Shape, StateBlock
+from .nodes import ArrayProgram, ElementType, ForcingSlot, ParameterSlot, Shape, StateBlock
 
 if TYPE_CHECKING:
     from ..esm_types import Expr
@@ -48,6 +49,22 @@ class NameTable:
         return self.entries.get(name)
 
 
+def as_element_type(declared: str | None) -> ElementType:
+    """The type that holds a value of the precision ``declared``."""
+    return "float32" if declared == "Float32" else "float64"
+
+
+def element_type_of(prepared: PreparedSystem, name: str) -> ElementType:
+    """The type that holds the values of the variable ``name``."""
+    if not prepared.element_types:
+        return "float64"
+    declared = prepared.element_types.get(name)
+    if declared is None:  # Data may be bound under the last part of a name.
+        owners = [n for n in prepared.flat.parameters if n.rsplit(".", 1)[-1] == name]
+        declared = prepared.element_types.get(owners[0]) if len(owners) == 1 else None
+    return as_element_type(declared)
+
+
 def classify_names(prepared: PreparedSystem) -> NameTable:
     """Decide what each name stands for. An input array wins over a state, a
     state over a parameter, and a parameter over an observed."""
@@ -79,9 +96,15 @@ def classify_names(prepared: PreparedSystem) -> NameTable:
     entries["t"] = NameEntry("time", "t")
     return NameTable(
         entries=entries,
-        parameters=tuple(ParameterSlot(n, _number(flat.parameters[n].default)) for n in names),
+        parameters=tuple(
+            ParameterSlot(n, _number(flat.parameters[n].default), element_type_of(prepared, n))
+            for n in names
+        ),
         forcing=tuple(
-            ForcingSlot(n, "forcing", tuple(prepared.input_arrays[n].shape)) for n in fed
+            ForcingSlot(
+                n, "forcing", tuple(prepared.input_arrays[n].shape), element_type_of(prepared, n)
+            )
+            for n in fed
         ),
         definitions=definitions,
     )
@@ -140,30 +163,47 @@ StateLayout = Literal["problem", "public"]
 
 
 def state_blocks(
-    names: Sequence[str], shapes: Mapping[str, Shape], layout: StateLayout
+    names: Sequence[str],
+    shapes: Mapping[str, Shape],
+    layout: StateLayout,
+    types: Mapping[str, ElementType] = MappingProxyType({}),
 ) -> tuple[StateBlock, ...]:
-    """Where each of ``names`` sits in a flat state vector."""
+    """Where each of ``names`` sits in a flat state vector. One without an entry in
+    ``types`` is binary64."""
     if layout == "public":
         names = sorted(names, key=lambda name: (bool(shapes.get(name)), name))
-        return _blocks(names, shapes, column_major_strides)
-    return _blocks(names, shapes, row_major_strides)
+        return _blocks(names, shapes, column_major_strides, types)
+    return _blocks(names, shapes, row_major_strides, types)
+
+
+def blocks_of(
+    prepared: PreparedSystem, names: Sequence[str], layout: StateLayout
+) -> tuple[StateBlock, ...]:
+    """:func:`state_blocks` for states of ``prepared``."""
+    types = {name: element_type_of(prepared, name) for name in names}
+    return state_blocks(names, prepared.shapes, layout, types)
 
 
 def output_blocks(program: ArrayProgram) -> tuple[StateBlock, ...]:
     """Where each output of ``program`` sits in one vector that holds them in
     order, each whole and column-major."""
     shapes = {o.name: tuple(stop - start for start, stop in o.box) for o in program.outputs}
-    return _blocks(list(shapes), shapes, column_major_strides)
+    types = {o.name: program.body.type_of(o.value).element_type for o in program.outputs}
+    return _blocks(list(shapes), shapes, column_major_strides, types)
 
 
 def _blocks(
-    names: Sequence[str], shapes: Mapping[str, Shape], strides: Callable[[Shape], tuple[int, ...]]
+    names: Sequence[str],
+    shapes: Mapping[str, Shape],
+    strides: Callable[[Shape], tuple[int, ...]],
+    types: Mapping[str, ElementType],
 ) -> tuple[StateBlock, ...]:
     """Blocks one after another, in the order of ``names``."""
     blocks = []
     offset = 0
     for name in names:
         shape = shapes.get(name, ())
-        blocks.append(StateBlock(name, shape, offset, strides(shape)))
+        element_type = types.get(name, "float64")
+        blocks.append(StateBlock(name, shape, offset, strides(shape), element_type))
         offset += prod(shape)
     return tuple(blocks)

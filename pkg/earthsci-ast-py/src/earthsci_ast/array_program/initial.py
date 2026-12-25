@@ -18,7 +18,7 @@ from ..index_alignment import align_expression, axis_sizes
 from ..simulation_array import _refuse_unalignable_operand
 from .constants import ConstantEvaluator, begin_observeds
 from .expressions import Lowering
-from .names import state_blocks
+from .names import blocks_of, element_type_of
 from .nodes import (
     Affine,
     ArrayProgram,
@@ -26,7 +26,6 @@ from .nodes import (
     AxisPosition,
     Box,
     Gather,
-    InputSignature,
     Output,
     Shape,
     ValueId,
@@ -98,12 +97,7 @@ def lower_starting_values(
     ]
     program = lowering.builder.finish(
         WholeDomain(),
-        InputSignature(
-            state=state_blocks(prepared.state_names, prepared.shapes, "problem"),
-            parameters=lowering.names.parameters,
-            forcing=lowering.names.forcing,
-            baked_parameters=tuple(sorted(lowering.baked_parameters)),
-        ),
+        lowering.signature(blocks_of(prepared, prepared.state_names, "problem")),
         outputs,
         rules=[f"ic({target})" for target, _ in assignments],
     )
@@ -118,7 +112,7 @@ def _assign(lowering: Lowering, target: str, expression: Expr) -> ValueId:
         raise SimulationError(
             f"ic({target}): the target is not a state variable of the flattened system"
         )
-    scope = Scope()
+    scope = Scope(element_type=element_type_of(prepared, target))
     value = lowering.materialize(lowering.expression(expression, scope), scope)
     shape = prepared.shapes.get(target, ())
     box = _written_box(prepared, target, expression) if shape else None

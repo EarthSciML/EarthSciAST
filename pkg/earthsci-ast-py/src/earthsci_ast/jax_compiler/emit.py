@@ -56,6 +56,7 @@ from ..array_program.nodes import (
     ValueId,
     WriteBlock,
     operands,
+    vector_type,
 )
 from ..array_program.targets import LaneTarget, TileTarget
 from ..array_program.verify import box_shape
@@ -141,6 +142,7 @@ class Fragment:
         self.program = program
         self.options = options
         self._kind = kind
+        self._layout = output_blocks(program) if kind == "kernel" else program.inputs.state
         self._arguments = _ARGUMENTS[kind]
         if isinstance(program.target, TileTarget):
             self._arguments += ("origin",)
@@ -152,7 +154,8 @@ class Fragment:
         outputs = self.program.outputs
         if self._by_name:
             return FragmentOutput({o.name: values[o.value] for o in outputs}, checks)
-        return FragmentOutput(pack_derivative(self._blocks(values)), checks)
+        packed = pack_derivative(self._blocks(values), vector_type(self._layout))
+        return FragmentOutput(packed, checks)
 
     def blocks(self, *arguments: Any) -> tuple[tuple[DerivativeBlock, ...], FaultRecord]:
         """The derivative as one entry per variable, and the checks."""
@@ -177,10 +180,7 @@ class Fragment:
 
     def _blocks(self, values: Sequence[jax.Array]) -> tuple[DerivativeBlock, ...]:
         pieces = [(o.name, o.box, values[o.value]) for o in self.program.outputs]
-        layout = self.program.inputs.state
-        if self._kind == "kernel":
-            layout = output_blocks(self.program)
-        return derivative_blocks(layout, pieces)
+        return derivative_blocks(self._layout, pieces)
 
 
 def _in_lanes(active: jax.Array, value: jax.Array) -> jax.Array:
@@ -214,6 +214,10 @@ def _computed_once(value: jax.Array) -> jax.Array:
     return lax.optimization_barrier(value)
 
 
+#: The inputs whose declared precision a caller's vector or buffer may not have.
+_TYPED_INPUTS = (ReadState, ReadParameter, ReadForcing)
+
+
 class BlockWalk:
     """The walk of one block: the values so far, and how each node is emitted."""
 
@@ -242,6 +246,10 @@ class BlockWalk:
             if emitter is None:
                 raise ProgramError(f"no JAX code for this node: {node}")
             value = emitter(inner, node)
+            if isinstance(node, _TYPED_INPUTS):
+                # A caller may hold a binary32 variable in binary64.
+                element_type = block.types[len(inner._values) - len(parameters)].element_type
+                value = lax.convert_element_type(value, element_type)
             if len(inner._values) in moved and isinstance(node, (Unary, Binary, Select)):
                 value = _computed_once(value)
             inner._values.append(value)

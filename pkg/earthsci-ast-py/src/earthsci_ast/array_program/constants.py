@@ -15,8 +15,16 @@ from ..esm_types import Expr
 from ..expr_walk import _operator_nodes, iter_free_names
 from ..numpy_interpreter import _scoped_array_name
 from .expressions import Lowering
-from .names import order_live_observeds
-from .nodes import Affine, ArrayProgram, InputSignature, IntegerValue, Output, ValueId
+from .names import element_type_of, order_live_observeds
+from .nodes import (
+    Affine,
+    ArrayProgram,
+    ElementType,
+    InputSignature,
+    IntegerValue,
+    Output,
+    ValueId,
+)
 from .scope import Scope
 from .targets import WholeDomain, WholeDomainPlan
 from .verify import verify
@@ -55,7 +63,8 @@ class _ConstantLowering(Lowering):
     def _variable(self, kind: str, name: str, slot: int) -> ValueId:
         if kind == "parameter":
             self.baked_parameters.add(name)
-            return self.builder.constant(self.prepared.param_values[name])
+            element_type = element_type_of(self.prepared, name)
+            return self.builder.constant(self.prepared.param_values[name], element_type)
         if kind in ("state", "time", "forcing"):
             what = "the time" if kind == "time" else f"the {kind} '{name}'"
             self.refuse(f"a value that must be known at construction reads {what}")
@@ -111,17 +120,21 @@ def evaluate_constant(lowering: Lowering, e: Expr, scope: Scope) -> np.ndarray:
 
 
 def evaluate_rows(
-    lowering: Lowering, expressions: Sequence[Expr], rows: Mapping[str, np.ndarray], count: int
+    lowering: Lowering,
+    expressions: Sequence[Expr],
+    rows: Mapping[str, np.ndarray],
+    count: int,
+    element_type: ElementType = "float64",
 ) -> list[np.ndarray]:
     """The value of each expression at each of ``count`` combinations of values of
-    the index symbols, one vector per symbol."""
+    the index symbols, one vector per symbol, computed in ``element_type``."""
 
     def lower(inner: Lowering) -> list[ValueId]:
         symbols = {
             symbol: Affine.of(0, [(IntegerValue(inner.builder.constant(values, "int64")), 1)])
             for symbol, values in rows.items()
         }
-        scope = Scope((count,), symbols)
+        scope = Scope((count,), symbols, element_type=element_type)
         return [inner.value(e, scope) for e in expressions]
 
     return _evaluate(lowering, lower)

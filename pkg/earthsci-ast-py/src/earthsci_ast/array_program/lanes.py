@@ -283,7 +283,8 @@ class _Lanes:
         for block in whole:
             if block.name in self.axes:
                 shape = self.shape(block.name, block.shape)
-                found.append(StateBlock(block.name, shape, offset, column_major_strides(shape)))
+                strides = column_major_strides(shape)
+                found.append(replace(block, shape=shape, offset=offset, strides=strides))
                 offset += prod(shape)
         return tuple(found)
 
@@ -679,7 +680,9 @@ class _Part:
         if node.name not in lanes.axes:
             lanes.refuse_state(node.name, "reads")
         blocks = (*lanes.program.inputs.state, *lanes.program.inputs.aux)
-        whole = next(block.shape for block in blocks if block.name == node.name)
+        whole, element_type = next(
+            (block.shape, block.element_type) for block in blocks if block.name == node.name
+        )
         read: list[tuple[Place, Outside]] = [(_at(lanes.lane), "inside")]
         for slot, extent, place, rule in zip(lanes.axes[node.name], whole, places, rules):
             if slot is None:
@@ -693,9 +696,9 @@ class _Part:
             if place == _at(Coordinate(slot)) or (fixed is not None and bounds == fixed):
                 continue
             if rule == "ghost" and bounds and (bounds[1] < 0 or bounds[0] >= extent):
-                return self._number(0.0, "float64")
+                return self._number(0.0, element_type)
             lanes.refuse_read(node.name, slot)
-        source = self.builder.add(node, ValueType(lanes.shape(node.name, whole)))
+        source = self.builder.add(node, ValueType(lanes.shape(node.name, whole), element_type))
         return self._gather(source, tuple(p for p, _ in read), [rule for _, rule in read])
 
     def _read(self, key: Key, node: Gather) -> Work:
@@ -780,7 +783,8 @@ class _Part:
                 places.append(_at(axes[-1]))
             else:
                 places.append(_at(Coordinate(slot)))
-        work = self._pieced(ValueType(shape), pieces, tuple(places))
+        element_type = self.frame.type_of(pieces[0][1]).element_type
+        work = self._pieced(ValueType(shape, element_type), pieces, tuple(places))
         return self.spread(self._run(work, None), tuple(axes))
 
     def _pieced(

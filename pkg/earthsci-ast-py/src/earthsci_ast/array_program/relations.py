@@ -385,6 +385,7 @@ class _Conditions:
             return None
         sides = []
         fixed = fixed_observeds(self.lowering)
+        element_type = self.lowering.operand_scope(part, self.scope).element_type
         for side in part.args:
             symbols = []
             for name in dict.fromkeys(iter_free_names(side, seen=set())):
@@ -405,7 +406,7 @@ class _Conditions:
             for side, symbols in zip(part.args, sides):
                 columns = self.grid(symbols)
                 count = _rows(columns) if columns else 1
-                keys = evaluate_rows(self.lowering, [side], columns, count)[0]
+                keys = evaluate_rows(self.lowering, [side], columns, count, element_type)[0]
                 found.append((columns, np.broadcast_to(keys, (count,))))
             return found
         except (CompilerRefusedRuleError, SimulationError):

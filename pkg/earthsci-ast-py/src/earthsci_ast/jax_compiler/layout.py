@@ -11,7 +11,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from ..array_program.names import column_major_strides
-from ..array_program.nodes import Box, ForcingSlot, Shape, StateBlock
+from ..array_program.nodes import Box, ElementType, ForcingSlot, Shape, StateBlock
 
 
 class DerivativeBlock(NamedTuple):
@@ -57,7 +57,7 @@ def derivative_blocks(
     result = []
     for block in blocks:
         whole = tuple((0, extent) for extent in block.shape)
-        array = jnp.zeros(block.shape)
+        array = jnp.zeros(block.shape, block.element_type)
         for name, box, value in pieces:
             if name == block.name:
                 start = [low for low, _ in box]
@@ -67,9 +67,12 @@ def derivative_blocks(
     return tuple(result)
 
 
-def pack_derivative(blocks: Sequence[DerivativeBlock]) -> jax.Array:
+def pack_derivative(
+    blocks: Sequence[DerivativeBlock], element_type: ElementType = "float64"
+) -> jax.Array:
     """The derivative as one vector in the state layout. The blocks are in the
     order of their offsets and leave no gap."""
     if not blocks:
-        return jnp.zeros((0,))
-    return lax.concatenate([block.value for block in blocks], 0)
+        return jnp.zeros((0,), element_type)
+    values = [lax.convert_element_type(block.value, element_type) for block in blocks]
+    return lax.concatenate(values, 0)
