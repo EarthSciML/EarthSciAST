@@ -17,6 +17,7 @@ import jax.numpy as jnp
 from jax import lax
 from jax.scipy import special
 
+from ..array_program.names import output_blocks
 from ..array_program.nodes import (
     ArrayProgram,
     Assemble,
@@ -124,14 +125,15 @@ class Fragment:
     forcing)`` for derivatives, ``(u, p, t, forcing)`` for observeds, ``(p, t,
     forcing)`` for the initial state and ``(u, z, p, t, dt, forcing)`` for
     kernels, with ``origin`` after them for a tile and ``cells`` for lanes.
-    ``forcing`` is a tuple of flat column-major buffers. Derivatives and the
-    initial state come back as one vector, observeds and kernels as arrays by
-    name.
+    ``forcing`` is a tuple of flat column-major buffers. Observeds come back as
+    arrays by name, and everything else as one vector: the outputs of a kernel
+    are in the program's order, each column-major.
     """
 
     def __init__(self, program: ArrayProgram, options: EmitOptions) -> None:
-        kind = program.outputs[0].kind if program.outputs else "derivative"
-        self._by_name = kind in ("observed", "kernel")
+        without_outputs = "kernel" if program.inputs.step_size else "derivative"
+        kind = program.outputs[0].kind if program.outputs else without_outputs
+        self._by_name = kind == "observed"
         if not self._by_name and isinstance(program.target, LaneTarget):
             raise ProgramError(f"no JAX code for {kind} outputs on {program.target}")
         self.program = program
@@ -168,7 +170,10 @@ class Fragment:
 
     def _blocks(self, values: Sequence[jax.Array]) -> tuple[DerivativeBlock, ...]:
         pieces = [(o.name, o.box, values[o.value]) for o in self.program.outputs]
-        return derivative_blocks(self.program.inputs.state, pieces)
+        layout = self.program.inputs.state
+        if self._kind == "kernel":
+            layout = output_blocks(self.program)
+        return derivative_blocks(layout, pieces)
 
 
 def emit(program: ArrayProgram, options: EmitOptions = EmitOptions()) -> Fragment:
