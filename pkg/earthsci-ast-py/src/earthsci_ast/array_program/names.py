@@ -17,7 +17,16 @@ if TYPE_CHECKING:
     from ..esm_types import Expr
     from ..prepared_system import PreparedSystem
 
-NameKind = Literal["time", "array", "forcing", "state", "parameter", "observed", "recurrence"]
+NameKind = Literal[
+    "time",
+    "array",
+    "forcing",
+    "array_parameter",
+    "state",
+    "parameter",
+    "observed",
+    "recurrence",
+]
 
 
 @dataclass(frozen=True)
@@ -25,8 +34,9 @@ class NameEntry:
     """What a name stands for.
 
     ``time`` is the independent variable, ``array`` an input fixed at build,
-    ``forcing`` an input replaced during a run, ``parameter`` a scalar entry of
-    the parameter vector, and ``recurrence`` an observed that reads itself, a
+    ``forcing`` an input replaced during a run, ``array_parameter`` an input that is
+    fixed for a run and may be another in the next one, ``parameter`` a scalar entry
+    of the parameter vector, and ``recurrence`` an observed that reads itself, a
     stacked group included.
     """
 
@@ -60,9 +70,14 @@ def element_type_of(prepared: PreparedSystem, name: str) -> ElementType:
         return "float64"
     declared = prepared.element_types.get(name)
     if declared is None:  # Data may be bound under the last part of a name.
-        owners = [n for n in prepared.flat.parameters if n.rsplit(".", 1)[-1] == name]
-        declared = prepared.element_types.get(owners[0]) if len(owners) == 1 else None
+        declared = prepared.element_types.get(_owner(name, prepared.flat.parameters) or "")
     return as_element_type(declared)
+
+
+def _owner(alias: str, names: Iterable[str]) -> str | None:
+    """The one of ``names`` whose last part is ``alias``, if there is just one."""
+    owners = [name for name in names if name.rsplit(".", 1)[-1] == alias]
+    return owners[0] if len(owners) == 1 else None
 
 
 def classify_names(prepared: PreparedSystem) -> NameTable:
@@ -80,19 +95,27 @@ def classify_names(prepared: PreparedSystem) -> NameTable:
     for slot, name in enumerate(names):
         entries[name] = NameEntry("parameter", name, slot)
     for alias in prepared.param_values:
-        if alias not in flat.parameters:
-            owners = [n for n in names if n.rsplit(".", 1)[-1] == alias]
-            if len(owners) == 1:
-                entries[alias] = entries[owners[0]]
+        owner = None if alias in flat.parameters else _owner(alias, names)
+        if owner is not None:
+            entries[alias] = entries[owner]
 
     for name in prepared.state_names:
         entries[name] = NameEntry("state", name)
 
-    fed = sorted(n for n in prepared.input_arrays if n in prepared.refreshable_inputs)
+    # A name that data feeds is a forcing even if a caller may replace it too.
+    kinds: dict[str, NameKind] = {
+        **dict.fromkeys(prepared.array_parameters, "array_parameter"),
+        **dict.fromkeys(prepared.refreshable_inputs, "forcing"),
+    }
+    replaced = sorted(kinds.keys() & prepared.input_arrays.keys())
     for name in prepared.input_arrays:
         entries[name] = NameEntry("array", name)
-    for slot, name in enumerate(fed):
-        entries[name] = NameEntry("forcing", name, slot)
+    for slot, name in enumerate(replaced):
+        entries[name] = NameEntry(kinds[name], name, slot)
+    for alias in prepared.input_arrays:
+        owner = None if alias in flat.parameters else _owner(alias, flat.parameters)
+        if owner in prepared.array_parameters and entries[alias].kind == "array":
+            entries[alias] = entries[owner]
     entries["t"] = NameEntry("time", "t")
     return NameTable(
         entries=entries,
@@ -102,9 +125,9 @@ def classify_names(prepared: PreparedSystem) -> NameTable:
         ),
         forcing=tuple(
             ForcingSlot(
-                n, "forcing", tuple(prepared.input_arrays[n].shape), element_type_of(prepared, n)
+                n, kinds[n], tuple(prepared.input_arrays[n].shape), element_type_of(prepared, n)
             )
-            for n in fed
+            for n in replaced
         ),
         definitions=definitions,
     )

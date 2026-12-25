@@ -48,7 +48,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -463,6 +463,8 @@ class EsmProblem:
     #: or ``None`` when the Problem was built without ``strip`` (API_SPEC §5.8,
     #: "Strip and expose").
     stripped: Any = None
+    #: Which shaped parameters are inputs of the compiled programs.
+    runtime_array_parameters: bool | frozenset[str] = False
     #: Per-axis gather policies supplied for fixed arrays.
     const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
@@ -511,6 +513,7 @@ def esm_problem(
     compiler: str | None = None,
     strip: Iterable[str] = (),
     passes: Mapping[str, bool] | str | None = None,
+    runtime_array_parameters: bool | Collection[str] = False,
 ) -> EsmProblem:
     """Build a document into a runnable :class:`EsmProblem` (esm-libraries-spec §2.5.2).
 
@@ -645,6 +648,12 @@ def esm_problem(
         passes (:func:`~earthsci_ast.passes.optimization_passes`) and no backend
         pass; an unknown name is refused. ``prob.compiler_report.passes`` says
         which ran.
+    runtime_array_parameters:
+        The shaped parameters whose values are inputs of the compiled programs
+        (API_SPEC §5.8), so that :func:`remake` or another forcing set changes
+        them without compiling: ``True`` for every one with a value and no
+        ``update``, or the flattened names of some. With ``False``, the default,
+        all are part of the program. Only ``"jax"`` provides it.
 
     Raises
     ------
@@ -669,6 +678,7 @@ def esm_problem(
     pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, switches)
     power_lowering = switches.get("power_lowering", True)
     simplification = switches.get("simplification", True)
+    array_parameters = _array_parameter_option(runtime_array_parameters, chosen_compiler)
     classes = _strip.strip_classes(strip)
     if classes:
         return _strip_and_build(
@@ -693,11 +703,13 @@ def esm_problem(
             pushdown_rewrite=pushdown_rewrite,
             compiler=compiler,
             passes=passes,
+            runtime_array_parameters=array_parameters,
         )
     policy = CompilerPolicy(
         compiler=chosen_compiler,
         strict=chosen_compiler == "native",
         every_tier_off=chosen_compiler == "interpreter",
+        runtime_array_parameters=array_parameters,
     )
     with use_policy(policy), phase_scope("construction"):
         return _esm_problem_under(
@@ -722,6 +734,17 @@ def esm_problem(
             power_lowering=power_lowering,
             simplification=simplification,
         )
+
+
+def _array_parameter_option(wanted: bool | Collection[str], compiler: str) -> bool | frozenset[str]:
+    """``runtime_array_parameters`` as a build keeps it."""
+    if isinstance(wanted, str):
+        raise TypeError("`runtime_array_parameters` is a bool or a collection of names")
+    if wanted is not False and compiler != "jax":
+        raise CompilerUnavailableError(
+            compiler, "`runtime_array_parameters` needs compiler='jax' (API_SPEC §5.8)"
+        )
+    return wanted if isinstance(wanted, bool) else frozenset(wanted)
 
 
 def _strip_and_build(classes: list[str], chosen: str, input: Any, tspan, **kw) -> EsmProblem:
@@ -1294,6 +1317,7 @@ def _esm_problem_under(
         callbacks=CallbackSet(callback),
         static_cache=static_cache,
         segment_seed=segment_seed,
+        runtime_array_parameters=policy.runtime_array_parameters,
     )
 
 
@@ -2381,6 +2405,7 @@ def policy_for(prob: EsmProblem) -> CompilerPolicy:
         strict=prob.compiler == "native",
         every_tier_off=prob.compiler == "interpreter",
         report=prob.compiler_report,
+        runtime_array_parameters=prob.runtime_array_parameters,
     )
 
 
@@ -2724,8 +2749,9 @@ def remake(
     the parameter and the class that makes it un-substitutable, rather than
     silently rebuilding or silently ignoring it. Under ``compiler="jax"`` that
     includes a parameter whose value shaped the compiled program (one that a join
-    key or a range reads, or that is an array); any other parameter is an argument
-    of the program, and substituting it compiles nothing.
+    key or a range reads, or an array that ``runtime_array_parameters`` does not
+    name); any other parameter is an argument of the program, and substituting it
+    compiles nothing.
     """
     # Resolve merged-away spellings before anything reads the keys, exactly as
     # `esm_problem` does at the build front door (issue #230): `prob.p` /
@@ -2860,6 +2886,7 @@ def remake(
         # substituted here: a remade stripped Problem is still refused by
         # `solve` and `init`.
         stripped=prob.stripped,
+        runtime_array_parameters=prob.runtime_array_parameters,
     )
 
 

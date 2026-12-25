@@ -5,7 +5,7 @@ Under ``native`` Python has no program: ``rhs_program``, ``forcing_set`` and
 ``compiler_unavailable``, naming the call. The suite's manifest says so in its
 ``scope_excluded`` entry; the first tests are what keeps that entry honest.
 
-Under ``jax`` every case runs, except those with run-time array parameters. The
+Under ``jax`` every case runs. The
 reference is the ``native`` Problem that holds the same data, and two calls of
 one program are compared bit for bit.
 """
@@ -82,12 +82,12 @@ class _Case:
         self.case = case
         path = SUITE / case["document"]
         self.program = program = esa.rhs_program(
-            esa.esm_problem(str(path), (0.0, 1.0), compiler="jax")
+            esa.esm_problem(str(path), (0.0, 1.0), compiler="jax", **case.get("options", {}))
         )
         self.reference = NativeReference(path, program)
         self.names = [slot.name for slot in program.forcing_slots]
         self.sets = {"D": esa.default_forcing_set(program)}
-        if case["kind"] == "forcing":
+        if "replace_slot" in case:
             buffers = [_drawn(f"fA/{s.name}", int(np.prod(s.shape))) for s in program.forcing_slots]
             self.sets["A"] = esa.forcing_set(program, buffers)
             self.replaced = self.names.index(case["replace_slot"])
@@ -130,10 +130,12 @@ class _Case:
         return self.reference.derivative(problem, u, t)
 
 
-def _runnable(kind: str) -> list:
-    known = {"forcing", "fault", "array_parameters"}
-    assert {case["kind"] for case in MANIFEST["cases"]} <= known
-    return [pytest.param(c, id=c["id"]) for c in MANIFEST["cases"] if kind in ("", c["kind"])]
+KINDS = ("forcing", "fault", "array_parameters")
+
+
+def _runnable(*kinds: str) -> list:
+    assert {case["kind"] for case in MANIFEST["cases"]} <= set(KINDS)
+    return [pytest.param(c, id=c["id"]) for c in MANIFEST["cases"] if c["kind"] in kinds]
 
 
 @pytest.fixture(scope="module")
@@ -145,15 +147,16 @@ def cases() -> dict[str, _Case]:
 def held(request, jax, cases: dict[str, _Case]) -> _Case:
     """The case of the test, built once for all its tests."""
     case = request.param
-    if case["kind"] == "array_parameters":
-        pytest.skip("the jax compiler has no run-time array parameters")
     if case["id"] not in cases:
         cases[case["id"]] = _Case(case)
     return cases[case["id"]]
 
 
-every_case = pytest.mark.parametrize("held", _runnable(""), indirect=True)
-forcing_case = pytest.mark.parametrize("held", _runnable("forcing"), indirect=True)
+every_case = pytest.mark.parametrize("held", _runnable(*KINDS), indirect=True)
+forcing_case = pytest.mark.parametrize(
+    "held", _runnable("forcing", "array_parameters"), indirect=True
+)
+array_case = pytest.mark.parametrize("held", _runnable("array_parameters"), indirect=True)
 fault_case = pytest.mark.parametrize("held", _runnable("fault"), indirect=True)
 
 
@@ -256,6 +259,22 @@ def test_replacing_a_buffer_changes_the_result_and_compiles_nothing(
     # The set that was replaced from is as it was.
     for buffer, old in zip(held.sets["A"].buffers, before):
         np.testing.assert_array_equal(buffer, old)
+
+
+@array_case
+def test_the_program_with_its_arrays_built_in_agrees(held: _Case) -> None:
+    twin = held.case["baked_twin"]
+    path = SUITE / held.case["document"]
+    baked = esa.rhs_program(
+        esa.esm_problem(str(path), (0.0, 1.0), compiler="jax", **twin["options"])
+    )
+    assert [slot.name for slot in baked.parameters] == twin["parameters"]
+    assert [slot.name for slot in baked.forcing_slots] == twin["forcing_slots"]
+    default = esa.default_forcing_set(baked)
+    for arguments in held.arguments:
+        found = held.program(*arguments, held.sets["D"])
+        # The rules are sums, products and quotients of a few terms.
+        assert_same_fields(held.program, found, baked(*arguments, default), ALGEBRAIC)
 
 
 def _run_state(held: _Case, which: str) -> np.ndarray:

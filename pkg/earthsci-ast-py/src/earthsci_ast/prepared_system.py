@@ -9,7 +9,7 @@ expression, so what it returns does not depend on how a compiler evaluates one.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -101,6 +101,8 @@ class PreparedSystem:
     const_array_boundaries: Mapping[str, Sequence[str]]
     #: Inputs replaced at a cadence boundary.
     refreshable_inputs: frozenset[str]
+    #: The shaped parameters a caller may give another value without a new build.
+    array_parameters: frozenset[str]
     #: Ragged factor name -> the variable that backs it.
     factor_scope: dict[str, str]
     #: Variable -> its declared index set, for one-dimensional variables.
@@ -166,6 +168,29 @@ def refuse_unset_states(prepared: PreparedSystem, y0: np.ndarray) -> None:
         seg[np.isnan(seg)] = 0.0
 
 
+def _array_parameters(
+    flat: FlattenedSystem, arrays: Mapping[str, Any], wanted: bool | Collection[str]
+) -> frozenset[str]:
+    """The shaped parameters with a value and no ``update`` that ``wanted`` asks for
+    (API_SPEC §5.8). Refuses a name that is none."""
+    if wanted is False:
+        return frozenset()
+    found = {
+        name
+        for name, variable in flat.parameters.items()
+        if variable.shape and not variable.update and name in arrays
+    }
+    if wanted is True:
+        return frozenset(found)
+    for name in wanted:
+        if name not in found:
+            raise SimulationError(
+                f"`runtime_array_parameters` names '{name}', which is not a shaped parameter "
+                "with a value and no `update` in this system (API_SPEC §5.8)"
+            )
+    return frozenset(wanted)
+
+
 def resolve_driver_equations(
     equations: list[FlattenedEquation],
     var_axes: dict[str, tuple[str, ...]],
@@ -200,10 +225,12 @@ def prepare_system(
     ic_start_samples: Callable[[set[str]], dict[str, np.ndarray]] | None = None,
     refreshable_inputs: frozenset[str] = frozenset(),
     const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
+    runtime_array_parameters: bool | Collection[str] = False,
 ) -> PreparedSystem:
     """Resolve ``flat`` and its data. The arguments are those of
     :func:`~earthsci_ast.simulation_array._build_numpy_rhs`, which documents
-    them."""
+    them, and ``runtime_array_parameters``, which says which shaped parameters are
+    :attr:`~PreparedSystem.array_parameters`: all, none, or the ones it names."""
     flat = normalize_indexed_definitions(flat)
     shapes = infer_variable_shapes(flat)
     # Prefer the concrete grid shapes assigned by the pointwise lift (esm-spec
@@ -690,8 +717,9 @@ def prepare_system(
     }
     ic_data = dict(loader_arrays)
     if ic_start_samples is not None:
-        ic_data.update(ic_start_samples(ic_start_reads(flat, init_steps)))
-        round_on_entry(ic_data)
+        samples = dict(ic_start_samples(ic_start_reads(flat, init_steps)))
+        round_on_entry(samples)
+        ic_data.update(samples)
     return PreparedSystem(
         flat=flat,
         shapes=shapes,
@@ -709,6 +737,7 @@ def prepare_system(
         const_input_names=frozenset(const_param_names),
         const_array_boundaries=const_array_boundaries or {},
         refreshable_inputs=refreshable_inputs,
+        array_parameters=_array_parameters(flat, loader_arrays, runtime_array_parameters),
         factor_scope=factor_scope,
         var_index_sets=var_index_sets,
         var_axes=var_axes,

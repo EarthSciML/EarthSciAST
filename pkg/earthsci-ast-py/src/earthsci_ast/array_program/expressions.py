@@ -92,6 +92,8 @@ class Lowering:
         self.rule = "the document"
         #: Scalar parameters whose value shaped the program.
         self.baked_parameters: set[str] = set()
+        #: The same for array parameters.
+        self.baked_forcing: set[str] = set()
         #: What was computed while the program was being built.
         self.constants = ConstantStore()
         self._variables: dict[str, ValueId] = {}
@@ -116,6 +118,7 @@ class Lowering:
             forcing=self.names.forcing,
             step_size=step_size,
             baked_parameters=tuple(sorted(self.baked_parameters)),
+            baked_forcing=tuple(sorted(self.baked_forcing)),
         )
 
     # -- where lowering is ---------------------------------------------------- #
@@ -335,7 +338,7 @@ class Lowering:
         entry = self.names.resolve(base) if isinstance(base, str) else None
         if entry is not None:
             definition = self.names.definitions.get(entry.name)
-            if entry.kind in ("array", "recurrence") or (
+            if entry.kind in ("array", "array_parameter", "recurrence") or (
                 isinstance(definition, ExprNode) and definition.op == "const"
             ):
                 return True
@@ -372,13 +375,13 @@ class Lowering:
         if kind == "state":
             shape = prepared.shapes.get(name, ())
             return builder.add(ReadState("u", name), ValueType(shape, element_type))
-        if kind in ("array", "forcing"):
+        if kind in ("array", "array_parameter", "forcing"):
             array = prepared.input_arrays[name]
-            if kind == "forcing":
-                kind_of_value = ValueType(np.shape(array), element_type)
-                value = builder.add(ReadForcing(slot), kind_of_value)
-            else:
+            if kind == "array":
                 value = builder.constant(array, element_type)
+            else:
+                of_slot = ValueType(np.shape(array), element_type)
+                value = builder.add(ReadForcing(slot), of_slot)
             if np.size(array) == 1 and name not in prepared.axis_valued_input_names:
                 # One element without a declared axis is a scalar.
                 return builder.add(Reshape(value, ())) if np.shape(array) else value

@@ -49,7 +49,7 @@ class ProgramSource:
     prepared: PreparedSystem
     compiled: CompiledPrograms
     default_forcing: ForcingSet
-    #: The forcing slots whose data sized a derived index set.
+    #: The forcing slots whose data decided the members of a derived index set.
     baked_forcing: frozenset[str] = frozenset()
 
 
@@ -124,7 +124,7 @@ class Program:
     def baked_forcing(self) -> frozenset[str]:
         """The forcing slots whose data shaped the program. Their buffers must hold
         the data of the default set: a fragment does not look."""
-        return self.source.baked_forcing
+        return self.source.baked_forcing.union(self.program.inputs.baked_forcing)
 
     # -- evaluation ------------------------------------------------------------------ #
 
@@ -201,8 +201,8 @@ class Program:
                 continue
             if not np.array_equal(buffer, built, equal_nan=True):
                 raise SimulationError(
-                    f"the data of '{slot.name}' shaped the compiled program, through a derived "
-                    "index set, and is given with other values; build a new Problem to change it"
+                    f"the data of '{slot.name}' shaped the compiled program and is given with "
+                    "other values; build a new Problem to change it"
                 )
 
 
@@ -282,7 +282,8 @@ def rhs_program(prob: Any) -> RhsProgram:
             build._compiled.constants,
         )
     forcing = default_forcing(program, prepared.input_arrays)
-    baked = read_by_derived_sets(build._flat)[0].intersection(fed)
+    inputs = prepared.array_parameters.union(fed)
+    baked = read_by_derived_sets(build._flat)[0] & inputs
     return RhsProgram(program, ProgramSource(prepared, build._compiled, forcing, baked))
 
 

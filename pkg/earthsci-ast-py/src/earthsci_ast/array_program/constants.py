@@ -48,15 +48,16 @@ class ConstantStore:
 
 
 class _ConstantLowering(Lowering):
-    """Lowers what can be known now: a scalar parameter is its value, which the
-    program under construction then depends on, and a read of the state, the time
-    or a forcing is refused."""
+    """Lowers what can be known now: a parameter is its value, which the program
+    under construction then depends on, and a read of the state, the time or a
+    forcing is refused."""
 
     def __init__(self, outer: Lowering) -> None:
         plan = WholeDomainPlan(outer.prepared)
         super().__init__(outer.prepared, plan, outer.evaluate, outer.names)
         self.constants = outer.constants
         self.baked_parameters = outer.baked_parameters
+        self.baked_forcing = outer.baked_forcing
         self.rule = outer.rule
         self._open = list(outer._open)
 
@@ -65,6 +66,9 @@ class _ConstantLowering(Lowering):
             self.baked_parameters.add(name)
             element_type = element_type_of(self.prepared, name)
             return self.builder.constant(self.prepared.param_values[name], element_type)
+        if kind == "array_parameter":
+            self.baked_forcing.add(name)
+            kind = "array"
         if kind in ("state", "time", "forcing"):
             what = "the time" if kind == "time" else f"the {kind} '{name}'"
             self.refuse(f"a value that must be known at construction reads {what}")
@@ -166,7 +170,9 @@ def begin_observeds(lowering: Lowering, roots: Sequence[Expr]) -> list[str]:
 def constant_variable(lowering: Lowering, name: str) -> np.ndarray:
     """The value of a variable that must be known now."""
     entry = lowering.names.resolve(name)
-    if entry is not None and entry.kind == "array":
+    if entry is not None and entry.kind in ("array", "array_parameter"):
+        if entry.kind == "array_parameter":
+            lowering.baked_forcing.add(entry.name)
         return np.asarray(lowering.prepared.input_arrays[entry.name])
     if entry is not None and entry.name in lowering.names.definitions:
         evaluate_observeds(lowering, [entry.name])

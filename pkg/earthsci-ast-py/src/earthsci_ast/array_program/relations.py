@@ -232,7 +232,7 @@ def _key_context(lowering: Lowering) -> EvalContext:
         entry = names.resolve(name)
         if entry is not None and entry.kind == "forcing":
             refused(name)
-        return prepared.input_arrays[name]
+        return constant_variable(lowering, name)
 
     return EvalContext(
         state_layout=_KeyValues(list(prepared.state_layout), refused),  # type: ignore[arg-type]
