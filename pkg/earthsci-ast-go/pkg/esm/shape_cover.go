@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"slices"
@@ -193,41 +194,63 @@ func (v rangeValues) meets(o rangeValues) bool {
 	return false
 }
 
-// initialValuesMeet reports whether two explicit initial conditions of one
-// unknown, in its frame, set a cell in common (esm-spec §11.4.3). A `faq` sets
-// the cells its ranges name. A value of any other kind, and an axis whose range
-// is not inline, is read as every cell.
-func initialValuesMeet(a, b Expression) bool {
-	nodeA, faqA := asExprNode(a)
-	nodeB, faqB := asExprNode(b)
-	if !faqA || !faqB || nodeA.Op != "faq" || nodeB.Op != "faq" {
-		return !setsNoCell(nodeA, faqA) && !setsNoCell(nodeB, faqB)
-	}
-	for d := range min(len(nodeA.OutputIdx), len(nodeB.OutputIdx)) {
-		mine, inline := axisValues(nodeA, d)
-		other, otherInline := axisValues(nodeB, d)
-		if inline && otherInline && !mine.meets(other) {
-			return false
+// initialCoverage indexes individual cells by coordinate and keeps wider
+// ranges compact. A zero step denotes an unrestricted axis (§11.4.3).
+type initialCoverage struct {
+	cells   map[string][]rangeValues
+	rank    int
+	regions [][]rangeValues
+}
+
+// add records a nonempty condition and reports overlap with an earlier one.
+func (c *initialCoverage) add(expr Expression) bool {
+	var axes []rangeValues
+	point := true
+	if node, ok := asExprNode(expr); ok && node.Op == "faq" {
+		for _, output := range node.OutputIdx {
+			sym, _ := output.(string)
+			v, inline := inlineValues(node.Ranges[sym])
+			if inline && v.count == 0 {
+				return false
+			}
+			axes = append(axes, v)
+			point = point && v.count == 1
 		}
 	}
-	return !setsNoCell(nodeA, faqA) && !setsNoCell(nodeB, faqB)
-}
-
-func axisValues(node ExprNode, d int) (rangeValues, bool) {
-	sym, _ := node.OutputIdx[d].(string)
-	return inlineValues(node.Ranges[sym])
-}
-
-// setsNoCell reports a `faq` with an output range that has no value.
-func setsNoCell(node ExprNode, isNode bool) bool {
-	if !isNode || node.Op != "faq" {
+	meets := func(before []rangeValues) bool {
+		for d := range min(len(axes), len(before)) {
+			a, b := axes[d], before[d]
+			if a.step != 0 && b.step != 0 && !a.meets(b) {
+				return false
+			}
+		}
+		return true
+	}
+	if slices.ContainsFunc(c.regions, meets) {
+		return true
+	}
+	// Missing trailing axes cover every value, so only compare keys at equal rank.
+	if point && c.cells == nil {
+		c.cells = make(map[string][]rangeValues)
+		c.rank = len(axes)
+	}
+	if point && len(axes) == c.rank {
+		var key []byte
+		for _, v := range axes {
+			key = binary.AppendVarint(key, v.start)
+		}
+		if _, found := c.cells[string(key)]; found {
+			return true
+		}
+		c.cells[string(key)] = axes
 		return false
 	}
-	for d := range node.OutputIdx {
-		if v, inline := axisValues(node, d); inline && v.count == 0 {
+	for _, cell := range c.cells {
+		if meets(cell) {
 			return true
 		}
 	}
+	c.regions = append(c.regions, axes)
 	return false
 }
 

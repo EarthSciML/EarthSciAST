@@ -16,17 +16,20 @@ func TestInitialConditionsConflictPerCell(t *testing.T) {
 		}
 		return Flatten(file)
 	}
-	flat, err := flattened("disjoint_faq.esm")
-	if err != nil {
-		t.Fatalf("separate cells: %v", err)
+	for _, suffix := range []string{"faq.esm", "rectangles.esm"} {
+		flat, err := flattened("disjoint_" + suffix)
+		if err != nil {
+			t.Fatalf("separate cells: %v", err)
+		}
+		if len(flat.FieldICs) != 2 {
+			t.Errorf("got %d initial conditions, want 2", len(flat.FieldICs))
+		}
+		var conflict *ConflictingDerivativeError
+		if _, err := flattened("overlapping_" + suffix); !errors.As(err, &conflict) {
+			t.Errorf("the same cell: got %v, want a ConflictingDerivativeError", err)
+		}
 	}
-	if len(flat.FieldICs) != 2 {
-		t.Errorf("got %d initial conditions, want 2", len(flat.FieldICs))
-	}
-	var conflict *ConflictingDerivativeError
-	if _, err := flattened("overlapping_faq.esm"); !errors.As(err, &conflict) {
-		t.Errorf("the same cell: got %v, want a ConflictingDerivativeError", err)
-	}
+
 }
 
 func TestInitialValuesMeet(t *testing.T) {
@@ -51,8 +54,25 @@ func TestInitialValuesMeet(t *testing.T) {
 		{ints(2, 1), ints(1, 4), false},
 		{map[string]any{"from": "rows"}, ints(2, 2), true},
 	} {
-		if initialValuesMeet(over(c.a), over(c.b)) != c.meet || initialValuesMeet(over(c.b), over(c.a)) != c.meet {
+		var forward, reverse initialCoverage
+		if forward.add(over(c.a)) || forward.add(over(c.b)) != c.meet ||
+			reverse.add(over(c.b)) || reverse.add(over(c.a)) != c.meet {
 			t.Errorf("%v and %v: want %v", c.a, c.b, c.meet)
 		}
+	}
+}
+
+func TestInitialCoverageManyCells(t *testing.T) {
+	var coverage initialCoverage
+	cell := func(i int64) Expression {
+		return ExprNode{Op: "faq", OutputIdx: []any{"i"}, Ranges: map[string]any{"i": []any{i, i}}, Expr: "i"}
+	}
+	for i := int64(1); i <= 20_000; i++ {
+		if coverage.add(cell(i)) {
+			t.Fatalf("unexpected overlap at %d", i)
+		}
+	}
+	if !coverage.add(cell(20_000)) {
+		t.Fatal("missed duplicate cell")
 	}
 }

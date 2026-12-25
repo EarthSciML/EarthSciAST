@@ -168,25 +168,47 @@ function valuesMeet(a: Values, b: Values): boolean {
   return false
 }
 
-/**
- * Whether two explicit initial conditions of one unknown, in its frame, set a
- * cell in common (esm-spec §11.4.3). A `faq` sets the cells its ranges name. A
- * value of any other kind, and an axis whose range is not inline, is read as
- * every cell.
- */
-export function initialValuesMeet(a: Expression, b: Expression): boolean {
-  const axes = (e: Expr): Array<Values | undefined> =>
-    isExprNode(e) && e.op === 'faq'
-      ? outputsOf(e as Faq).map((sym) =>
-          typeof sym === 'string' ? inlineValues((e as Faq).ranges?.[sym]) : undefined,
-        )
-      : []
-  const [mine, others] = [axes(a as Expr), axes(b as Expr)]
-  if ([...mine, ...others].some((values) => values?.count === 0)) return false
-  return mine.every((values, d) => {
-    const other = others[d]
-    return values === undefined || other === undefined || valuesMeet(values, other)
-  })
+type InitialAxes = Array<Values | undefined>
+
+/** Index individual cells by coordinate. Keep wider ranges compact, including
+ * non-inline axes which cover every value (esm-spec §11.4.3). */
+export class InitialCoverage {
+  private readonly cells = new Map<string, InitialAxes>()
+  private readonly regions: InitialAxes[] = []
+  private rank?: number
+
+  /** Record a nonempty condition and report whether it overlaps an earlier one. */
+  add(expr: Expression): boolean {
+    const e = expr as Expr
+    const axes =
+      isExprNode(e) && e.op === 'faq'
+        ? outputsOf(e as Faq).map((sym) =>
+            typeof sym === 'string' ? inlineValues((e as Faq).ranges?.[sym]) : undefined,
+          )
+        : []
+    if (axes.some((v) => v?.count === 0)) return false
+    const meets = (before: InitialAxes) =>
+      axes.every((v, d) => {
+        const other = before[d]
+        return !v || !other || valuesMeet(v, other)
+      })
+    if (this.regions.some(meets)) return true
+    // Missing trailing axes cover every value, so only compare keys at equal rank.
+    if (axes.every((v) => v?.count === 1)) {
+      this.rank ??= axes.length
+      if (axes.length === this.rank) {
+        const key = axes.map((v) => v!.start).join(',')
+        if (this.cells.has(key)) return true
+        this.cells.set(key, axes)
+        return false
+      }
+    }
+    for (const cell of this.cells.values()) {
+      if (meets(cell)) return true
+    }
+    this.regions.push(axes)
+    return false
+  }
 }
 
 /** The extents of a literal array's nested lists, `undefined` when ragged. */

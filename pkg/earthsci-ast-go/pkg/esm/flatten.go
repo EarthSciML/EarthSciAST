@@ -4322,14 +4322,20 @@ func collectFieldICs(flat *FlattenedSystem, lookup shapeLookup) error {
 	// templates -- leave nothing to say which one holds, so the document is
 	// refused rather than one silently winning. Two over separate cells are not
 	// a conflict.
-	seen := map[string][]Expression{}
+	seen := map[string]*initialCoverage{}
+	conflicts := map[string]bool{}
 	var duplicated []string
 	for _, ic := range ics {
-		meets := func(before Expression) bool { return initialValuesMeet(before, ic.Expr) }
-		if !slices.Contains(duplicated, ic.State) && slices.ContainsFunc(seen[ic.State], meets) {
+		if conflicts[ic.State] {
+			continue
+		}
+		if seen[ic.State] == nil {
+			seen[ic.State] = &initialCoverage{}
+		}
+		if seen[ic.State].add(ic.Expr) {
+			conflicts[ic.State] = true
 			duplicated = append(duplicated, ic.State)
 		}
-		seen[ic.State] = append(seen[ic.State], ic.Expr)
 	}
 	if len(duplicated) > 0 {
 		return &ConflictingDerivativeError{Message: "flatten: states have more than one initial condition `ic(x)` setting the same cell " +

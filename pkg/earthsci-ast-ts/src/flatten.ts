@@ -98,7 +98,7 @@ import { isElementwiseNode } from './op-registry.js'
 import {
   cellsSet,
   ForeignSetError,
-  initialValuesMeet,
+  InitialCoverage,
   mismatchDetails,
   mismatchMessage,
   placeInFrame,
@@ -3499,20 +3499,19 @@ function collectFieldIcs(flat: FlattenedSystem, extents: ReadonlyMap<string, num
   // templates -- leave nothing to say which one holds, so the document is
   // refused rather than one silently winning. Two over separate cells are not a
   // conflict.
-  const seen = new Map<string, Expression[]>()
-  const duplicated: string[] = []
+  const seen = new Map<string, InitialCoverage>()
+  const duplicated = new Set<string>()
   for (const { state, expr } of ics) {
-    const before = seen.get(state) ?? []
-    if (!duplicated.includes(state) && before.some((e) => initialValuesMeet(e, expr))) {
-      duplicated.push(state)
-    }
-    seen.set(state, [...before, expr])
+    if (duplicated.has(state)) continue
+    const coverage = seen.get(state) ?? new InitialCoverage()
+    if (coverage.add(expr)) duplicated.add(state)
+    seen.set(state, coverage)
   }
-  if (duplicated.length > 0) {
+  if (duplicated.size > 0) {
     throw new ConflictingDerivativeError(
       'states have more than one initial condition `ic(x)` setting the same cell ' +
         "(an authored one and an operator's `ic(_var)` expanded onto it, " +
-        `or two such templates): ${duplicated.join(', ')}`,
+        `or two such templates): ${[...duplicated].join(', ')}`,
     )
   }
   flat.fieldIcs = ics
