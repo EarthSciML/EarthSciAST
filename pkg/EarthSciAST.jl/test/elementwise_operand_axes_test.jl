@@ -214,6 +214,22 @@ end
         )
         @test _eoa_du(_eoa_doc(nothing, ["nodes"]; vars = n, def), compiler) == want
     end
+    @testset "logical operands change the result and stop before a fault" begin
+        for op in ("and", "or")
+            # The second operand decides the selected cells. The remaining
+            # cells stop at the first operand, so none reach the bad index.
+            second = jop(">", total, op == "and" ? 11.0 : 9.0)
+            for logic in (jop(op, some, second), jop(op, some, second, jop(">", fault, 0)))
+                def = jop("ifelse", logic, 1.0, 0.0)
+                @test _eoa_du(_eoa_doc(nothing, ["nodes"]; vars = n, def), compiler) ==
+                    fill(op == "and" ? 0.0 : 1.0, 4)
+            end
+            first = op == "and" ? none : jop("not", none)
+            def = jop("ifelse", jop(op, first, jop(">", fault, 0)), 1.0, 0.0)
+            @test _eoa_du(_eoa_doc(nothing, ["nodes"]; vars = n, def), compiler) ==
+                fill(op == "and" ? 0.0 : 1.0, 4)
+        end
+    end
     for def in (fault, jop("*", 2, fault), jop("ifelse", some, fault, 0.0))
         @test_throws EarthSciAST.TreeWalkError _eoa_du(_eoa_doc(nothing, ["nodes"]; vars = n, def), compiler)
     end
