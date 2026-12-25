@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
+
+from public_program_helpers import assert_same_fields
+from test_jax_selection import add, written_by
+from test_jax_tiles import forced, plume, tiled
+from tile_helpers import evaluated, global_fields, packed, reassembled, whole
 
 import earthsci_ast as esa
 from earthsci_ast.array_program.nodes import ReadStepSize, ReadTime
@@ -190,6 +196,41 @@ def test_every_operation_rounds_by_itself() -> None:
     assert problem.build.observed_values(["P.y"], 0.0, problem.build.y0)["P.y"].tolist() == [wanted]
 
 
+def test_exemption_subnormal_numbers_are_zero_on_the_cpu(jax: Any) -> None:
+    """Documents what the ``jax`` compiler is exempt from and requires it of no
+    backend: IEEE 754 keeps binary32 numbers below 2**-126, and JAX's CPU backend
+    computes, compares and converts them as zeros. An operation that only moves a
+    value keeps them. A change here is a change of what the specification has to say
+    and not an error."""
+    if jax.default_backend() != "cpu":
+        pytest.skip(f"stated for the backend 'cpu' and not for '{jax.default_backend()}'")
+    least = float(np.finfo(np.float32).tiny)
+    # ``x`` is subnormal, and ``y`` is the least number that is not.
+    expected = [
+        (_op("+", "M.x", "M.x"), 0.0),  # A subnormal operand; the sum is ``least``.
+        (_op("*", "M.y", 0.5), 0.0),  # A subnormal result.
+        (_op("ifelse", _op(">", "M.x", 0), 1, 0), 0.0),
+        (_op("ifelse", _op("==", "M.x", 0), 1, 0), 1.0),
+        (_op("-", "M.x"), -least / 2),  # Moved.
+        (_op("ifelse", _op(">", "M.y", 0), 1, 0), 1.0),
+    ]
+    variables = {name: _unknown(default=1.0) for name in ("x", "y")}
+    problem = _problem(_document(variables, [(_d(v), _op("-", v)) for v in variables]))
+    spec = {"name": "g", "outputs": [{"expr": expression} for expression, _ in expected]}
+    kernel = esa.compile_kernels(problem, [spec])["g"]
+    found = kernel([least / 2, least], [], [], 0.0, 0.1, kernel.source.default_forcing)
+    assert found.tolist() == [value for _, value in expected]
+
+    x = np.array([least / 2, least])
+    widened = jax.jit(lambda v: v.astype("float64"))(x.astype(np.float32))
+    narrowed = jax.jit(lambda v: v.astype("float32"))(x)
+    assert (widened.tolist(), narrowed.tolist()) == ([0.0, least], [0.0, least])
+    # A comparison that is compiled together with the conversion of its operand may
+    # see the value from before it, so that both of these hold.
+    assert jax.jit(lambda v: v.astype("float32") > 0)(x).tolist() == [True, True]
+    assert jax.jit(lambda v: v.astype("float32") == 0)(x).tolist() == [True, False]
+
+
 # --------------------------------------------------------------------------- #
 # The types of a program
 # --------------------------------------------------------------------------- #
@@ -211,15 +252,23 @@ def _reacting(
     return _document(variables, [("s", total), (_d("u"), rate)], element_type)
 
 
-def _dtypes(jaxpr: Any) -> set[str]:
-    """The types of every value in a traced program, inner programs included."""
-    found = {str(v.aval.dtype) for eqn in jaxpr.eqns for v in eqn.outvars}
+def _dtypes(jaxpr: Any, *, counters: bool = True) -> set[str]:
+    """The types of every value in a traced program, inner programs included, but
+    without ``counters`` not those of a converted integer."""
+    found = {
+        str(v.aval.dtype)
+        for eqn in jaxpr.eqns
+        if counters
+        or eqn.primitive.name != "convert_element_type"
+        or eqn.invars[0].aval.dtype != np.int64
+        for v in eqn.outvars
+    }
     for eqn in jaxpr.eqns:
         for value in eqn.params.values():
             for held in value if isinstance(value, (tuple, list)) else (value,):
                 inner = getattr(held, "jaxpr", held)
                 if hasattr(inner, "eqns"):
-                    found |= _dtypes(inner)
+                    found |= _dtypes(inner, counters=counters)
     return found
 
 
@@ -300,6 +349,63 @@ def test_derived_programs_compute_in_the_declared_types() -> None:
     _agree(values[N:], [u.sum()])
 
 
+def _assert_in_binary32(jax: Any, program: Any, *more: Any) -> None:
+    """``program`` declares binary32 at every input and output, and has no binary64
+    operation. ``more`` ends the arguments of its fragment.
+
+    A running value compares the number of its steps, an integer, in binary64. It
+    computes nothing with it: that would be another value."""
+    blocks = (*program.state_layout, *program.aux_layout)
+    typed = (*blocks, *program.parameters, *program.forcing_slots)
+    assert {held.element_type for held in typed} == {"float32"}
+    p, forcing = esa.parameter_vector(program), program.source.default_forcing
+    vectors = [
+        np.ones(sum(int(np.prod(b.shape)) for b in layout), np.float32)
+        for layout in (program.state_layout, program.aux_layout)
+    ]
+    traced = jax.make_jaxpr(program.fragment)(*vectors, p, np.float64(0), forcing.buffers, *more)
+    assert "float64" not in _dtypes(traced.jaxpr, counters=False)
+    assert "float32" in {str(v.aval.dtype) for v in traced.jaxpr.outvars}
+
+
+def test_selected_operators_compute_in_binary32(jax: Any) -> None:
+    """The operators of a document, each with the terms of one origin, add up to its
+    whole right-hand side."""
+    path = CONFORMANCE / "range_restricted_rhs" / "fixtures" / "selection_two_operator.esm"
+    document = json.loads(path.read_text())
+    document["domain"] = {**document.get("domain", {}), "element_type": "Float32"}
+    program = esa.rhs_program(_problem(document))
+    fields = global_fields(program)
+    wanted = whole(program, fields)
+    assert wanted.dtype == np.float32
+    total = {name: np.zeros(field.shape) for name, field in fields.items()}
+    operators = written_by(program)
+    assert len(operators) > 1
+    for origin, writes in operators.items():
+        part = esa.select(program, writes=sorted(writes), terms=[origin])
+        _assert_in_binary32(jax, part)
+        found = whole(part, fields)
+        assert found.dtype == np.float32
+        add(total, part, found)
+    assert_same_fields(program, packed(program.state_layout, total), wanted, BINARY32)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_tiles_compute_in_binary32(jax: Any, periodic: bool) -> None:
+    """A stencil, a running value, a sum over layers and forcing, cut along one axis."""
+    document = plume(8, 3, periodic=periodic)
+    document["domain"] = {"element_type": "Float32"}
+    program = esa.rhs_program(_problem(document))
+    decomposition = esa.Decomposition({"x": 8 if periodic else None})
+    fields, forcing = global_fields(program), forced(program)
+    tiles = tiled(program, decomposition, {"x": [(1, 2), (3, 5), (6, 8)]}, {"x": (1, 1)})
+    for tile in tiles:
+        _assert_in_binary32(jax, tile, tile.origin)
+        assert evaluated(tile, fields, decomposition, forcing).dtype == np.float32
+    found = reassembled(program, tiles, fields, decomposition, forcing)
+    assert_same_fields(program, found, whole(program, fields, forcing), BINARY32)
+
+
 def test_the_starting_state_and_the_reads_of_a_binary32_document() -> None:
     initial = esa.initial_state(_problem(_reacting(), u0={"M.u": 0.7}))
     np.testing.assert_array_equal(initial, np.full(N, np.float32(0.7)))
@@ -323,6 +429,100 @@ def test_a_kernel_that_assigns_a_value_of_another_type_is_refused() -> None:
     kernel = esa.compile_kernels(problem, [spec])["copy"]
     found = kernel([0.1, 0.1], [], [], 0.0, 0.1, kernel.source.default_forcing)
     assert found.tolist() == [1.0, 0.1]
+
+
+class _Refreshed:
+    """Data that is 1 everywhere, read again at half the run."""
+
+    time_origin = datetime.datetime(2020, 1, 1)
+
+    def sample(self, t: float) -> np.ndarray:
+        return np.ones(N)
+
+    def refresh_times(self) -> list[datetime.datetime]:
+        return [self.time_origin + datetime.timedelta(seconds=0.5)]
+
+    def refresh(self, when: datetime.datetime) -> np.ndarray:
+        return self.sample(0.5)
+
+
+@pytest.mark.parametrize("fed_by_data", [False, True], ids=["array_parameter", "data"])
+def test_new_values_of_a_key_that_binary32_cannot_hold_are_refused(
+    jax: Any, fed_by_data: bool
+) -> None:
+    """``code`` is compared for equality and ``rate`` is not. 16777217 would become
+    16777216 (esm-spec §11.3.3)."""
+    shaped = {"type": "parameter", "shape": ["x"]}
+    variables = {"code": {**shaped}, "rate": {**shaped}, "u": _unknown("x", default=1.0)}
+    start = np.ones(N)
+    options: dict[str, Any] = {}
+    if fed_by_data:
+        for name in ("code", "rate"):
+            source = {"kind": "data", "source": "src", "from": {"file_variable": name}}
+            variables[name]["update"] = source
+        options["providers"] = {"M.code": _Refreshed(), "M.rate": _Refreshed()}
+    else:
+        for name in ("code", "rate"):
+            variables[name]["default"] = start.tolist()
+        options["runtime_array_parameters"] = True
+    rate = _op("ifelse", _op("==", "code", 1), "rate", 0)
+    document = _document(variables, [(_d("u"), rate)])
+    document["data_sources"] = {
+        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
+    }
+    problem = _problem(document, **options)
+    program = esa.rhs_program(problem)
+    slots, default = program.forcing_slots, program.source.default_forcing
+    assert [(slot.name, slot.exact) for slot in slots] == [("M.code", True), ("M.rate", False)]
+    inexact = np.full(N, 16777217.0)
+    build = problem.segment_seed.build if fed_by_data else problem.build
+    replace = build.with_forcing if fed_by_data else build.with_parameters
+    for refused in (
+        lambda values: esa.forcing_from_sample(values, slots[0]),
+        lambda values: esa.replace_forcing(default, 0, values),
+        lambda values: esa.replace_forcing(default, 0, jax.numpy.asarray(values)),
+        lambda values: esa.forcing_set(program, [values, start]),
+        lambda values: replace({"M.code": values}),
+    ):
+        refused(start + 1)
+        with pytest.raises(PrecisionError, match=r"'M\.code'") as error:
+            refused(inexact)
+        assert error.value.code == "key_precision_insufficient"
+    # Any other input is rounded.
+    held = esa.replace_forcing(default, 1, inexact)
+    assert set(held.buffers[1].tolist()) == {16777216.0}
+    replace({"M.rate": inexact})
+
+
+def _beyond(name: str) -> dict[str, Any]:
+    """``name`` read at a subscript that passes 2**24 on its way to 1."""
+    last = _op("min", _op("*", "j", 200000), 1)
+    return _op("faq", output_idx=[], expr=_op("index", name, last), ranges={"j": [1, 100]})
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"expr": _beyond("M.u")},
+        {"assign": "M.a", "from": _beyond("M.u")},
+        {"expr": _op("ifelse", _op("<", _beyond("M.u"), 1), 1, 0)},
+    ],
+    ids=["value", "map", "comparison"],
+)
+@pytest.mark.parametrize("by_document", [False, True])
+def test_a_kernel_with_a_subscript_binary32_cannot_count_to_is_refused(
+    output: dict[str, Any], by_document: bool
+) -> None:
+    kind = {} if by_document else {"element_type": "Float32"}
+    variables = {"u": _unknown("x", default=1.0, **kind), "a": _unknown(default=1.0, **kind)}
+    equations = [(_d("u"), _op("-", "u")), (_d("a"), _op("-", "a"))]
+    specs = [{"name": "g", "outputs": [output]}]
+    problem = _problem(_document(variables, equations, "Float32" if by_document else None))
+    with pytest.raises(PrecisionError, match="index expression") as error:
+        esa.compile_kernels(problem, specs)
+    assert error.value.code == "float32_unsupported"
+    # The same kernel of a binary64 document counts exactly.
+    esa.compile_kernels(_problem(_without_binary32(_document(variables, equations, None))), specs)
 
 
 # --------------------------------------------------------------------------- #

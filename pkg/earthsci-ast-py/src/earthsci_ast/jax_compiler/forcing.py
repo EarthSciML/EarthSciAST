@@ -17,6 +17,7 @@ import numpy as np
 
 from ..array_program.nodes import ArrayProgram, ForcingSlot
 from ..errors import SimulationError
+from ..precision import refuse_inexact_key
 
 if TYPE_CHECKING:
     import jax
@@ -58,13 +59,20 @@ def _on_device(slot: ForcingSlot, buffer: Any) -> jax.Array:
     import jax
 
     if not isinstance(buffer, jax.Array) or buffer.dtype != slot.element_type:
-        buffer = np.array(buffer, dtype=slot.element_type)
+        buffer = _in_slot_type(buffer, slot).copy()
     if buffer.shape != (prod(slot.shape),):
         raise SimulationError(
             f"the forcing buffer of '{slot.name}' is flat with {prod(slot.shape)} elements, and "
             f"is given with the shape {buffer.shape}"
         )
     return jax.device_put(buffer)
+
+
+def _in_slot_type(values: Any, slot: ForcingSlot) -> np.ndarray:
+    """``values`` in the type of ``slot``. Refuses those of a key that would change."""
+    if slot.exact:
+        refuse_inexact_key(slot.name, values)
+    return np.asarray(values, dtype=slot.element_type)
 
 
 def replace_forcing(forcing: ForcingSet, slot: int, buffer: Any) -> ForcingSet:
@@ -82,7 +90,7 @@ def replace_forcing(forcing: ForcingSet, slot: int, buffer: Any) -> ForcingSet:
 def forcing_from_sample(sample: Any, slot: ForcingSlot) -> np.ndarray:
     """The flat column-major buffer of ``slot``, a copy, from a provider's sample
     in the axis order of the slot's shape. A 0-d slot takes one value."""
-    array = np.asarray(sample, dtype=slot.element_type)
+    array = _in_slot_type(sample, slot)
     if array.shape != slot.shape and not (slot.shape == () and array.size == 1):
         raise SimulationError(
             f"the input '{slot.name}' has the shape {slot.shape} and is given a sample of the "

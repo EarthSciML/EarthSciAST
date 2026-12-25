@@ -25,7 +25,7 @@ from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_free_names, map_children
 from ..parse import _parse_expression
 from ..power_lowering import lower_powers
-from ..precision import PrecisionRules, read_by_derived_sets
+from ..precision import PrecisionRules, check_subscripts, read_by_derived_sets
 from ..simplification import simplify_expressions
 from ..simulation_array import _resolve_index_set_shape
 from ..strip import StrippedConstructs, _declared_sets, _expr_sets, stripped
@@ -154,6 +154,10 @@ def compile_kernels(prob: Any, specs: Any) -> KernelSet:
             else:
                 outputs = _Outputs(spec, prepared, constructs, rhs.state_layout, passes)
                 labels, expressions = outputs.resolve()
+                declared = {"float32": "Float32", "float64": "Float64"}
+                check_subscripts(
+                    prepared.flat, [(e.value, declared[e.element_type]) for e in expressions]
+                )
                 program = lower_kernel(prepared, expressions, inputs, constants)
         kernels[spec.name] = Kernel(program, source, labels)
     return KernelSet(kernels, rhs, blocks_of(prepared, z, "public"))

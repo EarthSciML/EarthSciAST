@@ -272,6 +272,19 @@ def check_precisions(flat: FlattenedSystem) -> None:
     _refuse_binary32_producers(flat, rules)
 
 
+def check_subscripts(flat: FlattenedSystem, expressions: Iterable[tuple[Expr, str]]) -> None:
+    """Refuse one of ``expressions``, which are not equations of ``flat``, that has a
+    subscript binary32 cannot count to. Each is given with the element type it has
+    when it reads nothing that has one."""
+    types = effective_element_types(flat)
+    if not types:
+        return
+    rules = PrecisionRules(types)
+    subscripts = _SubscriptRanges(rules, _extents(flat))
+    for expression, element_type in expressions:
+        subscripts.check(expression, rules.of(expression) or element_type)
+
+
 def _definitions(flat: FlattenedSystem) -> Iterator[tuple[str | None, list[Expr]]]:
     """The variable each equation defines, where it is one, and its expressions:
     the right-hand side last."""

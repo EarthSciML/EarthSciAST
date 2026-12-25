@@ -593,6 +593,7 @@ def prepare_system(
             factor_scope,
             loader_arrays,
             const_array_boundaries,
+            element_types,
         )
         if static_cache is not None:
             static_cache["derived_extents"] = derived_extents
