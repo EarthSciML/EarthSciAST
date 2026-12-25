@@ -2,6 +2,7 @@
   "category": "canonical",
   "version": "1.0",
   "description": "Cross-binding canonical-form fixtures per discretization RFC §5.4. Each fixture's `expected` field is the byte-exact canonical JSON each binding's canonical_json() must produce.",
+  "reference_binding": "lean",
   "fixtures": [
     {"id": "integer_literals",  "path": "integer_literals.json",  "tags": ["integer", "ordering"]},
     {"id": "float_subnormal",   "path": "float_subnormal.json",   "tags": ["float", "subnormal", "signed_zero", "ordering"]},

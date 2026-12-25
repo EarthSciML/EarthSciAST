@@ -24,13 +24,13 @@ Subcommands:
               registered verified checker.
   notation    The operator list of the document notation table
               (formal/Esm/Document/Notation.lean) is the operator set of spec §4.2.
-  fixtures    The document source format golden set
-              (tests/conformance/document_format/) is what the built `esm-lean`
-              prints and parses now: a printer or parser change that moves a
-              pinned spelling fails here until the fixtures are regenerated
-              (scripts/gen-document-format-fixtures.py); and `esm-lean canon`
-              gives the bindings' canonicalize_document golden set
-              (tests/conformance/canonical_document/). Needs `lake build`.
+  fixtures    Every expected output the model owns is what the built `esm-lean`
+              computes now: the document source formats, the canonical form and
+              number spelling, the determinism goldens, the closed-function
+              scenarios and the inline-test goldens whose reference is Lean
+              (OWNED_TIERS). A model change that moves one fails here until the
+              tier is regenerated, and a changed value needs the user's
+              agreement (formal/README.md). Needs `lake build`.
   all         All of the above, with `--lean`.
 
 Exit status is 0 only if every requested check passes.
@@ -39,9 +39,11 @@ Exit status is 0 only if every requested check passes.
 import argparse
 import bisect
 import json
+import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -548,21 +550,57 @@ def check_notation(args):
     return report.done("notation")
 
 
-FIXTURE_GENERATOR = ROOT / "scripts" / "gen-document-format-fixtures.py"
+SCRIPTS = ROOT / "scripts"
+ESM_LEAN = FORMAL / ".lake" / "build" / "bin" / "esm-lean"
+INLINE_RUNNER = SCRIPTS / "run-inline-tests-conformance.py"
+# Tier -> the command that recomputes its expected outputs with `esm-lean` and
+# exits nonzero when a committed one differs.
+OWNED_TIERS = {
+    "document formats, canonical documents": (
+        SCRIPTS / "gen-document-format-fixtures.py",
+        "--check",
+    ),
+    "canonical expressions": (SCRIPTS / "run-canonical-lean.py",),
+    "determinism": (SCRIPTS / "run-determinism-conformance.py", "--bindings", "lean"),
+    "closed functions": (SCRIPTS / "run-closed-functions-lean.py", "--no-build"),
+    **{
+        tier: (
+            INLINE_RUNNER,
+            "--manifest",
+            ROOT / "tests" / "conformance" / tier / "manifest.json",
+            *("--bindings", "lean", "--compiler", "interpreter"),
+        )
+        for tier in (
+            "interp_templates",
+            "datetime_templates",
+            "relational_templates",
+            "geometry_templates",
+        )
+    },
+}
 
 
 def check_fixtures(args):
-    """The document-format fixtures match the Lean printer and parser, by regenerating
-    them in memory from the built `esm-lean` and comparing with the committed files."""
+    """The expected outputs the model owns match what the built `esm-lean` computes."""
     report = Report()
-    proc = subprocess.run(
-        [sys.executable, str(FIXTURE_GENERATOR), "--check"], capture_output=True, text=True
-    )
-    out = (proc.stdout + proc.stderr).strip()
-    if proc.returncode != 0:
-        report.error("the document-format fixtures do not match esm-lean:\n" + out)
-    elif out:
-        print(out)
+    env = {
+        **os.environ,
+        "EARTHSCI_DETERMINISM_ADAPTER_LEAN": f"{ESM_LEAN} determinism",
+        "EARTHSCI_INLINE_TESTS_ADAPTER_LEAN": f"{sys.executable} {SCRIPTS / 'run-lean-inline-tests.py'}",
+    }
+
+    def recompute(command):
+        return subprocess.run(
+            [sys.executable, *map(str, command)], capture_output=True, text=True, env=env, cwd=ROOT
+        )
+
+    with ThreadPoolExecutor() as pool:
+        for tier, proc in zip(OWNED_TIERS, pool.map(recompute, OWNED_TIERS.values()), strict=True):
+            out = (proc.stdout + proc.stderr).strip()
+            if proc.returncode:
+                report.error(f"{tier}: the committed outputs are not what esm-lean gives:\n{out}")
+            else:
+                print(f"{tier}: {out.splitlines()[-1] if len(OWNED_TIERS[tier]) < 4 else 'OK'}")
     return report.done("fixtures")
 
 

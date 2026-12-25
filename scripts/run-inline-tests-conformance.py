@@ -13,11 +13,12 @@ then gates two things that are not the same thing:
     oracle here, and it is outside every binding; checking it here rather than
     taking `passed` on trust is what keeps a binding with a broken predicate
     from vouching for its own number.
-  * **the reference actual** — `actual` against `golden/<id>.json`, the Julia
-    `interpreter`'s number for the same assertion. The interpreter shares no
-    code with the compiled or vectorized tiers it gates, so a compiled path that
-    reproduces it has been checked against something it does not share code
-    with.
+  * **the reference actual** — `actual` against `golden/<id>.json`, the
+    reference `interpreter`'s number for the same assertion: Julia's, or the
+    Lean model's where the manifest (or the fixture) names `lean`. Neither
+    shares code with the compiled or vectorized tiers it gates, so a compiled
+    path that reproduces it has been checked against something it does not share
+    code with.
 
 Gating both is the point. An assertion whose band is loose enough to admit two
 different answers passes for both bindings and still reports the disagreement,
@@ -47,11 +48,11 @@ Three modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
     harness REJECTS a value moved off its band, a missing assertion, an error,
     and a refusal from a binding the fixture's `required` map names — while
     REPORTING an unrequired refusal as a named exclusion. The always-on guard.
-  * ``--write-golden --bindings julia --compiler interpreter`` — mint
-    ``golden/<id>.json``. It refuses to mint from any other binding or compiler:
-    the reference is a decision of record, not a flag. It also refuses — and
-    writes nothing — if any reference assertion failed or has a ``null`` or
-    non-finite ``actual``.
+  * ``--write-golden --bindings julia|lean --compiler interpreter`` — mint
+    ``golden/<id>.json`` of the fixtures whose reference is that binding. Which
+    one that is is a decision of record in the manifest, not a flag. It refuses
+    — and writes nothing — if any reference assertion failed or has a ``null``
+    or non-finite ``actual``.
   * producers (``--bindings julia,rust,python --compiler native``) — dispatch
     each binding's adapter once and gate every fixture.
 
@@ -63,7 +64,8 @@ the run; configured, it is gated exactly like a REQUIRED binding (an adapter
 that crashes, times out or answers ``unavailable`` fails the run), and its
 per-fixture refusals are ledgered under ``named_exclusions`` like any other. A
 manifest cannot list it in ``bindings_required`` or in a fixture's ``required``
-ledger, and it never mints a golden. The Lean interpreter can cover part of a
+ledger. Where it is the reference, it is held to its own golden bit for bit
+(``scripts/formal-audit.py fixtures`` runs that check). The Lean interpreter can cover part of a
 fixture via ``lean_assertion_exclusions``, a variable-to-reason map in which a
 bare array name covers all its elements. The report
 names the excluded assertions and every other assertion must have a result.
@@ -125,11 +127,12 @@ from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap abo
 DEFAULT_MANIFEST = REPO_ROOT / "tests" / "conformance" / "broadcast_alignment" / "manifest.json"
 DEFAULT_OUTPUT = REPO_ROOT / "conformance-results" / "inline_tests" / "report.json"
 
-# The reference this tier family mints its goldens from. A decision of record
-# (the plan's ruling, CONFORMANCE_SPEC §5.45.2), not a runtime choice: the
-# `interpreter` is complete over the evaluable core (esm-libraries-spec §2.5.10)
-# and shares no code with the compiled or vectorized tiers it gates.
-REFERENCE_BINDING = "julia"
+# The references a tier may mint its goldens from (CONFORMANCE_SPEC §5.45.2): the
+# manifest names one in `reference_binding`, and a fixture may name the other for
+# itself. The `interpreter` is complete over the evaluable core
+# (esm-libraries-spec §2.5.10) and shares no code with the compiled or vectorized
+# tiers it gates.
+REFERENCE_BINDINGS = ("julia", "lean")
 REFERENCE_COMPILER = "interpreter"
 
 # API_SPEC §5.8's closed compiler vocabulary. A value outside it is a typo, and
@@ -206,9 +209,10 @@ def load_manifest(path: Path) -> dict:
     for key in ("category", "version", "description"):
         if not isinstance(manifest.get(key), str):
             raise ManifestError(f"{path}: {key} must be a string")
-    if manifest.get("reference_binding") != REFERENCE_BINDING:
+    if manifest.get("reference_binding") not in REFERENCE_BINDINGS:
         raise ManifestError(
-            f"{path}: reference_binding must be {REFERENCE_BINDING!r} (CONFORMANCE_SPEC §5.45.2)"
+            f"{path}: reference_binding must be one of {REFERENCE_BINDINGS} "
+            f"(CONFORMANCE_SPEC §5.45.2)"
         )
     if manifest.get("reference_compiler") != REFERENCE_COMPILER:
         raise ManifestError(
@@ -248,6 +252,12 @@ def load_manifest(path: Path) -> dict:
         for key in ("path", "model"):
             if not isinstance(fx.get(key), str) or not fx[key]:
                 raise ManifestError(f"{path}: fixtures[{fid}].{key} must be a non-empty string")
+        if fx.setdefault("reference_binding", manifest["reference_binding"]) not in (
+            REFERENCE_BINDINGS
+        ):
+            raise ManifestError(
+                f"{path}: fixtures[{fid}].reference_binding must be one of {REFERENCE_BINDINGS}"
+            )
         _validate_golden_field(path, fid, fx)
         _validate_ledgers(path, fid, fx, required)
         _validate_property_exclusions(path, fid, fx)
@@ -264,8 +274,8 @@ def load_manifest(path: Path) -> dict:
 
 def _validate_golden_field(path: Path, fid: str, fx: dict) -> None:
     """`golden` names the committed reference file, or is `null` for the ONE
-    case the reference cannot produce: a fixture the Julia `interpreter` itself
-    REFUSES.
+    case the reference cannot produce: a fixture the reference `interpreter`
+    itself REFUSES.
 
     Such a fixture is not ungated — its assertions are still gated against the
     DOCUMENT's own `expected`, which is an oracle outside every binding — but it
@@ -324,10 +334,12 @@ def _validate_golden_field(path: Path, fid: str, fx: dict) -> None:
             f"{path}: fixtures[{fid}] has no golden and no golden_absent_reason. "
             f"A missing reference is a statement, and it has to be written down."
         )
-    if not any(ex.get("binding") == REFERENCE_BINDING for ex in (fx.get("named_exclusions") or [])):
+    if not any(
+        ex.get("binding") == fx["reference_binding"] for ex in (fx.get("named_exclusions") or [])
+    ):
         raise ManifestError(
             f"{path}: fixtures[{fid}] has no golden, but nothing records the "
-            f"{REFERENCE_BINDING} reference refusing it. The only reason a fixture may "
+            f"{fx['reference_binding']} reference refusing it. The only reason a fixture may "
             f"carry no golden is that the reference cannot produce one."
         )
 
@@ -672,7 +684,7 @@ def compare_fixture(
     """Gate one fixture's answer from one binding under one compiler.
 
     `golden` is `None` for the one case the reference cannot produce — a
-    fixture the Julia `interpreter` itself refuses. The authored expectation is
+    fixture the reference `interpreter` itself refuses. The authored expectation is
     then the whole gate, which is still an oracle outside every binding; what is
     missing is the cross-compiler drift check, and the manifest says so in
     `golden_absent_reason`."""
@@ -850,10 +862,18 @@ def compare_fixture(
                 f"not a finite number — the golden is malformed; re-mint it"
             )
             continue
-        if not within(actual, reference, rtol, atol):
+        # The Lean model computes its own goldens in exact or once-rounded
+        # arithmetic, so it reproduces them bit for bit, the sign of a zero too.
+        owner = fx["reference_binding"]
+        same = (
+            actual.hex() == reference.hex()
+            if binding == owner == "lean"
+            else within(actual, reference, rtol, atol)
+        )
+        if not same:
             problems.append(
                 f"{label}: actual {actual!r} is outside the band around the "
-                f"{REFERENCE_BINDING} {REFERENCE_COMPILER} golden {reference!r}"
+                f"{owner} {REFERENCE_COMPILER} golden {reference!r}"
             )
             continue
         checked += 1
@@ -1178,7 +1198,7 @@ def run_suite(
         if not gp.is_file():
             _eprint(
                 f"error: fixture {fx['id']} has no committed golden at {gp}. Mint it with "
-                f"--write-golden --bindings {REFERENCE_BINDING} --compiler {REFERENCE_COMPILER}."
+                f"--write-golden --bindings {fx['reference_binding']} --compiler {REFERENCE_COMPILER}."
             )
             return 2
         with gp.open() as f:
@@ -1437,28 +1457,31 @@ def print_report(report: dict) -> None:
 def write_golden_mode(args: Any) -> int | None:
     if not args.write_golden:
         return None
-    bindings = [b.strip() for b in args.bindings.split(",") if b.strip()]
-    if bindings != [REFERENCE_BINDING] or args.compiler != REFERENCE_COMPILER:
-        _eprint(
-            f"error: goldens are minted from the {REFERENCE_BINDING} {REFERENCE_COMPILER} "
-            f"and from nothing else (CONFORMANCE_SPEC §5.45.2). "
-            f"Pass --bindings {REFERENCE_BINDING} --compiler {REFERENCE_COMPILER}."
-        )
-        return 2
     try:
         manifest = load_manifest(args.manifest)
     except ManifestError as e:
         _eprint(f"manifest error: {e}")
         return 2
-    harness = InlineTestsHarness(REFERENCE_COMPILER)
-    argv = harness.discover(REFERENCE_BINDING)
-    if argv is None:
+    bindings = [b.strip() for b in args.bindings.split(",") if b.strip()]
+    owned = [fx for fx in manifest["fixtures"] if bindings == [fx["reference_binding"]]]
+    if not owned or args.compiler != REFERENCE_COMPILER:
+        owners = sorted({fx["reference_binding"] for fx in manifest["fixtures"]})
         _eprint(
-            f"error: no {REFERENCE_BINDING} adapter registered; set "
-            f"$EARTHSCI_INLINE_TESTS_ADAPTER_{REFERENCE_BINDING.upper()}"
+            f"error: these goldens are minted from the {' or '.join(owners)} "
+            f"{REFERENCE_COMPILER} and from nothing else (CONFORMANCE_SPEC §5.45.2). "
+            f"Pass --bindings {owners[0]} --compiler {REFERENCE_COMPILER}."
         )
         return 2
-    payload = harness.run(REFERENCE_BINDING, argv, args.manifest, args.timeout)
+    [reference] = bindings
+    harness = InlineTestsHarness(REFERENCE_COMPILER)
+    argv = harness.discover(reference)
+    if argv is None:
+        _eprint(
+            f"error: no {reference} adapter registered; set "
+            f"$EARTHSCI_INLINE_TESTS_ADAPTER_{reference.upper()}"
+        )
+        return 2
+    payload = harness.run(reference, argv, args.manifest, args.timeout)
     if payload.get("adapter_status") != "ok":
         _eprint(f"error: reference adapter did not run: {payload.get('error')}")
         if payload.get("stderr"):
@@ -1469,7 +1492,7 @@ def write_golden_mode(args: Any) -> int | None:
     # were rather than half-replaced.
     minted: list[tuple[dict, dict]] = []
     problems: list[str] = []
-    for fx in manifest["fixtures"]:
+    for fx in owned:
         if not has_golden(fx):
             # The manifest already says the reference cannot produce this one,
             # and the self-test checked that a named exclusion backs the claim
@@ -1503,7 +1526,7 @@ def write_golden_mode(args: Any) -> int | None:
             json.dump(golden, f, indent=2)
             f.write("\n")
         print(f"minted {gp}")
-    print(f"{len(minted)} golden(s) written from {REFERENCE_BINDING} {REFERENCE_COMPILER}")
+    print(f"{len(minted)} golden(s) written from {reference} {REFERENCE_COMPILER}")
     return 0
 
 
@@ -1550,7 +1573,7 @@ def mint_golden(fx: dict, entry: Any) -> tuple[dict | None, list[str]]:
         return None, problems
     return {
         "fixture": fid,
-        "reference_binding": REFERENCE_BINDING,
+        "reference_binding": fx["reference_binding"],
         "reference_compiler": REFERENCE_COMPILER,
         "assertions": sorted(rows, key=_key),
     }, []
@@ -1635,7 +1658,7 @@ def self_test(manifest_path: Path) -> int:
                 )
                 continue
             print(
-                f"self-test OK   [{fid}/no-golden]: the {REFERENCE_BINDING} "
+                f"self-test OK   [{fid}/no-golden]: the {fx['reference_binding']} "
                 f"{REFERENCE_COMPILER} refuses this fixture, so the document's own "
                 f"expectation is the whole gate — {fx['golden_absent_reason']}"
             )
@@ -1651,10 +1674,10 @@ def self_test(manifest_path: Path) -> int:
             check(False, f"{fid}/golden-shape", str(e))
             continue
         check(
-            golden.get("reference_binding") == REFERENCE_BINDING
+            golden.get("reference_binding") == fx["reference_binding"]
             and golden.get("reference_compiler") == REFERENCE_COMPILER,
             f"{fid}/golden-provenance",
-            f"golden was not minted from the {REFERENCE_BINDING} {REFERENCE_COMPILER}",
+            f"golden was not minted from the {fx['reference_binding']} {REFERENCE_COMPILER}",
         )
         try:
             authored = authored_assertions(manifest_path, fx)
@@ -2236,8 +2259,9 @@ def _optional_participant_controls(
     atol: float,
 ) -> None:
     """The optional `lean` participant: unconfigured it is a green, named
-    exclusion; configured and wrong it fails like any binding; and it can
-    neither be required by a manifest nor mint a golden."""
+    exclusion; configured and wrong it fails like any binding; it cannot be
+    required by a manifest, and it mints only the goldens it is the reference
+    for."""
     for ok, label, detail in optional_participant_controls("inline-tests"):
         check(ok, label, detail)
     fixtures = [fx]
@@ -2313,15 +2337,49 @@ def _optional_participant_controls(
             "Lean omitted an assertion in its coverage",
         )
 
+    # A golden is minted only from the binding its fixture names as reference,
+    # and Lean is held to its own golden exactly.
     import argparse
     import contextlib
     import io
 
-    with contextlib.redirect_stderr(io.StringIO()):
-        rc = write_golden_mode(
-            argparse.Namespace(write_golden=True, bindings="lean", compiler=REFERENCE_COMPILER)
+    for owner, other in (("julia", "lean"), ("lean", "julia")):
+        variant = copy.deepcopy(manifest)
+        for f in variant["fixtures"]:
+            f["reference_binding"] = owner
+        with tempfile.TemporaryDirectory(prefix="inline-tests-mint-") as d:
+            mp = Path(d) / "manifest.json"
+            mp.write_text(json.dumps(variant))
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = write_golden_mode(
+                    argparse.Namespace(
+                        write_golden=True, manifest=mp, bindings=other, compiler=REFERENCE_COMPILER
+                    )
+                )
+        check(
+            rc == 2,
+            f"control/mint/{other}-refused-where-{owner}-owns",
+            f"--write-golden from {other} exited {rc}",
         )
-    check(rc == 2, "optional/lean-cannot-mint-goldens", f"--write-golden from lean exited {rc}")
+    lean_owned = {**fx, "reference_binding": "lean", "lean_assertion_exclusions": {}}
+    moved = _stub_entry(authored, golden)
+    first = moved["assertions"][0]
+    first["actual"] = math.nextafter(_num(first["actual"]), math.inf)
+    r = compare_fixture(
+        lean_owned,
+        moved,
+        golden,
+        [{**a, "atol": math.inf} for a in authored],
+        1.0,
+        1.0,
+        "lean",
+        "interpreter",
+    )
+    check(
+        r["status"] == "fail",
+        "control/lean-reproduces-its-golden-exactly",
+        f"Lean's answer one unit in the last place off its own golden was accepted: {r}",
+    )
 
     def rejected(variant: dict) -> bool:
         with tempfile.TemporaryDirectory(prefix="inline-tests-optional-") as d:
@@ -2518,8 +2576,8 @@ def parse_args(argv: list[str]) -> Any:
         "--write-golden",
         action="store_true",
         help=(
-            f"Mint golden/<id>.json from the {REFERENCE_BINDING} {REFERENCE_COMPILER}. "
-            f"Refused from any other binding or compiler."
+            f"Mint golden/<id>.json of the fixtures whose reference is the named binding "
+            f"({' or '.join(REFERENCE_BINDINGS)}), from its {REFERENCE_COMPILER}."
         ),
     )
     return p.parse_args(argv)

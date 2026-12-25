@@ -21,6 +21,16 @@ Each fixture is a JSON document with:
   `zero_elim`, `ordering`, `nonleaf`, `signed_zero`, `fail_closed`,
   `supported`, ...).
 
+## The expected values are Lean's
+
+`expected` and `expect_error` are what the executable Lean model of the
+canonicalizer answers for `input` (`reference_binding: "lean"` in the manifest;
+`formal/Esm/Expr/Canonical/`). The formal workflow runs `scripts/formal-audit.py
+fixtures`, which fails when a committed value differs. To regenerate them,
+printing every value that changes, run `python3 scripts/run-canonical-lean.py
+--write` after `(cd formal && lake build)`. A new fixture states `"expected":
+null`, or an empty `expect_error`, and is filled the same way.
+
 Bindings load each fixture, parse `input` per their wire form, and branch on
 which output field the fixture carries:
 

@@ -25,8 +25,13 @@ them:
 Each scenario is one algebraic unknown `r_<scenario>` defined by an
 `apply_expression_template` call on a parameter `t_<scenario>` (units `s`) whose
 default is the scenario's instant. The model's `tolerance` is `{abs: 0, rel: 0}`,
-so each assertion passes only on the exact value of `expected.json`. The golden
-is the Julia interpreter's.
+so each assertion passes only on the exact value of `expected.json`.
+
+The goldens, and the values of `expected.json`, are computed by the executable
+Lean model of the specification (`reference_binding: "lean"`). The formal
+workflow runs `scripts/formal-audit.py fixtures`, which fails when Lean does not
+reproduce one bit for bit; `formal/README.md` ("Expected outputs Lean owns")
+says how to regenerate them.
 
 ## What is not here
 

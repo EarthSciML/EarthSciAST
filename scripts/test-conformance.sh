@@ -437,13 +437,10 @@ generate_report() {
 # re-serializes each expression, and the runner diffs the outputs. Writes
 # a per-fixture divergence report alongside the per-language conformance
 # outputs so reviewers can see which expression shapes cause divergence.
-# Sanity-check the cross-binding determinism harness (ess-my4.5). Until the M2
-# join impls and M3 relational engine land per-binding producers, the harness
-# asserts the §5.5 determinism contract against an embedded reference
-# implementation and the static golden example
-# (tests/conformance/determinism/manifest.json): byte-identity to the golden,
-# adversarial-variant collapse, rank base-pin round-trip, and negative controls.
-# When producers exist, the same golden is asserted byte-for-byte across bindings.
+# Sanity-check the cross-binding determinism harness: the committed goldens
+# (tests/conformance/determinism/manifest.json) are coherent, the rank base-pin
+# round-trips, and the negative controls hold. The formal workflow checks the
+# goldens against the Lean model that owns them.
 run_determinism_conformance_self_test() {
     log "Running determinism-conformance harness self-test..."
     if python3 "$SCRIPT_DIR/run-determinism-conformance.py" --self-test; then
