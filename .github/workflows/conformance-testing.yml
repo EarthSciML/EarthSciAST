@@ -589,8 +589,8 @@ jobs:
         run: ruff format --check --diff src tests ../../scripts
 
   # The Python package's `jax` compiler, which needs the optional `jax` extra:
-  # its tests, and its conformance legs (CONFORMANCE_SPEC.md §5.38, §5.44 and
-  # §5.45). `python-tests` installs without the extra, so there the same tests
+  # its tests, and its conformance legs (CONFORMANCE_SPEC.md §5.38, §5.44, §5.45
+  # and the suites of the program surface). `python-tests` installs without the extra, so there the same tests
   # skip. No XLA flag is set: the tolerances are for the program a user gets.
   python-jax:
     runs-on: ubuntu-latest
@@ -638,7 +638,7 @@ jobs:
 
       - name: Run the jax compiler's tests
         working-directory: pkg/earthsci-ast-py
-        run: pytest tests/test_jax_*.py tests/test_array_program_*.py tests/test_compiled_rhs_adapter.py -v --durations=30
+        run: pytest tests/test_jax_*.py tests/test_array_program_*.py tests/test_shared_expressions.py tests/test_compiled_rhs_adapter.py -v --durations=30
 
       # `!cancelled()` so a red test above still reports the conformance legs.
       - name: Run the jax conformance legs
