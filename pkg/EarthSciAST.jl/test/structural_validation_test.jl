@@ -168,6 +168,17 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             code, text = refused(EsmFile("2.6.0", metadata; models = Dict("P" => parent), index_sets = sets))
             @test code == "equation_count_mismatch" && occursin("P.Sub.u (whole)", text)
 
+            # `Other.x` is an array only by the pointwise lift. Merged before the
+            # lift, one of its two writes would be dropped and the other accepted.
+            # The coupling entry keeps `Mini`, without an unknown, from validate's count.
+            p() = ModelVariable(ParameterVariable, default = 1.0)
+            other = Model(Dict("x" => u(), "a" => a, "p" => p()), [Equation(d("x"), VarExpr("a"))])
+            mini = Model(Dict("q" => p()), [Equation(d("Other.x"), VarExpr("Other.a"))])
+            models = OrderedDict("Mini" => mini, "Other" => other)
+            coupling = [CouplingVariableMap("Other.p", "Mini.q", "param_to_var")]
+            code, text = refused(EsmFile("2.6.0", metadata; models, index_sets = sets, coupling))
+            @test code == "equation_count_mismatch" && occursin("element Other.x[1] twice", text)
+
             # One more unknown in `Mini`, which has its own equation for `x`.
             mini = Model(
                 Dict("x" => u(), "y" => u()),
