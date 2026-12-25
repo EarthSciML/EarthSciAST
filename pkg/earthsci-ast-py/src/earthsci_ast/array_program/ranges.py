@@ -13,7 +13,6 @@ from ..index_ranges import expand_range
 from ..simulation_array import _resolve_index_set_shape
 from .expressions import Lowering
 from .nodes import Affine, AxisPosition
-from .scope import Scope
 
 
 @dataclass(frozen=True)
@@ -90,14 +89,8 @@ def resolve_range(lowering: Lowering, spec: Any) -> IndexRange:
 
 
 def longest_row(lowering: Lowering, ragged: RaggedRange) -> int:
-    """The greatest length of a ragged range, which must be build-time data."""
-    entry = lowering.names.resolve(ragged.offsets)
-    name = ragged.offsets if entry is None else entry.name
-    definition = lowering.names.definitions.get(name)
-    if entry is not None and entry.kind == "array":
-        lengths = lowering.prepared.input_arrays[name]
-    elif isinstance(definition, ExprNode) and definition.op == "const":
-        lengths = np.asarray(definition.value, dtype=float)
-    else:
-        lengths = lowering.constant_value(name, Scope())
+    """The greatest length of a ragged range, which must be known now."""
+    from .constants import constant_variable
+
+    lengths = constant_variable(lowering, ragged.offsets)
     return max(0, round(float(np.max(lengths, initial=0.0))))
