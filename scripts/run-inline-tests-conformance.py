@@ -180,9 +180,9 @@ JAX_EXCLUSIONS = "jax_assertion_exclusions"
 # `required` map names). A binding joins an entry when its adapter reports
 # `builds`; one that is absent is named in the report as not gated.
 PROPERTIES: dict[str, dict[str, tuple[str, ...] | None]] = {
-    "whole_model_rhs": {"julia": None},
-    "rhs_agreement": {"julia": None},
-    "rhs_zero_allocation": {"julia": ("native",)},
+    "whole_model_rhs": {"julia": None, "rust": None, "python": None},
+    "rhs_agreement": {"julia": None, "rust": None, "python": None},
+    "rhs_zero_allocation": {"julia": ("native",), "rust": ("native",)},
 }
 
 # How a report counts each property's records; `ok_no_state` is the part of `ok`
@@ -1947,7 +1947,9 @@ def self_test(manifest_path: Path) -> int:
     _jax_controls(check, fx, named, refusal)
     _availability_controls(check, manifest, fx, golden, authored, good, rtol, atol)
     _optional_participant_controls(check, manifest, fx, golden, authored, rtol, atol)
-    _property_controls(check, fx, authored)
+    _output_identity_controls(check)
+    for binding in dict.fromkeys(b for gated in PROPERTIES.values() for b in gated):
+        _property_controls(check, fx, authored, binding)
 
     if failures:
         print(f"\nself-test: {len(failures)} FAILURE(S)")
@@ -2222,10 +2224,25 @@ def _golden_controls(
     check(minted is None and why, "control/mint/refusal-refused", "a refusal minted a golden")
 
 
-def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
-    """The build properties of §5.45.6 on synthetic `builds` rows: what holds,
-    what must fail, and that nothing is skipped without a named exclusion."""
-    fx = {**fx, "required": {"julia": ["interpreter", "native"], "rust": ["native"]}}
+def _output_identity_controls(check: Any) -> None:
+    """An output is graded only as the binding and compiler it names."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "native.json"
+        path.write_text(json.dumps({"binding": "julia", "compiler": "native", "fixtures": {}}))
+        for binding, compiler in (("julia", "interpreter"), ("rust", "native")):
+            report = InlineTestsHarness(compiler).read_output(binding, path, None, None)
+            check(
+                report["adapter_status"] == "invalid_output",
+                f"control/reject-native-julia-as-{binding}-{compiler}",
+                str(report),
+            )
+
+
+def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str) -> None:
+    """The build properties of §5.45.6 on synthetic `builds` rows of one binding:
+    what holds, what must fail, and that nothing is skipped without a named
+    exclusion."""
+    fx = {**fx, "required": {binding: ["interpreter", "native"], "synthetic": ["native"]}}
     fx.pop("property_exclusions", None)
     tests = list(dict.fromkeys(a["test_id"] for a in authored))
 
@@ -2242,24 +2259,16 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
         return {"builds": rows}
 
     def grade(got: Any, ref: Any = None, f: dict = fx, compiler: str = "native") -> dict:
-        records = check_properties(f, got, ref or entry(), authored, "julia", compiler)
+        records = check_properties(f, got, ref or entry(), authored, binding, compiler)
         return {p: r["status"] for p, r in records.items()}
 
     def rhs(value: Any) -> dict:
         return {"rhs": {"M.a": value, "M.b": "Infinity", "M.c": "NaN"}}
 
-    ok = dict.fromkeys(PROPERTIES, "ok")
-    failed = dict.fromkeys(PROPERTIES, "fail")
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "native.json"
-        path.write_text(json.dumps({"binding": "julia", "compiler": "native", "fixtures": {}}))
-        for binding, compiler in (("julia", "interpreter"), ("rust", "native")):
-            report = InlineTestsHarness(compiler).read_output(binding, path, None, None)
-            check(
-                report["adapter_status"] == "invalid_output",
-                f"control/reject-native-julia-as-{binding}-{compiler}",
-                str(report),
-            )
+    gating = [p for p in PROPERTIES if property_covers(p, binding, "native")]
+    ok = dict.fromkeys(gating, "ok")
+    failed = dict.fromkeys(gating, "fail")
+    allocation_failed = {p: "fail" if p == "rhs_zero_allocation" else "ok" for p in gating}
 
     class CountedRhs(dict):
         reads = 0
@@ -2270,13 +2279,13 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
 
     cells = CountedRhs.fromkeys(["z", "y", "a", "b", "c"], 1.0)
     records = check_properties(
-        fx, entry(rhs=cells), entry(rhs={"d": 1.0}), authored, "julia", "native"
+        fx, entry(rhs=cells), entry(rhs={"d": 1.0}), authored, binding, "native"
     )
-    check(cells.reads == 1, "control/read-rhs-once", str(cells.reads))
+    check(cells.reads == 1, f"control/property/{binding}/read-rhs-once", str(cells.reads))
     problems = records["rhs_agreement"].get("problems", [])
     check(
         len(problems) == 1 and problems[0].endswith("['a', 'b', 'c', 'd']"),
-        "control/four-state-mismatches",
+        f"control/property/{binding}/four-state-mismatches",
         str(problems),
     )
 
@@ -2307,12 +2316,12 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
         (
             "allocating-call",
             grade(entry(allocated_bytes=16)),
-            {**ok, "rhs_zero_allocation": "fail"},
+            allocation_failed,
         ),
         (
             "unreported-allocation",
             grade(entry(allocated_bytes=None)),
-            {**ok, "rhs_zero_allocation": "fail"},
+            allocation_failed,
         ),
         ("non-number", grade(entry(**rhs(None))), failed),
         ("errored-build", grade(errored), failed),
@@ -2323,7 +2332,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
         (
             "refused-document-has-no-build",
             grade({"status": "refused", "code": "synthetic"}),
-            dict.fromkeys(PROPERTIES, "refused"),
+            dict.fromkeys(gating, "refused"),
         ),
         (
             "interpreter-is-the-reference",
@@ -2337,30 +2346,30 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
         ),
         (
             "agreement-needs-a-required-interpreter",
-            grade(entry(), errored, {**fx, "required": {"julia": ["native"]}}),
+            grade(entry(), errored, {**fx, "required": {binding: ["native"]}}),
             {**ok, "rhs_agreement": "not_required"},
         ),
     ]
     for label, got, want in cases:
-        check(got == want, f"control/property/{label}", f"graded {got}; want {want}")
+        check(got == want, f"control/property/{binding}/{label}", f"graded {got}; want {want}")
 
     entries = [
-        {"property": p, "binding": "julia", "compilers": ["native"], "reason": "synthetic"}
-        for p in PROPERTIES
+        {"property": p, "binding": binding, "compilers": ["native"], "reason": "synthetic"}
+        for p in gating
     ]
     excused = {**fx, "property_exclusions": entries}
-    clean = check_properties(excused, entry(), entry(), authored, "julia", "native")
+    clean = check_properties(excused, entry(), entry(), authored, binding, "native")
     check(
-        grade(errored, f=excused) == dict.fromkeys(PROPERTIES, "excluded")
+        grade(errored, f=excused) == dict.fromkeys(gating, "excluded")
         and all(r["status"] == "ok" and "stale_exclusion" in r for r in clean.values()),
-        "control/property/named-exclusion",
+        f"control/property/{binding}/named-exclusion",
         "an excluded failure was not reported as an exclusion, or a stale entry not noted",
     )
     one = {**fx, "property_exclusions": entries[:1]}
     got = grade(errored, f=one)
     check(
         got == {**failed, entries[0]["property"]: "excluded"},
-        "control/property/exclusion-covers-one-property",
+        f"control/property/{binding}/exclusion-covers-one-property",
         f"excluding {entries[0]['property']} alone graded {got}",
     )
 
@@ -2378,14 +2387,14 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
         {"compilers": []},
         {"compilers": ["xla"]},
         {"compilers": ["native", "native"]},
-        {"binding": "rust"},
+        {"binding": "synthetic"},
         {"property": "rhs_agreement", "compilers": ["interpreter"]},
         {"property": "rhs_zero_allocation", "compilers": ["interpreter"]},
     ]
     accepted = [p for p in patches if not rejected(**p)]
     check(
         not accepted and not rejected(),
-        "control/property/malformed-exclusion-is-a-manifest-error",
+        f"control/property/{binding}/malformed-exclusion-is-a-manifest-error",
         f"accepted {accepted}; the well-formed entry rejected: {rejected()}",
     )
     # The gate itself: a failed property fails the binding, an excluded one does not.
@@ -2393,7 +2402,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
     for label, f in (("fails", fx), ("excluded", excused)):
         b_report = {"status": "ok", "fixtures": {fx["id"]: {"status": "ok"}}}
         used = gate_properties(
-            "julia",
+            binding,
             b_report,
             {"fixtures": {fx["id"]: errored}},
             {"fixtures": {fx["id"]: entry()}},
@@ -2404,8 +2413,8 @@ def _property_controls(check: Any, fx: dict, authored: list[dict]) -> None:
         )
         gates[label] = (b_report["status"], len(used))
     check(
-        gates == {"fails": ("fail", 0), "excluded": ("ok", len(PROPERTIES))},
-        "control/property/gate",
+        gates == {"fails": ("fail", 0), "excluded": ("ok", len(gating))},
+        f"control/property/{binding}/gate",
         f"gated as {gates}",
     )
 

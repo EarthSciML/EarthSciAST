@@ -803,6 +803,70 @@
    },
    "named_exclusions": [],
    "golden": "golden/ragged_column_join_key.json"
+  },
+  {
+   "id": "static_empty_output_axis",
+   "path": "fixtures/static_empty_output_axis.esm",
+   "model": "StaticEmptyOutputAxis",
+   "golden": "golden/static_empty_output_axis.json",
+   "tags": [
+    "static",
+    "faq",
+    "empty-range"
+   ],
+   "note": "An output axis over an empty inline range [5, 1] is an array of no elements (esm-spec §4.3.1), and reducing it gives the identity.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "captured_argument",
+   "path": "fixtures/captured_argument.esm",
+   "model": "CapturedArgument",
+   "golden": "golden/captured_argument.json",
+   "tags": [
+    "static",
+    "operators",
+    "faq",
+    "esm-spec-9.6.3"
+   ],
+   "note": "An operator argument that reads a symbol the operator's body binds is that symbol's value in the body (esm-spec §9.6.3 constraint 5).",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The Lean static assertion checker does not evaluate a model that declares operators."
+    }
+   ]
   }
  ]
 }

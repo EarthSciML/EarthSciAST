@@ -543,6 +543,337 @@
       "named_exclusions": []
     },
     {
+      "id": "definition_sides_by_position",
+      "path": "fixtures/definition_sides_by_position.esm",
+      "model": "DefinitionSidesByPosition",
+      "golden": "golden/definition_sides_by_position.json",
+      "tags": [
+        "state-free",
+        "indexed-lhs",
+        "positional",
+        "esm-spec-4.3",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free: an algebraic definition whose two `faq`s name or start their axes differently pairs them by position, or by index-set name.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [],
+      "lean_assertion_exclusions": {
+        "renamed[1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "renamed[2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "renamed[3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "renamed[4]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "renamed[5]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "swapped[1,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "swapped[1,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "swapped[1,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "swapped[2,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "swapped[2,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "swapped[2,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "by_name[1,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "by_name[1,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "by_name[1,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "by_name[2,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "by_name[2,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
+        "by_name[2,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error."
+      }
+    },
+    {
+      "id": "derivative_sides_by_position",
+      "path": "fixtures/derivative_sides_by_position.esm",
+      "model": "DerivativeSidesByPosition",
+      "golden": "golden/derivative_sides_by_position.json",
+      "tags": [
+        "indexed-lhs",
+        "derivative",
+        "positional",
+        "esm-spec-4.3",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. A derivative whose two `faq`s name or start their axes differently pairs them by position; the right-hand side's output symbol is never contracted.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "definition_short_array",
+      "path": "fixtures/definition_short_array.esm",
+      "model": "DefinitionShortArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A whole-array definition whose right-hand side is a faq over [3, 5], for a variable of five cells. Three elements do not align with five cells by position (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "derivative_short_array",
+      "path": "fixtures/derivative_short_array.esm",
+      "model": "DerivativeShortArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A whole-array derivative whose right-hand side is a faq over [3, 5], for a state of five cells (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4",
+        "derivative"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "operand_short_array",
+      "path": "fixtures/operand_short_array.esm",
+      "model": "OperandShortArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An anonymous operand of three elements under an elementwise operator, in a result of five cells (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_empty_array",
+      "path": "fixtures/definition_empty_array.esm",
+      "model": "DefinitionEmptyArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A whole-array definition by a faq over the empty range [5, 1], for a variable of five cells (esm-spec \u00a74.3.1, \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4",
+        "empty"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "derivative_sides_extents_differ",
+      "path": "fixtures/derivative_sides_extents_differ.esm",
+      "model": "DerivativeSidesExtentsDiffer",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The two sides of a derivative with an indexed left-hand side have extents 5 and 3 (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4",
+        "derivative",
+        "indexed-lhs"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_offset_first",
+      "path": "fixtures/split_definition_offset_first.esm",
+      "model": "SplitDefinitionOffsetFirst",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "Two indexed definitions over [3, 5] and [1, 2]. CONFORMANCE_SPEC \u00a75.36.2: a frame starting at 1 must have the declared extents."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_offset_last",
+      "path": "fixtures/split_definition_offset_last.esm",
+      "model": "SplitDefinitionOffsetLast",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "Two indexed definitions over [1, 2] and [3, 5]. CONFORMANCE_SPEC \u00a75.36.2: a frame starting at 1 must have the declared extents."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_interleaved",
+      "path": "fixtures/split_definition_interleaved.esm",
+      "model": "SplitDefinitionInterleaved",
+      "golden": null,
+      "expected_fault": {
+        "code": "unsupported_construct",
+        "reason": "Two indexed definitions over interleaved stepped ranges. The cover of a stepped left-hand side is not analysed (esm-spec \u00a74.9.4), so this is a construct the evaluators do not run, not a wrong equation count."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "stepped-range",
+        "esm-spec-4.9.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with unsupported_construct.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "reference_axes_permuted",
       "path": "fixtures/reference_axes_permuted.esm",
       "model": "ReferenceAxesPermuted",

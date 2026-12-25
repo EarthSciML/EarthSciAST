@@ -682,6 +682,40 @@
       }
     },
     {
+      "id": "19_recurrence_step_of_one",
+      "path": "fixtures/recurrence/19_recurrence_step_of_one.esm",
+      "model": "RecurrenceStepOfOne",
+      "golden": "golden/19_recurrence_step_of_one.json",
+      "tags": [
+        "faq",
+        "causal-self-reference",
+        "recurrence"
+      ],
+      "note": "01 with the axis spelled `[1, 1, 4]`. A three-integer range is start, step, stop (esm-spec \u00a74.3.1), and a step of 1 is the whole axis in order, so the document is the same recurrence and has the same values.",
+      "inspection": [
+        {
+          "var": "s",
+          "axis": "k",
+          "max_lag": 1,
+          "lag_proven": true
+        }
+      ],
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "valid_recurrence_causal_self_reference",
       "path": "valid/recurrence_causal_self_reference.esm",
       "model": "RecurrenceCausalSelfReference",
