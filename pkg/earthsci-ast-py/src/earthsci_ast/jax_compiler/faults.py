@@ -7,11 +7,19 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
-from ..array_program.nodes import ArrayProgram, ProgramError
+from ..array_program.nodes import MAX_CHECK_DETAILS, ArrayProgram, Check, Shape
+from ..array_program.targets import LaneTarget
+from ..errors import SimulationError
 
-#: How many subscripts a record holds.
-DETAIL_COUNT = 4
+
+class ProgramFaultError(SimulationError):
+    """A check of a compiled program that failed. ``code`` is the check's."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(f"{code}: {message}")
 
 
 class FaultRecord(NamedTuple):
@@ -27,30 +35,80 @@ class FaultRecord(NamedTuple):
     details: jax.Array
 
 
-def no_fault() -> FaultRecord:
+def _lanes(program: ArrayProgram) -> Shape:
+    """The leading axes of every field of a program's record."""
+    target = program.target
+    return (target.capacity,) if isinstance(target, LaneTarget) else ()
+
+
+def no_fault(lanes: Shape = ()) -> FaultRecord:
     """The record of an evaluation in which every check held."""
     return FaultRecord(
-        jnp.asarray(-1, jnp.int32),
-        jnp.asarray(0, jnp.int64),
-        jnp.zeros(DETAIL_COUNT, jnp.int64),
+        jnp.full(lanes, -1, jnp.int32),
+        jnp.zeros(lanes, jnp.int64),
+        jnp.zeros((*lanes, MAX_CHECK_DETAILS), jnp.int64),
     )
 
 
 def collect_faults(program: ArrayProgram, values: Sequence[jax.Array]) -> FaultRecord:
     """The record for the program's checks. ``values`` are those of its block."""
-    if program.checks:
-        raise ProgramError("no JAX code for the checks of a program")
-    return no_fault()
+    lanes = _lanes(program)
+    record = no_fault(lanes)
+    for index, check in enumerate(program.checks):
+        record = combine_faults(record, _check_record(index, check, values, lanes))
+    return record
+
+
+def _check_record(
+    index: int, check: Check, values: Sequence[jax.Array], lanes: Shape
+) -> FaultRecord:
+    """The record for one check."""
+    held = no_fault(lanes)
+    tripped = values[check.tripped]
+    if tripped.size == 0:
+        return held
+    shape = tripped.shape or lanes
+
+    def by_lane(value: jax.Array) -> jax.Array:
+        """One row of elements per lane, or one row."""
+        return jnp.reshape(jnp.broadcast_to(value, shape), (*lanes, -1))
+
+    tripped = by_lane(tripped)
+    # The first of the largest elements is the first that is true.
+    element = jnp.argmax(tripped, axis=-1).astype(jnp.int64)
+    details = held.details
+    for k, value in enumerate(check.details):
+        shown = jnp.take_along_axis(by_lane(values[value]), element[..., None], axis=-1)
+        details = details.at[..., k].set(shown[..., 0])
+    failed = FaultRecord(jnp.full(lanes, index, jnp.int32), element, details)
+    return _choose(jnp.any(tripped, axis=-1), failed, held)
+
+
+def _choose(condition: jax.Array, first: FaultRecord, second: FaultRecord) -> FaultRecord:
+    return FaultRecord(
+        jnp.where(condition, first.index, second.index),
+        jnp.where(condition, first.element, second.element),
+        jnp.where(condition[..., None], first.details, second.details),
+    )
 
 
 def combine_faults(first: FaultRecord, second: FaultRecord) -> FaultRecord:
     """The earlier of two records: ``first`` if it holds a fault, else
     ``second``. Traceable, and elementwise over lanes."""
-    raise ProgramError("fault records cannot be combined")
+    return _choose(first.index >= 0, first, second)
 
 
-def first_fault(program: ArrayProgram, record: FaultRecord) -> Exception | None:
-    """The exception a record stands for, or ``None``. Runs on the host."""
-    if int(record.index) < 0:
+def first_fault(program: ArrayProgram, record: FaultRecord) -> ProgramFaultError | None:
+    """The exception a record stands for, or ``None``. Runs on the host. Of a
+    record with a leading axis, this is the fault of the first lane that has one,
+    and the message names the lane, counted from zero."""
+    failed = np.asarray(record.index) >= 0
+    if not failed.any():
         return None
-    raise ProgramError("no message for a failed check")
+    lane = np.unravel_index(int(np.argmax(failed)), failed.shape)
+    check = program.checks[int(np.asarray(record.index)[lane])]
+    details = np.asarray(record.details)[lane].tolist()
+    where = f" (lane {', '.join(map(str, lane))})" if lane else ""
+    return ProgramFaultError(
+        check.code, f"{check.template.format(*details)} in {check.rule}{where}"
+    )

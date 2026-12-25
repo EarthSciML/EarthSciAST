@@ -47,6 +47,7 @@ from .nodes import (
     Unary,
     ValueId,
     ValueType,
+    WriteBlock,
     operands,
 )
 
@@ -249,6 +250,18 @@ def _outside_range(node: OutsideRange, type_of: TypeOf) -> ValueType:
     return ValueType(node.shape, "bool")
 
 
+def _write_block(node: WriteBlock, type_of: TypeOf) -> ValueType:
+    x, value = type_of(node.x), type_of(node.value)
+    fits = len(node.starts) == len(value.shape) == len(x.shape) and all(
+        n <= extent for n, extent in zip(value.shape, x.shape)
+    )
+    _require(fits, node, f"a block of shape {value.shape} does not fit in {x.shape}")
+    _require(value.element_type == x.element_type, node, "the block has another type")
+    for form in node.starts:
+        _check_affine(node, form, (), type_of)
+    return ValueType(x.shape, x.element_type)
+
+
 def _check_fold(
     node: Fold | Scan | ScatterFold, element_type: ElementType, seed: ValueType
 ) -> None:
@@ -327,6 +340,7 @@ _RULES: dict[type[Node], Callable[[Any, TypeOf], ValueType]] = {
     RoundSubscript: _round_subscript,
     Gather: _gather,
     OutsideRange: _outside_range,
+    WriteBlock: _write_block,
     Fold: _fold,
     Scan: _scan,
     ScatterFold: _scatter_fold,

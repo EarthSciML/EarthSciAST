@@ -330,6 +330,18 @@ class OutsideRange(Node):
     shape: Shape
 
 
+@dataclass(frozen=True)
+class WriteBlock(Node):
+    """``x`` with ``value`` written over the box of the same rank and of the shape
+    of ``value`` that starts at ``starts``, one position per axis of ``x``. The
+    positions read only rank 0 values, and the box lies inside ``x``. This is how
+    a loop body publishes a cell of an array it carries."""
+
+    x: Operand
+    value: Operand
+    starts: IndexForms
+
+
 # Folds, loops and calls
 
 FoldOp = Literal["add", "multiply", "minimum", "maximum", "or", "and"]
@@ -488,11 +500,22 @@ class Output:
     box: Box
 
 
+#: The most values one check can show.
+MAX_CHECK_DETAILS = 4
+
+
 @dataclass(frozen=True)
 class Check:
-    """A condition that must hold nowhere. ``tripped`` is a bool array already
-    combined with the conditions the read is under, ``details`` the values the
-    message shows, and ``template`` the message."""
+    """A condition that must hold nowhere.
+
+    ``tripped`` is a bool array already combined with the conditions the read is
+    under. ``details`` are ``int64`` values of the shape of ``tripped`` or of rank
+    0. ``template`` is the message without the code, a format string in which
+    ``{0}`` is the first detail at the element that failed, shown as it is: a
+    subscript meant for an author is made one-based before it gets here. In a
+    program over lanes the first axis of ``tripped`` is the lane, and a check of
+    rank 0 concerns every lane.
+    """
 
     code: str
     rule: str

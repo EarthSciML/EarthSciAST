@@ -9,7 +9,9 @@ from .nodes import (
     ArrayProgram,
     Block,
     Box,
+    MAX_CHECK_DETAILS,
     Cadence,
+    Check,
     Constant,
     ProgramError,
     ReadForcing,
@@ -22,7 +24,7 @@ from .nodes import (
     operands,
 )
 from .result_types import result_type
-from .targets import WholeDomain
+from .targets import LaneTarget, WholeDomain
 
 
 def verify(program: ArrayProgram) -> None:
@@ -42,7 +44,21 @@ def verify(program: ArrayProgram) -> None:
         _require(
             all(0 <= v < count for v in (check.tripped, *check.details)), f"no value for {check}"
         )
-        _require(body.type_of(check.tripped).element_type == "bool", f"{check} is not a bool")
+        _verify_check(program, check)
+
+
+def _verify_check(program: ArrayProgram, check: Check) -> None:
+    tripped = program.body.type_of(check.tripped)
+    _require(tripped.element_type == "bool", f"{check} is not a bool")
+    _require(len(check.details) <= MAX_CHECK_DETAILS, f"{check} shows too many values")
+    details = [program.body.type_of(v) for v in check.details]
+    _require(
+        all(d.element_type == "int64" and d.shape in ((), tripped.shape) for d in details),
+        f"{check} shows a value that is not an int64 per element",
+    )
+    if isinstance(program.target, LaneTarget):
+        lanes = (program.target.capacity,)
+        _require(tripped.shape[:1] in ((), lanes), f"{check} has no lane axis")
 
 
 def box_shape(box: Box) -> Shape:
