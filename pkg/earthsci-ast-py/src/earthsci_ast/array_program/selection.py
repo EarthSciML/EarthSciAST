@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from ..classification import _derivative_targets
 from ..error_handling import RANGE_SELECTION_WRITES_INCOMPLETE
-from ..errors import RangeRestrictionError, SimulationError
+from ..errors import RangeRestrictionError
 from ..flatten import (
     Contribution,
     FlattenedEquation,
@@ -31,7 +31,7 @@ def select_terms(
         if not targets:
             kept.append(eq)
             continue
-        found = _contributions(eq, targets, terms)
+        found = _contributions(eq, terms)
         if targets <= set(writes):
             kept.append(_equation_from(eq, found or [Contribution(0, [])]))
         elif found:
@@ -48,19 +48,13 @@ def select_terms(
 
 
 def _contributions(
-    eq: FlattenedEquation, targets: set[str], terms: Collection[TermOrigin] | None
+    eq: FlattenedEquation, terms: Collection[TermOrigin] | None
 ) -> list[Contribution]:
     """The terms of ``eq`` that a selection keeps."""
     held = _authoritative_contributions(eq)
     if terms is None:
         return held
-    kept = [c for c in held if any(origin in terms for origin in c.origins)]
-    if kept and len(held) < len(eq.contributions):
-        raise SimulationError(
-            f"the right-hand side of '{min(targets)}' was changed after the system was "
-            "flattened, so its terms cannot be told apart"
-        )
-    return kept
+    return [c for c in held if any(origin in terms for origin in c.origins)]
 
 
 def _shown(origin: TermOrigin) -> str:
