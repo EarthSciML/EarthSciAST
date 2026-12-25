@@ -24,8 +24,7 @@
 
 using Test
 using EarthSciAST
-using ForwardDiff
-include("testutils.jl")
+include("dual_helpers.jl")
 
 const _TB = EarthSciAST
 const _TB_NLEV = 7
@@ -145,9 +144,7 @@ function _tb_du(prob, u, t)
     return du
 end
 
-function _tb_jac(prob, u, t)
-    return ForwardDiff.jacobian((du, v) -> prob.f!(du, v, prob.p, t), zeros(length(u)), u)
-end
+_tb_jac(prob, u, t) = rhs_jacobian(prob.f!, u, prob.p, t)
 
 _tb_record(prob) = only(r for r in compiler_report(prob).passes if r.name == "taken_branch")
 

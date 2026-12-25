@@ -156,6 +156,20 @@ struct LaneProgram{F}
     geo::Vector{Vector{NTuple{3, Int}}}
     # A fixed-bound section evaluates inactive lanes and needs their inputs.
     pad_lanes::Bool
+
+    # Share inference and native code across kernel types. The constructed
+    # program still carries the concrete lane kernel type for evaluation.
+    Base.@nospecializeinfer function LaneProgram(
+            @nospecialize(op::RhsProgram), sets, C, @nospecialize(f!), internal, layout,
+            index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, acopy,
+            params, shared, tbuf, tshared, treaders, scalar, passes, geo, pad_lanes
+        )
+        return new{typeof(f!)}(
+            op, sets, C, f!, internal, layout, index_bufs, gathers, gather_slots, gplans,
+            ggroups, gflat, exts, ucopy, acopy, params, shared, tbuf, tshared, treaders, scalar, passes,
+            geo, pad_lanes
+        )
+    end
 end
 
 """
@@ -220,8 +234,6 @@ mutable struct _LaneSpec <: _RangeSpec
     frame::Union{Nothing, _LaneFrame}
     # Variables declared without a shape, before the program's shape promotion.
     unshaped::Set{String}
-    # Safe to inline at the few columns read per lane.
-    sparse_observed::Set{String}
     # The active lanes of a call (`_lane_geometry!`): the slot layouts of the
     # sections being emitted that run on every call, innermost last (empty
     # outside them, where nothing follows the active lanes); the lane of each
@@ -255,7 +267,7 @@ end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
-    args..., Set{String}(), Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
+    args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch(),
     Set{String}(), Set{String}(), false, false, String[]
 )
@@ -2201,12 +2213,13 @@ end
 # rule reads, or whose rows are not zero, is `range_box_invalid`, naming the
 # state and the rule. Returns the carried states and, with them, every
 # observed that reads one (which no kept rule reads), for the build to drop.
-function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, shared_aux)
+Base.@nospecializeinfer function _lane_carried(@nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes, shared_aux)
     # A 0-d state has the empty shape. A state with no recorded shape at all
     # is not carried: the layout check in `_lanes` refuses it.
+    scalars = op.internal.scalars
     function carries(n)
         n in shared_aux && return false
-        sh = haskey(op.internal.scalars, n) ? String[] : get(shapes, n, nothing)
+        sh = haskey(scalars, n) ? String[] : get(shapes, n, nothing)
         sh === nothing && return false
         return !(all(in(sh), S) && (kind !== :cells || all(in(S), sh)))
     end
@@ -2332,11 +2345,11 @@ A read that leaves the cell (or the column) raises `compiler_refused_rule`
 naming the rule; lane sets that do not fit the program raise
 `range_box_invalid`.
 """
-lanes(op::RhsProgram, kind::Symbol, sets; chunk::Int = _LANE_CHUNK) =
+Base.@nospecializeinfer lanes(@nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK) =
     _lanes(op, kind, sets, chunk)
 
-function _lanes(
-        op::RhsProgram, kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}()
+Base.@nospecializeinfer function _lanes(
+        @nospecialize(op::RhsProgram), kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}()
     )
     _require_native(op, "lanes")
     kind in (:cells, :columns) || throw(
@@ -2383,6 +2396,7 @@ function _lanes(
     end
     inst = _lane_instance(op, kind, S, chunk; form, dropped)
     internal = inst.internal
+    whole = op.internal
     # ---- the lane layout and its copy plans ----
     function blocks(names)
         out = LaneBlock[]
@@ -2398,7 +2412,7 @@ function _lanes(
             sh = shapes[n]
             ib = _layout_block(internal, n)
             nl = [d for d in eachindex(sh) if !(sh[d] in S)]
-            wb = _layout_block(op.internal, n)
+            wb = _layout_block(whole, n)
             extents = Int[wb.hi[d] for d in nl]
             push!(out, LaneBlock(n, sh[nl], extents, off))
             fd = findfirst(s -> s in S, sh)
@@ -2425,10 +2439,8 @@ function _lanes(
     )
     # A gather of a live buffer reads the call's forcing set: the live buffers
     # are the forcing slots, by name.
-    gslots = Int[
-        something(findfirst(s -> s.name == g.name, op.shared.slots), 0)
-            for g in inst.gathers
-    ]
+    slots = op.shared.slots
+    gslots = Int[something(findfirst(s -> s.name == g.name, slots), 0) for g in inst.gathers]
     for (g, k) in zip(inst.gathers, gslots)
         k == 0 && haskey(inst.pa, g.name) && error(
             "internal error: lanes: the pre-gathered input '$(g.name)' is a live buffer " *
@@ -2459,12 +2471,13 @@ end
 # operator's own program at the lane's state, auxiliaries and time, bit for
 # bit. `cells` has no rows. The lane layout lists the kept states in the
 # operator's flat-layout order, one element each.
-function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
+Base.@nospecializeinfer function _scalar_lanes(@nospecialize(op::RhsProgram), chunk::Int, writes, aux_names)
+    scalars = op.internal.scalars
     function blocks(names)
         out = LaneBlock[]
         plans = _LaneCopy[]
         for (k, n) in enumerate(names)
-            slot = get(op.internal.scalars, n, nothing)
+            slot = get(scalars, n, nothing)
             slot === nothing && error(
                 "internal error: lanes: the state '$n' of lanes over no index set is not 0-d"
             )
@@ -2512,8 +2525,8 @@ end
 #
 # One pass over the equations finds every observed that must be computed over
 # the whole domain, with all it reads, so a build is retried once for them.
-function _lane_instance(
-        op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
+Base.@nospecializeinfer function _lane_instance(
+        @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
         dropped = Set{String}()
     )
     whole = Set{String}()
@@ -2528,8 +2541,8 @@ function _lane_instance(
     return
 end
 
-function _lane_instance(
-        op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
+Base.@nospecializeinfer function _lane_instance(
+        @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
         front, shapes; form = :inplace
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)
@@ -3128,7 +3141,6 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         found[n] = r
     end
     isempty(found) && return model
-    _lane_sparse_gathers!(spec, model, found, inline, extent, order)
     vars = copy(model.variables)
     eqs = copy(model.equations)
     for (n, (sh, F)) in found
@@ -3137,80 +3149,6 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         eqs[defs[n]] = Equation(eq.lhs, F; _comment = eq._comment)
     end
     return reconstruct(model; variables = vars, equations = eqs)
-end
-
-# Only skip unused columns when evaluating them cannot throw (§4.3.3).
-# Admit arithmetic on output indices, same-lane states and already proven
-# elementwise producers. In particular, keep contractions and indirect reads.
-function _lane_sparse_gathers!(spec, model, found, inline, extent, order)
-    widths = Dict{String, Int}()
-    for n in order
-        haskey(found, n) || continue
-        sh, F = found[n]
-        length(sh) == 2 && sh[1] in spec.sets && 2 in inline[n] || continue
-        width = something(extent(sh[2]), 0)
-        width > 8 || continue
-        length(_ranges_dict(F)) == 2 && isempty(F.args) && F.filter === nothing &&
-            _lane_faq_fields_ok(F) || continue
-        outs = _output_idx_strings(F)
-        function safe(e)
-            e isa Union{IntExpr, NumExpr} && return true
-            e isa VarExpr && return e.name in outs
-            e isa OpExpr || return false
-            e.op in ("+", "-", "*") && return all(safe, e.args)
-            e.op == "index" && length(e.args) in (2, 3) && e.args[1] isa VarExpr || return false
-            src = e.args[1].name
-            e.args[2] isa VarExpr && e.args[2].name == outs[1] || return false
-            length(e.args) == 2 && return get(spec.shapes, src, nothing) == sh[1:1]
-            return get(widths, src, 0) == width && found[src][1] == sh &&
-                e.args[3] isa VarExpr && e.args[3].name == outs[2]
-        end
-        safe(F.expr_body) && (widths[n] = width)
-    end
-    isempty(widths) && return
-
-    # Count every reference in the lifted equations. A bare use or a dynamic
-    # column leaves an unmatched reference and forces storage. Propagate the
-    # bounded read count backwards through same-position elementwise reads.
-    uses = Dict(n => 0 for n in keys(widths))
-    demand = copy(uses)
-    for eq in model.equations
-        name = eq.lhs isa VarExpr ? eq.lhs.name : nothing
-        rhs = haskey(found, name) ? found[name][2] : eq.rhs
-        for expr in (eq.lhs, rhs)
-            expr === eq.lhs && expr isa VarExpr && continue
-            # A fixed column inside a contraction or another output loop
-            # can still be read many times per lane.
-            once = expr isa OpExpr && _is_faq_op(expr.op) &&
-                length(_ranges_dict(expr)) == 1 && expr.expr_body !== nothing &&
-                !_any_subexpr_once(e -> e isa OpExpr && (_is_faq_op(e.op) || e.op == "call"), expr.expr_body)
-            foreach_subexpr_once(expr) do e
-                if e isa VarExpr && haskey(uses, e.name)
-                    uses[e.name] += 1
-                elseif once && e isa OpExpr && e.op == "index" && length(e.args) == 3 &&
-                        e.args[1] isa VarExpr && e.args[2] isa VarExpr && e.args[3] isa IntExpr
-                    src = e.args[1].name
-                    1 <= e.args[3].value <= get(widths, src, 0) || return
-                    r = get(expr.ranges, e.args[2].name, nothing)
-                    _lane_range_set(r) == found[src][1][1] || return
-                    uses[src] -= 1
-                    demand[src] += 1
-                end
-            end
-        end
-    end
-    for n in Iterators.reverse(order)
-        haskey(uses, n) && uses[n] == 0 && 0 < demand[n] <= 8 || continue
-        push!(spec.sparse_observed, n)
-        foreach_subexpr_once(found[n][2].expr_body) do e
-            if e isa OpExpr && e.op == "index" && length(e.args) == 3
-                src = e.args[1].name
-                uses[src] -= 1
-                demand[src] += demand[n]
-            end
-        end
-    end
-    return
 end
 
 # `shapes` with the inline axes of the operands `refs` named alike: elementwise

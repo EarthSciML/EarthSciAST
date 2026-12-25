@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo, Git, jq, and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -264,9 +264,13 @@ class RustWorkflows(unittest.TestCase):
         self.assertLess(steps.index(build), steps.index(gate))
         cache_hit = f"steps.{restore['id']}.outputs.cache-hit"
         build_outcome = f"steps.{build['id']}.outcome"
+        toolchain = self.step(steps, "Setup Rust (stable) for the scaling adapter")
+        self.assertTrue(toolchain["uses"].endswith("@stable"))
+        self.assertLess(steps.index(toolchain), steps.index(restore))
+        toolchain_outcome = f"steps.{toolchain['id']}.outcome"
         self.assertEqual(
             build["if"],
-            f"${{{{ !cancelled() && matrix.rust == 'stable' && {cache_hit} != 'true' }}}}",
+            f"${{{{ !cancelled() && {toolchain_outcome} == 'success' && {cache_hit} != 'true' }}}}",
         )
         self.assertEqual(
             gate["if"],
@@ -282,13 +286,32 @@ class RustWorkflows(unittest.TestCase):
         self.assertIn("wasm", features.get("default", []))
         self.assertIn("earthsci-ast/wasm", features["wasm"])
 
+    def test_browser_dependency_check_refuses_mismatched_integrator(self):
+        check = ROOT / "scripts" / "check-browser-wasm-deps.sh"
+        subprocess.run([str(check)], check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            [str(check), "--features", "integrator"], capture_output=True, text=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Browser planner and runner must both use", result.stderr)
+
+    def test_cli_release_omits_the_integrator_feature(self):
+        manifest = ROOT / "pkg/earthsci-ast-rs/cli/Cargo.toml"
+        metadata = subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]
+        )
+        cli = next(p for p in json.loads(metadata)["packages"] if p["name"] == "earthsci-ast-cli")
+        self.assertNotIn("integrator", cli["features"])
+        lint = yaml.safe_load((WORKFLOWS / "lint.yml").read_text())["jobs"]["lint"]
+        self.assertNotIn("--features integrator", lint["with"]["rust-clippy"])
+
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
         suite = self.step(steps, "Run WASM test suite")
         self.assertEqual(suite["if"], "matrix.rust == 'stable'")
         self.assertIn(
             "cargo test --locked --target wasm32-unknown-unknown "
-            "--manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator",
+            "--manifest-path wasm/Cargo.toml --target-dir target --tests",
             suite["run"],
         )
         self.assertEqual(suite["run"].count("cargo test"), 1)

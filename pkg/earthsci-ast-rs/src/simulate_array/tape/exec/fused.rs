@@ -22,6 +22,12 @@ use super::*;
 /// round-tripping ~55 KB slab arrays between every op.
 pub(in crate::simulate_array::tape) const FCHUNK: usize = 1024;
 
+// The chunk kernels below are `inline(always)` so that each SIMD clone of the
+// executors compiles them with its own target features. An unoptimized build
+// obeys that too, and puts every monomorphized kernel in one function: 1.5 MB
+// and 47,000 locals on wasm32, which Node needs over 12 GB to compile. wasm32
+// has no SIMD clones, so its unoptimized (test) build calls the kernels instead.
+
 /// A micro-op operand resolved for one chunk: a pointer to `c` contiguous
 /// values, or a constant broadcast over the chunk.
 #[derive(Clone, Copy)]
@@ -35,7 +41,7 @@ pub(super) enum MSrc {
 /// an op's out register to one of its operands) or a slab/state/observed
 /// buffer (disjoint from the register file), so slice-based loops are sound —
 /// and vectorizable.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 pub(super) unsafe fn fch1(dst: *mut f64, c: usize, a: MSrc, f: impl Fn(f64) -> f64 + Copy) {
     unsafe {
         let d = std::slice::from_raw_parts_mut(dst, c);
@@ -59,7 +65,7 @@ pub(super) unsafe fn fch1(dst: *mut f64, c: usize, a: MSrc, f: impl Fn(f64) -> f
 /// `dst[k] = f(a[k], b[k])` over one chunk (see `fch1` for the aliasing
 /// argument; the two operands may alias EACH OTHER, which shared slices
 /// permit).
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 pub(super) unsafe fn fch2(
     dst: *mut f64,
     c: usize,
@@ -101,7 +107,7 @@ pub(super) unsafe fn fch2(
 
 /// `dst[k] = g(a[k], b[k], c[k])` over one chunk (the Bin2 superop; see
 /// `fch1` for the aliasing argument).
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 unsafe fn fch3(
     dst: *mut f64,
     n: usize,
@@ -185,7 +191,7 @@ unsafe fn fch3(
 /// rows of `row` elements: the running value restarts at `init` at each
 /// row's first element and otherwise continues from `*carry`, which it
 /// leaves holding the value after the chunk's last element.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn fch_scan(
     dst: *mut f64,
@@ -255,7 +261,7 @@ unsafe fn fch_scan(
 /// else the scan's value), and the scan's value again at `keep` when given.
 /// `dst` may be the register of an operand of `pre` or `post`: each element
 /// is read before it is written.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn fch_scan_fused(
     dst: *mut f64,
@@ -468,7 +474,7 @@ unsafe fn fch_scan_fused(
 /// step `((at + k) / post) % row`; a lane restarts at `init` on step 0 (on
 /// the last step, `row - 1`, for a reverse scan, whose group visits its
 /// rows from the last) and otherwise continues from its slot in `carry`.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn fch_scan_lanes(
     dst: *mut f64,
@@ -516,7 +522,7 @@ unsafe fn fch_scan_lanes(
 /// Whether some element of a chunk's select condition `cond` takes the
 /// operand a `taken_branch` span computes: is nonzero for `when`, zero
 /// otherwise, as [`fch_sel`] reads it (a NaN is nonzero).
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 pub(super) unsafe fn chunk_takes(cond: MSrc, c: usize, when: bool) -> bool {
     match cond {
         MSrc::C(v) => (v != 0.0) == when,
@@ -532,7 +538,7 @@ pub(super) unsafe fn chunk_takes(cond: MSrc, c: usize, when: bool) -> bool {
 }
 
 /// The `Select` pick over one chunk.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 pub(super) unsafe fn fch_sel(dst: *mut f64, c: usize, cond: MSrc, a: MSrc, b: MSrc) {
     // A constant condition is the filter-gate broadcast: whole-chunk pick.
     if let MSrc::C(cv) = cond {
@@ -1676,7 +1682,7 @@ pub(super) unsafe fn run_fused_window(
 /// below `n_inner`), which the walk visits before the others, so there the
 /// cell is written as `f(init, v)` without reading it: the accumulator needs
 /// no seeding pass (see [`seeds_itself`]).
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn fold_chunk(
     acc: *mut f64,
@@ -1716,7 +1722,7 @@ unsafe fn fold_chunk(
 /// [`TRAIL_LANES`] at a time, each in its own accumulator: every cell still
 /// takes its terms in ascending order, but one cell's chain of dependent
 /// folds no longer bounds the loop.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn fold_chunk_trail(
     acc: *mut f64,
@@ -1785,7 +1791,7 @@ enum FoldSrc<'a> {
 /// instead of read back from a register: the group's last micro-op fused
 /// into its reduction (see [`fold_fused_op`]). Each element applies `g`
 /// then `f`, exactly the two kernels the unfused path applies.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn fold_chunk_bin(
     acc: *mut f64,
@@ -2694,7 +2700,7 @@ unsafe fn exec_fused_runs(
 /// One chunk of a [`MicroOp::Bin2`] superop:
 /// `t = op1(a, b); dst = swap ? op2(c, t) : op2(t, c)`, the two kernels
 /// applied in that order (never contracted).
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn bin2_chunk(
     dst: *mut f64,
@@ -2956,7 +2962,7 @@ pub(in crate::simulate_array::tape) fn eval_micro_op(
 /// # Safety
 /// `dst` must hold `c` elements, an array `a` must hold them too, and `src`
 /// must address the gather's `fi.src_len` elements.
-#[inline(always)]
+#[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 unsafe fn fch_load(dst: *mut f64, c: usize, at: usize, a: MSrc, src: *const f64, fi: &FoldedIndex) {
     let (n, s_data) = (fi.n, fi.s_data);
     if fi.s_inner == 0 {

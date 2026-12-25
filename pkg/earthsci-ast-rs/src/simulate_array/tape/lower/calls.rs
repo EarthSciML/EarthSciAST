@@ -1180,6 +1180,7 @@ impl<'m> TapeBuilder<'m> {
                 faq_subscripts_are_global: self.faq_subscripts_are_global,
                 makearray_regions_are_clipped: true,
                 names,
+                state_ranges: Vec::new(),
                 lane: self.lane.clone(),
             }
         });

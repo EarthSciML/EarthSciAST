@@ -2,8 +2,8 @@
 #
 # Every test file that needs the shared repo root, the canonical
 # expression-builder helpers, the JSON-normalization helper, or the fixture
-# check does `include("testutils.jl")` near its top. runtests.jl runs each file
-# in a module of its own, and so does a standalone run
+# check includes testutils.jl directly or through dual_helpers.jl.
+# runtests.jl runs each file in its own module, as does a standalone run
 # (`julia --project -e 'include("test/<file>")'`), so each gets its own copy.
 # The guard is per including module (`@__MODULE__`), which makes a second
 # include from the same file (or a `module` it wraps itself in) harmless.
@@ -126,6 +126,15 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
     bitsame(a, b) = size(a) == size(b) && all(a .=== b)
     # The right-hand side `f!` writes at `(u, p, t)`, into a zeroed `du`.
     rhs_du(f!, u, p, t) = (du = zero(u); f!(du, u, p, t); du)
+    # A right-hand side and its parameters behind untyped fields, called as
+    # `(du, u, p, t)` with its own parameters whatever `p` is. A solver compiles
+    # for the types of the function and of `p`, and each build has its own of
+    # both, so tests that solve several builds hand it this one type.
+    struct UntypedRhs
+        f!::Any
+        p::Any
+    end
+    (rhs::UntypedRhs)(du, u, _, t) = (rhs.f!(du, u, rhs.p, t); nothing)
     # The exception `f()` throws, or `nothing`.
     caught(f) = try
         f()
@@ -133,6 +142,8 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
     catch err
         err
     end
+
+    # The forward-mode derivative helpers (`rhs_jacobian`, ...) are in dual_helpers.jl.
 
     # ---------------------------------------------------------------------------
     # Stub data providers (the provider protocol of providers.jl).

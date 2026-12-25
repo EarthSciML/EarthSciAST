@@ -26,9 +26,8 @@
 #     differential above would catch it).
 using Test
 using EarthSciAST
-using ForwardDiff
 using JSON3
-include("testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 # Miniature duo_extend-shaped fixture. 2 tiles, N×N interior, halo-1 extended
@@ -217,8 +216,8 @@ _sic_same(a, b) = size(a) == size(b) && all(a .=== b)
             u = k == 1 ? copy(u0) : _sic_probe(length(u0), k)
             @test _sic_same(_sic_du(ff, u, pf, t), _sic_du(fr, u, pr, t))
         end
-        Jf = ForwardDiff.jacobian(uu -> _sic_du(ff, uu, pf, 0.4), u0)
-        Jr = ForwardDiff.jacobian(uu -> _sic_du(fr, uu, pr, 0.4), u0)
+        Jf = rhs_jacobian(ff, u0, pf, 0.4)
+        Jr = rhs_jacobian(fr, u0, pr, 0.4)
         @test _sic_same(Jf, Jr)
     end
 end

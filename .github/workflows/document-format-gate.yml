@@ -41,6 +41,9 @@ env:
   JULIA_VERSION: 'lts'
   GO_VERSION: 'stable'
   GATE: ${{ github.workspace }}/gate
+  # Every Julia process here reads the CI preferences in .github/julia-ci: the
+  # leading colon keeps the default load path in front of that directory.
+  JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
   # The compiled drivers carry no debug info: they are uploaded for the parse
   # stage, and debug info would make them several times larger.
   CARGO_PROFILE_DEV_DEBUG: '0'

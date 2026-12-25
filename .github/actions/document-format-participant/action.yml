@@ -14,21 +14,24 @@ inputs:
     description: "'true' to build a compiled participant's driver into gate/driver"
     required: true
 
+# Every cache here is restored on each run and saved from main only, as
+# conformance-testing.yml's julia-tests job explains.
 runs:
   using: composite
   steps:
     # ---------------------------------------------------------------- lean
-    - name: Cache Lean toolchain
+    - name: Restore Lean toolchain
       if: ${{ inputs.participant == 'lean' && inputs.build == 'true' }}
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
         path: ~/.elan
         key: ${{ runner.os }}-elan-${{ hashFiles('formal/lean-toolchain') }}
 
-    # The package checkouts and the prebuilt Mathlib oleans, as in formal.yml.
-    - name: Cache Lake packages
+    # The package checkouts and the prebuilt Mathlib oleans. formal.yml saves
+    # both of these caches.
+    - name: Restore Lake packages
       if: ${{ inputs.participant == 'lean' && inputs.build == 'true' }}
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
         path: formal/.lake/packages
         key: ${{ runner.os }}-lake-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
@@ -63,6 +66,7 @@ runs:
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: pkg/earthsci-ast-rs
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Build the Rust driver
       if: ${{ inputs.participant == 'rust' && inputs.build == 'true' }}
@@ -103,14 +107,32 @@ runs:
 
     # ---------------------------------------------------------------- julia
     - name: Set up Julia
+      id: setup-julia
       if: ${{ inputs.participant == 'julia' }}
       uses: julia-actions/setup-julia@v3
       with:
         version: ${{ env.JULIA_VERSION }}
 
-    - name: Cache Julia depot
+    # The ISO week refreshes the depot as the registry moves.
+    - name: Julia depot cache key
+      id: julia-key
       if: ${{ inputs.participant == 'julia' }}
-      uses: julia-actions/cache@v3
+      shell: bash
+      env:
+        PREFIX: ${{ runner.os }}-document-format-julia-${{ steps.setup-julia.outputs.julia-version }}-
+        PROJECT: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}
+      run: |
+        echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+        echo "key=$PREFIX$PROJECT-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Julia depot
+      id: julia-depot
+      if: ${{ inputs.participant == 'julia' }}
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.julia
+        key: ${{ steps.julia-key.outputs.key }}
+        restore-keys: ${{ steps.julia-key.outputs.prefix }}
 
     - name: Install EarthSciAST.jl
       if: ${{ inputs.participant == 'julia' }}
@@ -123,6 +145,13 @@ runs:
           Pkg.precompile()
         '
         echo "ESM_GATE_JULIA_PROJECT=$RUNNER_TEMP/esm-gate-julia" >> "$GITHUB_ENV"
+
+    - name: Save Julia depot
+      if: ${{ inputs.participant == 'julia' && github.ref == 'refs/heads/main' && steps.julia-depot.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.julia
+        key: ${{ steps.julia-key.outputs.key }}
 
     # ---------------------------------------------------------------- python
     - name: Set up Python

@@ -905,7 +905,8 @@ function run_inline_analyses(
             for (mname, component) in components
                 engine = SimulateTestEngine(
                     file, document, mname, resolved_base, alg, run_reltol, run_abstol,
-                    Dict{String, Any}(), Dict{String, Any}(), compiler, prep, provider_cache
+                    Dict{String, Any}(), Dict{String, Any}(), compiler, prep, provider_cache,
+                    nothing
                 )
                 for raw in component.analyses
                     id = String(get(_to_native_json(raw), "id", ""))
