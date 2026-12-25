@@ -4971,7 +4971,7 @@ def _spells_old(words: Vocabulary) -> bool:
 
 def _spells_deprecated_op(words: Vocabulary) -> bool:
     """Whether :func:`rewrite_deprecated_ops` could find something to rewrite."""
-    return "broadcast" in words.ops or not words.ops.isdisjoint(op_registry.DEPRECATED_OPS)
+    return words.broadcasts_neg or not words.ops.isdisjoint(op_registry.DEPRECATED_OPS)
 
 
 def _respelled(words: Vocabulary) -> bool:

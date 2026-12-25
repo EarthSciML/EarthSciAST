@@ -409,7 +409,7 @@ def in_left_hand_frame(lhs: Any, rhs: Any) -> Any:
         return rhs
     output_idx = _slot(lhs, "output_idx", "output_idx") or []
     symbols = {s for s in output_idx if isinstance(s, str)}
-    if not symbols or symbols.isdisjoint(iter_free_names(rhs)):
+    if not symbols or symbols.isdisjoint(iter_free_names(rhs, seen=set())):
         return rhs
     ranges = _slot(lhs, "ranges", "ranges") or {}
     frame = {

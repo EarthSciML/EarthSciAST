@@ -23,6 +23,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from numbers import Number
 from typing import Any
+from urllib.parse import unquote
 
 import jsonschema
 
@@ -281,7 +282,10 @@ class _Compiler:
 
     def _resolve(self, ref: str) -> Any:
         target: Any = self.root
-        for token in ref[2:].split("/"):
+        for token in unquote(ref[2:]).split("/"):
+            if isinstance(target, list):
+                target = target[int(token)]
+                continue
             target = target[token.replace("~1", "/").replace("~0", "~")]
         return target
 

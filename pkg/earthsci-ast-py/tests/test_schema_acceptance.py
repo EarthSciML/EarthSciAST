@@ -201,6 +201,7 @@ _SCHEMAS = [
     {"not": {"type": "string"}},
     {"anyOf": [{"type": "string"}, {"minimum": 2}]},
     {"oneOf": [{"type": "number"}, {"type": "integer"}, {"type": "object"}]},
+    {"$defs": {"a b": {"anyOf": [{"type": "string"}]}}, "$ref": "#/$defs/a%20b/anyOf/0"},
     {"oneOf": [{"$ref": "#/$defs/n"}, {"minimum": 2}], "$defs": {"n": {"type": "integer"}}},
     {"allOf": [{"type": "object"}, {"required": ["b"]}]},
     {"if": {"type": "string"}, "then": {"minLength": 2}, "else": {"type": "object"}},

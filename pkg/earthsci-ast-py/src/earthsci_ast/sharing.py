@@ -128,6 +128,7 @@ class Vocabulary:
     keys: set[str] = field(default_factory=set)
     #: Whether some ``D`` has a ``wrt`` other than ``"t"``.
     derivative_off_time: bool = False
+    broadcasts_neg: bool = False
 
 
 def vocabulary(document: Any) -> Vocabulary:
@@ -146,6 +147,8 @@ def vocabulary(document: Any) -> Vocabulary:
             op = node.get("op")
             if isinstance(op, str):
                 ops.add(op)
+                if op == "broadcast" and node.get("fn") == "neg":
+                    found.broadcasts_neg = True
                 if op == "D" and node.get("wrt") not in (None, "t"):
                     found.derivative_off_time = True
             stack.extend(v for v in node.values() if isinstance(v, (dict, list)))

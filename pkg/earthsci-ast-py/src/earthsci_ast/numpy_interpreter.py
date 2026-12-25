@@ -37,6 +37,7 @@ from . import broad_phase, op_registry, recurrence, special_functions
 from . import compiler as _compiler
 from .cadence import Partition
 from .cadence import partition as _partition_model
+from .classification import faq_loop_symbols
 from .error_handling import (
     FLOAT_JOIN_KEY,
     JOIN_KEY_KIND,
@@ -45,7 +46,7 @@ from .error_handling import (
 )
 from .errors import EarthSciAstError
 from .esm_types import ARRAY_OPS, Expr, ExprNode, is_aggregate_op
-from .expr_walk import any_child, iter_children, walk_once
+from .expr_walk import any_child, iter_children, iter_free_names, walk_once
 from .index_ranges import expand_range as _expand_range
 from .index_ranges import is_empty_region, makearray_extents, region_value_axes
 
@@ -1746,9 +1747,7 @@ def _free_frame_names(expr: Expr) -> frozenset[str]:
         return frozenset()
     names = getattr(expr, "_free_frame_names", None)
     if names is None:
-        names = frozenset().union(*map(_free_frame_names, iter_children(expr)))
-        if is_aggregate_op(expr.op):
-            names = names.difference(expr.output_idx or (), expr.ranges or ())
+        names = frozenset(iter_free_names(expr, binders=faq_loop_symbols, seen=set()))
         setattr(expr, "_free_frame_names", names)
     return names
 
@@ -1797,22 +1796,30 @@ def _box_scalar_needs(expr: Expr, allow_faq: bool) -> _BoxScalarNeeds | None:
     try:
         return getattr(expr, attr)
     except AttributeError:
-        needs = _find_box_scalar_needs(expr, allow_faq)
-        setattr(expr, attr, needs)
-        return needs
+        needs: _BoxScalarNeeds = {}
+        result = needs if _collect_box_scalar_needs(expr, allow_faq, needs, set()) else None
+        setattr(expr, attr, result)
+        return result
 
 
-def _find_box_scalar_needs(expr: ExprNode, allow_faq: bool) -> _BoxScalarNeeds | None:
-    needs: _BoxScalarNeeds = {}
+def _collect_box_scalar_needs(
+    expr: Expr, allow_faq: bool, needs: _BoxScalarNeeds, seen: set[int]
+) -> bool:
+    if isinstance(expr, str):
+        needs["scalar", expr, 0] = ("scalar", expr, 0)
+    if not isinstance(expr, ExprNode) or id(expr) in seen:
+        return True
+    seen.add(id(expr))
     if expr.op == "faq":
         if not allow_faq or expr.output_idx:
-            return None
-        return {("faq", id(expr), 0): ("faq", expr, 0)}
+            return False
+        needs["faq", id(expr), 0] = ("faq", expr, 0)
+        return True
     if expr.op == "index" and len(expr.args) > 1:
         base, *scalars = expr.args
         if isinstance(base, ExprNode) and base.op == "faq":
             if not allow_faq or len(base.output_idx or []) != len(scalars):
-                return None
+                return False
             needs["faq", id(base), 0] = ("faq", base, 0)
         else:
             key = base if isinstance(base, str) else id(base)
@@ -1820,15 +1827,13 @@ def _find_box_scalar_needs(expr: ExprNode, allow_faq: bool) -> _BoxScalarNeeds |
     elif _cell_operator(expr) is not None or (expr.op == "Pre" and len(expr.args) == 1):
         scalars = expr.args
     elif expr.op == "const":
-        return {} if np.shape(expr.value) == () else None
+        return np.shape(expr.value) == ()
     else:
-        return {} if expr.op in ("true", "false") else None
+        return expr.op in ("true", "false")
     for scalar in scalars:
-        inner = _box_scalar_needs(scalar, allow_faq)
-        if inner is None:
-            return None
-        needs.update(inner)
-    return needs
+        if not _collect_box_scalar_needs(scalar, allow_faq, needs, seen):
+            return False
+    return True
 
 
 def _is_scalar_operand(expr: Expr, ctx: EvalContext) -> bool:

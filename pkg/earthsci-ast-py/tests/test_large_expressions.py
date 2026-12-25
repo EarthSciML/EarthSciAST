@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 import earthsci_ast
-from earthsci_ast import classification, expr_walk, sharing
+from earthsci_ast import classification, expr_walk, numpy_interpreter, parse, sharing
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.parse import EsmDeprecationWarning
 from earthsci_ast.power_lowering import lower_flattened
@@ -119,10 +119,15 @@ def _calls(document):
         # Repeated subtrees are met once: what is left per written node is
         # finding that they repeat, and evaluating them.
         (_document(_repeating(8)), _document(_repeating(11)), 20),
+        (
+            _document(_op("broadcast", _repeating(8), fn="sin")),
+            _document(_op("broadcast", _repeating(11), fn="sin")),
+            20,
+        ),
         # Every node is new, and each of the passes of a build visits it.
         (_document(_distinct(256)), _document(_distinct(1024)), 700),
     ],
-    ids=["repeating", "distinct"],
+    ids=["repeating", "broadcast", "distinct"],
 )
 def test_calls_grow_with_the_nodes_written(small, large, per_node):
     _build(_document(_repeating(2)))  # what the first build in a process compiles
@@ -190,11 +195,21 @@ def test_the_callers_document_is_left_as_it_was():
     assert sides[0]["args"][1] is not sides[1]["args"][1]["args"][0]
 
 
-def test_a_defect_is_reported_at_every_place_it_occurs():
+def test_a_defect_is_reported_at_every_place_it_occurs(monkeypatch):
     """Skipping what has already been read may not drop the later sites of a
     defect."""
     bad = _op("broadcast", _cell(), fn="not_an_op")
-    document = _document(_op("+", bad, _op("*", bad, 2.0), _op("+", "missing", "missing")))
+    missing = _op("abs", "missing")
+    document = _document(_op("+", bad, _op("*", bad, 2.0), missing, missing))
+    validate = parse._validate_structural
+
+    def check_shared(data, **kwargs):
+        args = data["models"]["M"]["equations"][0]["rhs"]["expr"]["args"]
+        assert args[0] is args[1]["args"][0]
+        assert args[2] is args[3]
+        return validate(data, **kwargs)
+
+    monkeypatch.setattr(parse, "_validate_structural", check_shared)
     with pytest.raises(StructuralValidationError) as raised:
         _build(document)
     at = "/models/M/equations[0]/rhs/expr/args"
@@ -307,3 +322,33 @@ def test_the_built_right_hand_side_has_the_written_value():
         expected = 0.5 * expected + (min(expected, 2.0) if 1.0 > 0.1 * k else 1.0)
     build = problem.build
     np.testing.assert_array_equal(build.rhs_function(0.0, build.y0), np.full(4, expected))
+
+
+def test_distinct_scalar_requirements_are_stored_once():
+    nodes = []
+    expr = "x0"
+    for i in range(1, 100):
+        expr = ExprNode(op="+", args=[expr, f"x{i}"])
+        nodes.append(expr)
+    assert len(numpy_interpreter._box_scalar_needs(expr, False)) == 100
+    assert numpy_interpreter._free_frame_names(expr) == {f"x{i}" for i in range(100)}
+    for attr in ("_box_scalar_needs", "_free_frame_names"):
+        assert sum(len(getattr(node, attr, ())) for node in nodes) == 100
+
+
+def test_left_hand_frame_visits_shared_rhs_once(monkeypatch):
+    lhs = _op("faq", output_idx=["i"], ranges={"i": [1, 2]}, expr=_cell("y"))
+    rhs = _op("sin", "x")
+    for _ in range(12):
+        rhs = _op("+", rhs, rhs)
+    names = []
+    original = classification.iter_free_names
+
+    def counted(*args, **kwargs):
+        for name in original(*args, **kwargs):
+            names.append(name)
+            yield name
+
+    monkeypatch.setattr(classification, "iter_free_names", counted)
+    assert classification.in_left_hand_frame(lhs, rhs) is rhs
+    assert names == ["x"]
