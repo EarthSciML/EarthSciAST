@@ -148,7 +148,8 @@ Usage: test-conformance.sh [--skip-binding-suites]
   --jax-only              Run ONLY the stages that gate the Python binding's
                           `jax` compiler: the self-tests and the Python producer
                           of the compiled-RHS, compiler-agreement and inline-test
-                          tiers. JAX must be installed; without it the run FAILS.
+                          tiers, with the `interpreter` inline-test producer it is
+                          compared with. JAX must be installed; without it the run FAILS.
   -h, --help              Show this message.
 USAGE
 }
@@ -1455,6 +1456,8 @@ run_jax_only() {
     run_stage "compiler-agreement self-test" run_compiler_agreement_conformance_self_test
     run_stage "compiler-agreement jax producer (python)" run_compiler_agreement_jax_python
     run_stage "inline-test self-test" run_inline_tests_conformance_self_test
+    # Its right-hand sides are what those of `jax` are compared with.
+    run_stage "inline-test interpreter producer (python)" run_inline_tests_interpreter_python
     run_stage "inline-test jax producer (python)" run_inline_tests_jax_python
 }
 

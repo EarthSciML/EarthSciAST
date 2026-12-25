@@ -638,7 +638,7 @@ jobs:
 
       - name: Run the jax compiler's tests
         working-directory: pkg/earthsci-ast-py
-        run: pytest tests/test_jax_*.py tests/test_array_program_*.py tests/test_compiled_rhs_adapter.py -v --durations=30
+        run: pytest tests/test_jax_*.py tests/test_array_program_*.py tests/test_compiled_rhs_adapter.py tests/test_inline_tests_adapter.py -v --durations=30
 
       # `!cancelled()` so a red test above still reports the conformance legs.
       - name: Run the jax conformance legs

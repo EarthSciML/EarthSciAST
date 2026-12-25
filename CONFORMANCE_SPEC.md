@@ -6941,7 +6941,7 @@ first. Today:
 | `mtk` | `.github/workflows/mtk-compiler.yml`, same triggers as the conformance workflow, with its own Julia depot cache keyed on `pkg/EarthSciAST.jl/scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, after it fetches the `xla_extension` release and exports `XLA_EXTENSION_DIR`. Julia is `bindings_optional` there; its producer needs `pkg/EarthSciAST.jl/scripts/compiler_agreement_reactant_env`, and runs meanwhile as `python3 scripts/run-compiler-agreement-conformance.py --bindings julia --compiler xla` |
 | `sympy` | not yet wired |
-| `jax` | the `python-jax` job of `.github/workflows/conformance-testing.yml`, which installs the Python package with its `jax` extra, turns on JAX's 64-bit mode and runs `scripts/test-conformance.sh --jax-only`: this tier, the compiled leg of §5.38 and every tier of §5.45, under `jax` alone |
+| `jax` | the `python-jax` job of `.github/workflows/conformance-testing.yml`, which installs the Python package with its `jax` extra, turns on JAX's 64-bit mode and runs `scripts/test-conformance.sh --jax-only`: this tier, the compiled leg of §5.38 and every tier of §5.45, under `jax`, and the Python `interpreter` stage of §5.45 that §5.45.6 compares it with |
 
 A compiler that needs a package the other stages do not gets its own adapter
 ENVIRONMENT as well as its own workflow: a dependency left in a shared adapter

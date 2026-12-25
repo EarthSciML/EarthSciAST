@@ -497,7 +497,7 @@ extra, so tests that need JAX skip there, and this job runs them:
 | Stage | What it runs |
 |---|---|
 | the compiler's tests | `tests/test_jax_*.py`, `tests/test_array_program_*.py` and `tests/test_compiled_rhs_adapter.py`; `test_jax_function_accuracy.py` holds the elementary functions to the bounds of esm-spec §4.2 |
-| `./scripts/test-conformance.sh --jax-only` | the harness self-tests, the compiled leg of `compiled_rhs`, the `jax` leg of `compiler_agreement`, and every inline-test tier under `jax` |
+| `./scripts/test-conformance.sh --jax-only` | the harness self-tests, the compiled leg of `compiled_rhs`, the `jax` leg of `compiler_agreement`, and every inline-test tier under Python's `interpreter` and `jax` |
 
 It runs on a CPU with JAX's default flags. Locally:
 
