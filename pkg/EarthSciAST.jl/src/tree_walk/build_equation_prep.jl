@@ -594,7 +594,10 @@ function _lift_elementwise_array_def(name::String, rhs::ASTExpr, shape, w::_Axis
     sh = String[String(x) for x in shape]
     idx = String["__esm_lift_$k" for k in eachindex(sh)]
     reads = String[]
-    function lift(x)
+    # On node identity, so that a subexpression read twice stays one node.
+    lifted = IdDict{OpExpr, ASTExpr}()
+    lift(x) = x isa OpExpr ? get!(() -> place(x), lifted, x) : place(x)
+    function place(x)
         # Recurse through the elementwise operators to the operands they
         # combine. `Pre` is a `:control` op but not elementwise (esm-spec
         # §4.3.4): it reads the value before an event, not a cell.

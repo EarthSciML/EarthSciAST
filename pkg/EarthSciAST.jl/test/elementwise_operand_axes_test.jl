@@ -248,4 +248,24 @@ end
         end
         @test isempty(_eoa_lifted(op("*", NumExpr(1.0), e)))
     end
+    # The producer stored for the definition shares the nodes the definition does.
+    function count_nodes!(seen, e)
+        e isa OpExpr && !haskey(seen, e) || return length(seen)
+        seen[e] = nothing
+        foreach(a -> count_nodes!(seen, a), e.args)
+        return length(seen)
+    end
+    stored = map((10, 20)) do depth
+        e = total
+        for k in 1:depth
+            e = op("ifelse", cond(k), e, e)
+        end
+        model = EarthSciAST.Model(_eoa_vars(), [EarthSciAST.Equation(VarExpr("a"), e)])
+        scope = EarthSciAST._AxisScope(model, Dict{String, ASTExpr}("a" => e); index_sets = _eoa_sets())
+        @test EarthSciAST._operand_axes(scope, e) == ["nodes"]
+        producer = EarthSciAST._lift_elementwise_array_def("a", e, ["nodes"], scope)
+        count_nodes!(IdDict{OpExpr, Nothing}(), producer.expr_body)
+    end
+    # Each level adds its `ifelse`, its condition and the read of `u` there.
+    @test stored[2] - stored[1] == 3 * 10
 end

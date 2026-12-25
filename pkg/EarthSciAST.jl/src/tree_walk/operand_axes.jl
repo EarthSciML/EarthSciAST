@@ -20,6 +20,7 @@ struct _AxisScope
     lower_bounds::Dict{String, Vector{Int}}
     anonymous::Set{String}
     memo::Dict{String, Union{Nothing, Vector{_Axis}}}
+    joined::IdDict{OpExpr, Union{Nothing, Vector{_Axis}}}    # of elementwise nodes
 end
 
 _AxisScope(
@@ -27,7 +28,8 @@ _AxisScope(
     sizes = Dict{String, Vector{Int}}(), lower_bounds = Dict{String, Vector{Int}}()
 ) = _AxisScope(
     model, defs, something(index_sets, OrderedDict{String, IndexSet}()), derived_extents, sizes,
-    lower_bounds, _anonymous_axis_sets(model), Dict{String, Union{Nothing, Vector{_Axis}}}()
+    lower_bounds, _anonymous_axis_sets(model), Dict{String, Union{Nothing, Vector{_Axis}}}(),
+    IdDict{OpExpr, Union{Nothing, Vector{_Axis}}}()
 )
 
 # The index sets registered for the axes of a definition over inline intervals
@@ -73,7 +75,8 @@ function _operand_axes(w::_AxisScope, e::ASTExpr, params = _NO_PARAM_AXES)::Unio
     elseif e.op in _SHAPE_REMAP_OPS
         return _remapped_operand_axes(w, e, params)
     elseif _is_scalar_op(e.op) && e.op != "Pre" && isempty(_bound_symbols(e))
-        return _joined_axes(w, (_operand_axes(w, a, params) for a in e.args), e)
+        join() = _joined_axes(w, (_operand_axes(w, a, params) for a in e.args), e)
+        return params === _NO_PARAM_AXES ? get!(join, w.joined, e) : join()
     end
     return nothing
 end
