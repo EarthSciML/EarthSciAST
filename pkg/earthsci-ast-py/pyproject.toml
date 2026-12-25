@@ -86,6 +86,12 @@ data = [
 simulate = [
     "scipy>=1.7",
 ]
+# `compiler="jax"`. JAX needs a newer Python than this package does; on an older
+# one the extra installs nothing and the compiler says so. The limits are those
+# of `earthsci_ast.jax_compiler.runtime`.
+jax = [
+    "jax>=0.12.2; python_version >= '3.12'",
+]
 # Plotting is optional: only Solution.plot imports matplotlib, lazily and
 # behind an import guard, so the core toolkit never requires it.
 plot = [

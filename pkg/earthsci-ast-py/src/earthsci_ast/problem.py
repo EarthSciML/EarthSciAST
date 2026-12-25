@@ -103,7 +103,6 @@ from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
 from .simplification import simplify_flattened
 from .simulation_array import (
     BuildInspection,
-    _build_numpy_rhs,
     _differentiated_lhs_target,
     _element_names,
     _fill_build_inspection,
@@ -115,6 +114,7 @@ from .simulation_array import (
     probe_output_time_observeds,
     refuse_ic_reads_state,
     rule_label,
+    single_build,
 )
 from .simulation_common import (
     SCIPY_AVAILABLE,
@@ -575,7 +575,7 @@ def esm_problem(
     compiler:
         WHICH strategy builds the right-hand side, over §5.8's closed
         vocabulary — ``"native"``, ``"interpreter"``, ``"xla"``, ``"mtk"``,
-        ``"sympy"``. ``None`` means ``"native"``, and the default is STRICT.
+        ``"sympy"``, ``"jax"``. ``None`` means ``"native"``, and the default is STRICT.
 
         * ``"native"`` — whole-box vectorized NumPy for EVERY document, scalar
           ones included. A rule the vectorized tiers cannot express is a BUILD
@@ -602,6 +602,11 @@ def esm_problem(
           array document (an array op anywhere, or a resolvable declared
           ``shape``) and an algebraic constraint it cannot solve. ``cse``
           applies to this compiler and no other.
+        * ``"jax"`` — the whole document lowered to typed array operations and
+          compiled with JAX. Needs the ``jax`` extra, Python 3.12 and JAX's
+          64-bit mode (``compiler_unavailable`` otherwise). Strict: a rule it
+          cannot lower is ``compiler_refused_rule`` at construction, and nothing
+          runs on NumPy instead.
         * ``"xla"`` / ``"mtk"`` — in the vocabulary, not provided here:
           ``compiler_unavailable``, never answered by building something else.
 
@@ -1128,13 +1133,19 @@ def _esm_problem_under(
         engine = "scalar"
     else:
         engine = _segmenting_engine(flat, discrete_providers, merged, gated, loader_seam)
+        if policy.compiler == "jax" and engine != "array":
+            raise CompilerRefusedRuleError(
+                "jax",
+                "the time-varying inputs",
+                "a data source that is read again during a run cannot be lowered",
+            )
     static_cache: dict[str, Any] = {}
     segment_seed: Any = None
     build: _NumpyRhsBuild | None = None
     scalar_build: _ScalarRhsBuild | None = None
     scalar_build_error: Exception | None = None
     if engine == "array":
-        build = _build_numpy_rhs(
+        build = single_build(policy.compiler)(
             flat,
             p,
             u0,
@@ -1153,7 +1164,7 @@ def _esm_problem_under(
         # the observed graph, which is exactly what `observed_field` reads back.
         # Materialize it through the NumPy interpreter — the same build the
         # pre-EsmProblem `prepare` did for exactly these documents.
-        build = _build_numpy_rhs(
+        build = single_build(policy.compiler)(
             flat,
             p,
             u0,
@@ -1215,8 +1226,11 @@ def _esm_problem_under(
     # (u0, p, t0), and the output-time observed pass at t0. The const-geometry
     # hoist and the static observeds ran inside `_build_numpy_rhs` above, which
     # is where the census found six sevenths of this binding's per-cell landings.
+    # `jax` decides everything when it lowers, and runs its right-hand side once
+    # as it builds, so there is nothing left to exercise.
     if build is not None:
-        exercise_every_evaluation(flat, build, t0)
+        if policy.compiler != "jax":
+            exercise_every_evaluation(flat, build, t0)
     elif engine in ("loaders", "discrete_providers"):
         # esm-libraries-spec §2.5.10 lists "the per-segment seed" among the
         # evaluations the compiler covers. A segmented engine compiles nothing at
@@ -2699,7 +2713,7 @@ def remake(
     # implicit initialization system stays the caller's (API_SPEC §5.8).
     with use_policy(policy_for(prob)), phase_scope("construction"), _strip_taken(prob):
         if rebind and prob.engine == "array":
-            build = _build_numpy_rhs(
+            build = single_build(prob.compiler)(
                 prob.flat,
                 new_p,
                 new_u0,
@@ -2725,7 +2739,8 @@ def remake(
                     prob.sample_time,
                 ),
             )
-            exercise_every_evaluation(prob.flat, build, prob.sample_time)
+            if prob.compiler != "jax":
+                exercise_every_evaluation(prob.flat, build, prob.sample_time)
         elif rebind and prob.engine == "scalar":
             scalar_build = _build_scalar_rhs(
                 prob.flat, new_p, new_u0, cse=prob.cse, t0=new_tspan[0]

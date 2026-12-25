@@ -104,8 +104,8 @@ def _loader_provider():
 # --------------------------------------------------------------------------- #
 
 
-def test_the_vocabulary_is_the_five_members_of_the_spec() -> None:
-    assert COMPILERS == ("native", "interpreter", "xla", "mtk", "sympy")
+def test_the_vocabulary_is_closed() -> None:
+    assert COMPILERS == ("native", "interpreter", "xla", "mtk", "sympy", "jax")
 
 
 @pytest.mark.parametrize("value", ["numpy", "NATIVE", "", "tape", "auto"])

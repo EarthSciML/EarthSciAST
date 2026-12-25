@@ -3185,6 +3185,10 @@ def _build_numpy_rhs(
     policy."""
     from .prepared_system import prepare_system, refuse_unset_states
 
+    policy = _compiler.active_policy()
+    if policy is not None and policy.compiler == "jax":
+        raise AssertionError("compiler='jax' reached the NumPy right-hand-side build")
+
     prepared = prepare_system(
         flat,
         parameters,
@@ -3426,6 +3430,16 @@ def _build_numpy_rhs(
     )
 
 
+def single_build(compiler: str) -> Callable[..., Any]:
+    """The function that builds a right-hand side for a whole run under
+    ``compiler``, with the arguments of :func:`_build_numpy_rhs`."""
+    if compiler == "jax":
+        from .jax_compiler.problem_build import build_array_problem
+
+        return build_array_problem
+    return _build_numpy_rhs
+
+
 def evaluate_rhs(
     file_or_flat: EsmFile | FlattenedSystem,
     state: dict[str, float],
@@ -3464,7 +3478,7 @@ def evaluate_rhs(
         compiler=chosen, strict=chosen == "native", every_tier_off=chosen == "interpreter"
     )
     with use_policy(policy), phase_scope("rhs"):
-        return _evaluate_rhs_under(file_or_flat, state, t, parameters)
+        return _evaluate_rhs_under(file_or_flat, state, t, parameters, single_build(chosen))
 
 
 def _evaluate_rhs_under(
@@ -3472,6 +3486,7 @@ def _evaluate_rhs_under(
     state: dict[str, float],
     t: float,
     parameters: dict[str, float] | None,
+    build_rhs: Callable[..., Any],
 ) -> dict[str, float]:
     """:func:`evaluate_rhs`'s body, with the compiler policy already installed."""
     flat = file_or_flat if isinstance(file_or_flat, FlattenedSystem) else flatten(file_or_flat)
@@ -3481,7 +3496,7 @@ def _evaluate_rhs_under(
             "(pre-discretized) systems; got independent variables "
             f"{sorted(flat.independent_variables)} — an unlowered spatial operator"
         )
-    build = _build_numpy_rhs(flat, dict(parameters or {}), dict(state))
+    build = build_rhs(flat, dict(parameters or {}), dict(state))
     dy = build.rhs_function(float(t), build.y0)
     return {name: float(val) for name, val in zip(build.elem_names, dy)}
 
