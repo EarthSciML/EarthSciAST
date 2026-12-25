@@ -19,7 +19,7 @@ from ..array_program.names import classify_names, state_blocks
 from ..array_program.nodes import ForcingSlot, ParameterSlot, StateBlock
 from ..array_program.selection import split_states
 from ..array_program.verify import verify
-from ..compiler import use_policy
+from ..compiler import CompilerRefusedRuleError, use_policy
 from ..error_handling import AFFECT_READS_POST_VALUE
 from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_free_names, map_children
@@ -30,7 +30,15 @@ from ..simulation_array import _resolve_index_set_shape
 from ..strip import StrippedConstructs, _declared_sets, _expr_sets, stripped
 from .forcing import ForcingSet
 from .kernels import KernelSpec, KernelSpecError, read_specs
-from .programs import Program, ProgramSource, RhsProgram, _vector, rhs_program, _length
+from .programs import (
+    Program,
+    ProgramSource,
+    RhsProgram,
+    _length,
+    _read_by_derived_sets,
+    _vector,
+    rhs_program,
+)
 from .runtime import require_jax
 
 if TYPE_CHECKING:
@@ -165,6 +173,12 @@ def _step_sizes(spec: KernelSpec, prepared: PreparedSystem) -> frozenset[str]:
             raise KernelSpecError(
                 f"kernel '{spec.name}': the `dt_params` entry '{name}' has a value that data "
                 "gave when the Problem was built"
+            )
+        if name in _read_by_derived_sets(prepared.flat):
+            raise CompilerRefusedRuleError(
+                "jax",
+                f"kernel {spec.name}",
+                f"a derived index set depends on '{name}', which reads the step size",
             )
     return frozenset(spec.dt_params)
 

@@ -90,7 +90,9 @@ class _KernelLowering(Lowering):
         """The program that returns ``values``. Refuses one whose form depends on
         the step size."""
         for name in sorted(self._inputs.step_sizes & self.baked_parameters):
-            self.refuse(f"the extent of an array depends on '{name}', which reads the step size")
+            self.refuse(
+                f"a table made at construction depends on '{name}', which reads the step size"
+            )
         builder = self.builder
         program = builder.finish(
             WholeDomain(),
