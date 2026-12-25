@@ -138,10 +138,10 @@ pub(crate) enum Commands {
         /// performance promise), or `xla` (the emitter over the tape, run
         /// through XLA; needs a build with the `xla` feature and a usable
         /// `xla_extension`, and refuses with `compiler_unavailable`
-        /// otherwise). `mtk` and `sympy` belong to the Julia and Python
-        /// bindings and are always `compiler_unavailable` here. Under
-        /// `--backend integrator` it builds each operator's program, as
-        /// `esm run --compiler` does.
+        /// otherwise). `mtk` belongs to the Julia binding, `sympy` and `jax`
+        /// to the Python binding, and all three are always
+        /// `compiler_unavailable` here. Under `--backend integrator` it builds
+        /// each operator's program, as `esm run --compiler` does.
         #[arg(long, value_name = "NAME")]
         compiler: Option<String>,
         /// Switch optimization passes on or off for this build

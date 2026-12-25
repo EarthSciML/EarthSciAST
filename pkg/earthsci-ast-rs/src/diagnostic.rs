@@ -646,7 +646,8 @@ diagnostic_code_registry! {
     /// registered to supply it at construction (esm-spec §9.6.6).
     CALLBACK_UNREGISTERED = "callback_unregistered";
     /// `ProblemOptions::compiler` named a value outside the closed vocabulary
-    /// of API_SPEC §5.8 (`interpreter`, `native`, `xla`, `mtk`, `sympy`).
+    /// of API_SPEC §5.8 (`interpreter`, `native`, `xla`, `mtk`, `sympy`,
+    /// `jax`).
     COMPILER_UNKNOWN = "compiler_unknown";
     /// The named compiler is in the vocabulary, but this binding, build or
     /// process cannot provide it — a compiler this binding does not implement,
