@@ -54,11 +54,55 @@ function _eval_cellwise(
         params::AbstractDict = _EMPTY_PARAMS,
         t::Float64 = 0.0
     )::Float64
-    psyms = Symbol[Symbol(k) for k in keys(params)]
-    node = _compile_cell_body(_index_at_cell(expr, cell), String[], const_arrays, psyms)
-    p_nt = NamedTuple{Tuple(psyms)}(Tuple(Float64[Float64(params[k]) for k in keys(params)]))
-    node = _cell_memoize!(node, typeof(p_nt))
-    return _eval_node(node, Float64[], p_nt, t)
+    scope = _CellScope(String[], params)
+    node = _compile_cell_body(_index_at_cell(expr, cell), String[], const_arrays, scope)
+    p = _cell_params(scope, params)
+    node = _cell_memoize!(node, typeof(p))
+    return _eval_node(node, Float64[], p, t)
+end
+
+# ---- A cell body's parameters ----
+#
+# A cell body reads its parameters by POSITION out of a `_CellParams`, so the
+# walker that evaluates it is specialized on the container's width alone: a type
+# that spelled the parameters' names would compile the whole walker again for
+# every model. The width is rounded up (`_cell_params_width`), so bodies that
+# read a few parameters all share one walker; the positions past the last
+# parameter hold `0.0` and no node reads them. The container is isbits, so
+# building one per cell allocates nothing.
+struct _CellParams{N} <: AbstractVector{Float64}
+    vals::NTuple{N, Float64}
+end
+Base.size(::_CellParams{N}) where {N} = (N,)
+Base.@propagate_inbounds Base.getindex(p::_CellParams, i::Int) = p.vals[i]
+
+_cell_params_width(n::Int) = n <= 8 ? 8 : nextpow(2, n)
+
+# The names a cell body may read as parameters (`params`, and the names `bound`
+# per cell) as `_compile` asks for them. The bound names hold the first
+# positions, in order; any other takes the next one when the body first reads
+# it, so a parameter no node reads takes no position and costs nothing per cell.
+struct _CellScope
+    names::Set{Symbol}
+    pos::Dict{Symbol, Int}
+end
+function _CellScope(bound::Vector{String}, params::AbstractDict)
+    names = Set{Symbol}(Symbol(k) for k in keys(params))
+    pos = Dict{Symbol, Int}(Symbol(s) => i for (i, s) in enumerate(bound))
+    return _CellScope(union!(names, keys(pos)), pos)
+end
+@inline _is_param(s::_CellScope, sym::Symbol) = sym in s.names
+@inline _param_index(s::_CellScope, sym::Symbol) = get!(() -> length(s.pos) + 1, s.pos, sym)
+
+# The parameters a body compiled against `scope` reads, at their positions; the
+# positions of the names bound per cell hold `0.0`.
+function _cell_params(scope::_CellScope, params::AbstractDict)
+    vals = zeros(Float64, _cell_params_width(length(scope.pos)))
+    for (k, v) in params
+        i = get(scope.pos, Symbol(k), 0)
+        i == 0 || (vals[i] = Float64(v))
+    end
+    return _CellParams(Tuple(vals))
 end
 
 # Resolve and compile a cell body once, the names `bound` declared bound (so a
@@ -67,7 +111,7 @@ end
 # once they know the type of the parameter tuple.
 function _compile_cell_body(
         expr::ASTExpr, bound::Vector{String}, const_arrays::AbstractDict,
-        psyms::Vector{Symbol}
+        scope::_CellScope
     )::_Node
     bmemo = _BuildMemo()
     vmap = Dict{String, Int}()
@@ -75,7 +119,7 @@ function _compile_cell_body(
         expr, Dict{String, Tuple{Vector{Int}, Vector{Int}}}(),
         vmap, const_arrays, _EMPTY_PGATHER, bmemo, Set{String}(bound)
     )
-    return _compile(resolved, vmap, Set{Symbol}(psyms), bmemo)
+    return _compile(resolved, vmap, scope, bmemo)
 end
 
 # ---- Compile-once cell evaluation ----
@@ -89,32 +133,36 @@ end
 # same order, so every sum is the per-cell path's, bit for bit. Whatever it
 # cannot compile, it declines (`nothing`), and the caller evaluates per cell.
 
-# A per-cell evaluator specialised on the parameter key tuple `syms` (a TYPE
-# parameter, so `NamedTuple{syms}` construction is type-stable and isbits →
-# stack-allocated, no heap), the fixed scalar-param count `NP`, and the output rank
-# `NI`. Calling it at a cell rebinds only the `NI` output-index params; the `NP`
-# scalar params are captured once in `base`.
+# A per-cell evaluator over a parameter container of width `N`. Calling it at a
+# cell rebinds only the output indices, positions `1:ni`; the scalar parameters
+# the body reads are captured once in `base`.
 # `t` is the simulation time the compiled body is evaluated at; see
 # `_eval_cellwise` for why it cannot travel as a parameter. It is fixed per
-# evaluator (one assertion reads one time), stays `Float64` so the struct is
-# still isbits, and is `0.0` for every build-time caller.
-struct _CellEval{syms, NP, NI}
+# evaluator (one assertion reads one time) and is `0.0` for every build-time
+# caller.
+struct _CellEval{N}
     node::_Node
-    base::NTuple{NP, Float64}
+    base::_CellParams{N}
+    ni::Int
     t::Float64
 end
 
-# The output indices of one cell as an `NTuple{NI,Float64}`. `Val(NI)` makes
-# `ntuple` fully-unrolled + type-stable, and `cell` is passed (not captured) so the
-# read stays allocation-free.
-@inline _idx_tuple(cell, ::Val{NI}) where {NI} =
-    ntuple(d -> @inbounds(Float64(cell[d])), Val(NI))
+# `base` with the output indices of `cell` at positions `1:ni`. `cell` is passed
+# (not captured), so the read stays allocation-free.
+@inline _bind_cell(base::_CellParams{N}, ni::Int, cell) where {N} =
+    _CellParams{N}(ntuple(d -> @inbounds(d <= ni ? Float64(cell[d]) : base.vals[d]), Val(N)))
 
-@inline function (ce::_CellEval{syms, NP, NI})(cell::AbstractVector{<:Integer}) where {syms, NP, NI}
-    length(cell) == NI || _cell_rank_mismatch(length(cell), NI)
-    vals = (ce.base..., _idx_tuple(cell, Val(NI))...)   # isbits tuple → stack
-    p_nt = NamedTuple{syms}(vals)                        # type-stable (syms is a type param)
-    return _eval_node(ce.node, _NO_STATE_U, p_nt, ce.t)
+@inline function (ce::_CellEval)(cell::AbstractVector{<:Real})
+    length(cell) == ce.ni || _cell_rank_mismatch(length(cell), ce.ni)
+    return _eval_node(ce.node, _NO_STATE_U, _bind_cell(ce.base, ce.ni, cell), ce.t)
+end
+
+# The scalar expression `expr` as a function of the values of `names`, its only
+# free names besides `t` (read as 0.0): a `_CellEval` whose cell holds them.
+function _named_value_evaluator(expr::ASTExpr, names::Vector{String})
+    scope = _CellScope(names, _EMPTY_PARAMS)
+    node = _compile(expr, Dict{String, Int}(), scope)
+    return _CellEval(node, _cell_params(scope, _EMPTY_PARAMS), length(names), 0.0)
 end
 
 @noinline _cell_rank_mismatch(n::Int, ni::Int) = throw(
@@ -154,7 +202,7 @@ end
 # `:cellmemo` node that keeps the last (parameters, `t`) it was evaluated at
 # and its value, so it is computed once per cell. The value is the walk's own
 # value, so the result is unchanged bit for bit. `P` is the evaluator's
-# parameter `NamedTuple` type, so an entry is stored inline and a miss
+# parameter container type (`_CellParams`), so an entry is stored inline and a miss
 # allocates nothing. Each thread has its own entry: only the task running on a
 # thread reads or writes that thread's entry, and it does not yield between
 # the read and the write, so threads never share one; a task that moves to
@@ -163,8 +211,8 @@ end
 struct _CellMemo{P}
     entries::Vector{Tuple{Bool, P, Float64, Float64}}
 end
-function _CellMemo{P}() where {P <: NamedTuple}
-    blank = (false, P(ntuple(_ -> NaN, Val(fieldcount(P)))), NaN, NaN)
+function _CellMemo{P}() where {N, P <: _CellParams{N}}
+    blank = (false, P(ntuple(_ -> NaN, Val(N))), NaN, NaN)
     return _CellMemo{P}(fill(blank, Threads.maxthreadid()))
 end
 
@@ -173,7 +221,7 @@ const _CELL_IMPURE_KINDS = (
     _NK_RECUR_GATHER, _NK_LIVE_GATHER,
 )
 
-function _cell_memoize!(root::_Node, ::Type{P}) where {P <: NamedTuple}
+function _cell_memoize!(root::_Node, ::Type{P}) where {P <: _CellParams}
     refs = IdDict{_Node, Int}()
     pure = IdDict{_Node, Bool}()
     function visit(n::_Node)
@@ -239,9 +287,9 @@ _cell_oidx_syms(n::Int) = String["__esm_oidx_$d" for d in 1:n]
 # tuple, as a join-gated aggregate's term is, whose admitted tuples come from a
 # build-time index and are walked in that order.
 #
-# Compile with the full parameter scope, then bind only the scalar reads that
-# survived lowering. Every cell builds that `NamedTuple` and the per-cell memo
-# compares it, so unused parameters should cost nothing per cell.
+# Only the parameters the body reads are bound: every cell builds the container
+# and the per-cell memo compares it, so unused parameters should cost nothing
+# per cell.
 function _cell_evaluator(
         expr::ASTExpr, syms::Vector{String}, const_arrays::AbstractDict,
         params::AbstractDict; index_outputs::Bool, t::Float64 = 0.0
@@ -250,39 +298,17 @@ function _cell_evaluator(
     for s in syms
         (s == "t" || haskey(params, s)) && return nothing
     end
-    pkeys, psyms, node = try
+    node, base = try
         body = index_outputs ? _index_at_cell_sym(expr, syms) : expr
-        pkeys = collect(keys(params))
-        idx_syms = Symbol.(syms)
-        scope = Symbol[Symbol(k) for k in pkeys]
-        append!(scope, idx_syms)
+        scope = _CellScope(syms, params)
         node = _compile_cell_body(body, syms, const_arrays, scope)
-        reads = _cell_param_reads(node)
-        filter!(k -> Symbol(k) in reads, pkeys)
-        psyms = Symbol[Symbol(k) for k in pkeys]
-        append!(psyms, idx_syms)
-        P = NamedTuple{Tuple(psyms), NTuple{length(psyms), Float64}}
-        (pkeys, psyms, _cell_memoize!(node, P))
+        base = _cell_params(scope, params)
+        (_cell_memoize!(node, typeof(base)), base)
     catch err
         _is_resource_error(err) && rethrow()
         return nothing
     end
-    base = ntuple(i -> Float64(params[pkeys[i]]), length(pkeys))
-    return _CellEval{Tuple(psyms), length(pkeys), length(syms)}(node, base, t)
-end
-
-function _cell_param_reads(node::_Node)
-    reads = Set{Symbol}()
-    seen = _identity_map(_Node, Nothing)
-    function visit(n::_Node)
-        haskey(seen, n) && return
-        seen[n] = nothing
-        n.kind === _NK_PARAM && push!(reads, n.sym)
-        foreach(visit, n.children)
-        return
-    end
-    visit(node)
-    return reads
+    return _CellEval(node, base, length(syms), t)
 end
 
 # A scalar term compiled once with every loop symbol it reads bound

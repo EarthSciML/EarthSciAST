@@ -417,3 +417,24 @@ const ESMJ = EarthSciAST
         @test ESMJ.expression_from_json(ser).join == parsed.join
     end
 end
+
+@testset "per-cell join key rows read different parameters" begin
+    # A parameter sharing the symbolic output index's name forces the
+    # compile-once evaluator to decline. The interpreter resolves each row.
+    first_key = only(ESMJ._cell_oidx_syms(1))
+    params = Dict(first_key => 11.0, "second_key" => 23.0)
+    key = ESMJ.OpExpr(
+        "makearray", ESMJ.ASTExpr[];
+        regions = [[Any[1, 1]], [Any[2, 2]]],
+        values = ESMJ.ASTExpr[ESMJ.VarExpr(first_key), ESMJ.VarExpr("second_key")]
+    )
+    result = ESMJ._with_compiler_plan(ESMJ._compiler_plan(:interpreter)) do
+        ESMJ._with_join_params(params) do
+            ESMJ._cc_values(
+                "key", key, [2], Dict{String, Any}(), Dict(), Dict(), Dict(),
+                Dict(), Set(["key"])
+            )
+        end
+    end
+    @test result == [11.0, 23.0]
+end

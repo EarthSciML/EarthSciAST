@@ -2,7 +2,7 @@
   "esm": "1.1.0",
   "metadata": {
     "name": "Bench_Proxy27",
-    "description": "Controlled 27-box proxy for the affine access-kernel lowering path: a 3x3x3 grid, one tracer, branch-free donor-cell upwind flux divergence along lon and lev with no-flux walls (structural omission, ESD convention), plus linear decay. Self-contained (no external imports). Reconstruction of the ephemeral fixture used to validate EarthSciAST commit 08c4985b; 9 region classes (3 lon x 3 lev), 7 gathered aggregates, one scalar parameter.",
+    "description": "Controlled 27-box proxy for the affine access-kernel lowering path: a 3x3x3 grid, one tracer, branch-free donor-cell upwind flux divergence along lon and lev with no-flux walls (one makearray per axis, whose wall regions omit the wall flux, as the ESD rules write them), plus linear decay. Self-contained (no external imports). Reconstruction of the ephemeral fixture used to validate EarthSciAST commit 08c4985b; 7 gathered aggregates, one scalar parameter.",
     "license": "MIT"
   },
   "index_sets": {
@@ -151,44 +151,147 @@
             "op": "+",
             "args": [
               {
-                "op": "faq",
-                "output_idx": [
-                  "i",
-                  "j",
-                  "k"
-                ],
-                "ranges": {
-                  "i": {
-                    "from": "lon"
-                  },
-                  "j": {
-                    "from": "lat"
-                  },
-                  "k": [
-                    1,
-                    1
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      1,
+                      1
+                    ]
+                  ],
+                  [
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      2,
+                      2
+                    ]
+                  ],
+                  [
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      3,
+                      3
+                    ]
                   ]
-                },
-                "args": [
-                  "c",
-                  "w"
                 ],
-                "expr": {
-                  "op": "-",
-                  "args": [
-                    {
-                      "op": "+",
+                "values": [
+                  {
+                    "op": "faq",
+                    "output_idx": [
+                      "i",
+                      "j",
+                      "k"
+                    ],
+                    "ranges": {
+                      "i": [
+                        1,
+                        3
+                      ],
+                      "j": [
+                        1,
+                        3
+                      ],
+                      "k": [
+                        1,
+                        1
+                      ]
+                    },
+                    "args": [
+                      "c",
+                      "w"
+                    ],
+                    "expr": {
+                      "op": "-",
                       "args": [
                         {
-                          "op": "*",
+                          "op": "+",
                           "args": [
                             {
-                              "op": "max",
+                              "op": "*",
                               "args": [
+                                {
+                                  "op": "max",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "w",
+                                        "i",
+                                        "j",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "k",
+                                            1
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
                                 {
                                   "op": "index",
                                   "args": [
-                                    "w",
+                                    "c",
+                                    "i",
+                                    "j",
+                                    "k"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "min",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "w",
+                                        "i",
+                                        "j",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "k",
+                                            1
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
                                     "i",
                                     "j",
                                     {
@@ -198,57 +301,6 @@
                                         1
                                       ]
                                     }
-                                  ]
-                                },
-                                0.0
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "c",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "op": "*",
-                          "args": [
-                            {
-                              "op": "min",
-                              "args": [
-                                {
-                                  "op": "index",
-                                  "args": [
-                                    "w",
-                                    "i",
-                                    "j",
-                                    {
-                                      "op": "+",
-                                      "args": [
-                                        "k",
-                                        1
-                                      ]
-                                    }
-                                  ]
-                                },
-                                0.0
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "c",
-                                "i",
-                                "j",
-                                {
-                                  "op": "+",
-                                  "args": [
-                                    "k",
-                                    1
                                   ]
                                 }
                               ]
@@ -257,36 +309,214 @@
                         }
                       ]
                     }
-                  ]
-                }
-              },
-              {
-                "op": "faq",
-                "output_idx": [
-                  "i",
-                  "j",
-                  "k"
-                ],
-                "ranges": {
-                  "i": {
-                    "from": "lon"
                   },
-                  "j": {
-                    "from": "lat"
+                  {
+                    "op": "faq",
+                    "output_idx": [
+                      "i",
+                      "j",
+                      "k"
+                    ],
+                    "ranges": {
+                      "i": [
+                        1,
+                        3
+                      ],
+                      "j": [
+                        1,
+                        3
+                      ],
+                      "k": [
+                        2,
+                        2
+                      ]
+                    },
+                    "args": [
+                      "c",
+                      "w"
+                    ],
+                    "expr": {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "+",
+                          "args": [
+                            {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "max",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "w",
+                                        "i",
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
+                                    "i",
+                                    "j",
+                                    {
+                                      "op": "-",
+                                      "args": [
+                                        "k",
+                                        1
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "min",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "w",
+                                        "i",
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
+                                    "i",
+                                    "j",
+                                    "k"
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "+",
+                          "args": [
+                            {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "max",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "w",
+                                        "i",
+                                        "j",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "k",
+                                            1
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
+                                    "i",
+                                    "j",
+                                    "k"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "min",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "w",
+                                        "i",
+                                        "j",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "k",
+                                            1
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
+                                    "i",
+                                    "j",
+                                    {
+                                      "op": "+",
+                                      "args": [
+                                        "k",
+                                        1
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
                   },
-                  "k": [
-                    2,
-                    2
-                  ]
-                },
-                "args": [
-                  "c",
-                  "w"
-                ],
-                "expr": {
-                  "op": "-",
-                  "args": [
-                    {
+                  {
+                    "op": "faq",
+                    "output_idx": [
+                      "i",
+                      "j",
+                      "k"
+                    ],
+                    "ranges": {
+                      "i": [
+                        1,
+                        3
+                      ],
+                      "j": [
+                        1,
+                        3
+                      ],
+                      "k": [
+                        3,
+                        3
+                      ]
+                    },
+                    "args": [
+                      "c",
+                      "w"
+                    ],
+                    "expr": {
                       "op": "+",
                       "args": [
                         {
@@ -354,80 +584,161 @@
                           ]
                         }
                       ]
+                    }
+                  }
+                ]
+              },
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      1
+                    ],
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      1,
+                      3
+                    ]
+                  ],
+                  [
+                    [
+                      2,
+                      2
+                    ],
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      1,
+                      3
+                    ]
+                  ],
+                  [
+                    [
+                      3,
+                      3
+                    ],
+                    [
+                      1,
+                      3
+                    ],
+                    [
+                      1,
+                      3
+                    ]
+                  ]
+                ],
+                "values": [
+                  {
+                    "op": "faq",
+                    "output_idx": [
+                      "i",
+                      "j",
+                      "k"
+                    ],
+                    "ranges": {
+                      "i": [
+                        1,
+                        1
+                      ],
+                      "j": [
+                        1,
+                        3
+                      ],
+                      "k": [
+                        1,
+                        3
+                      ]
                     },
-                    {
-                      "op": "+",
+                    "args": [
+                      "c",
+                      "u"
+                    ],
+                    "expr": {
+                      "op": "-",
                       "args": [
                         {
-                          "op": "*",
+                          "op": "+",
                           "args": [
                             {
-                              "op": "max",
+                              "op": "*",
                               "args": [
+                                {
+                                  "op": "max",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "u",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "i",
+                                            1
+                                          ]
+                                        },
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
                                 {
                                   "op": "index",
                                   "args": [
-                                    "w",
+                                    "c",
                                     "i",
                                     "j",
-                                    {
-                                      "op": "+",
-                                      "args": [
-                                        "k",
-                                        1
-                                      ]
-                                    }
+                                    "k"
                                   ]
-                                },
-                                0.0
+                                }
                               ]
                             },
                             {
-                              "op": "index",
+                              "op": "*",
                               "args": [
-                                "c",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "op": "*",
-                          "args": [
-                            {
-                              "op": "min",
-                              "args": [
+                                {
+                                  "op": "min",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "u",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "i",
+                                            1
+                                          ]
+                                        },
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
                                 {
                                   "op": "index",
                                   "args": [
-                                    "w",
-                                    "i",
-                                    "j",
+                                    "c",
                                     {
                                       "op": "+",
                                       "args": [
-                                        "k",
+                                        "i",
                                         1
                                       ]
-                                    }
-                                  ]
-                                },
-                                0.0
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "c",
-                                "i",
-                                "j",
-                                {
-                                  "op": "+",
-                                  "args": [
-                                    "k",
-                                    1
+                                    },
+                                    "j",
+                                    "k"
                                   ]
                                 }
                               ]
@@ -436,143 +747,62 @@
                         }
                       ]
                     }
-                  ]
-                }
-              },
-              {
-                "op": "faq",
-                "output_idx": [
-                  "i",
-                  "j",
-                  "k"
-                ],
-                "ranges": {
-                  "i": {
-                    "from": "lon"
                   },
-                  "j": {
-                    "from": "lat"
-                  },
-                  "k": [
-                    3,
-                    3
-                  ]
-                },
-                "args": [
-                  "c",
-                  "w"
-                ],
-                "expr": {
-                  "op": "+",
-                  "args": [
-                    {
-                      "op": "*",
-                      "args": [
-                        {
-                          "op": "max",
-                          "args": [
-                            {
-                              "op": "index",
-                              "args": [
-                                "w",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            },
-                            0.0
-                          ]
-                        },
-                        {
-                          "op": "index",
-                          "args": [
-                            "c",
-                            "i",
-                            "j",
-                            {
-                              "op": "-",
-                              "args": [
-                                "k",
-                                1
-                              ]
-                            }
-                          ]
-                        }
+                  {
+                    "op": "faq",
+                    "output_idx": [
+                      "i",
+                      "j",
+                      "k"
+                    ],
+                    "ranges": {
+                      "i": [
+                        2,
+                        2
+                      ],
+                      "j": [
+                        1,
+                        3
+                      ],
+                      "k": [
+                        1,
+                        3
                       ]
                     },
-                    {
-                      "op": "*",
+                    "args": [
+                      "c",
+                      "u"
+                    ],
+                    "expr": {
+                      "op": "-",
                       "args": [
                         {
-                          "op": "min",
+                          "op": "+",
                           "args": [
                             {
-                              "op": "index",
+                              "op": "*",
                               "args": [
-                                "w",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            },
-                            0.0
-                          ]
-                        },
-                        {
-                          "op": "index",
-                          "args": [
-                            "c",
-                            "i",
-                            "j",
-                            "k"
-                          ]
-                        }
-                      ]
-                    }
-                  ]
-                }
-              },
-              {
-                "op": "faq",
-                "output_idx": [
-                  "i",
-                  "j",
-                  "k"
-                ],
-                "ranges": {
-                  "i": [
-                    1,
-                    1
-                  ],
-                  "j": {
-                    "from": "lat"
-                  },
-                  "k": {
-                    "from": "lev"
-                  }
-                },
-                "args": [
-                  "c",
-                  "u"
-                ],
-                "expr": {
-                  "op": "-",
-                  "args": [
-                    {
-                      "op": "+",
-                      "args": [
-                        {
-                          "op": "*",
-                          "args": [
-                            {
-                              "op": "max",
-                              "args": [
+                                {
+                                  "op": "max",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "u",
+                                        "i",
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
                                 {
                                   "op": "index",
                                   "args": [
-                                    "u",
+                                    "c",
                                     {
-                                      "op": "+",
+                                      "op": "-",
                                       "args": [
                                         "i",
                                         1
@@ -581,94 +811,150 @@
                                     "j",
                                     "k"
                                   ]
-                                },
-                                0.0
+                                }
                               ]
                             },
                             {
-                              "op": "index",
+                              "op": "*",
                               "args": [
-                                "c",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "op": "*",
-                          "args": [
-                            {
-                              "op": "min",
-                              "args": [
+                                {
+                                  "op": "min",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "u",
+                                        "i",
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
                                 {
                                   "op": "index",
                                   "args": [
-                                    "u",
-                                    {
-                                      "op": "+",
-                                      "args": [
-                                        "i",
-                                        1
-                                      ]
-                                    },
-                                    "j",
-                                    "k"
-                                  ]
-                                },
-                                0.0
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "c",
-                                {
-                                  "op": "+",
-                                  "args": [
+                                    "c",
                                     "i",
-                                    1
+                                    "j",
+                                    "k"
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "+",
+                          "args": [
+                            {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "max",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "u",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "i",
+                                            1
+                                          ]
+                                        },
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
                                   ]
                                 },
-                                "j",
-                                "k"
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
+                                    "i",
+                                    "j",
+                                    "k"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "min",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "u",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "i",
+                                            1
+                                          ]
+                                        },
+                                        "j",
+                                        "k"
+                                      ]
+                                    },
+                                    0.0
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
+                                    {
+                                      "op": "+",
+                                      "args": [
+                                        "i",
+                                        1
+                                      ]
+                                    },
+                                    "j",
+                                    "k"
+                                  ]
+                                }
                               ]
                             }
                           ]
                         }
                       ]
                     }
-                  ]
-                }
-              },
-              {
-                "op": "faq",
-                "output_idx": [
-                  "i",
-                  "j",
-                  "k"
-                ],
-                "ranges": {
-                  "i": [
-                    2,
-                    2
-                  ],
-                  "j": {
-                    "from": "lat"
                   },
-                  "k": {
-                    "from": "lev"
-                  }
-                },
-                "args": [
-                  "c",
-                  "u"
-                ],
-                "expr": {
-                  "op": "-",
-                  "args": [
-                    {
+                  {
+                    "op": "faq",
+                    "output_idx": [
+                      "i",
+                      "j",
+                      "k"
+                    ],
+                    "ranges": {
+                      "i": [
+                        3,
+                        3
+                      ],
+                      "j": [
+                        1,
+                        3
+                      ],
+                      "k": [
+                        1,
+                        3
+                      ]
+                    },
+                    "args": [
+                      "c",
+                      "u"
+                    ],
+                    "expr": {
                       "op": "+",
                       "args": [
                         {
@@ -736,183 +1022,9 @@
                           ]
                         }
                       ]
-                    },
-                    {
-                      "op": "+",
-                      "args": [
-                        {
-                          "op": "*",
-                          "args": [
-                            {
-                              "op": "max",
-                              "args": [
-                                {
-                                  "op": "index",
-                                  "args": [
-                                    "u",
-                                    {
-                                      "op": "+",
-                                      "args": [
-                                        "i",
-                                        1
-                                      ]
-                                    },
-                                    "j",
-                                    "k"
-                                  ]
-                                },
-                                0.0
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "c",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "op": "*",
-                          "args": [
-                            {
-                              "op": "min",
-                              "args": [
-                                {
-                                  "op": "index",
-                                  "args": [
-                                    "u",
-                                    {
-                                      "op": "+",
-                                      "args": [
-                                        "i",
-                                        1
-                                      ]
-                                    },
-                                    "j",
-                                    "k"
-                                  ]
-                                },
-                                0.0
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "c",
-                                {
-                                  "op": "+",
-                                  "args": [
-                                    "i",
-                                    1
-                                  ]
-                                },
-                                "j",
-                                "k"
-                              ]
-                            }
-                          ]
-                        }
-                      ]
                     }
-                  ]
-                }
-              },
-              {
-                "op": "faq",
-                "output_idx": [
-                  "i",
-                  "j",
-                  "k"
-                ],
-                "ranges": {
-                  "i": [
-                    3,
-                    3
-                  ],
-                  "j": {
-                    "from": "lat"
-                  },
-                  "k": {
-                    "from": "lev"
                   }
-                },
-                "args": [
-                  "c",
-                  "u"
-                ],
-                "expr": {
-                  "op": "+",
-                  "args": [
-                    {
-                      "op": "*",
-                      "args": [
-                        {
-                          "op": "max",
-                          "args": [
-                            {
-                              "op": "index",
-                              "args": [
-                                "u",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            },
-                            0.0
-                          ]
-                        },
-                        {
-                          "op": "index",
-                          "args": [
-                            "c",
-                            {
-                              "op": "-",
-                              "args": [
-                                "i",
-                                1
-                              ]
-                            },
-                            "j",
-                            "k"
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "op": "*",
-                      "args": [
-                        {
-                          "op": "min",
-                          "args": [
-                            {
-                              "op": "index",
-                              "args": [
-                                "u",
-                                "i",
-                                "j",
-                                "k"
-                              ]
-                            },
-                            0.0
-                          ]
-                        },
-                        {
-                          "op": "index",
-                          "args": [
-                            "c",
-                            "i",
-                            "j",
-                            "k"
-                          ]
-                        }
-                      ]
-                    }
-                  ]
-                }
+                ]
               },
               {
                 "op": "faq",
