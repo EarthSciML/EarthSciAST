@@ -330,6 +330,18 @@ class OutsideRange(Node):
     shape: Shape
 
 
+@dataclass(frozen=True)
+class WriteBlock(Node):
+    """``x`` with ``value`` written over the box of the same rank and of the shape
+    of ``value`` that starts at ``starts``, one position per axis of ``x``. The
+    positions read only rank 0 values, and the box lies inside ``x``. This is how
+    a loop body publishes a cell of an array it carries."""
+
+    x: Operand
+    value: Operand
+    starts: IndexForms
+
+
 # Folds, loops and calls
 
 FoldOp = Literal["add", "multiply", "minimum", "maximum", "or", "and"]
