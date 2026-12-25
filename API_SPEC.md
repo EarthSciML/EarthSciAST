@@ -162,6 +162,19 @@ name:
   extension-tier `InlineTestOptions::external_solve` callback that
   `esm test --backend integrator` fills; Julia keeps one `alg` field and lets
   the algorithm's type pick the integrator, as it does for SciML's.
+- **Python's `solve` backend** — `solve(prob, backend=...)`, which hands the run
+  to an integrator other than SciPy. `backend` is a function, or the name of an
+  installed package that provides one called `solve_problem`. It is called as
+  `solve_problem(prob, *, alg, abstol, reltol, saveat, maxiters)` and returns a
+  `Solution`: the tolerances are already resolved (esm-spec §2.2.2), `saveat` is
+  the ascending output times or `None` for the backend's own choice, and `alg`
+  is `None` unless the caller named one, so that a backend applies its own
+  default. (`solve`'s `alg` defaults to `None` for that reason; without a
+  backend it means `"LSODA"`.) The Problem has to be built with
+  `compiler="jax"`. Another compiler, a package that is not installed, and one
+  with no `solve_problem` are each `compiler_unavailable`. A backend runs no
+  callbacks, so naming a callback beside one is an error. The protocol is
+  `earthsci_ast.solver_backend.SolveBackend`.
 - **Julia's inline-analysis runner** — `run_inline_analyses`, which runs a
   document's inline analyses (esm-spec §6.7) on EarthSciIntegrator through the
   same extension, the result type `AnalysisResult` it returns, and
@@ -943,7 +956,7 @@ a Rust `Compiler` enum carried on `ProblemOptions`.
 | `xla` | Specialty: needs a heavy external dependency | StableHLO through XLA. Hard error on anything it cannot lower, which is already its behaviour. | `:xla` — **live.** The direct emitter, off the out-of-place compiled intermediate representation, compiled once per build and wrapped in the Problem's in-place `f!`; needs Reactant loaded, and says so with `compiler_unavailable` when it is not. `EARTHSCI_JULIA_XLA_DEVICE` (`cpu`/`gpu`) picks the client and the report names it | `Compiler::Xla` — the emitter over the tape; needs the `xla` feature **and** a usable `xla_extension` in the process, or `compiler_unavailable` | `compiler_unavailable` |
 | `mtk` | Specialty: only some documents — the one that runs events and implicit equations | A ModelingToolkit `System`, structurally compiled and run through its own `ODEProblem`. The one compiler that runs **events and implicit equations** — the constructs §5.39 of `CONFORMANCE_SPEC.md` has the others refuse. "Only some documents" is the rest of the promise: a document fed by LOADED DATA (a provider, an array handed in at the call, the projection-pushdown rewrite), one with a CONTINUOUS spatial dimension, one carrying a geometry operator, and a time derivative of an expression are each refused BY NAME. | `:mtk` — `System` → `mtkcompile` → `ODEProblem`; needs ModelingToolkit loaded | `compiler_unavailable` | `compiler_unavailable` |
 | `sympy` | Specialty: only some documents — scalar ones | A lambdified SymPy **scalar** right-hand side. Refuses array documents and constraints it cannot solve. | `compiler_unavailable` | `compiler_unavailable` | `"sympy"` |
-| `jax` | Specialty: needs a heavy external dependency; Python only | A right-hand side compiled through JAX. A rule it cannot lower is `compiler_refused_rule` at construction, never a fallback. | `compiler_unavailable` | `compiler_unavailable` | `"jax"` — the Problem's right-hand side is a JAX-compiled function, and `solve` integrates it on the host with SciPy, as for the other Python compilers. Needs Python 3.12 or newer, JAX, and JAX's 64-bit mode (its `binary64` arithmetic depends on it), or `compiler_unavailable`; the binding never turns that mode on itself |
+| `jax` | Specialty: needs a heavy external dependency; Python only | A right-hand side compiled through JAX. A rule it cannot lower is `compiler_refused_rule` at construction, never a fallback. | `compiler_unavailable` | `compiler_unavailable` | `"jax"` — the Problem's right-hand side is a JAX-compiled function, and `solve` integrates it on the host with SciPy, as for the other Python compilers, unless a `backend` is named. Needs Python 3.12 or newer, JAX, and JAX's 64-bit mode (its `binary64` arithmetic depends on it), or `compiler_unavailable`; the binding never turns that mode on itself |
 
 **The default is `native`, and it is strict.** An unspecified `compiler` means
 `native`, and under `native` a rule the compiled tiers cannot express is a
@@ -3155,6 +3168,7 @@ allowed to differ.
 | Julia forcing buffers | Julia | The compiled program's argument ABI, now read off an `EsmProblem` (`forcing_buffers(prob)`) rather than off an out-of-place build product. Its shape is dictated by the compiled program's argument arrays and will change with the emitter. |
 | Julia MTK/Catalyst export | Julia | `mtk2esm`, `mtk2esm_gaps`, `GapReport` — migration tooling for one host ecosystem. |
 | Julia EarthSciIntegrator algorithm | Julia | `EarthSciIntegratorAlg`: running the inline tests on EarthSciIntegrator. An `alg` value, the form every Julia integrator takes in `run_inline_tests`; Rust reaches other integrators through an `external_solve` callback on its `InlineTestOptions` instead. |
+| Python `solve` backend | Python | `solve(prob, backend=...)`: running a Problem built with `compiler="jax"` on an integrator other than SciPy, named by a function or a package. SciPy has no algorithm type that could carry another integrator, so it is an argument beside `alg`. |
 | Julia inline-analysis runner | Julia | `run_inline_analyses`, `AnalysisResult`, `write_analysis_json`: running the inline analyses (esm-spec §6.7) on EarthSciIntegrator, from the Julia API. The result's shape and JSON are the spec's output contract; the entry point's name is shared with Rust, and its keywords follow Julia's `run_inline_tests`. |
 | Rust `intern` | Rust | Hash-consing of expression subtrees. Performance-shaped, not semantics-shaped. |
 | Rust `simulate_array` | Rust | The native-only spatial/PDE backend. Its surface tracks the backend, not the format. |

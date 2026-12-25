@@ -616,7 +616,8 @@ what each value MEANS, which is the part a binding must not reinterpret.
   older than 3.12, or with JAX's 64-bit mode off, the binding answers
   `compiler_unavailable` naming what is missing. Naming it changes how the
   right-hand side is evaluated, not who integrates it: `solve` runs the same
-  host integrator as the binding's other compilers. Its results agree with the
+  host integrator as the binding's other compilers, unless the caller names
+  another. Its results agree with the
   other compilers' within a tolerance and not to the bit
   (`CONFORMANCE_SPEC.md` §5.38.2). It is meant to cover what `native` covers,
   so a refusal of anything else is a gap to close.
@@ -3025,9 +3026,9 @@ faster["Box.T_air"][-1]   # 2097.5
 
 **Inputs.** `esm_problem` takes a path, a decoded `dict`, an `EsmFile` or a `FlattenedSystem`. `p` and `u0` accept dot-namespaced names (`"Box.k"`) or bare names (`"k"`). A key that names no single parameter or state is an error, not a silently ignored binding (esm-spec §6.6.2). A state with no `u0` entry falls back to its `ic` equation, then its declared default. The other keywords (`providers`, `metaparameters`, `callback`, `compiler`, ...) are as in §2.5.2.
 
-**Solving.** `alg` is a SciPy `solve_ivp` method name and defaults to `"LSODA"`. `abstol` and `reltol` resolve per esm-spec §2.2.2: an explicit argument wins, then the document's `solver` block, then the defaults `abstol = 1e-6`, `reltol = 1e-4`. `saveat` is a list of output times or a scalar step. A run that fails comes back with a non-`Success` `retcode` and a `message`, not an exception. `remake`, `init` / `step` / `solve_all` and `EnsembleProblem` follow §2.5.5, §2.5.6 and §2.5.8. `Solution.plot()` draws the trajectories when the `plot` extra is installed.
+**Solving.** `alg` is a SciPy `solve_ivp` method name, and `None`, the default, means `"LSODA"`. `backend` names another integrator, as a function or an installed package, for a Problem built with `compiler="jax"`; `alg` is then that integrator's (API_SPEC.md §3). `abstol` and `reltol` resolve per esm-spec §2.2.2: an explicit argument wins, then the document's `solver` block, then the defaults `abstol = 1e-6`, `reltol = 1e-4`. `saveat` is a list of output times or a scalar step. A run that fails comes back with a non-`Success` `retcode` and a `message`, not an exception. `remake`, `init` / `step` / `solve_all` and `EnsembleProblem` follow §2.5.5, §2.5.6 and §2.5.8. `Solution.plot()` draws the trajectories when the `plot` extra is installed.
 
-**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"jax"` compiles the right-hand side through JAX, while `solve` still integrates on the host with SciPy; a rule it cannot lower raises `compiler_refused_rule` at construction. It needs Python 3.12 or newer, the `jax` extra, and JAX's 64-bit mode (`JAX_ENABLE_X64=1`, or `jax.config.update("jax_enable_x64", True)` before the Problem is built), and raises `CompilerUnavailableError` without them. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
+**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"jax"` compiles the right-hand side through JAX, while `solve` still integrates on the host with SciPy unless a `backend` is named; a rule it cannot lower raises `compiler_refused_rule` at construction. It needs Python 3.12 or newer, the `jax` extra, and JAX's 64-bit mode (`JAX_ENABLE_X64=1`, or `jax.config.update("jax_enable_x64", True)` before the Problem is built), and raises `CompilerUnavailableError` without them. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
 
 **What is refused.** Every refusal happens at construction, not mid-run:
 
