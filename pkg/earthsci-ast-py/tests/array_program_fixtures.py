@@ -1,4 +1,5 @@
-"""Documents and comparisons shared by the tests of array program lowering."""
+"""Documents of data and one decaying state, and conformance fixtures, for the
+tests of relations, build-time data and recurrences."""
 
 from __future__ import annotations
 
@@ -7,19 +8,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+from array_program_helpers import assert_field, op
 from conftest import CONFORMANCE_DIR, FIXTURES_ROOT
 
 from earthsci_ast import esm_problem, load_path, load_string
 from earthsci_ast.array_program import ArrayProgram, LoweringOptions
 from earthsci_ast.simulation_array import observed_at_state
-
-
-def op(name: str, *args: object, **fields: object) -> dict:
-    return {"op": name, "args": list(args), **fields}
-
-
-def index(name: object, *subscripts: object) -> dict:
-    return op("index", name, *subscripts)
 
 
 def faq(expr: object, output: str, ranges: Mapping[str, object], **fields: object) -> dict:
@@ -92,14 +86,6 @@ def observed_at(build: Any, names: Sequence[str], y: Any = None) -> dict[str, np
 def observed(source: dict, name: str, y: Any = None) -> np.ndarray:
     """The value of the observed ``M.<name>``."""
     return observed_at(build_of(source), [f"M.{name}"], y)[f"M.{name}"]
-
-
-def assert_field(found: Any, expected: Any, tolerance: float) -> None:
-    """Agreement to ``tolerance`` of the largest magnitude in the field."""
-    found, expected = np.asarray(found), np.asarray(expected)
-    assert found.shape == expected.shape
-    scale = np.max(np.abs(expected), initial=0.0)
-    np.testing.assert_allclose(found, expected, rtol=0.0, atol=tolerance * scale)
 
 
 def fixtures_of(tier: str) -> dict[str, dict]:

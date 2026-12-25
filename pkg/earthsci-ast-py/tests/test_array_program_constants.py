@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from relation_program_helpers import build_of, const, document, faq, index, observed, op
+from array_program_fixtures import build_of, const, document, faq, observed
+from array_program_helpers import index, op
 
 from earthsci_ast.array_program import LoweringOptions, WholeDomain, lower_system
 from earthsci_ast.array_program.constants import constant_variable, evaluate_constant, evaluate_rows
