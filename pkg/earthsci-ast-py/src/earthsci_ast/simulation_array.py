@@ -13,7 +13,6 @@ and join-key buffers, the :class:`BuildInspection` observability sink,
 from __future__ import annotations
 
 import logging as _logging
-import math
 import time as _time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -25,11 +24,13 @@ from . import compiler as _compiler
 from ._show import show_equation, show_expr
 from .classification import (
     _derivative_targets,
+    anonymous_extent_mismatch,
     faq_output_box,
     ic_as_values,
     indexed_observed_extent_mismatch,
     is_implicit_lhs,
     walk,
+    written_extents,
 )
 from .compiler import (
     CompilerPolicy,
@@ -54,6 +55,7 @@ from .flatten import (
     normalize_indexed_definitions,
 )
 from .index_alignment import (
+    ELEMENTWISE_OPS,
     align_expression,
     axis_sizes,
     first_unalignable_operand,
@@ -773,11 +775,11 @@ def _apply_equation_to_dy(
                     # result for a 3-D state has the wrong rank and still errors
                     # rather than being right-aligned onto the last axis.
                     dy[start : start + n] = np.broadcast_to(arr, shape).reshape(-1)
-                elif arr.size == n:
+                elif arr.size == n and arr.ndim != len(shape):
                     dy[start : start + n] = arr.reshape(-1)
                 else:
                     raise SimulationError(
-                        f"D({inner}): RHS produced {arr.size} elements for a "
+                        f"array_shape_mismatch: D({inner}): RHS produced {arr.size} elements for a "
                         f"state of shape {shape} ({n} cells)"
                     )
                 return
@@ -1000,8 +1002,6 @@ def _assert_no_unsolved_algebraic_constraint(
 def _assert_driver_equations_are_appliable(
     equations: list[FlattenedEquation],
     state_layout: dict[str, slice],
-    shapes: dict[str, tuple[int, ...]],
-    index_sets: dict[str, Any],
 ) -> None:
     """Refuse a driver equation the per-step RHS would not apply.
 
@@ -1024,9 +1024,6 @@ def _assert_driver_equations_are_appliable(
             )
         target = _differentiated_lhs_target(lhs)
         if target is not None and target in state_layout:
-            shape = shapes.get(target)
-            if shape and whole_definition_target(lhs) == target:
-                _check_whole_faq_shape(target, eq.rhs, shape, index_sets)
             continue
         raise UnsupportedConstructError(
             "algebraic equation",
@@ -1037,26 +1034,17 @@ def _assert_driver_equations_are_appliable(
         )
 
 
-def _check_whole_faq_shape(
-    target: str, rhs: Expr, shape: tuple[int, ...], index_sets: dict[str, Any]
+def _refuse_unalignable_arrays(
+    name: str, lhs: Expr, rhs: Expr, shape: tuple[int, ...] | None, index_sets: dict[str, Any]
 ) -> None:
-    """Check the same shape and broadcast cases as the driver for a static FAQ box."""
-    try:
-        box = faq_output_box(rhs, index_sets)
-    except ValueError:
-        return  # The extents must be resolved at evaluation time.
-    if box is None:
+    """Refuse an equation for ``name`` whose right-hand side is, or combines
+    elementwise, an anonymous array that does not fit the cells it writes."""
+    extents = written_extents(lhs, shape, index_sets)
+    if extents is None:
         return
-    rhs_shape = tuple(max(0, hi - lo + 1) for lo, hi in box)
-    rhs_size = math.prod(rhs_shape)
-    if rhs_size in (1, math.prod(shape)) or (
-        len(rhs_shape) == len(shape) and all(a in (1, b) for a, b in zip(rhs_shape, shape))
-    ):
-        return
-    raise SimulationError(
-        f"D({target}): RHS produces {rhs_size} elements for a state of shape {shape} "
-        f"({math.prod(shape)} cells)"
-    )
+    mismatch = anonymous_extent_mismatch(name, extents, rhs, index_sets, ELEMENTWISE_OPS)
+    if mismatch is not None:
+        raise SimulationError(mismatch)
 
 
 def _expr_referenced_names(expr: Expr) -> set[str]:
@@ -3363,6 +3351,13 @@ def _build_numpy_rhs(
         if var is not None and (isinstance(value, (int, float)) or boolean_literal):
             _refuse_unsized_scalar_broadcast(name, var.shape, flat.index_sets)
 
+    for name, rhs in ordered_observed:
+        _refuse_unalignable_arrays(name, name, rhs, shapes.get(name), flat.index_sets)
+    for eq in driver_equations:
+        target = _differentiated_lhs_target(eq.lhs)
+        if target is not None:
+            _refuse_unalignable_arrays(target, eq.lhs, eq.rhs, shapes.get(target), flat.index_sets)
+
     # Index-set NAME alignment (esm-spec §4.3; issue #100). Runs BEFORE the
     # algebraic elimination and the compile below so the substituted/compiled
     # trees already carry the aligned operands.
@@ -3385,7 +3380,7 @@ def _build_numpy_rhs(
     # Every equation that survives to the per-step driver must actually reach a
     # slot of ``dy``; one that does not leaves its target frozen and the run
     # reports the initial value as the trajectory (esm-spec §9.6.6).
-    _assert_driver_equations_are_appliable(working_equations, state_layout, shapes, flat.index_sets)
+    _assert_driver_equations_are_appliable(working_equations, state_layout)
 
     # Parameter resolution: overrides win over defaults.
     #
@@ -4135,7 +4130,7 @@ def _observed_trajectory(
             expected = build.shapes.get(name)
             if expected and array.shape != expected:
                 raise SimulationError(
-                    f"observed '{name}' produces shape {array.shape}, expected {expected}"
+                    f"array_shape_mismatch: observed '{name}' produces shape {array.shape}, expected {expected}"
                 )
             return array
         if name in scalars:

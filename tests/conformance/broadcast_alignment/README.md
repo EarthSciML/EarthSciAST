@@ -62,11 +62,11 @@ tests/conformance/broadcast_alignment/
 └── golden/<id>.json          # the Julia-interpreter actual for every assertion (none for a fault fixture)
 ```
 
-Four of the thirteen fixtures are **referenced, not authored**:
+Four of the fixtures are **referenced, not authored**:
 `tests/valid/array_broadcast/*.esm` already carried the §4.3.4 documents and
 their inline `tests` blocks, and copying them would have created a second place
 to keep them in step. A fifth, `permuted_static_alias`, replays a saved
-differential document from `tests/differential/shaped/`. The other eight are
+differential document from `tests/differential/shaped/`. The rest are
 authored here because no shared document covered them:
 
 | Fixture | What it holds | Migrated from |
@@ -84,6 +84,15 @@ authored here because no shared document covered them:
 | `faq_producer_foreign_index_set` | **fault**: `k * faq` over `{from: lon}` in a result declared over `[lat]` only is `array_shape_mismatch`, as for a declared operand over `lon` | authored here |
 | `faq_whole_rhs_foreign_index_set` | **fault**: the same with the `faq` the whole right-hand side | authored here |
 | `unread_param_foreign_index_set` | **fault**: `double_b(a, b) = 2 b` applied with `w` over `[other]` bound to the unread `a` and `x` over `[lev]` to `b`, in a result declared over `[lev]`, is `array_shape_mismatch`: lifted for `b`, the application reads the unread binding at the cell (esm-spec §9.6.11), including in a binding that drops it with the expansion at load | authored here |
+| `reference_axes_permuted` | a definition's array is placed by its index sets through the reference: whole, under a scalar operator on either side of it, through nested references, with its sets named by parameters, or with fewer axes than the result | authored here |
+| `reference_foreign_index_set` | **fault**: a referenced definition whose `faq` is over `[sp]`, in a result declared over `[lev]`, is `array_shape_mismatch` | authored here |
+| `definition_sides_by_position` | state-free: `faq{k}(v[k]) ~ faq{i}(…)` whose two sides name their axes differently, start them at different values, swap the names, or range over the index sets in another order. The right-hand side is an array of its own (esm-spec §4.3), so its p-th element goes to the p-th cell, and one over index sets is placed by their names | authored here |
+| `derivative_sides_by_position` | the derivative form, `faq{k}(D(v[k])) ~ faq{i}(…)`, beside a contracted symbol and a filter as well: the right-hand side's output symbol is never summed over | authored here |
+| `definition_short_array`, `derivative_short_array`, `operand_short_array` | **fault**: a `faq` over `[3, 5]` as the whole right-hand side of a definition or a derivative of five cells, or as an operand of one, is `array_shape_mismatch`: three elements do not align with five cells by position | authored here |
+| `definition_empty_array` | **fault**: the same with the empty range `[5, 1]` | authored here |
+| `derivative_sides_extents_differ` | **fault**: a derivative over the cells `[1, 5]` whose right-hand `faq` ranges over `[1, 3]` under the same symbol is `array_shape_mismatch` | authored here |
+| `split_definition_offset_first`, `split_definition_offset_last` | **fault**: two indexed definitions of one unknown over `[3, 5]` and `[1, 2]`, in both orders. They cover it once (esm-spec §4.9.4), but a definition is of the whole array, and a frame that starts at 1 must have the declared extent (`CONFORMANCE_SPEC.md` §5.36.2): `array_shape_mismatch` | authored here |
+| `split_definition_interleaved` | **fault**: the same over `[1, 2, 5]` and `[2, 2, 4]`, whose cells are not analysed: `unsupported_construct`, not `equation_count_mismatch` | authored here |
 | `permuted_static_alias` | state-free: a bare alias whose declared axes reverse its operand's reads its cells in its own axis order | `tests/differential/shaped/` replay |
 
 Each authored fixture with state integrates a **constant tendency from a zero
@@ -128,13 +137,19 @@ no longer forces `Compiler::Interpreter`.
 Everything is `required` for `interpreter` and `native` in all three executing
 bindings.
 
-The two `faq_*_foreign_index_set` fixtures carry `expected_fault` instead of a
-golden: their conforming outcome is the build refusing with
-`array_shape_mismatch`, so a compiler their `required` map names passes only by
-declining with that code, and an answer to their assertions (the laundered
-positional read they pin) is red. Julia's build spells the same refusal
+The **fault** fixtures carry `expected_fault` instead of a golden: their
+conforming outcome is the build refusing with the code they name, so a compiler
+their `required` map names passes only by declining with that code, and an
+answer to their assertions (the laundered read they pin) is red. For an index
+set the result lacks, Julia's build spells the refusal
 `E_TREEWALK_ARRAY_SHAPE_MISMATCH`, the build-time twin of `validate()`'s code,
-and `expected_fault.binding_codes` records that spelling.
+and `expected_fault.binding_codes` records that spelling. The other fault
+fixtures are declined with the same code in every binding.
+
+In `definition_sides_by_position` the Lean model scores `shifted` only: its
+static evaluator refuses a definition whose two `faq`s name their output symbols
+differently or in another order, and `lean_assertion_exclusions` lists those
+cells.
 
 ## Running it
 
