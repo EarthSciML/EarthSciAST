@@ -183,7 +183,7 @@ function _evaluate_cellwise_blas(
         end
     end
 
-    conc = _blas_matvec(A, E, crange, out_sizes)   # Array{Float64} of shape out_sizes
+    conc = _dynamic(_blas_matvec, A, E, crange, out_sizes)::Array{Float64}   # of shape out_sizes
 
     # BARE mat-vec: `expr` IS the aggregate ⇒ gather conc at each requested cell.
     expr === agg && return _blas_gather(conc, cells, out_sizes)
