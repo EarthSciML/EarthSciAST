@@ -107,6 +107,15 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             @test any(e -> e.path == "/models/Mini" && e.error_type == "equation_count_mismatch", errors)
         end
 
+        # An unknown only the right side of an implicit equation names has its
+        # equation; a name only a left side names is undefined.
+        @testset "Model balance and implicit equations" begin
+            shared(parts...) = validate(EarthSciAST.load_path(joinpath(TESTUTILS_REPO_ROOT, "tests", parts...)))
+            @test shared("valid", "implicit_equation_zero_left.esm").is_valid
+            errors = shared("invalid", "undefined_variable_in_lhs.esm").structural_errors
+            @test [(e.path, e.error_type) for e in errors] == [("/models/M/equations/1/lhs", "undefined_variable")]
+        end
+
         # esm-spec §4.9.4 layer 1 (Q-134): the count is per TOP-LEVEL model, over
         # the unknowns and non-`ic` equations of its whole inline subtree. A
         # subsystem is never reported on its own.
