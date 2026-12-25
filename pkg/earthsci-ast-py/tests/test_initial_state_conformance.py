@@ -140,11 +140,20 @@ def test_initial_condition_that_reads_a_state_is_refused(jax):
     assert info.value.code == "ic_reads_state"
 
 
-def test_binary32_state_is_refused(jax):
-    """This binding computes in binary64 only, so it has no rounded state to give."""
+def test_binary32_state_starts_from_its_rounded_value(jax):
+    variables = {"u": {"type": "unknown", "default": 0.1, "element_type": "Float32"}}
+    document = _document(variables, [_grows("u")])
+    prob = esa.esm_problem(document, (0.0, 1.0), compiler="jax")
+    # One rounding of a literal, so the value is exact.
+    assert esa.initial_state(prob).tolist() == [float(np.float32(0.1))]
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_another_compiler_refuses_a_binary32_state(compiler):
+    """These compute in binary64 only, so they have no rounded state to give."""
     variables = {"u": {"type": "unknown", "default": 1.0, "element_type": "Float32"}}
     with pytest.raises(esa.SimulationError) as info:
-        esa.esm_problem(_document(variables, [_grows("u")]), (0.0, 1.0), compiler="jax")
+        esa.esm_problem(_document(variables, [_grows("u")]), (0.0, 1.0), compiler=compiler)
     assert info.value.code == "float32_unsupported"
 
 
