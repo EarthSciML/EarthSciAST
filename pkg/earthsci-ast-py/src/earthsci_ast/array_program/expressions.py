@@ -7,29 +7,37 @@ is refused by name, so nothing falls back to another evaluator.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from functools import partial, reduce
+from math import prod
 from typing import TYPE_CHECKING, NoReturn
 
 import numpy as np
 
+from .. import op_registry
 from ..compiler import CompilerRefusedRuleError
 from ..esm_types import Expr, ExprNode
+from ..expr_walk import iter_children, iter_free_names
 from .builder import Builder
 from .names import NameTable, classify_names
 from .nodes import (
     Affine,
+    AxisPosition,
+    Fold,
+    IntegerValue,
     ReadForcing,
     ReadParameter,
     ReadState,
     ReadTime,
     Reshape,
+    RoundSubscript,
     Shape,
     ValueId,
     ValueType,
 )
-from .result_types import common_shape
-from .scope import Lowered, Scope, add_affine, as_affine, scale_affine
+from .scope import Lowered, Scope, add_affine, affine_bounds, as_affine, scale_affine
 from .targets import TargetPlan
 
 if TYPE_CHECKING:
@@ -80,6 +88,9 @@ class Lowering:
         self._open: list[str] = []
         # The key's objects are kept so that their identities stay theirs.
         self._lowered: dict[tuple[int, int], tuple[ExprNode, Scope, Lowered]] = {}
+        self._scopes: dict[Hashable, tuple[Scope, Scope]] = {}
+        self._free: dict[int, tuple[ExprNode, frozenset[str]]] = {}
+        self._faulting: dict[int, tuple[ExprNode, bool]] = {}
 
     # -- where lowering is ---------------------------------------------------- #
 
@@ -124,13 +135,14 @@ class Lowering:
             if e in scope.symbols:
                 return Lowered(scope.symbols[e])
             value = self.variable(e)
-            return Lowered(value, self._axes(e) if self.builder.shape_of(value) else None)
+            if scope.per_cell and self.builder.shape_of(value):
+                self.refuse(f"the array '{e}' is read whole where one number is needed")
+            return Lowered(value)
         if isinstance(e, (bool, int, float)):
             return Lowered(float(e))
         self.refuse(f"an operand of type {type(e).__name__} cannot be lowered")
 
-    def materialize(self, lowered: Lowered, scope: Scope) -> ValueId:
-        """The value of ``lowered``, in the shape it has: a literal is rank 0."""
+    def _raw(self, lowered: Lowered, scope: Scope) -> ValueId:
         value = lowered.value
         if isinstance(value, Affine):
             if not value.terms:
@@ -140,19 +152,44 @@ class Lowering:
             return self.builder.constant(value, scope.element_type)
         return value
 
+    def materialize(self, lowered: Lowered, scope: Scope) -> ValueId:
+        """The number ``lowered`` is, in the shape it has: a literal is rank 0, and
+        a truth value is 1 or 0."""
+        return self.builder.convert(self._raw(lowered, scope), scope.element_type)
+
+    def truth(self, lowered: Lowered, scope: Scope) -> ValueId:
+        """Whether ``lowered`` is not zero, as a bool value. NaN is true."""
+        return self.builder.convert(self._raw(lowered, scope), "bool")
+
     def value(self, e: Expr, scope: Scope) -> ValueId:
         """The value of ``e`` at every position of the scope's box."""
         return self.fit(self.materialize(self.expression(e, scope), scope), scope.box)
 
     def fit(self, value: ValueId, shape: Shape) -> ValueId:
-        """``value`` as an array of ``shape``: a rank 0 value repeats, and so does
-        an axis of extent 1 of a value with the rank of ``shape``."""
-        found = self.builder.shape_of(value)
-        if not found:
-            return self.builder.broadcast(value, shape)
+        """``value`` as an array of ``shape``: one element repeats, so does an axis
+        of extent 1 of a value with the rank of ``shape``, and any other value
+        with as many elements gives them in row-major order."""
+        builder = self.builder
+        found = builder.shape_of(value)
+        if found == shape:
+            return value
         if len(found) == len(shape) and all(n in (1, m) for n, m in zip(found, shape)):
-            return self.builder.broadcast(value, shape, range(len(shape)))
+            return builder.broadcast(value, shape, range(len(shape)))
+        if prod(found) == 1:
+            return builder.broadcast(builder.reshape(value, ()), shape)
+        if prod(found) == prod(shape):
+            return builder.reshape(value, shape)
         self.refuse(f"a value of shape {found} cannot fill an array of shape {shape}")
+
+    def subscript(self, e: Expr, scope: Scope) -> Affine:
+        """``e`` as a one-based subscript. One that is computed at run time is
+        rounded to an integer, half away from zero."""
+        lowered = self.expression(e, scope)
+        form = as_affine(lowered.value)
+        if form is None:
+            position = self.builder.add(RoundSubscript(self.materialize(lowered, scope)))
+            form = Affine.of(1, [(IntegerValue(position), 1)])
+        return form
 
     def constant_value(self, e: Expr, scope: Scope) -> np.ndarray:
         """The value of ``e`` as an array, now. Refuses an expression that reads
@@ -161,10 +198,106 @@ class Lowering:
 
         return evaluate_constant(self, e, scope)
 
-    # -- names ------------------------------------------------------------------- #
+    # -- scopes made from a scope ------------------------------------------------ #
+    #
+    # Lowering remembers its results by the identity of the scope, so the same
+    # request gives the same scope back.
 
-    def _axes(self, name: str) -> tuple[str, ...] | None:
-        return self.prepared.var_axes.get(name)
+    def _derived(self, scope: Scope, kind: Hashable, make: Callable[[], Scope]) -> Scope:
+        key = (id(scope), self.builder, kind)
+        if key not in self._scopes:
+            self._scopes[key] = (scope, make())
+        return self._scopes[key][1]
+
+    def guarded(self, scope: Scope, condition: ValueId) -> Scope:
+        """``scope`` where the bool value ``condition`` holds as well."""
+
+        def make() -> Scope:
+            guard = scope.guard
+            if guard is not None:
+                guard = self.builder.binary("and", guard, condition)
+            return replace(scope, guard=condition if guard is None else guard)
+
+        return self._derived(scope, ("guarded", condition), make)
+
+    def whole_scope(self, scope: Scope) -> Scope:
+        """The scope of a whole array that ``scope`` reads and that does not vary
+        with its cells. The array is read if any cell is."""
+
+        def make() -> Scope:
+            guard = scope.guard
+            if guard is not None and self.builder.shape_of(guard):
+                flat = self.builder.reshape(guard, (prod(self.builder.shape_of(guard)),))
+                guard = self.builder.add(Fold("or", flat, self.builder.constant(False, "bool")))
+            return replace(scope, box=(), symbols={}, guard=guard)
+
+        return self._derived(scope, "whole", make) if scope.per_cell else scope
+
+    def nested_scope(self, scope: Scope, lead: Shape) -> Scope:
+        """``scope`` with new axes of extents ``lead`` in front of its own."""
+
+        def make() -> Scope:
+            box = (*lead, *scope.box)
+            own = range(len(lead), len(box))
+
+            def spread(value: ValueId) -> ValueId:
+                if not self.builder.shape_of(value):
+                    return value
+                return self.builder.broadcast(value, box, own)
+
+            def move(form: Affine) -> Affine:
+                return Affine.of(
+                    form.constant,
+                    (
+                        (AxisPosition(t.axis + len(lead)), c)
+                        if isinstance(t, AxisPosition)
+                        else (IntegerValue(spread(t.value)), c)
+                        for t, c in form.terms
+                    ),
+                )
+
+            return replace(
+                scope,
+                box=box,
+                symbols={name: move(form) for name, form in scope.symbols.items()},
+                guard=None if scope.guard is None else spread(scope.guard),
+            )
+
+        return self._derived(scope, ("nested", lead), make)
+
+    # -- questions about an expression ------------------------------------------- #
+
+    def varies(self, e: Expr, scope: Scope) -> bool:
+        """Whether ``e`` reads an index symbol of ``scope``."""
+        if not isinstance(e, ExprNode):
+            return e in scope.symbols
+        if id(e) not in self._free:
+            self._free[id(e)] = (e, frozenset(iter_free_names(e, seen=set())))
+        return not self._free[id(e)][1].isdisjoint(scope.symbols)
+
+    def may_fault(self, e: Expr) -> bool:
+        """Whether ``e`` holds a read that fails outside its array, so that it
+        matters whether the read happens."""
+        if not isinstance(e, ExprNode):
+            return False
+        if id(e) not in self._faulting:
+            self._faulting[id(e)] = (e, self._reads_fixed_array(e))
+        return self._faulting[id(e)][1]
+
+    def _reads_fixed_array(self, e: ExprNode) -> bool:
+        base = e.args[0] if e.op == "index" and e.args else None
+        if isinstance(base, ExprNode) and base.op == "const":
+            return True
+        entry = self.names.resolve(base) if isinstance(base, str) else None
+        if entry is not None:
+            definition = self.names.definitions.get(entry.name)
+            if entry.kind in ("array", "recurrence") or (
+                isinstance(definition, ExprNode) and definition.op == "const"
+            ):
+                return True
+        return any(self.may_fault(child) for child in iter_children(e))
+
+    # -- names ------------------------------------------------------------------- #
 
     def variable(self, name: str) -> ValueId:
         """The whole value of a variable: an input, or an observed, which is
@@ -210,35 +343,94 @@ class Lowering:
                 if kind == "recurrence":
                     from .recurrences import lower_recurrence
 
-                    return lower_recurrence(self, name, definition)
-                scope = Scope()
-                value = self.materialize(self.expression(definition, scope), scope)
-                shape = self.prepared.shapes.get(name, ())
-                return self.fit(value, shape) if shape else value
+                    value = lower_recurrence(self, name, definition)
+                else:
+                    scope = Scope()
+                    value = self.materialize(self.expression(definition, scope), scope)
+                    value = self._fill(name, definition, value)
+                self.target.computed(name, self.builder.shape_of(value))
+                return value
         finally:
             self._open.pop()
+
+    def _fill(self, name: str, definition: Expr, value: ValueId) -> ValueId:
+        """``value`` in the shape of the observed ``name``. An observed without a
+        declared shape keeps the extents of its value, although a read past its
+        end made the inferred ones larger: that read is of the zero outside."""
+        shape = self.prepared.shapes.get(name, ())
+        found = self.builder.shape_of(value)
+        if not shape or found == shape:
+            return value
+        if isinstance(definition, ExprNode) and definition.op == "faq":
+            slots = definition.output_idx or []
+            if len(slots) == len(shape) and len(found) == sum(slot != 1 for slot in slots):
+                extents = iter(found)
+                found = tuple(1 if slot == 1 else next(extents) for slot in slots)
+                value = self.builder.reshape(value, found)
+        if not found or (
+            len(found) == len(shape) and all(n in (1, m) for n, m in zip(found, shape))
+        ):
+            return self.fit(value, shape)
+        flat = self.prepared.flat
+        variable = flat.observed_variables.get(name) or flat.state_variables.get(name)
+        if variable is not None and variable.shape:
+            self.refuse(f"its value has the shape {found} and it is declared with {shape}")
+        return value
 
 
 # --------------------------------------------------------------------------- #
 # Scalar operators
 # --------------------------------------------------------------------------- #
 
-_CHAINS: Mapping[str, str] = {"+": "add", "-": "subtract", "*": "multiply"}
+
+@dataclass(frozen=True)
+class Operand:
+    """An operand that is lowered under a scope the operator chooses."""
+
+    lower: Callable[[Scope], Lowered]
+    #: Whether it holds a read that can fail (:meth:`Lowering.may_fault`).
+    may_fault: bool = False
+
+
+Rule = Callable[[Lowering, Sequence[Operand], Scope], Lowered]
+
+
+def _together(lowering: Lowering, values: Sequence[ValueId]) -> list[ValueId]:
+    """``values`` in one shape, rank 0 ones apart: an axis of extent 1 repeats."""
+    builder = lowering.builder
+    shapes = {builder.shape_of(v) for v in values} - {()}
+    if len(shapes) <= 1:
+        return list(values)
+    shape = join_shapes(shapes)
+    if shape is None:
+        shown = " and ".join(str(builder.shape_of(v)) for v in values)
+        lowering.refuse(f"operands of shapes {shown} cannot be combined element by element")
+    return [lowering.fit(v, shape) if builder.shape_of(v) else v for v in values]
+
+
+def join_shapes(shapes: Iterable[Shape]) -> Shape | None:
+    """The shape of an elementwise result. Ranks other than 0 must be equal, and
+    extents equal or 1. ``None`` when the shapes do not go together."""
+    result: Shape = ()
+    for shape in shapes:
+        if not shape or not result:
+            result = result or shape
+        elif len(shape) != len(result) or any(
+            n != m and 1 not in (n, m) for n, m in zip(shape, result)
+        ):
+            return None
+        else:
+            result = tuple(m if n == 1 else n for n, m in zip(shape, result))
+    return result
 
 
 def _apply(lowering: Lowering, op: str, operands: Sequence[Lowered], scope: Scope) -> Lowered:
     """One elementwise operation on one or two operands."""
     builder = lowering.builder
-    values = [lowering.materialize(x, scope) for x in operands]
-    if common_shape(builder.shape_of(v) for v in values) is None:
-        shapes = " and ".join(str(builder.shape_of(v)) for v in values)
-        lowering.refuse(f"operands of shapes {shapes} cannot be combined element by element")
-    values = [builder.convert(v, scope.element_type) for v in values]
+    values = _together(lowering, [lowering.materialize(x, scope) for x in operands])
     if len(values) == 1:
-        result = builder.unary(op, values[0])
-    else:
-        result = builder.binary(op, values[0], values[1], scope.element_type)
-    return Lowered(result, next((x.axes for x in operands if x.axes), None))
+        return Lowered(builder.unary(op, values[0]))
+    return Lowered(builder.binary(op, values[0], values[1], scope.element_type))
 
 
 def _fold_literals(op: str, a: float, b: float, scope: Scope) -> float:
@@ -248,7 +440,17 @@ def _fold_literals(op: str, a: float, b: float, scope: Scope) -> float:
         return float(x + y if op == "add" else x - y if op == "subtract" else x * y)
 
 
-def _index_arithmetic(op: str, a: Lowered, b: Lowered) -> Affine | None:
+def _scale(form: Affine, factor: int, scope: Scope) -> Affine | None:
+    """``factor * form``, unless that is a negative zero somewhere, which an
+    index form cannot hold."""
+    if factor < 0:
+        bounds = affine_bounds(form, scope.box)
+        if bounds is None or bounds[0] <= 0 <= bounds[1]:
+            return None
+    return scale_affine(form, factor)
+
+
+def _index_arithmetic(op: str, a: Lowered, b: Lowered, scope: Scope) -> Affine | None:
     """The result as an index form, when both operands are index forms or literal
     integers and a product has a nonzero constant factor."""
     x, y = as_affine(a.value), as_affine(b.value)
@@ -259,52 +461,137 @@ def _index_arithmetic(op: str, a: Lowered, b: Lowered) -> Affine | None:
     if op == "subtract":
         return add_affine(x, scale_affine(y, -1))
     if not x.terms and x.constant:
-        return scale_affine(y, x.constant)
+        return _scale(y, x.constant, scope)
     if not y.terms and y.constant:
-        return scale_affine(x, y.constant)
+        return _scale(x, y.constant, scope)
     return None
 
 
-@lowers("+", "-", "*")
-def _lower_chain(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
+def _chain(op: str, lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
     """A left fold in the order of the operands. Only a leading run of literals
     is folded here, so the rounding is that of the expression as written."""
-    if not e.args:
-        lowering.refuse(f"the operator '{e.op}' has no operands")
-    op = _CHAINS[e.op]
-    result = lowering.expression(e.args[0], scope)
-    if len(e.args) == 1:
-        return _negate(lowering, result, scope) if e.op == "-" else result
-    for arg in e.args[1:]:
-        operand = lowering.expression(arg, scope)
-        if isinstance(result.value, float) and isinstance(operand.value, float):
-            result = Lowered(_fold_literals(op, result.value, operand.value, scope))
-            continue
-        form = _index_arithmetic(op, result, operand)
-        result = Lowered(form) if form else _apply(lowering, op, (result, operand), scope)
-    return result
+
+    def step(result: Lowered, operand: Operand) -> Lowered:
+        x = operand.lower(scope)
+        if isinstance(result.value, float) and isinstance(x.value, float):
+            return Lowered(_fold_literals(op, result.value, x.value, scope))
+        form = _index_arithmetic(op, result, x, scope)
+        return _apply(lowering, op, (result, x), scope) if form is None else Lowered(form)
+
+    return reduce(step, operands[1:], operands[0].lower(scope))
 
 
-def _negate(lowering: Lowering, x: Lowered, scope: Scope) -> Lowered:
+def _negate(lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
+    x = operands[0].lower(scope)
     if isinstance(x.value, float):
         return Lowered(-x.value)
-    if isinstance(x.value, Affine):
-        return Lowered(scale_affine(x.value, -1))
-    return _apply(lowering, "negate", (x,), scope)
+    form = _scale(x.value, -1, scope) if isinstance(x.value, Affine) else None
+    return _apply(lowering, "negate", (x,), scope) if form is None else Lowered(form)
 
 
-#: The operators that are one node.
-_ELEMENTWISE: Mapping[str, tuple[str, int]] = {
-    "/": ("divide", 2),
-    "atan2": ("atan2", 2),
-    "sqrt": ("sqrt", 1),
-    "neg": ("negate", 1),
+def _minus(lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
+    if len(operands) == 1:
+        return _negate(lowering, operands, scope)
+    return _chain("subtract", lowering, operands, scope)
+
+
+def _elementwise(op: str, lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
+    """One node of one or two operands, or a left chain of nodes of two."""
+    values = [operand.lower(scope) for operand in operands]
+    if len(values) == 1:
+        return _apply(lowering, op, values, scope)
+    return reduce(lambda x, y: _apply(lowering, op, (x, y), scope), values)
+
+
+def _comparison(op: str, lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
+    values = [lowering.materialize(operand.lower(scope), scope) for operand in operands]
+    return Lowered(lowering.builder.compare(op, *_together(lowering, values)))
+
+
+def _logical(op: str, lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
+    values = [lowering.truth(operand.lower(scope), scope) for operand in operands]
+    if op == "not":
+        return Lowered(lowering.builder.unary(op, values[0]))
+    return Lowered(reduce(partial(lowering.builder.binary, op), _together(lowering, values)))
+
+
+def _ifelse(lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
+    """Both arms are computed, and a read that can fail counts only where its arm
+    is taken."""
+    builder = lowering.builder
+    condition = lowering.truth(operands[0].lower(scope), scope)
+
+    def arm(operand: Operand, taken: Callable[[], ValueId]) -> ValueId:
+        within = lowering.guarded(scope, taken()) if operand.may_fault else scope
+        return lowering.materialize(operand.lower(within), scope)
+
+    arms = (
+        arm(operands[1], lambda: condition),
+        arm(operands[2], lambda: builder.unary("not", condition)),
+    )
+    condition, *values = _together(lowering, [condition, *arms])
+    return Lowered(builder.select(condition, *values))
+
+
+#: How each scalar operator is lowered from its operands.
+_RULES: Mapping[str, Rule] = {
+    "+": partial(_chain, "add"),
+    "*": partial(_chain, "multiply"),
+    "-": _minus,
+    "neg": _negate,
+    "/": partial(_elementwise, "divide"),
+    "^": partial(_elementwise, "power"),
+    "atan2": partial(_elementwise, "atan2"),
+    "min": partial(_elementwise, "minimum"),
+    "max": partial(_elementwise, "maximum"),
+    **{op: partial(_elementwise, op) for op in op_registry.unary_elementary()},
+    ">": partial(_comparison, "greater"),
+    "<": partial(_comparison, "less"),
+    ">=": partial(_comparison, "greater_equal"),
+    "<=": partial(_comparison, "less_equal"),
+    "==": partial(_comparison, "equal"),
+    "!=": partial(_comparison, "not_equal"),
+    "and": partial(_logical, "and"),
+    "or": partial(_logical, "or"),
+    "not": partial(_logical, "not"),
+    "ifelse": _ifelse,
 }
 
+#: Every spelling of a scalar operator that an evaluator knows. ``=`` is the
+#: equation sign, which is not evaluated.
+SCALAR_OPS = frozenset(op for op in op_registry.scalar_fn_names() if op != "=")
 
-@lowers(*_ELEMENTWISE)
-def _lower_elementwise(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
-    op, arity = _ELEMENTWISE[e.op]
-    if len(e.args) != arity:
-        lowering.refuse(f"the operator '{e.op}' takes {arity} operand(s), not {len(e.args)}")
-    return _apply(lowering, op, [lowering.expression(a, scope) for a in e.args], scope)
+
+def apply_scalar(lowering: Lowering, op: str, operands: Sequence[Operand], scope: Scope) -> Lowered:
+    """The scalar operator ``op``, applied element by element."""
+    low, high = op_registry.effective_arity_bounds(op) or (0, None)
+    if len(operands) < low or (high is not None and len(operands) > high):
+        lowering.refuse(f"the operator '{op}' cannot take {len(operands)} operand(s)")
+    return _RULES[op_registry.resolve_alias(op)](lowering, operands, scope)
+
+
+@lowers(*SCALAR_OPS)
+def _lower_scalar(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
+    if e.op == "ifelse":
+        from .arrays import lower_by_cell
+
+        by_cell = lower_by_cell(lowering, e, scope)
+        if by_cell is not None:
+            return by_cell
+    operands = [
+        Operand(partial(lowering.expression, arg), lowering.may_fault(arg)) for arg in e.args
+    ]
+    return apply_scalar(lowering, e.op, operands, scope)
+
+
+@lowers("true", "false")
+def _lower_boolean(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
+    return Lowered(1.0 if e.op == "true" else 0.0)
+
+
+@lowers("Pre")
+def _lower_pre(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
+    """The value before an event: outside one, the value itself."""
+    if len(e.args) != 1:
+        lowering.refuse("the operator 'Pre' takes one operand")
+    return lowering.expression(e.args[0], scope)
