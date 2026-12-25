@@ -946,12 +946,28 @@ struct EsmProblem
     # What `strip` removed (a `StrippedConstructs`), or `nothing` when the
     # Problem was built without `strip` (API_SPEC §5.8, "Strip and expose").
     stripped::Any
+
+    # Compiled once, not once per right-hand side and parameter set.
+    Base.@nospecializeinfer EsmProblem(
+        @nospecialize(f!), u0, tspan, @nospecialize(p), var_map, param_buffers,
+        discrete_providers, dm, n_equations, buffer_time, dirty, output_meta, run_file,
+        param_classes, build, @nospecialize(callback), tstops, save_everystep, sinks,
+        lifecycle_sinks, symcache, merged_renames, @nospecialize(ic_restart),
+        @nospecialize(stripped)
+    ) = new(
+        f!, u0, tspan, p, var_map, param_buffers, discrete_providers, dm, n_equations,
+        buffer_time, dirty, output_meta, run_file, param_classes, build, callback,
+        tstops, save_everystep, sinks, lifecycle_sinks, symcache, merged_renames,
+        ic_restart, stripped
+    )
 end
 
-# The keyword constructor every construction site uses, so a field added to
-# the struct is an error at each site rather than a shifted argument.
-EsmProblem(;
-    f!, u0, tspan, p, var_map, param_buffers = Dict{String, Any}(),
+# The constructor every construction site uses, so a field added to the struct is
+# an error at each site rather than a shifted argument. The right-hand side and
+# the parameters are positional: a keyword's type is part of the call's, which
+# would compile this once per right-hand side.
+Base.@nospecializeinfer EsmProblem(
+    @nospecialize(f!), @nospecialize(p); u0, tspan, var_map, param_buffers = Dict{String, Any}(),
     discrete_providers = Dict{String, Any}(), dm = DiscreteMaterializer(),
     n_equations, buffer_time, dirty = Ref(false), output_meta, run_file,
     param_classes, build, callback, tstops, save_everystep, sinks, lifecycle_sinks,
@@ -966,9 +982,12 @@ _problem_plan(prob::EsmProblem) = _switched_plan(compiler(prob), prob.build.pass
 
 # `prob` with the fields named in `changes` replaced.
 function _with(prob::EsmProblem; changes...)
-    names = fieldnames(EsmProblem)
-    fields = NamedTuple{names}(map(f -> getfield(prob, f), names))
-    return EsmProblem(; merge(fields, values(changes))...)
+    new = values(changes)
+    for k in keys(new)
+        hasfield(EsmProblem, k) || throw(ArgumentError("EsmProblem has no field `$k`"))
+    end
+    fields = Any[haskey(new, k) ? new[k] : getfield(prob, k) for k in fieldnames(EsmProblem)]
+    return EsmProblem(fields...)
 end
 
 function Base.show(io::IO, prob::EsmProblem)
@@ -1957,8 +1976,8 @@ function _esm_problem(
                 post_refresh = dm.materialize!,
             )
     )
-    prob = EsmProblem(;
-        f!, u0 = u0_run, tspan = span, p = p_built, var_map, param_buffers = merged_param,
+    prob = EsmProblem(
+        f!, p_built; u0 = u0_run, tspan = span, var_map, param_buffers = merged_param,
         discrete_providers, dm, n_equations = _doc_equation_count(file),
         buffer_time = Ref(t_sample), output_meta = derive_output_meta(file), run_file = file,
         param_classes, build = _ProblemBuild(products, seed, shared_program),
@@ -2149,7 +2168,7 @@ end
 # through the cellwise evaluator) finds them: an array into `const_arrays`; a
 # scalar into `params` and, as the one-cell array the program reads it as
 # (`_scalar_slots_to_arrays`), into `const_arrays`.
-function _publish_program_slots!(products::BuildProducts, prog, live::AbstractDict)
+Base.@nospecializeinfer function _publish_program_slots!(products::BuildProducts, @nospecialize(prog), live::AbstractDict)
     d = default_forcing_set(prog)
     for (k, s) in enumerate(forcing_slots(prog))
         haskey(live, s.name) && continue

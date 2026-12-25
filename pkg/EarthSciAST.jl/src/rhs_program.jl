@@ -734,6 +734,15 @@ mutable struct RhsWorkspace{F}
     # A lane program's lane epoch, bumped when the cells its lanes hold change
     # (`_lane_cells_moved!`, range/lanes.jl); `nothing` when no value reads it.
     const lepoch::Union{Nothing, _ForcingEpoch}
+
+    # Compiled once, not once per type of `f!`.
+    Base.@nospecializeinfer RhsWorkspace(
+        shared, @nospecialize(f!), u, du, fbufs, fread, lbufs, epochs, caches, primed,
+        gbufs, glanes, lepoch
+    ) = new{typeof(f!)}(
+        shared, f!, u, du, fbufs, fread, lbufs, epochs, caches, primed, gbufs, glanes,
+        lepoch
+    )
 end
 
 # A workspace of the program sharing `shared`, whose sections may run on up to
@@ -954,6 +963,15 @@ struct RhsProgram{F}
     # What each optimization pass did for this program (API_SPEC §5.8): the
     # Problem's document passes, then the backend passes of its build.
     passes::Vector{PassRecord}
+
+    # Compiled once, not once per type of `f!`.
+    Base.@nospecializeinfer RhsProgram(
+        seed, compiler, writes, aux_names, flat, front, @nospecialize(f!), internal,
+        shapes, layout, maps, shared, memo, passes
+    ) = new{typeof(f!)}(
+        seed, compiler, writes, aux_names, flat, front, f!, internal, shapes, layout,
+        maps, shared, memo, passes
+    )
 end
 
 _problem_plan(prog::RhsProgram) = _problem_plan(prog.seed::_ProgramSeed)
@@ -973,6 +991,12 @@ struct TileProgram{F}
     maps::_CopyMaps
     shared::_RhsShared
     passes::Vector{PassRecord}       # as `RhsProgram`'s, for the tile's build
+
+    # Compiled once, not once per type of its programs.
+    Base.@nospecializeinfer TileProgram(
+        @nospecialize(op), @nospecialize(f!), internal, layout, maps, shared, passes
+    ) =
+        new{typeof(f!)}(op, f!, internal, layout, maps, shared, passes)
 end
 
 # ============================================================================

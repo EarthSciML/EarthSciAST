@@ -923,8 +923,8 @@ function _mtk_problem_impl(input, req::EarthSciAST._ProblemRequest)
     cbs = EarthSciAST._problem_callbacks(req, nothing)
     dm = req.materialize_out === nothing ? EarthSciAST.DiscreteMaterializer() :
         req.materialize_out
-    prob = EarthSciAST.EsmProblem(;
-        f!, u0 = u0_run, tspan = span, p = prototype.p, var_map, dm,
+    prob = EarthSciAST.EsmProblem(
+        f!, prototype.p; u0 = u0_run, tspan = span, var_map, dm,
         n_equations = EarthSciAST._doc_equation_count(run_file),
         buffer_time = Ref(req.sample_time),
         output_meta = EarthSciAST.derive_output_meta(run_file), run_file,
