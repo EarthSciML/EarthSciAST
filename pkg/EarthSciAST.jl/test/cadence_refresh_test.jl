@@ -21,11 +21,11 @@
 # columns cheap); `notify_forcing_refresh!` documents this.
 using Test
 using EarthSciAST
-using ForwardDiff
 using DiffEqCallbacks            # loads EarthSciASTCallbacksExt
 using SciMLBase
 import OrdinaryDiffEqRosenbrock as ODERos
 include("testutils.jl")
+include("dual_helpers.jl")
 include("threaded_checks.jl")
 const ESM = EarthSciAST
 

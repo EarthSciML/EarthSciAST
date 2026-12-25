@@ -12,6 +12,7 @@ using EarthSciAST
 using ForwardDiff
 using JSON3
 include("testutils.jl")
+include("dual_helpers.jl")
 const _DM_ESS = EarthSciAST
 
 mutable struct _DMCountedReads

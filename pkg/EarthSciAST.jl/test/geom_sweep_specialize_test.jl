@@ -8,6 +8,7 @@
 
 using Test
 include("testutils.jl")
+include("dual_helpers.jl")
 using EarthSciAST
 using ForwardDiff
 const EA = EarthSciAST

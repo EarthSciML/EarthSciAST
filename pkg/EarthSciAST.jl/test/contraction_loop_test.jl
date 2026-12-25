@@ -28,8 +28,8 @@
 #     forces the pure-unroll reference.
 
 using Test
-using ForwardDiff
 include("testutils.jl")
+include("dual_helpers.jl")
 
 const _CL_ESS = EarthSciAST
 
