@@ -15,13 +15,26 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..esm_types import ExprNode
+from ..esm_types import Expr, ExprNode
 from ..numpy_interpreter import _resolve_semiring, _scan_direction
 from .arrays import assemble_regions, axis_form, extents, whole_only
 from .expressions import Lowering, lowers
-from .nodes import Affine, AxisPosition, Fold, FoldOp, Gather, IntegerValue, Outside, Scan, ValueId
+from .nodes import (
+    Affine,
+    AxisPosition,
+    Fold,
+    FoldOp,
+    Gather,
+    IntegerValue,
+    Outside,
+    Scan,
+    ScatterFold,
+    Shape,
+    Transpose,
+    ValueId,
+)
 from .ranges import RaggedRange, SteppedRange, longest_row, resolve_range
-from .relations import build_relation
+from .relations import Relation, contracted_symbols, find_relation
 from .scope import Lowered, Scope, shift_affine
 
 
@@ -108,16 +121,22 @@ def _reduce(lowering: Lowering, e: ExprNode, scope: Scope) -> ValueId:
     contracted = [s for s in e.ranges or {} if s not in outputs]
     if reducer.op == "or" and outputs and contracted and e.id is None:
         lowering.refuse("a 'bool_and_or' reduction with output axes cannot be computed")
-    if e.join:
-        inner, admitted = _joined(lowering, e, scope)
-    else:
+    condition = e.filter
+    relation = _relation(lowering, e, scope)
+    if relation is None:
         inner, admitted = _contracted_box(lowering, e, contracted, scope)
-    if e.filter is not None:
+    else:
+        condition = relation.remaining
+        scattered = _scatter(lowering, e, reducer, relation, scope)
+        if scattered is not None:
+            return scattered
+        inner, admitted = _tabled(lowering, relation, scope)
+    if condition is not None:
         within = inner if admitted is None else lowering.guarded(inner, admitted)
-        keep = lowering.truth(lowering.expression(e.filter, within), within)
+        keep = lowering.truth(lowering.expression(condition, within), within)
         admitted = keep if admitted is None else builder.binary("and", admitted, keep)
     within = inner if admitted is None else lowering.guarded(inner, admitted)
-    if not contracted and outputs:
+    if not contracted and outputs and relation is None:
         # A map: the body itself, not a fold of one term.
         value = lowering.value(e.expr, within)
         if admitted is None:
@@ -125,18 +144,28 @@ def _reduce(lowering: Lowering, e: ExprNode, scope: Scope) -> ValueId:
         return builder.select(
             admitted, value, builder.constant(reducer.identity, scope.element_type)
         )
-    if reducer.op == "or":
-        terms = lowering.truth(lowering.expression(e.expr, within), within)
-        identity = builder.constant(False, "bool")
-    else:
-        terms = lowering.materialize(lowering.expression(e.expr, within), within)
-        identity = builder.constant(reducer.identity, scope.element_type)
-    if admitted is not None:
-        terms = builder.select(admitted, terms, identity)
+    terms, identity = _terms(lowering, e.expr, reducer, admitted, within)
     lead = prod(inner.box[: len(inner.box) - len(scope.box)])
     terms = builder.reshape(builder.broadcast(terms, inner.box), (lead, *scope.box))
     folded = builder.add(Fold(reducer.op, terms, identity))
     return builder.convert(folded, scope.element_type)
+
+
+def _terms(
+    lowering: Lowering, body: Expr, reducer: _Reducer, admitted: ValueId | None, scope: Scope
+) -> tuple[ValueId, ValueId]:
+    """The terms of a reduction over the scope's box, the identity where one is
+    not admitted, and that identity."""
+    builder = lowering.builder
+    if reducer.op == "or":
+        terms = lowering.truth(lowering.expression(body, scope), scope)
+        identity = builder.constant(False, "bool")
+    else:
+        terms = lowering.materialize(lowering.expression(body, scope), scope)
+        identity = builder.constant(reducer.identity, scope.element_type)
+    if admitted is not None:
+        terms = builder.select(admitted, terms, identity)
+    return terms, identity
 
 
 def _contracted_box(
@@ -201,23 +230,109 @@ def _row_length(lowering: Lowering, ragged: RaggedRange, scope: Scope) -> ValueI
     return builder.position(length, scope.box, "float64")
 
 
-def _joined(lowering: Lowering, e: ExprNode, scope: Scope) -> tuple[Scope, ValueId]:
-    """``scope`` with one axis in front that runs over the combinations a join
-    admits, and which entries of its table hold one."""
+def _relation(lowering: Lowering, e: ExprNode, scope: Scope) -> Relation | None:
+    """The index combinations the conditions of ``e`` admit, as constant lists,
+    where that is needed or better than the box of all of them."""
+    outputs = [s for s in e.output_idx or [] if isinstance(s, str)]
+    if _scan_direction(e.filter, contracted_symbols(e), outputs) is not None and not e.join:
+        return None
     ranges = {s: resolve_range(lowering, spec) for s, spec in (e.ranges or {}).items()}
-    table = build_relation(lowering, e, ranges, scope)
+    return find_relation(lowering, e, ranges, scope)
+
+
+def _spread(lowering: Lowering, values: np.ndarray, box: Shape, axes: Sequence[int]) -> ValueId:
+    """Constant positions, or a constant mask, over a box that has their axes at
+    ``axes``."""
     builder = lowering.builder
-    inner = lowering.nested_scope(scope, table.admitted.shape[:1])
+    held = builder.constant(values, "bool" if values.dtype == bool else "int64")
+    return builder.broadcast(held, box, axes)
 
-    def spread(values: np.ndarray, element_type: str) -> ValueId:
-        held = builder.constant(values, "bool" if element_type == "bool" else "int64")
-        return builder.broadcast(held, inner.box, range(values.ndim))
 
-    symbols = {
-        s: Affine.of(0, [(IntegerValue(spread(values, "int64")), 1)])
-        for s, values in table.positions.items()
-    }
-    return replace(inner, symbols={**inner.symbols, **symbols}), spread(table.admitted, "bool")
+def _tabled(lowering: Lowering, relation: Relation, scope: Scope) -> tuple[Scope, ValueId]:
+    """``scope`` with one axis in front that runs over the combinations of each
+    cell's group, and which entries of the table hold one."""
+    builder = lowering.builder
+    table = relation.over(scope)
+    if table is not None:
+        inner = lowering.nested_scope(scope, table.admitted.shape[:1])
+        axes = [0, *(axis + 1 for axis in table.axes)]
+        admitted = _spread(lowering, table.admitted, inner.box, axes)
+        placed = {s: _spread(lowering, v, inner.box, axes) for s, v in table.positions.items()}
+    else:
+        # The group of a cell is only known when the program runs.
+        table = relation.by_group()
+        inner = lowering.nested_scope(scope, table.admitted.shape[:1])
+        at = (
+            Affine.of(0, [(AxisPosition(0), 1)]),
+            *(shift_affine(inner.symbols[s], -low) for s, (low, _) in relation.groups.items()),
+        )
+        inside: tuple[Outside, ...] = tuple("inside" for _ in at)
+
+        def taken(values: np.ndarray) -> ValueId:
+            axes = range(values.ndim)
+            held = _spread(lowering, values, values.shape, axes)
+            return builder.add(Gather(held, at, inside, inner.box))
+
+        admitted = taken(table.admitted)
+        placed = {s: taken(values) for s, values in table.positions.items()}
+    symbols = {s: Affine.of(0, [(IntegerValue(value), 1)]) for s, value in placed.items()}
+    return replace(inner, symbols={**inner.symbols, **symbols}), admitted
+
+
+def _scatter(
+    lowering: Lowering, e: ExprNode, reducer: _Reducer, relation: Relation, scope: Scope
+) -> ValueId | None:
+    """The reduction as one pass over the admitted combinations, each folded into
+    the cells of its group; ``None`` where a table of the groups does better, or
+    where the groups are not whole axes of the box."""
+    if not relation.count or not relation.is_sparse or scope.guard is not None or scope.sweep:
+        return None
+    axes: list[int] = []
+    for symbol, (low, extent) in relation.groups.items():
+        form = scope.symbols[symbol]
+        along = [k for k in range(len(scope.box)) if form == axis_form(k, low)]
+        if not along or scope.box[along[0]] != extent or along[0] in axes:
+            return None
+        axes.append(along[0])
+    rest = [axis for axis in range(len(scope.box)) if axis not in axes]
+    box = (relation.count, *(scope.box[axis] for axis in rest))
+    symbols = {}
+    for symbol, form in scope.symbols.items():
+        if symbol in relation.groups:
+            continue
+        moved = []
+        for term, coefficient in form.terms:
+            if not isinstance(term, AxisPosition) or term.axis not in rest:
+                return None
+            moved.append((AxisPosition(1 + rest.index(term.axis)), coefficient))
+        symbols[symbol] = Affine.of(form.constant, moved)
+    for symbol, values in relation.entries.items():
+        held = _spread(lowering, values, box, (0,))
+        symbols[symbol] = Affine.of(0, [(IntegerValue(held), 1)])
+    builder = lowering.builder
+    inner = replace(scope, box=box, symbols=symbols)
+    admitted = None
+    if relation.remaining is not None:
+        admitted = lowering.truth(lowering.expression(relation.remaining, inner), inner)
+        inner = lowering.guarded(inner, admitted)
+    assert e.expr is not None
+    terms, identity = _terms(lowering, e.expr, reducer, admitted, inner)
+    folded = builder.add(
+        ScatterFold(
+            reducer.op,
+            prod(relation.group_shape),
+            builder.constant(relation.group_of_entries(), "int64"),
+            builder.broadcast(terms, box),
+            builder.constant(np.ones(relation.count, dtype=bool), "bool"),
+            identity,
+        )
+    )
+    # The groups come first; put every axis back in its place.
+    order = [*axes, *rest]
+    folded = builder.reshape(folded, tuple(scope.box[axis] for axis in order))
+    if order != sorted(order):
+        folded = builder.add(Transpose(folded, tuple(order.index(k) for k in range(len(order)))))
+    return builder.convert(folded, scope.element_type)
 
 
 # --------------------------------------------------------------------------- #
