@@ -223,13 +223,6 @@ class Lowering:
             form = Affine.of(1, [(IntegerValue(position), 1)])
         return form
 
-    def constant_value(self, e: Expr, scope: Scope) -> np.ndarray:
-        """The value of ``e`` as an array, now. Refuses an expression that reads
-        anything but build-time data."""
-        from .constants import evaluate_constant
-
-        return evaluate_constant(self, e, scope)
-
     # -- scopes made from a scope ------------------------------------------------ #
     #
     # Lowering remembers its results by the identity of the scope, so the same

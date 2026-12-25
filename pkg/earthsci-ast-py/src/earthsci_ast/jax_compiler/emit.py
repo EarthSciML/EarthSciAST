@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Literal, NamedTuple
 
 import jax
@@ -138,7 +139,6 @@ class Fragment:
     def __init__(self, program: ArrayProgram, options: EmitOptions) -> None:
         without_outputs = "kernel" if program.inputs.step_size else "derivative"
         kind = program.outputs[0].kind if program.outputs else without_outputs
-        self._by_name = kind == "observed"
         self.program = program
         self.options = options
         self._kind = kind
@@ -152,7 +152,7 @@ class Fragment:
     def __call__(self, *arguments: Any) -> FragmentOutput:
         values, checks = self._run(arguments)
         outputs = self.program.outputs
-        if self._by_name:
+        if self._kind == "observed":
             return FragmentOutput({o.name: values[o.value] for o in outputs}, checks)
         packed = pack_derivative(self._blocks(values), vector_type(self._layout))
         return FragmentOutput(packed, checks)
@@ -312,12 +312,8 @@ def _read_forcing(walk: BlockWalk, node: ReadForcing) -> jax.Array:
     return unpack_forcing(walk.inputs.forcing[node.slot], slot)
 
 
-def _read_time(walk: BlockWalk, node: ReadTime) -> jax.Array:
-    return jnp.asarray(_argument(walk, "t"), jnp.float64)
-
-
-def _read_step_size(walk: BlockWalk, node: ReadStepSize) -> jax.Array:
-    return jnp.asarray(_argument(walk, "dt"), jnp.float64)
+def _read_number(name: str, walk: BlockWalk, node: ReadTime | ReadStepSize) -> jax.Array:
+    return jnp.asarray(_argument(walk, name), jnp.float64)
 
 
 def _read_origin(walk: BlockWalk, node: ReadOrigin) -> jax.Array:
@@ -529,8 +525,8 @@ _EMITTERS: dict[type[Node], Callable[[BlockWalk, Any], jax.Array]] = {
     ReadState: _read_state,
     ReadParameter: _read_parameter,
     ReadForcing: _read_forcing,
-    ReadTime: _read_time,
-    ReadStepSize: _read_step_size,
+    ReadTime: partial(_read_number, "t"),
+    ReadStepSize: partial(_read_number, "dt"),
     ReadOrigin: _read_origin,
     ReadLaneCoordinate: _read_lane_coordinate,
     Unary: _unary,
