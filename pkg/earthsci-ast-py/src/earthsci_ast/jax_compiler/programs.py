@@ -237,7 +237,7 @@ def _build_of(prob: Any) -> ArrayProblemBuild:
     if build is None:
         raise SimulationError(
             "this Problem has no compiled right-hand side: its data could not be read when it "
-            "was built"
+            "was built, and `solve` reports why"
         )
     return build
 
