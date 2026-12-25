@@ -47,6 +47,7 @@ from ..array_program.nodes import (
     Transpose,
     Unary,
     ValueId,
+    WriteBlock,
 )
 from ..array_program.targets import WholeDomain
 from .emit_gather import (
@@ -54,6 +55,7 @@ from .emit_gather import (
     emit_outside_range,
     emit_position_value,
     emit_round_subscript,
+    emit_write_block,
 )
 from .emit_loops import emit_call, emit_fold, emit_scan, emit_scatter_fold, emit_sweep
 from .faults import FaultRecord, collect_faults
@@ -390,6 +392,7 @@ _EMITTERS: dict[type[Node], Callable[[BlockWalk, Any], jax.Array]] = {
     RoundSubscript: emit_round_subscript,
     Gather: emit_gather,
     OutsideRange: emit_outside_range,
+    WriteBlock: emit_write_block,
     Fold: emit_fold,
     Scan: emit_scan,
     ScatterFold: emit_scatter_fold,
