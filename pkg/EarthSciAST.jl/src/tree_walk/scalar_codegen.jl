@@ -1461,7 +1461,7 @@ end
 # anything is emitted; this moves `:scalar` → `:scalar_codegen` and
 # `:scalar_loop` → `:scalar_loop_codegen` for the rows whose output slot is now
 # in generated code.
-function _retier_scalar_rules!(var_map, rhs_list, sec::_ScalarSection)
+function _retier_scalar_rules!(var_map, rhs_list, @nospecialize(sec::_ScalarSection))
     rec = _build_record()
     rec === nothing && return nothing
     outs = Set{Int}(rhs_list[k][1] for k in sec.emitted_outs)

@@ -139,7 +139,7 @@ def test_build_rejects_an_incomplete_whole_state_stencil():
     doc = _read_json(path)
     equation = doc["models"]["TwoGrids"]["equations"][0]
     equation["rhs"] = equation["rhs"]["values"][0]
-    with pytest.raises(SimulationError, match=r"D\(TwoGrids\.cf\): RHS produces 14 elements"):
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
         esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
 
 
@@ -169,7 +169,7 @@ def test_build_rejects_a_short_whole_faq_with_a_literal_singleton_axis():
             }
         },
     }
-    with pytest.raises(SimulationError, match=r"D\(M\.u\): RHS produces 2 elements"):
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
         esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
 
 

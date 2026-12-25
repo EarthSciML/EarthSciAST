@@ -793,7 +793,7 @@ function _register_const_arrays(
         geom_setup_arrays, const_obs_arrays
     )
     const_boundaries = Dict{String, Any}(String(k) => v for (k, v) in const_array_boundaries)
-    registry = Dict{String, AbstractArray{Float64}}()
+    registry = Dict{String, Any}()
     spec = _range_spec_now()
     for (k, v) in const_arrays
         k_str = String(k)

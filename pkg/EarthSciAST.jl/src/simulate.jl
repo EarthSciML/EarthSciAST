@@ -538,21 +538,13 @@ end
 function _seed_expression_compile(expr::ASTExpr, dims::Vector{String})
     any(==("t"), dims) && return nothing
     allunique(dims) || return nothing
-    psyms = Symbol[Symbol(d) for d in dims]
-    node = try
-        _compile(expr, Dict{String, Int}(), Set{Symbol}(psyms))
+    return try
+        _named_value_evaluator(expr, dims)
     catch err
         err isa EarthSciASTError || rethrow()
-        return nothing
+        nothing
     end
-    return _CoordEval{Tuple(psyms), length(dims)}(node)
 end
-
-struct _CoordEval{syms, N}
-    node::_Node
-end
-@inline (ce::_CoordEval{syms, N})(vals::AbstractVector{Float64}) where {syms, N} =
-    _eval_node(ce.node, _NO_STATE_U, NamedTuple{syms}(ntuple(d -> @inbounds(vals[d]), Val(N))), 0.0)
 
 # --------------------------------------------------------------------------- #
 # Provider keys → the names the build reads (esm-spec §6.6.2).
@@ -1889,6 +1881,8 @@ function _esm_problem(
             f!, var_map = shared_program.f!, shared_program.internal
             _publish_program_slots!(products, shared_program, merged_param)
         else
+            # `NTuple{5, Any}`: taken apart by position, not by the type of the
+            # model's own right-hand side.
             f!, u0_built, p_built, _tspan, var_map = _problem_build_run(
                 file;
                 compiler = req.ieee_math ? compiler :
@@ -1905,7 +1899,7 @@ function _esm_problem(
                 sample_time = t_sample,
                 ic_t0 = span[1], ic_sample = ic_sample, caller_u0 = u0,
                 seed_ic! = req.seed_ic!
-            )
+            )::NTuple{5, Any}
         end
     finally
         prepend!(products.compiler_report.passes, _document_pass_records(document_passes))
@@ -2225,7 +2219,7 @@ function _problem_build_run(
         file; products = products, materialize_out = _problem_materializer(materialize_out),
         param_classes = param_classes, caller_u0 = caller_u0, kwargs...
     )
-    _, u0_built, _, _, var_map = out
+    _, u0_built, _, _, var_map = out::NTuple{5, Any}
     _refuse_missing_initial_values(products.unvalued_slots, u0_built, var_map, caller_u0, seed_ic!)
     return out
 end

@@ -747,7 +747,7 @@ function _build_compile_evaluator(
         _range_lanes_memoized(_range_spec_now()) do
             _build_discrete_materializer!(
                 materialize_out, cls.discrete_vars, parts.discrete_defs, split.resolved,
-                state_scope, p, n_states
+                state_scope, layout.p, n_states
             )
     end
 
@@ -1194,22 +1194,22 @@ end
 # when nothing is materialized), and the discrete caches are brought up to the
 # call's `p` first (`_DiscreteRefill`, absent without a cache).
 function _assemble_rhs(
-        ::_InPlace, rhs, sealed::_SealedFills, state_eqs::_CompiledEquations,
+        ::_InPlace, @nospecialize(rhs), sealed::_SealedFills, state_eqs::_CompiledEquations,
         pgather, n_states::Int, n_total::Int, forcing_epoch::_ForcingEpoch,
         discrete_refill
     )
     return _make_rhs(
         rhs.rhs_list, rhs.prelude, rhs.cache, sealed.acc_kernels,
         rhs.const_slots, rhs.time_slots, rhs.dyn_slots, sealed.scan_folds,
-        _make_contraction_section(state_eqs.contractions);
-        scalar = rhs.section, fused_scans = sealed.fused_scans,
-        nst = n_total > n_states || sealed.live_loads !== nothing ? n_states : 0,
-        observed = _rhs_observed(
+        _make_contraction_section(state_eqs.contractions),
+        rhs.section, sealed.fused_scans,
+        n_total > n_states || sealed.live_loads !== nothing ? n_states : 0,
+        _rhs_observed(
             n_total, n_states, sealed.levels, sealed.const_levels,
             sealed.forcing_levels, sealed.time_levels, forcing_epoch,
             sealed.lane_levels, _range_lane_epoch(_range_spec_now()), sealed.live_loads
         ),
-        refill = discrete_refill
+        discrete_refill
     )
 end
 
@@ -1229,7 +1229,7 @@ _assemble_rhs(
 # carries; the class merge's input count is `n_classmerge_in`. None grows with
 # the grid; only the embedded slot and value vectors do.
 function _rhs_stats(
-        rhs, sealed::_SealedFills, state_eqs::_CompiledEquations,
+        @nospecialize(rhs), sealed::_SealedFills, state_eqs::_CompiledEquations,
         levels::Vector{_LevelParts}, obs_plan, mat_vars::Set{String},
         n_states::Int, n_total::Int; fill_only::Set{String} = Set{String}()
     )

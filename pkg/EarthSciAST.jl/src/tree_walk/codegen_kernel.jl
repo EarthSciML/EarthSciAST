@@ -4214,10 +4214,11 @@ function _make_kernel_section(
         n_emitted = 0
         reasons = Symbol[]
     else
-        resid = [j for j in eachindex(cg.covered) if !cg.covered[j]]
+        covered = cg.covered
+        resid = findall(!, covered)
         kernels = _AccKernel[acc_kernels[j] for j in resid]
-        n_emitted = count(cg.covered)
-        reasons = Symbol[cg.reasons[j] for j in resid]
+        n_emitted = count(covered)
+        reasons = cg.reasons[resid]
     end
     spec = _range_spec_now()
     for K in kernels
