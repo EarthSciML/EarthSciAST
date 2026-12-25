@@ -36,6 +36,11 @@ tests/conformance/
 │   ├── manifest.json               #   `"runner": "inline_tests"`
 │   ├── fixtures/<id>.esm           #   one algebraic document, plus a fixture per contested operator
 │   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
+├── assertion_nonfinite/            # the verdict on a NaN or infinite actual (CONFORMANCE_SPEC §5.20, §5.45.7)
+│   ├── README.md                   #   the contract
+│   ├── manifest.json               #   `"runner": "inline_tests"`; `cases` declares the value and verdict of each failing assertion
+│   ├── fixtures/<id>.esm
+│   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 ├── faq_pointwise_filter/           # a `faq` filter with no contracted index (CONFORMANCE_SPEC §5.45.4)
 │   ├── README.md                   #   the contract, and the divergence it pins
 │   ├── manifest.json               #   `"runner": "inline_tests"`

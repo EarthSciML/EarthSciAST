@@ -234,7 +234,7 @@ fn run_fixture(fx: &Value, manifest: &Manifest, tier: &InlineTests) -> Result<An
                 "assertion_idx": r.assertion_idx,
                 "variable": r.variable,
                 "passed": r.passed,
-                "actual": r.actual,
+                "actual": r.actual.map(number),
                 "message": r.message,
             })
         })

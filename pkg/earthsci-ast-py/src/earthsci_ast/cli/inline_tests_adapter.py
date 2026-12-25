@@ -142,7 +142,8 @@ def _unavailable(compiler: str, reason: str) -> dict[str, Any]:
 
 
 def json_number(x: float) -> float | str:
-    """A value as JSON carries it: a finite number, or the name ``float()`` reads."""
+    """A value as JSON carries it: a finite number (a ``-0.0`` keeps its sign), or
+    one of the three names of CONFORMANCE_SPEC §5.45.7."""
     if math.isfinite(x):
         return x
     return "NaN" if math.isnan(x) else "Infinity" if x > 0 else "-Infinity"
@@ -187,7 +188,7 @@ def run_fixture(
             "assertion_idx": int(r.assertion_idx),
             "variable": r.variable,
             "passed": bool(r.passed),
-            "actual": None if r.actual is None else float(r.actual),
+            "actual": None if r.actual is None else json_number(float(r.actual)),
             "message": r.message,
         }
         for r in results
@@ -274,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     payload, failed = run_manifest(manifest, args.manifest, args.compiler)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2) + "\n")
+    args.output.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
     if failed:
         print(
             f"inline_tests_adapter: {len(failed)} fixture(s) errored: {', '.join(failed)}",

@@ -43,10 +43,10 @@ func TestAssertionNonfiniteExcludesGoWithAReason(t *testing.T) {
 		ScopeExcluded    map[string]string `json:"scope_excluded"`
 		Fixtures         []struct {
 			Path  string `json:"path"`
+			Model string `json:"model"`
 			Cases []struct {
-				AssertionIdx int    `json:"assertion_idx"`
-				ActualClass  string `json:"actual_class"`
-				Passed       bool   `json:"passed"`
+				Actual any  `json:"actual"`
+				Passed bool `json:"passed"`
 			} `json:"cases"`
 		} `json:"fixtures"`
 	}
@@ -87,19 +87,21 @@ func TestAssertionNonfiniteExcludesGoWithAReason(t *testing.T) {
 			t.Fatalf("%s has no declared cases", fx.Path)
 		}
 		// Non-vacuity, checkable without a simulator: the category must carry
-		// at least one non-finite case that MUST FAIL and at least one finite
-		// case that MUST PASS. A manifest of nothing but failures would be
-		// satisfiable by a binding that failed every assertion.
-		var mustFailNonFinite, mustPassFinite int
+		// at least one non-finite case that MUST FAIL and at least one assertion
+		// that MUST PASS, which is one no case declares. A fixture of nothing but
+		// failures would be satisfiable by a binding that failed every assertion.
+		mustPassFinite := -len(fx.Cases)
+		for _, test := range doc.Models[fx.Model].Tests {
+			mustPassFinite += len(test.Assertions)
+		}
+		var mustFailNonFinite int
 		for _, c := range fx.Cases {
-			if c.ActualClass != "finite" && !c.Passed {
+			// The three non-finite values are the only ones spelled as strings.
+			if _, nonFinite := c.Actual.(string); nonFinite && !c.Passed {
 				mustFailNonFinite++
 			}
-			if c.ActualClass == "finite" && c.Passed {
-				mustPassFinite++
-			}
 		}
-		if mustFailNonFinite == 0 || mustPassFinite == 0 {
+		if mustFailNonFinite == 0 || mustPassFinite <= 0 {
 			t.Fatalf("%s: %d must-fail non-finite and %d must-pass finite cases; "+
 				"the category needs both to be non-vacuous", fx.Path, mustFailNonFinite, mustPassFinite)
 		}

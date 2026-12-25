@@ -31,8 +31,6 @@ mod array_level_broadcast;
 mod array_observed_output;
 #[path = "arrayed_vars.rs"]
 mod arrayed_vars;
-#[path = "assertion_nonfinite_conformance.rs"]
-mod assertion_nonfinite_conformance;
 #[path = "assertion_tolerance_conformance.rs"]
 mod assertion_tolerance_conformance;
 #[path = "basic_functionality.rs"]
