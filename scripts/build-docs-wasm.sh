@@ -74,8 +74,9 @@ spec/run-config.md) against a model, then run the plan. The model must be one
 document with no data-fed parameters.
 
     const plan = esm.IntegratorPlan.plan(runConfigText, modelText);
-    // The states at the start and every macro-step boundary; for each, its
-    // index sets and one array per time, column-major (first index fastest).
+    // With step.dt, sample the initial state and every fixed macro-step boundary.
+    // Without step.dt, return only the initial and final states.
+    // Each state has one array per time, column-major (first index fastest).
     const { time, index_sets, states, stats } = plan.run();
     const { shape, values } = states["Decay.u"];
     const files = plan.files();  // the plan directory: { "plan.json": ..., ... }

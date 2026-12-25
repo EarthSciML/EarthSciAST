@@ -315,6 +315,21 @@ class RustWorkflows(unittest.TestCase):
                     if status:
                         self.assertIn("kernel has 50000 locals", result.stderr)
 
+    def test_cli_integrator_is_required_off_msrv(self):
+        workflow = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())
+        job = workflow["jobs"]["rust-tests"]
+        setup = next(step for step in job["steps"] if "FEATURES_ALL=" in step.get("run", ""))
+        self.assertEqual(setup["if"], "matrix.rust != '1.89.0'")
+        self.assertNotIn("integrator", job["env"]["FEATURES"])
+        with tempfile.NamedTemporaryFile() as env_file:
+            subprocess.run(
+                ["bash", "-ec", setup["run"]],
+                env={**os.environ, **job["env"], "GITHUB_ENV": env_file.name},
+                check=True,
+            )
+            features = env_file.read().decode().strip().removeprefix("FEATURES_ALL=")
+            self.assertIn("earthsci-ast-cli/integrator", features.split(","))
+
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
         suite = self.step(steps, "Run WASM test suite")

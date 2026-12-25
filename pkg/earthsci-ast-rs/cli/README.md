@@ -76,8 +76,6 @@ JSON. The CLI samples the initial state and every fixed macro-step boundary,
 including the end. With variable macro steps it samples the initial and final
 states. Diffsol supports `--observed` along the trajectory.
 
-EarthSciIntegrator 0.7.0 uses `earthsci-ast` 0.20.
-
 Because the integrator reads the document from disk itself, it also refuses
 what it cannot match with the Problem `esm` builds: `--observed`,
 `--compiler`, a document whose data sizes an index set differently from the
