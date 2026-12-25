@@ -116,8 +116,8 @@ COMPILER_AGREEMENT_ONLY=""
 COMPILER_AGREEMENT_VOCABULARY="interpreter native xla mtk sympy jax"
 
 # `--jax-only`: run only what gates Python's `jax` compiler, in the three tiers
-# that drive a compiler: `compiled_rhs`, `compiler_agreement` and every inline-test
-# tier. JAX is an optional dependency that the main conformance run does not
+# that drive a compiler (`compiled_rhs`, `compiler_agreement` and every inline-test
+# tier) and in the suites of the public program surface. JAX is an optional dependency that the main conformance run does not
 # install, so the `python-jax` job of
 # .github/workflows/conformance-testing.yml runs these stages instead.
 JAX_ONLY=0
@@ -148,7 +148,8 @@ Usage: test-conformance.sh [--skip-binding-suites]
   --jax-only              Run ONLY the stages that gate the Python binding's
                           `jax` compiler: the self-tests and the Python producer
                           of the compiled-RHS, compiler-agreement and inline-test
-                          tiers. JAX must be installed; without it the run FAILS.
+                          tiers, and the suites of the public program surface.
+                          JAX must be installed; without it the run FAILS.
   -h, --help              Show this message.
 USAGE
 }
@@ -1425,6 +1426,16 @@ run_compiler_agreement_xla_julia() { _run_compiler_agreement_stage julia xla; }
 # `--jax-only` runs it, in the `python-jax` job of conformance-testing.yml.
 run_compiler_agreement_jax_python() { _run_compiler_agreement_stage python jax; }
 
+# `rhs_program` and what is made from one, `compile_kernels`, `initial_state` and
+# binary32. Julia and Rust gate the same manifests in their own test suites.
+run_program_surface_self_test() {
+    python3 "$SCRIPT_DIR/run-program-surface-conformance.py" --self-test
+}
+run_program_surface_jax_python() {
+    python3 "$SCRIPT_DIR/run-program-surface-conformance.py" \
+        --output "$OUTPUT_DIR/program_surface/python_jax_report.json"
+}
+
 # The `--jax-only` run. Like the single-compiler gate below it leaves $OUTPUT_DIR
 # as it finds it, apart from the reports it writes.
 run_jax_only() {
@@ -1439,6 +1450,8 @@ run_jax_only() {
     run_stage "compiler-agreement jax producer (python)" run_compiler_agreement_jax_python
     run_stage "inline-test self-test" run_inline_tests_conformance_self_test
     run_stage "inline-test jax producer (python)" run_inline_tests_jax_python
+    run_stage "program-surface self-test" run_program_surface_self_test
+    run_stage "program-surface jax tests (python)" run_program_surface_jax_python
 }
 
 # The bindings the ledger names for one compiler, `<binding> required` or

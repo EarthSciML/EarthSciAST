@@ -164,7 +164,7 @@ def extents(lowering: Lowering, e: Expr, scope: Scope) -> Shape:
     if not isinstance(e, ExprNode):
         return ()
     if e.op == "const":
-        return np.shape(e.value)
+        return np.asarray(e.value).shape
     if e.op == "faq":
         from .reductions import output_ranges
 

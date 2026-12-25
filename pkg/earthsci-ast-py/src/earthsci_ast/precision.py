@@ -502,8 +502,13 @@ def _folds_a_sum(node: ExprNode) -> bool:
 
 
 def binary32_keys(flat: FlattenedSystem, types: Mapping[str, str]) -> frozenset[str]:
-    """The binary32 variables whose value reaches an equality or a join key
-    (esm-spec §11.3.3 P8)."""
+    """The binary32 variables whose value reaches an equality or a join key of a
+    system (esm-spec §11.3.3 P8)."""
+    return binary32_keys_of((side for _, sides in _definitions(flat) for side in sides), types)
+
+
+def binary32_keys_of(expressions: Iterable[Expr], types: Mapping[str, str]) -> frozenset[str]:
+    """:func:`binary32_keys` of some expressions over flattened names."""
     from .numpy_interpreter import _scoped_array_name
 
     if not types:
@@ -511,15 +516,14 @@ def binary32_keys(flat: FlattenedSystem, types: Mapping[str, str]) -> frozenset[
     names: set[str] = set()
     seen: set[int] = set()
     scope = {name: name for name in types}
-    for _, sides in _definitions(flat):
-        for side in sides:
-            for node in _operator_nodes(side, seen):
-                if node.op in ("==", "!="):
-                    names.update(*(_key_reads(arg, frozenset()) for arg in node.args))
-                for clause in node.join or []:
-                    for pair in clause.get("on") or []:
-                        columns = (_scoped_array_name(name, scope) for name in pair)
-                        names.update(name for name in columns if name is not None)
+    for expression in expressions:
+        for node in _operator_nodes(expression, seen):
+            if node.op in ("==", "!="):
+                names.update(*(_key_reads(arg, frozenset()) for arg in node.args))
+            for clause in node.join or []:
+                for pair in clause.get("on") or []:
+                    columns = (_scoped_array_name(name, scope) for name in pair)
+                    names.update(name for name in columns if name is not None)
     return frozenset(name for name in names if types.get(name) == "Float32")
 
 
@@ -538,15 +542,21 @@ def _key_reads(e: Expr, bound: frozenset[str]) -> Iterator[str]:
 def refuse_inexact_key(name: str, values: Any) -> None:
     """Refuse ``values`` of the binary32 key ``name`` that binary32 cannot hold: two
     keys that differ could become one."""
-    held = np.asarray(values, dtype=float)
-    inexact = held[np.isfinite(held) & (rounded(held) != held)].tolist()
-    if inexact:
+    lost = first_inexact(values)
+    if lost is not None:
         raise PrecisionError(
             KEY_PRECISION_INSUFFICIENT,
-            f"'{name}' is binary32 and is used as a key, and its data holds {inexact[0]!r}, which "
-            f"binary32 cannot represent (it would be {rounded(inexact[0])!r}); declare the key "
+            f"'{name}' is binary32 and is used as a key, and its data holds {lost!r}, which "
+            f"binary32 cannot represent (it would be {rounded(lost)!r}); declare the key "
             '"Float64" (esm-spec §11.3.3)',
         )
+
+
+def first_inexact(values: Any) -> float | None:
+    """The first of ``values`` that binary32 cannot hold."""
+    held = np.asarray(values, dtype=float)
+    inexact = held[np.isfinite(held) & (rounded(held) != held)]
+    return float(inexact[0]) if inexact.size else None
 
 
 # --------------------------------------------------------------------------- #

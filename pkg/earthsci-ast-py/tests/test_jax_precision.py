@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import datetime
 import json
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from array_program_helpers import BINARY32
+from conftest import CONFORMANCE_DIR as CONFORMANCE
+from conftest import REPO_ROOT as REPOSITORY
 from public_program_helpers import assert_same_fields
 from test_jax_selection import add, written_by
 from test_jax_tiles import forced, plume, tiled
@@ -22,13 +24,8 @@ from earthsci_ast.precision import FLOAT32_RELTOL_FLOOR, PrecisionError
 
 pytestmark = pytest.mark.usefixtures("jax")
 
-REPOSITORY = Path(__file__).resolve().parents[3]
 FIXTURES = REPOSITORY / "pkg" / "earthsci-ast-rs" / "tests" / "fixtures" / "precision"
-CONFORMANCE = REPOSITORY / "tests" / "conformance"
 
-#: Relative to the largest value of a field: a few hundred roundings to binary32,
-#: or functions that are a few units in the last place from the true value.
-BINARY32 = 1e-5
 #: For the trajectories of two integrations that take different steps.
 TRAJECTORY = 1e-4
 
@@ -494,6 +491,49 @@ def test_new_values_of_a_key_that_binary32_cannot_hold_are_refused(
     replace({"M.rate": inexact})
 
 
+@pytest.mark.parametrize("where", ["array", "scalar", "literal"])
+@pytest.mark.parametrize("by_document", [False, True])
+def test_a_key_of_a_kernel_alone_must_be_exact(jax: Any, where: str, by_document: bool) -> None:
+    """The document reads ``code`` as a number and the kernel compares it.
+    16777217 would become 16777216, and equal to ``other``."""
+    kind = {} if by_document else {"element_type": "Float32"}
+
+    def compile_with(value: float) -> Any:
+        variables = {"u": _unknown("x", default=1.0, **kind)}
+        equations = [(_d("u"), "code")]
+        if where == "literal":
+            variables["code"] = _unknown(**kind)
+            equations.append(("code", _op("const", value=value)))
+        else:
+            variables["code"] = {"type": "parameter", "default": value, **kind}
+            if where == "array":
+                variables["code"].update(shape=["x"], default=[value] * N)
+        document = _document(variables, equations, "Float32" if by_document else None)
+        test = _op("ifelse", _op("==", _op("+", "M.code", 1), 16777217), 1, 0)
+        problem = _problem(document)
+        # As a number it may be rounded.
+        esa.compile_kernels(problem, [{"name": "g", "outputs": [{"observed": "M.code"}]}])
+        return esa.compile_kernels(problem, [{"name": "g", "outputs": [{"expr": test}]}])["g"]
+
+    compile_with(5.0)
+    with pytest.raises(PrecisionError, match=r"'M\.code'.*16777217") as error:
+        compile_with(16777217.0)
+    assert error.value.code == "key_precision_insufficient"
+
+
+def test_an_input_that_only_a_kernel_uses_as_a_key_is_refused(jax: Any) -> None:
+    """Its data can be replaced later, when nothing would check it."""
+    shaped = {"type": "parameter", "shape": ["x"], "default": 1.0, "element_type": "Float32"}
+    variables = {"u": _unknown("x", default=1.0, element_type="Float32"), "code": shaped}
+    problem = _problem(
+        _document(variables, [(_d("u"), "code")], None), runtime_array_parameters=True
+    )
+    test = _op("ifelse", _op("==", "M.code", 1), 1, 0)
+    with pytest.raises(PrecisionError, match=r"kernel 'g' .*'M\.code'") as error:
+        esa.compile_kernels(problem, [{"name": "g", "outputs": [{"expr": test}]}])
+    assert error.value.code == "key_precision_insufficient"
+
+
 def _beyond(name: str) -> dict[str, Any]:
     """``name`` read at a subscript that passes 2**24 on its way to 1."""
     last = _op("min", _op("*", "j", 200000), 1)
@@ -573,17 +613,7 @@ def test_a_comparison_is_made_in_the_precision_of_its_operands() -> None:
 # Integration
 # --------------------------------------------------------------------------- #
 
-VANISHING = str(CONFORMANCE / "precision_integration" / "vanishing_increment.esm")
 METHODS = ["RK23", "RK45", "DOP853", "Radau", "BDF", "LSODA"]
-
-
-@pytest.mark.parametrize("method", METHODS)
-def test_an_increment_below_the_precision_of_the_state_vanishes(method: str) -> None:
-    """``x`` is exactly 1 at every step. A state that is carried in binary64 and
-    rounded in the output reaches about 1.000001."""
-    solution = esa.solve(_problem(VANISHING, (0.0, 100.0)), alg=method)
-    assert solution.retcode == esa.ReturnCode.Success, solution.message
-    assert set(solution["M.x"].tolist()) == {1.0}
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -693,14 +723,10 @@ def test_the_inline_tests_of_a_fixture_pass(fixture: str) -> None:
     assert [r for r in results if not r.passed] == []
 
 
-def test_a_mounted_component_keeps_its_precision() -> None:
-    directory = CONFORMANCE / "mount_element_type"
-    expected = json.loads((directory / "expected.json").read_text())
-    for fixture, code in expected["build_errors"].items():
-        with pytest.raises(PrecisionError) as error:
-            _problem(str(directory / fixture))
-        assert error.value.code == code
-    for fixture, values in expected["values"].items():
-        solution = esa.solve(_problem(str(directory / fixture)))
-        for name, value in values.items():
-            assert np.ravel(solution[name])[-1] == value, (fixture, name)
+def test_a_state_without_cells_has_no_precision() -> None:
+    """A binary64 document with a state over an empty index set integrates to a
+    tolerance that a binary32 state could not reach."""
+    path = CONFORMANCE / "array_expression_forms" / "fixtures" / "empty_index_set.esm"
+    solution = esa.solve(_problem(str(path), (0.0, 2.0)), reltol=1e-12)
+    assert solution.retcode == esa.ReturnCode.Success, solution.message
+    assert solution.precision.state == "Float64"

@@ -10,7 +10,7 @@ expression, so what it returns does not depend on how a compiler evaluates one.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -27,8 +27,15 @@ from .flatten import (
 )
 from .index_alignment import axis_sizes, promoted_axes
 from .numpy_interpreter import ragged_factor_scope
-from .precision import binary32_keys, effective_element_types, refuse_inexact_key, round_declared
+from .precision import (
+    binary32_keys,
+    effective_element_types,
+    first_inexact,
+    refuse_inexact_key,
+    round_declared,
+)
 from .recurrence_group import stacked_element_types
+from .shared_expressions import SharedExpressions
 from .system_resolution import (
     _algebraically_defined_states,
     _align_named_operands,
@@ -113,6 +120,8 @@ class PreparedSystem:
     element_types: dict[str, str]
     #: The binary32 variables whose value reaches an equality or a join key.
     narrow_keys: frozenset[str]
+    #: Other binary32 inputs and literals that rounding changed, with a value it changed.
+    inexact_inputs: dict[str, float]
     #: Extents and members of the derived index sets.
     derived_extents: dict[str, int]
     vi_members: dict[str, np.ndarray]
@@ -132,6 +141,9 @@ class PreparedSystem:
     ic_time: float
     ic_inputs: dict[str, np.ndarray]
     ic_boundaries: dict[str, Sequence[str]]
+    #: Equal expressions of this system as one object, for a compiler that
+    #: remembers what it did by the identity of a node.
+    expressions: SharedExpressions = field(default_factory=SharedExpressions, repr=False)
 
     @property
     def narrow_states(self) -> np.ndarray:
@@ -556,20 +568,28 @@ def prepare_system(
     # Data rounds once, where it enters (esm-spec §11.3.1). A key must survive that.
     aliases = {alias: owners[0] for alias, owners in _bare_owners.items() if len(owners) == 1}
     narrow_keys = binary32_keys(flat, element_types)
+    inexact_inputs: dict[str, float] = {}
+
+    def check_exactness(name: str, value: Any) -> None:
+        if element_types.get(name) != "Float32":
+            return
+        if name in narrow_keys:
+            refuse_inexact_key(name, value)
+        elif (lost := first_inexact(value)) is not None:
+            inexact_inputs.setdefault(name, lost)
 
     def round_on_entry(arrays: dict[str, Any], *others: dict[str, Any]) -> None:
         for values in (arrays, *others):
-            for key in sorted(narrow_keys & values.keys()):
-                refuse_inexact_key(key, values[key])
+            for name in sorted(values):
+                check_exactness(aliases.get(name, name), values[name])
             round_declared(values, element_types, aliases)
 
-    for key, definition in ordered_observed:
-        if key in narrow_keys:
-            literal: Any = definition
-            if isinstance(definition, ExprNode) and definition.op == "const":
-                literal = definition.value
-            if isinstance(literal, (int, float, list)):
-                refuse_inexact_key(key, literal)
+    for name, definition in ordered_observed:
+        literal: Any = definition
+        if isinstance(definition, ExprNode) and definition.op == "const":
+            literal = definition.value
+        if isinstance(literal, (int, float, list)):
+            check_exactness(name, literal)
     round_on_entry(loader_arrays, param_values)
 
     # Value-invention front-door (RFC §5.3 / §6.1): materialize the
@@ -746,6 +766,7 @@ def prepare_system(
         var_axes=var_axes,
         element_types=element_types,
         narrow_keys=narrow_keys,
+        inexact_inputs=inexact_inputs,
         derived_extents=derived_extents,
         vi_members=vi_members,
         value_invention_names=vi_var_names,

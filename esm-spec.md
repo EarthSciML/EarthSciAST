@@ -1260,29 +1260,41 @@ operands or correctly rounded subnormal results, since that backend can
 flush subnormals to zero (CONFORMANCE_SPEC.md §5.5.8).
 
 The `jax` compiler (API_SPEC.md §5.8) is exempt from the one-ulp bound, since
-JAX evaluates these functions with approximations of its own. In binary64 on a
-CPU, where the operands and the result are finite and normal, its results are
-instead within these distances of the true value:
+JAX evaluates these functions with approximations of its own. On a CPU, where the
+operands and the result are finite and normal, its results are
+instead within these distances of the true value, in ulps of the precision the
+function is evaluated in:
 
-| Function | Bound |
-|---|---|
-| `sqrt` | correctly rounded |
-| `atan`, `acosh` | 8 ulps |
-| `^` | 10 ulps, the bound above |
-| `tanh`, `erfc` | 16 ulps |
-| every other function in the list above | 4 ulps |
+| Function | Bound in binary64 | Bound in binary32 |
+|---|---|---|
+| `sqrt` | correctly rounded | correctly rounded |
+| `atan`, `acosh` | 8 ulps | 8 ulps |
+| `^` | 10 ulps, the bound above | 4 ulps |
+| `tanh`, `erfc` | 16 ulps | 16 ulps |
+| `erf` | 4 ulps | 16 ulps |
+| every other function in the list above | 4 ulps | 4 ulps |
 
-`log10` is exact at the whole powers of ten that binary64 holds exactly (`10^0`
-to `10^22`), so that `floor(log10(x))` counts digits correctly there. The
+`log10` is exact at the whole powers of ten that the precision holds exactly
+(`10^0` to `10^22` in binary64, to `10^10` in binary32), so that
+`floor(log10(x))` counts digits correctly there. The
 compiler may contract a product and a sum into a fused multiply-add, which
 rounds once where the two operations round twice. A quotient whose exact value
-is a binary64 number comes out as that number. On a CPU it may treat a
-subnormal operand of any operation as a zero of the same sign, and may return a
-zero for a subnormal result. No bound is stated yet for another device.
+is a number of the precision comes out as that number. No bound is stated yet for
+another device.
+
+On a CPU it may treat a subnormal operand of any operation as a zero of the same
+sign, and may return a zero for a subnormal result, in either precision; binary32
+is subnormal below 2⁻¹²⁶, about `1.2e-38`. A subnormal value is computed with,
+compared and converted to the other precision as zero. An operation that only
+moves a value (a read, a negation, the taken branch of an `ifelse`) keeps it. A
+comparison compiled together with the conversion of its operand may see the
+value from before the conversion: for a binary64 `x` that is subnormal in
+binary32, `x` rounded to binary32 may compare greater than 0 and equal to 0 in
+two comparisons of one program.
 
 A cross-binding comparison of these results allows exactly these differences
 (CONFORMANCE_SPEC.md §5.5.8, §5.7.7). Under `"Float32"` the same rules hold in
-binary32 (CONFORMANCE_SPEC.md §5.18.1). Poles, overflow and out-of-domain
+binary32 (CONFORMANCE_SPEC.md §5.18.1), with the bounds of the table for `jax`. Poles, overflow and out-of-domain
 operands are outside this rule; their values are fixed by the next paragraph.
 
 **Poles, overflow and the domain (normative).** At a pole, on overflow and
@@ -2516,7 +2528,7 @@ uniqueness requirement invalidates nothing that exists.
 
 The effective precision is computed top-down, and it is the mounting document's that each edge compares against: an assembly that declares nothing, mounted into a `"Float32"` root, is itself `"Float32"`, so the `"Float32"` leaf it mounts needs nothing written, while the same assembly loaded as a root has either unspecified or legacy `"Float64"` precision, and the leaf's variables carry `"Float32"`. Both spellings evaluate identically. The written fields are exactly the overrides an author writing the resolved assembly inline would have had to write, so the resolution-timing rule below ("identical to a file with all subsystems defined inline") holds, `emit ∘ load` stays a fixed point, and an evaluator needs no mount-specific path: everything §11.3.1 says about per-variable precision — propagation, the comparison rule, `mixed_element_type` — applies to a mounted leaf unchanged. In particular an equation or a coupling that combines a mounted binary32 variable with a binary64 variable of the mounting document is `mixed_element_type`, never a silent widening; the author states the intended precision with a variable that declares it.
 
-A component that cannot carry the field MUST be refused at load, not evaluated in the mounting document's precision. A reaction system's species and parameters have no `element_type`, so a mounted document whose *P* must be written onto a component that is, or carries, a reaction system is `element_type_uncarried` (§9.6.6), naming the edge and the reaction system. This includes a leaf that declares `"Float64"` mounted below a root whose precision is unspecified (§11.3.3): unspecified differs from a declaration, and a reaction system has nowhere to keep the leaf's. The refusal says that the mounting document's precision is unspecified and that declaring `domain.element_type` on it resolves the conflict. Below esm 2.4.0 an undeclared root declares `"Float64"`, so the same mount writes nothing and loads. The same code is how a binding that cannot carry a written `element_type` to evaluation at some construct refuses it (§11.3.1: an error naming the construct, never another precision). Current bindings: all five write the field at every mount form they implement (both model forms, in all five) and refuse the reaction-system case at load, at whichever reaction-system mount form they implement. **Rust** evaluates the written precision at both mount forms, a `subsystems.<k>` component's variables included at any depth: a mounted variable carries its declared `element_type` under its model-local path (`Sub.var`) and its full path (`Model.Sub.var`) alike. **Julia** and **Python** do not evaluate binary32 (CONFORMANCE_SPEC §5.18) and refuse a binary32 variable at build (`float32_unsupported`; Python keeps the recurrence carry it implements); **TypeScript** and **Go** have no evaluator. In all four the written field survives `load → emit`, so the declaration reaches an evaluator that does honour it.
+A component that cannot carry the field MUST be refused at load, not evaluated in the mounting document's precision. A reaction system's species and parameters have no `element_type`, so a mounted document whose *P* must be written onto a component that is, or carries, a reaction system is `element_type_uncarried` (§9.6.6), naming the edge and the reaction system. This includes a leaf that declares `"Float64"` mounted below a root whose precision is unspecified (§11.3.3): unspecified differs from a declaration, and a reaction system has nowhere to keep the leaf's. The refusal says that the mounting document's precision is unspecified and that declaring `domain.element_type` on it resolves the conflict. Below esm 2.4.0 an undeclared root declares `"Float64"`, so the same mount writes nothing and loads. The same code is how a binding that cannot carry a written `element_type` to evaluation at some construct refuses it (§11.3.1: an error naming the construct, never another precision). Current bindings: all five write the field at every mount form they implement (both model forms, in all five) and refuse the reaction-system case at load, at whichever reaction-system mount form they implement. **Rust** evaluates the written precision at both mount forms, a `subsystems.<k>` component's variables included at any depth: a mounted variable carries its declared `element_type` under its model-local path (`Sub.var`) and its full path (`Model.Sub.var`) alike. So does **Python** under `compiler = jax`. **Julia**, and Python under its other compilers, do not evaluate binary32 (CONFORMANCE_SPEC §5.18) and refuse a binary32 variable at build (`float32_unsupported`; Python keeps the recurrence carry it implements); **TypeScript** and **Go** have no evaluator. In every binding the written field survives `load → emit`, so the declaration reaches an evaluator that does honour it.
 
 **Scoped references** work identically for referenced subsystems as for inline subsystems. After resolution, `"Parent.RefSubsystem.variable"` works the same regardless of whether `RefSubsystem` was defined inline or loaded from a reference. That includes its **units**: a mounted variable's declared `units` cross the mount edge with it, at both mount forms, and the mounting document's expressions are dimension-checked against them (§4.8.4 "A scoped reference carries its target's units").
 

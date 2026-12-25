@@ -5,23 +5,24 @@ it differs from the mounting document's effective precision.
 
 The fixtures are shared with the other four bindings
 (``tests/conformance/mount_element_type/``). This binding asserts the loader
-contract (``loads``, ``load_errors``); it does not evaluate per-variable
-precision, so ``values`` and ``build_errors`` belong to the bindings listed in
-``evaluated_by``.
+contract (``loads``, ``load_errors``), and under ``compiler="jax"`` what the
+documents evaluate to (``values``, ``build_errors``).
 """
 
 from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
-from conftest import FIXTURES_ROOT
+from conftest import CONFORMANCE_DIR
 
-from earthsci_ast import precision_source
+from earthsci_ast import esm_problem, precision_source, solve
 from earthsci_ast.parse import load_path, load_string
+from earthsci_ast.precision import PrecisionError
 from earthsci_ast.serialize import to_json
 
-FIXTURES = FIXTURES_ROOT / "conformance" / "mount_element_type"
+FIXTURES = CONFORMANCE_DIR / "mount_element_type"
 EXPECTED = json.loads((FIXTURES / "expected.json").read_text())
 
 
@@ -98,3 +99,31 @@ def test_an_uncarried_refusal_names_the_fix(fixture):
     for want in EXPECTED["load_error_contains"][fixture]:
         assert want in message, message
     assert "evaluates in unspecified" not in message
+
+
+def _problem(fixture: str, compiler: str = "jax"):
+    return esm_problem(str(FIXTURES / fixture), (0.0, 1.0), compiler=compiler)
+
+
+@pytest.mark.parametrize("fixture", sorted(EXPECTED["values"]))
+def test_a_mounted_component_is_evaluated_in_its_precision(jax, fixture):
+    """Compared exactly: each value is one correctly rounded operation after
+    another, and a tolerance would not see the difference between the precisions."""
+    assert "python" in EXPECTED["evaluated_by"]
+    solution = solve(_problem(fixture))
+    found = {name: np.ravel(solution[name])[-1] for name in EXPECTED["values"][fixture]}
+    assert found == EXPECTED["values"][fixture]
+
+
+@pytest.mark.parametrize("fixture", sorted(EXPECTED["build_errors"]))
+def test_a_mount_that_mixes_precisions_is_refused(jax, fixture):
+    with pytest.raises(PrecisionError) as error:
+        _problem(fixture)
+    assert error.value.code == EXPECTED["build_errors"][fixture]
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_compilers_without_binary32_refuse_a_mounted_component(compiler):
+    with pytest.raises(PrecisionError) as error:
+        _problem("toplevel.esm", compiler)
+    assert error.value.code == "float32_unsupported"

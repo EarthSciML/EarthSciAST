@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import functools
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
 from array_program_helpers import ALGEBRAIC, TRANSCENDENTAL
+from conftest import CONFORMANCE_DIR
 from element_read_helpers import assert_reads_cover, listed, of_output, reach
 from lane_helpers import assert_at_cells, assert_lanes, expected_in_lanes, lane_inputs
 from public_program_helpers import assert_same_fields
@@ -30,7 +30,7 @@ import earthsci_ast as esa
 from earthsci_ast.error_handling import COMPILER_UNAVAILABLE
 from earthsci_ast.errors import RangeRestrictionError, SimulationError
 
-SUITE = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "range_restricted_rhs"
+SUITE = CONFORMANCE_DIR / "range_restricted_rhs"
 MANIFEST = json.loads((SUITE / "manifest.json").read_text())
 CASES = MANIFEST["cases"]
 
@@ -277,6 +277,9 @@ def _lanes(op, case):
     _assert_lane_layout(op, shared, case)
     fields = global_fields(op)
     p, forcing = esa.parameter_vector(op), esa.default_forcing_set(op)
+    # A batch at mixed times is refused by a binding that computes an observed of the
+    # time over the whole domain. Here each lane has its value at its own time.
+    assert not MANIFEST["whole_domain_time_fill"]["python"]
     # One of the fixtures' functions of the time at most, in sums and products.
     for batch in case["batches"]:
         cells = np.array(batch["cells"], np.int32).reshape(case["capacity"], -1).T
@@ -285,8 +288,6 @@ def _lanes(op, case):
         u, aux = lane_inputs(op, program, fields, cells)
         expected = expected_in_lanes(op, program, fields, cells, times)
         found = program(u, aux, p, times, forcing, cells)
-        # A batch that the other bindings refuse, because an observed of the time
-        # has no lane form there, is computed at each lane's own time here.
         assert_lanes(program, found, expected, TRANSCENDENTAL, count)
         active = np.arange(case["capacity"]) < count
         masked = program(u, aux, p, times, forcing, cells, active)

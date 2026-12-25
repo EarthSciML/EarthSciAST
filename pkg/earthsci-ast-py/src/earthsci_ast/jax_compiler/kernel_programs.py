@@ -20,12 +20,19 @@ from ..array_program.nodes import ForcingSlot, ParameterSlot, StateBlock, vector
 from ..array_program.selection import split_states
 from ..array_program.verify import verify
 from ..compiler import CompilerRefusedRuleError, use_policy
-from ..error_handling import AFFECT_READS_POST_VALUE
+from ..error_handling import AFFECT_READS_POST_VALUE, KEY_PRECISION_INSUFFICIENT
 from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_free_names, map_children
 from ..parse import _parse_expression
 from ..power_lowering import lower_powers
-from ..precision import PrecisionRules, check_subscripts, read_by_derived_sets
+from ..precision import (
+    PrecisionError,
+    PrecisionRules,
+    binary32_keys_of,
+    check_subscripts,
+    read_by_derived_sets,
+    refuse_inexact_key,
+)
 from ..simplification import simplify_expressions
 from ..simulation_array import _resolve_index_set_shape
 from ..strip import StrippedConstructs, _declared_sets, _expr_sets, stripped
@@ -35,6 +42,7 @@ from .programs import (
     Program,
     ProgramSource,
     RhsProgram,
+    _build_of,
     _length,
     _vector,
     rhs_program,
@@ -142,6 +150,8 @@ def compile_kernels(prob: Any, specs: Any) -> KernelSet:
         rhs = RhsProgram(split_states(whole.program, prepared, kept), source)
         verify(rhs.program)
     passes = {record.name for record in prob.compiler_report.passes if record.ran}
+    # A program is prepared from the arrays of the build, which are rounded.
+    inexact = {**prepared.inexact_inputs, **_build_of(prob)._prepared.inexact_inputs}
     kernels = {}
     for spec in read:
         step_sizes = _step_sizes(spec, prepared)
@@ -158,9 +168,30 @@ def compile_kernels(prob: Any, specs: Any) -> KernelSet:
                 check_subscripts(
                     prepared.flat, [(e.value, declared[e.element_type]) for e in expressions]
                 )
+                _check_keys(spec, [e.value for e in expressions], whole, inexact)
                 program = lower_kernel(prepared, expressions, inputs, constants)
         kernels[spec.name] = Kernel(program, source, labels)
     return KernelSet(kernels, rhs, blocks_of(prepared, z, "public"))
+
+
+def _check_keys(
+    spec: KernelSpec, expressions: Sequence[Expr], rhs: RhsProgram, inexact: Mapping[str, float]
+) -> None:
+    """Refuse a binary32 key of the kernel whose values binary32 cannot hold. The
+    document's own keys were checked when the Problem was built."""
+    prepared = rhs.source.prepared
+    slots = {slot.name for slot in rhs.forcing_slots}
+    keys = binary32_keys_of(expressions, prepared.element_types)
+    for name in sorted(keys - prepared.narrow_keys):
+        if name in slots:
+            raise PrecisionError(
+                KEY_PRECISION_INSUFFICIENT,
+                f"kernel '{spec.name}' uses the binary32 input '{name}' as a key and the document "
+                "does not, so the data of a forcing set would be rounded without a check; declare "
+                'it "Float64" (esm-spec §11.3.3)',
+            )
+        if name in inexact:
+            refuse_inexact_key(name, inexact[name])
 
 
 def _step_sizes(spec: KernelSpec, prepared: PreparedSystem) -> frozenset[str]:

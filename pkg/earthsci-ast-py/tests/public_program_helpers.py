@@ -7,10 +7,10 @@ from pathlib import Path
 
 import numpy as np
 from array_program_helpers import assert_field
+from conftest import CONFORMANCE_DIR as CONFORMANCE
 
 import earthsci_ast as esa
 
-CONFORMANCE = Path(__file__).resolve().parents[3] / "tests" / "conformance"
 PUBLIC_SUITE = CONFORMANCE / "public_rhs_program"
 GRIDDED = PUBLIC_SUITE / "fixtures" / "forcing_2d_gridded.esm"
 

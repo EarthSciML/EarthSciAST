@@ -564,7 +564,7 @@ def main():
         "bindings": {
             "julia": "every section",
             "rust": "every section",
-            "python": "per_class, stripped_goldens, not_solvable, and compile_kernels refused with compiler_unavailable",
+            "python": "every section under jax; per_class, stripped_goldens and not_solvable under native too, where compile_kernels is refused with compiler_unavailable",
         },
         "classes": CLASSES,
         "tolerance_classes": {
