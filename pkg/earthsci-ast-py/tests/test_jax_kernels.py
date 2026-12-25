@@ -464,6 +464,23 @@ def test_a_step_size_that_shapes_a_table_is_refused(jax) -> None:
         esa.compile_kernels(problem(given), [{**spec, "dt_params": ["M.k"]}])
 
 
+def test_a_step_size_that_makes_an_index_set_is_refused(jax) -> None:
+    # `ms` has a member for each distinct value of `ceil(j / k)`.
+    key = op("ceil", op("/", "j", "k"))
+    distinct = faq(key, [], {"j": "y"}, distinct=True, key=key, id="made")
+    given = document(
+        {"made": distinct, "count": faq(1.0, [], {"m": "ms"}, reduce="+")},
+        shapes={"made": ["ms"]},
+        sets={"ms": {"kind": "derived", "from_faq": "made"}},
+    )
+    given["models"]["M"]["variables"]["k"]["default"] = 2.0
+    spec = {"name": "a", "outputs": [{"observed": "M.count"}]}
+    ks = esa.compile_kernels(problem(given), [spec])
+    np.testing.assert_array_equal(_value(ks, "a", np.ones(17)), [2.0])
+    with pytest.raises(esa.CompilerRefusedRuleError, match="derived index set depends on 'M.k'"):
+        esa.compile_kernels(problem(given), [{**spec, "dt_params": ["M.k"]}])
+
+
 def test_the_arguments_of_a_kernel_are_checked(jax) -> None:
     ks = esa.compile_kernels(problem(document()), [{"name": "rhs"}])
     p, forcing = esa.parameter_vector(ks), esa.default_forcing_set(ks)
