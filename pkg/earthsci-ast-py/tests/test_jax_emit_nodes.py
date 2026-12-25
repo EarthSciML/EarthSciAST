@@ -11,16 +11,39 @@ import pytest
 from earthsci_ast.array_program import Builder
 from earthsci_ast.array_program.nodes import (
     Affine,
+    Assemble,
     AxisPosition,
+    Broadcast,
+    Call,
+    Concatenate,
+    Convert,
+    ForcingSlot,
     Gather,
+    InputSignature,
     IntegerValue,
+    Output,
     OutsideRange,
+    ParameterSlot,
     PositionValue,
     ProgramError,
+    ReadForcing,
+    ReadLaneCoordinate,
+    ReadOrigin,
+    ReadParameter,
+    ReadState,
+    ReadStepSize,
+    ReadTime,
+    Reshape,
     RoundSubscript,
+    Select,
+    StateBlock,
+    Transpose,
+    ValueType,
     WriteBlock,
 )
-from jax_emit_helpers import emitted_size, run
+from earthsci_ast.array_program.result_types import BINARY_OPS, COMPARE_OPS, UNARY_OPS
+from earthsci_ast.array_program.targets import LaneTarget, TileAxis, TileTarget, WholeDomain
+from jax_emit_helpers import ALGEBRAIC, emitted_size, run, run_all
 
 pytestmark = pytest.mark.usefixtures("jax")
 
@@ -282,3 +305,406 @@ def test_a_block_is_written_at_a_run_time_position() -> None:
     np.testing.assert_array_equal(run(build, x, value, np.int64(2)), expected)
     whole = run(lambda b, a, v: b.add(WriteBlock(a, v, ())), np.float64(1.0), np.float64(2.0))
     assert whole == 2.0
+
+
+# --------------------------------------------------------------------------- #
+# Inputs
+# --------------------------------------------------------------------------- #
+
+
+def _compile(builder: Builder, inputs: InputSignature, kind: str, values, target=WholeDomain()):
+    import jax
+
+    from earthsci_ast.jax_compiler.emit import emit
+
+    outputs = [
+        Output(kind, name, value, tuple((0, n) for n in builder.shape_of(value)))
+        for name, value in values.items()
+    ]
+    return jax.jit(emit(builder.finish(target, inputs, outputs)))
+
+
+def test_every_input_of_a_kernel() -> None:
+    builder = Builder()
+    inputs = InputSignature(
+        state=(StateBlock("s", (2, 3), 1, (3, 1)),),
+        unknowns=(StateBlock("n", (2,), 0, (1,)),),
+        parameters=(ParameterSlot("a", None), ParameterSlot("b", None)),
+        forcing=(ForcingSlot("F", "field", (2, 2)),),
+        step_size=True,
+    )
+    values = {
+        "state": builder.add(ReadState("u", "s"), ValueType((2, 3))),
+        "unknown": builder.add(ReadState("z", "n"), ValueType((2,))),
+        "parameter": builder.add(ReadParameter(1)),
+        "forcing": builder.add(ReadForcing(0), ValueType((2, 2))),
+        "time": builder.add(ReadTime(), ValueType(())),
+        "step": builder.add(ReadStepSize()),
+        "constant": builder.constant(np.array([4, 5]), "int64"),
+    }
+    kernel = _compile(builder, inputs, "kernel", values)
+    u, z, p = np.arange(7.0), np.array([8.0, 9.0]), np.array([0.5, 0.25])
+    found = kernel(u, z, p, 3.0, 0.1, (np.arange(4.0),)).value
+    expected = {
+        "state": u[1:].reshape(2, 3),
+        "unknown": z,
+        "parameter": 0.25,
+        "forcing": np.arange(4.0).reshape((2, 2), order="F"),
+        "time": 3.0,
+        "step": 0.1,
+        "constant": [4, 5],
+    }
+    assert found.keys() == expected.keys()
+    for name, value in expected.items():
+        np.testing.assert_array_equal(found[name], value)
+
+
+def test_the_read_only_state_of_a_derivative() -> None:
+    builder = Builder()
+    inputs = InputSignature(
+        state=(StateBlock("x", (2,), 0, (1,)),), aux=(StateBlock("y", (2,), 1, (1,)),)
+    )
+    value = builder.add(ReadState("aux", "y"), ValueType((2,)))
+    derivative = _compile(builder, inputs, "derivative", {"x": value})
+    found = derivative(np.zeros(2), np.array([1.0, 2.0, 3.0]), np.zeros(0), 0.0, ()).value
+    np.testing.assert_array_equal(found, [2.0, 3.0])
+
+
+def test_where_a_tile_and_where_lanes_are() -> None:
+    nothing = np.zeros(0)
+    builder = Builder()
+    tile = _compile(
+        builder,
+        InputSignature(origin=True),
+        "observed",
+        {"o": builder.add(ReadOrigin(1))},
+        TileTarget((TileAxis("x", (1, 2), (1, 2)), TileAxis("y", (4, 5), (4, 5)))),
+    )
+    assert tile(nothing, nothing, 0.0, (), np.array([0, 3])).value["o"] == 3
+
+    builder = Builder()
+    lanes = _compile(
+        builder,
+        InputSignature(cells=True, time_per_lane=True),
+        "observed",
+        {
+            "o": builder.add(ReadLaneCoordinate(1), ValueType((3,), "int64")),
+            "t": builder.add(ReadTime(), ValueType((3,))),
+        },
+        LaneTarget(("x", "y"), 3, "per_lane"),
+    )
+    cells = np.array([[0, 1, 2], [7, 8, 9]], np.int32)
+    found = lanes(nothing, nothing, np.array([0.1, 0.2, 0.3]), (), cells).value
+    np.testing.assert_array_equal(found["o"], np.array([7, 8, 9]), strict=True)
+    np.testing.assert_array_equal(found["t"], [0.1, 0.2, 0.3])
+
+
+# --------------------------------------------------------------------------- #
+# Elementwise nodes
+# --------------------------------------------------------------------------- #
+
+SPECIAL = np.array([0.0, -0.0, 1.0, -1.0, 2.5, -2.5, np.inf, -np.inf, np.nan])
+FIRST, SECOND = (a.ravel() for a in np.meshgrid(SPECIAL, SPECIAL))
+
+
+def _same(found: np.ndarray, expected: np.ndarray) -> None:
+    """Equal bits, any NaN standing for any other."""
+    np.testing.assert_array_equal(found, expected, strict=True)
+    number = ~np.isnan(expected)
+    np.testing.assert_array_equal(np.signbit(found[number]), np.signbit(expected[number]))
+
+
+def _sign(x: float) -> float:
+    return x if x == 0 or np.isnan(x) else np.copysign(1.0, x)
+
+
+EXACT_UNARY = {
+    "negate": lambda x: -x,
+    "abs": abs,
+    "sign": _sign,
+    "sqrt": lambda x: np.nan if x < 0 else np.sqrt(x),
+    "floor": np.floor,
+    "ceil": np.ceil,
+}
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("op", sorted(EXACT_UNARY))
+def test_exactly_rounded_functions(op: str, dtype: str) -> None:
+    x = SPECIAL.astype(dtype)
+    expected = np.array([EXACT_UNARY[op](v) for v in x], dtype)
+    _same(run(lambda b, v: b.unary(op, v), x), expected)
+
+
+@pytest.mark.parametrize("op", sorted(UNARY_OPS - EXACT_UNARY.keys() - {"not"}))
+def test_functions_at_special_values(op: str) -> None:
+    from scipy import special
+
+    names = {"asin": "arcsin", "acos": "arccos", "atan": "arctan"}
+    names |= {"asinh": "arcsinh", "acosh": "arccosh", "atanh": "arctanh"}
+    reference = {"gamma": special.gamma, "loggamma": special.gammaln}
+    reference |= {"erf": special.erf, "erfc": special.erfc}
+    function = reference.get(op) or getattr(np, names.get(op, op))
+    # The value of ``loggamma`` at minus infinity is not specified.
+    x = SPECIAL[~np.isneginf(SPECIAL)] if op == "loggamma" else SPECIAL
+    with np.errstate(all="ignore"):
+        expected = function(x)
+    found = run(lambda b, v: b.unary(op, v), x)
+    # A function is involved, so a finite value has the transcendental tolerance.
+    np.testing.assert_allclose(found, expected, rtol=1e-12, atol=0.0)
+    single = run(lambda b, v: b.unary(op, v), x.astype("float32"))
+    assert single.dtype == np.float32
+    np.testing.assert_allclose(single, expected.astype("float32"), rtol=1e-5, atol=0.0)
+
+
+def _extreme(choose):
+    def of(x: float, y: float) -> float:
+        return np.nan if np.isnan(x) or np.isnan(y) else choose(x, y)
+
+    return of
+
+
+def _divide(x: float, y: float) -> float:
+    with np.errstate(all="ignore"):
+        return np.divide(x, y)
+
+
+EXACT_BINARY = {
+    "add": lambda x, y: x + y,
+    "subtract": lambda x, y: x - y,
+    "multiply": lambda x, y: x * y,
+    "divide": _divide,
+}
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("op", sorted(EXACT_BINARY))
+def test_one_arithmetic_operation_is_exactly_rounded(op: str, dtype: str) -> None:
+    x = np.concatenate([FIRST, RNG.normal(size=50)]).astype(dtype)
+    y = np.concatenate([SECOND, RNG.normal(size=50)]).astype(dtype)
+    with np.errstate(all="ignore"):
+        expected = np.array([EXACT_BINARY[op](a, b) for a, b in zip(x, y)], dtype)
+    _same(run(lambda b, v, w: b.binary(op, v, w), x, y), expected)
+
+
+@pytest.mark.parametrize("op", ["minimum", "maximum"])
+def test_extremes_propagate_nan(op: str) -> None:
+    choose = _extreme(min if op == "minimum" else max)
+    expected = np.array([choose(a, b) for a, b in zip(FIRST, SECOND)])
+    # The sign of a zero chosen from two zeros is not specified.
+    np.testing.assert_array_equal(run(lambda b, v, w: b.binary(op, v, w), FIRST, SECOND), expected)
+
+
+def test_atan2_and_power_at_special_values() -> None:
+    found = run(lambda b, v, w: b.binary("atan2", v, w), FIRST, SECOND)
+    np.testing.assert_allclose(found, np.arctan2(FIRST, SECOND), rtol=1e-15, atol=0.0)
+    found = run(lambda b, v, w: b.binary("power", v, w), FIRST, SECOND)
+    with np.errstate(all="ignore"):
+        expected = np.power(FIRST, SECOND)
+    np.testing.assert_allclose(found, expected, rtol=1e-14, atol=0.0)
+
+
+@pytest.mark.parametrize("exponent", [2.0, 3.0, -1.0, -2.0, 0.5, 0.0, 1.7])
+def test_a_power_with_a_literal_exponent(exponent: float) -> None:
+    x = np.concatenate([SPECIAL, np.exp(RNG.uniform(-9, 9, 40))])
+    if exponent == 0.5:
+        x = x[~np.isneginf(x)]  # a square root may stand for the power there
+    with np.errstate(all="ignore"):
+        expected = np.power(x, exponent)
+    found = run(lambda b, v: b.binary("power", v, b.constant(exponent)), x)
+    # The language allows a power ten units in the last place.
+    np.testing.assert_allclose(found, expected, rtol=3e-15, atol=0.0)
+
+
+def test_logic() -> None:
+    x, y = np.array([False, False, True, True]), np.array([False, True, False, True])
+    np.testing.assert_array_equal(run(lambda b, v, w: b.binary("and", v, w), x, y), x & y)
+    np.testing.assert_array_equal(run(lambda b, v, w: b.binary("or", v, w), x, y), x | y)
+    np.testing.assert_array_equal(run(lambda b, v: b.unary("not", v), x), ~x)
+
+
+def test_integer_arithmetic_is_exact() -> None:
+    big = 2**62 + 1  # no float64 holds this
+
+    def build(builder: Builder, x: int) -> tuple[int, ...]:
+        large = builder.constant(big, "int64")
+        return builder.binary("subtract", large, x, "int64")
+
+    assert run(build, np.int64(3)) == big - 3
+
+
+COMPARISONS = {
+    "less": lambda x, y: x < y,
+    "less_equal": lambda x, y: x <= y,
+    "greater": lambda x, y: x > y,
+    "greater_equal": lambda x, y: x >= y,
+    "equal": lambda x, y: x == y,
+    "not_equal": lambda x, y: x != y,
+}
+
+
+@pytest.mark.parametrize("op", sorted(COMPARISONS))
+def test_comparisons(op: str) -> None:
+    expected = np.array([COMPARISONS[op](a, b) for a, b in zip(FIRST, SECOND)])
+    found = run(lambda b, v, w: b.compare(op, v, w), FIRST, SECOND)
+    np.testing.assert_array_equal(found, expected, strict=True)
+
+
+def test_the_tables_of_operations_are_complete() -> None:
+    from earthsci_ast.jax_compiler import emit
+
+    assert set(emit._UNARY) == UNARY_OPS
+    assert set(emit._BINARY) == BINARY_OPS
+    assert set(emit._COMPARE) == COMPARE_OPS == COMPARISONS.keys()
+
+
+def test_a_selection_takes_each_element_from_one_arm() -> None:
+    condition = np.array([[True, False], [False, True]])
+    x, y = np.array([[1.0, np.nan], [np.inf, -0.0]]), np.array([[np.nan, 2.0], [3.0, np.nan]])
+    found = run(lambda b, c, v, w: b.add(Select(c, v, w)), condition, x, y)
+    _same(found, np.array([[1.0, 2.0], [3.0, -0.0]]))
+    # Any operand may be one number for all elements.
+    scalar = run(lambda b, c, v, w: b.add(Select(c, v, w)), np.True_, x, np.float64(0.0))
+    np.testing.assert_array_equal(scalar, x)
+    mixed = run(lambda b, c, v, w: b.add(Select(c, v, w)), condition, np.int64(1), np.int64(2))
+    np.testing.assert_array_equal(mixed, [[1, 2], [2, 1]], strict=True)
+
+
+def test_conversions() -> None:
+    def to(element_type: str, x: np.ndarray) -> np.ndarray:
+        return run(lambda b, v: b.add(Convert(v, element_type)), x)
+
+    np.testing.assert_array_equal(to("bool", SPECIAL), SPECIAL != 0, strict=True)
+    np.testing.assert_array_equal(to("float64", np.array([True, False])), [1.0, 0.0], strict=True)
+    # Halfway between two binary32 numbers, to the even one.
+    x = np.array([1 + 2.0**-24, 1 + 3 * 2.0**-24, 0.1, 1e300, np.nan])
+    with np.errstate(over="ignore"):
+        np.testing.assert_array_equal(to("float32", x), x.astype("float32"), strict=True)
+    np.testing.assert_array_equal(to("float64", np.array([3, -4])), [3.0, -4.0], strict=True)
+
+
+# --------------------------------------------------------------------------- #
+# Shape nodes. Copies are compared exactly.
+# --------------------------------------------------------------------------- #
+
+
+def test_changes_of_shape() -> None:
+    x = RNG.normal(size=(2, 1, 3))
+
+    def build(builder: Builder, v: int) -> tuple[int, ...]:
+        return builder.add(Broadcast(v, (2, 4, 5, 3), (0, 1, 3)))
+
+    expected = np.zeros((2, 4, 5, 3))
+    for i, j, k, m in np.ndindex(*expected.shape):
+        expected[i, j, k, m] = x[i, 0, m]
+    np.testing.assert_array_equal(run(build, x), expected)
+
+    reshaped = run(lambda b, v: b.add(Reshape(v, (3, 2))), x)
+    np.testing.assert_array_equal(reshaped, x.ravel().reshape(3, 2))
+    turned = run(lambda b, v: b.add(Transpose(v, (2, 0, 1))), x)
+    for i, j, k in np.ndindex(*x.shape):
+        assert turned[k, i, j] == x[i, j, k]
+    joined = run(lambda b, v, w: b.add(Concatenate((v, w, v), 1)), x, x[:, :0])
+    np.testing.assert_array_equal(joined, np.concatenate([x, x], axis=1))
+
+
+def test_changes_of_an_empty_or_rank_0_shape() -> None:
+    assert run(lambda b, v: b.add(Reshape(v, ())), np.array([[2.0]])) == 2.0
+    assert run(lambda b, v: b.add(Transpose(v, ())), np.float64(2.0)) == 2.0
+    assert run(lambda b, v: b.add(Reshape(v, (3, 0))), np.zeros((0, 5))).shape == (3, 0)
+    assert run(lambda b, v: b.add(Broadcast(v, (0, 2), ())), np.float64(1.0)).shape == (0, 2)
+
+
+@pytest.mark.parametrize(
+    "boxes",
+    [
+        pytest.param([], id="nothing"),
+        pytest.param([((0, 4), (0, 3))], id="all"),
+        pytest.param([((0, 1), (0, 3)), ((1, 4), (0, 3))], id="end to end"),
+        pytest.param([((0, 4), (0, 2)), ((0, 4), (2, 2)), ((0, 4), (2, 3))], id="one is empty"),
+        pytest.param([((1, 4), (0, 3)), ((0, 1), (0, 3))], id="out of order"),
+        pytest.param([((0, 2), (0, 3)), ((2, 4), (0, 2))], id="a gap"),
+        pytest.param([((0, 3), (0, 2)), ((1, 4), (1, 3)), ((2, 3), (1, 2))], id="overlapping"),
+    ],
+)
+def test_pieces_are_written_in_order_over_zeros(boxes: list) -> None:
+    pieces = [RNG.normal(size=[stop - start for start, stop in box]) for box in boxes]
+    if boxes:
+        pieces[-1] = np.float64(9.0)  # one number fills its box
+
+    def build(builder: Builder, *values: int) -> int:
+        return builder.add(Assemble((4, 3), tuple(zip(boxes, values))))
+
+    expected = np.zeros((4, 3))
+    for box, piece in zip(boxes, pieces):
+        expected[tuple(slice(*side) for side in box)] = piece
+    np.testing.assert_array_equal(run(build, *pieces), expected, strict=True)
+
+
+def test_pieces_of_other_types_and_shapes() -> None:
+    def build(shape: tuple[int, ...], box: tuple):
+        return lambda b, v: b.add(Assemble(shape, ((box, v),)))
+
+    np.testing.assert_array_equal(
+        run(build((3,), ((1, 3),)), np.array([True, True])), [False, True, True], strict=True
+    )
+    assert run(build((), ()), np.float64(3.0)) == 3.0
+    assert run(build((0,), ((0, 0),)), np.zeros(0, "int64")).dtype == np.int64
+
+
+# --------------------------------------------------------------------------- #
+# Calls
+# --------------------------------------------------------------------------- #
+
+
+def _function(builder: Builder, slots: int = 0) -> int:
+    """Adds ``(x, y) -> (x * y + p, x - y)`` to a program's functions."""
+    vector = ValueType((3,))
+    with builder.subblock([vector, vector]) as body:
+        x, y = body.own
+        product = body.binary("multiply", x, y)
+        if slots:
+            shift = body.broadcast(body.add(ReadParameter(0)), (3,))
+            product = body.binary("add", product, shift)
+        builder._tables.functions.append(body.close([product, body.binary("subtract", x, y)]))
+    return len(builder._tables.functions) - 1
+
+
+def test_a_call_gives_the_results_of_its_function() -> None:
+    x, y = RNG.normal(size=3), RNG.normal(size=3)
+
+    def build(builder: Builder, v: int, w: int) -> tuple[int, ...]:
+        function = _function(builder)
+        first = [builder.add(Call(function, (v, w), k)) for k in (0, 1)]
+        return (*first, builder.add(Call(function, (first[0], w), 1)))
+
+    found = run_all(build, x, y).value
+    np.testing.assert_allclose(found["o0"], x * y, rtol=ALGEBRAIC)
+    np.testing.assert_allclose(found["o1"], x - y, rtol=ALGEBRAIC)
+    np.testing.assert_allclose(found["o2"], x * y - y, rtol=ALGEBRAIC, atol=ALGEBRAIC)
+
+
+def test_a_function_may_read_the_programs_inputs() -> None:
+    builder = Builder()
+    v = builder.constant(np.array([1.0, 2.0, 3.0]))
+    call = builder.add(Call(_function(builder, slots=1), (v, v), 0))
+    slots = InputSignature(parameters=(ParameterSlot("a", None),))
+    observed = _compile(builder, slots, "observed", {"o": call})
+    found = observed(np.zeros(0), np.array([10.0]), 0.0, ()).value["o"]
+    np.testing.assert_array_equal(found, [11.0, 14.0, 19.0])
+
+
+def test_all_calls_of_a_function_share_its_code() -> None:
+    def build(calls: int):
+        def with_calls(builder: Builder, v: int, w: int) -> int:
+            function = _function(builder)
+            for _ in range(calls):
+                v = builder.add(Call(function, (v, w), 0))
+            return v
+
+        return with_calls
+
+    x = np.ones(3)
+    sizes = [emitted_size(build(calls), x, x)[0] for calls in (1, 2, 3)]
+    # One line per further call.
+    assert sizes[1] - sizes[0] == sizes[2] - sizes[1] == 1

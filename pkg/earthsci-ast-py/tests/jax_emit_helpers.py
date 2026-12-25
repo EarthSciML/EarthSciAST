@@ -72,13 +72,18 @@ def run(build: Build, *arrays: Any, fold: Any = "sequential") -> np.ndarray:
     return np.asarray(run_all(build, *arrays, fold=fold).value["o0"])
 
 
-def emitted_size(build: Build, *arrays: Any, fold: Any = "sequential") -> tuple[int, int]:
-    """The number of lines of the code handed to XLA, and the number of
-    characters its tables of numbers take."""
+def emitted_text(build: Build, *arrays: Any, fold: Any = "sequential") -> str:
+    """The code handed to XLA."""
     import jax
 
     from earthsci_ast.jax_compiler.emit import EmitOptions, emit
 
     fragment = emit(program_of(build, *arrays), EmitOptions(fold=fold))
-    text = jax.jit(fragment).lower(*arguments(*arrays)).as_text()
+    return jax.jit(fragment).lower(*arguments(*arrays)).as_text()
+
+
+def emitted_size(build: Build, *arrays: Any, fold: Any = "sequential") -> tuple[int, int]:
+    """The number of lines of the code handed to XLA, and the number of
+    characters its tables of numbers take."""
+    text = emitted_text(build, *arrays, fold=fold)
     return len(text.splitlines()), sum(map(len, re.findall(r'dense<(["\[][^>]*)>', text)))
