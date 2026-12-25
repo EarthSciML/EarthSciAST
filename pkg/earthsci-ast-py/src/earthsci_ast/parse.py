@@ -131,7 +131,7 @@ from .mount_lift import (
     refuse_sibling_reads,
 )
 from .precision import _omitted_precision
-from .template_imports import NestedAxisEdge, rename_example
+from .template_imports import NestedAxisEdge, rename_advice, rename_example
 
 
 class SchemaValidationError(EarthSciAstError):
@@ -1948,7 +1948,7 @@ def _load_ref_data(
         # once those mounts have merged instead (`_apply_edge_lift`).
         if not lifting:
 
-            def nested_edge(axis: str) -> NestedAxisEdge | None:
+            def nested_edge(axis: str) -> list[NestedAxisEdge] | None:
                 return _find_nested_axis_edge(
                     doc,
                     axis,
@@ -2151,7 +2151,7 @@ def _apply_edge_renames(
     edge: dict[str, Any],
     enclosing: tuple[dict[str, str], ...],
     where: str,
-    nested_edge: Callable[[str], NestedAxisEdge | None] = lambda _axis: None,
+    nested_edge: Callable[[str], list[NestedAxisEdge] | None] = lambda _axis: None,
 ) -> None:
     """Apply ``edge``'s own ``index_set_rename`` to the document it mounts, then
     the maps of the edges around it. ``nested_edge`` serves the diagnostic of
@@ -2179,7 +2179,7 @@ def _find_nested_axis_edge(
     api_meta: dict[str, int] | None,
     forwarded: dict[str, int] | None,
     env: dict[str, int],
-) -> NestedAxisEdge | None:
+) -> list[NestedAxisEdge] | None:
     """The mount edge nested inside the mounted document ``doc`` (read from
     ``location``) that contributes ``axis`` to it, or ``None``.
 
@@ -2221,7 +2221,7 @@ def _find_nested_axis_edge(
     finally:
         _ENCLOSING_RENAMES.reset(renames)
         _SEARCHING_NESTED_AXIS.reset(searching)
-    return None if origin is None else origin.edge_to_rename_at(location)
+    return None if origin is None else _rename_edges(origin, location)
 
 
 def _apply_edge_lift(
@@ -2611,12 +2611,15 @@ class _AxisOrigin:
 
     ref: str
     key: str
-    nested: NestedAxisEdge | None
+    nested: list[NestedAxisEdge] | None
 
-    def edge_to_rename_at(self, file: str) -> NestedAxisEdge:
-        """That edge, seen from outside ``file``, the document the axis reached.
-        An axis from deeper still is renamed at the deepest edge."""
-        return self.nested or NestedAxisEdge(file, self.ref, self.key)
+
+def _rename_edges(origins: list[_AxisOrigin], file: str) -> list[NestedAxisEdge]:
+    return [
+        edge
+        for origin in origins
+        for edge in (origin.nested or [NestedAxisEdge(file, origin.ref, origin.key)])
+    ]
 
 
 class _MountedAxes(dict):
@@ -2625,7 +2628,7 @@ class _MountedAxes(dict):
 
     def __init__(self, own: dict[str, Any]) -> None:
         super().__init__(own)
-        self.origins: dict[str, _AxisOrigin] = {}
+        self.origins: dict[str, list[_AxisOrigin]] = {}
 
 
 def _axis_target(doc: EsmFile) -> _MountedAxes:
@@ -2635,15 +2638,6 @@ def _axis_target(doc: EsmFile) -> _MountedAxes:
         target = _MountedAxes(target if isinstance(target, dict) else {})
         doc.index_sets = target
     return target
-
-
-def _authored_axis_name(name: str, edge: dict[str, Any]) -> str:
-    """The name the document ``edge`` mounts gives the axis that is ``name``
-    after ``edge``'s own ``index_set_rename`` and those of the edges around it
-    (:func:`_apply_edge_renames`)."""
-    for renames in reversed((edge.get("index_set_rename") or {}, *_ENCLOSING_RENAMES.get())):
-        name = next((old for old, new in renames.items() if new == name), name)
-    return name
 
 
 def _merge_subsystem_index_sets(
@@ -2670,6 +2664,11 @@ def _merge_subsystem_index_sets(
     )
     from .template_imports import fold_mount_contribution
 
+    # Undo enclosing renames first, then this edge's own rename.
+    inverses = [
+        {new: old for old, new in renames.items()}
+        for renames in reversed((edge.get("index_set_rename") or {}, *_ENCLOSING_RENAMES.get()))
+    ]
     leaf_origins = getattr(leaf.index_sets, "origins", {})
     for n, decl in leaf.index_sets.items():
         # esm-spec §4.7 "Index-set merge": a §4.7 mount resolves POST-CLOSE, so
@@ -2679,16 +2678,22 @@ def _merge_subsystem_index_sets(
         # contribution the leaf could not size is published still symbolic.
         decl = fold_mount_contribution(decl, root_env or {})
         reject_negative_index_set_sizes({n: decl})
-        nested = leaf_origins[n].edge_to_rename_at(leaf_file) if n in leaf_origins else None
-        origin = _AxisOrigin(ref, _authored_axis_name(n, edge), nested)
+        nested = _rename_edges(leaf_origins[n], leaf_file) if n in leaf_origins else None
+        key = n
+        for inverse in inverses:
+            key = inverse.get(key, key)
+        origin = _AxisOrigin(ref, key, nested)
         if n not in registry:
             registry[n] = decl
-            registry.origins[n] = origin
-        elif not _index_set_deep_equal(registry[n], decl):
+            registry.origins[n] = [origin]
+        elif _index_set_deep_equal(registry[n], decl):
+            if n in registry.origins:
+                registry.origins[n].append(origin)
+        else:
             advice = (
                 f", e.g. {rename_example(ref, origin.key, f'{n}_2')}."
                 if nested is None
-                else f". {nested.rename_advice(n, f'{n}_2')}"
+                else f". {rename_advice(nested, n, f'{n}_2')}"
             )
             raise ExpressionTemplateError(
                 "subsystem_index_set_conflict",

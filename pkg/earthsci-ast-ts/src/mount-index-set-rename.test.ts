@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 import { cpSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import { renameExample } from './template-imports.js'
 import { resolveSubsystemRefsSync } from './ref-loading.js'
 import { loadPath, loadString, raiseFaqVersionFloor } from './parse.js'
 import { toJson } from './serialize.js'
@@ -571,6 +572,21 @@ describe("diagnostics about a nested mount's axis", () => {
       expect(load(dir, root)[to]?.size).toBe(77)
     },
   )
+
+  it('renames both contributors to a shared nested axis', () => {
+    const dir = fixtures()
+    const root = 'conflict_shared.esm'
+    const { message } = refusal(dir, root)
+    for (const line of message.split('\n')) {
+      if (line.includes("nested mount's edge")) followAdvice(line)
+    }
+    expect(load(dir, root).cells_2?.size).toBe(77)
+  })
+
+  it('preserves backslashes and quotes in a suggested ref', () => {
+    const ref = '..\\mesh\\a"leaf.esm'
+    expect(JSON.parse(renameExample(ref, 'cells', 'cells_2')).ref).toBe(ref)
+  })
 
   it('a conflict over an axis the mounted document declares itself suggests this edge', () => {
     const err = refusal(fixtures(), 'conflict_direct.esm')

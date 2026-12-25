@@ -1248,7 +1248,7 @@ pub(crate) fn apply_mount_index_set_rename(
     doc: &mut Value,
     edge: &Map<String, Value>,
     where_: &str,
-    nested_axes: &std::collections::BTreeMap<String, crate::ref_loading::NestedAxisEdge>,
+    nested_axes: &std::collections::BTreeMap<String, Vec<crate::ref_loading::NestedAxisEdge>>,
 ) -> Result<(), ExpressionTemplateError> {
     let raw = edge.get("index_set_rename");
     if raw.is_none_or(Value::is_null) {
@@ -1272,7 +1272,7 @@ pub(crate) fn apply_mount_index_set_rename(
         if !declared.iter().any(|d| d == key) {
             let advice = nested_axes
                 .get(key)
-                .map(|nested| format!(". {}", nested.rename_advice(key, to)))
+                .map(|nested| format!(". {}", crate::ref_loading::rename_advice(nested, key, to)))
                 .unwrap_or_default();
             return Err(err(
                 codes::SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,

@@ -320,6 +320,16 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT
             @test EarthSciAST.load_path(joinpath(dir, root)).index_sets[to].size == 77
         end
 
+        dir = fixtures()
+        root = joinpath(dir, "conflict_shared.esm")
+        for line in split(refusal(root).message, '\n')
+            occursin("nested mount's edge", line) && follow_advice(line)
+        end
+        @test EarthSciAST.load_path(root).index_sets["cells_2"].size == 77
+
+        ref = "..\\mesh\\a\"leaf.esm"
+        @test JSON3.read(EarthSciAST._rename_example(ref, "cells", "cells_2"))["ref"] == ref
+
         # An axis the mounted document declares itself is renamed on this edge.
         dir = fixtures()
         @test endswith(

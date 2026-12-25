@@ -27,6 +27,7 @@ reference implementation ``EarthSciAST.jl/src/template_imports.jl``.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 from collections.abc import Callable
@@ -1210,25 +1211,27 @@ class NestedAxisEdge:
     #: ``index_set_rename`` on this edge uses.
     key: str
 
-    def rename_advice(self, axis: str, to: str) -> str:
-        """Where to rename ``axis``, and how, for a diagnostic about an outer edge."""
-        return (
-            f"Index set '{axis}' reaches the mounted document only through a mount nested "
-            f"inside it, so rename it at that nested mount's edge, in {self.file}, not at "
-            f"the outer edge: {rename_example(self.ref, self.key, to)}."
-        )
+
+def rename_advice(edges: list[NestedAxisEdge], axis: str, to: str) -> str:
+    prefix = "Rename all contributing edges together.\n" if len(edges) > 1 else ""
+    return prefix + "\n".join(
+        f"Index set '{axis}' reaches the mounted document only through a mount nested "
+        f"inside it, so rename it at that nested mount's edge, in {edge.file}, not at "
+        f"the outer edge: {rename_example(edge.ref, edge.key, to)}."
+        for edge in edges
+    )
 
 
 def rename_example(ref: str, key: str, to: str) -> str:
     """A mount edge renaming one axis, as a diagnostic shows it."""
-    return f'{{"ref": "{ref}", "index_set_rename": {{"{key}": "{to}"}}}}'
+    return json.dumps({"ref": ref, "index_set_rename": {key: to}})
 
 
 def apply_mount_index_set_rename(
     doc: Any,
     rename_raw: Any,
     where: str,
-    nested_edge: Callable[[str], NestedAxisEdge | None] = lambda _name: None,
+    nested_edge: Callable[[str], list[NestedAxisEdge] | None] = lambda _name: None,
 ) -> None:
     """Apply a mount edge's ``index_set_rename`` to a FULLY RESOLVED mounted
     document, in place (esm-spec §4.7 "Mount-edge index-set renaming").
@@ -1255,7 +1258,7 @@ def apply_mount_index_set_rename(
     for key, to in requested.items():
         if key not in declared:
             nested = nested_edge(key)
-            advice = "" if nested is None else f". {nested.rename_advice(key, to)}"
+            advice = "" if nested is None else f". {rename_advice(nested, key, to)}"
             raise ExpressionTemplateError(
                 SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,
                 f"{where}: `index_set_rename` names index set {key!r}, which the "

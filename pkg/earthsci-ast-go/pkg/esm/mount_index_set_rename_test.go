@@ -1107,3 +1107,22 @@ func TestRenamingANestedAxisOnTheOuterEdgePointsToTheNestedEdge(t *testing.T) {
 	// The same document without the outer rename.
 	wantAxisSize77(t, filepath.Join(dir, "conflict_nested.esm"), to)
 }
+
+func TestSharedNestedAxis(t *testing.T) {
+	root := filepath.Join(nestedAxisFixtures(t), "conflict_shared.esm")
+	message := nestedAxisRefusal(t, root, CodeSubsystemIndexSetConflict)
+	for _, line := range strings.Split(message, "\n") {
+		if strings.Contains(line, "nested mount's edge") {
+			followNestedAxisAdvice(t, line)
+		}
+	}
+	wantAxisSize77(t, root, "cells_2")
+}
+
+func TestRenameExampleEscapesRef(t *testing.T) {
+	ref := `..\mesh\a"leaf.esm`
+	var edge struct{ Ref string }
+	if err := json.Unmarshal([]byte(renameExample(ref, "cells", "cells_2")), &edge); err != nil || edge.Ref != ref {
+		t.Fatalf("ref=%q, err=%v", edge.Ref, err)
+	}
+}

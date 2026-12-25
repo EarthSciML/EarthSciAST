@@ -454,6 +454,11 @@ struct _NestedAxisEdge
 end
 
 # Where to rename `axis`, and how, for a diagnostic about an outer edge.
+function _rename_advice(edges, axis, to)
+    prefix = length(edges) > 1 ? "Rename all contributing edges together.\n" : ""
+    return prefix * join((_rename_advice(e, axis, to) for e in edges), "\n")
+end
+
 _rename_advice(e::_NestedAxisEdge, axis, to) =
     "Index set '$(axis)' reaches the mounted document only through a mount nested " *
     "inside it, so rename it at that nested mount's edge, in $(e.file), not at the " *
@@ -461,7 +466,7 @@ _rename_advice(e::_NestedAxisEdge, axis, to) =
 
 # A mount edge renaming one axis, as a diagnostic shows it.
 _rename_example(ref, key, to) =
-    "{\"ref\": \"$(ref)\", \"index_set_rename\": {\"$(key)\": \"$(to)\"}}"
+    "{\"ref\": $(JSON3.write(ref)), \"index_set_rename\": {$(JSON3.write(key)): $(JSON3.write(to))}}"
 
 """
     apply_mount_index_set_rename(doc, rename_raw, where) -> native tree
@@ -481,7 +486,7 @@ purely additive.
 """
 function apply_mount_index_set_rename(
         doc, rename_raw, where::AbstractString;
-        nested_axes = Dict{String, _NestedAxisEdge}(), axis_sizes = Dict{String, Any}()
+        nested_axes = Dict{String, Vector{_NestedAxisEdge}}(), axis_sizes = Dict{String, Any}()
     )
     (rename_raw === nothing || !_is_object(doc)) && return doc
     requested = _name_map(rename_raw, "index_set_rename", where)
@@ -957,7 +962,7 @@ the mounted document through a mount nested inside that one
 struct _AxisOrigin
     ref::String
     key::String
-    nested::Union{Nothing, _NestedAxisEdge}
+    nested::Union{Nothing, Vector{_NestedAxisEdge}}
 end
 
 """
@@ -969,10 +974,10 @@ post-close"), with the origin of each and any pre-fold symbolic size.
 """
 struct _StagedIndexSets
     decls::OrderedDict{String, Any}
-    origins::Dict{String, _AxisOrigin}
+    origins::Dict{String, Vector{_AxisOrigin}}
     axis_sizes::Dict{String, Any}
 end
-_StagedIndexSets() = _StagedIndexSets(OrderedDict{String, Any}(), Dict{String, _AxisOrigin}(), Dict{String, Any}())
+_StagedIndexSets() = _StagedIndexSets(OrderedDict{String, Any}(), Dict{String, Vector{_AxisOrigin}}(), Dict{String, Any}())
 
 # Stage the index sets of the resolved leaf `comp`, mounted by `edge`.
 function _stage_index_sets!(staged::_StagedIndexSets, comp, axis_sizes, edge::_MountEdge, ref::String, nested_axes)
@@ -984,12 +989,13 @@ function _stage_index_sets!(staged::_StagedIndexSets, comp, axis_sizes, edge::_M
     authored = Dict{String, String}(
         String(to) => String(from) for (from, to) in something(edge.index_set_rename, ())
     )
-    origins = Dict{String, _AxisOrigin}(
-        String(n) => _AxisOrigin(ref, get(authored, n, n), get(nested_axes, n, nothing))
+    origins = Dict{String, Vector{_AxisOrigin}}(
+        String(n) => [_AxisOrigin(ref, get(authored, n, n), get(nested_axes, n, nothing))]
             for n in keys(decls)
     )
-    for n in _merge_raw_index_sets!(staged.decls, decls, origins)
-        staged.origins[n] = origins[n]
+    _merge_raw_index_sets!(staged.decls, decls, origins)
+    for (n, contributions) in origins
+        append!(get!(Vector{_AxisOrigin}, staged.origins, n), contributions)
     end
     return staged
 end
@@ -1237,7 +1243,7 @@ end
 # reached the registry only through those mounts, each with the edge to rename
 # it at; `file` is the leaf, which carries the edges of its own mounts.
 function _land_staged_index_sets!(comp::AbstractDict, staged::_StagedIndexSets, fold_env, file::String)
-    nested_axes = Dict{String, _NestedAxisEdge}()
+    nested_axes = Dict{String, Vector{_NestedAxisEdge}}()
     isempty(staged.decls) && return nested_axes
     registry = get!(() -> OrderedDict{String, Any}(), comp, "index_sets")
     folded = OrderedDict{String, Any}(
@@ -1245,9 +1251,14 @@ function _land_staged_index_sets!(comp::AbstractDict, staged::_StagedIndexSets, 
     )
     _reject_negative_index_set_sizes(folded)
     for n in _merge_raw_index_sets!(registry, folded, staged.origins)
-        o = staged.origins[n]
-        # An axis from deeper still is renamed at the deepest edge.
-        nested_axes[n] = something(o.nested, _NestedAxisEdge(file, o.ref, o.key))
+        edges = nested_axes[n] = _NestedAxisEdge[]
+        for o in staged.origins[n]
+            if o.nested === nothing
+                push!(edges, _NestedAxisEdge(file, o.ref, o.key))
+            else
+                append!(edges, o.nested)
+            end
+        end
     end
     return nested_axes
 end
@@ -1261,7 +1272,7 @@ deep-equal redeclaration is idempotent (`==` on the post-wire carrier), anything
 else is `subsystem_index_set_conflict`. Returns the added names.
 """
 function _merge_raw_index_sets!(
-        registry::AbstractDict, decls::AbstractDict, origins::AbstractDict{String, _AxisOrigin}
+        registry::AbstractDict, decls::AbstractDict, origins::AbstractDict{String, Vector{_AxisOrigin}}
     )
     added = String[]
     for (n, decl) in decls
@@ -1270,7 +1281,7 @@ function _merge_raw_index_sets!(
                 ExpressionTemplateError(
                     ERROR_CODES.SUBSYSTEM_INDEX_SET_CONFLICT,
                     _subsystem_index_set_conflict_message(
-                        n, origins[n], _index_set_show(decl), _index_set_show(registry[n])
+                        n, first(origins[n]), _index_set_show(decl), _index_set_show(registry[n])
                     )
                 )
             )
@@ -1656,7 +1667,7 @@ function _merge_staged_index_sets!(
                 ExpressionTemplateError(
                     ERROR_CODES.SUBSYSTEM_INDEX_SET_CONFLICT,
                     _subsystem_index_set_conflict_message(
-                        n, staged.origins[String(n)], _index_set_show(decl), _index_set_show(registry[n])
+                        n, first(staged.origins[String(n)]), _index_set_show(decl), _index_set_show(registry[n])
                     )
                 )
             )

@@ -574,16 +574,28 @@ type nestedAxisEdge struct {
 	file, ref, key string
 }
 
+type nestedAxisEdges []nestedAxisEdge
+
 // renameAdvice says where to rename axis, and how, for a diagnostic about an
 // outer edge.
-func (e nestedAxisEdge) renameAdvice(axis, to string) string {
-	return fmt.Sprintf("Index set '%s' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in %s, not at the outer edge: %s.",
-		axis, e.file, renameExample(e.ref, e.key, to))
+func (edges nestedAxisEdges) renameAdvice(axis, to string) string {
+	var lines []string
+	if len(edges) > 1 {
+		lines = append(lines, "Rename all contributing edges together.")
+	}
+	for _, e := range edges {
+		lines = append(lines, fmt.Sprintf("Index set '%s' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in %s, not at the outer edge: %s.",
+			axis, e.file, renameExample(e.ref, e.key, to)))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // renameExample is a mount edge renaming one axis, as a diagnostic shows it.
 func renameExample(ref, key, to string) string {
-	return fmt.Sprintf(`{"ref": "%s", "index_set_rename": {"%s": "%s"}}`, ref, key, to)
+	r, _ := json.Marshal(ref)
+	k, _ := json.Marshal(key)
+	v, _ := json.Marshal(to)
+	return fmt.Sprintf(`{"ref": %s, "index_set_rename": {%s: %s}}`, r, k, v)
 }
 
 // axisOrigin is which of a document's own mounts brought it an axis: the
@@ -592,18 +604,18 @@ func renameExample(ref, key, to string) string {
 // reached the mounted document through a mount nested inside that one.
 type axisOrigin struct {
 	ref, key string
-	nested   *nestedAxisEdge
+	nested   nestedAxisEdges
 }
 
 // indexSetRegistry is a document's index-set registry while its mounts merge
 // into it, with the origin of each axis a mount added.
 type indexSetRegistry struct {
 	sets    map[string]IndexSet
-	origins map[string]axisOrigin
+	origins map[string][]axisOrigin
 }
 
 func newIndexSetRegistry(sets map[string]IndexSet) *indexSetRegistry {
-	return &indexSetRegistry{sets: sets, origins: map[string]axisOrigin{}}
+	return &indexSetRegistry{sets: sets, origins: map[string][]axisOrigin{}}
 }
 
 // indexSetConflict is the `subsystem_index_set_conflict` error for every merge
@@ -628,7 +640,7 @@ func indexSetConflict(n string, origin axisOrigin, decl, existing IndexSet) erro
 // failure mode this makes loud. edge is the mount of ref, and nestedAxes the
 // axes only a mount nested inside view contributed (foldNestedIndexSets).
 func mergeSubsystemIndexSets(registry *indexSetRegistry, view, edge map[string]any, ref string,
-	nestedAxes map[string]nestedAxisEdge, rootEnv map[string]int64) error {
+	nestedAxes map[string]nestedAxisEdges, rootEnv map[string]int64) error {
 	isetsRaw, ok := view["index_sets"].(map[string]any)
 	if !ok {
 		return nil
@@ -655,16 +667,19 @@ func mergeSubsystemIndexSets(registry *indexSetRegistry, view, edge map[string]a
 		}
 		origin := axisOrigin{ref: ref, key: isetRenamed(n, authored)}
 		if nested, ok := nestedAxes[n]; ok {
-			origin.nested = &nested
+			origin.nested = nested
 		}
 		if existing, has := registry.sets[n]; has {
 			if !indexSetDeepEqual(existing, decl) {
 				return indexSetConflict(n, origin, decl, existing)
 			}
+			if previous, ok := registry.origins[n]; ok {
+				registry.origins[n] = append(previous, origin)
+			}
 			continue
 		}
 		registry.sets[n] = decl
-		registry.origins[n] = origin
+		registry.origins[n] = []axisOrigin{origin}
 	}
 	return nil
 }
@@ -692,8 +707,8 @@ func mergeSubsystemIndexSets(registry *indexSetRegistry, view, edge map[string]a
 // `subsystem_index_set_conflict` when they are not — the §4.7 merge rule, run
 // at the leaf instead of at the importer, which is where it ran before the
 // nested walk moved ahead of the fixpoint.
-func foldNestedIndexSets(view map[string]any, leafRegistry *indexSetRegistry, file, ref string) (map[string]nestedAxisEdge, error) {
-	nestedAxes := map[string]nestedAxisEdge{}
+func foldNestedIndexSets(view map[string]any, leafRegistry *indexSetRegistry, file, ref string) (map[string]nestedAxisEdges, error) {
+	nestedAxes := map[string]nestedAxisEdges{}
 	if len(leafRegistry.sets) == 0 {
 		return nestedAxes, nil
 	}
@@ -702,7 +717,7 @@ func foldNestedIndexSets(view map[string]any, leafRegistry *indexSetRegistry, fi
 		isets = map[string]any{}
 	}
 	for _, n := range sortedKeys(leafRegistry.sets) {
-		decl, origin := leafRegistry.sets[n], leafRegistry.origins[n]
+		decl, origins := leafRegistry.sets[n], leafRegistry.origins[n]
 		if existingRaw, has := isets[n]; has {
 			b, err := json.Marshal(existingRaw)
 			if err != nil {
@@ -713,7 +728,7 @@ func foldNestedIndexSets(view map[string]any, leafRegistry *indexSetRegistry, fi
 				return nil, fmt.Errorf("index set %q of ref %q: %w", n, ref, err)
 			}
 			if !indexSetDeepEqual(existing, decl) {
-				return nil, indexSetConflict(n, origin, decl, existing)
+				return nil, indexSetConflict(n, origins[0], decl, existing)
 			}
 			continue
 		}
@@ -727,10 +742,12 @@ func foldNestedIndexSets(view map[string]any, leafRegistry *indexSetRegistry, fi
 		}
 		isets[n] = raw
 		// An axis from deeper still is renamed at the deepest edge.
-		if origin.nested != nil {
-			nestedAxes[n] = *origin.nested
-		} else {
-			nestedAxes[n] = nestedAxisEdge{file: file, ref: origin.ref, key: origin.key}
+		for _, origin := range origins {
+			if origin.nested != nil {
+				nestedAxes[n] = append(nestedAxes[n], origin.nested...)
+			} else {
+				nestedAxes[n] = append(nestedAxes[n], nestedAxisEdge{file: file, ref: origin.ref, key: origin.key})
+			}
 		}
 	}
 	view["index_sets"] = isets
@@ -1649,7 +1666,7 @@ func applyStagedIndexSets(file *ESMFile, staged *indexSetRegistry, rootEnv map[s
 		decl := staged.sets[n]
 		if existing, has := file.IndexSets[n]; has {
 			if !indexSetDeepEqual(existing, decl) {
-				return indexSetConflict(n, staged.origins[n], decl, existing)
+				return indexSetConflict(n, staged.origins[n][0], decl, existing)
 			}
 			continue
 		}

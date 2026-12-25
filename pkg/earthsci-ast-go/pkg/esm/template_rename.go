@@ -849,7 +849,7 @@ func mountRenameWalk(x any, m map[string]string) {
 // `subsystem_index_set_rename_unknown_name`. A name the leaf ALSO declares
 // itself is not in the set and is renamed normally, which is what carries the
 // rename through the nested component the §4.7 merge already unified it with.
-func applyMountIndexSetRename(view map[string]any, renameRaw any, where string, nestedAxes map[string]nestedAxisEdge) error {
+func applyMountIndexSetRename(view map[string]any, renameRaw any, where string, nestedAxes map[string]nestedAxisEdges) error {
 	if renameRaw == nil {
 		return nil
 	}

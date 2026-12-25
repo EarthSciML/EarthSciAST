@@ -573,3 +573,19 @@ fn renaming_a_nested_axis_on_the_outer_edge_points_to_the_nested_edge() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn shared_nested_axis_requires_both_renames() {
+    let root = "conflict_shared.esm";
+    let dir = nested_axis_fixtures(root);
+    let message = nested_axis_refusal(&dir, root);
+    for line in message
+        .lines()
+        .filter(|line| line.contains("nested mount's edge"))
+    {
+        follow_nested_axis_advice(line);
+    }
+    let loaded = load_path(dir.join(root)).expect("the advice works");
+    assert_eq!(loaded.index_sets.unwrap()["cells_2"].size, Some(77));
+    let _ = std::fs::remove_dir_all(&dir);
+}

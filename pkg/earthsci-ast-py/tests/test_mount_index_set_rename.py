@@ -471,3 +471,23 @@ def test_a_refused_rename_whose_nested_mount_does_not_resolve_keeps_its_code(nes
         load_path(str(nested_axis_dir / "rename_nested.esm"))
     assert err.value.code == "subsystem_index_set_rename_unknown_name"
     assert "nested mount's edge" not in str(err.value)
+
+
+def test_shared_nested_axis_requires_both_renames(nested_axis_dir):
+    path = str(nested_axis_dir / "conflict_shared.esm")
+    with pytest.raises(ExpressionTemplateError) as err:
+        load_path(path)
+    message = str(err.value)
+    assert "Rename all contributing edges together" in message
+    edits = [_follow_nested_axis_advice(part) for part in message.splitlines() if "nested mount's edge" in part]
+    assert {file for file, _ in edits} == {
+        str(nested_axis_dir / name) for name in ("shared.esm", "sub_cells.esm")
+    }
+    assert load_path(path).index_sets["cells_2"]["size"] == 77
+
+
+def test_rename_example_escapes_ref():
+    from earthsci_ast.template_imports import rename_example
+
+    ref = r'..\mesh\a"leaf.esm'
+    assert json.loads(rename_example(ref, "cells", "cells_2"))["ref"] == ref

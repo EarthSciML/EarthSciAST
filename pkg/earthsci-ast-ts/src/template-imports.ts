@@ -3101,13 +3101,14 @@ export interface NestedAxisEdge {
 }
 
 /** Where to rename `axis`, and how, for a diagnostic about an outer edge. */
-export function renameAdvice(edge: NestedAxisEdge, axis: string, to: string): string {
-  return `Index set '${axis}' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in ${edge.file}, not at the outer edge: ${renameExample(edge.ref, edge.key, to)}.`
+export function renameAdvice(edges: NestedAxisEdge[], axis: string, to: string): string {
+  const prefix = edges.length > 1 ? 'Rename all contributing edges together.\n' : ''
+  return prefix + edges.map((edge) => `Index set '${axis}' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in ${edge.file}, not at the outer edge: ${renameExample(edge.ref, edge.key, to)}.`).join('\n')
 }
 
 /** A mount edge renaming one axis, as a diagnostic shows it. */
 export function renameExample(ref: string, key: string, to: string): string {
-  return `{"ref": "${ref}", "index_set_rename": {"${key}": "${to}"}}`
+  return `{"ref": ${JSON.stringify(ref)}, "index_set_rename": {${JSON.stringify(key)}: ${JSON.stringify(to)}}}`
 }
 
 /**
@@ -3128,7 +3129,7 @@ export function applyMountIndexSetRename(
   doc: unknown,
   renameRaw: unknown,
   where: string,
-  nestedAxes: ReadonlyMap<string, NestedAxisEdge> = new Map(),
+  nestedAxes: ReadonlyMap<string, NestedAxisEdge[]> = new Map(),
 ): void {
   if (renameRaw === undefined || renameRaw === null || !isObject(doc)) return
   const requested = nameMap(renameRaw, 'index_set_rename', where)

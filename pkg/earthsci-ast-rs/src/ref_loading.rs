@@ -117,7 +117,7 @@ pub(crate) fn apply_staged_index_sets(
         .cloned()
         .unwrap_or_default();
     for (name, raw) in &staged.decls {
-        merge_index_set(&mut registry, name, raw, &staged.origins[name], env)?;
+        merge_index_set(&mut registry, name, raw, &staged.origins[name][0], env)?;
     }
     obj.insert("index_sets".to_string(), Value::Object(registry));
     Ok(())
@@ -255,16 +255,21 @@ pub(crate) struct NestedAxisEdge {
     key: String,
 }
 
-impl NestedAxisEdge {
-    /// Where to rename `axis`, and how, for a diagnostic about an outer edge.
-    pub(crate) fn rename_advice(&self, axis: &str, to: &str) -> String {
-        format!(
+/// Where to rename `axis`, and how, for a diagnostic about an outer edge.
+pub(crate) fn rename_advice(edges: &[NestedAxisEdge], axis: &str, to: &str) -> String {
+    let mut lines = Vec::new();
+    if edges.len() > 1 {
+        lines.push("Rename all contributing edges together.".to_owned());
+    }
+    for edge in edges {
+        lines.push(format!(
             "Index set '{axis}' reaches the mounted document only through a mount nested inside \
              it, so rename it at that nested mount's edge, in {}, not at the outer edge: {}.",
-            self.file.display(),
-            rename_example(&self.ref_str, &self.key, to)
-        )
+            edge.file.display(),
+            rename_example(&edge.ref_str, &edge.key, to)
+        ));
     }
+    lines.join("\n")
 }
 
 /// Which of a document's own mounts brought it an axis.
@@ -276,7 +281,7 @@ struct AxisOrigin {
     key: String,
     /// The edge to rename the axis at, when it reached the mounted document
     /// through a mount nested inside that one.
-    nested: Option<NestedAxisEdge>,
+    nested: Option<Vec<NestedAxisEdge>>,
 }
 
 /// The `index_sets` a document's mounts contribute, held back until that
@@ -284,12 +289,17 @@ struct AxisOrigin {
 #[derive(Default)]
 pub(crate) struct StagedIndexSets {
     decls: Map<String, Value>,
-    origins: BTreeMap<String, AxisOrigin>,
+    origins: BTreeMap<String, Vec<AxisOrigin>>,
 }
 
 /// A mount edge renaming one axis, as a diagnostic shows it.
 fn rename_example(ref_str: &str, key: &str, to: &str) -> String {
-    format!("{{\"ref\": \"{ref_str}\", \"index_set_rename\": {{\"{key}\": \"{to}\"}}}}")
+    format!(
+        r#"{{"ref": {}, "index_set_rename": {{{}: {}}}}}"#,
+        serde_json::json!(ref_str),
+        serde_json::json!(key),
+        serde_json::json!(to)
+    )
 }
 
 /// Stage the resolved `leaf`'s top-level `index_sets`, which `edge` (a mount of
@@ -304,25 +314,28 @@ fn stage_index_sets(
     let Some(loaded) = leaf.doc.get("index_sets").and_then(Value::as_object) else {
         return Ok(());
     };
-    let renames = edge.get("index_set_rename").and_then(Value::as_object);
+    let authored: BTreeMap<_, _> = edge
+        .get("index_set_rename")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(from, to)| Some((to.as_str()?, from)))
+        .collect();
     for (name, raw) in loaded {
-        let key = renames
-            .and_then(|m| m.iter().find(|(_, to)| to.as_str() == Some(name)))
-            .map_or(name, |(from, _)| from);
+        let key = authored.get(name.as_str()).copied().unwrap_or(name);
         let origin = AxisOrigin {
             ref_str: ref_str.to_string(),
             key: key.clone(),
             nested: leaf.nested_axes.get(name).cloned(),
         };
-        if merge_index_set(&mut staged.decls, name, raw, &origin, env)? {
-            staged.origins.insert(name.clone(), origin);
-        }
+        merge_index_set(&mut staged.decls, name, raw, &origin, env)?;
+        staged.origins.entry(name.clone()).or_default().push(origin);
     }
     Ok(())
 }
 
-/// Merge one mounted index set into `registry` (esm-spec §4.7), and say whether
-/// it was new there. Deep-equal redeclaration is idempotent; a non-deep-equal
+/// Merge one mounted index set into `registry` (esm-spec §4.7).
+/// Deep-equal redeclaration is idempotent; a non-deep-equal
 /// collision is `subsystem_index_set_conflict`. Deep equality is
 /// [`index_set_decls_equal`]: order-independent structural equality, with
 /// `"records": false` the same as an absent `records`.
@@ -332,7 +345,7 @@ fn merge_index_set(
     raw: &Value,
     origin: &AxisOrigin,
     env: &BTreeMap<String, i64>,
-) -> Result<bool, DiagnosticError> {
+) -> Result<(), DiagnosticError> {
     // esm-spec §4.7 "Index-set merge": fold the incoming contribution
     // against the MOUNTING document's closed environment before comparing.
     // Two IDENTICAL declarations, one folded and one not, are otherwise a
@@ -341,15 +354,15 @@ fn merge_index_set(
     crate::lower_expression_templates::reject_negative_index_set_size(n, &decl)?;
     let Some(existing) = registry.get(n) else {
         registry.insert(n.to_string(), decl);
-        return Ok(true);
+        return Ok(());
     };
     if index_set_decls_equal(existing, &decl) {
-        return Ok(false);
+        return Ok(());
     }
     let ref_str = &origin.ref_str;
     let to = format!("{n}_2");
     let advice = match &origin.nested {
-        Some(nested) => format!(". {}", nested.rename_advice(n, &to)),
+        Some(nested) => format!(". {}", rename_advice(nested, n, &to)),
         None => format!(", e.g. {}.", rename_example(ref_str, &origin.key, &to)),
     };
     Err(err(
@@ -879,7 +892,7 @@ struct MountedLeaf {
     /// resolved against the leaf's directory; `None` when it declares none.
     data_sources: Option<Value>,
     /// The leaf's index sets that only a mount nested inside it contributed.
-    nested_axes: BTreeMap<String, NestedAxisEdge>,
+    nested_axes: BTreeMap<String, Vec<NestedAxisEdge>>,
 }
 
 /// The §4.7 edge pipeline, run once for both mount forms ("Two mount forms, one
@@ -962,7 +975,7 @@ fn resolve_loaded_leaf(
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
     receiver: Option<&ReceivingOperators<'_>>,
-) -> Result<(Option<Value>, BTreeMap<String, NestedAxisEdge>), DiagnosticError> {
+) -> Result<(Option<Value>, BTreeMap<String, Vec<NestedAxisEdge>>), DiagnosticError> {
     // A §4.7 mount MUST NOT target a template-library file — the two reference
     // mechanisms are disjoint (esm-spec §9.7.1) — nor a coupling-library file,
     // which is imported via a `coupling_import` coupling entry (§10.9).
@@ -1126,18 +1139,25 @@ fn resolve_loaded_leaf(
     // it renameable below.
     let before_nested = index_set_names(comp);
     apply_staged_index_sets(comp, &staged_nested, &leaf_env)?;
-    let nested_axes: BTreeMap<String, NestedAxisEdge> = staged_nested
+    let nested_axes: BTreeMap<String, Vec<NestedAxisEdge>> = staged_nested
         .origins
         .into_iter()
         .filter(|(name, _)| !before_nested.contains(name))
-        .map(|(name, origin)| {
+        .map(|(name, origins)| {
             // An axis from deeper still is renamed at the deepest edge.
-            let edge = origin.nested.unwrap_or_else(|| NestedAxisEdge {
-                file: canonical.to_path_buf(),
-                ref_str: origin.ref_str,
-                key: origin.key,
-            });
-            (name, edge)
+            let edges = origins
+                .into_iter()
+                .flat_map(|origin| {
+                    origin.nested.unwrap_or_else(|| {
+                        vec![NestedAxisEdge {
+                            file: canonical.to_path_buf(),
+                            ref_str: origin.ref_str,
+                            key: origin.key,
+                        }]
+                    })
+                })
+                .collect();
+            (name, edges)
         })
         .collect();
 
@@ -2101,6 +2121,14 @@ fn is_env_var_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rename_example_escapes_ref() {
+        let path = r#"..\mesh\a"leaf.esm"#;
+        let example = super::rename_example(path, "cells", "cells_2");
+        let edge: serde_json::Value = serde_json::from_str(&example).unwrap();
+        assert_eq!(edge["ref"], path);
+    }
+
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;

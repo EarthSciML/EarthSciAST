@@ -527,7 +527,7 @@ function showIndexSet(decl: unknown): string {
 interface AxisOrigin {
   ref: string
   key: string
-  nested: NestedAxisEdge | undefined
+  nested: NestedAxisEdge[] | undefined
 }
 
 /**
@@ -536,7 +536,7 @@ interface AxisOrigin {
  */
 interface AxisRegistry {
   sets: Record<string, unknown>
-  origins: Map<string, AxisOrigin>
+  origins: Map<string, AxisOrigin[]>
 }
 
 /**
@@ -558,14 +558,20 @@ function mergeSubsystemIndexSets(
 ): void {
   const loadedIsets = (mounted.doc as { index_sets?: unknown }).index_sets
   if (!isPlainObject(loadedIsets)) return
-  const renames = Object.entries((edge.index_set_rename ?? {}) as Record<string, unknown>)
+  const authored = new Map(
+    Object.entries((edge.index_set_rename ?? {}) as Record<string, string>).map(([from, to]) => [to, from]),
+  )
   for (const [n, raw] of Object.entries(loadedIsets)) {
     const origin: AxisOrigin = {
       ref,
-      key: renames.find(([, to]) => to === n)?.[0] ?? n,
+      key: authored.get(n) ?? n,
       nested: mounted.nestedAxes.get(n),
     }
-    if (mergeIndexSet(registry.sets, n, raw, origin, rootEnv)) registry.origins.set(n, origin)
+    if (mergeIndexSet(registry.sets, n, raw, origin, rootEnv)) {
+      registry.origins.set(n, [origin])
+    } else {
+      registry.origins.get(n)?.push(origin)
+    }
   }
 }
 
@@ -758,7 +764,7 @@ function carriesMatch(decl: unknown): boolean {
  */
 interface MountedDocument {
   doc: EsmFile
-  nestedAxes: ReadonlyMap<string, NestedAxisEdge>
+  nestedAxes: ReadonlyMap<string, NestedAxisEdge[]>
 }
 
 /**
@@ -1075,15 +1081,15 @@ function foldNestedIndexSets(
   leafRegistry: AxisRegistry,
   file: string,
   leafEnv: Readonly<Record<string, number>>,
-): Map<string, NestedAxisEdge> {
-  const nestedAxes = new Map<string, NestedAxisEdge>()
+): Map<string, NestedAxisEdge[]> {
+  const nestedAxes = new Map<string, NestedAxisEdge[]>()
   if (leafRegistry.origins.size === 0) return nestedAxes
   const root = out as unknown as Record<string, unknown>
   const isets = isPlainObject(root.index_sets) ? root.index_sets : {}
-  for (const [n, origin] of leafRegistry.origins) {
-    if (!mergeIndexSet(isets, n, leafRegistry.sets[n], origin, leafEnv)) continue
+  for (const [n, origins] of leafRegistry.origins) {
+    if (!mergeIndexSet(isets, n, leafRegistry.sets[n], origins[0]!, leafEnv)) continue
     // An axis from deeper still is renamed at the deepest edge.
-    nestedAxes.set(n, origin.nested ?? { file, ref: origin.ref, key: origin.key })
+    nestedAxes.set(n, origins.flatMap(({ nested, ref, key }) => nested ?? [{ file, ref, key }]))
   }
   root.index_sets = isets
   return nestedAxes
