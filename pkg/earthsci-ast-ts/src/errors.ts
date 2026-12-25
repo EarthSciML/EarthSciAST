@@ -500,6 +500,9 @@ export const ERROR_CODES = {
   //   undeterminable); an old field spelling read at the wire boundary
   //   (WARNING).
   OPERATOR_ARITY_MISMATCH: 'operator_arity_mismatch',
+  // A loop around a call binds the name of a declared variable that the
+  // definition's body spells (esm-spec §9.6.3 constraint 5).
+  OPERATOR_FREE_NAME_CAPTURED: 'operator_free_name_captured',
   OPERATOR_DEFINES_CORE_OP: 'operator_defines_core_op',
   DEFINITION_UNIT_MISMATCH: 'definition_unit_mismatch',
   DEPRECATED_FIELD: 'deprecated_field',

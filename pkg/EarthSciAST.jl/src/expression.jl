@@ -395,6 +395,34 @@ function _bound_symbols(e::OpExpr)::Vector{String}
     return out
 end
 
+"""
+    left_hand_loop_symbols(lhs::ASTExpr) -> Vector{String}
+
+The loop symbols an equation's left-hand side binds over the whole equation:
+those of a `faq` (`faq{k}(y[k]) ~ …`, or its `D` form). A bare `k` on the
+right-hand side is then the loop index, even when the component declares a `k`
+(esm-spec §4.3).
+"""
+left_hand_loop_symbols(lhs::ASTExpr) =
+    lhs isa OpExpr && lhs.op == "faq" ? _bound_symbols(lhs) : String[]
+
+"""
+    in_left_hand_frame(lhs::ASTExpr, rhs::ASTExpr) -> ASTExpr
+
+The right-hand side `rhs` as an expression that stands by itself. In
+`faq{k}(y[k]) ~ 2*k` the left-hand side binds the `k` of `2*k`
+([`left_hand_loop_symbols`](@ref)), so apart from its equation the right-hand
+side reads `faq{k}(2*k)`. One that reads no output symbol of the left-hand side
+is returned as it is.
+"""
+function in_left_hand_frame(lhs::ASTExpr, rhs::ASTExpr)::ASTExpr
+    (lhs isa OpExpr && lhs.op == "faq" && lhs.output_idx !== nothing) || return rhs
+    outputs = String[String(s) for s in lhs.output_idx if s isa AbstractString]
+    (isempty(outputs) || isdisjoint(outputs, free_variables(rhs))) && return rhs
+    ranges = lhs.ranges === nothing ? nothing : filter(p -> String(first(p)) in outputs, lhs.ranges)
+    return OpExpr("faq", ASTExpr[]; output_idx = copy(lhs.output_idx), ranges, expr_body = rhs)
+end
+
 # ========================================
 # 0b. Field-preserving structural rewrite
 # ========================================

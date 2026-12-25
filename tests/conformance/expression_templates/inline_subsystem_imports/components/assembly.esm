@@ -1,0 +1,70 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "assembly",
+    "description": "A component whose inline subsystem imports a file beside this one."
+  },
+  "models": {
+    "Assembly": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Sink": {
+          "variables": {
+            "F_in": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "g": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "q": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "operator_imports": [
+            {
+              "ref": "./scaling.esm"
+            }
+          ],
+          "equations": [
+            {
+              "lhs": "g",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "scale_by",
+                "bindings": {
+                  "x": "F_in",
+                  "c": 2.0
+                }
+              }
+            },
+            {
+              "lhs": "q",
+              "rhs": {
+                "op": "square_it",
+                "args": [
+                  "F_in"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

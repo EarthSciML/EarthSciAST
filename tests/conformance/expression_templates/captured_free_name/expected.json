@@ -1,0 +1,19 @@
+{
+  "code": "operator_free_name_captured",
+  "load_refuses": [
+    "by_name.esm",
+    "by_operator.esm",
+    "left_hand_loop.esm",
+    "loop_in_outer_body.esm",
+    "loop_named_by_parameter.esm",
+    "mounted_component.esm",
+    "nested.esm",
+    "rule_fires.esm",
+    "rule_with_a_name_as_body.esm",
+    "subsystem.esm",
+    "transform.esm",
+    "transform_mounted.esm"
+  ],
+  "flatten_refuses": ["transform_library.esm"],
+  "valid": ["caller_loop.esm", "mounted_caller.esm", "receiver.esm"]
+}

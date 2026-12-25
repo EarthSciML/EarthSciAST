@@ -158,7 +158,7 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 		if authored, ok := s.file.authoredTemplateRHS[eqPath]; ok {
 			rhs = authored
 		}
-		s.checkFAQBareArrayOperands(rhs, shapedExceptSelfDefined(shaped, eq.LHS), eqPath+"/rhs", modelName)
+		s.checkFAQBareArrayOperands(inLeftHandFrame(eq.LHS, rhs), shapedExceptSelfDefined(shaped, eq.LHS), eqPath+"/rhs", modelName)
 	}
 
 	for _, name := range sortedKeys(model.Subsystems) {

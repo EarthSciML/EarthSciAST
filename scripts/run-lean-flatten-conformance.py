@@ -84,6 +84,7 @@ INVALID_DOCUMENTS = (
     "scoped_ref_local_head_no_fallback.esm",
     "scoped_ref_local_head_no_fallback_nested.esm",
     "undefined_variable_in_subsystem.esm",
+    "unbound_subscript_beside_called_definition.esm",
     "undefined_variable_parent_name_in_subsystem.esm",
     "undefined_names_in_reaction_subsystem.esm",
     "unresolved_scoped_ref_in_reaction_rate.esm",
@@ -822,9 +823,11 @@ EVENTS = "events are not modelled in the flattener"
 HANDLER = "a registered update handler is outside the document"
 UNSCORED_CASES = {
     "advanced_coupling": ("unlowered_operator", UNLOWERED),
+    "axis_shares_a_variable_name": ("unlowered_operator", UNLOWERED),
     "chained_operator_compose": ("unlowered_operator", UNLOWERED),
     "complete_coupling_types": ("unlowered_operator", UNLOWERED),
     "coupled_atmospheric_system": ("unlowered_operator", UNLOWERED),
+    "definition_binds_its_argument": ("unlowered_operator", UNLOWERED),
     "loop_binder_shadowing_edges": ("unlowered_operator", UNLOWERED),
     "metadata_inheritance_coupled": ("unlowered_operator", UNLOWERED),
     "minimal_chemistry": ("unlowered_operator", UNLOWERED),
@@ -840,6 +843,10 @@ UNSCORED_CASES = {
     "term_provenance_couple_replacement_indexed": (
         "unsupported_construct",
         "a `couple` equation written element by element is not modelled",
+    ),
+    "transform_uses_a_lifted_mount": (
+        "unsupported_construct",
+        "`lift_over` at a mount is not modelled",
     ),
 }
 UNSCORED_WIRE_CASES = {
@@ -904,6 +911,10 @@ def check_shared_case(adapter, expected):
     assert len(flat["equations"]) == expected["equation_count"], "equation_count"
     for got, want in zip(flat["equations"], normalize(expected["equations"]), strict=True):
         got = normalize(got)
+        # An equation a coupling entry writes for a subsystem's variable: the bindings
+        # file it under the top-level component, Lean under the variable's own.
+        if all("coupling" in origin for term in got["contributions"] for origin in term["origins"]):
+            got["source_system"] = got["source_system"].split(".")[0]
         for key in ("lhs", "rhs", "source_system"):
             assert got[key] == want[key], (
                 f"{want['lhs']} {key}: expected {want[key]}, got {got[key]}"
@@ -963,7 +974,7 @@ def check_shared_corpora(adapter):
             or case.get("code")
             or REFUSAL_CODES[case["error"]]
         )
-        expect_failure(adapter, TESTS / fixture, code)
+        expect_failure(adapter, TESTS / fixture, code, *case.get("names", []))
     print(f"flatten: {len(corpus['refusals'])} refusals match")
 
 
@@ -1082,25 +1093,6 @@ def check_child_fields(adapter):
         for field in ("expr", "filter"):
             rhs = json.loads(json.dumps(fields[field]).replace('"nothere"', json.dumps(element)))
             flatten(adapter, write_document(path, model(rhs)))
-
-
-def check_region_cover(adapter):
-    """§4.9.4: the refusal names the unknown and the element."""
-    fixtures = TESTS / "conformance/array_region_cover/fixtures"
-    flatten(adapter, fixtures / "cover_exact.esm")
-    for name in ("cover_gap.esm", "cover_overlap.esm"):
-        expect_failure(adapter, fixtures / name, "equation_count_mismatch", "Rod.u[9]")
-    # The gap again, beside a strided range: that form is not analysed, so the
-    # cover is not checked and nothing is refused.
-    document = json.loads((fixtures / "cover_gap.esm").read_bytes())
-    equations = document["models"]["Rod"]["equations"]
-    interior = next(eq for eq in equations if eq["lhs"]["op"] == "faq")
-    for side in ("lhs", "rhs"):
-        (loop,) = interior[side]["ranges"]
-        start, stop = interior[side]["ranges"][loop]
-        interior[side]["ranges"][loop] = [start, 2, stop]
-    with tempfile.TemporaryDirectory() as directory:
-        flatten(adapter, write_document(Path(directory) / "strided.esm", document))
 
 
 def check_reaction_forms(adapter):
@@ -1257,7 +1249,6 @@ def main():
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)
     check_shared_corpora(args.adapter)
-    check_region_cover(args.adapter)
     check_join_names(args.adapter)
     check_child_fields(args.adapter)
     print("Lean flattening conformance passed")

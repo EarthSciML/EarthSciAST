@@ -1917,6 +1917,8 @@ const _ARRAY_ELEMENT_OPS = Set(
 
 function _array_element_rule(expr, var_units, findings)
     if expr.op == "faq"
+        # A loop symbol hides a variable of the same name (esm-spec §4.3).
+        var_units = _hide_loop_units(var_units, _bound_symbols(expr))
         # The `filter` is a boolean whose value never reaches the faq's unit,
         # but it is an expression like any other (EarthSciAST#414).
         expr.filter !== nothing && _expr_dimensions!(findings, expr.filter, var_units)
@@ -2096,6 +2098,36 @@ function _tpl_sentinel_unit!(findings, name::String, var_units)
     u, _ = sc.args[name]
     push!(findings, _TplArgFindings(name))
     return u
+end
+
+# A unit environment inside a node that binds `loops`: those names are loop
+# indices there, with no declared unit (esm-spec §4.3).
+struct _LoopUnitEnv{D <: AbstractDict} <: AbstractDict{String, String}
+    inner::D
+    loops::Vector{String}
+end
+Base.get(env::_LoopUnitEnv, name, default) =
+    name in env.loops ? default : get(env.inner, name, default)
+Base.haskey(env::_LoopUnitEnv, name) = !(name in env.loops) && haskey(env.inner, name)
+Base.getindex(env::_LoopUnitEnv, name) =
+    name in env.loops ? throw(KeyError(name)) : env.inner[name]
+_visible(env::_LoopUnitEnv) = Iterators.filter(p -> !(first(p) in env.loops), env.inner)
+Base.length(env::_LoopUnitEnv) = count(Returns(true), _visible(env))
+Base.iterate(env::_LoopUnitEnv, state...) = iterate(_visible(env), state...)
+_indep_of(env::_LoopUnitEnv) = _indep_of(env.inner)
+
+# `env` with the names `loops` hidden: `env` itself when it holds none of them.
+# The literal switch and the template scope stay outermost, where their readers
+# look for them.
+_hide_loop_units(env::AbstractDict, loops) =
+    any(s -> haskey(env, s), loops) ? _LoopUnitEnv(env, loops) : env
+_hide_loop_units(env::_LiteralRuleEnv, loops) =
+    any(s -> haskey(env, s), loops) ? _LiteralRuleEnv(_hide_loop_units(env.inner, loops)) : env
+function _hide_loop_units(env::_TplUnitEnv, loops)
+    any(s -> haskey(env, s), loops) || return env
+    return _TplUnitEnv(
+        _hide_loop_units(env.inner, loops), env.tt, env.frame, env.args, empty(env.memo)
+    )
 end
 
 # Does a literal-sensitive rule read the binding `b` (in `fr`) by value?
@@ -2752,6 +2784,7 @@ end
 
 # Judge one site (see `_component_unit_findings!`).
 function _unit_site!(errors, warnings, c, pointer, p, kind, lhs, rhs, env)
+    lhs === nothing || (rhs = in_left_hand_frame(lhs, rhs))
     internal, comparison = _site_check(lhs, rhs, env)
     sub = _unit_site_subpath(p, kind)
     # esm-spec §9.6.12: an undeterminable definition body is a warning.
@@ -2983,11 +3016,12 @@ function infer_variable_units(var_name::AbstractString, equations::Vector{Equati
     # Look for equations where this variable appears
     for eq in equations
         lhs_vars = free_variables(eq.lhs)
-        rhs_vars = free_variables(eq.rhs)
+        rhs = in_left_hand_frame(eq.lhs, eq.rhs)
+        rhs_vars = free_variables(rhs)
 
         if var_name in lhs_vars
             # Variable appears on LHS - its units should match RHS
-            rhs_dim = get_expression_dimensions(eq.rhs, known_units)
+            rhs_dim = get_expression_dimensions(rhs, known_units)
             if rhs_dim !== nothing
                 return string(rhs_dim)
             end

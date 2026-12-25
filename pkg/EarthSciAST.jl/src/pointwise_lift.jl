@@ -436,14 +436,15 @@ _lift_is_scalar(v::ModelVariable)::Bool = v.shape === nothing || isempty(v.shape
 # states are lifted") is `_expr_axes` (expr_axes.jl) over every declared
 # variable, the bare definitions, the states already lifted at their grids, and
 # `masked` names read as scalars: the sources of the non-pointwise
-# `variable_map` entries into the component being decided.
-function _lift_shape_env(variables, defs, lifted, masked, iv)
+# `variable_map` entries into the component being decided. A template reference is
+# read through `walk`.
+function _lift_shape_env(variables, defs, lifted, masked, iv, walk)
     known = Dict{String, Vector{String}}()
     for (k, v) in variables
         v.shape === nothing || (known[k] = String[string(x) for x in v.shape])
     end
     merge!(known, lifted)
-    return _ShapeEnv(known; defs = defs, scalar = masked, names = Set{String}(keys(variables)), iv = iv)
+    return _ShapeEnv(known; defs = defs, scalar = masked, names = Set{String}(keys(variables)), ctx = walk, iv = iv)
 end
 
 # How one lifted state's equation is rewritten: the index set of each grid
@@ -585,7 +586,7 @@ function _apply_pointwise_lift!(
     # each read with the component's own states scalar and every other lifted
     # state at its lift index sets.
     function candidates_of(wanted)
-        inference = Dict{String, _ShapeEnv{Nothing}}()
+        inference = Dict{String, _ShapeEnv{_RefWalk}}()
         found = OrderedDict{String, Vector{Tuple{String, Vector{String}}}}()
         for (target, n) in tendencies
             comp = _component_root(target)
@@ -598,7 +599,7 @@ function _apply_pointwise_lift!(
                 others = Dict{String, Vector{String}}(
                     s => a for (s, a) in lifted_axes if _component_root(s) != comp
                 )
-                _lift_shape_env(variables, defs, others, get(masks, comp, Set{String}()), iv)
+                _lift_shape_env(variables, defs, others, get(masks, comp, Set{String}()), iv, walk)
             end
             axes = _expr_axes(shapes, equations[n].rhs)
             (axes === nothing || isempty(axes)) && continue

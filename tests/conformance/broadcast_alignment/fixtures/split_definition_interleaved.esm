@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "SplitDefinitionInterleaved",
-    "description": "Two equations with indexed left-hand sides define `w` between them, over the stepped ranges [1, 2, 5] and [2, 2, 4]. The cells a stepped left-hand side writes are not analysed, so this is one unknown with one equation and the refusal is not `equation_count_mismatch` (esm-spec §4.9.4). No evaluator assembles the pieces, so the build refuses with unsupported_construct rather than keep one of them.",
+    "description": "The stepped ranges [1, 2, 5] and [2, 2, 4] cover every cell of w exactly once (esm-spec §4.9.4). Flattening succeeds, but the evaluator cannot assemble the split definition and reports unsupported_construct.",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]
