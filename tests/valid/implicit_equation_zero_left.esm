@@ -1,0 +1,66 @@
+{
+  "esm": "2.5.0",
+  "metadata": {
+    "name": "ImplicitEquationZeroLeft",
+    "description": "An unknown that no left-hand side names: `m` stands only on the right of `0 ~ 3*m - x`. Two unknowns and two equations balance (esm-spec §4.9.4)."
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "m": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "x"
+            ]
+          }
+        },
+        {
+          "lhs": 0.0,
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  3.0,
+                  "m"
+                ]
+              },
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

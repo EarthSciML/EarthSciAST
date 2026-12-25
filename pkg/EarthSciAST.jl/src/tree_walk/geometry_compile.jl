@@ -643,7 +643,7 @@ end
         end
     end
     if filt !== nothing
-        _eval_node(filt, u, nothing, 0.0, Float64) != 0.0 || return false
+        _geo_body_eval(filt, u) != 0.0 || return false
     end
     return true
 end
@@ -692,8 +692,22 @@ struct _GeoKernel{F, S, C}
     srcs::S
     fns::C          # the template call functions (`_CGFns` of `_CGSubFn`s), or `nothing`
 end
-@inline _geo_body_eval(n::_Node, u) = _eval_node(n, u, nothing, 0.0, Float64)
-@inline _geo_body_eval(k::_GeoKernel, u) = k.f(u, k.srcs, k.fns)
+# Generated, as the 4-argument `_eval_node` is (scalar_walk.jl): inferred only for
+# a concrete frame `u` and kernel.
+@generated function _geo_body_eval(n::_Node, u)
+    (u,)
+    return quote
+        $(Expr(:meta, :inline))
+        _eval_node(n, u, nothing, 0.0, Float64)
+    end
+end
+@generated function _geo_body_eval(k::_GeoKernel, u)
+    (k, u)
+    return quote
+        $(Expr(:meta, :inline))
+        k.f(u, k.srcs, k.fns)
+    end
+end
 
 const _GEO_CG_UNARY = Dict{Symbol, Function}(
     r.sym => getfield(@__MODULE__, _ieee_fnsym(nameof(r.fn))) for r in _UNARY_ELEMENTWISE_OPS

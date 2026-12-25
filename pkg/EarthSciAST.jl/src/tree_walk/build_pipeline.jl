@@ -30,8 +30,9 @@ function _build_lower_and_classify(
     # ---- Observed synthesis + equation pre-lowering ----
     # (see `_prepare_model_equations`: expression-defined observed synthesis,
     # elementwise array definitions, whole-array derivative lift)
+    live_arrays = Set{String}(_key_names(param_arrays))
     equations, folded_array_obs = _prepare_model_equations(
-        model; index_sets, live_array_names = keys(param_arrays),
+        model; index_sets, live_array_names = live_arrays,
         initial_conditions, derived_extents, derived_set_extents,
         supplied = Dict{String, Vector{Int}}(
             String(n) => collect(Int, size(a)) for arrays in (const_arrays, param_arrays)
@@ -89,7 +90,7 @@ function _build_lower_and_classify(
         discrete_vars, const_mat_vars = _discrete_materialize_split(
             graph, inline_candidates,
             copy(array_inline_vars), pre_state,
-            Set{String}(String(k) for k in keys(param_arrays)), scalar_params
+            live_arrays, scalar_params
         )
         if !isempty(recur_vars)
             reach = union!(_readers_of(graph, recur_vars), recur_vars)
@@ -866,7 +867,7 @@ function _publish_build_time!(
     )
     for (k, arr) in parts.geom_setup_arrays
         # Published by reference, as the const arrays are.
-        products.setup_arrays[String(k)] = arr isa Array{Float64} ? arr : Array{Float64}(arr)
+        products.setup_arrays[String(k)] = arr isa Array{Float64} ? arr : _float64_array(arr)
     end
     for (k, arr) in const_registry
         products.const_arrays[String(k)] = arr

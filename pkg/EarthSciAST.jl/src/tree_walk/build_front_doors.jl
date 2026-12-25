@@ -704,8 +704,10 @@ function _read_body_producers_at_cells(model::Model, index_sets, derived_extents
     end
     for (i, eq) in enumerate(model.equations)
         (eq.lhs isa OpExpr && _is_faq_op(eq.lhs.op)) || continue
-        eq.rhs isa OpExpr && _is_faq_op(eq.rhs.op) && continue
-        rhs = _cell_read_rhs_producers(eq.lhs, eq.rhs, index_sets, derived_extents)
+        rhs = _cell_read_rhs_producers(
+            eq.lhs, eq.rhs, model.variables, index_sets, derived_extents
+        )
+        rhs isa OpExpr && _is_faq_op(rhs.op) && continue
         p = _first_elementwise_faq(rhs)
         p === nothing || _refuse_unread_body_producer("/equations/$(i - 1)/rhs", eq.lhs, p)
         rhs === eq.rhs || (model.equations[i] = Equation(eq.lhs, rhs; _comment = eq._comment))

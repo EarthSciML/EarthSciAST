@@ -689,3 +689,15 @@ end
     du = _bc_rhs(doc)
     @test [du["M.q[$k,$s]"] for k in 1:3, s in 1:2] == [2.0 * (10 * k + s) for k in 1:3, s in 1:2]
 end
+
+@testset "Named derivative axes transpose even when inline extents match" begin
+    vars = Dict("q" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "y"], "default" => 0))
+    lhs = _bc_agg(("i", "j"), (), _bc_D(_bc_idx("q", "i", "j")))
+    lhs["ranges"] = Dict("i" => [1, 2], "j" => [1, 2])
+    rhs = _bc_agg(
+        ("i", "j"), ("i" => "y", "j" => "x"),
+        _bc_op("+", _bc_op("*", 10, "i"), "j")
+    )
+    du = _bc_rhs(_bc_doc("M", vars, [_bc_eq(lhs, rhs)]; sets = ("x" => 2, "y" => 2)))
+    @test [du["M.q[$i,$j]"] for i in 1:2, j in 1:2] == [11 21; 12 22]
+end

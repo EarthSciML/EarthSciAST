@@ -158,6 +158,8 @@ function _normalize_indexed_observed_lhs(
     observed_here = Set{String}(observed_unknowns(model))
     isempty(observed_here) && return eqs
     out = nothing
+    defined = Set{String}()
+    split = nothing
     for (i, eq) in enumerate(eqs)
         rewritten = if eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "index"
             _rewrite_bare_index_observed_lhs(eq, model, observed_here, vi_vars, index_sets)
@@ -169,9 +171,28 @@ function _normalize_indexed_observed_lhs(
         else
             out === nothing && (out = Equation[eqs[j] for j in 1:(i - 1)])
             push!(out, rewritten)
+            name = (rewritten.lhs::VarExpr).name
+            (name in defined || _has_stepped_range(eq.lhs)) && (split = name)
+            push!(defined, name)
         end
     end
+    # Several indexed definitions may cover an unknown exactly once between them,
+    # and the cells a stepped one writes are not analysed (esm-spec §4.9.4), but a
+    # rewritten one defines the whole of its unknown in order. Checked last: a frame
+    # that is not the declared shape is reported as that.
+    split === nothing || throw(
+        TreeWalkError(
+            ERROR_CODES.UNSUPPORTED_CONSTRUCT,
+            "'$split' is defined by indexed left-hand sides over some of its cells " *
+                "each; this evaluator runs one definition of the whole array " *
+                "(esm-spec §6.3.1)"
+        )
+    )
     return out === nothing ? eqs : out
+end
+
+_has_stepped_range(frame::OpExpr) = frame.ranges !== nothing && any(values(frame.ranges)) do r
+    r isa AbstractVector && length(r) == 3 && r[2] != 1
 end
 
 # An indexed observed definition covers the entire declared array. Compare
@@ -256,6 +277,24 @@ function _indexed_observed_lhs(lhs::ASTExpr, variables, observed_here, index_set
     return name, syms, ranges
 end
 
+# The index set each axis of an indexed left-hand side is over: the one its range
+# names, or the one declared for the axis. `nothing` when an axis has neither.
+function _indexed_frame_sets(syms::Vector{String}, ranges, var)
+    shape = var === nothing || var.shape === nothing ? String[] : var.shape
+    sets = String[]
+    for (d, s) in enumerate(syms)
+        range = ranges[s]
+        if range isa IndexSetRef
+            push!(sets, range.from)
+        elseif d <= length(shape)
+            push!(sets, shape[d])
+        else
+            return nothing
+        end
+    end
+    return sets
+end
+
 # One equation of the above: the rewritten `V ~ …` equation, or `nothing` when
 # this LHS is not the indexed-observed spelling (leave it exactly as authored).
 function _rewrite_indexed_observed_lhs(eq::Equation, variables, observed_here, index_sets)
@@ -271,6 +310,12 @@ function _rewrite_indexed_observed_lhs(eq::Equation, variables, observed_here, i
             ranges = Dict{String, Any}(s => ranges[s] for s in syms),
             expr_body = rhs
         )
+    else
+        # An array over index sets is placed in the frame by their names, as it is
+        # in a whole-array definition (esm-spec §4.3.4 rule 1). The bare name this
+        # leaves on the left keeps no frame to do it by.
+        frame = _indexed_frame_sets(syms, ranges, get(variables, name, nothing))
+        frame === nothing || (rhs = _place_named_producers(rhs, name, frame))
     end
     return Equation(VarExpr(name), rhs; _comment = eq._comment)
 end

@@ -1,0 +1,63 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "left_hand_loop_symbol_has_no_unit",
+    "description": "esm-spec §4.3: the loop `k` of the left-hand `faq` is an integer on the right-hand side too, so it has no unit there although the model declares a parameter `k` in metres. `outside` has no such loop and reads the parameter."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "m",
+          "default": 7.0
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "outside": {
+          "type": "unknown",
+          "units": "m"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "w",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": "k"
+        },
+        {
+          "lhs": "outside",
+          "rhs": "k"
+        }
+      ]
+    }
+  }
+}

@@ -3,6 +3,7 @@ package esm
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"sort"
@@ -1795,6 +1796,10 @@ func (ut unitTyper) propagateNode(node ExprNode, env map[string]Unit) (*Unit, er
 		// mismatch in either is reported whatever the ⊕ is. The node's own unit
 		// is then decided by its ⊕ (faqUnit).
 		// Any operands are walked too.
+		//
+		// A loop symbol hides a variable of the same name (§4.3) and has no
+		// declared unit.
+		env = withoutLoopSymbols(env, node)
 		if node.Filter != nil {
 			if _, err := ut.propagate(node.Filter, env); err != nil {
 				return nil, err
@@ -2636,12 +2641,28 @@ func ValidateEquationDimensions(eq *Equation, env map[string]Unit, path string) 
 	return unitTyper{}.equationFinding(eq, env, path)
 }
 
+// withoutLoopSymbols is env without the names node binds as loop symbols: env
+// itself when it holds none of them.
+func withoutLoopSymbols(env map[string]Unit, node ExprNode) map[string]Unit {
+	inner := env
+	for name := range expressionBoundNames(node, nil) {
+		if _, ok := env[name]; !ok {
+			continue
+		}
+		if len(inner) == len(env) {
+			inner = maps.Clone(env)
+		}
+		delete(inner, name)
+	}
+	return inner
+}
+
 // equationFinding is ValidateEquationDimensions under ut's literal rule: the
 // one equation check both the validator (current rule) and the esm-spec §4.8.6
 // warning pass (both rules) run.
 func (ut unitTyper) equationFinding(eq *Equation, env map[string]Unit, path string) *UnitWarning {
 	lhs, lhsErr := ut.propagate(eq.LHS, env)
-	rhs, rhsErr := ut.propagate(eq.RHS, env)
+	rhs, rhsErr := ut.propagate(inLeftHandFrame(eq.LHS, eq.RHS), env)
 
 	if lhsErr != nil {
 		return &UnitWarning{

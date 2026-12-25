@@ -26,9 +26,9 @@ function _raw_foreach_child(f, e)
         v = _raw_get(e, k)
         v === nothing && continue
         if k == "bindings"
-            _is_object(v) && foreach(f, values(v))
+            _is_object(v) && _each(f, values(v))
         elseif _is_array(v)
-            foreach(f, v)
+            _each(f, v)
         else
             f(v)
         end

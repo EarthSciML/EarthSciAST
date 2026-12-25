@@ -155,6 +155,13 @@ private partial def alignNamed (shapes : Shapes) (targetAxes : Option (List Stri
 
 private abbrev TemplateScope := List (String × Template)
 
+/-- The bodies of a component's own templates, as written. -/
+private def templateBodies (component : Json) : List (String × Json) :=
+  ["operators", "expression_templates"].flatMap fun field =>
+    match component.getObjVal? field >>= (·.getObj?) with
+    | .ok entries => entries.toArray.toList.map fun (name, entry) => (name, entry.getObjValD "body")
+    | .error _ => []
+
 /-- A component's own match-less templates (§9.6.1). A rewrite rule is refused. -/
 private def templateScope (component : Json) : Except String TemplateScope := do
   let mut scope := []
@@ -242,22 +249,37 @@ private def checkDerivativeSubscripts (declared : List String) (lhs : Json) : Ex
   if let some target := (derivative.getObjValD "args").getArr?.toOption.bind (·[0]?) then
     checkSubscripts (bound ++ declared) target
 
+/-- The output indices of the `faq` that `node` denotes: its own, or through a
+call those of the definition's body (esm-spec §9.6.4 rule 2) with the bound names
+in place of its parameters. None when `node` denotes no `faq`, or calls nest
+deeper than `fuel`. -/
+private def denotedOutputs (bodies : List (String × Json)) : (fuel : Nat) → Json → Option (List String)
+  | 0, _ => none
+  | fuel + 1, node => do
+    if operation node == "faq" then return ← (outputSymbols node).toOption
+    guard (["apply_operator", "apply_expression_template"].contains (operation node))
+    let body ← bodies.lookup (← (node.getObjValAs? String "name").toOption)
+    let bindings := node.getObjValD "bindings"
+    return (← denotedOutputs bodies fuel body).map fun symbol =>
+      (bindings.getObjValAs? String symbol).toOption.getD symbol
+
 /-- Lower a pointwise definition to the array expression it denotes. A bare
 `index` takes its range from the RHS FAQ; a shelled LHS can bind a cell RHS. -/
-private def staticDefinition (declared : List String) (lhs rhs : Json) :
+private def staticDefinition (bodies : List (String × Json)) (declared : List String) (lhs rhs : Json) :
     Except String (Option (String × Json)) := do
   if let .ok name := lhs.getStr? then return some (name, rhs)
   let wrapped := operation lhs == "faq"
   let target := if wrapped then lhs.getObjValD "expr" else lhs
   if operation target != "index" then return none
+  let rhsOutputs := denotedOutputs bodies 64 rhs
   if !wrapped then
-    let outputs := if (variableHead target).isSome then (outputSymbols rhs).toOption.getD [] else []
+    let outputs := if (variableHead target).isSome then rhsOutputs.getD [] else []
     checkSubscripts (outputs ++ declared) target
   let (name, symbols) ← match indexedTarget target with
     | .ok result => pure result
     | .error message =>
       throw s!"indexed_definition_unsupported_form: {(variableHead target).getD message}"
-  let rhsIsArray := operation rhs == "faq" && (outputSymbols rhs).toOption == some symbols
+  let rhsIsArray := rhsOutputs == some symbols
   if !wrapped then
     unless rhsIsArray do throw s!"indexed_definition_unsupported_form: {name}"
     return some (name, rhs)
@@ -328,6 +350,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   for field in ["events", "operator_imports", "expression_template_imports", "subsystems"] do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
   let templates ← templateScope component
+  let bodies := templateBodies component
   let domain := doc.getObjValD "domain"
   if isFloat32 domain then refuseFloat32 "domain.element_type"
   let independent := (domain.getObjValAs? String "independent_variable").toOption.getD "t"
@@ -364,7 +387,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
       checkDerivativeSubscripts declared lhs
       differentialStates := name :: differentialStates
     let rhs ← eq.getObjVal? "rhs"
-    if let some (name, expr) ← staticDefinition declared lhs rhs then
+    if let some (name, expr) ← staticDefinition bodies declared lhs rhs then
       if equations.any (fun e => e.1 == name) || producers.any (fun e => e.1 == name) then
         throw s!"multiple equations for {name}"
       unless ((← (Json.obj vars).getObjVal? name).getObjValAs? String "type").toOption == some "unknown" do

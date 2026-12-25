@@ -359,9 +359,9 @@ end
 _event_id(prefix, name, kind, j) = name === nothing ? "$prefix.$(kind)_event[$j]" : "$prefix.$name"
 
 function _stripped_event(prefix, origin, kind, j, ev)
-    trig = (hasproperty(ev, :trigger) && ev.trigger isa ConditionTrigger) ? ev.trigger.expression : nothing
-    conds = (hasproperty(ev, :conditions) && ev.conditions !== nothing) ? ASTExpr[c for c in ev.conditions] : ASTExpr[]
-    neg = hasproperty(ev, :affect_neg) ? ev.affect_neg : nothing
+    trig = (_has_property(ev, :trigger) && ev.trigger isa ConditionTrigger) ? ev.trigger.expression : nothing
+    conds = (_has_property(ev, :conditions) && ev.conditions !== nothing) ? ASTExpr[c for c in ev.conditions] : ASTExpr[]
+    neg = _has_property(ev, :affect_neg) ? ev.affect_neg : nothing
     return _StrippedEvent(
         _event_id(prefix, ev.name, kind, j), origin, kind, ev,
         conds, trig, AffectEquation[a for a in ev.affects], neg
@@ -503,8 +503,7 @@ function _expr_sets(e::ASTExpr, flat::FlattenedSystem)::Vector{String}
         out = String[]
         for i in something(e.output_idx, String[])
             r = e.ranges === nothing ? nothing : get(e.ranges, String(i), nothing)
-            set = (r isa AbstractDict && haskey(r, "from")) ? String(r["from"]) :
-                (hasproperty(r, :from) ? String(getproperty(r, :from)) : nothing)
+            set = _range_set_name(r)
             set === nothing && throw(ArgumentError("the output range `$i` does not name an index set"))
             push!(out, set)
         end

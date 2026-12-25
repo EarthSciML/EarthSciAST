@@ -62,13 +62,22 @@ import type {
   Model,
   ModelVariable,
   ReactionSystem,
-  SubsystemRef,
 } from './types.js'
 import type { Distribution, ParameterUpdateSpec } from './types.js'
 import { numericValue } from './numeric-literal.js'
-import { expandCouplingImports, type CouplingImportOptions } from './coupling-imports.js'
-import { mapChildren, unboundNames } from './expression.js'
-import { explicitInitialCondition, isInitializationEquation } from './initialization.js'
+import {
+  expandCouplingImports,
+  expandTransformReferences,
+  type CouplingImportOptions,
+} from './coupling-imports.js'
+import {
+  boundLoopSymbols,
+  inLeftHandFrame,
+  leftHandLoopSymbols,
+  mapChildren,
+  unboundNames,
+} from './expression.js'
+import { explicitInitialCondition, icTarget, isInitializationEquation } from './initialization.js'
 import { forEachComponent } from './traverse.js'
 import {
   forEachParameterUpdate,
@@ -86,6 +95,17 @@ import { substitute } from './substitute.js'
 import { bareApplications, carryTemplateOrigin } from './template-origin.js'
 import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
+import {
+  cellsSet,
+  ForeignSetError,
+  mismatchDetails,
+  mismatchMessage,
+  placeInFrame,
+  repeatedMessage,
+  repeatedOutputIndices,
+  shapeMismatch,
+} from './shape-cover.js'
+import type { CoverTarget } from './shape-cover.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
 import { lowerReactionsToEquations } from './reactions.js'
 import {
@@ -94,10 +114,15 @@ import {
   brownianParameters as classifyBrownian,
   derivativeTarget,
   discreteParameters as classifyDiscrete,
+  dottedTargets,
+  isSubsystemRef,
+  modelSubsystems,
   observedDefinitions,
   observedUnknowns,
+  odeStates,
   systemKind as classifySystemKind,
   updateRules,
+  type DottedTargets,
   type SystemKind,
 } from './classification.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
@@ -131,6 +156,9 @@ import {
   intervalSize,
   lhsWrite,
   regionName,
+  sameCells,
+  withOwnLoops,
+  writesWholeVariable,
   type LhsWrite,
   type WrittenRegion,
 } from './region-cover.js'
@@ -650,18 +678,6 @@ function walkNodes(
   })
 }
 
-/** The loop symbols a `faq` node binds: its `output_idx` plus its `ranges` keys. */
-function binderSymbols(node: ExpressionNode): string[] {
-  const out: string[] = []
-  const outputIdx = (node as { output_idx?: unknown }).output_idx
-  if (Array.isArray(outputIdx)) {
-    for (const sym of outputIdx) if (typeof sym === 'string') out.push(sym)
-  }
-  const ranges = (node as { ranges?: unknown }).ranges
-  if (ranges !== null && typeof ranges === 'object') out.push(...Object.keys(ranges))
-  return out
-}
-
 /**
  * Prefix the plain-string references a `join` clause carries
  * (CONFORMANCE_SPEC §5.5.6).
@@ -815,9 +831,7 @@ function namespaceBound(
     // `integral`'s `var`, whatever its `op` — are local to its children and
     // must not be namespaced. They are binder NAMES, not child expressions, so
     // the only handling needed is adding them to `bound` for the children.
-    const syms = binderSymbols(expr)
-    const intVar = (expr as { var?: unknown }).var
-    if (typeof intVar === 'string') syms.push(intVar)
+    const syms = boundLoopSymbols(expr)
     if (locals !== undefined && expr.op === 'faq') {
       // The index sets it lists in `args` (esm-libraries-spec §4.7.5 step 2).
       for (const a of expr.args ?? []) if (isUndeclared(a, locals)) syms.push(a)
@@ -843,7 +857,7 @@ function namespaceBound(
       // nodes'): a join column resolves against this node's own `ranges`.
       out = {
         ...out,
-        join: namespaceJoin(join, new Set(binderSymbols(expr)), prefix, locals),
+        join: namespaceJoin(join, new Set(boundLoopSymbols(expr)), prefix, locals),
       } as ExpressionNode
     }
     memo.set(expr, out)
@@ -854,35 +868,26 @@ function namespaceBound(
 }
 
 /**
- * The dependent variable an equation LHS names, or `undefined` when the LHS
- * cannot be identified (an algebraic constraint with a compound LHS).
- *
- * `D(v, t)` and `D(v[i], t)` both credit `v`; a `faq` wrapping a `D`
- * looks inside; a bare name is itself.
+ * The variable an equation's left-hand side defines or differentiates: `x` for
+ * `x` and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of either, and either
+ * written per element, `faq{k}(…)`. `undefined` for any other form (e.g. an
+ * algebraic constraint).
  */
-function lhsDependentVar(lhs: Expression): string | undefined {
+function lhsDependentVar(lhs: Expression | undefined): string | undefined {
   if (typeof lhs === 'string') return lhs
+  if (lhs === undefined || !isNode(lhs)) return undefined
+  if (lhs.op === 'faq') return lhsDependentVar((lhs as { expr?: Expression }).expr)
+  return lhs.op === 'D' || lhs.op === 'index' ? lhsDependentVar(lhs.args?.[0]) : undefined
+}
+
+/**
+ * The `D` of a derivative equation's left-hand side `D(x)`, or of its per-cell
+ * form `faq{k}(D(x[k]))`; `undefined` for any other left-hand side.
+ */
+function derivativeNode(lhs: Expression): ExpressionNode | undefined {
   if (!isNode(lhs)) return undefined
-
-  if (lhs.op === 'D' && lhs.args !== undefined && lhs.args.length > 0) {
-    const inner = lhs.args[0]
-    if (typeof inner === 'string') return inner
-    if (isNode(inner)) {
-      if (inner.op === 'D' && inner.args !== undefined && inner.args.length > 0) {
-        return lhsDependentVar(inner)
-      }
-      if (inner.op === 'index' && inner.args !== undefined && inner.args.length > 0) {
-        const head = inner.args[0]
-        if (typeof head === 'string') return head
-      }
-    }
-    return undefined
-  }
-
-  if (lhs.op === 'faq' && (lhs as { expr?: Expression }).expr !== undefined) {
-    return lhsDependentVar((lhs as { expr: Expression }).expr)
-  }
-  return undefined
+  if (lhs.op === 'faq') return derivativeNode((lhs as { expr: Expression }).expr)
+  return lhs.op === 'D' ? (lhs as ExpressionNode) : undefined
 }
 
 /** True when `expr` contains any array-op node. */
@@ -1147,26 +1152,6 @@ function describeCoupling(entry: CouplingEntry): string {
 // Component / subsystem helpers
 // ---------------------------------------------------------------------------
 
-function isSubsystemRef(entry: unknown): entry is SubsystemRef {
-  return entry !== null && typeof entry === 'object' && 'ref' in (entry as object)
-}
-
-/**
- * The child MODELS mounted on `model`. A `{ref}` stub carries no variables or
- * equations, and from 1.0.0 a data source is not a component — neither can be
- * flattened, so both are skipped.
- */
-function modelSubsystems(model: Model): Record<string, Model> {
-  const out: Record<string, Model> = {}
-  for (const [name, sub] of Object.entries(model.subsystems ?? {})) {
-    if (isSubsystemRef(sub)) continue
-    if (sub === null || typeof sub !== 'object') continue
-    if (!('variables' in sub)) continue
-    out[name] = sub as Model
-  }
-  return out
-}
-
 function reactionSubsystems(rs: ReactionSystem): Record<string, ReactionSystem> {
   const out: Record<string, ReactionSystem> = {}
   for (const [name, sub] of Object.entries(rs.subsystems ?? {})) {
@@ -1361,14 +1346,14 @@ function namespaceEquations(
     const leaveAlone = isInitializationEquation(eq) ? initialization : ordinary
     const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
       namespaceExpr(expr, prefix, leaveAlone, subsystemKeys, locals, bound)
-    // An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
-    // right-hand side too (esm-spec §6.3.1). A name the component declares is
-    // that variable there.
-    const frame = isNode(eq.lhs) && eq.lhs.op === 'faq' ? binderSymbols(eq.lhs) : []
-    const rhs = namespace(eq.rhs, new Set(frame.filter((name) => locals?.has(name) !== true)))
+    // A right-hand side that reads the loops of an indexed left-hand side
+    // `faq{k}(y[k])` is written out in them (esm-libraries-spec §4.7.5 step 2),
+    // so that a later step may move it to another equation.
+    const lhs = namespaceLhs(eq.lhs, eq.rhs, namespace)
+    const rhs = inLeftHandFrame(lhs, namespace(eq.rhs, new Set(leftHandLoopSymbols(eq.lhs))))
     component.equations.push(
       carryTemplateOrigin(eq, {
-        lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
+        lhs,
         rhs,
         sourceSystem: prefix,
         // §4.7.5 steps 1-2: one contribution, authored by this component (a
@@ -1666,6 +1651,7 @@ function collectModel(
   fullPrefix: string,
   dataSources: Record<string, DataSource>,
   coordinates: ReadonlySet<string>,
+  dotted: DottedTargets,
 ): ComponentSystem {
   const component = newComponent(fullPrefix)
 
@@ -1682,6 +1668,15 @@ function collectModel(
   // inlined, so the solver must allocate it.
   const observed = new Set(observedUnknowns(model))
   const inlined = new Set(observedDefinitions(model, { bareOnly: true }).keys())
+  const states = new Set(odeStates(model))
+  for (const name of Object.keys(model.variables ?? {})) {
+    const full = `${fullPrefix}.${name}`
+    if (dotted.differentiated.has(full)) observed.delete(name)
+    else if (dotted.defined.has(full) && !states.has(name)) {
+      observed.add(name)
+      if (dotted.bare.has(full)) inlined.add(name)
+    }
+  }
 
   const subs = modelSubsystems(model)
   const subKeys = new Set(Object.keys(model.subsystems ?? {}))
@@ -1727,7 +1722,7 @@ function collectModel(
   for (const [subName, subModel] of Object.entries(subs)) {
     mergeComponent(
       component,
-      collectModel(subModel, `${fullPrefix}.${subName}`, dataSources, coordinates),
+      collectModel(subModel, `${fullPrefix}.${subName}`, dataSources, coordinates, dotted),
     )
   }
   return component
@@ -1967,10 +1962,63 @@ function retargetPendingEntry(
   return entry
 }
 
+/**
+ * The left-hand side of two merged equations for `target` (esm-libraries-spec
+ * §4.7.1 step 4): the derivative one if there is one, A's when both or neither
+ * are. When one of them is for a whole variable that declares a `shape`, so is
+ * the merged one, `D(target)` or `target`: the other covers the same elements.
+ */
+function mergedLhs(
+  aLhs: Expression,
+  bLhs: Expression,
+  target: string,
+  shape: readonly string[] | undefined,
+): Expression {
+  const lhs = derivativeNode(aLhs) === undefined && derivativeNode(bLhs) !== undefined ? bLhs : aLhs
+  const whole = writesWholeVariable(aLhs) || writesWholeVariable(bLhs)
+  if (!whole || !shape?.length) return lhs
+  const derivative = derivativeNode(lhs)
+  return derivative === undefined ? target : { ...derivative, args: [target] }
+}
+
+/**
+ * The one of A's equations at `positions`, all for the variable of `bSide`, that
+ * B's equation is added to (esm-libraries-spec §4.7.1 step 3): the last that
+ * writes the same elements in the same loops. Its position and the two left-hand
+ * sides, each with its own loops.
+ */
+function sidesWritingTheSameCells(
+  aEquations: readonly FlattenedEquation[],
+  positions: readonly number[],
+  bSide: Expression | undefined,
+  shape: readonly string[] | undefined,
+  indexSets: Readonly<Record<string, unknown>>,
+): { i: number; aSide: Expression; bSide: Expression } | undefined {
+  if (bSide === undefined) return undefined
+  for (const i of [...positions].reverse()) {
+    const aSide = withOwnLoops(aEquations[i].lhs, aEquations[i].rhs)
+    if (aSide !== undefined && sameCells(aSide, bSide, shape, indexSets)) return { i, aSide, bSide }
+  }
+  return undefined
+}
+
+/** The `shape` the component that declares `name` gives it. */
+function declaredShape(
+  components: Record<string, ComponentSystem>,
+  name: string,
+): readonly string[] | undefined {
+  for (const { stateVars, observed, parameters } of Object.values(components)) {
+    const declared = stateVars[name] ?? observed[name] ?? parameters[name]
+    if (declared !== undefined) return declared.shape
+  }
+  return undefined
+}
+
 function applyOperatorCompose(
   components: Record<string, ComponentSystem>,
   entry: CouplingEntry,
-  renames: Record<string, string> = {},
+  renames: Record<string, string>,
+  indexSets: Readonly<Record<string, unknown>>,
 ): Record<string, string> {
   const systems = (entry as unknown as { systems?: string[] }).systems
   if (systems === undefined || systems.length < 2) return {}
@@ -1980,11 +2028,33 @@ function applyOperatorCompose(
 
   const translate = retargetTranslateMap(buildTranslateMap(entry), renames)
 
-  const aIndex: Record<string, number> = {}
+  // A variable written region by region has several equations.
+  const aIndex: Record<string, number[]> = {}
   a.equations.forEach((eq, i) => {
     const dep = lhsDependentVar(eq.lhs)
-    if (dep !== undefined) aIndex[dep] = i
+    if (dep !== undefined) (aIndex[dep] ??= []).push(i)
   })
+
+  // Whole or unresolved sides need the full sameCells search.
+  const byRegion = new Map<string, Map<string, number[]>>()
+  for (const [dep, positions] of Object.entries(aIndex)) {
+    if (positions.length < 2) continue
+    const buckets = new Map<string, number[]>()
+    for (const i of positions) {
+      const { lhs, rhs } = a.equations[i]
+      const side = withOwnLoops(lhs, rhs)
+      const region = side === undefined ? undefined : lhsWrite(side, indexSets)?.region
+      if (region?.kind !== 'box') {
+        buckets.clear()
+        break
+      }
+      const key = JSON.stringify(region.box)
+      const bucket = buckets.get(key) ?? []
+      bucket.push(i)
+      buckets.set(key, bucket)
+    }
+    if (buckets.size) byRegion.set(dep, buckets)
+  }
 
   const survivingB: FlattenedEquation[] = []
   // `bDep -> targetDep` for every match that RENAMED the dependent variable.
@@ -2043,7 +2113,25 @@ function applyOperatorCompose(
     }
 
     if (Object.prototype.hasOwnProperty.call(aIndex, targetDep)) {
-      const i = aIndex[targetDep]
+      // Step 3: the equation of A that writes the same elements in the same loops.
+      const shape = declaredShape(components, targetDep)
+      const bLhs = withOwnLoops(substitute(bEq.lhs, { [bDep]: targetDep }) as Expression, bEq.rhs)
+      let positions = aIndex[targetDep]
+      const buckets = byRegion.get(targetDep)
+      if (buckets && bLhs !== undefined) {
+        const region = lhsWrite(bLhs, indexSets)?.region
+        if (region?.kind === 'box') positions = buckets.get(JSON.stringify(region.box)) ?? []
+      }
+      const sides = sidesWritingTheSameCells(a.equations, positions, bLhs, shape, indexSets)
+      if (sides === undefined) {
+        throw new ConflictingDerivativeError(
+          `operator_compose(${a.name} + ${b.name}): the equations of ${a.name} and ${b.name} for ` +
+            `'${targetDep}' are over different index ranges, so their right-hand sides cannot be ` +
+            'added cell by cell (esm-libraries-spec §4.7.1). Write both over the same ranges, in ' +
+            'the same axis order.',
+        )
+      }
+      const { i, aSide, bSide } = sides
       const aEq = a.equations[i]
       // §4.7.1 step 4: on a TRANSLATION match, B's dependent variable is
       // rewritten to A's target throughout `rhs_B` before summing — a
@@ -2072,7 +2160,11 @@ function applyOperatorCompose(
           },
         ]
       }
-      a.equations[i] = equationFrom(aEq, [...contributionsOf(aEq), ...bContribs])
+      a.equations[i] = equationFrom(
+        aEq,
+        [...contributionsOf(aEq), ...bContribs],
+        mergedLhs(aSide, bSide, targetDep, shape),
+      )
       mergedPositions.add(i)
       if (targetDep !== bDep) {
         mergedAway[bDep] = targetDep
@@ -2158,7 +2250,9 @@ function applyOperatorCompose(
  */
 function isStateVar(components: Record<string, ComponentSystem>, dep: string): boolean {
   const comp = components[dep.split('.')[0]]
-  return comp !== undefined && Object.prototype.hasOwnProperty.call(comp.stateVars, dep)
+  return (
+    comp !== undefined && Object.hasOwn(comp.stateVars, dep) && !Object.hasOwn(comp.observed, dep)
+  )
 }
 
 /**
@@ -2889,9 +2983,13 @@ function collectComponents(file: EsmFile): {
   const dataSources = (file.data_sources ?? {}) as Record<string, DataSource>
 
   const coordinates = documentCoordinates(file)
-  for (const [name, model] of Object.entries(file.models ?? {})) {
-    if (isSubsystemRef(model)) continue
-    components[name] = collectModel(model as Model, name, dataSources, coordinates)
+  const models = Object.entries(file.models ?? {}).filter(([, m]) => !isSubsystemRef(m)) as [
+    string,
+    Model,
+  ][]
+  const dotted = dottedTargets(models)
+  for (const [name, model] of models) {
+    components[name] = collectModel(model, name, dataSources, coordinates, dotted)
     sourceSystems.push(name)
   }
   for (const [name, rs] of Object.entries(file.reaction_systems ?? {})) {
@@ -2962,9 +3060,10 @@ function applyCouplings(
   // merged-away spelling resolves to the survivor instead of dangling.
   const mergedRenames: Record<string, string> = {}
 
+  const indexSets = (file.index_sets ?? {}) as Record<string, unknown>
   for (const oc of composes) {
     expandOperatorComposePlaceholders(components, oc)
-    composeRenames(mergedRenames, applyOperatorCompose(components, oc, mergedRenames))
+    composeRenames(mergedRenames, applyOperatorCompose(components, oc, mergedRenames, indexSets))
   }
   Object.assign(metadata.mergedVariableRenames, mergedRenames)
 
@@ -3376,7 +3475,7 @@ function classifyFlattened(flat: FlattenedSystem): void {
  * so every intermediate pass still sees the equation list it always did and only
  * the FINAL, observable `equations` differs.
  */
-function collectFieldIcs(flat: FlattenedSystem): void {
+function collectFieldIcs(flat: FlattenedSystem, extents: ReadonlyMap<string, number>): void {
   const ics: FieldInitialCondition[] = []
   const system: FlattenedEquation[] = []
   const remaining: FlattenedEquation[] = []
@@ -3386,9 +3485,13 @@ function collectFieldIcs(flat: FlattenedSystem): void {
       continue
     }
     const explicit = explicitInitialCondition(eq.lhs, eq.rhs)
-    if (explicit !== null)
-      ics.push(carryTemplateOrigin(eq, { state: explicit.target, expr: explicit.value }))
-    else system.push(eq)
+    if (explicit !== null) {
+      const { target, value } = explicit
+      const expr = placeInitialValue(flat, extents, target, value)
+      ics.push(carryTemplateOrigin(eq, { state: target, expr }))
+    } else {
+      system.push(placeSolvedForm(flat, extents, eq))
+    }
   }
   // One initial condition per state (esm-libraries-spec §4.7.5 step 4
   // `field_ics`). Two -- an authored `ic(x)` and an operator's `ic(_var)`
@@ -3410,6 +3513,63 @@ function collectFieldIcs(flat: FlattenedSystem): void {
   flat.fieldIcs = ics
   flat.initializationEquations = system
   flat.equations = remaining
+}
+
+/**
+ * The value of an initial condition of `name` with its aggregations in
+ * `name`'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
+ * sets name, and repeated along the others and along singletons, as in an
+ * equation's right-hand side. An array written out in place that is shorter than
+ * `name` becomes an aggregation over the cells it sets.
+ */
+function placeInitialValue(
+  flat: FlattenedSystem,
+  extents: ReadonlyMap<string, number>,
+  name: string,
+  value: Expression,
+): Expression {
+  const shape = (flat.stateVariables[name] ?? flat.observedVariables[name])?.shape
+  if (!Array.isArray(shape) || shape.length === 0) return value
+  return placeForUnknown(cellsSet(value, shape, extents), name, shape)
+}
+
+/**
+ * {@link placeInFrame} for a value of the unknown `name` over `shape`, refusing
+ * an index set it lacks with `array_shape_mismatch`.
+ */
+function placeForUnknown(value: Expression, name: string, shape: readonly string[]): Expression {
+  try {
+    return placeInFrame(value, shape)
+  } catch (e) {
+    if (!(e instanceof ForeignSetError)) throw e
+    throw new FlattenError(
+      `An equation giving '${name}' its values holds an aggregation over [${e.sets.join(', ')}], and ` +
+        `'${name}', declared over [${shape.join(', ')}], has no index set '${e.foreign}' ` +
+        `(esm-spec §4.3.4)`,
+      ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+      { variable: name, result_shape: [...shape], missing_index_set: e.foreign },
+    )
+  }
+}
+
+/**
+ * An equation of the initialization system, the other side of a solved form
+ * (`ic(u) ~ e`, `e` reading starting values) in `u`'s frame too.
+ */
+function placeSolvedForm(
+  flat: FlattenedSystem,
+  extents: ReadonlyMap<string, number>,
+  eq: FlattenedEquation,
+): FlattenedEquation {
+  const left = icTarget(eq.lhs)
+  if (left !== null) {
+    return carryTemplateOrigin(eq, { ...eq, rhs: placeInitialValue(flat, extents, left, eq.rhs) })
+  }
+  const right = icTarget(eq.rhs)
+  if (right !== null) {
+    return carryTemplateOrigin(eq, { ...eq, lhs: placeInitialValue(flat, extents, right, eq.lhs) })
+  }
+  return eq
 }
 
 // ---------------------------------------------------------------------------
@@ -4208,7 +4368,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
   // BEFORE any coupling processing. A file with no such entries yields its
   // `coupling` array verbatim and needs no options.
-  const couplingEntries = expandCouplingImports(file, options) ?? []
+  const couplingEntries = (expandCouplingImports(file, options) ?? []).map((edge, i) =>
+    expandTransformReferences(edge, file, `coupling[${i}].transform`),
+  )
 
   // esm-spec §4.6, §6.3.2: every name a component's equations, update rules
   // and bounds read resolves.
@@ -4268,8 +4430,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // 7. The remaining canonical step-4 fields, all over the FINISHED system so
   //    they see the equations coupling and the lift actually produced.
   classifyFlattened(flat)
-  collectFieldIcs(flat)
-  checkFlattenedBalance(flat)
+  const extents = indexSetExtents(flat)
+  collectFieldIcs(flat, extents)
+  checkFlattenedBalance(flat, extents)
   flat.templateRegistry = mergedTemplateRegistry(file)
 
   // 8. Bring a scaled ANGLE argument of `sin`/`cos`/`tan` to radians
@@ -4298,7 +4461,7 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
  * must then cover its index space exactly once, which {@link checkArrayCovers}
  * checks when every one of them is analysable.
  */
-function checkFlattenedBalance(flat: FlattenedSystem): void {
+function checkFlattenedBalance(flat: FlattenedSystem, extents: ReadonlyMap<string, number>): void {
   const unknowns = new Map<string, FlattenedVariable>()
   for (const group of [flat.stateVariables, flat.observedVariables]) {
     for (const [name, v] of Object.entries(group)) unknowns.set(name, v)
@@ -4369,6 +4532,71 @@ function checkFlattenedBalance(flat: FlattenedSystem): void {
     )
   }
   checkArrayCovers(flat, unknowns, arrayed, writes)
+  checkShapeCovers(flat, unknowns, extents)
+}
+
+/** The extent of each index set of `flat` that has one. */
+function indexSetExtents(flat: FlattenedSystem): Map<string, number> {
+  const extents = new Map<string, number>()
+  for (const [name, set] of Object.entries(flat.indexSets)) {
+    const { members } = set as { members?: unknown }
+    const size = intervalSize(set) ?? (Array.isArray(members) ? members.length : undefined)
+    if (size !== undefined) extents.set(name, size)
+  }
+  return extents
+}
+
+/**
+ * Refuse an `output_idx` that names a symbol twice (`repeated_output_index`,
+ * esm-spec §4.3.1), and a definition, a `D(u)` right-hand side or an explicit
+ * initial condition that does not cover the unknown's declared shape
+ * (`array_shape_mismatch`, §6.3, §11.4.3).
+ */
+function checkShapeCovers(
+  flat: FlattenedSystem,
+  unknowns: ReadonlyMap<string, FlattenedVariable>,
+  extents: ReadonlyMap<string, number>,
+): void {
+  const written: Array<[string, Expression, CoverTarget]> = []
+  const sides: Expression[] = []
+  for (const { lhs, rhs } of flat.equations) {
+    sides.push(lhs, rhs)
+    const write = lhsWrite(lhs, flat.indexSets)
+    if (write?.region.kind === 'whole') written.push([write.target, rhs, 'whole'])
+  }
+  for (const { lhs, rhs } of flat.initializationEquations) {
+    sides.push(lhs, rhs)
+    // One in solved form gives its unknown's starting value too.
+    const [left, right] = [icTarget(lhs), icTarget(rhs)]
+    if (left !== null) written.push([left, rhs, 'initial'])
+    else if (right !== null) written.push([right, lhs, 'initial'])
+  }
+  for (const { state, expr } of flat.fieldIcs) {
+    sides.push(expr)
+    written.push([state, expr, 'initial'])
+  }
+  for (const side of sides) {
+    const [repeated] = repeatedOutputIndices(side)
+    if (repeated === undefined) continue
+    const { outputs, symbol } = repeated
+    throw new FlattenError(repeatedMessage(outputs, symbol), ERROR_CODES.REPEATED_OUTPUT_INDEX, {
+      output_idx: outputs,
+      symbol,
+    })
+  }
+  for (const [name, value, target] of written) {
+    const shape = unknowns.get(name)?.shape ?? []
+    // Placing by name refuses an index set the shape lacks. An initial condition
+    // was placed when it was split out; a definition keeps the form it has.
+    if (target === 'whole' && shape.length > 0) placeForUnknown(value, name, shape)
+    const found = shapeMismatch(value, shape, target, extents)
+    if (found === undefined) continue
+    throw new FlattenError(
+      mismatchMessage(found, name, shape, target),
+      ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+      mismatchDetails(found, name, shape),
+    )
+  }
 }
 
 /** An expression as Typst math, for a message (`printMath` under its own names). */

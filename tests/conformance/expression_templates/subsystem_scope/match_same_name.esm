@@ -1,0 +1,99 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "match_same_name",
+    "description": "esm-spec \u00a79.6.3 constraint 2: at equal priority the nearest `match` rule fires. A and its subsystem S both have a rule `r` for `sin`: u is 2 * F in A and 5 * F in S."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "sin",
+            "args": [
+              "F"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "r": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "sin",
+            "args": [
+              "x"
+            ]
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "sin",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "r": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "sin",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

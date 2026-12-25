@@ -1,0 +1,116 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "scaling",
+    "description": "Definitions for a component's own import: `scale_by`, called by name; `twice`, called by its operator; `times_n`, which reads the metaparameter `N`; and two `match` rules, `square_rule` and `grid_sum_rule`, the second for a field over `cells` only."
+  },
+  "metaparameters": {
+    "N": {
+      "type": "integer",
+      "default": 2
+    }
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": "N"
+    }
+  },
+  "operators": {
+    "grid_sum_rule": {
+      "params": [
+        "u"
+      ],
+      "match": {
+        "op": "grid_sum",
+        "args": [
+          "u"
+        ]
+      },
+      "where": {
+        "u": {
+          "shape": [
+            "cells"
+          ]
+        }
+      },
+      "body": {
+        "op": "faq",
+        "args": [],
+        "output_idx": [],
+        "ranges": {
+          "i": {
+            "from": "cells"
+          }
+        },
+        "expr": {
+          "op": "index",
+          "args": [
+            "u",
+            "i"
+          ]
+        }
+      }
+    },
+    "scale_by": {
+      "params": [
+        "x",
+        "c"
+      ],
+      "body": {
+        "op": "*",
+        "args": [
+          "x",
+          "c"
+        ]
+      }
+    },
+    "square_rule": {
+      "params": [
+        "x"
+      ],
+      "match": {
+        "op": "square_it",
+        "args": [
+          "x"
+        ]
+      },
+      "body": {
+        "op": "*",
+        "args": [
+          "x",
+          {
+            "op": "twice",
+            "args": [
+              "x"
+            ]
+          }
+        ]
+      }
+    },
+    "times_n": {
+      "params": [
+        "x"
+      ],
+      "body": {
+        "op": "*",
+        "args": [
+          "x",
+          "N"
+        ]
+      }
+    },
+    "twice": {
+      "params": [
+        "x"
+      ],
+      "body": {
+        "op": "*",
+        "args": [
+          2,
+          "x"
+        ]
+      }
+    }
+  }
+}

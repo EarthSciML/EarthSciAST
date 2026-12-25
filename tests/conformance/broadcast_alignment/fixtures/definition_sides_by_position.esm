@@ -1,0 +1,382 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "DefinitionSidesByPosition",
+    "description": "The two sides of an equation with an indexed left-hand side, `faq{k}(v[k]) ~ faq{i}(…)`, spelling their frames differently. An index symbol is local to the `faq` that binds it (esm-spec §4.3), so the right-hand side is an array of its own: over inline ranges it is anonymous and its p-th element goes to the p-th cell the left-hand side names (§4.3.4 rule 2, §4.3.1), and over index sets it is placed by their names (rule 1). Reading the right-hand body under the left-hand side's symbols gives 1..5 for `shifted`, the transpose for `swapped`, and an unbound symbol for `renamed`.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    },
+    "r": {
+      "kind": "interval",
+      "size": 2
+    },
+    "c": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "DefinitionSidesByPosition": {
+      "variables": {
+        "renamed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "description": "The right-hand side calls the axis `i`: 3 i."
+        },
+        "shifted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "description": "The same symbol over [1, 5] on the left and [3, 7] on the right: 3..7."
+        },
+        "swapped": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "r",
+            "c"
+          ],
+          "description": "Each side calls its first axis what the other calls its second: 10 (row) + (column)."
+        },
+        "by_name": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "r",
+            "c"
+          ],
+          "description": "The right-hand side is over [c, r]: each axis goes to the one of its index set."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "renamed",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                3,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "shifted",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                7
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                2
+              ],
+              "j": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "swapped",
+                "i",
+                "j"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j",
+              "i"
+            ],
+            "ranges": {
+              "j": [
+                1,
+                2
+              ],
+              "i": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                },
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "r"
+              },
+              "j": {
+                "from": "c"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "by_name",
+                "i",
+                "j"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "b",
+              "a"
+            ],
+            "ranges": {
+              "a": {
+                "from": "r"
+              },
+              "b": {
+                "from": "c"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "a"
+                  ]
+                },
+                "b"
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "renamed[1]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "renamed[2]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "renamed[3]",
+              "time": 0,
+              "expected": 9
+            },
+            {
+              "variable": "renamed[4]",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "renamed[5]",
+              "time": 0,
+              "expected": 15
+            },
+            {
+              "variable": "shifted[1]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "shifted[2]",
+              "time": 0,
+              "expected": 4
+            },
+            {
+              "variable": "shifted[3]",
+              "time": 0,
+              "expected": 5
+            },
+            {
+              "variable": "shifted[4]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "shifted[5]",
+              "time": 0,
+              "expected": 7
+            },
+            {
+              "variable": "swapped[1,1]",
+              "time": 0,
+              "expected": 11
+            },
+            {
+              "variable": "swapped[1,2]",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "swapped[1,3]",
+              "time": 0,
+              "expected": 13
+            },
+            {
+              "variable": "swapped[2,1]",
+              "time": 0,
+              "expected": 21
+            },
+            {
+              "variable": "swapped[2,2]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "swapped[2,3]",
+              "time": 0,
+              "expected": 23
+            },
+            {
+              "variable": "by_name[1,1]",
+              "time": 0,
+              "expected": 11
+            },
+            {
+              "variable": "by_name[1,2]",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "by_name[1,3]",
+              "time": 0,
+              "expected": 13
+            },
+            {
+              "variable": "by_name[2,1]",
+              "time": 0,
+              "expected": 21
+            },
+            {
+              "variable": "by_name[2,2]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "by_name[2,3]",
+              "time": 0,
+              "expected": 23
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

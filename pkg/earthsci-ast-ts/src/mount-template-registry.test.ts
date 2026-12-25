@@ -258,3 +258,25 @@ it.each(['fixture.esm', 'outer.esm'])(
     expect(registry['Host.Host.cube_2']?.body).toBeDefined()
   },
 )
+
+it('keeps an equation changed between the load and the mounts, beside unchanged ones', () => {
+  // A mounts L and defines tw(x) = 2 * x; its inline subsystem S defines tw(x) = 5 * x.
+  const doc = JSON.parse(fs.readFileSync(conf('subsystem_scope', 'mounted_component.esm'), 'utf-8'))
+  const tw = (x: string) => ({ op: 'tw', args: [x] })
+  const equations = [
+    { lhs: 'u', rhs: tw('F') },
+    { lhs: 'v', rhs: tw('F') },
+  ]
+  const variables = { ...doc.models.A.variables, v: { type: 'unknown', units: '1' } }
+  const operators = { tw: { params: ['x'], body: { op: '*', args: [5, 'x'] } } }
+  doc.models.A.subsystems.S = { variables, equations, operators }
+  const file = loadString(JSON.stringify(doc))
+  const authored = (file.models!.A as unknown as Comp).subsystems!.S!
+  authored.equations[0]!.rhs = { op: '+', args: ['F', 1] }
+  resolveSubsystemRefsSync(file, conf('subsystem_scope'))
+  const { S, L } = (file.models!.A as unknown as Comp).subsystems!
+  const rhs = (comp: Comp, i: number) => JSON.parse(emitEsmString(comp.equations[i]!.rhs))
+  expect(rhs(S!, 0)).toEqual({ op: '+', args: ['F', 1] })
+  expect(rhs(S!, 1)).toEqual({ op: '*', args: [5, 'F'] })
+  expect(rhs(L!, 0).args[1]).toEqual({ op: '*', args: [2, 'F'] })
+})

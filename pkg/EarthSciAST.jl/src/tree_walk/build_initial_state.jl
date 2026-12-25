@@ -125,7 +125,7 @@ function _ic_plan(
     )
     # Data-fed parameters: the live buffer holds the `sample_time` record; the
     # value at `t0`, where it differs, is the evaluation's `data`.
-    live = Set{String}(String(k) for k in keys(param_arrays))
+    live = Set{String}(_key_names(param_arrays))
 
     # The observeds the `ic` right-hand sides read, transitively, checked for a
     # state read, in dependency order.
@@ -595,10 +595,10 @@ end
 # checked where it is expanded (`_expand_inline_array_ics`).
 _check_ic_keys(layout::StateLayout, ics::_InlineICs) = _check_ic_keys(layout, ics.explicit)
 function _check_ic_keys(layout::StateLayout, ics::AbstractDict)
-    for key in keys(ics)
+    for (key, v) in ics
         named = key isa AbstractString && (
             get(layout, key, 0) != 0 ||
-                (ics[key] isa Real && _layout_block(layout, String(key)) !== nothing)
+                (v isa Real && _layout_block(layout, String(key)) !== nothing)
         )
         named && continue
         throw(
@@ -734,6 +734,7 @@ function _seed_faq_init_u0!(
     # The parameter values by position (`cs.param_index`): the seeds run once, so
     # they do not compile the walker or a fill for this model's names.
     pp = isnothing(p) ? Float64[] : Float64[v for v in values(p)]
+    may_override = nothing
     for eq in init_equations
         cs = eq in ic_seeds ? ic_scope : state_cs
         eq.lhs isa VarExpr || continue
@@ -775,7 +776,9 @@ function _seed_faq_init_u0!(
         end
         range_iters = [collect(_expand_int_range(ranges_dict[n])) for n in idx_names]
         todo = Tuple{Any, Int}[]
-        may_override = _ics_may_name_cells(initial_conditions)
+        if may_override === nothing
+            may_override = _ics_may_name_cells(initial_conditions)
+        end
         # A whole-variable key sets every cell, so the explicit value wins there too.
         haskey(initial_conditions, var_name) && continue
         cell = Vector{Int}(undef, length(idx_names))
