@@ -683,10 +683,13 @@ struct Unnamed<'a> {
     operators: &'a Instances,
     /// The bodies already read, by instance and the extents of its parameters
     /// (see [`Read`]).
-    read: RefCell<HashMap<(usize, Params), (Arc<CallInstance>, Option<Extents>)>>,
+    read: RefCell<HashMap<(usize, Params), InstanceExtents>>,
 }
 
 type Params = BTreeMap<String, Option<Extents>>;
+
+/// The instance is held so that its address, the key, is not reused.
+type InstanceExtents = (Arc<CallInstance>, Option<Extents>);
 
 impl Unnamed<'_> {
     /// The extents of `e`, `None` for an array with named axes and for one
