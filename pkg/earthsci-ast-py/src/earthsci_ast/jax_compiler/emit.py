@@ -307,11 +307,25 @@ def _read_lane_coordinate(walk: BlockWalk, node: ReadLaneCoordinate) -> jax.Arra
 # --------------------------------------------------------------------------- #
 
 
+def _log10(x: jax.Array) -> jax.Array:
+    """The base 10 logarithm, exact at the powers of ten a float holds exactly.
+
+    JAX's ``log10`` is one unit in the last place short at some of them, 10 and
+    100 included, and ``floor`` then counts one digit too few. Those results are
+    read from a table instead.
+    """
+    count = 23 if x.dtype == jnp.float64 else 11
+    powers = jnp.asarray([float(10**k) for k in range(count)], x.dtype)
+    found = jnp.log10(x)
+    whole = jnp.clip(jnp.round(found), 0, count - 1)
+    return jnp.where(powers[whole.astype(jnp.int32)] == x, whole, found)
+
+
 _UNARY: dict[str, Callable[[jax.Array], jax.Array]] = {
     "negate": lax.neg,
     "exp": jnp.exp,
     "log": jnp.log,
-    "log10": jnp.log10,
+    "log10": _log10,
     "sqrt": lax.sqrt,
     "abs": lax.abs,
     "sign": lax.sign,
@@ -372,9 +386,10 @@ def _divisor_is_rewritten(block: Block, divisor: ValueId) -> bool:
     """Whether XLA may turn a division by ``divisor`` into a product.
 
     It does so when the divisor is one constant number, a square root or a power.
-    A parameter is a constant too when the caller closes over it. Nodes that only move values are looked through, because XLA drops one that
-    moves nothing. A call's code is merged into its caller, so its arguments and
-    results may be anything.
+    A parameter is a constant too when the caller closes over it. Nodes that only
+    move values are looked through, because XLA drops one that moves nothing. A
+    call's code is merged into its caller, so its arguments and results may be
+    anything.
     """
     kind = block.type_of(divisor)
     # Protecting a single number costs nothing.
