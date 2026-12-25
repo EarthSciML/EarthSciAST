@@ -859,7 +859,14 @@ impl FlattenedSystem {
         }
         let references =
             crate::operator_refs::OperatorRegistry::from_json(self.template_registry.iter());
-        let lifted = HashMap::new();
+        // Recorded lifts keep the host-visible shapes on the cells after
+        // flattening removes their temporary parameter declarations.
+        let lifted = self
+            .lifted
+            .iter()
+            .flat_map(|cell| &cell.variables)
+            .filter_map(|(name, var)| Some((name.clone(), var.shape.clone()?)))
+            .collect();
         let mut inference = LiftShapes::new(
             &self.parameters,
             &self.observed_variables,

@@ -7216,10 +7216,12 @@ file instead of launching the adapter, with `--reference-output <o>` naming the
 same binding's `interpreter` output where §5.45.6 compares the two, so the gate
 on every tier is unchanged:
 a tier whose output is missing or malformed fails as `no_output` /
-`invalid_output`, exactly as a single launch's would. The Julia stages use this,
-one launch per compiler over every tier, because nearly all of a Julia launch is
+`invalid_output`, exactly as a single launch's would. The Julia stages take
+every tier in one launch, because nearly all of a Julia launch is
 compiling the build-and-solve path on first call. The Rust and Python adapters
-take one pair, and their stages still launch per tier.
+take one pair, and their stages launch per tier. Every stage keeps its adapter's
+outputs, so a binding's `interpreter` stage runs before the stages that are
+compared with it.
 
 **Every stage NAMES its compiler**, on §5.44.5's terms and for §5.44.5's reason:
 `--compiler` is required by the runner and by every adapter, and a run that
@@ -7246,8 +7248,12 @@ checks that.
 
 **The right-hand side.** `f(u, p, t)` of that build with `u` the Problem's
 initial state, `p` its parameters and `t` the span's start, evaluated once
-before the run is integrated: every state element by its flattened element name.
-An element the right-hand side does not write is reported as NaN, never as 0.
+before the run is integrated: every state element by its flattened element name,
+the same string in every binding. The adapter hands an in-place right-hand side
+an output filled with NaN, so an element it leaves unwritten is reported as NaN,
+never as 0. A right-hand side that clears or creates its own output (Rust's and
+Python's do) reports its own value for every element, and which of them an
+equation derives is not visible from outside it.
 
 | Property | What holds |
 |---|---|
@@ -7270,15 +7276,17 @@ the map leaves out is reported as `not_required`:
 
 | Property | Compilers | Bindings gated |
 |---|---|---|
-| `whole_model_rhs` | every required one | Julia |
-| `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia |
-| `rhs_zero_allocation` | `native` | Julia |
+| `whole_model_rhs` | every required one | Julia, Rust, Python |
+| `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia, Rust, Python |
+| `rhs_zero_allocation` | `native` | Julia, Rust |
 
 A binding is gated from the day its adapter reports `builds`; the runner's
 `PROPERTIES` table holds the same list, and the report names each property a
-binding is not yet gated on. `rhs_zero_allocation` is a property of Julia's
-native build only: it is measured in the binding's own process by counting the
-bytes a call allocates.
+binding is not gated on. `rhs_zero_allocation` is a property of the `native`
+builds of Julia and Rust, measured in the adapter's own process by counting the
+bytes a call requests: Julia's runtime counts them, and the Rust adapter binary
+installs a counting allocator. Python's right-hand side returns a new array from
+every call, so the property cannot hold there and is not measured.
 
 **What an adapter reports.** Beside `assertions`, a fixture's entry carries
 `builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element

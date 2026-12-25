@@ -261,6 +261,7 @@ const _FC_REFUSAL_TYPES = Dict{String, Type}(
     "CoupleMultiplicativeNoTendencyError" => EarthSciAST.CoupleMultiplicativeNoTendencyError,
     # Python's flatten raises a bare ValueError for a document with no component.
     "ValueError" => EarthSciAST.FlattenRefusal,
+    "ConflictingDerivativeError" => EarthSciAST.ConflictingDerivativeError,
     # A §10.4 transform rule; the entry's `code` says which one.
     "VariableMapTransformError" => EarthSciAST.FlattenRefusal,
     # The flatten-time balance and an arrayed unknown's region cover (esm-spec

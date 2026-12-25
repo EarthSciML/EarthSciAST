@@ -35,6 +35,11 @@ them that is load-bearing:
 * ``error`` -- anything else the load, the build or the run threw. It says
   nothing about what a compiler can run, so ``required`` does not excuse it.
 
+Beside its assertions a fixture reports its ``builds`` (§5.45.6): for each test,
+the right-hand side of the very problem the assertions ran on, at its initial
+state. The adapter grades none of it: a right-hand side it could not evaluate is
+reported with its error, and the runner decides.
+
 The runner discovers this adapter via ``$EARTHSCI_INLINE_TESTS_ADAPTER_PYTHON``
 or on PATH as ``earthsci-inline-tests-adapter-python``. This package installs no
 console script -- ``esm`` (Rust) is the only command-line tool the project ships
@@ -49,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -62,6 +68,7 @@ from earthsci_ast.compiler import (
     resolve_compiler,
 )
 from earthsci_ast.inline_tests import run_inline_tests
+from earthsci_ast.problem import EsmProblem, initial_rhs
 
 #: The binding name this adapter reports under.
 BINDING = "python"
@@ -134,6 +141,23 @@ def _unavailable(compiler: str, reason: str) -> dict[str, Any]:
     }
 
 
+def json_number(x: float) -> float | str:
+    """A value as JSON carries it: a finite number, or the name ``float()`` reads."""
+    if math.isfinite(x):
+        return x
+    return "NaN" if math.isnan(x) else "Infinity" if x > 0 else "-Infinity"
+
+
+def build_properties(test: Any, prob: EsmProblem) -> dict[str, Any]:
+    """One test's ``builds`` row (§5.45.6): the problem's right-hand side at the
+    run's initial state, keyed by state element, or why it did not evaluate."""
+    try:
+        rhs = {name: json_number(v) for name, v in initial_rhs(prob).items()}
+    except Exception as exc:  # noqa: BLE001 - reported for the runner to grade
+        return {"test_id": test.id, "error": f"{type(exc).__name__}: {exc}"[:400]}
+    return {"test_id": test.id, "rhs": rhs}
+
+
 def run_fixture(
     fixture: dict[str, Any], manifest: dict[str, Any], manifest_path: Path, compiler: str
 ) -> dict[str, Any]:
@@ -141,6 +165,7 @@ def run_fixture(
     if not path.is_file():
         raise FileNotFoundError(f"fixture document not found at {path}")
     integ = manifest["integrators"]["python"]
+    builds: list[dict[str, Any]] = []
     results = run_inline_tests(
         str(path),
         model_name=fixture["model"],
@@ -149,6 +174,7 @@ def run_fixture(
         atol=float(integ["atol"]),
         base_dir=str(path.parent),
         compiler=compiler,
+        on_problem=lambda test, prob: builds.append(build_properties(test, prob)),
     )
     if not results:
         raise ValueError(
@@ -181,7 +207,7 @@ def run_fixture(
             "code": codes[0],
             "reason": results[0].message[:400],
         }
-    return {"assertions": entries}
+    return {"assertions": entries, "builds": builds}
 
 
 def run_manifest(
@@ -248,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     payload, failed = run_manifest(manifest, args.manifest, args.compiler)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    args.output.write_text(json.dumps(payload, indent=2) + "\n")
     if failed:
         print(
             f"inline_tests_adapter: {len(failed)} fixture(s) errored: {', '.join(failed)}",

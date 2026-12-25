@@ -1305,10 +1305,14 @@ end
         # `data_sources`) is refused -- there is nothing to flatten, and the
         # library/system distinction has to stay observable (esm-spec §9.7).
         # The Python oracle refuses exactly the same three fixtures, so this is
-        # the shared contract rather than a Julia quirk. Failures here are
+        # the shared contract rather than a Julia quirk. A document that is valid
+        # model by model and refused only once composed (esm-spec §4.9.4) is in
+        # the shared flatten corpus's `refusals`. Failures here are
         # genuine regressions and propagate with their full stack trace.
         valid_fixtures_dir = joinpath(TESTUTILS_REPO_ROOT, "tests", "valid")
         @test isdir(valid_fixtures_dir)
+        corpus = JSON3.read(read(joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "flatten", "cases.json"), String))
+        refused = Set(String(r.fixture) for r in corpus.refusals)
         for filename in filter(f -> endswith(f, ".esm"), readdir(valid_fixtures_dir))
             filepath = joinpath(valid_fixtures_dir, filename)
             @testset "Flatten fixture: $filename" begin
@@ -1320,6 +1324,8 @@ end
                 )
                 if n_components == 0
                     @test_throws "nothing to flatten" flatten(esm_data)
+                elseif "valid/$filename" in refused
+                    @test_throws EarthSciAST.FlattenError flatten(esm_data)
                 else
                     flat = flatten(esm_data)
                     @test flat isa FlattenedSystem

@@ -268,7 +268,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // array cover gaps and overlaps (Q-149), and unresolved bound and equation
     // references (esm-spec §4.6, §6.3.2), and an explicit derivative that
     // conflicts with a reaction (esm-libraries-spec §4.7.5).
-    expect(corpus.refusals.length).toBe(25)
+    expect(corpus.refusals.length).toBe(26)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
