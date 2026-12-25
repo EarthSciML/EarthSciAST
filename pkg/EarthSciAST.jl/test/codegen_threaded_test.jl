@@ -19,8 +19,7 @@
 #      cache yields the permanent `:cg_serial_shared_outs` verdict.
 #      (A shared-outs section under threading runs the serial `(1, 1)`
 #      instance — since the lane-tape retirement there is no other fallback.)
-#   4. THREADED EXECUTION (subprocess, `julia -t 4`, mirroring the
-#      in-process env-toggle discipline of the other codegen tests):
+#   4. THREADED EXECUTION (in the child process of threaded_checks.jl):
 #      du bit-identity threaded vs a serial oracle — the same program built
 #      with the work floor above the section, which is what keeps a
 #      section off the threaded route — and vs a `compiler=:interpreter`
@@ -29,6 +28,7 @@
 using Test
 using EarthSciAST
 include("testutils.jl")
+include("threaded_checks.jl")
 const ESM = EarthSciAST
 
 # ---- shared fixtures ---------------------------------------------------------
@@ -183,9 +183,9 @@ function _cgt_ranks(model, ics)
     return [length(K.cells.strides) for K in getfield(ks, :kernels)]
 end
 
-if get(ENV, "ESS_CGT_CHILD", "") == "1"
+if in_threaded_child()
     # =========================================================================
-    # CHILD: threaded end-to-end (spawned below with `-t 4`).
+    # CHILD: threaded end-to-end (threaded_checks.jl).
     # =========================================================================
 
     @testset "codegen threaded cell axis (child, $(Threads.nthreads()) threads)" begin
@@ -423,7 +423,7 @@ if get(ENV, "ESS_CGT_CHILD", "") == "1"
 else
     # =========================================================================
     # PARENT: partition/disjointness pins + chunk-instance decomposition
-    # (single-threaded, no Polyester needed), then the threaded subprocess.
+    # (single-threaded, no Polyester needed), then the threaded checks.
     # =========================================================================
     @testset "codegen threaded cell axis" begin
 
@@ -535,17 +535,6 @@ else
             end
         end
 
-        # ---- the threaded subprocess ----
-        @testset "threaded subprocess (julia -t 4)" begin
-            env = copy(ENV)
-            for k in collect(keys(env))
-                startswith(k, "ESS_") && delete!(env, k)
-            end
-            env["ESS_CGT_CHILD"] = "1"
-            env["JULIA_PROJECT"] = Base.active_project()
-            cmd = setenv(`$(Base.julia_cmd()) --startup-file=no -t 4 $(@__FILE__)`, env)
-            proc = run(pipeline(ignorestatus(cmd); stdout = stdout, stderr = stderr))
-            @test success(proc)
-        end
+        threaded_checks(@__FILE__)
     end
 end

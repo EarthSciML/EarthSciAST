@@ -1838,6 +1838,7 @@ pub(super) fn lookup_array_ref<'a>(name: &str, ctx: &'a EvalCtx) -> Option<&'a A
 
 #[cfg(test)]
 thread_local! {
+    static OWNER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static REGION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PER_CELL_CELLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -5763,43 +5764,134 @@ pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
     Value::Array(Box::new(arr))
 }
 
-/// Project a full gather through the makearray AST. Evaluate and check the
-/// live region values before the subscripts, as whole assembly does, then
-/// read the last region covering the requested coordinate. Work is
-/// independent of the dense extent of the assembled result.
+type RegionParts = SmallVec<[(RangeVec, Value, SmallVec<[bool; 4]>); 4]>;
+
+/// Keep the AST alive for the address key. An interned node can occur under
+/// different binders, so check its free names at each use.
+pub(super) struct Assembly {
+    _base: Expr,
+    names: HashSet<String>,
+    /// The regions, and which of them each position takes its value from.
+    parts: Option<(RegionParts, RegionOwners)>,
+}
+
+/// The last region that holds each position, over the boxes the region bounds
+/// cut the array into. Built once per cached array, by writing the regions in
+/// order, so it takes no more writes than assembling the array would, and has
+/// no more entries, however far apart the regions are.
+struct RegionOwners {
+    /// Along each axis, the sorted positions where some region starts, or ends
+    /// just before. A box runs from one of them to the next.
+    cuts: SmallVec<[Vec<i64>; 4]>,
+    /// The region of each box, from 1; 0 where none holds it.
+    owner: ArrayD<u32>,
+}
+
+impl RegionOwners {
+    fn new(parts: &RegionParts) -> Self {
+        let rank = parts.first().map_or(0, |(bounds, _, _)| bounds.len());
+        let cuts: SmallVec<[Vec<i64>; 4]> = (0..rank)
+            .map(|d| {
+                let mut cuts: Vec<i64> = (parts.iter())
+                    .flat_map(|(bounds, _, _)| [bounds[d].0, bounds[d].1 + 1])
+                    .collect();
+                cuts.sort_unstable();
+                cuts.dedup();
+                cuts
+            })
+            .collect();
+        // Nothing reaches the last cut of an axis, which ends its last box.
+        let shape: DimU = cuts.iter().map(|c| c.len().saturating_sub(1)).collect();
+        let mut owner = ArrayD::<u32>::zeros(IxDyn(&shape));
+        for (i, (bounds, _, _)) in parts.iter().enumerate() {
+            let mut boxes = owner.slice_each_axis_mut(|ax| {
+                let d = ax.axis.index();
+                let at = |x: i64| cuts[d].partition_point(|&c| c < x);
+                ndarray::Slice::from(at(bounds[d].0)..at(bounds[d].1 + 1))
+            });
+            #[cfg(test)]
+            OWNER_WRITES.with(|c| c.set(c.get() + boxes.len()));
+            boxes.fill(i as u32 + 1);
+        }
+        RegionOwners { cuts, owner }
+    }
+
+    /// The last region that holds the position `at`: one search along each axis.
+    fn at(&self, at: &[i64]) -> Option<usize> {
+        let boxes: DimU = (self.cuts.iter().zip(at))
+            .map(|(cuts, &x)| cuts.partition_point(|&c| c <= x).checked_sub(1))
+            .collect::<Option<_>>()?;
+        let &region = self.owner.get(IxDyn(&boxes))?;
+        (region as usize).checked_sub(1)
+    }
+}
+
+fn makearray_parts(base: &ExpressionNode, ctx: &mut EvalCtx) -> Option<RegionParts> {
+    makearray_shape(base)?;
+    let mut parts = RegionParts::new();
+    eval_makearray_regions(base, ctx, |bounds, _, value, covered| {
+        parts.push((bounds, value, covered));
+    })?;
+    Some(parts)
+}
+
+/// Reuse loop-independent region values within this evaluation. Keep the
+/// regions separate so gaps never require allocating the dense extent.
 fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
-    let mut parts = SmallVec::<[_; 4]>::new();
-    if makearray_shape(base).is_none()
-        || eval_makearray_regions(base, ctx, |bounds, _, value, covered| {
-            parts.push((bounds, value, covered));
-        })
-        .is_none()
-    {
-        latch_index_on_scalar(&index.args[0], index.args.len() - 1);
-        return Value::Scalar(f64::NAN);
+    let key = std::ptr::from_ref(base) as usize;
+    let cacheable = if !ctx.loop_binds.is_empty() && ctx.recur.is_none() && ctx.frames.is_empty() {
+        let entry = ctx.assemblies.entry(key).or_insert_with(|| Assembly {
+            _base: index.args[0].clone(),
+            names: super::compile::free_names(&index.args[0]),
+            parts: None,
+        });
+        ctx.loop_binds.keys().all(|n| !entry.names.contains(n))
+    } else {
+        false
+    };
+    let mut local = None;
+    if !cacheable || ctx.assemblies[&key].parts.is_none() {
+        let Some(parts) = makearray_parts(base, ctx) else {
+            latch_index_on_scalar(&index.args[0], index.args.len() - 1);
+            return Value::Scalar(f64::NAN);
+        };
+        if cacheable {
+            let owners = RegionOwners::new(&parts);
+            ctx.assemblies.get_mut(&key).unwrap().parts = Some((parts, owners));
+        } else {
+            local = Some(parts);
+        }
     }
     let (raw, scalar_indices) = eval_index_args(&index.args[1..], ctx);
-    if scalar_indices {
-        for (bounds, value, covered) in parts.into_iter().rev() {
-            if bounds
+    if !scalar_indices {
+        return Value::Scalar(0.0);
+    }
+    let (parts, winner) = match &local {
+        Some(parts) => {
+            let holds = |(bounds, _, _): &(RangeVec, _, _)| {
+                (bounds.iter().zip(&raw)).all(|(&(lo, hi), &x)| lo <= x && x <= hi)
+            };
+            (parts, parts.iter().rposition(holds))
+        }
+        None => {
+            let (parts, owners) = (ctx.assemblies[&key].parts.as_ref()).expect("stored above");
+            (parts, owners.at(&raw))
+        }
+    };
+    if let Some(i) = winner {
+        let (bounds, value, covered) = &parts[i];
+        if let Some(scalar) = value.as_scalar() {
+            return Value::Scalar(scalar);
+        }
+        if let Value::Array(a) = value {
+            let offsets: DimU = bounds
                 .iter()
                 .zip(&raw)
-                .all(|(&(lo, hi), &i)| lo <= i && i <= hi)
-            {
-                if let Some(scalar) = value.as_scalar() {
-                    return Value::Scalar(scalar);
-                }
-                if let Value::Array(a) = value {
-                    let offsets: DimU = bounds
-                        .iter()
-                        .zip(&raw)
-                        .zip(covered)
-                        .filter(|(_, axis)| *axis)
-                        .map(|((&(lo, _), &i), _)| (i - lo) as usize)
-                        .collect();
-                    return Value::Scalar(a[IxDyn(&offsets)]);
-                }
-            }
+                .zip(covered)
+                .filter(|(_, axis)| **axis)
+                .map(|((&(lo, _), &i), _)| (i - lo) as usize)
+                .collect();
+            return Value::Scalar(a[IxDyn(&offsets)]);
         }
     }
     Value::Scalar(0.0)
@@ -7172,6 +7264,124 @@ mod reference_cell_tests {
 mod makearray_extent_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_lifted_region_is_walked_once_across_output_cells() {
+        for n in [8, 128] {
+            let inputs = ArrMap::default();
+            let scope = StandaloneScope {
+                inputs: &inputs,
+                params: &[],
+                param_names: &[],
+                t: 0.0,
+                derived_extents: crate::faq::empty_derived_extents(),
+                const_arrays: ConstArrayScope::empty(),
+                ops: Instances::empty(),
+            };
+            let expr: Expr = serde_json::from_value(json!({
+                "op":"faq","args":[],"output_idx":["x"],"ranges":{"x":[1,n]},
+                "expr":{"op":"index","args":[
+                    {"op":"makearray","args":[],"regions":[[[1,n]]],"values":[
+                        {"op":"faq","args":[],"output_idx":["x"],"ranges":{"x":[1,n]},"expr":"x"}
+                    ]},"x"]}
+            }))
+            .unwrap();
+            let before = per_cell_cells();
+            let result = array(
+                scope
+                    .eval_walking(&expr, &mut CellWalks::default())
+                    .unwrap(),
+            );
+            assert_eq!(result[[n - 1]], n as f64);
+            assert!(per_cell_cells() - before <= 2 * n as u64);
+        }
+    }
+
+    /// Every element of a cached array is the last region's that holds it, and
+    /// finding the regions takes one table, written in work linear in the
+    /// array, however the regions divide it. No table spans a gap.
+    #[test]
+    fn a_cached_array_reads_the_last_region_that_holds_each_element() {
+        // Each region is `[lo, hi]` along `x`, over both of `c` unless given.
+        let widths = |n: i64, first: i64, width: &dyn Fn(i64) -> i64| {
+            let (mut lo, mut out) = (first, Vec::new());
+            while lo <= n {
+                out.push([lo, n.min(lo + width(lo) - 1)]);
+                lo += width(lo);
+            }
+            out
+        };
+        for n in [8i64, 512] {
+            let layouts = [
+                ("singletons", widths(n, 1, &|_| 1)),
+                ("pairs", widths(n, 1, &|_| 2)),
+                ("shifted pairs", widths(n, 2, &|_| 2)),
+                ("doubling widths", widths(n, 1, &|lo| lo)),
+                ("gaps", (1..=n / 4).map(|k| [4 * k - 1, 4 * k]).collect()),
+            ];
+            for (name, own) in layouts {
+                for background in [false, true] {
+                    let mut regions: Vec<[[i64; 2]; 2]> = Vec::new();
+                    if background {
+                        regions.push([[1, 2], [1, n]]);
+                    }
+                    regions.extend(own.iter().map(|&x| [[1, 2], x]));
+                    // One element, written over the others.
+                    regions.push([[2, 2], [n / 2, n / 2]]);
+                    let far = 1i64 << 40;
+                    regions.push([[1, 1], [far, far]]);
+                    let got = {
+                        let before = OWNER_WRITES.get();
+                        let got = gather(&regions, n + 2);
+                        let writes = OWNER_WRITES.get() - before;
+                        assert!(writes <= 5 * n as usize, "{name}, {n}: {writes} writes");
+                        got
+                    };
+                    for c in 1..=2 {
+                        for x in 1..=n + 2 {
+                            let holds = |r: &[[i64; 2]; 2]| {
+                                (r.iter().zip([c, x])).all(|(b, x)| b[0] <= x && x <= b[1])
+                            };
+                            let want = regions.iter().rposition(holds).map_or(0, |r| r + 1);
+                            assert_eq!(
+                                got[[c as usize - 1, x as usize - 1]],
+                                want as f64,
+                                "{name}, {n}, background {background}, ({c}, {x})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `makearray(regions, 1..)` read at every `(c, x)` of `2 × nx`.
+    fn gather(regions: &[[[i64; 2]; 2]], nx: i64) -> ArrayD<f64> {
+        let inputs = ArrMap::default();
+        let scope = StandaloneScope {
+            inputs: &inputs,
+            params: &[],
+            param_names: &[],
+            t: 0.0,
+            derived_extents: crate::faq::empty_derived_extents(),
+            const_arrays: ConstArrayScope::empty(),
+            ops: Instances::empty(),
+        };
+        let values: Vec<usize> = (1..=regions.len()).collect();
+        let expr: Expr = serde_json::from_value(json!({
+            "op": "faq", "args": [], "output_idx": ["c", "x"],
+            "ranges": {"c": [1, 2], "x": [1, nx]},
+            "expr": {"op": "index", "args": [
+                {"op": "makearray", "args": [], "regions": regions, "values": values},
+                "c", "x"]}
+        }))
+        .unwrap();
+        array(
+            scope
+                .eval_walking(&expr, &mut CellWalks::default())
+                .unwrap(),
+        )
+    }
 
     /// Assemble `makearray(regions, values)` with the interpreter.
     fn assemble(regions: serde_json::Value, values: serde_json::Value) -> Value {

@@ -291,8 +291,8 @@ end
             _om_twin_stencil_model(N), ics;
             compiler = :interpreter
         )
-        Jm = ForwardDiff.jacobian((du, u) -> fm(du, u, pm, 0.0), zero(um), um)
-        Ju = ForwardDiff.jacobian((du, u) -> fu(du, u, pu, 0.0), zero(uu), uu)
+        Jm = rhs_jacobian(fm, um, pm, 0.0)
+        Ju = rhs_jacobian(fu, uu, pu, 0.0)
         @test Jm == Ju
     end
 

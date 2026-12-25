@@ -554,12 +554,28 @@ _bare_subscripts(e::OpExpr) = String[
     a.name for a in @view(e.args[2:end]) if a isa VarExpr && !occursin('.', a.name)
 ]
 
-# The bare `index` subscripts in `e` that no loop symbol around them, within
-# `e`, binds. Computed once per distinct node.
-function _free_subscripts(e::OpExpr, memo = IdDict{OpExpr, Set{String}}())::Set{String}
+# Free subscript names, subtracting each intervening binder before merging
+# siblings. Only implicit makearray loops include compound and template subscripts.
+function _free_subscripts(e::OpExpr, implicit, templates, memo = IdDict{OpExpr, Set{String}}())::Set{String}
     return get!(memo, e) do
-        out = Set{String}(e.op == "index" ? _bare_subscripts(e) : String[])
-        foreach_child(c -> c isa OpExpr && union!(out, _free_subscripts(c, memo)), e)
+        names = String[]
+        if e.op == "index"
+            if implicit
+                for a in @view(e.args[2:end])
+                    _collect_index_names!(names, a)
+                end
+            else
+                append!(names, _bare_subscripts(e))
+            end
+        elseif implicit && templates !== nothing && _tpl_is_call(e) && e.bindings !== nothing
+            for (k, b) in e.bindings
+                _binding_is_subscript(templates, e.name, k) && _collect_index_names!(names, b)
+            end
+        end
+        out = Set(names)
+        foreach_child(e) do c
+            c isa OpExpr && union!(out, _free_subscripts(c, implicit, templates, memo))
+        end
         setdiff!(out, _bound_symbols(e))
     end
 end
@@ -592,7 +608,7 @@ A stencil lowered into a `makearray` writes its grid indices only as subscripts,
 so the `i` of `index(u, i)` in one value is the `i` of `index(u, i + 1)` in
 another. A name is bound because of WHERE it appears, never because it is short.
 """
-function _bound_index_symbols(op::OpExpr)::Vector{String}
+function _bound_index_symbols(op::OpExpr, templates = nothing)::Vector{String}
     syms = String[]
     if op.output_idx !== nothing
         for x in op.output_idx
@@ -617,7 +633,8 @@ function _bound_index_symbols(op::OpExpr)::Vector{String}
     if op.op == "index"
         append!(syms, _bare_subscripts(op))
     elseif op.op == "makearray"
-        append!(syms, _free_subscripts(op))
+        implicit = op.output_idx === nothing || isempty(op.output_idx)
+        append!(syms, _free_subscripts(op, implicit, templates))
     end
     if op.bindings !== nothing
         for k in keys(op.bindings)
@@ -625,6 +642,16 @@ function _bound_index_symbols(op::OpExpr)::Vector{String}
         end
     end
     return syms
+end
+
+# Whether template `name` reads its binding `k` only in a subscript.
+function _binding_is_subscript(templates, name, k)
+    return try
+        _tpl_binding_sentinel(k) in _tpl_index_reads(templates, name)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        false
+    end
 end
 
 # The in-scope names at one node of the reference walk: the caller's set plus
@@ -757,14 +784,8 @@ function _check_expression_references!(
                 end
                 # A binding the expansion reads only in a subscript: its names
                 # are index space there (`_bound_index_symbols`).
-                if sc !== nothing
-                    only_idx = try
-                        _tpl_binding_sentinel(k) in _tpl_index_reads(templates, expr.name)
-                    catch err
-                        err isa ExpressionTemplateError || rethrow()
-                        false
-                    end
-                    only_idx && (sc = _RefScope(sc.base, sc, _collect_index_names!(String[], b[k])))
+                if sc !== nothing && _binding_is_subscript(templates, expr.name, k)
+                    sc = _RefScope(sc.base, sc, _collect_index_names!(String[], b[k]))
                 end
                 _check_expression_references!(errors, file, b[k], path, anchor, sc, templates)
             end
@@ -774,7 +795,7 @@ function _check_expression_references!(
         # bound loop index in a descended child is not flagged as undefined.
         child_scope = scope
         if scope !== nothing
-            bound = _bound_index_symbols(expr)
+            bound = _bound_index_symbols(expr, templates)
             isempty(bound) || (child_scope = _RefScope(scope.base, scope, bound))
         end
 

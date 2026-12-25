@@ -90,9 +90,7 @@ function _stt_du(t)
     du = zero(u0); f!(du, u0, p, 0.0)
     return du
 end
-_stt_jac(t) = ForwardDiff.jacobian(
-    uu -> (d = similar(uu); fill!(d, 0); t[1](d, uu, t[3], 0.0); d), t[2]
-)
+_stt_jac(t) = rhs_jacobian(t[1], t[2], t[3], 0.0)
 
 # Structural introspection build (grid pin): the build report's kernel list
 # (the post-merge access kernels) and every count the build made.

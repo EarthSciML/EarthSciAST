@@ -39,6 +39,27 @@ _power_doc(rhs) = Dict(
     ),
 )
 
+# Per state, the largest difference between two builds' right-hand sides with
+# every state at one `x`, in units in the last place of `off`'s, over `x` from
+# 1e-30 to 1e30.
+function _worst_ulps(on, off)
+    u, du_on, du_off = copy(on.u0), similar(on.u0), similar(off.u0)
+    worst = zero(u)
+    x = 1.0e-30
+    while x < 1.0e30
+        fill!(u, x)
+        on.f!(du_on, u, on.p, 0.0)
+        off.f!(du_off, u, off.p, 0.0)
+        for i in eachindex(worst)
+            reference = du_off[i]
+            0 < reference < Inf || continue
+            worst[i] = max(worst[i], abs(du_on[i] - reference) / eps(reference))
+        end
+        x *= 1.0137
+    end
+    return worst
+end
+
 @testset "Conformance: power lowering (manifest-driven)" begin
     manifest = JSON.parsefile(_MANIFEST_PATH)
     @test manifest["category"] == "power_lowering"
@@ -114,26 +135,32 @@ _power_doc(rhs) = Dict(
         @test EA.validate(EA.load_string(JSON.json(lowered))).is_valid
     end
 
-    @testset "x^$(c): within the bound of the spec" for c in [k / 2 for k in -8:8 if k != 0]
-        doc = _power_doc(Dict("op" => "^", "args" => Any["x", c]))
+    # One document with a state per exponent, `D(x_n) = x_n^c`, so the sweep takes
+    # one build with the pass and one without.
+    @testset "x^c within the bound of the spec" begin
+        exponents = Dict("x$(n)" => c for (n, c) in enumerate(k / 2 for k in -8:8 if k != 0))
+        power(name, c) = Dict("op" => "^", "args" => Any[name, c])
+        for c in values(exponents)
+            @test last(lower_powers(_power_doc(power("x", c)))) == 1
+        end
+        doc = _power_doc(power("x1", exponents["x1"]))
+        doc["models"]["M"] = Dict(
+            "variables" => Dict(
+                n => Dict("type" => "unknown", "units" => "1", "default" => 1.0) for n in keys(exponents)
+            ),
+            "equations" => [
+                Dict("lhs" => Dict("op" => "D", "args" => [n], "wrt" => "t"), "rhs" => power(n, c))
+                    for (n, c) in exponents
+            ],
+        )
         on = esm_problem(doc, (0.0, 1.0))
         off = esm_problem(doc, (0.0, 1.0); passes = "power_lowering=off")
-        @test _record(on).fired == 1
-        bound = 2.0 + ceil(abs(c))
-        worst = 0.0
-        x = 1.0e-30
-        u, du_on, du_off = copy(on.u0), similar(on.u0), similar(off.u0)
-        while x < 1.0e30
-            u[1] = x
-            on.f!(du_on, u, on.p, 0.0)
-            off.f!(du_off, u, off.p, 0.0)
-            reference = du_off[1]
-            if 0 < reference < Inf
-                worst = max(worst, abs(du_on[1] - reference) / eps(reference))
-            end
-            x *= 1.0137
+        @test _record(on).fired == length(exponents)
+        @test on.var_map == off.var_map
+        worst = _worst_ulps(on, off)
+        @testset "x^$(c)" for (n, c) in exponents
+            @test worst[on.var_map["M.$(n)"]] <= 2.0 + ceil(abs(c))
         end
-        @test worst <= bound
     end
 end
 

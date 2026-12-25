@@ -58,6 +58,7 @@ from .classification import (
     walk,
 )
 from .error_handling import (
+    CONFLICTING_DERIVATIVE,
     DEFINITION_UNIT_MISMATCH,
     IC_SYSTEM_UNBALANCED,
     KEY_PRECISION_UNSPECIFIED,
@@ -363,6 +364,10 @@ def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationRe
         # 4. Event Consistency validation
         _validate_event_consistency(esm_file, structural_errors)
 
+        # A species a model equation and a reaction both determine
+        # (esm-libraries-spec §4.7.5).
+        _validate_conflicting_derivatives(esm_file, structural_errors)
+
         # 4a. Domain-unit mismatch on identity variable_map couplings (§4.7.6) —
         # the same defect flatten's `_check_variable_map_units` raises, decided
         # statically from this one document and mirrored into validate().
@@ -645,6 +650,33 @@ def _validate_content_presence(esm_file: EsmFile, structural_errors: list[Valida
                         "Import content from existing ESM files",
                     ],
                 },
+            )
+        )
+
+
+def _validate_conflicting_derivatives(
+    esm_file: EsmFile, structural_errors: list[ValidationError]
+) -> None:
+    """``conflicting_derivative`` (esm-libraries-spec §4.7.5, "Conflict
+    detection"), the check flatten makes. It spans two top-level blocks, so it is
+    reported at the document root. A document with a ``coupling_import`` is left
+    to flatten: the library may supply the exempting ``operator_compose``."""
+    from .esm_types import CouplingImport
+    from .flatten import conflicting_derivative_species
+
+    coupling = esm_file.coupling or []
+    if any(isinstance(entry, CouplingImport) for entry in coupling):
+        return
+    for name in conflicting_derivative_species(esm_file, coupling):
+        structural_errors.append(
+            ValidationError(
+                path="",
+                message=(
+                    f"Species '{name}' has both an explicit derivative equation and a "
+                    "reaction contribution"
+                ),
+                code=CONFLICTING_DERIVATIVE,
+                details={},
             )
         )
 

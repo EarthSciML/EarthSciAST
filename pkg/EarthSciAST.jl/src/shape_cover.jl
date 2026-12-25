@@ -55,7 +55,13 @@ struct _CoverFrame
 end
 _CoverFrame(params = Dict{String, _CoverParam}()) = _CoverFrame(params, Base.IdSet{Any}())
 
-# What of a frame decides the result of reading a body in it, by value.
+# What of a frame decides the result of reading a body in it, by value. With `p`
+# parameters and `c` distinct contributions in the document a body is read in at
+# most `c^p` frames, whatever the depth. An argument that covers contributes
+# `nothing`, so more than one frame takes arguments that do not cover, or that
+# name index sets; a document reaches the bound only by passing several of those
+# on in many orders, and is accepted if no value path reads them (a table that a
+# definition reads through `index`).
 function _cover_key(params::Dict{String, _CoverParam})
     sig(m) = m === nothing ? nothing : (m.declared, m.covered)
     return Set(Any[(k, sig(p.whole), sig(p.operand), p.set) for (k, p) in params])

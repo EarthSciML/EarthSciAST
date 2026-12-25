@@ -24,25 +24,31 @@ function collectStrings(v: unknown, out: Set<string>): void {
   else if (isObj(v)) for (const x of Object.values(v)) collectStrings(x, out)
 }
 
+/**
+ * The parameters of the match-less definition `def` that are no string anywhere
+ * in its `body` and no key of its `where`.
+ */
+export function unreadParams(def: object): string[] {
+  const { params, body, where } = def as { params?: unknown; body?: unknown; where?: unknown }
+  if (!Array.isArray(params) || 'match' in def) return []
+  const named = new Set<string>(isObj(where) ? Object.keys(where) : [])
+  collectStrings(body, named)
+  return params.filter((p): p is string => typeof p === 'string' && !named.has(p))
+}
+
 /** The findings of one `operators` block, whose pointer is `at`. */
 function blockSites(block: unknown, at: string, out: UnreadParamSite[]): void {
   if (!isObj(block)) return
   for (const [name, def] of Object.entries(block)) {
-    if (!isObj(def) || 'match' in def || def.reference_only === true) continue
-    const params = def.params
-    if (!Array.isArray(params)) continue
-    const named = new Set<string>()
-    collectStrings(def.body, named)
-    const where = isObj(def.where) ? def.where : {}
-    params.forEach((p, i) => {
-      if (typeof p !== 'string' || named.has(p) || Object.hasOwn(where, p)) return
+    if (!isObj(def) || def.reference_only === true) continue
+    for (const p of unreadParams(def)) {
       out.push({
-        path: `${at}/${pointerToken(name)}/params/${i}`,
+        path: `${at}/${pointerToken(name)}/params/${(def.params as unknown[]).indexOf(p)}`,
         message:
           `operator definition '${name}' never reads its parameter '${p}': every binding ` +
           `of it is dead; drop the parameter (esm-spec §9.6.1)`,
       })
-    })
+    }
   }
 }
 

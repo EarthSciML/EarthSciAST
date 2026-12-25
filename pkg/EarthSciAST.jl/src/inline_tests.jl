@@ -961,6 +961,9 @@ struct SimulateTestEngine
     # against it (`_prepare_tests_document`), or why that failed.
     prep::Union{PreparedRun, _EngineFailure}
     provider_cache::Union{Nothing, String}
+    # Called as `on_problem(test, prob)` with each problem the engine builds,
+    # before it is integrated or evaluated (`nothing`: no call).
+    on_problem::Any
 end
 
 # Per-test handle: the successful simulation plus the build-observability sink
@@ -1437,6 +1440,7 @@ function _engine_setup(
             p = _overrides_or_empty(scoped_p), u0 = scoped_u0,
             compiler = e.compiler, providers, metaparameters, base_path = e.resolved_base, strip
         )
+        e.on_problem === nothing || e.on_problem(t, prob)
         # The problem's prepared file carries any provider-discovered extents.
         eval_file = prob.build.seed === nothing || !has_data ?
             target : something(prob.build.seed.prep.file, target)
@@ -1628,7 +1632,7 @@ _opt_dict(o::InlineTestOptions, field::Symbol) =
 """
     run_inline_tests(inputs; model_name=nothing, alg=nothing, reltol=nothing,
                      abstol=nothing, base_dir=nothing, compiler=:native,
-                     options_for=nothing)
+                     options_for=nothing, on_problem=nothing)
         -> Vector{AssertionResult}
 
 Run every inline test (esm-spec §6.6, including the §6.6.5 field assertions) of
@@ -1674,6 +1678,10 @@ Keywords:
   (or the `EsmFile` when there is none); returns an [`InlineTestOptions`](@ref)
   whose non-`nothing` fields override the keywords for that document, or
   `nothing`.
+* `on_problem` — called as `on_problem(test, prob)` with the [`EsmProblem`](@ref)
+  built for each test, before it is integrated, so a caller can check the build
+  the assertions run on. It must not modify `prob`. An error it throws fails the
+  test's assertions as a build error would.
 
 A document that fails to load throws when `inputs` names a single document; in
 a batch (an iterable or a directory) it contributes one error row with
@@ -1688,7 +1696,8 @@ function run_inline_tests(
         abstol::Union{Float64, Nothing} = nothing,
         base_dir::Union{Nothing, AbstractString} = nothing,
         compiler::Symbol = :native,
-        options_for = nothing
+        options_for = nothing,
+        on_problem = nothing
     )
     documents = _expand_inputs(inputs)
     batch = !(
@@ -1720,7 +1729,7 @@ function run_inline_tests(
         )
         _run_document_tests!(
             results, file, document, o;
-            model_name, alg, reltol, abstol, base_dir, compiler
+            model_name, alg, reltol, abstol, base_dir, compiler, on_problem
         )
     end
     return results
@@ -1732,7 +1741,7 @@ end
 # `run_inline_tests`.
 function _run_document_tests!(
         results, file::EsmFile, document, o;
-        model_name, alg, reltol, abstol, base_dir, compiler
+        model_name, alg, reltol, abstol, base_dir, compiler, on_problem
     )
     d_model_name = _opt_or(o, :model_name, model_name)
     # Resolved BEFORE anything is picked or built for this document, because a
@@ -1792,7 +1801,7 @@ function _run_document_tests!(
             engine = SimulateTestEngine(
                 file, document, mname, resolved_base,
                 d_alg, d_reltol, d_abstol, seed_p, seed_u0,
-                d_compiler, prep, provider_cache
+                d_compiler, prep, provider_cache, on_problem
             )
             _run_test_frame!(
                 results, engine, source, kind, mname,

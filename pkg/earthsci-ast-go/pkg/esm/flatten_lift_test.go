@@ -65,8 +65,8 @@ func lift2D(t *testing.T, wrap func(Expression) Expression, shapes []liftShaped)
 	return rhs.Expr, nil
 }
 
-// liftOver is `makearray / <operand>`.
-func liftOver(operand Expression) func(Expression) Expression {
+// overOperand is `makearray / <operand>`.
+func overOperand(operand Expression) func(Expression) Expression {
 	return func(ma Expression) Expression {
 		return ExprNode{Op: "/", Args: []any{ma, operand}}
 	}
@@ -101,7 +101,7 @@ func liftErrorMessage(t *testing.T, err error) string {
 // A variable that already lives on the lift grid (here an air mass `m` the
 // merged right-hand side divides by) is read per cell inside the lifted body.
 func TestPointwiseLiftIndexesAShapedOperand(t *testing.T) {
-	body, err := lift2D(t, liftOver("m"), []liftShaped{{"m", []string{"x", "y"}}})
+	body, err := lift2D(t, overOperand("m"), []liftShaped{{"m", []string{"x", "y"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestPointwiseLiftIndexesAShapedOperand(t *testing.T) {
 // read at the loops of the index sets it declares and replicates along the
 // rest, rather than taking every loop positionally.
 func TestPointwiseLiftGathersALowerRankOperandByName(t *testing.T) {
-	body, err := lift2D(t, liftOver("p"), []liftShaped{{"p", []string{"y"}}})
+	body, err := lift2D(t, overOperand("p"), []liftShaped{{"p", []string{"y"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestPointwiseLiftGathersALowerRankOperandByName(t *testing.T) {
 
 // A permuted shape transposes: `[y, x]` is read at `(j, i)`, not `(i, j)`.
 func TestPointwiseLiftGathersAPermutedOperandByName(t *testing.T) {
-	body, err := lift2D(t, liftOver("m"), []liftShaped{{"m", []string{"y", "x"}}})
+	body, err := lift2D(t, overOperand("m"), []liftShaped{{"m", []string{"y", "x"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestPointwiseLiftGathersAPermutedOperandByName(t *testing.T) {
 // wrong cell.
 func TestPointwiseLiftRefusesAnOperandOnAForeignIndexSet(t *testing.T) {
 	for _, shape := range [][]string{{"x", "z"}, {"z"}} {
-		_, err := lift2D(t, liftOver("f"), []liftShaped{{"f", shape}})
+		_, err := lift2D(t, overOperand("f"), []liftShaped{{"f", shape}})
 		msg := liftErrorMessage(t, err)
 		if !strings.Contains(msg, `"f"`) || !strings.Contains(msg, `index set "z"`) {
 			t.Fatalf("shape %v: message %q", shape, msg)
@@ -145,7 +145,7 @@ func TestPointwiseLiftRefusesAnOperandOnAForeignIndexSet(t *testing.T) {
 // refuses instead of gathering one cell into it.
 func TestPointwiseLiftRefusesAnOperandOfAWholeArrayOp(t *testing.T) {
 	reshaped := ExprNode{Op: "reshape", Args: []any{"m"}, Shape: []any{6}}
-	_, err := lift2D(t, liftOver(reshaped), []liftShaped{{"m", []string{"x", "y"}}})
+	_, err := lift2D(t, overOperand(reshaped), []liftShaped{{"m", []string{"x", "y"}}})
 	msg := liftErrorMessage(t, err)
 	if !strings.Contains(msg, `"m"`) || !strings.Contains(msg, `"reshape"`) {
 		t.Fatalf("message %q", msg)

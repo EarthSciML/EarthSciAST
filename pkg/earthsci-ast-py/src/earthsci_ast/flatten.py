@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import chain
@@ -70,6 +70,7 @@ from .esm_types import (
 )
 from .expr_walk import (
     any_child,
+    fresh_loops,
     index_arg_loop,
     iter_children,
     iter_free_names,
@@ -1780,6 +1781,28 @@ def _namespace_lhs(lhs: Expr, rhs: Expr, namespace: Callable[..., Expr]) -> Expr
     )
 
 
+#: The coordinate names an initialization equation may read undeclared
+#: (esm-spec §4.9.1 clause (iii)).
+_CONVENTIONAL_COORDINATES = frozenset({"x", "y", "z", "lon", "lat", "lev"})
+
+
+def _document_coordinates(esm_file: EsmFile) -> frozenset[str]:
+    """The coordinate names in scope in every equation of the document
+    (esm-spec §4.9.1): (i) each key of ``index_sets`` and (ii) each axis an
+    expression node names."""
+    names = set(esm_file.index_sets or {})
+    components: list[Any] = [*esm_file.models.values(), *esm_file.reaction_systems.values()]
+    while components:
+        component = components.pop()
+        components.extend(component.subsystems.values())
+        # A model's equations, or a reaction system's constraints.
+        for eq in getattr(component, "equations", None) or getattr(
+            component, "constraint_equations", ()
+        ):
+            names.update(_spatial_dims_in_expr(eq.lhs), _spatial_dims_in_expr(eq.rhs))
+    return frozenset(names)
+
+
 def _namespace_equations(
     equations: list,
     component: _ComponentSystem,
@@ -1787,6 +1810,7 @@ def _namespace_equations(
     leave_alone: set[str],
     subsystem_keys: set[str] | None = None,
     locals_: set[str] | None = None,
+    coordinates: frozenset[str] = frozenset(),
 ) -> None:
     """Namespace both sides of each equation and append it to ``component``.
 
@@ -1794,16 +1818,27 @@ def _namespace_equations(
     repeat the "namespace lhs, namespace rhs, append a FlattenedEquation tagged
     with the system prefix" wire verbatim. ``prefix`` is the full dotted path, so
     it is both the slot owner and the one origin of the equation's contribution.
+
+    A coordinate stays as written (esm-spec §4.9.1): a name of ``coordinates``,
+    or in an initialization equation a conventional one, that the component
+    does not declare.
     """
-    namespace = partial(
-        _namespace_expr,
-        prefix=prefix,
-        leave_alone=leave_alone,
-        subsystem_keys=subsystem_keys,
-        locals_=locals_,
-    )
+    declared = locals_ or set()
+    ordinary = leave_alone | (coordinates - declared)
+    initialization = ordinary | (_CONVENTIONAL_COORDINATES - declared)
     for eq in equations:
-        rhs = namespace(eq.rhs)
+        namespace = partial(
+            _namespace_expr,
+            prefix=prefix,
+            leave_alone=initialization if is_initial_condition(eq) else ordinary,
+            subsystem_keys=subsystem_keys,
+            locals_=locals_,
+        )
+        # An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
+        # right-hand side too (esm-spec §6.3.1).
+        frame = eq.lhs if isinstance(eq.lhs, ExprNode) and is_aggregate_op(eq.lhs.op) else None
+        symbols = [*(frame.output_idx or ()), *(frame.ranges or ())] if frame else ()
+        rhs = namespace(eq.rhs, bound=frozenset(s for s in symbols if isinstance(s, str)))
         component.equations.append(
             FlattenedEquation(
                 lhs=_namespace_lhs(eq.lhs, eq.rhs, namespace),
@@ -1863,7 +1898,7 @@ def _data_source_fields(
 def _frame_symbol_occurs_free(expr: Expr, syms: set[str]) -> bool:
     """Does any of ``syms`` occur as a bare reference not rebound by an aggregate?
 
-    The discriminator for :func:`_normalize_indexed_observed_lhs`: a right-hand
+    The discriminator for :func:`normalize_indexed_definitions`: a right-hand
     side that mentions the LHS frame's own index symbols is a PER-CELL body and
     needs the frame wrapped around it; one that does not (a literal, a whole-array
     expression, or an aggregate that binds those symbols itself) is already the
@@ -1883,29 +1918,23 @@ def _frame_symbol_occurs_free(expr: Expr, syms: set[str]) -> bool:
     return any(_frame_symbol_occurs_free(child, inner) for child in iter_children(expr))
 
 
-def _normalized_indexed_definition(
-    eq: Equation, model: Model, states: set[str], index_sets: dict[str, Any] | None = None
-) -> Equation | None:
-    """The bare-LHS rewrite of one indexed array-observed definition, or None.
+def _indexed_definition_frame(
+    lhs: Expr, variables: Mapping[str, Any], states: Container[str]
+) -> tuple[str, list[str]] | None:
+    """``(y, frame)`` when ``lhs`` is the shell ``faq{k}(y[k])`` that defines the
+    whole array ``y`` (esm-spec §6.3.1), else None.
 
     Recognition is deliberately narrow: the shell must carry no
     ``filter`` / ``join`` / ``key`` / ``distinct``; its ``output_idx`` must be
     non-empty (a scalar reduction is no frame); its ``ranges`` must bind exactly
     those symbols; the gather must be the IDENTITY on the frame; and the
-    addressed variable must be a declared ``unknown`` of this model that is not
-    an ODE state and whose declared ``shape`` has the frame's rank. Anything else
-    returns None and the equation is passed through untouched.
+    addressed variable must be one of ``variables`` that is not in ``states``
+    and whose declared ``shape`` has the frame's rank.
 
-    Only the ``aggregate`` shell is rewritten here. The bare ``index(V, i)``
-    spelling §6.3.1's worked example uses is run after flattening instead, by
-    :func:`earthsci_ast.simulation_array._bare_index_definition_rhs`: this is a
-    rewrite of the flattened ``equations`` list that no other binding performs,
-    and the shared flatten corpus compares that list's rendering across all
-    five, where ``edge_enumeration_area_eff`` pins a bare-index definition LHS.
-    Which BUCKET a definition lands in is read from the §6.3.1 classification in
-    :func:`_collect_model`, which sees through both spellings.
+    Only the ``faq`` shell is recognized. The bare ``index(V, i)`` spelling
+    §6.3.1's worked example uses is run by
+    :func:`earthsci_ast.simulation_array._bare_index_definition_rhs`.
     """
-    lhs = eq.lhs
     if not (isinstance(lhs, ExprNode) and is_aggregate_op(lhs.op)):
         return None
     if any(getattr(lhs, f, None) is not None for f in ("filter", "join", "key")):
@@ -1913,9 +1942,7 @@ def _normalized_indexed_definition(
     # ``distinct`` is a BOOLEAN whose absence MEANS false ("Absent => false
     # (ordinary array-producing reduction), exactly as today" -- esm-schema
     # ExpressionNode.distinct), so only a TRUE one is the set-semantics shell
-    # that computes rather than addresses. Testing PRESENCE instead declined
-    # ``"distinct": false``, a spelling of the very same node, and the observed
-    # then silently answered 0.0 from its never-written state slot. Julia's
+    # that computes rather than addresses. Julia's
     # ``_rewrite_indexed_observed_lhs`` tests ``distinct !== true``.
     if getattr(lhs, "distinct", None):
         return None
@@ -1931,60 +1958,65 @@ def _normalized_indexed_definition(
     head = body.args[0]
     if not isinstance(head, str) or list(body.args[1:]) != frame:
         return None
-    var = model.variables.get(head)
-    if var is None or var.type != "unknown" or head in states:
+    var = variables.get(head)
+    if var is None or head in states or len(var.shape or []) != len(frame):
         return None
-    if len(var.shape or []) != len(frame):
-        return None
-    mismatch = indexed_observed_extent_mismatch(head, var.shape, lhs, index_sets)
-    if mismatch is not None:
-        raise FlattenError(mismatch)
-    rhs = eq.rhs
-    if _frame_symbol_occurs_free(rhs, set(frame)):
-        # A per-cell body: wrap it in the LHS's own frame, so the definition
-        # denotes the whole array exactly as the bare spelling would.
-        rhs = replace(lhs, args=[], expr=rhs)
-    return replace(eq, lhs=head, rhs=rhs)
+    return head, frame
 
 
-def _normalize_indexed_observed_lhs(
-    model: Model, index_sets: dict[str, Any] | None = None
-) -> list[Equation]:
-    """Rewrite the INDEXED spelling of an array-observed definition to the bare one.
+def _refuse_indexed_extent_mismatch(model: Model, index_sets: dict[str, Any] | None) -> None:
+    """``array_shape_mismatch`` for an indexed definition whose frame does not
+    range over its array's declared extents (esm-spec §6.3.1)."""
+    states = set(ode_states(model))
+    unknowns = {n: v for n, v in model.variables.items() if v.type == "unknown"}
+    for eq in model.equations:
+        found = _indexed_definition_frame(eq.lhs, unknowns, states)
+        if found is None:
+            continue
+        shape = unknowns[found[0]].shape
+        mismatch = indexed_observed_extent_mismatch(found[0], shape, eq.lhs, index_sets)
+        if mismatch is not None:
+            raise FlattenError(mismatch)
+
+
+def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
+    """``flat`` with each INDEXED array definition rewritten to the bare one.
 
     esm-spec §6.3.1 admits two LHS spellings for the equation that DEFINES an
-    unknown — bare (``y ~ f(…)``) and indexed (``y[i] ~ f(…)``, "which defines the
-    whole array ``y``") — and reads the defining form through the LHS's BASE NAME:
-    "an arrayed definition is observed exactly as its scalar counterpart is".
-    Neither spelling is restricted by rank.
-
-    This binding classified by the LHS's SYNTAX instead, through
-    :func:`~earthsci_ast.classification.inlined_unknowns` — the strict
-    ``y ~ f(…)`` set §6.3.1 sanctions for *inlining specifically*, used here as if
-    it were the classification, which §6.3.1 says it is not ("does not narrow the
-    partition"). An array-shaped observed written the indexed way therefore landed
-    in ``state_vars``, where nothing ever wrote it, and three things went wrong at
-    once (issue #232's Python half): asserting the observed itself returned 0.0
-    from its never-written state slot; a per-cell RHS matched no driver case and
-    was dropped with the ``unrecognized algebraic equation`` warning, freezing the
-    state it constrained; and a bare whole-array reader (``D(u) ~ w``) read that
-    same zero slot, because the array build's algebraic elimination substitutes
-    only INDEXED reads.
-
-    Normalizing the spelling once, upstream of classification and of every
-    downstream consumer, fixes all three at their single cause and leaves exactly
-    one LHS form in the flattened system — upstream normalization, not runner
-    dispatch (``AGENTS.md``). Returns ``model.equations`` BY IDENTITY when nothing
-    matches.
+    unknown — bare (``y ~ f(…)``) and indexed (``y[k] ~ f(…)``, "which defines the
+    whole array ``y``") — and the flattened system keeps the one the document
+    wrote. This binding's array build runs the bare one only: its algebraic
+    elimination substitutes indexed reads, and a per-cell right-hand side under
+    an indexed left-hand side matches no driver case. The build rewrites the
+    spelling once, before any of its passes look, so both spellings give one
+    answer (issue #232). Returns ``flat`` itself when nothing matches.
     """
-    states = set(ode_states(model))
-    out: list[Equation] = []
+    unknowns = {**flat.state_variables, **flat.observed_variables}
+    states = _integrated_state_names(flat)
+    equations: list[FlattenedEquation] = []
     changed = False
-    for eq in model.equations:
-        rewritten = _normalized_indexed_definition(eq, model, states, index_sets)
-        out.append(eq if rewritten is None else rewritten)
-        changed = changed or rewritten is not None
-    return out if changed else model.equations
+    for eq in flat.equations:
+        found = _indexed_definition_frame(eq.lhs, unknowns, states)
+        if found is not None:
+            head, frame = found
+            shell = eq.lhs
+
+            # A per-cell body takes the LHS's own frame, so the definition
+            # denotes the whole array exactly as the bare spelling would.
+            def whole(rhs: Expr, shell=shell, frame=frame) -> Expr:
+                if not _frame_symbol_occurs_free(rhs, set(frame)):
+                    return rhs
+                return replace(shell, args=[], expr=rhs)
+
+            eq = replace(
+                eq,
+                lhs=head,
+                rhs=whole(eq.rhs),
+                contributions=[Contribution(whole(eq.rhs), _union_origins(eq.contributions))],
+            )
+            changed = True
+        equations.append(eq)
+    return replace(flat, equations=equations) if changed else flat
 
 
 def _collect_model(
@@ -1993,28 +2025,20 @@ def _collect_model(
     prefix: str | None = None,
     data_sources: dict[str, DataSource] | None = None,
     index_sets: dict[str, Any] | None = None,
+    coordinates: frozenset[str] = frozenset(),
 ) -> _ComponentSystem:
     """Collect a Model (recursively, including subsystems) into a _ComponentSystem."""
     full_prefix = prefix or name
     component = _ComponentSystem(name=full_prefix)
 
-    # The two §6.3.1 sets the buckets below need, read from the model AS WRITTEN.
-    # They are read BEFORE the normalization on the next lines, because that
-    # rewrite erases the very distinction they draw: `observed` is every unknown
-    # an equation defines at either spelling, and `inlined_unknowns` is the
-    # narrower strict `y ~ f(…)` set §6.3.1 sanctions for INLINING specifically,
-    # so their difference is exactly the arrayed observeds that materialize into
-    # a buffer instead of being substituted away.
+    # The two §6.3.1 sets the buckets below need.
+    # `observed` is every unknown an equation defines at either spelling, and
+    # `inlined_unknowns` is the narrower strict `y ~ f(…)` set §6.3.1 sanctions
+    # for INLINING specifically, so their difference is exactly the arrayed
+    # observeds that materialize into a buffer instead of being substituted away.
     observed = set(observed_unknowns(model))
     materialized = observed - set(inlined_unknowns(model))
-
-    # esm-spec §6.3.1 admits BOTH LHS spellings for the equation that defines an
-    # unknown, and reads the defining form through the LHS's base name. Normalize
-    # the `aggregate{k}(y[k]) ~ …` shell to the bare one, so downstream consumers
-    # see one form (issue #232's Python half).
-    equations = _normalize_indexed_observed_lhs(model, index_sets)
-    if equations is not model.equations:
-        model = replace(model, equations=equations)
+    _refuse_indexed_extent_mismatch(model, index_sets)
 
     # The namespacing scope, hoisted ABOVE the variable loop because a
     # parameter's `update` expressions are namespaced inside it (they are
@@ -2059,7 +2083,7 @@ def _collect_model(
             default=var.default,
             description=var.description,
             source_system=full_prefix,
-            shape=list(var.shape) if var.shape else None,
+            shape=list(var.shape) if var.shape is not None else None,
             # A parameter's `update` rules carry EXPRESSIONS — the `when`
             # trigger and the value `expression` — whose free names are
             # ordinary references in this component's scope, so they namespace
@@ -2107,6 +2131,7 @@ def _collect_model(
         leave_alone,
         subsystem_keys=sub_keys,
         locals_=locals_,
+        coordinates=coordinates,
     )
 
     # A deprecated `initialization_equations` block on a model built in code
@@ -2137,6 +2162,7 @@ def _collect_model(
             leave_alone,
             subsystem_keys=sub_keys,
             locals_=locals_,
+            coordinates=coordinates,
         )
 
     # Data-fed parameters (esm-spec §8.5): the simulator executes each source at
@@ -2146,7 +2172,9 @@ def _collect_model(
 
     for sub_name, sub_model in model.subsystems.items():
         sub_prefix = f"{full_prefix}.{sub_name}"
-        sub_component = _collect_model(sub_name, sub_model, sub_prefix, data_sources, index_sets)
+        sub_component = _collect_model(
+            sub_name, sub_model, sub_prefix, data_sources, index_sets, coordinates
+        )
         component.merge(sub_component)
 
     return component
@@ -2157,6 +2185,7 @@ def _collect_reaction_system(
     rs: ReactionSystem,
     prefix: str | None = None,
     data_sources: dict[str, DataSource] | None = None,
+    coordinates: frozenset[str] = frozenset(),
 ) -> _ComponentSystem:
     """Collect a ReactionSystem (lowered through derive_odes) into a _ComponentSystem.
 
@@ -2244,16 +2273,28 @@ def _collect_reaction_system(
 
     if derived is not None:
         _namespace_equations(
-            derived.equations, component, full_prefix, leave_alone, locals_=rs_locals
+            derived.equations,
+            component,
+            full_prefix,
+            leave_alone,
+            locals_=rs_locals,
+            coordinates=coordinates,
         )
 
     _namespace_equations(
-        rs.constraint_equations, component, full_prefix, leave_alone, locals_=rs_locals
+        rs.constraint_equations,
+        component,
+        full_prefix,
+        leave_alone,
+        locals_=rs_locals,
+        coordinates=coordinates,
     )
 
     for sub_name, sub_rs in rs.subsystems.items():
         sub_prefix = f"{full_prefix}.{sub_name}"
-        sub_component = _collect_reaction_system(sub_name, sub_rs, sub_prefix, data_sources)
+        sub_component = _collect_reaction_system(
+            sub_name, sub_rs, sub_prefix, data_sources, coordinates
+        )
         component.merge(sub_component)
 
     return component
@@ -3463,7 +3504,7 @@ def _apply_variable_map_expression(
         units=removed.units if removed else None,
         description=removed.description if removed else None,
         source_system=removed.source_system if removed else target_comp.name,
-        shape=list(removed.shape) if removed and removed.shape else None,
+        shape=list(removed.shape) if removed and removed.shape is not None else None,
         lb=removed.lb if removed else None,
         ub=removed.ub if removed else None,
     )
@@ -3515,13 +3556,20 @@ def _collect_components(
     # data-fed parameter's `update.source` resolves and its cadence follows the
     # SOURCE's `temporal` block.
     doc_data_sources = getattr(esm_file, "data_sources", None) or {}
+    coordinates = _document_coordinates(esm_file)
     for name, model in esm_file.models.items():
         components[name] = _collect_model(
-            name, model, data_sources=doc_data_sources, index_sets=esm_file.index_sets
+            name,
+            model,
+            data_sources=doc_data_sources,
+            index_sets=esm_file.index_sets,
+            coordinates=coordinates,
         )
         source_systems.append(name)
     for name, rs in esm_file.reaction_systems.items():
-        components[name] = _collect_reaction_system(name, rs, data_sources=doc_data_sources)
+        components[name] = _collect_reaction_system(
+            name, rs, data_sources=doc_data_sources, coordinates=coordinates
+        )
         source_systems.append(name)
     return components, source_systems
 
@@ -4200,6 +4248,45 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
     return flat
 
 
+def conflicting_derivative_species(
+    esm_file: EsmFile, coupling_entries: Iterable[CouplingEntry]
+) -> list[str]:
+    """The species, sorted by qualified name, that an explicit ``D(X)`` equation
+    of a model and a reaction both determine (esm-libraries-spec §4.7.5,
+    "Conflict detection"). A species is exempt when one ``operator_compose``
+    entry names both the top-level component that holds the equation and the
+    species' top-level reaction system: that entry sums the two right-hand sides.
+    """
+    explicit: set[tuple[str, str]] = set()
+    reacting: set[str] = set()
+
+    def walk(component: Any, prefix: str, top: str) -> None:
+        if isinstance(component, Model):
+            for eq in component.equations:
+                name = _d_target(eq.lhs)
+                if name is not None:
+                    explicit.add((name if "." in name else f"{prefix}.{name}", top))
+        elif isinstance(component, ReactionSystem):
+            for reaction in component.reactions:
+                reacting.update(f"{prefix}.{s}" for s in (*reaction.reactants, *reaction.products))
+        else:
+            return  # an unresolved mount
+        for key, child in component.subsystems.items():
+            walk(child, f"{prefix}.{key}", top)
+
+    for name, component in (*esm_file.models.items(), *esm_file.reaction_systems.items()):
+        walk(component, name, name)
+    composed = [set(e.systems) for e in coupling_entries if isinstance(e, OperatorComposeCoupling)]
+    return sorted(
+        {
+            species
+            for species, top in explicit
+            if species in reacting
+            and not any({top, _top_component(species)} <= systems for systems in composed)
+        }
+    )
+
+
 def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedSystem:
     """:func:`flatten` without the closing balance count, for ``esm_problem``,
     which runs its more specific refusals first and counts afterwards."""
@@ -4235,6 +4322,12 @@ def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedS
     # two variables with declared, non-empty, different units (spec §4.7.6). Runs
     # over the expanded coupling list so imported edges are checked too.
     _check_variable_map_units(esm_file, coupling_entries)
+    conflicting = conflicting_derivative_species(esm_file, coupling_entries)
+    if conflicting:
+        raise ConflictingDerivativeError(
+            "species with both an explicit derivative equation and a reaction contribution: "
+            f"{', '.join(conflicting)} (esm-libraries-spec §4.7.5)"
+        )
 
     # Step 0c: every `translate` endpoint names a declared variable (esm-spec
     # §10.2), imported edges included.
@@ -4293,6 +4386,10 @@ def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedS
     # (esm-spec §4.8.3, issue #409). See `_normalize_angle_arguments`.
     _normalize_angle_arguments(flat)
 
+    # Step 9: write the elementwise lift (esm-spec §9.6.11) into the equations.
+    from .elementwise_lift import write_elementwise_lift
+
+    write_elementwise_lift(flat)
     return flat
 
 
@@ -5224,25 +5321,6 @@ class _LiftShapes:
         return out
 
 
-def _fresh_lift_loops(exprs: list[Expr], n: int) -> list[str]:
-    """``_p0 … _p{n-1}``, with the prefix lengthened by ``_`` until no name in
-    ``exprs`` uses one of them."""
-    used: set[str] = set()
-    for e in exprs:
-        for node in walk(e):
-            if isinstance(node, str):
-                used.add(node)
-            elif isinstance(node, ExprNode):
-                used.update((node.ranges or {}).keys())
-                used.update(s for s in (node.output_idx or []) if isinstance(s, str))
-    prefix = "_p"
-    while True:
-        loops = [f"{prefix}{d}" for d in range(n)]
-        if not used.intersection(loops):
-            return loops
-        prefix = "_" + prefix
-
-
 @dataclass
 class _LiftPlan:
     """How one lifted state's equation is rewritten: the index set of each grid
@@ -5474,7 +5552,7 @@ def _apply_pointwise_lift(flat: FlattenedSystem, coupling: list[CouplingEntry]) 
         plan = plans[target]
         loops = plan.loops
         if loops is None:
-            loops = _fresh_lift_loops([eq.lhs, eq.rhs], len(plan.axes))
+            loops = fresh_loops([eq.lhs, eq.rhs], len(plan.axes))
         rank = len(plan.axes)
         ranges: dict[str, Any] = {loops[d]: {"from": plan.axes[d]} for d in range(rank)}
         output_idx: list[Any] = list(loops)
