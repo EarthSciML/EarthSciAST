@@ -477,12 +477,12 @@ class DemandWalk:
         elif isinstance(node, ScatterFold):
             whole[0] = _GROUPS
         elif isinstance(node, Sweep) and node.result == 0:
-            whole = dict.fromkeys(_axes_in_order(node.body), _RECURRENCE)
+            whole = dict.fromkeys(axes_in_order(node.body), _RECURRENCE)
         elif isinstance(node, WriteBlock):
             written = frame.shape_of(node.value)
             whole = {k: _RECURRENCE for k, n in enumerate(shape) if written[k] != n}
         elif isinstance(node, Reshape):
-            for inner, outer in _axis_groups(frame.shape_of(node.x), shape):
+            for inner, outer in axis_groups(frame.shape_of(node.x), shape):
                 if len(inner) > 1 or len(outer) > 1:
                     whole.update(dict.fromkeys(outer, "a change of shape"))
         return _with_whole(demand, whole, shape)
@@ -621,7 +621,7 @@ class DemandWalk:
             return [], demand
         inner = Frame(node.body, frame)
         shape = frame.shape_of(node.initial[0])
-        ordered = _axes_in_order(node.body)
+        ordered = axes_in_order(node.body)
         while True:
             free = [span for axis, span in enumerate(demand.spans) if axis not in ordered]
             scalar = demand.over(())
@@ -698,7 +698,7 @@ def _table_reaches(table: np.ndarray, extent: int, demand: Demand) -> list[Reach
 # --------------------------------------------------------------------------- #
 
 
-def _axes_in_order(body: Block) -> frozenset[int]:
+def axes_in_order(body: Block) -> frozenset[int]:
     """The axes of the array a loop computes that it computes in order: a pass
     writes one position along each, and every position along the others."""
     frame = Frame(body)
@@ -715,7 +715,7 @@ def _axes_in_order(body: Block) -> frozenset[int]:
     return frozenset(axes)
 
 
-def _axis_groups(inner: Shape, outer: Shape) -> Iterator[tuple[list[int], list[int]]]:
+def axis_groups(inner: Shape, outer: Shape) -> Iterator[tuple[list[int], list[int]]]:
     """The smallest groups of axes of two shapes that hold the same elements. An
     axis of extent 1 is in none."""
     if 0 in inner:
@@ -735,7 +735,7 @@ def _axis_groups(inner: Shape, outer: Shape) -> Iterator[tuple[list[int], list[i
 def _reshaped(inner: Shape, outer: Shape, spans: Sequence[Span]) -> list[Span]:
     """The spans of an array of shape ``inner`` that hold those of ``outer``."""
     found = [Span(0, extent) for extent in inner]
-    for a, b in _axis_groups(inner, outer):
+    for a, b in axis_groups(inner, outer):
         if len(a) == len(b) == 1:
             found[a[0]] = spans[b[0]]
         else:
@@ -760,7 +760,7 @@ def pieces_of(frame: Frame, node: Pieced, demand: Demand) -> Iterator[tuple[Box,
     """The pieces of an array that lie in ``demand``, in order: the box each fills
     there, its value, and what is needed of it. A later piece overwrites an
     earlier one, and what it hides is not needed."""
-    pieces = _pieces(frame, node)
+    pieces = boxed_pieces(frame, node)
     for k, (box, start, value) in enumerate(pieces):
         visible: Box | None = tuple(
             (max(low, span.start), min(high, span.stop))
@@ -783,7 +783,7 @@ def pieces_of(frame: Frame, node: Pieced, demand: Demand) -> Iterator[tuple[Box,
             yield filled, value, part.over(())
 
 
-def _pieces(frame: Frame, node: Pieced) -> list[tuple[Box, tuple[int, ...], ValueId]]:
+def boxed_pieces(frame: Frame, node: Pieced) -> list[tuple[Box, tuple[int, ...], ValueId]]:
     """The box each piece fills, the position its value starts at, and its value."""
     if isinstance(node, Assemble):
         return [(box, tuple(low for low, _ in box), value) for box, value in node.pieces]
