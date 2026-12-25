@@ -863,6 +863,10 @@ TEMPLATE_CALL_KEY = "__esm_template_call"
 #: (``ExprNode.template_dead_shapes``, esm-spec §9.6.11).
 TEMPLATE_DEAD_SHAPES_KEY = "__esm_template_dead_shapes"
 
+#: The private key on which a load marks an anonymous array that a binding puts
+#: into an expansion (``ExprNode.template_argument``, esm-spec §9.6.11).
+TEMPLATE_ARGUMENT_KEY = "__esm_template_argument"
+
 
 #: The private registry-entry key on which a materialized ``partial`` /
 #: ``integral`` rule keeps the fixed unit expression its stripped ``match``
@@ -1010,6 +1014,35 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
     return out
 
 
+def _mark_argument(binding: Any) -> Any:
+    """``binding`` with each anonymous array on its value path (itself, or an
+    operand of its elementwise operators) marked as an argument's."""
+    from .op_registry import resolve_alias, scalar_fn_names
+
+    elementwise = scalar_fn_names() | {"ifelse"}
+    memo: dict[int, Any] = {}
+
+    def walk(e: Any) -> Any:
+        if not _is_object(e):
+            return e
+        if id(e) not in memo:
+            memo[id(e)] = marked(e)
+        return memo[id(e)]
+
+    def marked(e: dict) -> Any:
+        op = e.get("op")
+        if op == "reshape" or (op == "const" and _is_array(e.get("value"))):
+            return {**e, TEMPLATE_ARGUMENT_KEY: True}
+        fn = e.get("fn") if op == "broadcast" and e.get("fn") else op
+        if not isinstance(fn, str) or not (fn in elementwise or resolve_alias(fn) in elementwise):
+            return e
+        args = [walk(a) for a in e.get("args") or []]
+        changed = any(new is not old for new, old in zip(args, e.get("args") or [], strict=True))
+        return {**e, "args": args} if changed else e
+
+    return walk(binding)
+
+
 @contextlib.contextmanager
 def marking_template_origins() -> Iterator[None]:
     """While active, :func:`expand_document` marks the root of each expansion
@@ -1075,6 +1108,8 @@ def _expand(
                 changed = False
                 for k, v in b.items():
                     rv = recurse(v)
+                    if mark:
+                        rv = _mark_argument(rv)
                     if rv is not v:
                         changed = True
                     nb[k] = rv

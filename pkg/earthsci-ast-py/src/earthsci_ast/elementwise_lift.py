@@ -39,6 +39,7 @@ from .esm_types import Expr, ExprNode
 from .expr_walk import fresh_loops
 from .flatten import Contribution, FlattenedEquation, FlattenedSystem, _union_origins
 from .op_registry import resolve_alias, scalar_fn_names
+from .shape_cover import positional_extents
 
 
 class ElementwiseLiftError(ValueError):
@@ -105,8 +106,10 @@ def _visit(
     operand if it is an array: every name inside one, but an array-valued
     ``faq`` only at depth 2, since at depth 1 the body may have written it
     itself, over an array it reads whole. ``on_anonymous(node)`` is called for
-    an anonymous array (a ``const`` array literal, a ``reshape`` result) in a
-    value position inside an application. An ``index`` base and every operand an
+    an anonymous array (a ``const`` array literal, a ``reshape`` result) that an
+    argument puts in a value position inside an application, and for one of the
+    body's own where only one value fits; elsewhere the body's own stands for
+    what it is, an operand placed by position. An ``index`` base and every operand an
     op consumes whole are array positions, not visited. Each node is visited
     once per ``(depth, bound)``: expansions share their subtrees, so a tree walk
     would be exponential in the template depth."""
@@ -142,7 +145,8 @@ def _visit(
                 if b is not None:
                     rec(b, inner, 2)
     elif op in ("const", "reshape"):
-        if depth and (op == "reshape" or isinstance(expr.value, list)):
+        anonymous = op == "reshape" or isinstance(expr.value, list)
+        if anonymous and (depth == 2 or (depth and expr.template_argument)):
             on_anonymous(expr)
     elif _is_elementwise(expr):
         for a in expr.args:
@@ -210,6 +214,20 @@ class _Cell:
     def _gather(self, array: Expr, shape: list[str], what: str) -> Expr:
         return ExprNode(op="index", args=[array, *self._loops_of(shape, what)])
 
+    def _gather_by_position(self, array: ExprNode, extents: list[int | None]) -> Expr:
+        """``array``, which names no axes, read at the cell by position: at its
+        one element on an axis of extent 1, and without a subscript for a trailing
+        axis it leaves out (esm-spec §4.3.4 rule 2)."""
+        if len(extents) > len(self.axes):
+            raise ElementwiseLiftError(
+                f"array_shape_mismatch: '{self.target}': an array of {len(extents)} axes is an "
+                f"operand of a result over {self.axes} (esm-spec §4.3.4)"
+            )
+        subscripts: list[Expr] = [
+            1 if n == 1 else loop for n, loop in zip(extents, self.loops, strict=False)
+        ]
+        return ExprNode(op="index", args=[array, *subscripts])
+
     def read(self, expr: Expr, bound: frozenset[str] = frozenset(), inside: bool = False) -> Expr:
         """``expr`` with every array :func:`_visit` reports gathered at the
         loops its index sets name. A subtree an expansion shares is rewritten
@@ -241,6 +259,9 @@ class _Cell:
         produced = _producer_axes(expr)
         if produced is not None:
             return self._gather(expr, produced, "a `faq` operand")
+        extents = positional_extents(expr)
+        if extents is not None:
+            return self._gather_by_position(expr, extents)
         if op == "index":
             if not inside:
                 return expr

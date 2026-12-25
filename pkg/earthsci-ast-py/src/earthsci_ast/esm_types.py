@@ -159,6 +159,17 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_template_dead_shapes"},
     )
 
+    # Load provenance, never on the wire: this ``const`` or ``reshape`` node came
+    # into an expansion as (part of) the binding of a parameter. Read there as a
+    # value it is refused, while an array the template's own body holds stands for
+    # what it is (esm-spec §9.6.11, "Anonymous arrays"). Not part of node equality.
+    template_argument: bool | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_template_argument"},
+    )
+
     # Provenance of a power whose exponent became literal during template expansion.
     substituted_exponent: bool | None = field(
         default=None,
@@ -258,6 +269,7 @@ _EXPR_WIRE_ORDER: tuple[str, ...] = (
     "template_origin",
     "template_call",
     "template_dead_shapes",
+    "template_argument",
     "substituted_exponent",
     "share_operands",
     "shared_operand",
