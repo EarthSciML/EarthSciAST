@@ -3529,6 +3529,8 @@ def observed_at_state(
     that name. ``name`` is matched flattened-first: exactly, then as a UNIQUE
     ``.<name>`` suffix.
     """
+    if not isinstance(build, _NumpyRhsBuild):
+        return build.observed_at(name, float(t), y)
 
     def _ctx() -> EvalContext:
         return EvalContext(
@@ -3665,6 +3667,8 @@ def _observed_trajectory(
     states: np.ndarray,
 ) -> tuple[list[str], np.ndarray]:
     """Sample scalar and declared-shaped observeds on the solution's time grid."""
+    if not isinstance(build, _NumpyRhsBuild):
+        return build.observed_trajectory(times, states)
     ordered = build.ordered_observed
     shaped = {
         name
@@ -3859,8 +3863,6 @@ def _simulate_with_numpy(
             # built it, which is exactly what naming a compiler is supposed to
             # stop.
             return _simulate_observeds_only(flat, build, tspan, saveat=saveat, callback=callback)
-        shapes = build.shapes
-        state_names = build.state_names
         y0 = build.y0
         rhs_function = build.rhs_function
 
@@ -3874,10 +3876,9 @@ def _simulate_with_numpy(
             dense_output=True,
         )
 
-        elem_names = _element_names(state_names, shapes)
         t_out, y_out = _densify_solution(sol, tspan, saveat=saveat)
 
-        out_vars = list(elem_names)
+        out_vars = list(build.elem_names)
         if build.ordered_observed and y_out.size:
             observed_names, observed_rows = _observed_trajectory(flat, build, t_out, y_out)
             if observed_names:

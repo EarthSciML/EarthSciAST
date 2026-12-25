@@ -104,7 +104,6 @@ from .simplification import simplify_flattened
 from .simulation_array import (
     BuildInspection,
     _differentiated_lhs_target,
-    _element_names,
     _fill_build_inspection,
     _NumpyRhsBuild,
     _resolve_index_set_shape,
@@ -1133,12 +1132,6 @@ def _esm_problem_under(
         engine = "scalar"
     else:
         engine = _segmenting_engine(flat, discrete_providers, merged, gated, loader_seam)
-        if policy.compiler == "jax" and engine != "array":
-            raise CompilerRefusedRuleError(
-                "jax",
-                "the time-varying inputs",
-                "a data source that is read again during a run cannot be lowered",
-            )
     static_cache: dict[str, Any] = {}
     segment_seed: Any = None
     build: _NumpyRhsBuild | None = None
@@ -1226,11 +1219,8 @@ def _esm_problem_under(
     # (u0, p, t0), and the output-time observed pass at t0. The const-geometry
     # hoist and the static observeds ran inside `_build_numpy_rhs` above, which
     # is where the census found six sevenths of this binding's per-cell landings.
-    # `jax` decides everything when it lowers, and runs its right-hand side once
-    # as it builds, so there is nothing left to exercise.
     if build is not None:
-        if policy.compiler != "jax":
-            exercise_every_evaluation(flat, build, t0)
+        exercise_every_evaluation(flat, build, t0)
     elif engine in ("loaders", "discrete_providers"):
         # esm-libraries-spec §2.5.10 lists "the per-segment seed" among the
         # evaluations the compiler covers. A segmented engine compiles nothing at
@@ -1671,7 +1661,12 @@ def exercise_every_evaluation(
     at ``(u0, p, t0)`` — one still waiting for a provider, say — has always been
     allowed to build here and fail at ``solve``. Turning those into build errors
     would be a different change, made by accident.
+
+    ``jax`` decides everything when it lowers, and runs its right-hand side once
+    as it builds, so it leaves nothing to exercise.
     """
+    if not isinstance(build, _NumpyRhsBuild):
+        return
     try:
         with phase_scope("rhs"):
             build.rhs_function(float(t0), build.y0)
@@ -2658,7 +2653,10 @@ def remake(
 
     A substitution the EsmProblem cannot honour without a rebuild RAISES, naming
     the parameter and the class that makes it un-substitutable, rather than
-    silently rebuilding or silently ignoring it.
+    silently rebuilding or silently ignoring it. Under ``compiler="jax"`` that
+    includes a parameter whose value shaped the compiled program (one that a join
+    key or a range reads, or that is an array); any other parameter is an argument
+    of the program, and substituting it compiles nothing.
     """
     # Resolve merged-away spellings before anything reads the keys, exactly as
     # `esm_problem` does at the build front door (issue #230): `prob.p` /
@@ -2707,44 +2705,60 @@ def remake(
     rebind = p is not None or u0 is not None or new_start
     build = prob.build
     scalar_build = prob.scalar_build
+    # The seed was built for the ORIGINAL p / u0 / tspan, so a remake that
+    # rebinds any of them must not start from it. Dropping it costs the new
+    # problem one segment-0 build at its first run, which is what an
+    # unseeded segmented problem has always paid.
+    segment_seed = None if rebind or tspan is not None else prob.segment_seed
     # The rebuild is the SAME compiler's: a remake that quietly changed strategy
     # would make `prob.compiler` describe the original build only.
     # A stripped Problem's rebuild strips what its construction stripped: the
     # implicit initialization system stays the caller's (API_SPEC §5.8).
     with use_policy(policy_for(prob)), phase_scope("construction"), _strip_taken(prob):
         if rebind and prob.engine == "array":
-            build = single_build(prob.compiler)(
+            ic_sampler = _ic_start_samples(
                 prob.flat,
-                new_p,
-                new_u0,
-                loader_arrays=prob.const_arrays,
-                static_cache=prob.static_cache,
-                sample_time=prob.sample_time,
-                build_only=True,
-                start_time=new_tspan[0],
-                const_array_boundaries=prob.const_array_boundaries,
-                ic_start_samples=_ic_start_samples(
-                    prob.flat,
-                    prob.providers,
-                    prob.const_arrays,
-                    {
-                        *prob.gated_provider_keys,
-                        *(
-                            str(k)
-                            for k, v in (prob.providers or {}).items()
-                            if _provider_is_discrete(v)
-                        ),
-                    },
-                    new_tspan[0],
-                    prob.sample_time,
-                ),
+                prob.providers,
+                prob.const_arrays,
+                {
+                    *prob.gated_provider_keys,
+                    *(
+                        str(k)
+                        for k, v in (prob.providers or {}).items()
+                        if _provider_is_discrete(v)
+                    ),
+                },
+                new_tspan[0],
+                prob.sample_time,
             )
-            if prob.compiler != "jax":
+            if prob.compiler == "jax":
+                build = prob.build.rebound(
+                    new_p, new_u0, start_time=new_tspan[0], ic_start_samples=ic_sampler
+                )
+            else:
+                build = single_build(prob.compiler)(
+                    prob.flat,
+                    new_p,
+                    new_u0,
+                    loader_arrays=prob.const_arrays,
+                    static_cache=prob.static_cache,
+                    sample_time=prob.sample_time,
+                    build_only=True,
+                    start_time=new_tspan[0],
+                    const_array_boundaries=prob.const_array_boundaries,
+                    ic_start_samples=ic_sampler,
+                )
                 exercise_every_evaluation(prob.flat, build, prob.sample_time)
         elif rebind and prob.engine == "scalar":
             scalar_build = _build_scalar_rhs(
                 prob.flat, new_p, new_u0, cse=prob.cse, t0=new_tspan[0]
             )
+        elif rebind and prob.compiler == "jax" and prob.segment_seed is not None:
+            # A new span has other boundaries, so its first segment is set up again,
+            # but a parameter that shaped the program is refused all the same.
+            seeded = prob.segment_seed.build.rebound(new_p, new_u0)
+            if tspan is None:
+                segment_seed = replace(prob.segment_seed, build=seeded)
 
     return EsmProblem(
         flat=prob.flat,
@@ -2754,11 +2768,7 @@ def remake(
         compiler=prob.compiler,
         compiler_report=prob.compiler_report,
         engine=prob.engine,
-        # The seed was built for the ORIGINAL p / u0 / tspan, so a remake that
-        # rebinds any of them must not start from it. Dropping it costs the new
-        # problem one segment-0 build at its first run, which is what an
-        # unseeded segmented problem has always paid.
-        segment_seed=None if rebind or tspan is not None else prob.segment_seed,
+        segment_seed=segment_seed,
         build=build,
         scalar_build=scalar_build,
         scalar_build_error=None if scalar_build is not None else prob.scalar_build_error,
@@ -3004,7 +3014,7 @@ def _rhs_of(prob: EsmProblem) -> tuple[Callable, np.ndarray, list[str]]:
     """The compiled ``(rhs, u0, element names)`` a EsmProblem steps."""
     if prob.engine == "array" and prob.build is not None:
         build = prob.build
-        return build.rhs_function, build.y0, _element_names(build.state_names, build.shapes)
+        return build.rhs_function, build.y0, list(build.elem_names)
     build_s = prob.scalar_build
     if build_s is None:
         # `bare assert` would vanish under -O; this is a real reachable state

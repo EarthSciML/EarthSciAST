@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .compiler import CompilerRefusedRuleError
+from .compiler import CompilerRefusedRuleError, active_policy
 from .errors import MissingDataError
 from .flatten import (
     FlattenedSystem,
@@ -26,12 +26,11 @@ from .flatten import (
     UnsupportedDimensionalityError,
 )
 from .simulation_array import (
-    _build_numpy_rhs,
     _densify_solution,
-    _element_names,
     _fill_build_inspection,
     _NumpyRhsBuild,
     _observed_trajectory,
+    single_build,
 )
 from .simulation_common import (
     DENSE_OUTPUT_MIN_POINTS,
@@ -298,6 +297,8 @@ class SegmentedSeed:
     segment's data rather than segment 0's: a second run re-seeds from the
     providers exactly as an unseeded one does, which is correct rather than
     cheap. The common shape — build once, run once — pays for segment 0 once.
+    A build that holds its own copy of the arrays (``compiler="jax"``) is not
+    changed by a run, so its seed is never consumed.
     """
 
     loader_arrays: dict[str, np.ndarray]
@@ -308,6 +309,12 @@ class SegmentedSeed:
     static_cache: dict[str, Any]
     t0: float
     consumed: bool = False
+
+
+def _build_segment(*args: Any, **kwargs: Any) -> Any:
+    """Build a segment's right-hand side with the compiler in force."""
+    policy = active_policy()
+    return single_build("native" if policy is None else policy.compiler)(*args, **kwargs)
 
 
 def _seed_first_segment(
@@ -342,7 +349,7 @@ def _seed_first_segment(
     if static_cache is None:
         static_cache = {}
     refresh_fn(t0)
-    build = _build_numpy_rhs(
+    build = _build_segment(
         flat,
         parameters,
         initial_conditions,
@@ -440,14 +447,18 @@ def _run_cadence_segmented_solve(
             # re-compiling it. Taken ONCE: the loop mutates the registry in
             # place as it crosses boundaries, so a later run re-seeds from the
             # providers like any unseeded one.
-            seed.consumed = True
             build = seed.build
+            seed.consumed = isinstance(build, _NumpyRhsBuild)
+        elif seg_idx and not isinstance(build, _NumpyRhsBuild):
+            # The forcing is an argument of the compiled right-hand side.
+            refresh_fn(t_current)
+            build = build.with_forcing({name: loader_arrays[name] for name in refreshable_inputs})
         else:
             # Refresh the discrete forcing to the hour covering this segment
             # start, then REBUILD the RHS so a const-hoisted regrid picks up the
             # slice.
             refresh_fn(t_current)
-            build = _build_numpy_rhs(
+            build = _build_segment(
                 flat,
                 parameters,
                 initial_conditions,
@@ -462,7 +473,7 @@ def _run_cadence_segmented_solve(
             )
         if seg_idx == 0:
             y_current = build.y0
-            elem_names = _element_names(build.state_names, build.shapes)
+            elem_names = build.elem_names
             if inspect is not None:
                 _fill_build_inspection(inspect, flat, build, t0, loader_arrays=build.input_arrays)
         sol = solve_ivp(
