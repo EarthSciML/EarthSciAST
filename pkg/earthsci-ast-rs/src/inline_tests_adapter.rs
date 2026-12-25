@@ -154,9 +154,13 @@ fn initial_rhs(
 fn build_properties(test: &ModelTest, prob: &EsmProblem, count_bytes: Option<CountBytes>) -> Value {
     let native = prob.compiler() == Compiler::Native;
     match initial_rhs(prob, count_bytes.filter(|_| native)) {
-        Ok((rhs, None)) => json!({ "test_id": test.id, "rhs": rhs }),
-        Ok((rhs, Some(bytes))) => {
-            json!({ "test_id": test.id, "rhs": rhs, "allocated_bytes": bytes })
+        Ok((rhs, bytes)) => {
+            let mut row = json!({ "test_id": test.id });
+            row["rhs"] = Value::Object(rhs);
+            if let Some(bytes) = bytes {
+                row["allocated_bytes"] = bytes.into();
+            }
+            row
         }
         Err(e) => json!({ "test_id": test.id, "error": truncate(&e.to_string(), 400) }),
     }
@@ -236,9 +240,10 @@ fn run_fixture(fx: &Value, manifest: &Manifest, tier: &InlineTests) -> Result<An
         })
         .collect();
     let builds = std::mem::take(&mut *builds.lock().expect("no build panicked"));
-    Ok(Answer::Entry(
-        json!({ "assertions": entries, "builds": builds }),
-    ))
+    let mut entry = json!({});
+    entry["assertions"] = Value::Array(entries);
+    entry["builds"] = Value::Array(builds);
+    Ok(Answer::Entry(entry))
 }
 
 impl Tier for InlineTests {
@@ -362,6 +367,8 @@ mod tests {
         let fixtures = manifest.doc["fixtures"].as_array_mut().expect("fixtures");
         fixtures.retain(|fx| fx["id"] == "decay");
         let fixture = fixtures.pop().expect("the decay fixture");
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
         for compiler in [Compiler::Interpreter, Compiler::Native] {
             // The library has no allocator to measure with; what is checked is
             // that the least of the measurements is reported, and where.
@@ -369,25 +376,52 @@ mod tests {
                 compiler,
                 count_bytes: Some(|call| {
                     call();
-                    7
+                    [11, 9, 7, 8, 10, 16, 14, 12, 13, 15][CALLS.fetch_add(1, Ordering::Relaxed)]
                 }),
             };
             let Ok(Answer::Entry(entry)) = tier.run_fixture(&fixture, &manifest) else {
                 panic!("{compiler:?} did not answer");
             };
             let mut want = Vec::new();
-            for rate in [0.1, 0.5] {
+            let native = compiler == Compiler::Native;
+            assert_eq!(CALLS.load(Ordering::Relaxed), if native { 10 } else { 0 });
+            for (rate, minimum) in [(0.1, 7), (0.5, 12)] {
                 let mut row = json!({
                     "test_id": format!("k_{rate}"),
                     "rhs": { "Decay.A": -rate, "Decay.B": rate },
                 });
-                if compiler == Compiler::Native {
-                    row["allocated_bytes"] = json!(7);
+                if native {
+                    row["allocated_bytes"] = json!(minimum);
                 }
                 want.push(row);
             }
             assert_eq!(entry["builds"], json!(want), "{compiler:?}");
         }
+    }
+
+    #[test]
+    fn a_fault_during_rhs_evaluation_is_reported_without_derivatives() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/conformance/const_array_gather_bounds/fixtures")
+            .join("broadcast_parameter_1d_past_end.esm");
+        let file = crate::load_path(path).unwrap();
+        let test = &file.models.as_ref().unwrap()["M"].tests.as_ref().unwrap()[0];
+        // Native can reject this gather at build time. Exercise the runtime fault.
+        let opts = crate::ProblemOptions {
+            compiler: Some(Compiler::Interpreter),
+            ..Default::default()
+        };
+        let prob = crate::esm_problem(&file, (0.0, 1.0), opts).unwrap();
+        let row = build_properties(test, &prob, None);
+        assert_eq!(row["test_id"], "gather");
+        assert!(
+            row["error"]
+                .as_str()
+                .unwrap()
+                .contains("E_TREEWALK_CONSTARRAY_OOB"),
+            "{row}"
+        );
+        assert!(row.get("rhs").is_none());
     }
 
     fn scalar_request(parameter: &str, value: f64, probes: &[(&str, Value)]) -> Value {

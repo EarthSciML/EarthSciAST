@@ -274,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     payload, failed = run_manifest(manifest, args.manifest, args.compiler)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    args.output.write_text(json.dumps(payload, indent=2) + "\n")
     if failed:
         print(
             f"inline_tests_adapter: {len(failed)} fixture(s) errored: {', '.join(failed)}",

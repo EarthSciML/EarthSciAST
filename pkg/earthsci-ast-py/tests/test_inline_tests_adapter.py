@@ -87,6 +87,17 @@ def test_a_fixture_reports_the_right_hand_side_of_each_test(compiler) -> None:
     ]
 
 
+def test_cli_preserves_rhs_layout_order(tmp_path, monkeypatch) -> None:
+    rhs = {"M.u[2]": 2, "M.u[10]": 10}
+    payload = {"fixtures": {"grid": {"builds": [{"test_id": "t", "rhs": rhs}]}}}
+    monkeypatch.setattr(inline_tests_adapter, "run_manifest", lambda *args: (payload, []))
+    output = tmp_path / "report.json"
+    args = ["--manifest", str(MANIFEST_PATH), "--output", str(output), "--compiler", "native"]
+    assert inline_tests_adapter.main(args) == 0
+    report = json.loads(output.read_text())
+    assert list(report["fixtures"]["grid"]["builds"][0]["rhs"]) == list(rhs)
+
+
 def test_a_right_hand_side_that_fails_is_reported_with_its_error(monkeypatch) -> None:
     def failing(prob):
         raise SimulationError("Non-finite derivatives encountered")
