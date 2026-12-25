@@ -1,0 +1,70 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_transform_target_imported_rule",
+    "description": "esm-spec §10.4: a transform into a component mounted by `ref` is rewritten by the mounted file's own rules. Those the file imports are its own too."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ],
+      "subsystems": {
+        "L": {
+          "ref": "./components/receiver_imports.esm"
+        }
+      }
+    },
+    "B": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "B.x",
+      "to": "A.L.x",
+      "transform": {
+        "op": "+",
+        "args": [
+          {
+            "op": "sin",
+            "args": [
+              "B.x"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

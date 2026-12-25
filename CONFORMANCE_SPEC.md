@@ -165,7 +165,9 @@ All implementations MUST implement `substitute` with the following behavior:
    anywhere in the node's Expression-valued children (`args`, `expr`,
    `filter`, `key`, range bounds, `lower`, `upper`, nested nodes). The same
    binding still applies outside the node, and a nested node shadows only the
-   names it binds itself. Only a bare name is shadowed: a dotted key such as
+   names it binds itself. A `faq` that is an equation's left-hand side binds its
+   `output_idx` symbols in the right-hand side as well, so substituting in an
+   equation leaves them there too. Only a bare name is shadowed: a dotted key such as
    `j.x` is substituted inside a node that binds `j`. The binder names themselves (`output_idx` entries, `ranges`
    keys, `var`) are never rewritten (rule 3).
 
@@ -982,7 +984,7 @@ The reason this is normative rather than a matter of taste is that the engines
 resolve these names against the **variable registry**, which after flattening is
 the namespaced one — not against a positional or component-local scope. This is
 the property that distinguishes them from the loop symbols in `output_idx` /
-`ranges` keys / an `integral`'s `int_var`, which a binding MUST NOT namespace
+`ranges` keys / an `integral`'s `var`, which a binding MUST NOT namespace
 because the array interpreter resolves those positionally against the loop
 bindings. Concretely, a materializer looks an envelope factor up as a variable
 (to read the first-axis shape index set that names its join range) and as a const array
@@ -5838,7 +5840,7 @@ array, produces a number that looks like a result. Value-invention outputs (a
 `distinct` producer) are materialized by their own engine and are outside this
 rule.
 
-**Gate.** The category holds three more fixtures, driven by the same three
+**Gate.** The category holds six more fixtures, driven by the same three
 per-binding runners:
 
 * `fixtures/observed_bare_index_lhs.esm`, with the Julia-minted golden
@@ -5848,6 +5850,9 @@ per-binding runners:
   through the shaped state `z` it drives (`D(z) = wn`) rather than asserted
   directly, because an inline assertion needs a declared axis to address and
   Rust reports an unshaped array observed as having no cells.
+* `fixtures/observed_called_index_lhs.esm`, with the Julia-minted golden
+  `golden/observed_called_index_lhs.json` — the same form with a call on the
+  right, whose expansion is the `faq`, directly and through a second definition.
 * `fixtures/refuse_scalar_rhs.esm` — `w_scalar[k] ~ 5.0`, whose `k` nothing
   binds: `unbound_index_symbol`.
 * `fixtures/refuse_offset_subscript.esm` — `w_offset[k+1] ~ faq{k}(2*k)`.
@@ -5858,6 +5863,8 @@ per-binding runners:
   `faq` were the whole of `w_nested`) while Julia refused it with
   `E_TREEWALK_UNSUPPORTED_SHAPE` — a divergence window in the same class this
   section closes.
+* `fixtures/refuse_called_other_symbol.esm` — a call whose expansion is a `faq`
+  over `m`, for a subscript `k`: `unbound_index_symbol`, as written out.
 * `fixtures/refuse_derivative_bare_subscript.esm` — `D(u[k]) ~ faq{k}(k)`. A
   derivative is not a bare-index definition, so the right-hand `output_idx`
   binds nothing on its left: `unbound_index_symbol`.
@@ -7147,6 +7154,7 @@ runs through the ordinary binding adapters with the same golden.
 | Tier | What it gates |
 |---|---|
 | `broadcast_alignment` | esm-spec §4.3.4 name-based operand alignment in an array-level equation, its ANONYMOUS-shape boundary, and the one-operand `broadcast` node |
+| `declared_shape_cover` | esm-spec §6.3 and §11.4.3: a right-hand side covers its unknown's declared shape, aligned by index-set name or repeated along a singleton, or is refused; an initial condition sets cells of it; and §4.3.1's distinct output symbols |
 | `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES |
 | `analytic_trajectories` | Scalar trajectory samples, conservation expressions and endpoint inequalities for first-order decay, reversible kinetics, autocatalysis and the stiff Robertson benchmark through `t = 4e4` (esm-spec §6.6.3). |
 | `analytic_trajectory_endpoints` | The conserved mass and near-equilibrium state of the stiff Robertson benchmark at `t = 4e10`, in Julia and Python. |
@@ -7216,10 +7224,12 @@ file instead of launching the adapter, with `--reference-output <o>` naming the
 same binding's `interpreter` output where §5.45.6 compares the two, so the gate
 on every tier is unchanged:
 a tier whose output is missing or malformed fails as `no_output` /
-`invalid_output`, exactly as a single launch's would. The Julia stages use this,
-one launch per compiler over every tier, because nearly all of a Julia launch is
+`invalid_output`, exactly as a single launch's would. The Julia stages take
+every tier in one launch, because nearly all of a Julia launch is
 compiling the build-and-solve path on first call. The Rust and Python adapters
-take one pair, and their stages still launch per tier.
+take one pair, and their stages launch per tier. Every stage keeps its adapter's
+outputs, so a binding's `interpreter` stage runs before the stages that are
+compared with it.
 
 **Every stage NAMES its compiler**, on §5.44.5's terms and for §5.44.5's reason:
 `--compiler` is required by the runner and by every adapter, and a run that
@@ -7246,8 +7256,12 @@ checks that.
 
 **The right-hand side.** `f(u, p, t)` of that build with `u` the Problem's
 initial state, `p` its parameters and `t` the span's start, evaluated once
-before the run is integrated: every state element by its flattened element name.
-An element the right-hand side does not write is reported as NaN, never as 0.
+before the run is integrated: every state element by its flattened element name,
+the same string in every binding. The adapter hands an in-place right-hand side
+an output filled with NaN, so an element it leaves unwritten is reported as NaN,
+never as 0. A right-hand side that clears or creates its own output (Rust's and
+Python's do) reports its own value for every element, and which of them an
+equation derives is not visible from outside it.
 
 | Property | What holds |
 |---|---|
@@ -7270,15 +7284,17 @@ the map leaves out is reported as `not_required`:
 
 | Property | Compilers | Bindings gated |
 |---|---|---|
-| `whole_model_rhs` | every required one | Julia |
-| `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia |
-| `rhs_zero_allocation` | `native` | Julia |
+| `whole_model_rhs` | every required one | Julia, Rust, Python |
+| `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia, Rust, Python |
+| `rhs_zero_allocation` | `native` | Julia, Rust |
 
 A binding is gated from the day its adapter reports `builds`; the runner's
 `PROPERTIES` table holds the same list, and the report names each property a
-binding is not yet gated on. `rhs_zero_allocation` is a property of Julia's
-native build only: it is measured in the binding's own process by counting the
-bytes a call allocates.
+binding is not gated on. `rhs_zero_allocation` is a property of the `native`
+builds of Julia and Rust, measured in the adapter's own process by counting the
+bytes a call requests: Julia's runtime counts them, and the Rust adapter binary
+installs a counting allocator. Python's right-hand side returns a new array from
+every call, so the property cannot hold there and is not measured.
 
 **What an adapter reports.** Beside `assertions`, a fixture's entry carries
 `builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element
@@ -8438,11 +8454,12 @@ ever emitted it, and the code had zero real coverage.
 | `unit_parse_error` | Units | Unrecognized unit string — does not parse under the esm-spec §4.8.2 grammar, or names a symbol absent from the §4.8.1 registry. Hard error, NOT a warning. |
 | `units_dimensionless_literal_mismatch` | Units | **WARNING, not an error.** A check site (an equation, initialization equation or constraint equation, or a reaction rate, of any model or reaction system, inline subsystems included) that the current neutral-literal rule passes or skips fails once every bare numeric literal other than zero is read as dimensionless at scale 1 (esm-spec §4.8.6). Emitted once per site on `unit_warnings`, with `path` the site's pointer (`/models/<M>/equations/<i>`, `/models/<M>/subsystems/<Sub>/initialization_equations/<i>`, `/reaction_systems/<S>/reactions/<i>`, …), and never changes `is_valid`. A site the current rule already rejects carries no warning. A future version of EarthSciAST makes the dimensionless-literal rule the rule, and these sites become `unit_dimension_mismatch` errors. Fixtures: `tests/conformance/dimensionless_literal/` (its golden pins the exact warnings of every `tests/valid` file). |
 | `operator_param_unread` | Structural | **WARNING, not an error.** A definition without `match` and not `reference_only` has a parameter whose name is no string anywhere in its `body` and no key of its `where` (esm-spec §9.6.1). Every binding's `validate` reports it once per parameter on the non-unit `warnings` list (never on `unit_warnings`), with `path` the pointer of the `params` entry (`/models/<M>/operators/<name>/params/<i>`, `/reaction_systems/<R>/operators/…`, `/operators/…` in an operator-library file), for the top-level block and each block of a component of `models` or `reaction_systems`, as loaded, and never changes `is_valid`. Fixture: `tests/conformance/operator_param_unread/` (`expected.json` pins the `(code, path)` pairs; all five bindings assert it). |
-| `array_shape_mismatch` | Structural | An operand of a BARE array-level expression is declared over an index set the result is not shaped over (esm-spec §4.3.4). Operands align by index-set NAME: one declared over a SUBSET of the result's sets broadcasts along the missing axes and axis order is immaterial, but one carrying an EXTRA set has no axis to align to. Pointer: the containing expression field (`…/equations/i/rhs`, `…/variables/v/expression`). Both shapes are declared, so this is static — hard error, NOT a warning, and NOT a runtime concern. Fixture: `tests/invalid/array_broadcast/operand_index_set_not_in_result.esm`. |
+| `array_shape_mismatch` | Structural | An operand of a BARE array-level expression is declared over an index set the result is not shaped over (esm-spec §4.3.4). Operands align by index-set NAME: one declared over a SUBSET of the result's sets broadcasts along the missing axes and axis order is immaterial, but one carrying an EXTRA set has no axis to align to. Pointer: the containing expression field (`…/equations/i/rhs`, `…/variables/v/expression`). Both shapes are declared, so this is static — hard error, NOT a warning, and NOT a runtime concern. Fixture: `tests/invalid/array_broadcast/operand_index_set_not_in_result.esm`. The same code refuses a right-hand side whose extents are not the declared ones, and an initial condition that sets a cell its target does not have (esm-spec §6.3, §11.4.3): by `validate()` where every extent is known at load, with a definition application followed or left to the build, and at flatten in every binding. Fixtures: `tests/invalid/array_broadcast/*_extent_mismatch.esm`; values and refusals: `tests/conformance/declared_shape_cover/`. |
 | `observed_cycle` | Structural | A dependency cycle among a model's OBSERVED unknowns (esm-spec §4.9.6): each observed on the cycle is defined by an equation whose RHS names the next, so no evaluation order satisfies every definition. Decidable from the equations alone — hard error in `validate`, in EVERY binding, executing or not. Pointer: `/models/<M>` (a cycle belongs to no single equation). `details.cycle` is the path in traversal order with the entry node repeated to close it — a PATH, so it is ordered semantically, not by §7.1.0. The self-edge of a §4.3.1.1 recurrence CANDIDATE is dropped (§5.19.5); every other self-reference (`x ~ x + 1`, `s ~ s + 1`) is a cycle of length one and IS reported. Fixture: `tests/invalid/observed_cycle_array_elementwise.esm`. |
 | `circular_dependency` | Structural | A cycle among OBSERVED unknowns (esm-spec §4.9.7) that crosses a scope boundary: two top-level models, or a model and one of its subsystems. The graph is §4.9.6's, built over the whole document: nodes are observeds by full scoped name, and `V → W` when `W` occurs in `V`'s defining RHS. States, parameters, species, algebraic unknowns and undefined unknowns are not nodes, so reading them is never an edge. A cycle inside one model or subsystem is `observed_cycle`. Hard error in `validate` in EVERY binding; Rust and Python also refuse at load. Pointer: `/models`. `details.cycle` is the scoped names on the cycle with the entry node repeated, found by the pinned depth-first search of §4.9.7. Fixtures: `tests/invalid/circular_coupling.esm`, `tests/invalid/circular_coupling_subsystem.esm` (invalid); `tests/valid/cross_model_state_reads.esm`, `tests/valid/cross_model_mixing_observed_state_cycle.esm`, `tests/valid/cross_model_observed_reads_no_loop.esm` (valid). |
 | `ragged_values_not_gathered` | Structural | A `faq` that is not a value-invention node ranges over a `kind: "ragged"` index set, but its body never reads that set's `values` array (esm-spec §4.3.1 "Ragged ranges", §5.6.4). The range binds the POSITION k in 1..offsets[parent], so the body reads positions where members were meant — a plausible wrong number rather than a failure. Hard error in `validate()` in EVERY binding. Pointer: the containing expression field (`…/equations/i/rhs`). Fixture: `tests/invalid/faq/ragged_values_not_gathered.esm`. |
 | `faq_bare_array_operand` | Structural | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (esm-spec §4.3.1, §5.6.4). The read must say which of the node's symbols the variable's axes are, `index(v, i, …)`. `validate()` in every binding, on the authored equations of every model and inline subsystem, a definition application opaque; refused at build by every evaluating binding on the flattened, definition-expanded system. A derivative's left-hand side exempts nothing. Fixtures: `tests/invalid/faq/bare_array_operand_*.esm`. |
+| `repeated_output_index` | Structural | A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1). `validate()` in every binding, at the containing expression field; refused at flatten too. Fixture: `tests/invalid/faq/repeated_output_index.esm`. |
 | `recurrence_not_wellfounded` | Structural | A causal self-read (esm-spec §4.3.1.1) that is not strictly earlier along exactly one axis: a read provably at the same cell or later on its axis, an index argument that is not affine in its frame symbol with coefficient 1, an offset on more than one axis, self-reads disagreeing on the axis, a bare read of the variable in its own RHS, a recurrence axis that is ragged / derived / strided or does not start at 1, or an output index with no declared range. Hard error in EVERY binding, executing or not (§5.19.5) — the pre-1.0 behaviour was a plausible wrong number. Pointer: the containing expression field (`…/equations/i/rhs`). |
 | `recurrence_unsupported_form` | Structural | A self-read the runtime cannot restrict to one cell: reached through a `makearray` region value or a `reshape`/`transpose`/`concat` operand, or in an equation whose RHS is not a `faq` over the variable's frame or whose output ranges are not statically resolvable (esm-spec §4.3.1.1). Distinct from `recurrence_not_wellfounded`: the READ is causal, the CARRIER cannot sequence it. |
 | `recurrence_group_axis_mismatch` | Structural | The members of a recurrence group (esm-spec §4.3.1.2) — array observeds that read one another only through `index`, each read strictly earlier along one shared axis or, acyclically, at exactly the cell being written — do not share one cell frame (the same `output_idx` and ranges, compared as resolved bounds) and one recurrence axis. Pointer: the RHS of the first member, in equation order, whose frame differs from that of the first member, in equation order, that has a recurrence axis. |
@@ -8458,7 +8475,7 @@ ever emitted it, and the code had zero real coverage.
 | `empty_declaration_key` | Structural | An empty key in a map whose keys scoped references walk, the maps of `dotted_declaration_key` (esm-spec §4.9.1.6): the empty string is not a usable path segment. The schema refuses it too (`$defs/ComponentKey`); a loader, `validate()` and a build refuse it with this code. Pointer: the key, e.g. `/models/` for a model keyed `""`. Fixture: `tests/invalid/empty_declaration_key.esm`. |
 | `duplicate_component_key` | Structural | A key that names both a top-level model and a top-level reaction system (esm-spec §4.9.1.4). The first segment of a scoped reference is looked up in either map, so they share one namespace and the reference would be ambiguous. `validate()` reports it as a structural finding, and a build refuses the document with it. Pointer: the reaction system, e.g. `/reaction_systems/X`. Fixture: `tests/invalid/duplicate_component_key.esm`. |
 | `array_default_without_shape` | Structural | Inline array data as the `default` of a variable that declares no `shape` — omitted, `null` or empty (esm-spec §6.3). Inline array data is a shaped variable's value, so with no shape there is nothing for it to fill and no scalar reading of it. Covers both declared types and the `variables` of every INLINE subsystem, at any depth. Pointer: the offending `default`, e.g. `/models/M/variables/k/default`, `/models/M/subsystems/S/variables/x/default`. Hard error in every binding, and a structural check rather than a schema constraint because whether an array is legal depends on the sibling `shape` field. Fixture: `tests/invalid/array_default_without_shape.esm`. |
-| `conflicting_derivative` | Structural | A species is both the left-hand side of an explicit `D(X, t)` equation of a model and a reactant or product of a reaction, and no one `operator_compose` entry names both components (esm-libraries-spec §4.7.5, "Conflict detection"). It spans two top-level blocks, so it is reported at the document root, `""`, once per species. A document that still holds a `coupling_import`, whose library may supply that entry, is left to flatten. Fixtures: `tests/invalid/conflicting_derivative.esm`, `tests/invalid/conflicting_derivative_separate_composes.esm`. |
+| `conflicting_derivative` | Structural | A species is both the left-hand side of an explicit `D(X, t)` equation of a model and a reactant or product of a reaction, and no one `operator_compose` entry names both components (esm-libraries-spec §4.7.5, "Conflict detection"). It spans two top-level blocks, so it is reported at the document root, `""`, once per species. A document that still holds a `coupling_import`, whose library may supply that entry, is left to flatten. Flatten uses the same code for two equations of one variable, derivatives or definitions, that an `operator_compose` matches but that do not write the same elements in the same loops: it MUST refuse them, neither adding the right-hand sides nor keeping both equations (esm-libraries-spec §4.7.1 step 3). Fixtures: `tests/invalid/conflicting_derivative.esm`, `tests/invalid/conflicting_derivative_separate_composes.esm`, `tests/coupling/compose_per_cell_partial_range.esm`. |
 | `duplicate_node_id` | Structural | Two or more expression nodes in one document carry the same `id` (esm-spec §4.7). Reported at the pointer of EVERY node carrying the duplicated `id`, so no traversal order decides which one is the duplicate; the `id` is in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `variable_bound_shape_mismatch` | Structural | A variable's `lb` or `ub` references a variable whose declared shape is neither scalar nor the bounded variable's declared shape (esm-spec §6.3.2 rule 2). Shapes compare by ordered index-set name, so equal extents over different index sets still mismatch. Pointer: the offending bound, e.g. `/models/M/variables/x/ub`. Fixtures: `tests/invalid/variable_bound_shape_mismatch.esm`, `tests/invalid/variable_bound_shape_mismatch_axes.esm`. |
 | `variable_bound_circular` | Structural | A variable's `lb` or `ub` refers to the variable itself, or to an observed whose definition depends on it, transitively through observed definitions (esm-spec §6.3.2 rule 3). Pointer: the offending bound. Fixtures: `tests/invalid/variable_bound_circular_self.esm`, `tests/invalid/variable_bound_circular_observed.esm`. |

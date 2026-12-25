@@ -37,7 +37,7 @@
 
 import type { EsmFile, Expression, Model } from './types.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
-import { forEachChild, isExprNode } from './expression.js'
+import { boundLoopSymbols, forEachChild, isExprNode } from './expression.js'
 import { isRecurrenceCandidate, recurrenceGroups } from './recurrence.js'
 import {
   odeStates,
@@ -310,14 +310,17 @@ export class CadenceSeeder {
    * neighbour selection staying `const` while the outer value load is
    * `continuous` because it touches `u`.
    */
-  expression(expr: Expression): CadenceClass {
+  expression(expr: Expression, loops: ReadonlySet<string> = new Set()): CadenceClass {
     if (typeof expr === 'number') return 'const'
-    if (typeof expr === 'string') return this.leaf(expr)
+    // A loop symbol hides a variable of the same name (esm-spec §4.3).
+    if (typeof expr === 'string') return loops.has(expr) ? 'const' : this.leaf(expr)
     if (!isExprNode(expr)) return 'const'
 
+    const symbols = boundLoopSymbols(expr)
+    const inner = symbols.length > 0 ? new Set([...loops, ...symbols]) : loops
     let out: CadenceClass = 'const'
     forEachChild(expr, (child) => {
-      out = joinCadence(out, this.expression(child as Expression))
+      out = joinCadence(out, this.expression(child as Expression, inner))
       return undefined
     })
     return out

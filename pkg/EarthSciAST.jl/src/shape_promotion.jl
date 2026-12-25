@@ -233,6 +233,10 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     # (`D(x,t) = …`) don't define x's shape (x keeps its declared shape).
     defs = _bare_definitions(flat.equations)
 
+    for eq in flat.equations
+        _refuse_unalignable_arrays(eq, shapes, flat.index_sets)
+    end
+
     # A variable defined by a `faq` whose output indices range over inline
     # intervals takes its shape from those ranges (esm-spec §6.3): each axis is
     # named by the index set of that extent the output symbol names, or else by
@@ -278,8 +282,8 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     arrayvars = Set{String}(k for (k, s) in shapes if !isempty(s))
 
     # An equation applying a template elementwise over an array (esm-spec
-    # §9.6.11) is lifted over its variable's shape — declared, or inferred
-    # above — with each array its applications read in a value position read
+    # §9.6.11) is lifted over its variable's shape — a definition's
+    # declared, or inferred above; a derivative's declared — with each array its applications read in a value position read
     # at the cell. It replaces the leaf-indexing lift below, which does not
     # reach into template applications. An application that reads an anonymous
     # array there, in any equation, is refused first.
@@ -287,7 +291,11 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
         _refuse_anonymous_arrays(eq.rhs, eq.lhs, ew)
     end
     ew_lifted = Dict{String, OpExpr}()
-    for (name, rhs) in defs
+    tendencies = Pair{String, ASTExpr}[
+        _equation_target(eq.lhs)::String => eq.rhs for eq in flat.equations
+            if !(eq.lhs isa VarExpr) && _equation_target(eq.lhs) !== nothing
+    ]
+    for (name, rhs) in Iterators.flatten((defs, tendencies))
         sh = get(shapes, name, String[])
         (isempty(sh) || !_has_elementwise_application(rhs, shapes, ew)) && continue
         ew_lifted[name] = _lift_elementwise_application(rhs, sh, shapes, ew, name)
@@ -346,8 +354,8 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
                 out, out_cs, false
             )
         end
-        if eq.lhs isa VarExpr && haskey(ew_lifted, (eq.lhs::VarExpr).name)
-            out_cs = Contribution[Contribution(ew_lifted[(eq.lhs::VarExpr).name], _union_origins(cs))]
+        if target !== nothing && haskey(ew_lifted, target)
+            out_cs = Contribution[Contribution(ew_lifted[target], _union_origins(cs))]
             out = _equation_from(eq, out_cs)
         elseif eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in arrayvars &&
                 haskey(defs, (eq.lhs::VarExpr).name) &&
@@ -367,8 +375,16 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
         push!(new_contribs, out_cs)
     end
 
+    # An initial condition's references are placed as an equation's are; its
+    # aggregations were at flatten (`_place_initial_value`).
+    new_ics = Pair{String, ASTExpr}[
+        name => _place_misaligned_references(
+            rhs, name, get(shapes, name, String[]), shapes, index_sets, ew
+        ) for (name, rhs) in flat.field_ics
+    ]
+
     promoted = FlattenedSystem(
-        flat; state_variables = new_states, parameters = new_params,
+        flat; field_ics = new_ics, state_variables = new_states, parameters = new_params,
         observed_variables = new_observeds, equations = new_eqs,
         equation_contributions = new_contribs, index_sets = index_sets,
         template_registry = registry
@@ -397,10 +413,13 @@ end
 # resolved to intervals, every later read of it is positional. A producer
 # naming an index set `shape` lacks is `E_TREEWALK_ARRAY_SHAPE_MISMATCH`, as a
 # declared operand is; one naming an index set twice, or a target whose shape
-# does, is left as written.
+# does, is left as written. One with as many output indices as `shape` has axes
+# gets a fresh index for each singleton `1`, along which it repeats (§4.3.1).
 function _place_named_producers(rhs::ASTExpr, target::String, shape::Vector{String})::ASTExpr
-    (isempty(shape) || !allunique(shape)) && return rhs
+    isempty(shape) && return rhs
     rhs isa OpExpr || return rhs
+    _repeats_singletons(rhs, shape) && return _over_axes(rhs, shape, _own_indices(rhs))
+    allunique(shape) || return rhs
     _producer_index_sets(rhs) === nothing || return _producer_in_frame(rhs, target, shape)
     _is_elementwise_node(rhs) || return rhs
     args = ASTExpr[_place_named_producers(a, target, shape) for a in rhs.args]
@@ -420,25 +439,36 @@ function _producer_in_frame(e::OpExpr, target::String, shape::Vector{String})::O
                 "is not shaped over (esm-spec §4.3.4)"
         )
     )
-    used = Set{String}(String(k) for k in keys(e.ranges))
+    own = [(d = findfirst(isequal(axis), sets); d === nothing ? nothing : e.output_idx[d]) for axis in shape]
+    return _over_axes(e, shape, own)
+end
+
+_repeats_singletons(e::OpExpr, shape) =
+    _is_faq_op(e.op) && e.output_idx !== nothing && length(e.output_idx) == length(shape) &&
+    any(_is_singleton_index, e.output_idx)
+
+_own_indices(e::OpExpr) = [_is_singleton_index(s) ? nothing : s for s in e.output_idx]
+
+# The `faq` `e` with one output index per index set of `shape`: `own[d]`, or a
+# fresh one over the set, along which `e` repeats, where that is `nothing`.
+function _over_axes(e::OpExpr, shape::Vector{String}, own)::OpExpr
+    ranges = e.ranges === nothing ? Dict{String, Any}() :
+        Dict{String, Any}(String(k) => v for (k, v) in e.ranges)
+    used = Set{String}(keys(ranges))
     foreach_subexpr_once(e) do x
         x isa VarExpr && push!(used, x.name)
         nothing
     end
     output_idx = Any[]
-    ranges = Dict{String, Any}(String(k) => v for (k, v) in e.ranges)
-    for axis in shape
-        d = findfirst(isequal(axis), sets)
-        if d !== nothing
-            push!(output_idx, e.output_idx[d])
-            continue
+    for (axis, sym) in zip(shape, own)
+        if sym === nothing
+            sym = "_" * axis
+            while sym in used
+                sym = "_" * sym
+            end
+            push!(used, sym)
+            ranges[sym] = IndexSetRef(axis)
         end
-        sym = "_" * axis
-        while sym in used
-            sym = "_" * sym
-        end
-        push!(used, sym)
-        ranges[sym] = IndexSetRef(axis)
         push!(output_idx, sym)
     end
     return reconstruct(e; output_idx = output_idx, ranges = ranges)
@@ -611,6 +641,69 @@ function _inline_producer_axes(rhs::ASTExpr)
     # Keep existing whole-domain inference for producers over inline ranges alone.
     explicit_step && all(((_, n),) -> n isa Int, axes) && return nothing
     return any(((_, n),) -> n isa Int, axes) ? axes : nothing
+end
+
+# Refuse a whole-array equation (`w ~ …`, `D(w) ~ …`) that is, or combines
+# elementwise, a `faq` over inline ranges or a `const` array with more axes than
+# `w` declares, or with an extent that is neither `w`'s nor 1. Such an array has no
+# index sets, so it aligns with `w` by position (esm-spec §4.3.4 rule 2), its
+# elements numbered from 1 wherever its ranges start (§4.3.1), and there is no
+# element for some cell of `w`, or no cell for some element. An array of fewer
+# axes, or of one element along an axis, is not decided here.
+function _refuse_unalignable_arrays(eq::Equation, shapes, index_sets)
+    lhs = eq.lhs
+    if lhs isa OpExpr && lhs.op == "D" && length(lhs.args) == 1
+        lhs = lhs.args[1]
+    end
+    lhs isa VarExpr || return nothing
+    shape = get(shapes, lhs.name, String[])
+    isempty(shape) && return nothing
+    declared = Int[]
+    for axis in shape
+        range = _cell_static_range(IndexSetRef(axis), index_sets, _EMPTY_DERIVED_EXTENTS)
+        range === nothing && return nothing
+        push!(declared, length(range))
+    end
+    _foreach_elementwise_operand(eq.rhs, IdDict{OpExpr, Nothing}()) do operand
+        produced = _anonymous_extents(operand, index_sets)
+        produced === nothing && return nothing
+        length(produced) <= length(declared) &&
+            all(((n, want),) -> n == want || n == 1, zip(produced, declared)) && return nothing
+        throw(
+            DimensionPromotionError(
+                "array_shape_mismatch: '$(lhs.name)' declares shape $(shape) with extents " *
+                    "$(declared), but its equation reads an array of extents $(produced), " *
+                    "which aligns with it by position (esm-spec §4.3.4)"
+            )
+        )
+    end
+    return nothing
+end
+
+# `f` on each node `e` combines elementwise, `e` itself when it is not an
+# elementwise operator. Each shared node is visited once.
+function _foreach_elementwise_operand(f, e::ASTExpr, seen::IdDict{OpExpr, Nothing})
+    e isa OpExpr || return nothing
+    haskey(seen, e) && return nothing
+    seen[e] = nothing
+    _is_elementwise_node(e) || return f(e)
+    foreach(a -> _foreach_elementwise_operand(f, a, seen), e.args)
+    return nothing
+end
+
+# The static extents of an array with no index sets of its own, or `nothing`.
+function _anonymous_extents(e::OpExpr, index_sets)
+    if e.op == "const"
+        extents = Int[]
+        level = e.value
+        while level isa AbstractVector
+            push!(extents, length(level))
+            level = isempty(level) ? nothing : first(level)
+        end
+        return isempty(extents) ? nothing : extents
+    end
+    (_is_array_faq(e) && _producer_index_sets(e) === nothing) || return nothing
+    return _cell_faq_shape(e, index_sets, _EMPTY_DERIVED_EXTENTS)
 end
 
 # A declared shape against the static extents of the `faq` defining it.

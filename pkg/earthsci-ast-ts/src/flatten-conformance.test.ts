@@ -25,6 +25,7 @@
  * value with every number in its canonical kind (§5.5.3.1): see
  * {@link canonicalJson}.
  */
+import path from 'node:path'
 import { checkCover, type WrittenRegion } from './region-cover.js'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -38,7 +39,16 @@ import {
   VariableMapShapeConflictError,
 } from './flatten.js'
 import { updateRules } from './classification.js'
-import { canonicalJson, loadMountedFixture, numberKinds, readFixture } from './test-helpers.js'
+import { EsmDiagnosticError } from './errors.js'
+import { loadString } from './parse.js'
+import { emitDocument } from './template-imports.js'
+import {
+  canonicalJson,
+  fixturesDir,
+  loadMountedFixture,
+  numberKinds,
+  readFixture,
+} from './test-helpers.js'
 import type {
   AffectEquation,
   ContinuousEvent,
@@ -121,6 +131,8 @@ interface Refusal {
   error: string
   /** The diagnostic code every binding MUST refuse with, where pinned. */
   code?: string
+  /** What the message MUST contain. */
+  names?: string[]
   reason: string
 }
 interface Corpus {
@@ -245,10 +257,24 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1), plus
     // five that pin one rule each: bare coordinates, a declared `shape: []`,
     // the loop symbols of a per-cell definition and of a `makearray`, and the
-    // conflict check's exemption, plus the two `couple` replacements of an
-    // arrayed target, whole and per element.
-    expect(corpus.cases.length).toBe(83)
-    // 25 = template_import_lib, couple_multiplicative_no_tendency,
+    // conflict check's exemption, plus seven for the rulings of 2026-12-23: a
+    // stepped cover, the loop of a left-hand `faq` read as a number, a definition
+    // by the component's own dotted name, the lift reading through references, an
+    // elementwise application in a derivative and one that cannot be lifted, and
+    // a transform a mount receives; plus six for derivatives written per element
+    // that an `operator_compose` merges, and seven for transforms that alone use a
+    // definition of the component they feed; plus five for definitions written
+    // per element that an `operator_compose` adds, and seven for the
+    // `operator_imports` of an inline subsystem; plus seventeen for a subsystem
+    // whose definitions stand beside those of the component around it; plus three
+    // for a bare-index definition whose right-hand side is a call, and four for a
+    // transform into a component mounted inside another; plus the two `couple`
+    // replacements of an arrayed target, whole and per element, and the loop of
+    // a stencil read outside it, plus a cover by a falling range and one the
+    // check does not read, definitions composed region by region, and two mounts
+    // whose axis renames reach a component mounted inside them.
+    expect(corpus.cases.length).toBe(147)
+    // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
     // couple_replacement_not_algebraic (a target with a tendency), the
@@ -267,9 +293,28 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // implicit replacement (Q-148), unresolved translate endpoints (Q-154),
     // array cover gaps and overlaps (Q-149), and unresolved bound and equation
     // references (esm-spec §4.6, §6.3.2), and an explicit derivative that
-    // conflicts with a reaction (esm-libraries-spec §4.7.5).
-    expect(corpus.refusals.length).toBe(25)
+    // conflicts with a reaction (esm-libraries-spec §4.7.5), competing
+    // derivatives across components or separate compositions, three composed
+    // derivatives and three composed definitions over different elements
+    // (§4.7.1), and a transform that calls a definition its mounted receiver
+    // does not have (esm-spec §10.4).
+    expect(corpus.refusals.length).toBe(40)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
+  })
+
+  // esm-spec §9.6.4 rules 3 and 5: a definition rewritten in two scopes has two
+  // entries in the emitted document, which loads to the same system.
+  // `emitDocument` leaves a `{ref}` as it is.
+  const scoped = corpus.cases
+    .map((c) => c.fixture)
+    .filter((f) => f.includes('/subsystem_scope/') && !f.includes('mounted'))
+  it.each(scoped)('the emitted form of %s keeps the scopes of its definitions', (fixture) => {
+    const basePath = path.dirname(fixturesDir(...fixture.split('/')))
+    const emitted = emitDocument(JSON.parse(readFixture(fixture)), basePath)
+    expect(JSON.stringify(emitted)).not.toContain('__esm')
+    expect(emitDocument(emitted, basePath)).toEqual(emitted)
+    const reloaded = loadString(JSON.stringify(emitted), { basePath })
+    expect(flatten(reloaded)).toEqual(flatten(loadMountedFixture(fixture)))
   })
 
   describe.each(corpus.cases.map((c) => [c.id, c] as const))('%s', (_id, expected) => {
@@ -463,8 +508,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       } catch (e) {
         caught = e
       }
-      expect(caught).toBeInstanceOf(FlattenError)
-      expect((caught as FlattenError).code).toBe(entry.code)
+      expect(caught).toBeInstanceOf(EsmDiagnosticError)
+      expect((caught as EsmDiagnosticError).code).toBe(entry.code)
+      for (const name of entry.names ?? []) expect((caught as Error).message).toContain(name)
     },
   )
 
@@ -876,16 +922,6 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       )
     })
 
-    it('does not check the cover of an unknown with an unanalysable region', () => {
-      // A strided range is not one of the analysable forms, so the overlap at
-      // u[1] is not looked for; the unknown still counts once.
-      const strided = faqLhs('i', [1, 2, 9])
-      expect(() => flatten(rod([strided, Di(1)]))).not.toThrow()
-      // A subscript the forms do not cover (`2 * i`) likewise.
-      const scaled = faqLhs({ op: '*', args: [2, 'i'] }, [1, 5])
-      expect(() => flatten(rod([scaled, Di(2)]))).not.toThrow()
-    })
-
     it('counts an arrayed unknown no equation writes as missing', () => {
       const file = doc({
         ...shaped(3),
@@ -906,8 +942,8 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
         region: {
           kind: 'box',
           box: [
-            [1, 2],
-            [i + 1, i + 1],
+            [1, 2, 1],
+            [i + 1, i + 1, 1],
           ],
         },
       }))

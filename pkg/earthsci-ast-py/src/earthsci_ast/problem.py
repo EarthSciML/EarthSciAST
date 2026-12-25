@@ -291,15 +291,11 @@ def _has_template_import_edge(raw: Any) -> bool:
     """
     if not isinstance(raw, dict):
         return False
-    if "operator_imports" in raw:
-        return True
-    for compkind in ("models", "reaction_systems"):
-        comps = raw.get(compkind)
-        if isinstance(comps, dict) and any(
-            isinstance(c, dict) and "operator_imports" in c for c in comps.values()
-        ):
-            return True
-    return False
+    from .template_imports import _component_scopes
+
+    return "operator_imports" in raw or any(
+        "operator_imports" in comp for _path, comp in _component_scopes(raw)
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -3013,6 +3009,20 @@ def _rhs_of(prob: EsmProblem) -> tuple[Callable, np.ndarray, list[str]]:
             "sample its observed bodies with solve()."
         )
     return build_s.rhs_function, build_s.y0, list(build_s.state_names)
+
+
+def initial_rhs(prob: EsmProblem) -> dict[str, float]:
+    """The right-hand side ``prob`` integrates, evaluated once at the run's
+    initial state under the problem's own compiler, keyed by state element name.
+
+    Empty for a problem with no state. An evaluation the integrator would fail
+    on (a non-finite derivative included) raises here as it does there.
+    """
+    if prob.engine == "scalar" and not prob.flat.state_variables:
+        return {}
+    rhs, y0, names = _rhs_of(prob)
+    dy = _stepped_under_policy(rhs, policy_for(prob))(float(prob.tspan[0]), np.array(y0))
+    return {name: float(value) for name, value in zip(names, dy, strict=True)}
 
 
 def init(

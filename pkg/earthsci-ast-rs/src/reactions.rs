@@ -237,6 +237,16 @@ fn stoich_literal(value: f64) -> Expr {
 ///
 /// Returns `DeriveError` for invalid stoichiometry, missing rate laws, or unit conversion issues.
 pub fn derive_odes(system: &ReactionSystem) -> Result<Model, DeriveError> {
+    let equations = lower_reactions_to_equations(&system.reactions, &system.species)?;
+
+    Ok(Model {
+        equations,
+        ..reaction_declarations(system)
+    })
+}
+
+/// Species and parameters shared by ODE lowering and recorded lift interfaces.
+pub(crate) fn reaction_declarations(system: &ReactionSystem) -> Model {
     let mut variables = IndexMap::new();
 
     for (species_name, species) in &system.species {
@@ -291,16 +301,13 @@ pub fn derive_odes(system: &ReactionSystem) -> Result<Model, DeriveError> {
         );
     }
 
-    let equations = lower_reactions_to_equations(&system.reactions, &system.species)?;
-
-    Ok(Model {
+    Model {
         reference: system.reference.clone(),
         variables,
-        equations,
         discrete_events: system.discrete_events.clone(),
         continuous_events: system.continuous_events.clone(),
         ..Default::default()
-    })
+    }
 }
 
 /// Enhance base rate law with mass action kinetics

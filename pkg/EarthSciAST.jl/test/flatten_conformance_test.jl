@@ -261,6 +261,7 @@ const _FC_REFUSAL_TYPES = Dict{String, Type}(
     "CoupleMultiplicativeNoTendencyError" => EarthSciAST.CoupleMultiplicativeNoTendencyError,
     # Python's flatten raises a bare ValueError for a document with no component.
     "ValueError" => EarthSciAST.FlattenRefusal,
+    "ConflictingDerivativeError" => EarthSciAST.ConflictingDerivativeError,
     # A §10.4 transform rule; the entry's `code` says which one.
     "VariableMapTransformError" => EarthSciAST.FlattenRefusal,
     # The flatten-time balance and an arrayed unknown's region cover (esm-spec
@@ -728,6 +729,29 @@ end
     # `_FC_DIVERGENCES` skips a corpus comparison; it must not leave the field
     # untested, or a regression would land silently. Each expectation below is
     # Julia's own answer with the reason it is the defensible one.
+    # esm-spec §9.6.4 rules 3 and 5: a definition rewritten in two scopes has two
+    # entries in the emitted document, which loads to the same system and emits the
+    # same text.
+    # `emit_document` leaves a `{ref}` as it is.
+    scoped = [
+        c for c in cases if occursin("/subsystem_scope/", String(c.fixture)) &&
+            !occursin("mounted", String(c.fixture))
+    ]
+    @test !isempty(scoped)
+    @testset "emitted and loaded again: $(case.id)" for case in scoped
+        path = joinpath(_FLATTEN_TESTS_DIR, String(case.fixture))
+        emit(text) =
+            EarthSciAST.emit_esm_string(EarthSciAST.emit_document(JSON3.read(text), dirname(path)))
+        emitted = emit(read(path, String))
+        @test !occursin("__esm", emitted)
+        @test emit(emitted) == emitted
+        reloaded = load_string(emitted; base_path = dirname(path))
+        # `emit_esm_string` sorts the keys of an object, so only the equations keep
+        # their order here.
+        @test _fc_record(flatten(reloaded))["equations"] ==
+            _fc_record(flatten(load_path(path)))["equations"]
+    end
+
     @testset "document-ordered independent variables" begin
         # tests/valid/full_coupled.esm declares its `grad`/`laplacian` dims in the
         # order lon, lat, lev. §4.7.5 step 4 requires document order; the oracle
@@ -1336,7 +1360,8 @@ end
         isfile(path) || continue
         T = get(_FC_REFUSAL_TYPES, String(entry.error), Exception)
         @test_throws T flatten(load_path(path))
-        # An entry that names a `code` pins the diagnostic code as well.
+        # An entry that names a `code` pins the diagnostic code as well, and its
+        # `names` are in the message.
         if haskey(entry, :code)
             err = try
                 flatten(load_path(path))
@@ -1344,8 +1369,11 @@ end
             catch e
                 e
             end
-            @test err isa EarthSciAST.FlattenError &&
+            # A definition no component has is refused by the load.
+            @test err isa Union{EarthSciAST.FlattenError, ExpressionTemplateError} &&
                 EarthSciAST.error_code(err) == String(entry.code)
+            message = sprint(showerror, err)
+            @test all(name -> occursin(name, message), get(entry, :names, ()))
         end
     end
 end

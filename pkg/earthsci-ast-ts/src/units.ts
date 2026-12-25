@@ -33,6 +33,7 @@ import {
 } from './op-registry.js'
 import { forEachComponent, forEachEquation, isReferenceStub } from './traverse.js'
 import { observedDefinitions } from './classification.js'
+import { boundLoopSymbols, inLeftHandFrame } from './expression.js'
 import { ERROR_CODES } from './errors.js'
 import { pointerToken, qualifiedName } from './json-pointer.js'
 
@@ -655,10 +656,26 @@ function computeDimensions(
     // A6. The filter (a boolean whose value never reaches the node's unit), the
     // body and any operands are ALWAYS walked for findings (§4.8.3,
     // EarthSciAST#414); the node's unit is decided by its ⊕.
-    if (node.filter !== undefined && node.filter !== null) walk(node.filter as Expression)
+    //
+    // A loop symbol hides a variable of the same name (§4.3). It has no
+    // declared unit, and is not an unknown variable.
+    const symbols = boundLoopSymbols(node)
+    let inner = walk
+    if (symbols.length > 0) {
+      const visible = symbols.some((s) => unitBindings.has(s))
+        ? new Map([...unitBindings].filter(([name]) => !symbols.includes(name)))
+        : unitBindings
+      const opaque = new Set([...(options.opaque ?? []), ...symbols])
+      inner = (part) => {
+        const r = checkDimensions(part, visible, { ...options, opaque })
+        diagnostics.push(...r.diagnostics)
+        return r.dimensions
+      }
+    }
+    if (node.filter !== undefined && node.filter !== null) inner(node.filter as Expression)
     const hasExpr = node.expr !== undefined && node.expr !== null
-    const body = hasExpr ? walk(node.expr as Expression) : undefined
-    for (const arg of args) walk(arg)
+    const body = hasExpr ? inner(node.expr as Expression) : undefined
+    for (const arg of args) inner(arg)
     return finish(faqUnit(node, body))
   }
 
@@ -2355,7 +2372,7 @@ function checkEquationUnits(
   options: DimensionOptions = {},
 ): { diagnostics: UnitDiagnostic[]; mismatch: string | null } {
   const lhsResult = checkDimensions(equation.lhs, bindings, options)
-  const rhsResult = checkDimensions(equation.rhs, bindings, options)
+  const rhsResult = checkDimensions(inLeftHandFrame(equation.lhs, equation.rhs), bindings, options)
   const diagnostics = [...lhsResult.diagnostics, ...rhsResult.diagnostics]
   const lhs = lhsResult.dimensions
   const rhs = rhsResult.dimensions

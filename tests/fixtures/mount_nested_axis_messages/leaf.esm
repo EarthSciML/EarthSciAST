@@ -1,0 +1,11 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "leaf", "description": "Declares src_cells itself."},
+ "index_sets": {"src_cells": {"kind": "interval", "size": 77}},
+ "models": {
+  "Leaf": {
+   "variables": {"a": {"type": "unknown", "shape": ["src_cells"], "units": "1", "default": 0.0}},
+   "equations": [{"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": 0.0}]
+  }
+ }
+}

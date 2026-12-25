@@ -30,6 +30,18 @@ Four forms name elements of an array without computing anything new:
 * a complete gather of a `makearray` outside its extent reads the zero ghost,
   0 (§4.3.3): `makearray_past_extent` reads position 3 above and position 0
   below a two-element array, singly and per cell.
+* a `faq` on an equation's left-hand side binds its loop over the whole equation
+  (§4.3), so `faq{k}(w[k]) ~ 2*k` needs no `faq` on the right-hand side, and a
+  declared `k` is shadowed there: `left_hand_loop_symbols` (definitions, one and
+  two axes, a declared parameter, an inner loop), `left_hand_loop_symbol_unknown`
+  (a declared unknown, which must not make a cycle) and
+  `left_hand_loop_symbols_derivative`;
+* a definition written for scalars and applied to an array in `D(u) ~ rhs` is
+  evaluated once per element (§9.6.11): `derivative_elementwise_application`;
+* an `operator_compose` adds the right-hand sides of two derivatives written per
+  element (esm-libraries-spec §4.7.1): `compose_per_cell` and the five fixtures
+  named after it, one per way the two left-hand sides can be spelled, and of two
+  definitions, or a definition and a derivative: the `compose_definition*` fixtures.
 
 Rust and Python ran the six corpus documents here. Julia refused every one of
 them under both of its compilers: the shape ops reached its evaluator with a

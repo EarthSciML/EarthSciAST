@@ -8,6 +8,7 @@
 
 import type { Model, EsmFile, ReactionSystem, Equation, Expr } from '../types.js'
 import type { DependencyGraph, DependencyNode, DependencyRelation } from './types.js'
+import { inLeftHandFrame } from '../expression.js'
 import { buildGraph, graphVariableReferences, lhsTargetName } from '../graph.js'
 import { forEachModelVariable, forEachEquation, isReferenceStub } from '../traverse.js'
 import {
@@ -195,7 +196,7 @@ export function buildDependencyGraph(
     // its DERIVED kind from processModel, and addNode does not overwrite.
     addNode(targetName, 'state', systemId)
 
-    for (const rhsVar of graphVariableReferences(equation.rhs)) {
+    for (const rhsVar of graphVariableReferences(inLeftHandFrame(equation.lhs, equation.rhs))) {
       addNode(rhsVar, 'parameter', systemId) // Default assumption for undeclared vars.
       addDependency(
         scopedName(rhsVar, systemId),
