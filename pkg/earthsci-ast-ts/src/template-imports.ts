@@ -3089,6 +3089,37 @@ function mountRenameWalk(x: unknown, m: Record<string, string>): void {
 }
 
 /**
+ * The mount edge that can rename an axis a document holds only through a mount
+ * nested inside it (esm-spec §4.7 "Renaming is per edge"): the `file` carrying
+ * the edge, the edge's `ref`, and `key`, the axis's name in the document the
+ * edge mounts.
+ */
+export interface NestedAxisEdge {
+  file: string
+  ref: string
+  key: string
+}
+
+/** Where to rename `axis`, and how, for a diagnostic about an outer edge. */
+export function renameAdvice(edges: NestedAxisEdge[], axis: string, to: string): string {
+  const prefix = edges.length > 1 ? 'Rename all contributing edges together.\n' : ''
+  return (
+    prefix +
+    edges
+      .map(
+        (edge) =>
+          `Index set '${axis}' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in ${edge.file}, not at the outer edge: ${renameExample(edge.ref, edge.key, to)}.`,
+      )
+      .join('\n')
+  )
+}
+
+/** A mount edge renaming one axis, as a diagnostic shows it. */
+export function renameExample(ref: string, key: string, to: string): string {
+  return `{"ref": ${JSON.stringify(ref)}, "index_set_rename": {${JSON.stringify(key)}: ${JSON.stringify(to)}}}`
+}
+
+/**
  * Apply a mount edge's `index_set_rename` to a FULLY RESOLVED mounted document,
  * in place (esm-spec §4.7 "Mount-edge index-set renaming").
  *
@@ -3106,14 +3137,14 @@ export function applyMountIndexSetRename(
   doc: unknown,
   renameRaw: unknown,
   where: string,
-  nestedContributed: ReadonlySet<string> = new Set(),
+  nestedAxes: ReadonlyMap<string, NestedAxisEdge[]> = new Map(),
 ): void {
   if (renameRaw === undefined || renameRaw === null || !isObject(doc)) return
   const requested = nameMap(renameRaw, 'index_set_rename', where)
 
   const root = doc as Record<string, unknown>
   const isets = isObject(root.index_sets) ? (root.index_sets as Record<string, unknown>) : {}
-  // `nestedContributed` names the index sets that reached `index_sets` only
+  // `nestedAxes` holds the index sets that reached `index_sets` only
   // through a mount NESTED INSIDE the referenced document. esm-spec §4.7
   // scopes this edge to "what THIS referenced document declares and imports",
   // so they are held out of the edge's vocabulary and naming one is
@@ -3121,14 +3152,15 @@ export function applyMountIndexSetRename(
   // itself is NOT in the set and is renamed normally — the §4.7 merge already
   // made the two one axis, so the rename carries through the nested component
   // and the registry ends with one entry under the new name, not two.
-  const declared = Object.keys(isets).filter((n) => !nestedContributed.has(n))
+  const declared = Object.keys(isets).filter((n) => !nestedAxes.has(n))
 
   // Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
-  for (const key of Object.keys(requested)) {
-    if (!Object.prototype.hasOwnProperty.call(isets, key) || nestedContributed.has(key)) {
+  for (const [key, to] of Object.entries(requested)) {
+    const nested = nestedAxes.get(key)
+    if (!Object.prototype.hasOwnProperty.call(isets, key) || nested) {
       throw new EsmMachineryError(
         ERROR_CODES.SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,
-        `${where}: \`index_set_rename\` names index set '${key}', which the resolved mounted document does not declare (it declares: ${declared.length > 0 ? declared.join(', ') : 'none'}). Keys speak the MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 "Mount-edge index-set renaming")`,
+        `${where}: \`index_set_rename\` names index set '${key}', which the resolved mounted document does not declare (it declares: ${declared.length > 0 ? declared.join(', ') : 'none'}). Keys speak the MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 "Mount-edge index-set renaming")${nested ? `. ${renameAdvice(nested, key, to)}` : ''}`,
       )
     }
   }

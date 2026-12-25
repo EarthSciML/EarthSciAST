@@ -1,0 +1,12 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "rename_nested", "description": "conflict_nested.esm with src_cells renamed on the outer edge, which cannot rename it."},
+ "index_sets": {"src_cells": {"kind": "interval", "size": 1}},
+ "models": {
+  "Trace": {
+   "variables": {"s": {"type": "unknown", "shape": ["src_cells"], "units": "1", "default": 0.0}},
+   "equations": [{"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 0.0}]
+  },
+  "Mounted": {"ref": "./sub.esm", "index_set_rename": {"src_cells": "src_cells_leaf"}}
+ }
+}

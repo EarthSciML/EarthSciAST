@@ -1,0 +1,12 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "conflict_shared", "description": "cells collides with two nested contributions."},
+ "index_sets": {"cells": {"kind": "interval", "size": 1}},
+ "models": {
+  "Trace": {
+   "variables": {"s": {"type": "unknown", "shape": ["cells"], "units": "1", "default": 0.0}},
+   "equations": [{"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 0.0}]
+  },
+  "Mounted": {"ref": "./shared.esm"}
+ }
+}
