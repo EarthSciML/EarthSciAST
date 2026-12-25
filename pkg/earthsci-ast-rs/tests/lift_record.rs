@@ -1329,3 +1329,43 @@ fn a_reaction_system_joins_a_cell_only_over_the_same_axes() {
         );
     }
 }
+
+#[test]
+fn the_host_reads_a_lifted_reaction_species() {
+    let mut doc = document("reactions-host.esm");
+    let host = &mut doc["models"]["Host"];
+    host["variables"]["seen"] = json!({"type": "unknown", "units": "1"});
+    host["equations"] = json!([{"lhs": "seen", "rhs": "Chem.A"}]);
+
+    let flat = flatten(&recording(&doc).unwrap()).unwrap();
+    assert_eq!(flat.observed_named_axes()["Host.seen"], ["x"]);
+    assert_eq!(flat.equations.len(), 1);
+    assert_eq!(flat.equations[0].lhs, Expr::Variable("Host.seen".into()));
+    assert_eq!(flat.equations[0].rhs, Expr::Variable("Chem.A".into()));
+}
+
+#[test]
+fn malformed_regions_in_recorded_reactions_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mechanism.esm");
+    let mut host = document("reactions-host.esm");
+    host["reaction_systems"]["Chem"]["ref"] = json!(path);
+    let bad = json!({"op": "makearray", "args": [], "regions": [[[1, 2]]],
+        "values": [{"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "ranges": {"i": [1, 2], "j": [1, 2]}, "expr": "k"}]});
+    for site in ["rate", "constraint_equations"] {
+        let mut doc = document("reactions-mechanism.esm");
+        let chem = &mut doc["reaction_systems"]["Chem"];
+        if site == "rate" {
+            chem["reactions"][0]["rate"] = bad.clone();
+        } else {
+            chem[site] = json!([{"lhs": "A", "rhs": bad}]);
+        }
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let refusal = recording(&host).expect_err(site).to_string();
+        assert!(
+            refusal.contains("lift_over_unsupported") && refusal.contains("region value of rank 2"),
+            "{site}: {refusal}"
+        );
+    }
+}

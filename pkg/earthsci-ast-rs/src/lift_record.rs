@@ -438,21 +438,18 @@ fn stand_in(var: &ModelVariable, shape: Vec<String>) -> ModelVariable {
 
 /// What the rest of a document sees of a reaction system: a model of its
 /// species and parameters, with no equation.
-fn reaction_interface(system: &ReactionSystem) -> Result<Model, FlattenError> {
-    let mut bare = system.clone();
-    bare.reactions.clear();
-    let mut model = crate::reactions::derive_odes(&bare)
-        .map_err(|e| unsupported(format!("a recorded lift of a reaction system: {e}")))?;
-    model.equations.clear();
+fn reaction_interface(system: &ReactionSystem) -> Model {
     let mut subsystems = IndexMap::new();
     for (name, sub) in system.subsystems.iter().flatten() {
         if let Subsystem::Inline(sub) = sub {
-            let sub = Box::new(reaction_interface(sub)?);
+            let sub = Box::new(reaction_interface(sub));
             subsystems.insert(name.clone(), Subsystem::Inline(sub));
         }
     }
-    model.subsystems = (!subsystems.is_empty()).then_some(subsystems);
-    Ok(model)
+    Model {
+        subsystems: (!subsystems.is_empty()).then_some(subsystems),
+        ..crate::reactions::reaction_declarations(system)
+    }
 }
 
 /// A component's variables, by path from its root.
@@ -663,7 +660,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     // of it; its cell holds it as authored.
     for (name, system) in file.reaction_systems.iter().flatten() {
         if over.contains_key(name.as_str()) {
-            let interface = reaction_interface(system)?;
+            let interface = reaction_interface(system);
             whole["models"][name] = serde_json::to_value(&interface).map_err(render)?;
             models.insert(name.clone(), interface);
         }
