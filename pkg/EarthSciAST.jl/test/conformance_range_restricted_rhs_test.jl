@@ -501,15 +501,20 @@ function _rrc_listed(r, x::_RRCInputs, sets, cell)
     )
 end
 
-function _rrc_element_reads(c)
-    op, p = _rrc_reads_op(c)
-    x = _RRCInputs(op, p)
+# Cases for different outputs share the same selected program and trial states.
+# Each perturbation below works on a deep copy, leaving the baselines intact.
+function _rrc_element_reads(c, baselines)
+    key = Tuple(JSON3.write(get(c, k, nothing)) for k in (:document, :metaparameters, :selection))
+    x, report, trials, base = get!(baselines, key) do
+        op, p = _rrc_reads_op(c)
+        inputs = _RRCInputs(op, p)
+        states = [_rrc_trial(inputs, seed) for seed in 0:5]
+        (inputs, RRC.element_reads(op), states, [_rrc_rhs(inputs, v) for v in states])
+    end
     output = String(c.output)
-    report = _rrc_only_output(RRC.element_reads(op), output)
+    report = _rrc_only_output(report, output)
     sets = String[String(s) for s in c.sets]
-    b = only(b for b in RRC.tile_layout(op).u if b.name == output)
-    trials = [_rrc_trial(x, seed) for seed in 0:5]
-    base = [_rrc_rhs(x, v) for v in trials]
+    b = only(b for b in RRC.tile_layout(x.op).u if b.name == output)
     all_exact = true
     for want in c.cells
         cell = Int.(collect(want.cell))
@@ -658,11 +663,15 @@ end
     pick = isempty(only) ? nothing : Set(split(only, ","))
     problems = Dict{Tuple{String, Dict{String, Int}}, RRC.EsmProblem}()
     full_selections = IdDict{RRC.RhsProgram, RRC.RhsProgram}()
+    baselines = Dict{NTuple{3, String}, Tuple}()
     for c in manifest.cases
         pick === nothing || String(c.id) in pick || continue
         @testset "$(c.id)" begin
-            prob = _rrc_problem(c, problems)
             k = String(c.kind)
+            # Element-read cases build with runtime array parameters instead.
+            if k != "element_reads" && k != "element_reads_cost"
+                prob = _rrc_problem(c, problems)
+            end
             if k == "tile_partition"
                 _rrc_tile_partition(c, prob, full_selections)
             elseif k == "tile_ok"
@@ -700,7 +709,7 @@ end
             elseif k == "lanes"
                 _rrc_lanes(c, prob, full_selections)
             elseif k == "element_reads"
-                _rrc_element_reads(c)
+                _rrc_element_reads(c, baselines)
             elseif k == "element_reads_cost"
                 _rrc_element_reads_cost(c)
             elseif k == "lanes_error"
