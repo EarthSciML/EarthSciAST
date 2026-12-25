@@ -21,7 +21,10 @@ from ..array_program import ArrayProgram, LoweringOptions, WholeDomain, lower_sy
 from ..array_program.nodes import ForcingSlot, ParameterSlot, StateBlock
 from ..compiler import CompilerRefusedRuleError, use_policy
 from ..errors import SimulationError
+from ..esm_types import ExprNode
+from ..expr_walk import walk
 from ..prepared_system import PreparedSystem, prepare_system
+from ..system_resolution import _expr_referenced_names
 from .forcing import ForcingSet, default_forcing
 from .runtime import require_jax
 
@@ -49,6 +52,8 @@ class ProgramSource:
     prepared: PreparedSystem
     compiled: CompiledPrograms
     default_forcing: ForcingSet
+    #: The forcing slots whose data sized a derived index set.
+    baked_forcing: frozenset[str] = frozenset()
 
 
 class Program:
@@ -102,6 +107,12 @@ class Program:
         values = self.source.prepared.param_values
         return {name: values[name] for name in self.program.inputs.baked_parameters}
 
+    @property
+    def baked_forcing(self) -> frozenset[str]:
+        """The forcing slots whose data shaped the program. Their buffers must hold
+        the data of the default set: a fragment does not look."""
+        return self.source.baked_forcing
+
     # -- evaluation ------------------------------------------------------------------ #
 
     @cached_property
@@ -139,6 +150,7 @@ class Program:
                 "this forcing set was made for other slots: "
                 f"{_shown(forcing.slots)}, where the program has {_shown(self.forcing_slots)}"
             )
+        self.refuse_baked_forcing_change(forcing)
         time = np.asarray(t, dtype=np.float64)
         value = self.source.compiled.run(self.program, *arguments, time, forcing.buffers, *rest)
         return np.asarray(value)
@@ -153,6 +165,18 @@ class Program:
                 raise SimulationError(
                     f"parameter '{slot.name}' shaped the compiled program, which was built with "
                     f"{held} and is given {given}; build a new Problem to change it"
+                )
+
+    def refuse_baked_forcing_change(self, forcing: ForcingSet) -> None:
+        """Raise if ``forcing`` changes data that shaped the program."""
+        held = self.source.default_forcing.buffers
+        for slot, buffer, built in zip(forcing.slots, forcing.buffers, held):
+            if slot.name not in self.baked_forcing or buffer is built:
+                continue
+            if not np.array_equal(buffer, built, equal_nan=True):
+                raise SimulationError(
+                    f"the data of '{slot.name}' shaped the compiled program, through a derived "
+                    "index set, and is given with other values; build a new Problem to change it"
                 )
 
 
@@ -230,7 +254,8 @@ def rhs_program(prob: Any) -> RhsProgram:
             build._compiled.constants,
         )
     forcing = default_forcing(program, prepared.input_arrays)
-    return RhsProgram(program, ProgramSource(prepared, build._compiled, forcing))
+    baked = _read_by_derived_sets(build._flat).intersection(fed)
+    return RhsProgram(program, ProgramSource(prepared, build._compiled, forcing, baked))
 
 
 def _build_of(prob: Any) -> ArrayProblemBuild:
@@ -256,6 +281,25 @@ def _fed_parameters(flat: FlattenedSystem) -> list[str]:
         if any(r is not None and (r.from_source or r.handler) for r in rules):
             fed.append(name)
     return fed
+
+
+def _read_by_derived_sets(flat: FlattenedSystem) -> frozenset[str]:
+    """Every name that the producers of the derived index sets read, directly or
+    through other variables. Preparation evaluates a producer once, so the size of
+    its set is fixed."""
+    definitions = {eq.lhs: eq.rhs for eq in flat.equations if isinstance(eq.lhs, str)}
+    pending: list[Any] = [
+        node
+        for eq in flat.equations
+        for node in walk(eq.rhs)
+        if isinstance(node, ExprNode) and node.op == "faq" and node.distinct
+    ]
+    names: set[str] = set()
+    while pending:
+        found = _expr_referenced_names(pending.pop()) - names
+        names |= found
+        pending += [definitions[name] for name in found if name in definitions]
+    return frozenset(names)
 
 
 def _drop_aliases(arrays: dict[str, np.ndarray], fed: list[str], flat: FlattenedSystem) -> None:

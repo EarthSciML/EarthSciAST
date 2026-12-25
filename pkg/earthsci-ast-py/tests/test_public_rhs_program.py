@@ -342,6 +342,42 @@ def test_a_parameter_that_shaped_the_program_cannot_change(jax) -> None:
         program(u, [], esa.parameter_vector(program), 0.0, forcing)
 
 
+def test_data_that_shaped_the_program_cannot_change(jax) -> None:
+    # `ms` has a member for each distinct value of `f`.
+    distinct = faq(index("f", "i"), [], {"i": "x"}, distinct=True, key=index("f", "i"), id="mem")
+    count = faq(1.0, [], {"m": "ms"})
+    shaped = document(
+        {"mem": distinct},
+        shapes={"mem": ["ms"]},
+        sets={"ms": {"kind": "derived", "from_faq": "mem"}},
+        rhs=faq(op("*", index("g", "i"), count), ["i"], {"i": "x"}),
+    )
+    shaped["data_sources"] = {
+        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
+    }
+    for name in ("f", "g"):
+        update = {"kind": "data", "source": "src", "from": {"file_variable": name}}
+        shaped["models"]["M"]["variables"][name] = {
+            "type": "parameter",
+            "shape": ["x"],
+            "update": update,
+        }
+    data = {"M.f": np.array([1.0, 2.0, 2.0, 4.0]), "M.g": np.ones(4)}
+    program = esa.rhs_program(
+        esa.esm_problem(shaped, (0.0, 1.0), const_arrays=data, compiler="jax")
+    )
+    assert program.baked_forcing == {"M.f"}
+    u, p = np.ones(program.n_states), esa.parameter_vector(program)
+    default = esa.default_forcing_set(program)
+    at = next(b.offset for b in program.state_layout if b.name == "M.u")
+    # Small whole numbers, so exact. An equal copy of `f` and a new `g` are allowed.
+    same = esa.replace_forcing(default, 0, data["M.f"])
+    assert program(u, [], p, 0.0, same)[at] == 3.0
+    assert program(u, [], p, 0.0, esa.replace_forcing(default, 1, np.full(4, 2.0)))[at] == 6.0
+    with pytest.raises(SimulationError, match=r"'M\.f' shaped"):
+        program(u, [], p, 0.0, esa.replace_forcing(default, 0, np.arange(4.0)))
+
+
 def test_a_program_is_asked_for_where_a_problem_is_given(jax) -> None:
     problem = esa.esm_problem(str(SUITE / _first_case()["document"]), (0.0, 1.0), compiler="jax")
     with pytest.raises(TypeError, match="`select` takes what `rhs_program` returns"):
