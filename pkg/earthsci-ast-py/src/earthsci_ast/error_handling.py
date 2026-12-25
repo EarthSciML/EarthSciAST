@@ -379,22 +379,23 @@ ELEMENT_TYPE_UNCARRIED = "element_type_uncarried"
 PRECISION_CHOICE_CONFLICT = "precision_choice_conflict"
 KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified"
 # A binary32 equality or join key whose build-time values binary32 cannot all
-# represent (esm-spec §11.3.3 P8). This binding refuses binary32 evaluation with
-# `float32_unsupported` first, so it never raises it; the constant exists
-# because the code table is cross-language uniform.
+# represent (esm-spec §11.3.3 P8). Raised by the `jax` compiler; the others
+# refuse binary32 evaluation with `float32_unsupported` first.
 KEY_PRECISION_INSUFFICIENT = "key_precision_insufficient"
 # A warning: a parameter of a match-less definition that its body never names
 # (esm-spec §9.6.1 "A parameter the body never names"), so its binding is dead.
 OPERATOR_PARAM_UNREAD = "operator_param_unread"
 # A relative tolerance below 2**-22 for a Float32 state (esm-spec §11.3.2), or
 # for binary32 state storage chosen by an external consumer (§11.3.3 P7).
-# This binding refuses Float32 dynamics with `float32_unsupported` instead, so
-# it never raises it; the constant exists because the code table is
-# cross-language uniform.
+# Raised for a Problem of the `jax` compiler; the others refuse Float32 dynamics
+# with `float32_unsupported` instead.
 TOLERANCE_BELOW_WORKING_PRECISION = "tolerance_below_working_precision"
 # A construct the evaluator cannot run at the precision it is declared in
 # (CONFORMANCE_SPEC §5.18.2): refused rather than evaluated in binary64.
 FLOAT32_UNSUPPORTED = "float32_unsupported"
+# An operator or an equation whose operands declare different element types
+# (esm-spec §11.3.1). Raised by the `jax` compiler, which evaluates both.
+MIXED_ELEMENT_TYPE = "mixed_element_type"
 
 # Scope-injection codes (esm-spec §9.7.10). `operator_inject_target_is_loader`
 # is RETIRED in 1.0.0 in this binding: a data source is not a component, so it

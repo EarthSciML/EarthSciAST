@@ -28,14 +28,13 @@ from ..recurrence import (
 from ..error_handling import RECURRENCE_NOT_WELLFOUNDED
 from .builder import Builder
 from .expressions import Lowering
-from .names import row_major_strides
+from .names import element_type_of, row_major_strides
 from .nodes import (
     MAX_CHECK_DETAILS,
     Affine,
     AxisPosition,
     Block,
     Check,
-    ElementType,
     Fold,
     Gather,
     IntegerValue,
@@ -206,8 +205,7 @@ def lower_recurrence(lowering: Lowering, name: str, definition: Expr) -> ValueId
     """The whole value of the observed ``name``, whose definition reads it."""
     plan = plan_recurrence(lowering, name, definition)
     builder = lowering.builder
-    single = lowering.prepared.element_types.get(name) == "Float32"
-    held: ElementType = "float32" if single else "float64"
+    held = element_type_of(lowering.prepared, name)
     # A cell without a value is NaN, so that a caller who does not look at the
     # checks still sees that something was read too early.
     empty = builder.broadcast(builder.constant(np.nan, held), plan.shape)
@@ -236,7 +234,7 @@ def lower_recurrence(lowering: Lowering, name: str, definition: Expr) -> ValueId
             details,
             check.template,
         )
-    return builder.convert(carried(0), "float64")
+    return carried(0)
 
 
 def _publish(
@@ -271,14 +269,13 @@ def _publish(
             tuple(found.start for found in plan.ranges),
             None if plan.member_axis is None else member,
         ),
+        element_type=builder.type_of(cells).element_type,
     )
     value = lowering.value(expression, scope)
     block = tuple(
         extent if axis in plan.independent_axes else 1 for axis, extent in enumerate(plan.shape)
     )
-    # A binary32 variable is rounded here, before any later cell reads it.
-    value = builder.convert(builder.reshape(value, block), builder.type_of(cells).element_type)
-    return builder.add(WriteBlock(cells, value, tuple(starts)))
+    return builder.add(WriteBlock(cells, builder.reshape(value, block), tuple(starts)))
 
 
 def record_first_fault(

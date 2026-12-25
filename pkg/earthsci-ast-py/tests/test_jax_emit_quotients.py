@@ -40,28 +40,34 @@ from jax_emit_helpers import run
 pytestmark = pytest.mark.usefixtures("jax")
 
 COUNT = 20_000
-HOUR = 3_600_000.0
+#: A divisor whose reciprocal is rounded. Its products with the counts are exact.
+DIVISOR = {"float64": 3_600_000.0, "float32": 49.0}
 WHOLE = np.arange(1.0, COUNT + 1)
-VECTOR = ValueType((COUNT,))
 
 
 class _Sources:
-    """The inputs a divisor is made from. Each is an hour in milliseconds, or its
-    square, or the exponent that turns one into the other."""
+    """The inputs a divisor is made from, in the type ``kind``. Each is the divisor
+    of that type, or its square, or the exponent that turns one into the other."""
 
-    def __init__(self, builder: Builder) -> None:
+    def __init__(self, builder: Builder, kind: str) -> None:
         self.builder = builder
-        self.square = builder.add(ReadState("u", "square"), VECTOR)
-        self.parameter = builder.add(ReadParameter(0))
-        self.forcing = builder.add(ReadForcing(0), VECTOR)
-        self.time = builder.add(ReadTime(), ValueType(()))
+        self.kind = kind
+        self.divisor = DIVISOR[kind]
+        self.vector = ValueType((COUNT,), kind)
+        self.square = builder.add(ReadState("u", "square"), self.vector)
+        self.parameter = builder.add(ReadParameter(0), ValueType((), kind))
+        self.forcing = builder.add(ReadForcing(0), self.vector)
+        self.time = builder.convert(builder.add(ReadTime(), ValueType(())), kind)
+
+    def constant(self, value) -> int:
+        return self.builder.constant(value, self.kind)
 
     def root(self) -> int:
         return self.builder.unary("sqrt", self.square)
 
 
 def _called_root(s: _Sources) -> int:
-    with s.builder.subblock([VECTOR]) as body:
+    with s.builder.subblock([s.vector]) as body:
         s.builder._tables.functions.append(body.close([body.unary("sqrt", body.own[0])]))
     return s.builder.add(Call(0, (s.square,), 0))
 
@@ -74,17 +80,15 @@ def _whole(s: _Sources, x: int) -> int:
 #: Forms of a divisor. All but the arrays that are read as they are go wrong when
 #: nothing protects them.
 DIVISORS: dict[str, Callable[[_Sources], int]] = {
-    "constant": lambda s: s.builder.constant(HOUR),
-    "array of one constant": lambda s: s.builder.constant(np.full(COUNT, HOUR)),
-    "broadcast constant": lambda s: s.builder.add(
-        Broadcast(s.builder.constant(HOUR), (COUNT,), ())
-    ),
+    "constant": lambda s: s.constant(s.divisor),
+    "array of one constant": lambda s: s.constant(np.full(COUNT, s.divisor)),
+    "broadcast constant": lambda s: s.builder.add(Broadcast(s.constant(s.divisor), (COUNT,), ())),
     "product of constants": lambda s: s.builder.binary(
-        "multiply", s.builder.constant(3600.0), s.builder.constant(1000.0)
+        "multiply", s.constant(s.divisor / 7), s.constant(7.0)
     ),
-    "negated constant": lambda s: s.builder.unary("negate", s.builder.constant(-HOUR)),
+    "negated constant": lambda s: s.builder.unary("negate", s.constant(-s.divisor)),
     "converted constant": lambda s: s.builder.add(
-        Convert(s.builder.constant(int(HOUR), "int64"), "float64")
+        Convert(s.builder.constant(int(s.divisor), "int64"), s.kind)
     ),
     "parameter": lambda s: s.parameter,
     "broadcast parameter": lambda s: s.builder.add(Broadcast(s.parameter, (COUNT,), ())),
@@ -101,25 +105,24 @@ DIVISORS: dict[str, Callable[[_Sources], int]] = {
         Assemble((COUNT,), ((((0, COUNT),), s.root()),))
     ),
     "square root from a function": _called_root,
-    "power with a literal exponent": lambda s: s.builder.binary(
-        "power", s.square, s.builder.constant(0.5)
-    ),
+    "power with a literal exponent": lambda s: s.builder.binary("power", s.square, s.constant(0.5)),
     "power": lambda s: s.builder.binary(
-        "power", s.square, s.builder.binary("divide", s.parameter, s.builder.constant(2 * HOUR))
+        "power", s.square, s.builder.binary("divide", s.parameter, s.constant(2 * s.divisor))
     ),
 }
 
 
-def _program(divisor: Callable[[_Sources], int], remainder: bool):
-    """The quotient of whole hours by an hour, and what jumps with it. XLA treats
+def _program(divisor: Callable[[_Sources], int], remainder: bool, kind: str):
+    """The quotient of multiples of the divisor by it, and what jumps with it. XLA treats
     a divisor that nothing else reads in its own way, and the remainder is what
     else reads it here."""
     builder = Builder()
-    x = builder.add(ReadState("u", "x"), VECTOR)
-    d = divisor(_Sources(builder))
+    sources = _Sources(builder, kind)
+    x = builder.add(ReadState("u", "x"), sources.vector)
+    d = divisor(sources)
     quotient = builder.binary("divide", x, d)
     down = builder.unary("floor", quotient)
-    whole = builder.constant(WHOLE)
+    whole = sources.constant(WHOLE)
     values = {
         "floor": down,
         "ceil": builder.unary("ceil", quotient),
@@ -131,9 +134,12 @@ def _program(divisor: Callable[[_Sources], int], remainder: bool):
     if remainder:  # x - d * floor(x / d)
         values["mod"] = builder.binary("subtract", x, builder.binary("multiply", d, down))
     inputs = InputSignature(
-        state=(StateBlock("x", (COUNT,), 0, (1,)), StateBlock("square", (COUNT,), COUNT, (1,))),
-        parameters=(ParameterSlot("hour", HOUR),),
-        forcing=(ForcingSlot("hours", "field", (COUNT,)),),
+        state=(
+            StateBlock("x", (COUNT,), 0, (1,), kind),
+            StateBlock("square", (COUNT,), COUNT, (1,), kind),
+        ),
+        parameters=(ParameterSlot("divisor", None, kind),),
+        forcing=(ForcingSlot("divisors", "field", (COUNT,), kind),),
     )
     outputs = [Output("observed", n, v, ((0, COUNT),)) for n, v in values.items()]
     return builder.finish(WholeDomain(), inputs, outputs)
@@ -149,44 +155,51 @@ EXPECTED = {
     "subscript": WHOLE.astype(np.int64) - 1,
 }
 
-STATE = np.concatenate([WHOLE * HOUR, np.full(COUNT, HOUR**2)])
-REST = (np.array([HOUR]), HOUR, (np.full(COUNT, HOUR),))
+
+def _arguments(kind: str) -> tuple:
+    divisor = DIVISOR[kind]
+    state = np.concatenate([WHOLE * divisor, np.full(COUNT, divisor**2)]).astype(kind)
+    parameters, forcing = np.full(1, divisor, kind), np.full(COUNT, divisor, kind)
+    return state, (parameters, divisor, (forcing,))
 
 
+@pytest.mark.parametrize("kind", DIVISOR)
 @pytest.mark.parametrize("remainder", [False, True], ids=["alone", "with remainder"])
 @pytest.mark.parametrize("form", DIVISORS)
-def test_a_whole_quotient_is_exact(jax, form: str, remainder: bool) -> None:
+def test_a_whole_quotient_is_exact(jax, form: str, remainder: bool, kind: str) -> None:
     from jax import lax
 
     from earthsci_ast.jax_compiler.emit import emit
 
-    fragment = emit(_program(DIVISORS[form], remainder))
+    fragment = emit(_program(DIVISORS[form], remainder, kind))
+    state, rest = _arguments(kind)
     whole = {n: v for n, v in EXPECTED.items() if n != "mod" or remainder}
 
     @jax.jit
     def closed_over(u):
-        return fragment(u, *REST).value
+        return fragment(u, *rest).value
 
     @jax.jit
     def in_a_loop(u, p, t, forcing):
-        start = jax.tree.map(np.zeros_like, whole)
+        kinds = jax.eval_shape(fragment, u, p, t, forcing).value
+        start = {name: np.zeros(kind.shape, kind.dtype) for name, kind in kinds.items()}
 
-        def step(state):
-            return state[0] + 1, fragment(u, p, t, forcing).value
+        def step(held):
+            return held[0] + 1, fragment(u, p, t, forcing).value
 
-        return lax.while_loop(lambda state: state[0] < 2, step, (0, start))[1]
+        return lax.while_loop(lambda held: held[0] < 2, step, (0, start))[1]
 
     @jax.jit
     def closed_over_in_a_loop(u):
-        return in_a_loop(u, *REST)
+        return in_a_loop(u, *rest)
 
     found = {
-        "alone": jax.jit(fragment)(STATE, *REST).value,
-        "in a caller's program": closed_over(STATE),
-        "in a caller's loop": in_a_loop(STATE, *REST),
-        "in a caller's loop, closed over": closed_over_in_a_loop(STATE),
+        "alone": jax.jit(fragment)(state, *rest).value,
+        "in a caller's program": closed_over(state),
+        "in a caller's loop": in_a_loop(state, *rest),
+        "in a caller's loop, closed over": closed_over_in_a_loop(state),
         "one state of several": jax.tree.map(
-            lambda v: v[1], jax.jit(jax.vmap(closed_over))(np.stack([0 * STATE + 1, STATE]))
+            lambda v: v[1], jax.jit(jax.vmap(closed_over))(np.stack([0 * state + 1, state]))
         ),
     }
     for where, values in found.items():
@@ -195,14 +208,17 @@ def test_a_whole_quotient_is_exact(jax, form: str, remainder: bool) -> None:
             assert wrong == 0, f"{name} {where}: {wrong} of {COUNT} are wrong"
 
 
-def test_a_whole_quotient_is_exact_in_a_loop_body(jax) -> None:
+@pytest.mark.parametrize("kind", DIVISOR)
+def test_a_whole_quotient_is_exact_in_a_loop_body(jax, kind: str) -> None:
+    divisor = DIVISOR[kind]
+
     def build(builder: Builder, x: int, square: int) -> int:
-        with builder.subblock([ValueType((), "int64"), VECTOR]) as body:
-            hours = body.binary("divide", x, body.constant(HOUR))
+        with builder.subblock([ValueType((), "int64"), ValueType((COUNT,), kind)]) as body:
+            hours = body.binary("divide", x, body.constant(divisor, kind))
             again = body.binary("divide", x, body.unary("sqrt", square))
             total = body.binary("add", body.unary("floor", hours), body.unary("floor", again))
             block = body.close([body.binary("add", body.own[1], total)])
-        return builder.add(Sweep(3, (builder.constant(np.zeros(COUNT)),), block, 0))
+        return builder.add(Sweep(3, (builder.constant(np.zeros(COUNT), kind),), block, 0))
 
-    found = run(build, WHOLE * HOUR, np.full(COUNT, HOUR**2))
+    found = run(build, (WHOLE * divisor).astype(kind), np.full(COUNT, divisor**2, kind))
     np.testing.assert_array_equal(found, 6 * WHOLE)

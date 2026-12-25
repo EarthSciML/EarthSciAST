@@ -16,7 +16,7 @@ from ..flatten import (
     _equation_from,
 )
 from ..prepared_system import PreparedSystem, resolve_driver_equations
-from .names import state_blocks
+from .names import blocks_of
 from .nodes import ArrayProgram, Block, Node, ReadState, Sweep, signed
 
 
@@ -84,7 +84,7 @@ def split_states(
     body = split(program.body)
     functions = tuple(split(function) for function in program.functions)
     state, aux = (
-        state_blocks([n for n in prepared.state_names if n in names], prepared.shapes, "public")
+        blocks_of(prepared, [n for n in prepared.state_names if n in names], "public")
         for names in (writes, read)
     )
     inputs = replace(program.inputs, state=state, aux=aux)

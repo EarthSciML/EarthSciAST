@@ -141,9 +141,13 @@ class CellProgram(Program):
                 f"for each cell, and is given with the shape {given.shape}"
             )
         given = check_cells(self.sets, self._extents, given)
-        found = np.zeros(self.n_states) if du is None else _vector("du", du, self.n_states)
+        held = np.zeros(self.n_states) if du is None else du
+        found: Any = _vector("du", held, self.n_states, self.state_type)
         require_jax()
-        state = _vector("u", u, self.n_states), _vector("aux", aux, _length(self.aux_layout))
+        state = (
+            _vector("u", u, self.n_states, self.state_type),
+            _vector("aux", aux, _length(self.aux_layout), self.aux_type),
+        )
         parameters = self.checked_arguments(p, forcing)
         time = np.asarray(t, dtype=np.float64)
         for start in range(0, given.shape[1], self.capacity):

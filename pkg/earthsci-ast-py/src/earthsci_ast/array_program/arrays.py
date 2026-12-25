@@ -339,7 +339,8 @@ def _scalar_element(
 
     joined = extents(lowering, e, scope)
     op = _broadcast_op(lowering, e) if e.op == "broadcast" else e.op
-    lowered = apply_scalar(lowering, op, [operand(arg) for arg in e.args], scope)
+    within = lowering.operand_scope(e, scope)
+    lowered = apply_scalar(lowering, op, [operand(arg) for arg in e.args], within)
     return lowering.fit(lowering.materialize(lowered, scope), scope.box)
 
 

@@ -323,7 +323,6 @@ def _sweep(node: Sweep, type_of: TypeOf) -> ValueType:
 
 
 _RULES: dict[type[Node], Callable[[Any, TypeOf], ValueType]] = {
-    ReadParameter: lambda node, type_of: ValueType(()),
     ReadStepSize: lambda node, type_of: ValueType(()),
     ReadOrigin: lambda node, type_of: ValueType((), "int64"),
     Unary: _unary,
@@ -354,9 +353,9 @@ def result_type(
     """The type of the value of ``node``.
 
     A constant and a read of the state, the forcing, the time or a lane
-    coordinate do not carry their own type: it must be ``given``. For any other
-    node a ``given`` type is checked against the computed one. The cadence is
-    always computed.
+    coordinate do not carry their own type: it must be ``given``. A parameter is
+    binary64 unless another type is. For any other node a ``given`` type is checked
+    against the computed one. The cadence is always computed.
     """
     if isinstance(node, Call):
         function = functions[node.function]
@@ -370,6 +369,8 @@ def result_type(
         computed = _RULES[type(node)](node, type_of)
     elif given is not None:
         computed = given
+    elif isinstance(node, ReadParameter):
+        computed = ValueType(())
     else:
         raise ProgramError(f"the type of this node must be given: {node}")
     if given is not None:

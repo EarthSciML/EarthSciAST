@@ -19,10 +19,9 @@ from ..array_program.demand import unbroken_runs
 from ..array_program.element_reads import Positions, reads_of
 from ..array_program.nodes import ReadState
 from ..array_program.selection import split_states
-from ..compiler import CompilerRefusedRuleError, use_policy
+from ..compiler import use_policy
 from ..errors import SimulationError
-from ..numpy_interpreter import NumpyInterpreterError
-from .programs import RhsProgram, drop_aliases
+from .programs import RhsProgram
 
 Range = tuple[int, int]
 
@@ -103,7 +102,7 @@ def element_reads(op: RhsProgram) -> ElementReads:
             name = read.source.name
         else:
             name = program.inputs.forcing[read.source.slot].name
-            if name not in shapes:
+            if name not in shapes or name in baked:
                 continue
         reads.append(
             ElementRead(
@@ -132,45 +131,24 @@ def element_reads(op: RhsProgram) -> ElementReads:
     )
 
 
-def _with_data_as_inputs(op: RhsProgram) -> tuple[ArrayProgram, list[str]]:
+def _with_data_as_inputs(op: RhsProgram) -> tuple[ArrayProgram, tuple[str, ...]]:
     """The program of ``op`` with its array parameters as inputs, and the names of
-    those that must be constants because a range or a join depends on them."""
+    those whose values shape it all the same, because a range or a join depends on
+    them."""
     prepared = op.source.prepared
-    flat = prepared.flat
-    names = sorted(
+    names = prepared.array_parameters.union(
         name
         for name, array in prepared.input_arrays.items()
-        if name in flat.parameters and array.ndim and name not in prepared.refreshable_inputs
+        if name in prepared.flat.parameters and array.ndim
     )
-    if not names:
-        return op.program, []
-
-    def lowered(as_inputs: list[str]) -> ArrayProgram | None:
-        arrays = dict(prepared.input_arrays)
-        drop_aliases(arrays, as_inputs, flat)
-        changed = replace(
-            prepared,
-            input_arrays=arrays,
-            refreshable_inputs=prepared.refreshable_inputs.union(as_inputs),
-        )
-        options = LoweringOptions(layout="public")
-        try:
-            with use_policy(None):
-                whole = lower_system(changed, WholeDomain(), options, op.source.compiled.constants)
-        except (CompilerRefusedRuleError, NumpyInterpreterError):
-            return None
-        return split_states(whole, changed, [block.name for block in op.state_layout])
-
-    program = lowered(names)
-    if program is not None:
-        return program, []
-    program = op.program
-    inputs: list[str] = []
-    for name in names:
-        with_one_more = lowered([*inputs, name])
-        if with_one_more is not None:
-            program, inputs = with_one_more, [*inputs, name]
-    return program, [name for name in names if name not in inputs]
+    if names <= prepared.array_parameters | prepared.refreshable_inputs:
+        return op.program, op.program.inputs.baked_forcing
+    changed = replace(prepared, array_parameters=names)
+    options = LoweringOptions(layout="public")
+    with use_policy(None):
+        whole = lower_system(changed, WholeDomain(), options, op.source.compiled.constants)
+    program = split_states(whole, changed, [block.name for block in op.state_layout])
+    return program, program.inputs.baked_forcing
 
 
 def _ranges(positions: np.ndarray) -> tuple[Range, ...]:

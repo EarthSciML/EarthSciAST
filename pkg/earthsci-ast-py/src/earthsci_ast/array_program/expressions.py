@@ -20,12 +20,14 @@ from .. import op_registry
 from ..compiler import CompilerRefusedRuleError
 from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_children, iter_free_names
+from ..precision import FLOAT32_EXACT_INTEGERS, PREDICATES, PrecisionRules
 from .builder import Builder
-from .names import NameTable, classify_names
+from .names import NameTable, as_element_type, classify_names, element_type_of
 from .nodes import (
     Affine,
     AxisPosition,
     Fold,
+    InputSignature,
     IntegerValue,
     ReadForcing,
     ReadParameter,
@@ -34,9 +36,11 @@ from .nodes import (
     Reshape,
     RoundSubscript,
     Shape,
+    StateBlock,
     ValueId,
     ValueType,
 )
+from .result_types import FLOAT_TYPES
 from .scope import Lowered, Scope, add_affine, affine_bounds, as_affine, scale_affine
 from .targets import TargetPlan
 
@@ -78,6 +82,7 @@ class Lowering:
 
         self.prepared = prepared
         self.names: NameTable = names or classify_names(prepared)
+        self.precisions = PrecisionRules(prepared.element_types)
         self.target = target
         self.evaluate = evaluate
         #: The block being built. A loop's lowering works in :meth:`subblock`.
@@ -87,6 +92,8 @@ class Lowering:
         self.rule = "the document"
         #: Scalar parameters whose value shaped the program.
         self.baked_parameters: set[str] = set()
+        #: The same for array parameters.
+        self.baked_forcing: set[str] = set()
         #: What was computed while the program was being built.
         self.constants = ConstantStore()
         self._variables: dict[str, ValueId] = {}
@@ -96,6 +103,23 @@ class Lowering:
         self._scopes: dict[Hashable, tuple[Scope, Scope]] = {}
         self._free: dict[int, tuple[ExprNode, frozenset[str]]] = {}
         self._faulting: dict[int, tuple[ExprNode, bool]] = {}
+
+    def signature(
+        self,
+        state: tuple[StateBlock, ...],
+        unknowns: tuple[StateBlock, ...] = (),
+        step_size: bool = False,
+    ) -> InputSignature:
+        """The inputs of the program, once everything has been lowered."""
+        return InputSignature(
+            state=state,
+            unknowns=unknowns,
+            parameters=self.names.parameters,
+            forcing=self.names.forcing,
+            step_size=step_size,
+            baked_parameters=tuple(sorted(self.baked_parameters)),
+            baked_forcing=tuple(sorted(self.baked_forcing)),
+        )
 
     # -- where lowering is ---------------------------------------------------- #
 
@@ -192,16 +216,12 @@ class Lowering:
         lowered = self.expression(e, scope)
         form = as_affine(lowered.value)
         if form is None:
-            position = self.builder.add(RoundSubscript(self.materialize(lowered, scope)))
+            value = self._raw(lowered, scope)
+            if self.builder.type_of(value).element_type not in FLOAT_TYPES:
+                value = self.materialize(lowered, scope)
+            position = self.builder.add(RoundSubscript(value))
             form = Affine.of(1, [(IntegerValue(position), 1)])
         return form
-
-    def constant_value(self, e: Expr, scope: Scope) -> np.ndarray:
-        """The value of ``e`` as an array, now. Refuses an expression that reads
-        anything but build-time data."""
-        from .constants import evaluate_constant
-
-        return evaluate_constant(self, e, scope)
 
     # -- scopes made from a scope ------------------------------------------------ #
     #
@@ -224,6 +244,21 @@ class Lowering:
             return replace(scope, guard=condition if guard is None else guard)
 
         return self._derived(scope, ("guarded", condition), make)
+
+    def operand_scope(self, e: ExprNode, scope: Scope) -> Scope:
+        """The scope of the operands of ``e``. Those of a comparison or a logical
+        operator have a precision of their own, because its result is exact in any."""
+        found = self.precisions.of_operands(e) if e.op in PREDICATES else None
+        if found is None:
+            return scope
+        element_type = as_element_type(found)
+        if element_type == scope.element_type:
+            return scope
+        return self._derived(
+            scope,
+            ("precision", element_type),
+            lambda: replace(scope, element_type=element_type),
+        )
 
     def whole_scope(self, scope: Scope) -> Scope:
         """The scope of a whole array that ``scope`` reads and that does not vary
@@ -296,7 +331,7 @@ class Lowering:
         entry = self.names.resolve(base) if isinstance(base, str) else None
         if entry is not None:
             definition = self.names.definitions.get(entry.name)
-            if entry.kind in ("array", "recurrence") or (
+            if entry.kind in ("array", "array_parameter", "recurrence") or (
                 isinstance(definition, ExprNode) and definition.op == "const"
             ):
                 return True
@@ -313,7 +348,12 @@ class Lowering:
         if entry.name not in self._variables:
             outer, self.builder = self.builder, self._outermost
             try:
-                self._variables[entry.name] = self._variable(entry.kind, entry.name, entry.slot)
+                value = self._variable(entry.kind, entry.name, entry.slot)
+                if entry.kind != "time":
+                    # A variable is stored in the precision it is declared in.
+                    element_type = element_type_of(self.prepared, entry.name)
+                    value = self.builder.convert(value, element_type)
+                self._variables[entry.name] = value
             finally:
                 self.builder = outer
         return self._variables[entry.name]
@@ -322,16 +362,19 @@ class Lowering:
         builder, prepared = self.builder, self.prepared
         if kind == "time":
             return builder.add(ReadTime(), ValueType(()))
+        element_type = element_type_of(prepared, name)
         if kind == "parameter":
-            return builder.add(ReadParameter(slot))
+            return builder.add(ReadParameter(slot), ValueType((), element_type))
         if kind == "state":
-            return builder.add(ReadState("u", name), ValueType(prepared.shapes.get(name, ())))
-        if kind in ("array", "forcing"):
+            shape = prepared.shapes.get(name, ())
+            return builder.add(ReadState("u", name), ValueType(shape, element_type))
+        if kind in ("array", "array_parameter", "forcing"):
             array = prepared.input_arrays[name]
-            if kind == "forcing":
-                value = builder.add(ReadForcing(slot), ValueType(np.shape(array)))
+            if kind == "array":
+                value = builder.constant(array, element_type)
             else:
-                value = builder.constant(array)
+                of_slot = ValueType(np.shape(array), element_type)
+                value = builder.add(ReadForcing(slot), of_slot)
             if np.size(array) == 1 and name not in prepared.axis_valued_input_names:
                 # One element without a declared axis is a scalar.
                 return builder.add(Reshape(value, ())) if np.shape(array) else value
@@ -339,7 +382,7 @@ class Lowering:
         if name in self.constants.observeds:
             held = self.constants.observeds[name]
             self.target.computed(name, held.shape)
-            return builder.constant(held)
+            return builder.constant(held, element_type)
         return self._observed(kind, name)
 
     def _observed(self, kind: str, name: str) -> ValueId:
@@ -354,7 +397,7 @@ class Lowering:
 
                     value = lower_recurrence(self, name, definition)
                 else:
-                    scope = Scope()
+                    scope = Scope(element_type=element_type_of(self.prepared, name))
                     value = self.materialize(self.expression(definition, scope), scope)
                     value = self._fill(name, definition, value)
                 self.target.computed(name, self.builder.shape_of(value))
@@ -476,6 +519,14 @@ def _index_arithmetic(op: str, a: Lowered, b: Lowered, scope: Scope) -> Affine |
     return None
 
 
+def _are_exact(forms: Iterable[Affine | None], scope: Scope) -> bool:
+    """Whether the scope's precision holds every value ``forms`` are known to take."""
+    if scope.element_type != "float32":
+        return True
+    bounds = (affine_bounds(form, scope.box) for form in forms if form is not None)
+    return all(b is None or max(map(abs, b)) <= FLOAT32_EXACT_INTEGERS for b in bounds)
+
+
 def _chain(op: str, lowering: Lowering, operands: Sequence[Operand], scope: Scope) -> Lowered:
     """A left fold in the order of the operands. Only a leading run of literals
     is folded here, so the rounding is that of the expression as written."""
@@ -485,7 +536,10 @@ def _chain(op: str, lowering: Lowering, operands: Sequence[Operand], scope: Scop
         if isinstance(result.value, float) and isinstance(x.value, float):
             return Lowered(_fold_literals(op, result.value, x.value, scope))
         form = _index_arithmetic(op, result, x, scope)
-        return _apply(lowering, op, (result, x), scope) if form is None else Lowered(form)
+        parts = (as_affine(result.value), as_affine(x.value), form)
+        if form is None or not _are_exact(parts, scope):
+            return _apply(lowering, op, (result, x), scope)
+        return Lowered(form)
 
     return reduce(step, operands[1:], operands[0].lower(scope))
 
@@ -590,7 +644,7 @@ def _lower_scalar(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
     operands = [
         Operand(partial(lowering.expression, arg), lowering.may_fault(arg)) for arg in e.args
     ]
-    return apply_scalar(lowering, e.op, operands, scope)
+    return apply_scalar(lowering, e.op, operands, lowering.operand_scope(e, scope))
 
 
 @lowers("true", "false")

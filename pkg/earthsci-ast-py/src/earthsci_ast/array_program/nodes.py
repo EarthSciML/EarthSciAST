@@ -456,19 +456,32 @@ class StateBlock:
     shape: Shape
     offset: int
     strides: tuple[int, ...]
+    #: The precision the variable is declared in.
+    element_type: ElementType = "float64"
 
 
 @dataclass(frozen=True)
 class ParameterSlot:
     name: str
     default: float | None
+    element_type: ElementType = "float64"
 
 
 @dataclass(frozen=True)
 class ForcingSlot:
+    """A buffer. Its ``kind`` is ``"forcing"`` for a parameter that data feeds and
+    ``"array_parameter"`` for one whose value a caller may replace."""
+
     name: str
     kind: str
     shape: Shape
+    element_type: ElementType = "float64"
+
+
+def vector_type(blocks: Iterable[StateBlock | ParameterSlot]) -> ElementType:
+    """The type of a vector that holds ``blocks``: binary32 when all of them are.
+    Otherwise a binary32 entry is held in binary64, which is exact."""
+    return "float32" if {block.element_type for block in blocks} == {"float32"} else "float64"
 
 
 @dataclass(frozen=True)
@@ -487,6 +500,8 @@ class InputSignature:
     #: Scalar parameters whose build-time value shaped the program, so that a
     #: new value needs a new program.
     baked_parameters: tuple[str, ...] = ()
+    #: The same for the forcing slots of array parameters.
+    baked_forcing: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

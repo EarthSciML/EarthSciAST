@@ -1567,26 +1567,6 @@ def _declared_shape_lookup(flat: FlattenedSystem) -> Callable[[str], Any]:
     return shape_of
 
 
-def _element_types(flat: FlattenedSystem) -> dict[str, str]:
-    """``flattened variable name`` -> its declared ``element_type``.
-
-    esm-spec §11.3.1 lets a VARIABLE override the document-wide
-    ``domain.element_type``; a variable that declares none is absent here and
-    follows the document. Threaded into every EvalContext the build spawns
-    because the recurrence sweep needs it per cell: the value a later cell reads
-    at a lag is a cell of the variable being defined, so it carries that
-    variable's precision at every step of the fold, not only when the finished
-    array is handed back (CONFORMANCE_SPEC §5.19.3a). Empty for every document
-    that declares no per-variable precision."""
-    out: dict[str, str] = {}
-    for table in (flat.state_variables, flat.observed_variables, flat.parameters):
-        for name, var in table.items():
-            declared = getattr(var, "element_type", None)
-            if declared:
-                out[name] = str(declared)
-    return out
-
-
 def _align_named_operands(
     driver_equations: list[FlattenedEquation],
     ordered_observed: list[tuple[str, Expr]],

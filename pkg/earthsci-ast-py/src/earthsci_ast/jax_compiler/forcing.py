@@ -53,12 +53,12 @@ def make_forcing_set(slots: Sequence[ForcingSlot], buffers: Sequence[Any]) -> Fo
 
 
 def _on_device(slot: ForcingSlot, buffer: Any) -> jax.Array:
-    """``buffer`` on JAX's device. A binary64 JAX array is shared, anything else
-    copied."""
+    """``buffer`` on JAX's device. A JAX array of the slot's type is shared,
+    anything else copied."""
     import jax
 
-    if not isinstance(buffer, jax.Array) or buffer.dtype != np.float64:
-        buffer = np.array(buffer, dtype=np.float64)
+    if not isinstance(buffer, jax.Array) or buffer.dtype != slot.element_type:
+        buffer = np.array(buffer, dtype=slot.element_type)
     if buffer.shape != (prod(slot.shape),):
         raise SimulationError(
             f"the forcing buffer of '{slot.name}' is flat with {prod(slot.shape)} elements, and "
@@ -82,7 +82,7 @@ def replace_forcing(forcing: ForcingSet, slot: int, buffer: Any) -> ForcingSet:
 def forcing_from_sample(sample: Any, slot: ForcingSlot) -> np.ndarray:
     """The flat column-major buffer of ``slot``, a copy, from a provider's sample
     in the axis order of the slot's shape. A 0-d slot takes one value."""
-    array = np.asarray(sample, dtype=np.float64)
+    array = np.asarray(sample, dtype=slot.element_type)
     if array.shape != slot.shape and not (slot.shape == () and array.size == 1):
         raise SimulationError(
             f"the input '{slot.name}' has the shape {slot.shape} and is given a sample of the "

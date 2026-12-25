@@ -313,6 +313,8 @@ class CompilerPolicy:
     strict: bool = False
     every_tier_off: bool = False
     report: CompilerReport = field(default_factory=CompilerReport)
+    #: Which shaped parameters of the Problem are inputs of its programs.
+    runtime_array_parameters: bool | frozenset[str] = False
     #: The rule currently being evaluated, set by :func:`rule_scope`. ``None``
     #: means the evaluation is not attributable to one rule — the setup passes
     #: that resolve index sets and invent values — and is recorded as ``<setup>``.
