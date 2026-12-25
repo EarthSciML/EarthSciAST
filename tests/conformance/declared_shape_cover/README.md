@@ -47,9 +47,9 @@ boxes, `k: [1, 1]` to `k: [3, 3]`, each of which repeats along the axis.
 `*_operand_chosen` has them as an arm of an `ifelse`, in place and in a
 definition. A literal array bound to a parameter that is read as a value is
 refused; `template_array_args` has that case.
-Julia does not evaluate these yet, and Python not an operand that leaves an axis
-out (#1184). The manifest holds the three documents Julia refuses by code, and
-Rust's `portable` tests run all sixteen.
+Julia does not evaluate these yet (#1184). The manifest holds the fourteen it
+refuses by code. Rust's `portable` tests and Python's `test_operand_repeats.py`
+run all sixteen.
 
 `flatten` makes these refusals in every binding. `validate` makes them where the
 extents are known when the document is loaded. The Go and TypeScript bindings,

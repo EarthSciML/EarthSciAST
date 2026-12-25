@@ -310,6 +310,16 @@ def _holds_application(expr: Expr, seen: set[int]) -> bool:
     return _is_elementwise(expr) and any(_holds_application(a, seen) for a in expr.args)
 
 
+def _refuse_literal_arguments(equations: list[FlattenedEquation]) -> None:
+    """The refusal :func:`_reads` makes, for the equations of the initialization
+    system. They are solved over whole arrays, so nothing in them is lifted, but
+    an application means the same there."""
+    for eq in equations:
+        for side, other in ((eq.rhs, eq.lhs), (eq.lhs, eq.rhs)):
+            if _holds_application(side, set()):
+                _reads(side, _lhs_name(other))
+
+
 def _lift(
     flat: FlattenedSystem,
 ) -> tuple[list[FlattenedEquation], list[tuple[str, Expr]], Shapes] | None:
@@ -321,6 +331,7 @@ def _lift(
     variable declared without a ``shape`` is resolved after the definitions it
     reads, so the answer does not depend on the order of the equations.
     """
+    _refuse_literal_arguments(flat.initialization_equations)
     seen: set[int] = set()
     sides = [*(eq.rhs for eq in flat.equations), *(rhs for _, rhs in flat.field_ics)]
     if not any(_holds_application(rhs, seen) for rhs in sides):
