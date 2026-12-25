@@ -308,9 +308,7 @@ end
     ce0 = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), params)
     root = ce0.node
     root.children[2].children[1] = root.children[1]
-    syms, np, ni = typeof(ce0).parameters
-    P = NamedTuple{syms, NTuple{length(syms), Float64}}
-    ce = EA._CellEval{syms, np, ni}(EA._cell_memoize!(root, P), ce0.base, ce0.t)
+    ce = EA._CellEval(EA._cell_memoize!(root, typeof(ce0.base)), ce0.base, ce0.ni, ce0.t)
     memos = 0
     seen = IdDict{Any, Nothing}()
     function count_memos(n)
@@ -333,7 +331,7 @@ end
 end
 
 # The evaluator binds only the parameters its body reads: a problem's scalar
-# parameters can number thousands, and each cell builds the tuple of those it
+# parameters can number thousands, and each cell builds the container of those it
 # binds. The values are those of an evaluator given just the parameters read,
 # and a cell allocates nothing.
 @testset "a cell evaluator binds only the parameters it reads" begin
@@ -343,8 +341,8 @@ end
     params["b"] = -1.25
     ce = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), params)
     @test ce !== nothing
-    syms, np, ni = typeof(ce).parameters
-    @test np == 2 && Set(syms) == Set([:a, :b, :__esm_oidx_1])
+    # The output index first, then the two parameters read, then padding.
+    @test ce.ni == 1 && sort(ce.base[2:3]) == [-1.25, 0.3] && all(iszero, ce.base[4:end])
     few = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), Dict{String, Any}("a" => 0.3, "b" => -1.25))
     cells = [[i] for i in 1:64]
     @test isequal(EA._eval_cells(ce, cells), EA._eval_cells(few, cells))
@@ -354,6 +352,22 @@ end
         similar(out)
         @test (@allocated EA._eval_cells(ce, cells)) == (@allocated similar(out))
     end
+end
+
+# Bodies that differ in the names and the number of the parameters they read
+# share one evaluator type, so the walker is compiled once for them.
+@testset "a cell evaluator's type does not depend on the parameter names" begin
+    ce(json, params) = EA._cellwise_compile_once(
+        EA.expression_from_json(json), 1, Dict{String, Any}(), params
+    )
+    one = ce(jop("*", "a", "__esm_oidx_1"), Dict("a" => 2.0))
+    two = ce(jop("+", jop("*", "b", "__esm_oidx_1"), "c"), Dict("b" => 3.0, "c" => 1.0))
+    @test typeof(one) === typeof(two)
+    @test one([4]) == 8.0 && two([4]) == 13.0
+    # A body that reads more parameters than the narrowest container holds.
+    names = ["q$i" for i in 1:11]
+    many = ce(jop("+", names..., "__esm_oidx_1"), Dict(n => Float64(i) for (i, n) in enumerate(names)))
+    @test many([100]) == 166.0
 end
 
 @testset "a cell evaluator drops parameters from unreachable makearray regions" begin
@@ -366,7 +380,7 @@ end
     e = EA.expression_from_json(jidx(array, "__esm_oidx_1", 1))
     params = Dict("a" => 2.0, "b" => 5.0, "c" => 7.0)
     ce = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), params)
-    @test ce isa EA._CellEval{(:a, :__esm_oidx_1), 1, 1}
+    @test ce.ni == 1 && ce.base[2] == 2.0 && all(iszero, ce.base[3:end])
     @test EA._eval_cells(ce, [[1], [2], [3]]) == [2.0, 4.0, 6.0]
 end
 

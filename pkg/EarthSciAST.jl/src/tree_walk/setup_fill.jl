@@ -46,28 +46,29 @@ const _SETUP_FILL_TIERS = (:affine, :scan, :array_contraction_codegen)
 
 A compiled fill over the box `lo:hi` (inclusive, per dimension): the fill
 level (`_RhsStage`) the cascade produced for the fill equation, and the
-parameter tuple it reads.
+parameter values it reads, by position. The level's type belongs to the one
+fill, and the fill runs once, so it is held untyped.
 [`_run_setup_fill`](@ref) runs it once and returns the buffer, column-major
 over the box (first index fastest).
 """
-struct _SetupFill{L <: _RhsStage, P}
+struct _SetupFill
     lo::Vector{Int}
     hi::Vector{Int}
     n::Int
-    level::L
-    p::P
+    level::Any
+    p::Vector{Float64}
     # The cascade tier the fill equation landed on (`_SETUP_FILL_TIERS`).
     tier::Symbol
 end
 
-# The parameter tuple and the name → position map `_compile` reads, from a
-# name → value scope. Sorted, so two builds of one document agree on the tuple.
+# The parameter values and the name → position map `_compile` reads, from a
+# name → value scope. Sorted, so two builds of one document agree on the
+# positions. A vector and not a NamedTuple: its type does not spell the names,
+# so models that differ in their parameters share the fill's compiled code.
 function _setup_fill_params(params::AbstractDict)
     names = sort!(String[String(k) for k in keys(params)])
-    isempty(names) && return nothing, Dict{Symbol, Int}()
-    syms = Symbol[Symbol(n) for n in names]
     vals = Float64[Float64(params[n]) for n in names]
-    return NamedTuple{Tuple(syms)}(Tuple(vals)), Dict{Symbol, Int}(s => i for (i, s) in enumerate(syms))
+    return vals, Dict{Symbol, Int}(Symbol(n) => i for (i, n) in enumerate(names))
 end
 
 # Fresh loop names for a fill of rank `nd`, qualified further in the
@@ -97,7 +98,7 @@ reference untouched.
 """
 function _compile_setup_fill(
         def::ASTExpr, lo::Vector{Int}, hi::Vector{Int};
-        const_arrays::AbstractDict, p, param_sym_set::Dict{Symbol, Int},
+        const_arrays::AbstractDict, p::Vector{Float64}, param_sym_set::Dict{Symbol, Int},
         pgather::AbstractDict = Dict{String, _PGatherArray}(),
         index_at_cell = _index_at_cell_sym
     )
@@ -278,7 +279,7 @@ scalar — which is what the per-cell reference reads, since the equation's own
 target is not among them. Any other state read is left to the caller's route.
 """
 function _init_equation_fill(
-        agg::OpExpr, range_iters, cs::_CompileScope, p;
+        agg::OpExpr, range_iters, cs::_CompileScope, p::Vector{Float64};
         u0::Union{Nothing, Vector{Float64}} = nothing,
         target::AbstractString = ""
     )
