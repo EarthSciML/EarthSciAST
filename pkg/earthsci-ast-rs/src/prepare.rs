@@ -93,7 +93,7 @@ use crate::simulate_array::{
     ArrMap, BuildInput, BuiltVariables, ConstArrayScope, MemberFactorColumn, NormalizedModel,
     StandaloneScope, Value as EvalValue, member_factor_columns, run_value_invention_in_scope,
 };
-use crate::template_imports::resolve_template_machinery;
+use crate::template_imports::{import_scopes, resolve_template_machinery};
 use crate::types::{Expr, IndexSet, Model, VariableType};
 use indexmap::IndexMap;
 
@@ -1062,17 +1062,9 @@ fn has_template_import_edge(raw: &JsonValue) -> bool {
     };
     // Either spelling: the old one is read as the new at load (esm-spec
     // §9.6.12).
-    let edge = |o: &serde_json::Map<String, JsonValue>| {
-        o.contains_key("operator_imports") || o.contains_key("expression_template_imports")
-    };
-    if edge(obj) {
-        return true;
-    }
-    ["models", "reaction_systems"].iter().any(|kind| {
-        obj.get(*kind)
-            .and_then(JsonValue::as_object)
-            .is_some_and(|comps| comps.values().any(|c| c.as_object().is_some_and(edge)))
-    })
+    ["operator_imports", "expression_template_imports"]
+        .iter()
+        .any(|k| obj.contains_key(*k) || !import_scopes(obj, k).is_empty())
 }
 
 /// Run the deterministic-per-document pipeline over `doc` (a raw parsed `.esm`

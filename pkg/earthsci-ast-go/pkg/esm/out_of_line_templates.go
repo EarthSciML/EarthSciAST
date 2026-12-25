@@ -429,30 +429,30 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 			}
 			named := compNamed[[2]string{kind, cname}]
 			scope := kind + "." + cname
-			var shapeEnv map[string][]string
 			if mark {
-				shapeEnv = componentShapeEnv(comp)
-				for name, shape := range shapeEnv {
-					scopedShapes[cname+"."+name] = shape
-				}
+				addScopedShapes(scopedShapes, cname+".", comp)
 			}
-			for _, k := range sortedKeys(comp) {
-				if k == "operators" || k == "operator_imports" {
-					continue
-				}
-				res, err := expandAllMarked(comp[k], named, scope+"."+k, shapeEnv)
-				if err == nil {
-					comp[k] = res
-				}
-			}
+			own := slices.DeleteFunc(sortedKeys(comp), func(k string) bool {
+				return k == "operators" || k == "operator_imports"
+			})
+			expandComponent(comp, own, named, scope, mark)
 			delete(comp, "operators")
 		}
 	}
 	if coupling, ok := view["coupling"].([]any); ok {
 		for idx, entryRaw := range coupling {
-			entry, _ := entryRaw.(map[string]any)
-			named := transformRegistry(entry, compNamed)
-			if named == nil {
+			entry, receiver, ok := expressionTransformEntry(entryRaw)
+			if !ok {
+				continue
+			}
+			named, awaits := map[string]any(nil), false
+			for _, kind := range slices.Backward(templateComponentKinds) {
+				comps, _ := view[kind].(map[string]any)
+				if comp, ok := comps[receiver].(map[string]any); ok {
+					named, awaits = compNamed[[2]string{kind, receiver}], awaits || awaitsMount(comp)
+				}
+			}
+			if named == nil || awaits {
 				continue
 			}
 			res, err := expandAllMarked(entry, named, fmt.Sprintf("coupling[%d].transform", idx), scopedShapes)
@@ -464,23 +464,44 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 	return view
 }
 
-// transformRegistry is the registry the Expression transform of a raw coupling
-// entry expands against, the receiving component's; nil when it has none.
-func transformRegistry(entry map[string]any, compNamed map[[2]string]map[string]any) map[string]any {
-	if kind, _ := entry["type"].(string); kind != "variable_map" {
-		return nil
+// addScopedShapes adds to out the declared shape of each shaped variable of the
+// raw component comp, subsystems at any depth included, by its name from comp
+// after prefix.
+func addScopedShapes(out map[string][]string, prefix string, comp map[string]any) {
+	for name, shape := range componentShapeEnv(comp) {
+		out[prefix+name] = shape
 	}
-	if _, ok := entry["transform"].(map[string]any); !ok {
-		return nil
-	}
-	to, _ := entry["to"].(string)
-	receiver, _, _ := strings.Cut(to, ".")
-	for _, kind := range templateComponentKinds {
-		if named, ok := compNamed[[2]string{kind, receiver}]; ok {
-			return named
+	subsystems, _ := comp["subsystems"].(map[string]any)
+	for name, raw := range subsystems {
+		if sub, ok := raw.(map[string]any); ok {
+			addScopedShapes(out, prefix+name+".", sub)
 		}
 	}
-	return nil
+}
+
+// expandComponent expands every reference in fields of the raw component comp
+// against named, in place, and with mark marks each expansion, each subsystem's
+// with its own declared shapes. A field that does not expand stays as written.
+func expandComponent(comp map[string]any, fields []string, named map[string]any, scope string, mark bool) {
+	var shapeEnv map[string][]string
+	if mark {
+		shapeEnv = map[string][]string{}
+		addScopedShapes(shapeEnv, "", comp)
+	}
+	for _, k := range fields {
+		at := scope + "." + k
+		if subsystems, ok := comp[k].(map[string]any); ok && k == "subsystems" {
+			for name, raw := range subsystems {
+				if sub, ok := raw.(map[string]any); ok {
+					expandComponent(sub, sortedKeys(sub), named, at+"."+name, mark)
+				}
+			}
+			continue
+		}
+		if res, err := expandAllMarked(comp[k], named, at, shapeEnv); err == nil {
+			comp[k] = res
+		}
+	}
 }
 
 // Expand fully expands every surviving `apply_operator` reference in
@@ -689,7 +710,9 @@ func authoredTemplateNames(origView map[string]any, orders map[string][]string) 
 // collectCouplingTransformSites pairs each entry with. The transforms keep
 // their references (esm-spec §10.4); the receiving component owns them, so its
 // emitted block materializes their closure (§9.6.4 rule 5). Mirrors the Julia
-// reference `_received_transform_refs`.
+// reference `_received_transform_refs`. A component a `coupling_import` binds
+// may be asked for any of its definitions at flatten (libraryBoundComponents),
+// so all of them count.
 func receivedTransformRefs(view map[string]any) map[[2]string][]string {
 	out := map[[2]string][]string{}
 	for key, sites := range collectCouplingTransformSites(view) {
@@ -698,6 +721,16 @@ func receivedTransformRefs(view map[string]any) map[[2]string][]string {
 			collectApplyNames(&refs, s.entry["transform"])
 		}
 		out[key] = refs
+	}
+	bound := libraryBoundComponents(view)
+	for _, kind := range templateComponentKinds {
+		comps, _ := view[kind].(map[string]any)
+		for name := range bound {
+			comp, _ := comps[name].(map[string]any)
+			tpl, _ := comp["operators"].(map[string]any)
+			key := [2]string{kind, name}
+			out[key] = append(out[key], sortedKeys(tpl)...)
+		}
 	}
 	return out
 }
@@ -1132,8 +1165,8 @@ func sameRef(a, b any) bool {
 
 // registryCollisionNames returns the set of template names the flatten-time
 // registry merge MUST owner-path rename (esm-spec §9.6.4 rule 7 / §10.7).
-// `byname` maps a template name to its per-component occurrences
-// `[[path, decl], …]`.
+// `byname` maps a template name to its occurrence in each component that carries
+// it, by owner path.
 //
 // A name collides directly when its occurrences are not all deep-equal. The set
 // is then closed under the reference DAG: **if a declaration references a
@@ -1160,12 +1193,11 @@ func registryCollisionNames(byname *orderedMap, ruleNames map[string]bool) map[s
 		if ruleNames[name] {
 			collide[name] = true
 		}
-		occ, _ := byname.get(name).([]any)
-		first := occ[0].([2]any)[1]
+		occ, _ := byname.get(name).(*orderedMap)
 		seen := map[string]bool{}
-		for _, o := range occ {
-			decl := o.([2]any)[1]
-			if !jsonEqual(first, decl) {
+		for _, path := range occ.keys {
+			decl := occ.get(path)
+			if !jsonEqual(occ.get(occ.keys[0]), decl) {
 				collide[name] = true
 			}
 			var names []string

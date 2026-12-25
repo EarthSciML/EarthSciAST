@@ -84,6 +84,7 @@ INVALID_DOCUMENTS = (
     "scoped_ref_local_head_no_fallback.esm",
     "scoped_ref_local_head_no_fallback_nested.esm",
     "undefined_variable_in_subsystem.esm",
+    "unbound_subscript_beside_called_definition.esm",
     "undefined_variable_parent_name_in_subsystem.esm",
     "undefined_names_in_reaction_subsystem.esm",
     "unresolved_scoped_ref_in_reaction_rate.esm",
@@ -822,9 +823,11 @@ EVENTS = "events are not modelled in the flattener"
 HANDLER = "a registered update handler is outside the document"
 UNSCORED_CASES = {
     "advanced_coupling": ("unlowered_operator", UNLOWERED),
+    "axis_shares_a_variable_name": ("unlowered_operator", UNLOWERED),
     "chained_operator_compose": ("unlowered_operator", UNLOWERED),
     "complete_coupling_types": ("unlowered_operator", UNLOWERED),
     "coupled_atmospheric_system": ("unlowered_operator", UNLOWERED),
+    "definition_binds_its_argument": ("unlowered_operator", UNLOWERED),
     "loop_binder_shadowing_edges": ("unlowered_operator", UNLOWERED),
     "metadata_inheritance_coupled": ("unlowered_operator", UNLOWERED),
     "minimal_chemistry": ("unlowered_operator", UNLOWERED),
@@ -841,9 +844,9 @@ UNSCORED_CASES = {
         "unsupported_construct",
         "a `couple` equation written element by element is not modelled",
     ),
-    "dropped_binding_mismatch": (
-        "array_shape_mismatch",
-        "the corpus leaves the refused lift for the build to refuse; Lean refuses it",
+    "transform_uses_a_lifted_mount": (
+        "unsupported_construct",
+        "`lift_over` at a mount is not modelled",
     ),
 }
 UNSCORED_WIRE_CASES = {
@@ -967,7 +970,7 @@ def check_shared_corpora(adapter):
             or case.get("code")
             or REFUSAL_CODES[case["error"]]
         )
-        expect_failure(adapter, TESTS / fixture, code)
+        expect_failure(adapter, TESTS / fixture, code, *case.get("names", []))
     print(f"flatten: {len(corpus['refusals'])} refusals match")
 
 
@@ -1088,25 +1091,6 @@ def check_child_fields(adapter):
             flatten(adapter, write_document(path, model(rhs)))
 
 
-def check_region_cover(adapter):
-    """§4.9.4: the refusal names the unknown and the element."""
-    fixtures = TESTS / "conformance/array_region_cover/fixtures"
-    flatten(adapter, fixtures / "cover_exact.esm")
-    for name in ("cover_gap.esm", "cover_overlap.esm"):
-        expect_failure(adapter, fixtures / name, "equation_count_mismatch", "Rod.u[9]")
-    # The gap again, beside a strided range: that form is not analysed, so the
-    # cover is not checked and nothing is refused.
-    document = json.loads((fixtures / "cover_gap.esm").read_bytes())
-    equations = document["models"]["Rod"]["equations"]
-    interior = next(eq for eq in equations if eq["lhs"]["op"] == "faq")
-    for side in ("lhs", "rhs"):
-        (loop,) = interior[side]["ranges"]
-        start, stop = interior[side]["ranges"][loop]
-        interior[side]["ranges"][loop] = [start, 2, stop]
-    with tempfile.TemporaryDirectory() as directory:
-        flatten(adapter, write_document(Path(directory) / "strided.esm", document))
-
-
 def check_reaction_forms(adapter):
     corpus = json.loads((TESTS / "conformance/reactions/lowering_form.json").read_bytes())
     for case in corpus["cases"]:
@@ -1147,43 +1131,6 @@ def check_expanded_transform_provenance(adapter):
     target = next(eq for eq in flat["equations"] if eq["lhs"] == "Sink.F_in")
     assert target["rhs"] == "Src.F"
     assert target["contributions"] == [{"expr": "Src.F", "origins": [{"coupling": 0}]}]
-
-
-def check_nested_transform_order(adapter):
-    document = {
-        "esm": "2.6.0",
-        "metadata": {"name": "NestedTransformOrder"},
-        "models": {
-            "Parent": {
-                "subsystems": {
-                    "Child": {
-                        "variables": {"q": {"type": "unknown"}, "gain": {"type": "parameter"}},
-                        "equations": [{"lhs": "q", "rhs": "gain"}],
-                    },
-                    "LaterSibling": {
-                        "variables": {"q": {"type": "unknown"}},
-                        "equations": [{"lhs": "q", "rhs": 0}],
-                    },
-                },
-            },
-            "Source": {"variables": {"x": {"type": "parameter", "default": 1}}},
-        },
-        "coupling": [
-            {
-                "type": "variable_map",
-                "from": "Source.x",
-                "to": "Parent.Child.gain",
-                "transform": {"op": "+", "args": ["Source.x", 1]},
-            }
-        ],
-    }
-    with tempfile.TemporaryDirectory() as directory:
-        flat = flatten(adapter, write_document(Path(directory) / "nested.esm", document))
-    assert [eq["lhs"] for eq in flat["equations"]] == [
-        "Parent.Child.q",
-        "Parent.Child.gain",
-        "Parent.LaterSibling.q",
-    ]
 
 
 def check_last_cell_transform_order(adapter):
@@ -1255,13 +1202,11 @@ def main():
     check_translate_endpoints(args.adapter)
     check_dotted_key_before_coupling(args.adapter)
     check_indexed_connectors(args.adapter)
-    check_nested_transform_order(args.adapter)
     check_last_cell_transform_order(args.adapter)
     check_operator_compose(args.adapter)
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)
     check_shared_corpora(args.adapter)
-    check_region_cover(args.adapter)
     check_join_names(args.adapter)
     check_child_fields(args.adapter)
     print("Lean flattening conformance passed")

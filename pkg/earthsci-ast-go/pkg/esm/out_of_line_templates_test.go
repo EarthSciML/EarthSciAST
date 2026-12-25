@@ -232,6 +232,8 @@ func TestOOL_BridgeGate_ExpandEqualsExpandedGolden(t *testing.T) {
 		{"scalar_field_param", "fixture.esm", "expanded.esm"},
 		{"ranges_param", "fixture.esm", "expanded.esm"},
 		{"ranges_from_param", "fixture.esm", "expanded.esm"},
+		{"shadowed_match_scope", "fixture.esm", "expanded.esm"},
+		{"where_reads_variables", "fixture.esm", "expanded.esm"},
 		{"two_div_two_meshes", "fixture.esm", "expanded.esm"},
 	}
 	for _, c := range cases {
@@ -909,5 +911,43 @@ func TestOOL_FlattenRegistryOrder(t *testing.T) {
 		if got := refName(comp, "y_s"); got != w {
 			t.Errorf("%s.y_s references %v; want %s", comp, got, w)
 		}
+	}
+}
+
+// A document loaded from text resolves its mounts in a second step, and a
+// mounted receiver's transform is then the one LoadPath gives (esm-spec §10.4).
+func TestTextLoadedMountResolvesCouplingTransform(t *testing.T) {
+	for _, name := range []string{
+		"coupling_transform_rule_and_import/mounted.esm",
+		"coupling_transform_mounted_receiver/mounted.esm",
+		"coupling_transform_mounted_receiver/mounted_assembly.esm",
+		"coupling_transform_mounted_receiver/mounted_reactions.esm",
+		"subsystem_scope/mounted_transform_target_imported_rule.esm",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, base := filepath.Split(name)
+			fromPath, err := LoadPath(oolConf(name))
+			if err != nil {
+				t.Fatalf("LoadPath: %v", err)
+			}
+			fromText, err := LoadString(mustRead(t, filepath.Clean(dir), base))
+			if err != nil {
+				t.Fatalf("LoadString: %v", err)
+			}
+			if err := ResolveSubsystemRefs(fromText, oolConf(dir)); err != nil {
+				t.Fatalf("ResolveSubsystemRefs: %v", err)
+			}
+			want, err := Flatten(fromPath)
+			if err != nil {
+				t.Fatalf("Flatten(LoadPath): %v", err)
+			}
+			got, err := Flatten(fromText)
+			if err != nil {
+				t.Fatalf("Flatten(LoadString): %v", err)
+			}
+			if !reflect.DeepEqual(got.Equations, want.Equations) {
+				t.Errorf("equations differ\n got %v\nwant %v", got.Equations, want.Equations)
+			}
+		})
 	}
 }

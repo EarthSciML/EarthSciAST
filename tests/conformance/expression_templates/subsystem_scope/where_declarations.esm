@@ -1,0 +1,150 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "where_declarations",
+    "description": "esm-spec \u00a79.6.1: a `where` reads the declarations in scope where the node stands. The rule of A turns the `sin` of a field over `c` into the sum of the field. In S, `g` is one and `h` is not; A declares the same two names the other way round. So u is the sum of g plus sin(h) in S, and sin(g) plus the sum of h in A."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        },
+        "h": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.5,
+          "shape": [
+            "c"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "sin",
+                "args": [
+                  "g"
+                ]
+              },
+              {
+                "op": "sin",
+                "args": [
+                  "h"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "r": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "sin",
+            "args": [
+              "x"
+            ]
+          },
+          "where": {
+            "x": {
+              "shape": [
+                "c"
+              ]
+            }
+          },
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "c"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "x",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "g": {
+              "type": "parameter",
+              "units": "1",
+              "default": 1.5,
+              "shape": [
+                "c"
+              ]
+            },
+            "h": {
+              "type": "parameter",
+              "units": "1",
+              "default": 2.5
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "+",
+                "args": [
+                  {
+                    "op": "sin",
+                    "args": [
+                      "g"
+                    ]
+                  },
+                  {
+                    "op": "sin",
+                    "args": [
+                      "h"
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

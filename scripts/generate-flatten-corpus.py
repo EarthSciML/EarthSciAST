@@ -226,6 +226,34 @@ CASES: list[tuple[str, str, str]] = [
         "operator_compose_translate_target_without_equation",
         "coupling/compose_translate_target_without_equation.esm",
     ),
+    # Derivatives written per element (`faq{k}(D(w[k]))`), merged by the variable
+    # they define: over the same and over differently spelled ranges, through a
+    # `translate` factor, against `D(w)`, region by region, and for every state
+    # by `_var`.
+    *[
+        (
+            "operator_compose",
+            case_id,
+            f"conformance/array_expression_forms/fixtures/{case_id}.esm",
+        )
+        for case_id in (
+            "compose_per_cell",
+            "compose_per_cell_ranges",
+            "compose_per_cell_translate",
+            "compose_per_cell_whole",
+            "compose_per_cell_regions",
+            "compose_per_cell_placeholder",
+            # The same for definitions, alone or against a derivative.
+            "compose_definitions",
+            "compose_definitions_bare_name",
+            "compose_definitions_whole",
+            "compose_definition_with_derivative",
+            "compose_definition_placeholder",
+            # The right-hand side of either definition may be a call.
+            "compose_called_definition_first",
+            "compose_called_definition_second",
+        )
+    ],
     # --- arrayed model exercising index_sets ---------------------------------
     (
         "arrayed",
@@ -238,6 +266,30 @@ CASES: list[tuple[str, str, str]] = [
         "arrayed",
         "array_region_cover_exact",
         "conformance/array_region_cover/fixtures/cover_exact.esm",
+    ),
+    # Two stepped ranges cover the extent between them.
+    (
+        "arrayed",
+        "array_region_cover_stepped",
+        "conformance/array_region_cover/fixtures/cover_stepped_exact.esm",
+    ),
+    # The same with a falling range.
+    (
+        "arrayed",
+        "array_region_cover_falling",
+        "conformance/array_region_cover/fixtures/cover_stepped_falling.esm",
+    ),
+    # A subscript of a form the cover check does not read: the gap is not looked for.
+    (
+        "arrayed",
+        "array_region_cover_unanalysable",
+        "conformance/array_region_cover/fixtures/cover_unanalysable.esm",
+    ),
+    # Definitions in regions compose region by region (esm-libraries-spec §4.7.1).
+    (
+        "arrayed",
+        "compose_definitions_regions",
+        "coupling/compose_definitions_regions.esm",
     ),
     # A loop symbol spelled like a variable of the model that holds it
     # (esm-spec §4.3 "Shadowing", esm-libraries-spec §4.7.5 step 2): the bound
@@ -417,14 +469,141 @@ CASES: list[tuple[str, str, str]] = [
         (tier, name, f"conformance/flatten/fixtures/{name}.esm")
         for tier, name in (
             ("coordinates", "coordinates_stay_bare"),
+            ("coordinates", "axis_shares_a_variable_name"),
             ("shapes", "empty_shape_is_scalar"),
             ("loop_symbols", "indexed_definition_loop_symbols"),
+            ("loop_symbols", "definition_binds_its_argument"),
+            ("loop_symbols", "definition_name_in_two_roles"),
+            ("loop_symbols", "definition_name_in_two_roles_per_cell"),
             ("loop_symbols", "makearray_loop_outside_subscript"),
             ("reaction_system", "compose_exempts_explicit_derivative"),
+            ("observed_unknowns", "dotted_own_name_definitions"),
+            ("pointwise_lift", "pointwise_lift_through_references"),
             ("elementwise_lift", "subsystem_bare_name_application"),
             ("elementwise_lift", "dropped_binding_mismatch"),
+            ("elementwise_lift", "dropped_binding_in_subsystem"),
+            ("elementwise_lift", "dropped_transform_binding"),
+            ("equation_order", "transform_into_subsystem"),
         )
     ],
+    # A bare-index definition whose right-hand side is a call, directly and
+    # through a second definition (esm-spec §6.3.1).
+    (
+        "loop_symbols",
+        "called_definition_loop_symbols",
+        "valid/bare_index_definition_called.esm",
+    ),
+    # A left-hand `faq`'s loop read as a number, and shadowing a declaration.
+    (
+        "loop_symbols",
+        "left_hand_loop_symbols",
+        "conformance/array_expression_forms/fixtures/left_hand_loop_symbols.esm",
+    ),
+    # --- elementwise applications (esm-spec §9.6.11) -------------------------
+    # One in a derivative is lifted like one in a definition. One whose unread
+    # argument is over an index set the result lacks cannot be lifted, so flatten
+    # leaves it as written for the build to refuse.
+    (
+        "elementwise_application",
+        "derivative_elementwise_application",
+        "conformance/array_expression_forms/fixtures/derivative_elementwise_application.esm",
+    ),
+    (
+        "elementwise_application",
+        "unread_param_foreign_index_set",
+        "conformance/broadcast_alignment/fixtures/unread_param_foreign_index_set.esm",
+    ),
+    # A transform's definition calls resolve against the component that receives
+    # it, here a `{ref}` mount (esm-spec §10.4).
+    (
+        "coupled",
+        "transform_for_a_mounted_receiver",
+        "conformance/simplification/fixtures/pending_mount.esm",
+    ),
+    # The same where only the transform uses the definitions: imported by the
+    # mounted file, and written inline; declared by it beside one nothing uses,
+    # which is dropped; by a lifted mount in either form; by a mounted reaction
+    # system; by a mount below a mounted component; and from a coupling library's
+    # edge.
+    *[
+        ("coupled", f"transform_{case_id}", f"conformance/expression_templates/{path}.esm")
+        for case_id, path in (
+            ("uses_an_import", "coupling_transform_rule_and_import/fixture"),
+            ("uses_a_mounted_import", "coupling_transform_rule_and_import/mounted"),
+            ("uses_a_mounted_definition", "coupling_transform_mounted_receiver/mounted"),
+            ("uses_a_lifted_mount", "coupling_transform_mounted_receiver/mounted_lifted"),
+            (
+                "uses_a_mounted_reaction_system",
+                "coupling_transform_mounted_receiver/mounted_reactions",
+            ),
+            ("uses_a_mount_below_a_mount", "coupling_transform_mounted_receiver/mounted_assembly"),
+            (
+                "in_a_library_uses_a_mount",
+                "coupling_transform_mounted_receiver/mounted_library_edge",
+            ),
+        )
+    ],
+    # An inline subsystem's own `operator_imports` (esm-spec §9.7.2): read by its
+    # own equations at two depths, with bindings and renames; a `match` rule that
+    # fires in that subsystem only; read by a transform into it; in a reaction
+    # system; and in a mounted file, relative to that file.
+    *[
+        (
+            "subsystem_imports",
+            f"subsystem_imports_{name}",
+            f"conformance/expression_templates/inline_subsystem_imports/{name}.esm",
+        )
+        for name in (
+            "own_equations",
+            "match_rule",
+            "coupling_transform",
+            "reaction_system",
+            "mounted",
+            "mount_below",
+            "shared_definition",
+        )
+    ],
+    # A subsystem with definitions of its own beside those of the component around
+    # it (esm-spec §9.6.3 constraints 2 and 4, §9.6.4 rule 3): which definition
+    # resolves a call or fires, by name, by operator and by `match`; what a
+    # `where` reads; and which rules apply in the body of a shared definition.
+    *[
+        (
+            "subsystem_scope",
+            f"subsystem_scope_{name}",
+            f"conformance/expression_templates/subsystem_scope/{name}.esm",
+        )
+        for name in (
+            "call_by_name",
+            "call_by_operator",
+            "match_same_name",
+            "match_different_names",
+            "higher_priority_outside",
+            "where_declarations",
+            "definition_body",
+            "two_bodies",
+            "three_levels",
+            "reaction_system",
+            "mounted_component",
+            "coupling_library",
+            "declaration_order",
+            "body_names_outer",
+            "mounted_beside_rule",
+            "mounted_beside_same_name",
+            "mounted_calls_definition",
+            # A transform into a mount meets the mounted file's own rules.
+            "mounted_transform_target",
+            "mounted_transform_target_below",
+            "mounted_transform_target_nested",
+            "mounted_transform_target_imported_rule",
+        )
+    ],
+    # A body reads the loop index of its caller (esm-spec §9.6.3 constraint 5).
+    (
+        "captured_free_name",
+        "captured_free_name_caller_loop",
+        "conformance/expression_templates/captured_free_name/caller_loop.esm",
+    ),
     # --- a `couple` replacement that defines an array unknown -----------------
     (
         "coupled",
@@ -578,8 +757,9 @@ CASES: list[tuple[str, str, str]] = [
 # Documents deliberately NOT in the corpus, with the reason. Each is checked to
 # actually raise, so a refusal cannot quietly become stale when the behavior
 # changes. `error` is the oracle's exception CLASS NAME; an optional `code` is
-# the diagnostic code every binding MUST refuse with; the `reason` is prose and
-# is not asserted by a consuming binding.
+# the diagnostic code every binding MUST refuse with; an optional `names` lists
+# what the message MUST contain; the `reason` is prose and is not asserted by a
+# consuming binding.
 
 # --- a hazard for whoever adds the next translate fixture ----------------------
 # `metadata.coupling_rules` is compared VERBATIM across bindings, and the
@@ -734,6 +914,38 @@ REFUSALS: list[dict[str, str]] = [
             "(esm-spec \u00a710.3, libraries \u00a74.7.2; formal question Q-148)."
         ),
     },
+    *[
+        {
+            "fixture": f"coupling/compose_{case}.esm",
+            "error": "ConflictingDerivativeError",
+            "code": "conflicting_derivative",
+            "reason": (
+                f"the two equations of `A.w` do not write the same elements in the same loops: "
+                f"{detail}. Their right-hand sides cannot be added element by element, and keeping "
+                "both would give one variable two equations (esm-libraries-spec \u00a74.7.1 step 3)."
+            ),
+        }
+        for case, detail in (
+            ("per_cell_partial_range", "every element, and [2, 3]"),
+            ("per_cell_whole_against_part", "`D(w)`, and [2, 3]"),
+            ("per_cell_axis_order", "one in the order x, y, and one in the order y, x"),
+            ("definitions_partial_range", "every element, and [2, 3]"),
+            ("definitions_element", "`w`, and element 1"),
+            ("definitions_shifted", "`index(w, k + 1)`, whose loop nothing gives"),
+        )
+    ],
+    {
+        "fixture": (
+            "conformance/expression_templates/coupling_transform_mounted_receiver/"
+            "unknown_definition.esm"
+        ),
+        "error": "ExpressionTemplateError",
+        "code": "operator_unknown_definition",
+        "reason": (
+            "a coupling transform calls a definition the mounted component it feeds does not "
+            "have (esm-spec \u00a710.4)."
+        ),
+    },
     {
         "fixture": "coupling/compose_translate_endpoint_unresolved.esm",
         "error": "OperatorComposeUnresolvedTranslateError",
@@ -815,6 +1027,8 @@ REFUSALS: list[dict[str, str]] = [
     {
         "fixture": "conformance/array_region_cover/fixtures/cover_gap.esm",
         "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[9]"],
         "reason": (
             "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 8] and "
             "by its two ends, so no equation writes `u[9]`. esm-spec §4.9.4 (Q-149): the "
@@ -825,11 +1039,87 @@ REFUSALS: list[dict[str, str]] = [
     {
         "fixture": "conformance/array_region_cover/fixtures/cover_overlap.esm",
         "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[9]"],
         "reason": (
             "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 9] and "
             "by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec "
             "§4.9.4 (Q-149): the regions must not overlap, so flatten refuses with "
             "`equation_count_mismatch`."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_gap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[2]"],
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written over the stepped range [1, 2, 9] and at "
+            "element 10, so no equation writes `u[2]`. esm-spec §4.9.4: the bounds and step "
+            "are constants, so stepped regions are checked like unit-step ones."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_overlap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[1]"],
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written over the stepped ranges [1, 2, 9] and "
+            "[1, 3, 10], which both reach elements 1 and 7. esm-spec §4.9.4: the overlap is "
+            "refused rather than one of the two equations kept."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_crossing.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[5]"],
+        "reason": (
+            "`Rod.u` is written over the stepped ranges [1, 2, 9] and [2, 3, 8], whose "
+            "first elements and steps differ and which both reach element 5. The other "
+            "elements are written once."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_outside.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[11]"],
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written over the stepped range [1, 2, 11], whose "
+            "last element is outside the declared extent."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_undeclared_gap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[2]"],
+        "reason": (
+            "`Rod.u` declares no shape and is written over the stepped range [1, 2, 9]. "
+            "esm-spec §4.9.4: its elements run from the smallest index written to the "
+            "largest, so no equation writes `u[2]`."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_long_gap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[30000]"],
+        "reason": (
+            "Three stepped ranges write all of a long axis but its last element. The cover "
+            "is decided from starts, steps and counts, not by listing the elements."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_long_overlap.esm",
+        "error": "EquationCountMismatchError",
+        "code": "equation_count_mismatch",
+        "names": ["Rod.u[29999]"],
+        "reason": (
+            "Three stepped ranges write a long axis exactly once, and a fourth equation "
+            "writes one of its elements again."
         ),
     },
     {
@@ -1087,13 +1377,17 @@ def _check(case_id: str, rec: dict) -> None:
     # 7. Dual membership is for the ARRAYED observed only. §4.7.5 step 4 says a
     #    scalar observed "is eliminated by substitution and is NOT in
     #    `state_variables`", so a shapeless name in both maps means the oracle
-    #    filed an inlineable observed in the solved-for vector.
+    #    filed an inlineable observed in the solved-for vector. One defined through
+    #    an indexed left-hand side is arrayed whether or not it declares a shape.
     shapes = {v["name"]: v["shape"] for v in rec["state_variables"]}
+    sides = [eq["lhs"] for eq in rec["equations"] if isinstance(eq["lhs"], dict)]
+    bodies = [lhs["expr"] if lhs["op"] == "faq" else lhs for lhs in sides]
+    indexed = {body["args"][0] for body in bodies if body["op"] == "index"}
     for v in rec["observed_variables"]:
-        if v["name"] in shapes and not shapes[v["name"]]:
+        if v["name"] in shapes and not shapes[v["name"]] and v["name"] not in indexed:
             raise AssertionError(
                 f"{case_id}: {v['name']} is in both state_variables and "
-                f"observed_variables but declares no shape; only an ARRAYED "
+                f"observed_variables but is a scalar; only an ARRAYED "
                 f"observed materializes into a buffer (§4.7.5 step 4)"
             )
 
@@ -1181,6 +1475,9 @@ def main() -> int:
                 raise SystemExit(
                     f"{entry['fixture']}: expected code {entry['code']}, got {codes}"
                 ) from exc
+            missing = [name for name in entry.get("names", []) if name not in str(exc)]
+            if missing:
+                raise SystemExit(f"{entry['fixture']}: {exc} does not name {missing}") from exc
         else:
             raise SystemExit(f"{entry['fixture']}: expected the oracle to refuse it")
 
@@ -1223,7 +1520,8 @@ def main() -> int:
             "condition) is as `canonicalize_document` writes it (API_SPEC §5.4) and compares as "
             "a JSON value with every number in its canonical kind (§5.5.3.1). "
             "Entries in `refusals` must be rejected, with the named error type and, "
-            "where an entry names a `code`, with that diagnostic code."
+            "where an entry names a `code`, with that diagnostic code; the message "
+            "contains each of its `names`."
         ),
         "oracle": "earthsci_ast.flatten (pkg/earthsci-ast-py)",
         "spec": "esm-libraries-spec §4.7.5 step 4; esm-spec §6.3.1",

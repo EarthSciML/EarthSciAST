@@ -255,9 +255,9 @@ This format ships **no** discretization rules. The standard library lives in
 ## The fixpoint
 
 Rules are applied to a fixpoint: rewriting continues until no rule fires. The
-process is deterministic — priority order, then declaration order as the
-tie-break, over a bounded number of passes, producing byte-identical results
-across bindings.
+process is deterministic — priority order, then a subsystem's own rules before
+those of the component around it, then declaration order as the tie-break, over a
+bounded number of passes, producing byte-identical results across bindings.
 
 A document may **load** with rewrite-target ops still present; one that reaches
 evaluation still carrying them is rejected with `unlowered_operator`.

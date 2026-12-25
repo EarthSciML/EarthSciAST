@@ -557,7 +557,7 @@ func (b *exprGraphBuilder) processEquation(equation Equation, equationIndex int,
 	}
 	lhsVar := b.addNode(targetName, NodeKindState, nil, systemName)
 
-	for _, rhsVar := range extractVariablesFromExpression(equation.RHS) {
+	for _, rhsVar := range extractVariablesFromExpression(inLeftHandFrame(equation.LHS, equation.RHS)) {
 		sourceVar := b.addNode(rhsVar, NodeKindParameter, nil, systemName)
 		b.addDependency(sourceVar, lhsVar, relationshipEquation, equationIndex, equation.RHS)
 	}

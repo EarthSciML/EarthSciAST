@@ -426,23 +426,16 @@ func expandCouplingImportEntry(lib map[string]any, ref string, bind map[string]s
 
 	// Expand: substitute bound actuals for role names, one simultaneous rewrite.
 	rw := func(r string) string { return rewriteScopedRef(r, bind) }
-	registries, shapes := transformScope(file)
 	expanded := make([]CouplingEntry, 0, len(edges))
-	for i, e := range edges {
+	for _, e := range edges {
 		edge, ok := e.(map[string]any)
 		if !ok {
 			continue
 		}
 		clone, _ := deepCopyJSON(edge).(map[string]any)
 		rewriteEntryInPlace(clone, rw, scopedOnly(rw))
-		// The load expanded the references in the transforms the document wrote;
-		// the ones a library brings are expanded here.
-		if named := transformRegistry(clone, registries); named != nil {
-			res, err := expandAllMarked(clone, named, fmt.Sprintf("%s: coupling[%d].transform", ref, i), shapes)
-			if err != nil {
-				return nil, err
-			}
-			clone, _ = res.(map[string]any)
+		if err := file.expandTransformReferences(clone, len(expanded)); err != nil {
+			return nil, err
 		}
 		ce, err := rawEdgeToCouplingEntry(clone)
 		if err != nil {
@@ -451,33 +444,6 @@ func expandCouplingImportEntry(lib map[string]any, ref string, bind map[string]s
 		expanded = append(expanded, ce)
 	}
 	return expanded, nil
-}
-
-// transformScope is what the references in a `variable_map` transform of `file`
-// are read against: each component's operator registry, and every shaped
-// variable's shape by scoped name.
-func transformScope(file *ESMFile) (map[[2]string]map[string]any, map[string][]string) {
-	registries := map[[2]string]map[string]any{}
-	shapes := map[string][]string{}
-	if file == nil {
-		return registries, shapes
-	}
-	for key, block := range file.componentTemplates {
-		kind, name, _ := strings.Cut(key, ".")
-		named := make(map[string]any, len(block.keys))
-		for _, def := range block.keys {
-			named[def] = block.get(def)
-		}
-		registries[[2]string{kind, name}] = named
-	}
-	for name, model := range file.Models {
-		for v, decl := range model.Variables {
-			if dims := decl.Dims(); len(dims) > 0 {
-				shapes[name+"."+v] = dims
-			}
-		}
-	}
-	return registries, shapes
 }
 
 // rawEdgeToCouplingEntry re-materializes a rewritten raw edge map into a typed

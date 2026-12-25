@@ -1964,6 +1964,11 @@ pub(crate) fn check_free_variables(
         } else {
             collect_dims_heads_and_binders(&eq.lhs, &mut bound, &mut binders, None);
             collect_dims_heads_and_binders(&eq.rhs, &mut bound, &mut binders, Some(false));
+            // A definition the right-hand side calls binds what its body binds
+            // (esm-spec §9.6.4 rule 2).
+            if let Some(r) = crate::operator_refs::reference(&eq.rhs) {
+                binders.extend(operators.captured_symbols(r.name).iter().cloned());
+            }
         }
         eq_binders.push(binders);
     }
@@ -3888,8 +3893,9 @@ fn build_observed_rules(
             && lhs.op == "index"
         {
             let declared = declared.get_or_init(|| model.variables.keys().cloned().collect());
-            check_bare_index_definition(name, lhs, &eq.rhs, array_axes, declared)?;
-            if let Expr::Operator(rhs) = &eq.rhs {
+            let array = ops.expanded_root(&eq.rhs);
+            check_bare_index_definition(name, lhs, &array, array_axes, declared)?;
+            if let Expr::Operator(rhs) = array.as_ref() {
                 check_observed_frame_extent(model, name, rhs, index_sets)?;
             }
         }

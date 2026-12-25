@@ -23,7 +23,14 @@ import { deepClone, isObject } from './object-utils.js'
 import { decodeDocument, expandRefEnv, isRemoteRef, joinPath } from './path-utils.js'
 import { classifyStdRef, readStdRef } from './stdlib.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
-import { EsmMachineryError, expandImportedTransforms } from './lower-expression-templates.js'
+import {
+  EsmMachineryError,
+  expandTransform,
+  scopedShapes,
+  subsystemAt,
+  writtenSubsystem,
+} from './lower-expression-templates.js'
+import { CapturedNames, declaredNames } from './captured-names.js'
 import { prepareDocumentOps } from './parse.js'
 
 /**
@@ -544,6 +551,35 @@ function expandOne(
 }
 
 /**
+ * The coupling entry `edge` with the definitions its transform references
+ * expanded: those of the component of `file` that owns its `to` (esm-spec
+ * §10.4). Load expands an authored entry's; a library edge has an owner only
+ * once {@link expandCouplingImports} has bound it. `scope` names the transform in
+ * a refusal.
+ */
+export function expandTransformReferences(
+  edge: CouplingEntry,
+  file: EsmFile,
+  scope: string,
+): CouplingEntry {
+  if (edge.type !== 'variable_map' || !isObject(edge.transform) || typeof edge.to !== 'string') {
+    return edge
+  }
+  const owner = edge.to.split('.', 1)[0]!
+  const section = file.models && owner in file.models ? 'models' : 'reaction_systems'
+  const operators = (file.componentTemplates?.[`${section}.${owner}`] ?? {}) as Record<
+    string,
+    unknown
+  >
+  const receiver = subsystemAt(
+    (file[section]?.[owner] ?? {}) as Record<string, unknown>,
+    writtenSubsystem(edge.to),
+  )
+  new CapturedNames(operators).check(edge.transform, declaredNames(receiver), scope)
+  return expandTransform(edge, operators, scope, scopedShapes(file))
+}
+
+/**
  * Resolve a `bind` value as a component path (esm-spec §10.10.1) — a system
  * node, walking `models`/`reaction_systems` then nested `subsystems`, never
  * terminating on a variable. A data source is not a component from 1.0.0 and so
@@ -628,7 +664,7 @@ export function expandCouplingImports(
         `coupling_import ref '${ref}' failed to load: ${e instanceof Error ? e.message : String(e)}`,
       )
     }
-    out.push(...expandImportedTransforms(file, expandOne(lib, ref, bind, file)))
+    out.push(...expandOne(lib, ref, bind, file))
   }
   return out
 }

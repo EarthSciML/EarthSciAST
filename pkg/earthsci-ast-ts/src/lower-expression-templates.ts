@@ -92,18 +92,23 @@ import {
   type TemplateOrigin,
 } from './template-origin.js'
 import { unreadParams } from './validate/operator-param-checks.js'
-import type { CouplingEntry, EsmFile, Expression } from './types.js'
+import type { Expression } from './types.js'
 import {
   type BodyView,
   deepEqual,
   isReferenceOnly,
   definitionDefines,
+  isOperandField,
+  type LoopSymbols,
+  loopSymbolsInScope,
   matchPattern,
+  NO_LOOPS,
   matchRootOp,
   onlyOpArgs,
   substituteBindings,
   withDefines,
 } from './operator-definitions.js'
+import { CapturedNames, declaredNames, namesDeclaredBelow } from './captured-names.js'
 import {
   JSON_DESCEND,
   canonicalCompact,
@@ -185,7 +190,7 @@ interface MatchRule {
   body: Json
   /** Selection precedence (esm-spec §9.6.3): higher fires first, ties by declIndex. */
   priority: number
-  /** Declaration order (0-based) — the tie-breaker under equal priority. */
+  /** Declaration order (0-based) within `owner` — the last tie-breaker. */
   declIndex: number
   /**
    * Registered `where` constraints (param → required ordered shape) or `null`
@@ -200,16 +205,22 @@ interface MatchRule {
    * and `args` (`exact`).
    */
   exact: boolean
+  /**
+   * The subsystem that owns the definition, the innermost one around the site,
+   * as a path below the component (`''` = the component itself).
+   */
+  owner: string
 }
 
 /**
- * The §9.6.3 selection order of two rules: highest `priority` first, then a
- * definition carrying a `where` before one without (esm 2.4.0), then
- * declaration order.
+ * The §9.6.3 selection order of two rules: highest `priority` first, then the
+ * nearest owner (of those around one site, the longest path), then a definition
+ * carrying a `where` before one without (esm 2.4.0), then declaration order.
  */
 function compareSelection(a: MatchRule, b: MatchRule): number {
   return (
     b.priority - a.priority ||
+    b.owner.length - a.owner.length ||
     (a.whereConstraint === null ? 1 : 0) - (b.whereConstraint === null ? 1 : 0) ||
     a.declIndex - b.declIndex
   )
@@ -306,24 +317,27 @@ function componentShapeEnv(comp: Record<string, unknown>): ShapeEnv {
  * string naming an entry of `shapeEnv` whose declared shape equals the required
  * list exactly (same names, same order). Everything else — a compound sub-AST, a
  * numeric literal, a scalar-field-bound literal, a scoped reference, an
- * undeclared name, a scalar variable, or a param that never bound — fails. The
- * judgment is deliberately syntactic and conservative: no shape inference over
- * compound expressions, so eligibility is byte-identical across bindings.
+ * undeclared name, a scalar variable, or a param that never bound — fails, and
+ * so does a param of `notRead`, those {@link matchPattern} captured where no
+ * variable is read. The judgment is deliberately syntactic and conservative: no
+ * shape inference over compound expressions, so eligibility is byte-identical
+ * across bindings.
  */
 function whereSatisfied(
   whereC: Record<string, string[]> | null,
   bindings: Record<string, Json>,
   shapeEnv: ShapeEnv,
-  bv?: BodyView,
+  bv: BodyView | undefined,
+  notRead: ReadonlySet<string>,
 ): boolean {
   if (whereC === null) return true
   for (const [p, req] of Object.entries(whereC)) {
     const b = Object.prototype.hasOwnProperty.call(bindings, p) ? bindings[p] : undefined
-    if (typeof b !== 'string') return false
+    if (typeof b !== 'string' || notRead.has(p)) return false
     // A template-body parameter satisfies it iff its instance binds a bare
     // variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
     if (bv !== undefined && bv.params.has(b)) {
-      if ((bv.entries.get(b) ?? '') !== shapeEntry(req)) return false
+      if (bv.kinds.get(b) !== shapeEntry(req)) return false
       continue
     }
     if (!Object.prototype.hasOwnProperty.call(shapeEnv, b)) return false
@@ -956,8 +970,7 @@ function isApplyNode(n: unknown): n is Record<string, unknown> {
  * One component's rewrite state (esm-spec §9.6.3, §9.6.4 rule 3): `named` —
  * every template declaration keyed by name (the component's registry, to which
  * rule 3 adds its variants); `matchRules` — the auto-applied rules in §9.6.3
- * selection order; `shapeEnv` — the component's static shape environment;
- * `enums` — the document's `enums` block (the per-instance `enum` lowering of
+ * selection order; `enums` — the document's `enums` block (the per-instance `enum` lowering of
  * rule 3); `depth` — the rewrite depth of each reference a firing wrote (the
  * pass that wrote it; an authored reference has depth 0 and no entry). Mirrors
  * the Julia reference `_Lowering`.
@@ -972,12 +985,38 @@ interface Lowering {
   callRules: Map<string, MatchRule[]>
   /** Operand counts the definitions of each defined operator take (esm-spec §9.6.12 "Arity"). */
   arities: Map<string, Set<number>>
-  /** The component-wide call scope {@link callScopeAt} narrows per subsystem. */
-  calls: CallScope
-  shapeEnv: ShapeEnv
+  /** The component-wide scope {@link loweringAt} narrows per subsystem. */
+  scoped: ScopedDefinitions
+  /** The subsystem whose declarations a `where` reads here, a path below the component (`''` = the component). */
+  path: string
+  /** The innermost owner of the definitions in scope here, a path like `path`. */
+  home: string
   enums: unknown
   scope: string
   depth: Map<object, number>
+  /**
+   * {@link loopSymbolsInScope}, or no scopes where nothing reads them: no
+   * definition carries a `where`, and `leafBodies` is empty.
+   */
+  loopScopes: typeof loopSymbolsInScope
+  /** The variables whose bare name is the body of a definition. */
+  leafBodies: ReadonlySet<string>
+}
+
+/**
+ * Whether the body of `rule` is just the name of a variable, and a loop around
+ * the fired node may bind that name (`bound`, where the body `bv` views may give
+ * a loop its name by a parameter).
+ */
+function capturesLeafBody(
+  L: Lowering,
+  rule: MatchRule,
+  bv: BodyView | undefined,
+  bound: LoopSymbols,
+): boolean {
+  const name = rule.body
+  if (typeof name !== 'string' || !L.leafBodies.has(name) || rule.params.has(name)) return false
+  return [...bound].some((loop) => loop === name || bv?.params.has(loop) === true)
 }
 
 /**
@@ -985,12 +1024,13 @@ interface Lowering {
  * constraint 7): a reference to the rule bound to what the match captured, a
  * parameter the match never bound being bound to its own name. A rule whose
  * body is a single leaf writes the leaf (for one of its parameters, what that
- * parameter bound): there is no body to share.
+ * parameter bound): there is no body to share. `keepLeaf` writes the reference
+ * all the same, for the check of captured names ({@link CapturedNames}).
  */
-function ruleReference(rule: MatchRule, captured: Record<string, Json>): Json {
+function ruleReference(rule: MatchRule, captured: Record<string, Json>, keepLeaf: boolean): Json {
   const body = rule.body
   const has = (p: string): boolean => Object.prototype.hasOwnProperty.call(captured, p)
-  if (!isObject(body) && !Array.isArray(body)) {
+  if (!keepLeaf && !isObject(body) && !Array.isArray(body)) {
     if (typeof body === 'string' && rule.params.has(body)) return has(body) ? captured[body] : body
     return body
   }
@@ -1010,7 +1050,8 @@ function ruleReference(rule: MatchRule, captured: Record<string, Json>): Json {
  * pass. At a reference — authored or written — no pattern matches (§9.6.4
  * rule 4), but the walk descends into the values of its `bindings`. `bv` is the
  * template-body view when `node` is a body rewritten for one instance (§9.6.4
- * rule 3). Mirrors the Julia reference `_rewrite_pass`.
+ * rule 3), and `scopes` holds the loop symbols in scope at each of its objects.
+ * Mirrors the Julia reference `_rewrite_pass`.
  */
 function rewritePass(
   node: Json,
@@ -1018,6 +1059,7 @@ function rewritePass(
   pass: number,
   last: { name: string },
   bv: BodyView | undefined,
+  scopes: ReadonlyMap<object, LoopSymbols>,
 ): { node: Json; changed: boolean } {
   let changed = false
   const out = rewriteJson(node, (rw, n) => {
@@ -1032,11 +1074,12 @@ function rewritePass(
       if (d !== undefined) L.depth.set(nn, d)
       return nn
     }
-    const win = selectDefinition(L, n, bv)
+    const win = selectDefinition(L, n, bv, scopes.get(n) ?? NO_LOOPS)
     if (win !== null) {
       last.name = win.rule.name
       changed = true
-      const r = ruleReference(win.rule, win.bindings)
+      const keepLeaf = capturesLeafBody(L, win.rule, bv, scopes.get(n) ?? NO_LOOPS)
+      const r = ruleReference(win.rule, win.bindings, keepLeaf)
       if (isApplyNode(r)) L.depth.set(r, pass)
       return r
     }
@@ -1049,34 +1092,36 @@ function rewritePass(
  * The definition that resolves node `n` (esm-spec §9.6.3 constraint 2,
  * §9.6.12): among the `match` rules whose pattern matches and the match-less
  * definitions of the defined operator `n.op` that take `n`'s operands, those
- * whose `where` holds, the first in {@link compareSelection} order.
+ * whose `where` holds, the first in {@link compareSelection} order. `bound` is
+ * the loop symbols in scope at `n`.
  */
 function selectDefinition(
   L: Lowering,
   n: Record<string, unknown>,
   bv: BodyView | undefined,
+  bound: LoopSymbols,
 ): { rule: MatchRule; bindings: Record<string, Json> } | null {
+  const shapes = L.scoped.shapesAt(L.path)
+  const capture = (rule: MatchRule): { rule: MatchRule; bindings: Record<string, Json> } | null => {
+    const bindings: Record<string, Json> = {}
+    const notRead = new Set<string>()
+    return matchPattern(rule.match, n, rule.params, bindings, bv, bound, notRead) &&
+      whereSatisfied(rule.whereConstraint, bindings, shapes, bv, notRead)
+      ? { rule, bindings }
+      : null
+  }
   let best: { rule: MatchRule; bindings: Record<string, Json> } | null = null
   for (const rule of L.matchRules) {
-    const b: Record<string, Json> = {}
-    if (
-      matchPattern(rule.match, n, rule.params, b, bv) &&
-      whereSatisfied(rule.whereConstraint, b, L.shapeEnv, bv)
-    ) {
-      best = { rule, bindings: b }
-      break
-    }
+    best = capture(rule)
+    if (best !== null) break
   }
   const calls = typeof n.op === 'string' && n.op !== '' ? L.callRules.get(n.op) : undefined
   if (calls !== undefined && onlyOpArgs(n)) {
     for (const rule of calls) {
       if (best !== null && compareSelection(best.rule, rule) < 0) break
-      const b: Record<string, Json> = {}
-      if (
-        matchPattern(rule.match, n, rule.params, b, bv) &&
-        whereSatisfied(rule.whereConstraint, b, L.shapeEnv, bv)
-      ) {
-        best = { rule, bindings: b }
+      const called = capture(rule)
+      if (called !== null) {
+        best = called
         break
       }
     }
@@ -1108,17 +1153,6 @@ function checkCallArity(node: Json, L: Lowering, scope: string): void {
   })
 }
 
-/** The registry entries a node's references reach, transitively through bodies. */
-function reachedDefinitions(out: Set<string>, node: Json, named: Templates): Set<string> {
-  for (const r of collectApplyNames(node, [])) {
-    if (out.has(r)) continue
-    if (!Object.prototype.hasOwnProperty.call(named, r)) continue
-    out.add(r)
-    reachedDefinitions(out, named[r]!.body, named)
-  }
-  return out
-}
-
 /**
  * Drive {@link rewritePass} to a fixpoint (esm-spec §9.6.3): repeat pre-order
  * passes until one performs zero rewrites. A rewrite made in pass `p` has depth
@@ -1137,7 +1171,7 @@ function rewriteToFixpoint(
   const last = { name: '' }
   let current = node
   for (let pass = 1; pass <= MAX_REWRITE_PASSES + 1; pass++) {
-    const r = rewritePass(current, L, pass, last, bv)
+    const r = rewritePass(current, L, pass, last, bv, L.loopScopes(current, bv))
     current = r.node
     if (!r.changed) return { node: current, passes: pass - 1 }
   }
@@ -1159,10 +1193,6 @@ function rewriteToFixpoint(
 function shapeEntry(shape: readonly string[]): string {
   return 'V' + canonicalCompact(shape)
 }
-
-/** Fields whose value is an Expression (an operand position). */
-const OPERAND_FIELDS = new Set(['expr', 'filter', 'key', 'lower', 'upper'])
-const OPERAND_LIST_FIELDS = new Set(['args', 'values'])
 
 /**
  * The parameters of a template that occur in a structural position of `body`
@@ -1187,12 +1217,8 @@ function structuralParams(body: Json, params: readonly string[]): Set<string> {
         if (k === 'op' || (k === 'name' && ops === APPLY_OP)) continue
         if (k === 'bindings' && ops === APPLY_OP && isObject(v)) {
           for (const bvv of Object.values(v)) walk(bvv, true)
-        } else if (OPERAND_LIST_FIELDS.has(k) && ops !== 'enum') {
-          walk(v, true)
-        } else if (OPERAND_FIELDS.has(k)) {
-          walk(v, true)
         } else {
-          walk(v, false)
+          walk(v, isOperandField(x, k))
         }
       }
     }
@@ -1209,32 +1235,31 @@ function isNumberLike(v: unknown): boolean {
 }
 
 /**
- * The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`:
- * inside a body (`bv`), a binding that is one of the body's own parameters
- * forwards the enclosing instance's entry; a structural parameter takes the
- * literal bound (`"L" + canonical bytes`); otherwise the kind — `"V" + shape`
- * for a bare variable with a declared shape, `"V"` for one without, `"N"` for a
- * number or boolean literal, `"E"` for any other expression. The literal is
- * the value a structural position reads, or {@link NO_LIT}.
+ * What an instance binds to one parameter (esm-spec §9.6.4 rule 3), given the
+ * binding `v`: its kind — `"V" + shape` for a bare variable with a declared
+ * shape, `"V"` for one without and for a loop index (a name in `bound`, esm-spec
+ * §4.3 "Shadowing"), `"N"` for a number or boolean literal, `"E"` for any other
+ * expression — and the literal a structural position of the body reads, or
+ * {@link NO_LIT}. Inside a body (`bv`), a binding that is one of the body's own
+ * parameters forwards the enclosing instance's.
  */
 function instanceEntry(
   v: Json,
   structural: boolean,
-  L: Lowering,
+  shapeEnv: ShapeEnv,
   bv: BodyView | undefined,
+  bound: LoopSymbols,
 ): [string, Json | typeof NO_LIT] {
   if (typeof v === 'string' && bv !== undefined && bv.params.has(v)) {
-    return [bv.entries.get(v)!, bv.lit.has(v) ? bv.lit.get(v) : NO_LIT]
+    return [bound.has(v) ? 'V' : bv.kinds.get(v)!, bv.lit.has(v) ? bv.lit.get(v) : NO_LIT]
   }
-  if (structural) {
-    if (typeof v === 'string' || isNumberLike(v)) return ['L' + canonicalCompact(v), v]
-    return ['E', NO_LIT]
-  }
+  const lit = structural ? v : NO_LIT
   if (typeof v === 'string') {
-    const shp = Object.prototype.hasOwnProperty.call(L.shapeEnv, v) ? L.shapeEnv[v] : undefined
-    return [shp === undefined ? 'V' : shapeEntry(shp), NO_LIT]
+    const declared = !bound.has(v) && Object.prototype.hasOwnProperty.call(shapeEnv, v)
+    const shp = declared ? shapeEnv[v] : undefined
+    return [shp === undefined ? 'V' : shapeEntry(shp), lit]
   }
-  if (isNumberLike(v)) return ['N', NO_LIT]
+  if (isNumberLike(v)) return ['N', lit]
   return ['E', NO_LIT]
 }
 
@@ -1250,6 +1275,8 @@ interface InstanceResult {
   body: Json
   refs: Map<object, string>
   height: number
+  /** The state the body was rewritten with. */
+  at: Lowering
 }
 
 interface Rule3State {
@@ -1258,6 +1285,8 @@ interface Rule3State {
   active: string[]
   structural: Map<string, Set<string>>
   order: string[]
+  /** The entries whose authored body another scope may still read. */
+  away: Set<string>
 }
 
 function nonterminating(scope: string, msg: string): never {
@@ -1300,37 +1329,48 @@ function templateStructural(st: Rule3State, name: string, decl: TemplateDecl): S
  * The rewritten instance a reference `n` names, computed once per instance. A
  * reference the author wrote must name a match-less template (§9.6.2); one a
  * firing wrote (it has a depth) names its rule. `bv` is the enclosing body's
- * view when `n` sits in a template body, `undefined` at a call site.
+ * view when `n` sits in a template body, `undefined` at a call site; `site` is
+ * the state in scope at `n`, and `bound` the loop symbols.
  */
 function refInstance(
   st: Rule3State,
+  site: Lowering,
   n: Record<string, unknown>,
   bv: BodyView | undefined,
+  bound: LoopSymbols,
   scope: string,
 ): InstanceResult {
   const written = st.L.depth.has(n)
   const { name, decl, bindings } = resolveApplySite(n, st.L.named, scope, !written)
   const params = decl.params
   const S = templateStructural(st, name, decl)
-  const entries: string[] = []
+  const kinds = new Map<string, string>()
   const lits = new Map<string, Json>()
+  const shapeEnv = site.scoped.shapesAt(site.path)
   for (const p of params) {
-    const [e, l] = instanceEntry(bindings[p], S.has(p), st.L, bv)
-    entries.push(e)
+    const [kind, l] = instanceEntry(bindings[p], S.has(p), shapeEnv, bv, bound)
+    kinds.set(p, kind)
     if (l !== NO_LIT) lits.set(p, l)
   }
-  return instance(st, name, decl, params, entries, lits)
+  const { at, owner } = bodyLowering(site, name)
+  if (at.home !== owner) st.away.add(name)
+  return instance(st, at, name, decl, kinds, lits)
 }
 
 function instance(
   st: Rule3State,
+  at: Lowering,
   name: string,
   decl: TemplateDecl,
-  params: string[],
-  entries: string[],
+  kinds: Map<string, string>,
   lits: Map<string, Json>,
 ): InstanceResult {
-  const key = [name, ...entries].join('\x1f')
+  // Two sites can read one entry's body with different definitions, or
+  // different declarations.
+  const entries = [...kinds].map(
+    ([p, kind]) => (lits.has(p) ? 'L' + canonicalCompact(lits.get(p)) : '') + kind,
+  )
+  const key = [name, at.home, at.path, ...entries].join('\x1f')
   const r = st.done.get(key)
   if (r !== undefined) return r
   const tscope = `${st.L.scope}.operators.${name}`
@@ -1343,17 +1383,18 @@ function instance(
   }
   st.active.push(key)
   const bv: BodyView = {
-    params: new Set(params),
+    params: new Set(kinds.keys()),
     lit: lits,
-    entries: new Map(params.map((p, i) => [p, entries[i]!])),
+    kinds,
   }
   const body = instancePartial(lowerBodyEnums(decl.body, bv, st.L.enums), bv)
-  const { node: rewritten, passes } = rewriteToFixpoint(body, st.L, tscope, bv)
+  const { node: rewritten, passes } = rewriteToFixpoint(body, at, tscope, bv)
   const refs = new Map<object, string>()
   let height = passes
+  const scopes = at.loopScopes(rewritten, bv)
   visitJson(rewritten, (n) => {
     if (n.op !== APPLY_OP) return
-    const child = refInstance(st, n, bv, tscope)
+    const child = refInstance(st, at, n, bv, scopes.get(n) ?? NO_LOOPS, tscope)
     refs.set(n, child.key)
     height = Math.max(height, (st.L.depth.get(n) ?? 0) + child.height)
   })
@@ -1365,7 +1406,7 @@ function instance(
     )
   }
   st.active.pop()
-  const res: InstanceResult = { key, name, body: rewritten, refs, height }
+  const res: InstanceResult = { key, name, body: rewritten, refs, height, at }
   st.done.set(key, res)
   st.order.push(key)
   return res
@@ -1497,7 +1538,7 @@ function rule3Multi(
  * The reached match-less templates whose authored body stays reachable from a
  * registry entry that rule 3 does not rewrite under its own name (esm-spec
  * §9.6.4 rule 3): a match-less entry no reference reaches, one whose instances
- * took variants, and, transitively, any reached template such an entry
+ * took variants, one used where definitions its owner does not have apply, and, transitively, any reached template such an entry
  * references. Such a template keeps its authored body; a single rewritten body
  * is registered as `<name>.variant1` instead. Mirrors the Julia
  * `_rule3_exposed`.
@@ -1529,7 +1570,8 @@ function rule3Exposed(
   if ([...byTemplate.keys()].some((t) => matchless(t) && refsOf(t).length > 0)) {
     for (const t of rule3Multi(st, byTemplate, order)) if (matchless(t)) stack.push(t)
   }
-  const visible = new Set<string>()
+  const visible = new Set([...st.away].filter(matchless))
+  stack.push(...visible)
   while (stack.length > 0) {
     const n = stack.pop()!
     for (const r of refsOf(n)) {
@@ -1561,17 +1603,22 @@ function matchStripped(decl: TemplateDecl): TemplateDecl {
  * esm-spec §9.6.1 / §9.6.4 rule 5: an entry only subsystems own (merged from a
  * mounted or an authored subsystem's block) is written on the component as
  * `reference_only`, so the written document's registry makes it no callable
- * definition there and emit → load is a fixed point. Mirrors the Julia
- * reference `_mark_subsystem_owned!`.
+ * definition there and emit → load is a fixed point. A subsystem's `match` rule
+ * that no reference names has fired wherever it fires, and is dropped: on the
+ * component it would be a rule of the component. Mirrors the Julia reference
+ * `_mark_subsystem_owned!`.
  */
 function markSubsystemOwned(comp: Record<string, unknown>, L: Lowering): void {
-  const owners = L.calls.owners
-  if (owners.size === 0) return
   const block = comp.operators
   if (!isObject(block)) return
-  for (const n of owners.keys()) {
+  for (const [n, owners] of L.scoped.owners) {
+    if (owners.has('')) continue
     const d = block[n]
     if (!isObject(d) || isReferenceOnly(d)) continue
+    if (!isMatchless(d)) {
+      delete block[n]
+      continue
+    }
     const nd = { ...d, reference_only: true } as TemplateDecl
     block[n] = nd
     if (Object.prototype.hasOwnProperty.call(L.named, n)) L.named[n] = nd
@@ -1590,20 +1637,22 @@ function markSubsystemOwned(comp: Record<string, unknown>, L: Lowering): void {
 function applyRule3(
   comp: Record<string, unknown>,
   L: Lowering,
-  transforms: { entry: Record<string, unknown>; scope: string }[],
-): void {
-  const st: Rule3State = { L, done: new Map(), active: [], structural: new Map(), order: [] }
-  const siteRefs = new Map<object, string>()
-  const sites: [Record<string, unknown>, string, string][] = []
-  for (const k of Object.keys(comp)) {
-    if (k === 'operators') continue
-    sites.push([comp, k, `${L.scope}.${k}`])
+  transforms: { entry: Record<string, unknown>; scope: string; at: string }[],
+): InstanceResult[] {
+  const st: Rule3State = {
+    L,
+    done: new Map(),
+    active: [],
+    structural: new Map(),
+    order: [],
+    away: new Set(),
   }
-  for (const { entry, scope } of transforms) sites.push([entry, 'transform', scope])
-  for (const [holder, k, scope] of sites) {
-    visitJson(holder[k], (n) => {
+  const siteRefs = new Map<object, string>()
+  const visit = (tree: Json, site: Lowering, scope: string): void => {
+    const scopes = L.loopScopes(tree)
+    visitJson(tree, (n) => {
       if (n.op !== APPLY_OP) return
-      const res = refInstance(st, n, undefined, scope)
+      const res = refInstance(st, site, n, undefined, scopes.get(n) ?? NO_LOOPS, scope)
       siteRefs.set(n, res.key)
       const d = (L.depth.get(n) ?? 0) + res.height
       if (d > MAX_REWRITE_PASSES) {
@@ -1615,7 +1664,15 @@ function applyRule3(
       }
     })
   }
-  if (st.order.length === 0) return
+  mapScopedFields(comp, L, L.scope, (tree, site, scope) => {
+    visit(tree, site, scope)
+    return tree
+  })
+  for (const { entry, scope, at } of transforms) {
+    visit(entry.transform as Json, loweringAt(L, at), scope)
+  }
+  const instances = st.order.map((k) => st.done.get(k)!)
+  if (instances.length === 0) return instances
 
   const byTemplate = new Map<string, string[]>()
   for (const k of st.order) {
@@ -1664,7 +1721,12 @@ function applyRule3(
       keysT.forEach((k, i) => final.set(k, names.get(canon[i]!)!))
     }
   }
-  for (const [holder, k] of sites) holder[k] = repointRefs(holder[k], siteRefs, final)
+  const repoint = (holder: Record<string, unknown>, k: string): void => {
+    holder[k] = repointRefs(holder[k] as Json, siteRefs, final)
+  }
+  for (const k of Object.keys(comp)) if (k !== 'operators') repoint(comp, k)
+  for (const { entry } of transforms) repoint(entry, 'transform')
+  return instances
 }
 
 /**
@@ -1773,73 +1835,172 @@ interface Component {
 
 /**
  * The rewrite context of one component: its named templates (consulted by
- * `apply_operator`) plus its auto-applied `match` rules pre-sorted
- * by (−priority, declarationIndex) — exactly what `rewriteToFixpoint` needs.
+ * `apply_operator`) plus its auto-applied `match` rules, in declaration order.
  */
 interface RewriteContext {
   templates: Templates
   matchRules: MatchRule[]
   /** Match-less definitions by the defined operator they define (esm 2.4.0). */
   callRules: Map<string, MatchRule[]>
-  /** Operand counts the definitions of each defined operator take (§9.6.12). */
-  arities: Map<string, Set<number>>
-  /** Operand counts of the `match` rules alone, by the defined operator at their root. */
-  matchArities: Map<string, Set<number>>
-  /** Each match-less definition: its name, the operator it defines, its operand count. */
-  matchlessArities: [string, string, number][]
-  /** The enclosing component's static shape environment for `where` (esm-spec §9.6.1). */
-  shapeEnv: ShapeEnv
+  /** Each definition of a defined operator: its name, the operator, its operand count (§9.6.12). */
+  arities: [string, string, number][]
 }
 
 /**
- * The definitions a component's calls may resolve to, by where the call
- * stands. Definitions are component-local (esm-spec §9.6.3 constraint 4): an
- * entry a subsystem's block contributed (a mounted leaf's, or an authored
- * subsystem's own) is a definition of its operator only at a call inside that
- * subsystem's subtree; the component's own entries are definitions everywhere
- * in it.
+ * The definitions of a component and of its subsystems, by where they apply.
+ * Definitions are component-local (esm-spec §9.6.3 constraint 4): an entry a
+ * subsystem's block contributed (a mounted leaf's, or an authored subsystem's
+ * own) resolves a call, or fires as a `match` rule, only inside that
+ * subsystem's subtree; the component's own entries apply everywhere in it.
  */
-interface CallScope {
-  callRules: Map<string, MatchRule[]>
-  matchArities: Map<string, Set<number>>
-  matchlessArities: [string, string, number][]
-  /** Registry entry => the subsystem paths (below the component) that own it; absent = the component's own. */
-  owners: ReadonlyMap<string, ReadonlySet<string>>
+interface ScopedDefinitions extends Omit<RewriteContext, 'templates'> {
+  /**
+   * Registry entry => the subsystem paths (below the component) that own it,
+   * `''` for the component itself, each with the entry's place in that owner's
+   * block, its declaration order there. An absent entry is the component's own,
+   * at its place in the registry.
+   */
+  owners: ReadonlyMap<string, ReadonlyMap<string, number>>
+  /** The declared shapes of the component (`''`) or of the subsystem at a path. */
+  shapesAt: (path: string) => ShapeEnv
+  /**
+   * The owner paths a mount left. That component's own file has applied its
+   * definitions already (esm-spec §4.7).
+   */
+  mounted: ReadonlySet<string>
+  /** The narrowed states {@link narrowed} has built, by declarations and definitions. */
+  at: Map<string, Lowering>
 }
 
-/** Is the entry `name` a definition at a call standing in the subsystem `path` (`''` = the component itself)? */
-function ownedOnPath(scope: CallScope, name: string, path: string): boolean {
-  const owners = scope.owners.get(name)
-  if (owners === undefined) return true
-  for (const o of owners) if (path === o || path.startsWith(`${o}.`)) return true
-  return false
+/**
+ * The innermost subsystem on `path` that owns the entry `name`; `''` for the
+ * component's own, undefined when `name` belongs to subsystems elsewhere.
+ */
+function ownerOnPath(defs: ScopedDefinitions, name: string, path: string): string | undefined {
+  const owners = defs.owners.get(name)
+  if (owners === undefined) return ''
+  return innermost(owners.keys(), path)
 }
 
-/** The `callRules` and `arities` a call standing in the subsystem `path` sees. */
-function callScopeAt(
-  scope: CallScope,
-  path: string,
-): { callRules: Map<string, MatchRule[]>; arities: Map<string, Set<number>> } {
+/** The innermost of the owner paths `owners` around `path`. */
+function innermost(owners: Iterable<string>, path: string): string | undefined {
+  let best: string | undefined
+  for (const o of owners) {
+    if (!isWithin(path, o)) continue
+    if (best === undefined || o.length > best.length) best = o
+  }
+  return best
+}
+
+/** Is the subsystem `path` at or below `owner`? */
+function isWithin(path: string, owner: string): boolean {
+  return owner === '' || path === owner || path.startsWith(`${owner}.`)
+}
+
+/** The innermost subsystem on `path` that owns definitions, or `''`. */
+function homeOf(defs: ScopedDefinitions, path: string): string {
+  return (
+    innermost(
+      [...defs.owners.values()].flatMap((ps) => [...ps.keys()]),
+      path,
+    ) ?? ''
+  )
+}
+
+/** `L` narrowed to what applies in the subsystem `path` (`''` = the component itself). */
+function loweringAt(L: Lowering, path: string): Lowering {
+  return narrowed(L, path, homeOf(L.scoped, path))
+}
+
+/** `L` with the declarations of the subsystem `path` and the definitions in scope at `home`. */
+function narrowed(L: Lowering, path: string, home: string): Lowering {
+  const { scoped } = L
+  const key = `${path}\x1f${home}`
+  const known = scoped.at.get(key)
+  if (known !== undefined) return known
+  const inScope = (rules: MatchRule[]): MatchRule[] =>
+    rules
+      .flatMap((r) => {
+        const owner = ownerOnPath(scoped, r.name, home)
+        if (owner === undefined) return []
+        return [{ ...r, owner, declIndex: scoped.owners.get(r.name)?.get(owner) ?? r.declIndex }]
+      })
+      .sort(compareSelection)
   const callRules = new Map<string, MatchRule[]>()
-  for (const [op, list] of scope.callRules) {
-    const kept = list.filter((r) => ownedOnPath(scope, r.name, path))
+  for (const [op, list] of scoped.callRules) {
+    const kept = inScope(list)
     if (kept.length > 0) callRules.set(op, kept)
   }
   const arities = new Map<string, Set<number>>()
-  for (const [op, ks] of scope.matchArities) arities.set(op, new Set(ks))
-  for (const [name, op, k] of scope.matchlessArities) {
-    if (!ownedOnPath(scope, name, path)) continue
+  for (const [name, op, k] of scoped.arities) {
+    if (ownerOnPath(scoped, name, home) === undefined) continue
     let ks = arities.get(op)
     if (ks === undefined) arities.set(op, (ks = new Set()))
     ks.add(k)
   }
-  return { callRules, arities }
+  const matchRules = inScope(scoped.matchRules)
+  const here = { ...L, matchRules, callRules, arities, path, home }
+  scoped.at.set(key, here)
+  return here
+}
+
+/**
+ * The state the body of the entry `name` is rewritten with when it is used at
+ * `L`, and the path of the entry's owner. It is `L` (esm-spec §9.6.4 rule 3),
+ * except that the definitions of a mounted component between here and the owner
+ * do not apply: they had their turn in that component's own file. An entry only
+ * a subsystem below owns is read there.
+ */
+function bodyLowering(L: Lowering, name: string): { at: Lowering; owner: string } {
+  const { scoped } = L
+  const owner = ownerOnPath(scoped, name, L.home)
+  if (owner === undefined) {
+    const below = [...scoped.owners.get(name)!.keys()].sort(compareUtf8)[0]!
+    return { at: loweringAt(L, below), owner: below }
+  }
+  const crossed = [...scoped.mounted].filter((m) => isWithin(L.home, m) && !isWithin(owner, m))
+  if (crossed.length === 0) return { at: L, owner }
+  const outermost = crossed.reduce((a, b) => (b.length < a.length ? b : a))
+  const around = outermost.split('.').slice(0, -1).join('.')
+  return { at: narrowed(L, L.path, homeOf(scoped, around)), owner }
+}
+
+/** The subsystem of `comp` at the dotted `path` (`''` = `comp`). */
+export function subsystemAt(
+  comp: Record<string, unknown>,
+  path: string,
+): Record<string, unknown> | undefined {
+  let node: unknown = comp
+  for (const k of path === '' ? [] : path.split('.')) {
+    const subs = isObject(node) ? node.subsystems : undefined
+    node = isObject(subs) ? subs[k] : undefined
+  }
+  return isObject(node) ? node : undefined
+}
+
+/** The subsystem path, below the receiving component, of the variable a coupling entry writes. */
+export function writtenSubsystem(to: string): string {
+  return to.split('.').slice(1, -1).join('.')
+}
+
+/**
+ * Follow, in the coupling `transforms` a component receives, the renames
+ * {@link hoistMountedTemplates} reports for the scope each writes into.
+ */
+export function renameTransforms(
+  transforms: readonly { to?: unknown; transform?: unknown }[],
+  renames: RegistryRenames | undefined,
+): void {
+  for (const entry of transforms) {
+    const rn = renames?.get(writtenSubsystem(entry.to as string))
+    if (rn !== undefined) entry.transform = renameApplyRefs(entry.transform, rn)
+  }
 }
 
 /**
  * Apply `fn` to each non-registry field of `comp` with the {@link Lowering}
  * for where it stands: `comp`'s own fields with `L`, each subsystem's fields
- * (at any depth) with `L` narrowed to that subsystem's call scope. `fn`
+ * (at any depth) with `L` narrowed to that subsystem ({@link loweringAt}). `fn`
  * returns the field's new value.
  */
 function mapScopedFields(
@@ -1849,7 +2010,7 @@ function mapScopedFields(
   fn: (node: Json, L: Lowering, scope: string) => Json,
 ): void {
   const walk = (node: Record<string, unknown>, path: string, nodeScope: string): void => {
-    const here = path === '' ? L : { ...L, ...callScopeAt(L.calls, path) }
+    const here = loweringAt(L, path)
     for (const k of Object.keys(node)) {
       if (k === 'operators' && node === comp) continue
       const subs = node[k]
@@ -1858,7 +2019,7 @@ function mapScopedFields(
           const subPath = path === '' ? name : `${path}.${name}`
           const subScope = `${nodeScope}.subsystems.${name}`
           if (isObject(sub)) walk(sub, subPath, subScope)
-          else subs[name] = fn(sub as Json, { ...L, ...callScopeAt(L.calls, subPath) }, subScope)
+          else subs[name] = fn(sub as Json, loweringAt(L, subPath), subScope)
         }
         continue
       }
@@ -1871,7 +2032,7 @@ function mapScopedFields(
 /**
  * Build the rewrite context from a component's raw `operators`
  * block: validate declarations, compose body references (esm-spec §9.7.3),
- * and register `match` rules in deterministic selection order (§9.6.3). Each
+ * and register `match` rules in declaration order. Each
  * rule's `where` constraints are normalized and checked against the consuming
  * document's merged `index_sets` registry (`isetNames`,
  * `operator_constraint_unknown_index_set`).
@@ -1879,7 +2040,6 @@ function mapScopedFields(
 function buildRewriteContext(
   tplRaw: Record<string, unknown>,
   isetNames: Set<string>,
-  shapeEnv: ShapeEnv,
   scope: string,
 ): RewriteContext {
   // `tplRaw` IS the template map — validate it in place (which narrows it to
@@ -1892,14 +2052,7 @@ function buildRewriteContext(
   const templates: Templates = tplRaw
   const matchRules: MatchRule[] = []
   const callRules = new Map<string, MatchRule[]>()
-  const arities = new Map<string, Set<number>>()
-  const matchArities = new Map<string, Set<number>>()
-  const matchlessArities: [string, string, number][] = []
-  const addArity = (into: Map<string, Set<number>>, op: string, k: number): void => {
-    let s = into.get(op)
-    if (s === undefined) into.set(op, (s = new Set()))
-    s.add(k)
-  }
+  const arities: [string, string, number][] = []
   // Object key order in JS preserves declaration order, so the
   // enumeration index IS the authored declaration order.
   let declIndex = 0
@@ -1918,12 +2071,10 @@ function buildRewriteContext(
     if (decl.match === undefined && refOnly) {
       // reached only through an explicit reference (esm-spec §9.6.1)
     } else if (decl.match === undefined) {
-      addArity(arities, defines, decl.params.length)
-      matchlessArities.push([tname, defines, decl.params.length])
+      arities.push([tname, defines, decl.params.length])
     } else if (rop !== undefined && !isCoreOp(rop)) {
       const margs = isObject(decl.match) ? decl.match.args : undefined
-      addArity(arities, rop, Array.isArray(margs) ? margs.length : 0)
-      addArity(matchArities, rop, Array.isArray(margs) ? margs.length : 0)
+      arities.push([tname, rop, Array.isArray(margs) ? margs.length : 0])
     }
     if (decl.match === undefined && !refOnly && !isCoreOp(defines) && defines !== APPLY_OP) {
       let list = callRules.get(defines)
@@ -1938,6 +2089,7 @@ function buildRewriteContext(
         declIndex,
         whereConstraint: registeredWhere(decl, isetNames, scope, tname),
         exact: true,
+        owner: '',
       })
     }
     if (decl.match !== undefined) {
@@ -1954,32 +2106,32 @@ function buildRewriteContext(
         // §9.6.1; `operator_constraint_unknown_index_set`).
         whereConstraint: registeredWhere(decl, isetNames, scope, tname),
         exact: false,
+        owner: '',
       })
     }
     declIndex++
   }
-  // Deterministic selection order (esm-spec §9.6.3): highest `priority`
-  // first, then a definition with a `where` before one without (esm 2.4.0),
-  // then declaration order (earliest wins). `selectDefinition` takes the
-  // FIRST eligible definition.
-  matchRules.sort(compareSelection)
-  for (const list of callRules.values()) list.sort(compareSelection)
-  return { templates, matchRules, callRules, arities, matchArities, matchlessArities, shapeEnv }
+  // `narrowed` puts what is in scope at a site in selection order.
+  return { templates, matchRules, callRules, arities }
+}
+
+/**
+ * True if the component or a subsystem below it carries an operators block. A
+ * subsystem's own block joins its component's registry ({@link hoistMountedTemplates}).
+ */
+export function carriesOperators(component: unknown): boolean {
+  if (!isObject(component)) return false
+  if (isObject(component.operators)) return true
+  return (
+    isObject(component.subsystems) && Object.values(component.subsystems).some(carriesOperators)
+  )
 }
 
 /** True if any model / reaction_system declares an operators block. */
 function hasExpressionTemplatesBlock(root: Record<string, unknown>): boolean {
-  // A subsystem's own block counts: it joins its component's registry
-  // (`hoistMountedTemplates`).
-  const carries = (node: Record<string, unknown>): boolean => {
-    if (isObject(node.operators)) return true
-    const subs = node.subsystems
-    if (!isObject(subs)) return false
-    return Object.values(subs).some((sub) => isObject(sub) && carries(sub))
-  }
   let found = false
   forEachRawComponent(root, (_kind, _name, comp) => {
-    if (carries(comp)) found = true
+    if (carriesOperators(comp)) found = true
   })
   return found
 }
@@ -2135,10 +2287,9 @@ export interface LowerOptions {
   /**
    * Per component (`"models.<name>"` / `"reaction_systems.<name>"`), the
    * owners of the registry entries its subsystems contributed before this call
-   * (a caller that ran {@link hoistMountedTemplates} itself): entry => the
-   * subsystem paths below the component that own it.
+   * (a caller that ran {@link hoistMountedTemplates} itself).
    */
-  owners?: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>
+  owners?: ReadonlyMap<string, SubsystemOwners>
 }
 
 /**
@@ -2204,7 +2355,8 @@ export function lowerExpressionTemplates<T extends object>(
   const lowerings: {
     comp: Record<string, unknown>
     L: Lowering
-    transforms: { entry: Record<string, unknown>; scope: string }[]
+    renames: RegistryRenames | undefined
+    transforms: { entry: Record<string, unknown>; scope: string; at: string }[]
   }[] = []
   const byKind = {
     models: new Map<string, number>(),
@@ -2216,50 +2368,69 @@ export function lowerExpressionTemplates<T extends object>(
     // template definitions (as does an authored subsystem with its own block);
     // they join this component's registry here (esm-spec §9.6.4 rule 1).
     const cscope = `${compKind}.${compName}`
-    const owners = new Map<string, Set<string>>()
-    for (const [n, ps] of options.owners?.get(cscope) ?? []) owners.set(n, new Set(ps))
-    hoistMountedTemplates(comp, compName, owners)
-    const tplRaw = comp.operators
-    const shapeEnv = componentShapeEnv(comp)
-    let templates: Templates = {}
-    let matchRules: MatchRule[] = []
-    const calls: CallScope = {
-      callRules: new Map(),
-      matchArities: new Map(),
-      matchlessArities: [],
-      owners,
+    const known = options.owners?.get(cscope)
+    const owners: SubsystemOwners = {
+      paths: new Map([...(known?.paths ?? [])].map(([n, ps]) => [n, new Map(ps)])),
+      mounted: new Set(known?.mounted),
     }
+    const renames = hoistMountedTemplates(comp, compName, owners)
+    const tplRaw = comp.operators
+    let ctx: RewriteContext = { templates: {}, matchRules: [], callRules: new Map(), arities: [] }
     if (isObject(tplRaw)) {
-      const ctx = buildRewriteContext(tplRaw, isetNames, shapeEnv, cscope)
-      templates = ctx.templates
-      matchRules = ctx.matchRules
-      calls.callRules = ctx.callRules
-      calls.matchArities = ctx.matchArities
-      calls.matchlessArities = ctx.matchlessArities
+      ctx = buildRewriteContext(tplRaw, isetNames, cscope)
       contextsByKind[compKind].set(compName, ctx)
     }
+    const shapes = new Map<string, ShapeEnv>()
+    const constrained = [...ctx.matchRules, ...[...ctx.callRules.values()].flat()].some(
+      (rule) => rule.whereConstraint !== null,
+    )
+    const declared = namesDeclaredBelow(comp)
+    const leafBodies = new Set(
+      Object.values(ctx.templates)
+        .map(({ body }) => body)
+        .filter((body): body is string => typeof body === 'string' && declared.has(body)),
+    )
     const L: Lowering = {
-      named: templates,
-      matchRules,
-      ...callScopeAt(calls, ''),
-      calls,
-      shapeEnv,
+      named: ctx.templates,
+      matchRules: [],
+      callRules: new Map(),
+      arities: new Map(),
+      scoped: {
+        ...ctx,
+        owners: owners.paths,
+        mounted: owners.mounted,
+        shapesAt: (path) => {
+          let env = shapes.get(path)
+          if (env === undefined) {
+            shapes.set(path, (env = componentShapeEnv(subsystemAt(comp, path) ?? {})))
+          }
+          return env
+        },
+        at: new Map(),
+      },
+      path: '',
+      home: '',
       enums,
       scope: cscope,
       depth: new Map(),
+      loopScopes: constrained || leafBodies.size > 0 ? loopSymbolsInScope : () => new Map(),
+      leafBodies,
     }
+    Object.assign(L, loweringAt(L, ''))
+    L.scoped.at.set('\x1f', L)
     // Outermost-first, priority-ordered, bounded-fixpoint rewrite per
     // non-template field (esm-spec §9.6.3): each firing writes a reference to
     // its rule (constraint 7); references are leaves for matching and the walk
     // descends into their bindings (§9.6.4 rule 4). The registry block is
     // RETAINED (Option B, §9.6.4 rule 1).
-    // A call resolves to the definitions of the component and of the
-    // subsystems on the path to it, never to another subsystem's.
+    // A node is rewritten with the definitions of the component and of the
+    // subsystems on the path to it, never with another subsystem's.
     mapScopedFields(comp, L, cscope, (node, Lp, scope) => rewriteToFixpoint(node, Lp, scope).node)
-    lowerings.push({ comp, L, transforms: [] })
+    lowerings.push({ comp, L, renames, transforms: [] })
     // Only a component that declares templates receives transforms: one
     // without leaves the transform unrewritten (Expand rejects a dangling ref).
-    if (isObject(tplRaw)) byKind[compKind].set(compName, lowerings.length - 1)
+    // One that waits for a mount resolves its transforms with the mount.
+    if (isObject(tplRaw) && !awaitsMount(comp)) byKind[compKind].set(compName, lowerings.length - 1)
   })
 
   // Top-level coupling: a `variable_map` entry may carry an object-valued
@@ -2280,8 +2451,12 @@ export function lowerExpressionTemplates<T extends object>(
       const idx = byKind.models.get(receiver) ?? byKind.reaction_systems.get(receiver)
       if (idx === undefined) continue
       const lw = lowerings[idx]!
-      entry.transform = rewriteToFixpoint(entry.transform, lw.L, `coupling[${i}].transform`).node
-      lw.transforms.push({ entry, scope: `coupling[${i}].transform` })
+      const scope = `coupling[${i}].transform`
+      renameTransforms([entry], lw.renames)
+      // A transform into a subsystem is an expression of that subsystem.
+      const at = writtenSubsystem(to)
+      entry.transform = rewriteToFixpoint(entry.transform as Json, loweringAt(lw.L, at), scope).node
+      lw.transforms.push({ entry, scope, at })
     }
   }
 
@@ -2290,7 +2465,7 @@ export function lowerExpressionTemplates<T extends object>(
   // reference. Then the call-site checks on surviving references (§9.6.9):
   // unknown name / bindings mismatch, against the registry as rule 3 left it.
   for (const { comp, L, transforms } of lowerings) {
-    applyRule3(comp, L, transforms)
+    const instances = applyRule3(comp, L, transforms)
     for (const k of Object.keys(comp)) {
       if (k === 'operators') continue
       checkSurvivingRefs(comp[k], L.named, `${L.scope}.${k}`)
@@ -2298,22 +2473,26 @@ export function lowerExpressionTemplates<T extends object>(
     for (const { entry, scope } of transforms) checkSurvivingRefs(entry.transform, L.named, scope)
     // esm-spec §9.6.12 "Arity": surviving calls in the component, in the
     // transforms it receives, and in the bodies its references reach.
-    if (L.calls.matchArities.size > 0 || L.calls.matchlessArities.length > 0) {
-      const reached = new Set<string>()
+    if (L.scoped.arities.length > 0) {
       mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
         checkCallArity(node, Lp, scope)
-        reachedDefinitions(reached, node, L.named)
         return node
       })
-      for (const { entry } of transforms) {
-        checkCallArity(entry.transform, L, `${L.scope} coupling transform`)
-        reachedDefinitions(reached, entry.transform, L.named)
+      for (const { entry, at } of transforms) {
+        checkCallArity(entry.transform, loweringAt(L, at), `${L.scope} coupling transform`)
       }
-      for (const r of [...reached].sort(compareUtf8)) {
-        // A subsystem's definition's body was checked where it was lowered.
-        if (L.calls.owners.has(r)) continue
-        checkCallArity(L.named[r]!.body, L, `${L.scope}.operators.${r}`)
+      for (const r of instances.sort((a, b) => compareUtf8(a.name, b.name))) {
+        checkCallArity(r.body, r.at, `${L.scope}.operators.${r.name}`)
       }
+    }
+    const captures = new CapturedNames(L.named)
+    mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
+      captures.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)
+      return node
+    })
+    for (const { entry, at } of transforms) {
+      const declared = declaredNames(subsystemAt(comp, at))
+      captures.check(entry.transform, declared, `${L.scope} coupling transform`)
     }
     markSubsystemOwned(comp, L)
   }
@@ -2346,6 +2525,17 @@ function namedRegistry(comp: Record<string, unknown>): Templates {
 }
 
 /**
+ * Whether `component` is a `{ref}` mount or holds one as a subsystem at any
+ * depth. Its registry is complete only once that mount resolves, so the
+ * coupling transforms it receives resolve then (esm-spec §10.4).
+ */
+export function awaitsMount(component: unknown): boolean {
+  if (!isObject(component)) return false
+  if (typeof component.ref === 'string') return true
+  return isObject(component.subsystems) && Object.values(component.subsystems).some(awaitsMount)
+}
+
+/**
  * Fully expand every surviving `apply_operator` reference in a
  * document `loaded` by {@link lowerExpressionTemplates} (Option B), producing
  * the Option-A image: every reference replaced by its expansion (pure
@@ -2363,19 +2553,20 @@ export function expandDocument<T extends object>(loaded: T): T {
 /**
  * {@link expandDocument} for the typed load, whose flatten needs to know what
  * came from an application (esm-spec §9.6.11): the root of each expansion is
- * marked with its {@link TemplateOrigin}. Coupling transforms use qualified names.
+ * marked with its {@link TemplateOrigin}. `shapes` holds the declared shapes
+ * ({@link scopedShapes}) a coupling transform reads in components `loaded` leaves
+ * out.
  */
-export function expandLoadedDocument<T extends object>(loaded: T): T {
-  return expandComponents(loaded, true)
+export function expandLoadedDocument<T extends object>(loaded: T, shapes: ShapeEnv = {}): T {
+  return expandComponents(loaded, true, shapes)
 }
 
-function expandComponents<T extends object>(loaded: T, mark: boolean): T {
+function expandComponents<T extends object>(loaded: T, mark: boolean, shapes: ShapeEnv = {}): T {
   if (!isObject(loaded)) return loaded
   const root = deepClone(loaded) as Record<string, unknown>
 
   // Capture each component's named registry BEFORE stripping the blocks.
   const compNamed = new Map<string, Templates>()
-  const qualified: ShapeEnv = {}
   for (const compKind of COMP_KINDS) {
     const comps = root[compKind]
     if (!isObject(comps)) continue
@@ -2392,73 +2583,86 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
       if (!isObject(comp)) continue
       const named = compNamed.get(`${compKind}\u0000${cname}`)!
       const scope = `${compKind}.${cname}`
-      const shapeEnv = mark ? componentShapeEnv(comp) : undefined
-      if (shapeEnv && Array.isArray(root.coupling)) {
-        for (const [name, shape] of Object.entries(shapeEnv)) qualified[`${cname}.${name}`] = shape
-      }
-      for (const k of Object.keys(comp)) {
-        if (k === 'operators' || k === 'operator_imports') continue
-        comp[k] = expandAllNode(comp[k], named, `${scope}.${k}`, shapeEnv)
-      }
+      const own = Object.keys(comp).filter((k) => k !== 'operators' && k !== 'operator_imports')
+      expandComponent(comp, own, named, scope, mark)
       delete comp.operators
     }
   }
 
   if (Array.isArray(root.coupling)) {
-    root.coupling = expandCouplingTransforms(
-      root.coupling,
-      (receiver) =>
+    const qualified = mark ? { ...shapes, ...scopedShapes(root) } : undefined
+    root.coupling = root.coupling.map((entry: Json, i) => {
+      if (!isObject(entry) || entry.type !== 'variable_map') return entry
+      if (!isObject(entry.transform) || typeof entry.to !== 'string') return entry
+      const receiver = entry.to.split('.', 1)[0]!
+      const named =
         compNamed.get(`models\u0000${receiver}`) ??
-        compNamed.get(`reaction_systems\u0000${receiver}`),
-      mark ? qualified : undefined,
-    )
+        compNamed.get(`reaction_systems\u0000${receiver}`)
+      if (!named) return entry
+      if (COMP_KINDS.some((k) => isObject(root[k]) && awaitsMount(root[k][receiver]))) return entry
+      return expandTransform(entry, named, `coupling[${i}].transform`, qualified)
+    })
   }
 
   return root as T
 }
 
 /**
- * Expand the references in each `variable_map` transform of `coupling` against
- * the registry `namedOf` gives for the receiving component. `shapeEnv` is as for
- * {@link expandAllNode}, by scoped name.
+ * The `variable_map` coupling entry `entry` with the references in its transform
+ * expanded against the registry `named` of the component that receives it, each
+ * expansion marked when `shapes` ({@link scopedShapes}) is given.
  */
-function expandCouplingTransforms(
-  coupling: Json[],
-  namedOf: (receiver: string) => Templates | undefined,
-  shapeEnv: ShapeEnv | undefined,
-): Json[] {
-  return coupling.map((entry, i) => {
-    if (!isObject(entry) || entry.type !== 'variable_map') return entry
-    if (!isObject(entry.transform) || typeof entry.to !== 'string') return entry
-    const named = namedOf(entry.to.split('.')[0] ?? '')
-    if (!named) return entry
-    return expandAllNode(entry, named, `coupling[${i}].transform`, shapeEnv)
-  })
+export function expandTransform<T extends object>(
+  entry: T,
+  named: Record<string, unknown>,
+  scope: string,
+  shapes: ShapeEnv | undefined,
+): T {
+  return expandAllNode(entry, named as Templates, scope, shapes) as T
+}
+
+/** The declared shape of each shaped variable of `document`, by its scoped name. */
+export function scopedShapes(document: object): ShapeEnv {
+  const { models, reaction_systems } = document as Record<string, unknown>
+  return { ...shapesBelow(reaction_systems), ...shapesBelow(models) }
+}
+
+/** The declared shapes in `components`, subsystems at any depth included, as `<component>.<name>`. */
+function shapesBelow(components: unknown): ShapeEnv {
+  const out: ShapeEnv = {}
+  if (!isObject(components)) return out
+  for (const [name, comp] of Object.entries(components)) {
+    if (!isObject(comp)) continue
+    const shapes = { ...componentShapeEnv(comp), ...shapesBelow(comp.subsystems) }
+    for (const [v, shape] of Object.entries(shapes)) out[`${name}.${v}`] = shape
+  }
+  return out
 }
 
 /**
- * Expand the references in the transforms of the edges a `coupling_import`
- * brought into `file` (esm-spec §10.10.3), as {@link expandLoadedDocument} does
- * for the transforms the document wrote. A receiver that declares no definitions
- * leaves its transform unexpanded.
+ * Expand every reference in `fields` of `comp` against `named`, in place, each
+ * expansion marked under `mark`, a subsystem's with its own declared shapes.
  */
-export function expandImportedTransforms(file: EsmFile, edges: CouplingEntry[]): CouplingEntry[] {
-  const qualified: ShapeEnv = {}
-  const registries = new Map<string, Templates>()
-  // Models last: a receiver's model is read before a reaction system of its name.
-  for (const kind of ['reaction_systems', 'models'] as const) {
-    for (const [cname, comp] of Object.entries(file[kind] ?? {})) {
-      const registry = file.componentTemplates?.[`${kind}.${cname}`]
-      if (registry !== undefined) registries.set(cname, registry as Templates)
-      const shapes = componentShapeEnv(comp as unknown as Record<string, unknown>)
-      for (const [name, shape] of Object.entries(shapes)) qualified[`${cname}.${name}`] = shape
+function expandComponent(
+  comp: Record<string, unknown>,
+  fields: readonly string[],
+  named: Templates,
+  scope: string,
+  mark: boolean,
+): void {
+  const shapes = mark ? { ...componentShapeEnv(comp), ...shapesBelow(comp.subsystems) } : undefined
+  for (const k of fields) {
+    const value = comp[k] as Json
+    if (k !== 'subsystems' || !isObject(value)) {
+      comp[k] = expandAllNode(value, named, `${scope}.${k}`, shapes)
+      continue
+    }
+    for (const [name, sub] of Object.entries(value)) {
+      if (isObject(sub)) {
+        expandComponent(sub, Object.keys(sub), named, `${scope}.${k}.${name}`, mark)
+      }
     }
   }
-  return expandCouplingTransforms(
-    edges,
-    (receiver) => registries.get(receiver),
-    qualified,
-  ) as CouplingEntry[]
 }
 
 /** Public alias for {@link expandDocument} using the spec's spelling (§9.6.4 rule 2). */
@@ -2474,7 +2678,10 @@ export { expandDocument as Expand }
  * only MATCH-LESS entries (match rules are never materialized, §9.6.4 rule 5).
  * Mirrors the Julia reference `_ref_closure`.
  */
-function refClosure(refnames: Iterable<string>, named: Record<string, unknown>): Set<string> {
+export function refClosure(
+  refnames: Iterable<string>,
+  named: Record<string, unknown>,
+): Set<string> {
   const out = new Set<string>()
   const stack = [...refnames]
   while (stack.length > 0) {
@@ -2523,25 +2730,35 @@ export function authoredTemplateNames(rawSource: unknown): Record<string, string
  * first component of that name, models before reaction systems, as the
  * lowering pairs them). The transforms keep their references (esm-spec
  * §10.4); the receiving component owns them, so its emitted block
- * materializes their closure (§9.6.4 rule 5). Mirrors the Julia reference
+ * materializes their closure (§9.6.4 rule 5). A component a `coupling_import`
+ * binds may be asked for any of its definitions at flatten, where the library's
+ * transforms resolve, so all of them count. Mirrors the Julia reference
  * `_received_transform_refs`.
  */
 export function receivedTransformRefs(root: Record<string, unknown>): Map<string, string[]> {
   const out = new Map<string, string[]>()
   const coupling = root.coupling
   if (!Array.isArray(coupling)) return out
+  const namesOf = (path: string): string[] => {
+    const receiver = path.split('.')[0] ?? ''
+    if (!out.has(receiver)) out.set(receiver, [])
+    return out.get(receiver)!
+  }
   for (const entry of coupling) {
-    if (!isObject(entry) || entry.type !== 'variable_map') continue
-    if (!isObject(entry.transform)) continue
-    const to = entry.to
-    if (typeof to !== 'string') continue
-    const receiver = to.split('.')[0] ?? ''
-    let names = out.get(receiver)
-    if (names === undefined) {
-      names = []
-      out.set(receiver, names)
+    if (!isObject(entry)) continue
+    if (entry.type === 'variable_map') {
+      if (!isObject(entry.transform) || typeof entry.to !== 'string') continue
+      collectApplyNames(entry.transform as Json, namesOf(entry.to))
+    } else if (entry.type === 'coupling_import' && isObject(entry.bind)) {
+      for (const actual of Object.values(entry.bind)) {
+        if (typeof actual !== 'string') continue
+        const name = actual.split('.')[0]!
+        const comp = COMP_KINDS.map((k) => root[k])
+          .filter(isObject)
+          .find((comps) => name in comps)?.[name]
+        if (isObject(comp)) namesOf(actual).push(...Object.keys(namedRegistry(comp)))
+      }
     }
-    collectApplyNames(entry.transform as Json, names)
   }
   return out
 }
@@ -2801,7 +3018,7 @@ export function renameApplyRefs(node: Json, rename: Record<string, string>): Jso
 /**
  * The set of template names the flatten-time registry merge MUST owner-path
  * rename (esm-spec §9.6.4 rule 7 / §10.7). `byname` maps a template name to its
- * per-component occurrences.
+ * occurrence in each component that carries it, by owner path.
  *
  * A name collides directly when its occurrences are not all deep-equal. The set
  * is then closed under the reference DAG: **if a declaration references a
@@ -2825,15 +3042,16 @@ export function renameApplyRefs(node: Json, rename: Record<string, string>): Jso
  * Mirrors the Julia reference `_registry_collision_names`.
  */
 export function registryCollisionNames(
-  byname: Map<string, { path: string; decl: unknown }[]>,
+  byname: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
   ruleNames: ReadonlySet<string> = new Set(),
 ): Set<string> {
   const collide = new Set<string>()
   const refs = new Map<string, Set<string>>()
   for (const [name, occ] of byname) {
-    if (ruleNames.has(name) || !occ.every((o) => deepEqual(occ[0]!.decl, o.decl))) collide.add(name)
+    const [first, ...rest] = occ.values()
+    if (ruleNames.has(name) || !rest.every((decl) => deepEqual(first, decl))) collide.add(name)
     const seen = new Set<string>()
-    for (const { decl } of occ) for (const r of collectApplyNames(decl, [])) seen.add(r)
+    for (const decl of occ.values()) for (const r of collectApplyNames(decl, [])) seen.add(r)
     refs.set(name, seen)
   }
   // Close under the reference edges (monotone; ≤ byname.size rounds).
@@ -2885,11 +3103,15 @@ export interface FlatRegistryMerge {
  *    name ({@link registryCollisionNames} decides which names collide, closed
  *    under the reference DAG).
  *  - A colliding name keeps ONE entry per distinct definition: its occurrences
- *    are settled callees first, each with its nested references renamed to its
- *    own owner's entries; an occurrence deep-equal to an earlier group's entry
+ *    are settled callees first, each with its nested references renamed; an
+ *    occurrence deep-equal to an earlier group's entry
  *    joins that group, otherwise it opens a new group named
  *    `<its owner path>.<name>`. So a definition two owners carry identically
  *    (a leaf mounted twice) stays one definition, named after its first owner.
+ *
+ * A nested reference names the entry of the nearest owner that has one: the
+ * body's own, then the subsystems around it, then `around`, the owner of the
+ * component all the others are subsystems of.
  *
  * Output order: names in first-occurrence (document) order; a colliding name
  * emits its groups in order. The caller applies each owner's `rename` to that
@@ -2898,13 +3120,14 @@ export interface FlatRegistryMerge {
 export function mergeFlatRegistry(
   blocks: readonly { path: string; block: Record<string, unknown> }[],
   ruleNames: ReadonlySet<string> = new Set(),
+  around?: string,
 ): FlatRegistryMerge {
-  const byname = new Map<string, { path: string; decl: unknown }[]>()
+  const byname = new Map<string, Map<string, unknown>>()
   for (const { path, block } of blocks) {
     for (const [name, decl] of Object.entries(block)) {
       let occ = byname.get(name)
-      if (occ === undefined) byname.set(name, (occ = []))
-      occ.push({ path, decl })
+      if (occ === undefined) byname.set(name, (occ = new Map<string, unknown>()))
+      occ.set(path, decl)
     }
   }
   const collide = registryCollisionNames(byname, ruleNames)
@@ -2912,37 +3135,51 @@ export function mergeFlatRegistry(
   for (const name of byname.keys()) if (!collide.has(name)) usedNames.add(name)
   const rename = new Map<string, Record<string, string>>()
   const groups = new Map<string, { name: string; decl: unknown }[]>()
-  const settle = (name: string): void => {
-    if (groups.has(name)) return
-    const gs: { name: string; decl: unknown }[] = []
-    for (const { path, decl } of byname.get(name)!) {
-      const rn: Record<string, string> = {}
-      let renamed = false
-      for (const c of collectApplyNames(decl, []).sort(compareUtf8)) {
-        if (!collide.has(c) || c === name) continue
-        settle(c)
-        const target = rename.get(path)?.[c]
-        if (target !== undefined) {
-          rn[c] = target
-          renamed = true
-        }
-      }
-      const d = renamed ? renameApplyRefs(decl, rn) : decl
-      let g = gs.find((x) => deepEqual(x.decl, d))
-      if (g === undefined) {
-        const owner = path.startsWith('\0') ? path.slice(1) : path
-        const base = `${owner}.${name}`
-        let key = base
-        for (let suffix = 2; usedNames.has(key); suffix++) key = `${base}_${suffix}`
-        usedNames.add(key)
-        g = { name: key, decl: d }
-        gs.push(g)
-      }
-      let perOwner = rename.get(path)
-      if (perOwner === undefined) rename.set(path, (perOwner = {}))
-      perOwner[name] = g.name
+  const started = new Set<string>()
+  const ownerOf = (path: string, name: string): string | undefined => {
+    const occ = byname.get(name)!
+    for (let at = path; ; at = at.slice(0, at.lastIndexOf('.'))) {
+      if (occ.has(at)) return at
+      if (!at.includes('.')) break
     }
-    groups.set(name, gs)
+    return around !== undefined && occ.has(around) ? around : undefined
+  }
+  /** Name the entries of `name`, in document order, up to that of the owner `upTo`. */
+  const settle = (name: string, upTo?: string): void => {
+    for (const [path, decl] of byname.get(name)!) {
+      const entry = `${path}\x1f${name}`
+      if (!started.has(entry)) {
+        started.add(entry)
+        settleEntry(name, path, decl)
+      }
+      if (path === upTo) return
+    }
+  }
+  const settleEntry = (name: string, path: string, decl: unknown): void => {
+    const rn: Record<string, string> = {}
+    for (const c of collectApplyNames(decl, []).sort(compareUtf8)) {
+      const owner = collide.has(c) ? ownerOf(path, c) : undefined
+      if (owner === undefined) continue
+      settle(c, owner)
+      // An entry still being settled is one this body recurses into; its first
+      // name keeps the cycle for the check of the merged block.
+      rn[c] = rename.get(owner)?.[c] ?? `${shownOwner(owner)}.${c}`
+    }
+    const d = Object.keys(rn).length > 0 ? renameApplyRefs(decl, rn) : decl
+    let gs = groups.get(name)
+    if (gs === undefined) groups.set(name, (gs = []))
+    let g = gs.find((x) => deepEqual(x.decl, d))
+    if (g === undefined) {
+      const base = `${shownOwner(path)}.${name}`
+      let key = base
+      for (let suffix = 2; usedNames.has(key); suffix++) key = `${base}_${suffix}`
+      usedNames.add(key)
+      g = { name: key, decl: d }
+      gs.push(g)
+    }
+    let perOwner = rename.get(path)
+    if (perOwner === undefined) rename.set(path, (perOwner = {}))
+    perOwner[name] = g.name
   }
   for (const name of byname.keys()) if (collide.has(name)) settle(name)
   const merged: Record<string, unknown> = {}
@@ -2950,51 +3187,76 @@ export function mergeFlatRegistry(
     if (collide.has(name)) {
       for (const g of groups.get(name)!) merged[g.name] = g.decl
     } else {
-      merged[name] = occ[0]!.decl
+      merged[name] = [...occ.values()][0]
     }
   }
   return { merged, rename }
 }
 
+/** An owner path as a name shows it ({@link hoistMountedTemplates} marks the component's own). */
+function shownOwner(path: string): string {
+  return path.startsWith('\0') ? path.slice(1) : path
+}
+
 /**
- * Merge into the component `comp`'s `operators` block the template
- * definitions its subsystems carry (esm-spec §9.6.4 rule 1): a model mounted as
- * a subsystem (esm-spec §4.7) keeps its references and brings its match-less
- * definitions on its own block, and an authored inline subsystem may declare
- * one too. Every subsystem below `comp` carrying a block joins `comp`'s by
- * {@link mergeFlatRegistry}; the walk stops at such a subsystem (its own
- * subtree was merged into its block when it was lowered). Owner paths: `cname`
- * for `comp`'s own match-less entries, the subsystem path below `comp` (`Sub`,
+ * The private key a component mounted from a file carries, beside the
+ * `operators` block its registry left there, until the component that mounts it
+ * is lowered.
+ */
+export const MOUNTED_KEY = '__esm_mounted'
+
+/** What {@link hoistMountedTemplates} merged from the subsystems of a component. */
+export interface SubsystemOwners {
+  /**
+   * Each merged entry => the paths of the blocks that contributed it, `''` for
+   * the component's own, with its place in each.
+   */
+  paths: Map<string, Map<string, number>>
+  /** The subsystem paths whose block a mount left. */
+  mounted: Set<string>
+}
+
+/** The renames in force at each subsystem path below a component (`''` = the component itself). */
+export type RegistryRenames = Map<string, Record<string, string>>
+
+/**
+ * Merge into the component `comp`'s `operators` block the definitions its
+ * subsystems carry (esm-spec §9.6.4 rule 1): a model mounted as a subsystem
+ * (esm-spec §4.7) keeps its references and brings its match-less definitions on
+ * its own block, and an authored inline subsystem may declare one too, `match`
+ * rules included. Every subsystem below `comp` carrying a block, at any depth,
+ * joins `comp`'s by {@link mergeFlatRegistry}. Owner paths: `cname` for
+ * `comp`'s own match-less entries, the subsystem path below `comp` (`Sub`,
  * `Sub.Inner`) for each block.
  *
  * Bodies are taken unchanged, in the subsystem's own names: a body's free names
  * are read in the scope of the subsystem that owns the reference, so a leaf
- * mounted twice brings one definition. Each mounted subtree's references follow
- * its own owner's renames; `comp`'s other sites (its own fields and its
- * subsystems without a block) follow `comp`'s. `comp`'s `match` rules stay
+ * mounted twice brings one definition. References follow the renames of the
+ * owner they name ({@link renameSubsystemRefs}). `comp`'s `match` rules stay
  * first in the new block; the subsystem blocks are deleted. Mutates `comp`.
- * Returns `comp`'s own rename map (old name => merged name), `null` when it
- * renamed nothing, or `undefined` when no subsystem carries a block.
+ * Returns the renames in force at each subsystem path (old name => merged
+ * name), or `undefined` when no subsystem carries a block.
  *
- * `owners`, when given, receives each merged entry `comp`'s own block did not
- * contribute, with the subsystem paths whose blocks did. Definitions are
+ * `owners`, when given, receives who owns what ({@link SubsystemOwners}).
+ * Definitions are
  * component-local (esm-spec §9.6.3 constraint 4): such an entry resolves a
- * call, and counts for arity, only inside its owners' subtrees.
+ * call, fires, and counts for arity, only inside its owners' subtrees.
  *
  * Mirrors the Julia reference `_hoist_mounted_templates!`.
  */
 export function hoistMountedTemplates(
   comp: Record<string, unknown>,
   cname: string,
-  owners?: Map<string, Set<string>>,
-): Record<string, string> | null | undefined {
+  owners?: SubsystemOwners,
+): RegistryRenames | undefined {
+  delete comp[MOUNTED_KEY]
   const mounts: [string, Record<string, unknown>][] = []
   collectMountedBlocks(mounts, comp, '')
   if (mounts.length === 0) return undefined
   const own = comp.operators
   // Each entry records the defined operator it defines under the key it was
   // declared with, before a collision rename (esm-spec §9.6.12 "Provenance").
-  const withDefinesAll = (b: Record<string, unknown>): Record<string, unknown> => {
+  const withDefinesAll = (b: object): Record<string, unknown> => {
     const out: Record<string, unknown> = {}
     for (const [n, d] of Object.entries(b)) out[n] = withDefines(n, d)
     return out
@@ -3004,20 +3266,12 @@ export function hoistMountedTemplates(
   const ownPath = `\0${cname}`
   const blocks = [{ path: ownPath, block: withDefinesAll(matchlessEntries(own)) }]
   for (const [path, sub] of mounts) {
-    blocks.push({ path, block: withDefinesAll(matchlessEntries(sub.operators)) })
+    blocks.push({ path, block: withDefinesAll(sub.operators as object) })
   }
   const ruleNames = new Set(
     isObject(own) ? Object.keys(own).filter((name) => !isMatchless(own[name])) : [],
   )
-  const { merged, rename } = mergeFlatRegistry(blocks, ruleNames)
-  for (const [path, sub] of mounts) {
-    const rm = rename.get(path)
-    if (rm === undefined) continue
-    for (const k of Object.keys(sub)) {
-      if (k === 'operators') continue
-      sub[k] = renameApplyRefs(sub[k], rm)
-    }
-  }
+  const { merged, rename } = mergeFlatRegistry(blocks, ruleNames, ownPath)
   const rn = rename.get(ownPath)
   const block: Record<string, unknown> = {}
   if (isObject(own)) {
@@ -3032,28 +3286,35 @@ export function hoistMountedTemplates(
       if (k === 'operators' || k === 'subsystems') continue
       comp[k] = renameApplyRefs(comp[k], rn)
     }
-    renameOutsideMounts(comp, rn)
   }
-  for (const [, sub] of mounts) delete sub.operators
+  const inForce: RegistryRenames = new Map([['', rn ?? {}]])
+  renameSubsystemRefs(comp, rename, inForce, rn ?? {}, '')
+  for (const [path, sub] of mounts) {
+    if (MOUNTED_KEY in sub) owners?.mounted.add(path)
+    delete sub[MOUNTED_KEY]
+    delete sub.operators
+  }
   comp.operators = block
   if (owners !== undefined) {
-    const own = new Set(Object.keys(blocks[0]!.block).map((n) => rn?.[n] ?? n))
-    for (const { path, block: b } of blocks.slice(1)) {
-      for (const n of Object.keys(b)) {
-        const m = rename.get(path)?.[n] ?? n
-        if (own.has(m)) continue
-        let ps = owners.get(m)
-        if (ps === undefined) owners.set(m, (ps = new Set()))
-        ps.add(path)
-      }
+    const declared: [string, unknown][] = [
+      ['', own],
+      ...blocks.slice(1).map(({ path, block: b }): [string, unknown] => [path, b]),
+    ]
+    for (const [path, b] of declared) {
+      Object.keys(isObject(b) ? b : {}).forEach((n, place) => {
+        const m = rename.get(path === '' ? ownPath : path)?.[n] ?? n
+        let ps = owners.paths.get(m)
+        if (ps === undefined) owners.paths.set(m, (ps = new Map()))
+        ps.set(path, place)
+      })
     }
   }
-  return rn ?? null
+  return inForce
 }
 
 /**
- * The subsystems below `node` that carry an `operators` block, with
- * their paths. The walk stops at such a subsystem: its subtree is its block's.
+ * The subsystems below `node` that carry an `operators` block, at any depth,
+ * with their paths, each before those below it.
  */
 function collectMountedBlocks(
   out: [string, Record<string, unknown>][],
@@ -3066,21 +3327,38 @@ function collectMountedBlocks(
     if (!isObject(sub)) continue
     const path = prefix === '' ? k : `${prefix}.${k}`
     if (isObject(sub.operators)) out.push([path, sub])
-    else collectMountedBlocks(out, sub, path)
+    collectMountedBlocks(out, sub, path)
   }
 }
 
-/** `node`'s subsystems with the references outside every block-carrying subtree renamed by `rn`. */
-function renameOutsideMounts(node: Record<string, unknown>, rn: Record<string, string>): void {
+/**
+ * Rename the references in `node`'s subsystems, in place. A reference in a
+ * subsystem names the entry of the innermost subsystem around it that owns the
+ * name, else the component's, so each follows its own owner's `renames` over
+ * those of the owners around it (`inherited`). `inForce` receives the result
+ * for each path.
+ */
+function renameSubsystemRefs(
+  node: Record<string, unknown>,
+  renames: ReadonlyMap<string, Record<string, string>>,
+  inForce: RegistryRenames,
+  inherited: Record<string, string>,
+  prefix: string,
+): void {
   const subs = node.subsystems
   if (!isObject(subs)) return
-  for (const sub of Object.values(subs)) {
-    if (!isObject(sub) || isObject(sub.operators)) continue
-    for (const k of Object.keys(sub)) {
-      if (k === 'subsystems') continue
-      sub[k] = renameApplyRefs(sub[k], rn)
+  for (const [name, sub] of Object.entries(subs)) {
+    if (!isObject(sub)) continue
+    const path = prefix === '' ? name : `${prefix}.${name}`
+    const rn = { ...inherited, ...renames.get(path) }
+    if (Object.keys(rn).length > 0) {
+      for (const k of Object.keys(sub)) {
+        if (k === 'operators' || k === 'subsystems') continue
+        sub[k] = renameApplyRefs(sub[k], rn)
+      }
     }
-    renameOutsideMounts(sub, rn)
+    inForce.set(path, rn)
+    renameSubsystemRefs(sub, renames, inForce, rn, path)
   }
 }
 

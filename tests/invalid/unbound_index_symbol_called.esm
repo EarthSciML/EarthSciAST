@@ -1,0 +1,106 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "unbound_index_symbol_called",
+    "description": "`w[k] ~ relayed(g)`, where `relayed` calls `doubled` and the body of `doubled` is a `faq` over `m`. The right side denotes that `faq` (esm-spec §9.6.4 rule 2), whose `output_idx` binds `m`, so nothing binds the `k` of the left side (§6.3.1): `unbound_index_symbol`, as when the `faq` is written there.",
+    "authors": [
+      "EarthSciAST conformance"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0,
+            4.0
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "operators": {
+        "doubled": {
+          "params": [
+            "field"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "field",
+                    "m"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "relayed": {
+          "params": [
+            "field"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "doubled",
+            "bindings": {
+              "field": "field"
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              "k"
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "relayed",
+            "bindings": {
+              "field": "g"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

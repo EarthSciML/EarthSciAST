@@ -89,7 +89,7 @@ function _reaction_system_references(file::EsmFile, rs_name::AbstractString, rs:
     suffixes = nothing
     _foreach_component(rs, _pointer("", "reaction_systems", rs_name); scope = rs_name, sorted = true) do c, p, _, owner
         scope = union(shared, String[sp.name for sp in c.species], String[q.name for q in c.parameters])
-        crossing = _crossing_binders(c.constraint_equations, _pointer(p, "constraint_equations"))
+        crossing = _crossing_binders(c.constraint_equations, _pointer(p, "constraint_equations"), nothing)
         foreach_expression(c, p; subsystems = false) do e, at, kind
             kind === :rate || kind in _REFERENCE_CHECKED_SITES || return nothing
             site_scope = scope
@@ -515,7 +515,8 @@ function _check_component_references!(
     shared = is_coupled ? _RefScope(names.declared) : nothing
     local_scope = _RefScope(scope, shared, String[])
     reference_scope = nothing
-    crossing = _crossing_binders(model.equations, _pointer(path, "equations"))
+    registry = templates === nothing ? nothing : templates.reg
+    crossing = _crossing_binders(model.equations, _pointer(path, "equations"), registry)
     foreach_expression(model, path; subsystems = false) do e, at, kind
         kind in _REFERENCE_CHECKED_SITES || return nothing
         if kind === :test_reference
@@ -677,10 +678,10 @@ end
 # left-hand side binds around the variable it defines or differentiates
 # (`faq{i}(y[i])`, `index(y, i)`, under a `D` or not), and the right-hand
 # `output_idx` of a bare-index definition.
-function _crossing_binders(equations, path::String)
+function _crossing_binders(equations, path::String, registry)
     out = Dict{String, Vector{String}}()
     for (k, eq) in enumerate(equations)
-        for (side, bound) in (("lhs", _rhs_output_idx(eq)), ("rhs", _lhs_target_symbols(eq.lhs)))
+        for (side, bound) in (("lhs", _rhs_output_idx(eq, registry)), ("rhs", _lhs_target_symbols(eq.lhs)))
             isempty(bound) || (out[_pointer(path, k, side)] = bound)
         end
     end

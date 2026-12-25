@@ -143,7 +143,8 @@ private def matchPattern (ctx : MatchContext) (operand : Bool) (path : List Stri
   | .obj patternFields, .obj targetFields =>
     if operand && isReference targetFields then none
     else
-      let ctx := if operand then { ctx with shadowed := loopNames targetFields ++ ctx.shadowed } else ctx
+      let bound := loopNames targetFields (ctx.instanceArgs.map Prod.fst)
+      let ctx := if operand then { ctx with shadowed := bound ++ ctx.shadowed } else ctx
       matchFields ctx operand path patternFields targetFields found
   | .arr patterns, .arr targets => matchItems ctx operand path 0 patterns targets found
   | _, _ => if sameValue pattern target then some found else none

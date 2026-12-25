@@ -4047,6 +4047,24 @@
     "is_valid": false,
     "notes": "User ruling 2026-09-29 (esm-spec 6.3.1): a free index symbol on an equation's left-hand side makes the document invalid. tests/valid/cadence/pure_pointwise.esm and tests/valid/faq/discrete_variable_refresh.esm used this spelling and were rewritten with an explicit faq."
   },
+  "unbound_index_symbol_called.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/lhs",
+        "code": "unbound_index_symbol",
+        "message": "Equation 0 (defining 'M.w') subscripts its left-hand side with 'k', which no faq binds",
+        "details": {
+          "symbol": "k"
+        },
+        "names": [
+          "M.w"
+        ]
+      }
+    ],
+    "is_valid": false,
+    "notes": "The right-hand side calls a definition whose expansion is a faq over another symbol (esm-spec 6.3.1, 9.6.4 rule 2)."
+  },
   "equation_defines_parameter_derivative.esm": {
     "schema_errors": [],
     "structural_errors": [
@@ -5363,6 +5381,37 @@
     "is_valid": false,
     "notes": "esm-libraries-spec \u00a74.7.5: a species is exempt only when ONE `operator_compose` entry names both the component holding the equation and the species' reaction system. Here one entry names `Loss` and another names `Chem`, which exempts nothing."
   },
+  "undefined_variable_beside_left_hand_loop.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.j' referenced in equation is not declared",
+        "details": {
+          "variable": "j",
+          "equation_index": 0,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.j"
+        ]
+      }
+    ],
+    "is_valid": false,
+    "notes": "Structural invalid (esm-spec §4.3 \"Shadowing\"). The left-hand `faq` binds `k` over the whole equation, so `k` is not reported; `j` is bound by nothing and declared nowhere."
+  },
+  "bare_array_operand_beside_left_hand_loop.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "faq_bare_array_operand"
+      }
+    ],
+    "is_valid": false,
+    "notes": "Structural invalid (esm-spec §4.3, §4.3.1). The right-hand side reads the left-hand side's loop `k`, so it is the body of that `faq`, where the array `u` is read through `index(u, k)`."
+  },
   "units_nested_subsystem.esm": {
     "schema_errors": [],
     "structural_errors": [
@@ -5702,5 +5751,50 @@
       }
     ],
     "is_valid": false
+  },
+  "unbound_subscript_beside_called_definition.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/lhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.m' referenced in equation is not declared",
+        "details": {
+          "variable": "m",
+          "equation_index": 0,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.m"
+        ]
+      },
+      {
+        "path": "/models/M/equations/1/lhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.m' referenced in equation is not declared",
+        "details": {
+          "variable": "m",
+          "equation_index": 1,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.m"
+        ]
+      }
+    ],
+    "is_valid": false,
+    "notes": "Structural invalid (esm-spec \u00a76.3.1, \u00a79.6.4 rule 2). The called body is a `faq` over `k`, so nothing binds the `m` of the left-hand subscript, called by reference or by name."
+  },
+  "authored_mount_mark.esm": {
+    "schema_errors": [
+      {
+        "path": "/models/A/subsystems/S",
+        "message": "Additional property '__esm_mounted' is not allowed",
+        "keyword": "additionalProperties"
+      }
+    ],
+    "structural_errors": [],
+    "is_valid": false,
+    "notes": "SCHEMA-LAYER REJECTION. `__esm_mounted` is the key a loader puts on a component it mounted from a file; no document may write it."
   }
 }

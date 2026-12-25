@@ -10,8 +10,10 @@
     {"name": "template_time_derivative_unanswered", "fixture": "fixtures/template_time_derivative_unanswered.esm", "golden": "golden/template_time_derivative_unanswered.json", "refs_golden": "golden/template_time_derivative_unanswered.refs.json", "builds": false},
     {"name": "mixed_parameter_cellwise", "fixture": "fixtures/mixed_parameter_cellwise.esm", "golden": "golden/mixed_parameter_cellwise.json", "refs_golden": "golden/mixed_parameter_cellwise.refs.json", "builds": true},
     {"name": "unread_parameter", "fixture": "fixtures/unread_parameter.esm", "golden": "golden/unread_parameter.json", "refs_golden": "golden/unread_parameter.refs.json", "builds": true},
+    {"name": "derivative_application", "fixture": "fixtures/derivative_application.esm", "golden": "golden/derivative_application.json", "refs_golden": "golden/derivative_application.refs.json", "builds": true},
     {"name": "bare_name_application", "fixture": "fixtures/bare_name_application.esm", "golden": "golden/bare_name_application.json", "refs_golden": "golden/bare_name_application.refs.json", "builds": true},
     {"name": "transform_application", "fixture": "fixtures/transform_application.esm", "golden": "golden/transform_application.json", "refs_golden": "golden/transform_application.refs.json", "builds": true},
-    {"name": "imported_transform_application", "fixture": "fixtures/imported_transform_application.esm", "golden": "golden/imported_transform_application.json", "refs_golden": "golden/imported_transform_application.refs.json", "builds": true}
+    {"name": "imported_transform_application", "fixture": "fixtures/imported_transform_application.esm", "golden": "golden/imported_transform_application.json", "refs_golden": "golden/imported_transform_application.refs.json", "builds": true},
+    {"name": "mounted_transform_application", "fixture": "fixtures/mounted_transform_application.esm", "golden": "golden/mounted_transform_application.json", "refs_golden": "golden/mounted_transform_application.refs.json", "builds": true}
   ]
 }

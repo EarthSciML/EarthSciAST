@@ -1,0 +1,78 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "leaf",
+    "description": "A component that calls its own `tw`, and leaves `probe` and sin(g) for the component that mounts it."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Leaf": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": [
+            "c"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "tw",
+                "args": [
+                  "F"
+                ]
+              },
+              {
+                "op": "probe",
+                "args": [
+                  "F"
+                ]
+              },
+              {
+                "op": "sin",
+                "args": [
+                  "g"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              5,
+              "x"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

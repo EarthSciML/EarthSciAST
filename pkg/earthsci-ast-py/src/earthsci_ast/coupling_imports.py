@@ -20,6 +20,7 @@ This module is the Python counterpart of ``pkg/earthsci-ast-ts/src/coupling-impo
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from .error_handling import (
@@ -420,25 +421,64 @@ def _expand_one(lib: Any, ref: str, bind: dict[str, str], esm_file: Any) -> list
     return expanded
 
 
-def _expand_transforms(edges: list[dict[str, Any]], esm_file: Any) -> None:
-    """Expand the definition references in the edges' ``variable_map`` transforms
-    against the receiving component's registry, in place, as the load does for an
-    edge the document wrote itself (esm-spec §10.4, §10.10.3). A receiver that
-    declares no definitions leaves its transform unexpanded."""
-    from .lower_expression_templates import expand_coupling_transforms, marking_template_origins
+def _names_declared_beside(components: Mapping[str, Any], target: str) -> set[str]:
+    """The names declared by the component, or the subsystem of one, that owns
+    the scoped reference ``target``."""
+    owner: Any = None
+    for name in target.split(".")[:-1]:
+        inner = components.get(name)
+        if inner is None:
+            break
+        owner, components = inner, inner.subsystems
+    if owner is None:
+        return set()
+    if hasattr(owner, "variables"):
+        return set(owner.variables)
+    return {declared.name for declared in (*owner.species, *owner.parameters)}
 
-    registries = getattr(esm_file, "component_templates", None) or {}
-    named: dict[tuple[str, str], Any] = {}
+
+def _declared_shapes(esm_file: Any) -> dict[str, list[Any]]:
+    """The declared shape of each shaped variable of ``esm_file``, subsystems at
+    any depth included, by its scoped name."""
     shapes: dict[str, list[Any]] = {}
-    for section in ("models", "reaction_systems"):
-        for cname, comp in (getattr(esm_file, section, None) or {}).items():
-            if registry := registries.get(f"{section}.{cname}"):
-                named[(section, cname)] = registry
+
+    def collect(components: Mapping[str, Any], prefix: str) -> None:
+        for name, comp in components.items():
             declared = {**getattr(comp, "variables", {})}
             declared.update((p.name, p) for p in getattr(comp, "parameters", None) or ())
-            shapes.update((f"{cname}.{n}", list(v.shape)) for n, v in declared.items() if v.shape)
-    with marking_template_origins():
-        expand_coupling_transforms(edges, named, shapes)
+            shapes.update(
+                (f"{prefix}{name}.{n}", list(v.shape)) for n, v in declared.items() if v.shape
+            )
+            collect(comp.subsystems or {}, f"{prefix}{name}.")
+
+    collect(esm_file.models or {}, "")
+    collect(esm_file.reaction_systems or {}, "")
+    return shapes
+
+
+def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any) -> None:
+    """Expand the definitions the transform of the bound library edge ``edge``
+    references, those of the component that owns its ``to`` (esm-spec §10.4), as
+    an authored edge's are at load. In place; ``index`` is its position in the
+    expanded coupling."""
+    from .captured_names import CapturedNames
+    from .lower_expression_templates import (
+        _variable_map_transforms,
+        expand_transform,
+        marking_template_origins,
+    )
+
+    registries = getattr(esm_file, "component_templates", None) or {}
+    for _idx, entry, owner in _variable_map_transforms({"coupling": [edge]}):
+        section = "models" if owner in esm_file.models else "reaction_systems"
+        definitions = registries.get(f"{section}.{owner}") or {}
+        scope = f"coupling[{index}].transform"
+        declared = _names_declared_beside(getattr(esm_file, section), entry["to"])
+        CapturedNames(definitions).check(entry["transform"], declared, scope)
+        with marking_template_origins():
+            entry["transform"] = expand_transform(
+                entry["transform"], definitions, scope, _declared_shapes(esm_file)
+            )
 
 
 def expand_coupling_imports(
@@ -487,7 +527,7 @@ def expand_coupling_imports(
                 COUPLING_IMPORT_UNRESOLVED,
                 f"coupling_import ref '{ref}' failed to load: {e}",
             ) from e
-        edges = _expand_one(lib, ref, bind, esm_file)
-        _expand_transforms(edges, esm_file)
-        out.extend(_parse_coupling_entry(raw_edge) for raw_edge in edges)
+        for raw_edge in _expand_one(lib, ref, bind, esm_file):
+            _expand_transform_references(raw_edge, len(out), esm_file)
+            out.append(_parse_coupling_entry(raw_edge))
     return out

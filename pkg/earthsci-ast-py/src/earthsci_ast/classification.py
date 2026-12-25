@@ -65,10 +65,12 @@ The cross-language oracle is ``tests/conformance/classification/``.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from itertools import product
 from typing import Any
 
 from .esm_types import EXPR_WIRE_SPEC, ExprNode
+from .expr_walk import iter_free_names, loop_symbols
 
 __all__ = [
     "SYSTEM_KINDS",
@@ -300,6 +302,51 @@ def lhs_targets(lhs: Any) -> set[str]:
     return {name} if name else set()
 
 
+@dataclass(frozen=True)
+class DottedTargets:
+    """The unknowns the models of a document target by a dotted name, each by its
+    full scoped name (esm-spec §4.6): ``M.c`` for ``M.c ~ …`` inside ``M``, and
+    ``P.S.c`` for ``S.c ~ …`` inside its parent ``P``. The per-model
+    classification reads a model's own names, so it does not see these."""
+
+    #: Named by a bare left-hand side, so inlined (:func:`inlined_unknowns`).
+    bare: frozenset[str] = frozenset()
+    #: Defined by a left-hand side of either form (:func:`observed_unknowns`).
+    defined: frozenset[str] = frozenset()
+    #: Under a time derivative (:func:`ode_states`).
+    differentiated: frozenset[str] = frozenset()
+
+
+def dotted_targets(models: Mapping[str, Any]) -> DottedTargets:
+    """The :class:`DottedTargets` of ``models`` and their subsystems."""
+    bare: set[str] = set()
+    defined: set[str] = set()
+    differentiated: set[str] = set()
+
+    def visit(path: str, model: Any) -> None:
+        subsystems = _field(model, "subsystems") or {}
+
+        def full(name: str) -> str:
+            # A subsystem's name is read here, any other from the top level.
+            return f"{path}.{name}" if name.partition(".")[0] in subsystems else name
+
+        for eq in _field(model, "equations") or ():
+            lhs = _lhs(eq)
+            targets = {name for name in lhs_targets(lhs) if "." in name}
+            if _derivative_targets(lhs):
+                differentiated.update(map(full, targets))
+            else:
+                defined.update(map(full, targets))
+                if isinstance(lhs, str):
+                    bare.update(map(full, targets))
+        for name, sub in subsystems.items():
+            visit(f"{path}.{name}", sub)
+
+    for name, model in models.items():
+        visit(name, model)
+    return DottedTargets(frozenset(bare), frozenset(defined), frozenset(differentiated))
+
+
 def is_implicit_lhs(lhs: Any) -> bool:
     """True for an equation LHS that constrains its operands only implicitly
     (``H*H*SO4 ~ Ksp``, ``s - f(s) ~ 0``, ``D(a + b) ~ 3``): not an unknown (bare,
@@ -332,6 +379,39 @@ def _lhs(equation: Any) -> Any:
 
 def _rhs(equation: Any) -> Any:
     return _field(equation, "rhs")
+
+
+def faq_loop_symbols(node: Any) -> frozenset[str]:
+    """The loop symbols a ``faq`` binds. Empty for any other node.
+
+    On an equation's left-hand side (``faq{k}(y[k]) ~ …``, or its ``D`` form) they
+    are bound over the whole equation: a bare ``k`` on the right-hand side is the
+    loop index, even when the component declares a ``k`` (esm-spec §4.3)."""
+    return frozenset(loop_symbols(node)) if _op(node) == "faq" else frozenset()
+
+
+def in_left_hand_frame(lhs: Any, rhs: Any) -> Any:
+    """The right-hand side ``rhs`` as an expression that stands by itself.
+
+    In ``faq{k}(y[k]) ~ 2*k`` the left-hand side binds the ``k`` of ``2*k``
+    (:func:`faq_loop_symbols`), so apart from its equation the right-hand side reads
+    ``faq{k}(2*k)``. One that reads no output symbol of the left-hand side is
+    returned as it is. Accepts the dict and :class:`ExprNode` spellings."""
+    if _op(lhs) != "faq":
+        return rhs
+    output_idx = _slot(lhs, "output_idx", "output_idx") or []
+    symbols = {s for s in output_idx if isinstance(s, str)}
+    if not symbols or symbols.isdisjoint(iter_free_names(rhs)):
+        return rhs
+    ranges = _slot(lhs, "ranges", "ranges") or {}
+    frame = {
+        "output_idx": list(output_idx),
+        "ranges": {s: r for s, r in ranges.items() if s in symbols},
+        "expr": rhs,
+    }
+    if isinstance(lhs, Mapping):
+        return {"op": "faq", "args": [], **frame}
+    return ExprNode(op="faq", args=[], **frame)
 
 
 def mentions_ic(expr: Any) -> bool:
@@ -663,7 +743,8 @@ def is_ode_state(model: Any, name: str) -> bool:
 
 
 def observed_definitions(model: Any, bare_only: bool = False) -> dict[str, Any]:
-    """Map each observed unknown to its DEFINING equation's RHS.
+    """Map each observed unknown to its DEFINING equation's RHS, as
+    :func:`in_left_hand_frame` gives it.
 
     An observed unknown is one an equation defines with a bare-variable LHS;
     its definition lives in the model's ``equations`` (esm-spec §6.3.1), and
@@ -689,7 +770,7 @@ def observed_definitions(model: Any, bare_only: bool = False) -> dict[str, Any]:
         name = _base_name(lhs)
         if name is None or name not in declared or name in states:
             continue
-        definitions.setdefault(name, _rhs(equation))
+        definitions.setdefault(name, in_left_hand_frame(lhs, _rhs(equation)))
     return definitions
 
 

@@ -1,0 +1,79 @@
+{
+  "fixture": "compose_definitions_whole",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "tendency",
+      "assertion_idx": 1,
+      "variable": "w",
+      "actual": 4.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 2,
+      "variable": "w",
+      "actual": 7.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 3,
+      "variable": "w",
+      "actual": 10.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 4,
+      "variable": "v",
+      "actual": 3.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 5,
+      "variable": "v",
+      "actual": 5.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 6,
+      "variable": "v",
+      "actual": 7.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 7,
+      "variable": "iw",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 8,
+      "variable": "iw",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 9,
+      "variable": "iw",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 10,
+      "variable": "iv",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 11,
+      "variable": "iv",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 12,
+      "variable": "iv",
+      "actual": 6.999999999999997
+    }
+  ]
+}

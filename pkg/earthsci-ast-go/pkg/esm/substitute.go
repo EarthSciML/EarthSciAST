@@ -35,6 +35,21 @@ func substituteRecursiveWithContext(expr Expression, bindings map[string]Express
 	return substituteRec(expr, bindings, file, currentSystem, map[string]bool{})
 }
 
+// substituteInEquationWithContext substitutes in both sides of eq. The loop
+// symbols of a `faq` on the left-hand side are bound on the right-hand side too
+// (leftHandLoopSymbols).
+func substituteInEquationWithContext(eq Equation, bindings map[string]Expression, file *ESMFile, currentSystem string) (Equation, error) {
+	lhs, err := substituteRecursiveWithContext(eq.LHS, bindings, file, currentSystem)
+	if err != nil {
+		return Equation{}, err
+	}
+	rhs, err := substituteRec(eq.RHS, bindings, file, currentSystem, leftHandLoopSymbols(eq.LHS))
+	if err != nil {
+		return Equation{}, err
+	}
+	return Equation{LHS: lhs, RHS: rhs, Comment: eq.Comment}, nil
+}
+
 // substituteRec recursively substitutes bindings into expr. The recursion is
 // over the AST STRUCTURE only — it descends into an operator node's children,
 // never into a replacement it just inserted (see Substitute).
@@ -151,15 +166,7 @@ func substituteScalarField(field *string, bindings map[string]Expression, file *
 // The equation's `_comment` annotation rides along: substitution rewrites the
 // expressions, it does not make the author's note about this equation stale.
 func SubstituteInEquation(eq Equation, bindings map[string]Expression) (Equation, error) {
-	lhs, err := substituteRecursiveWithContext(eq.LHS, bindings, nil, "")
-	if err != nil {
-		return Equation{}, err
-	}
-	rhs, err := substituteRecursiveWithContext(eq.RHS, bindings, nil, "")
-	if err != nil {
-		return Equation{}, err
-	}
-	return Equation{LHS: lhs, RHS: rhs, Comment: eq.Comment}, nil
+	return substituteInEquationWithContext(eq, bindings, nil, "")
 }
 
 // SubstituteInAffectEquation substitutes variables in an affect equation.
@@ -270,7 +277,11 @@ func SubstituteInModelWithContext(model Model, bindings map[string]Expression, f
 	// Substitute in equations
 	newEquations := make([]Equation, len(model.Equations))
 	for i, eq := range model.Equations {
-		newEquations[i] = Equation{LHS: sub(eq.LHS), RHS: sub(eq.RHS), Comment: eq.Comment}
+		out, err := substituteInEquationWithContext(eq, bindings, file, modelName)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		newEquations[i] = out
 	}
 	newModel.Equations = newEquations
 
@@ -363,7 +374,11 @@ func SubstituteInReactionSystemWithContext(system ReactionSystem, bindings map[s
 	// Substitute in constraint equations
 	newConstraintEquations := make([]Equation, len(system.ConstraintEquations))
 	for i, eq := range system.ConstraintEquations {
-		newConstraintEquations[i] = Equation{LHS: sub(eq.LHS), RHS: sub(eq.RHS), Comment: eq.Comment}
+		out, err := substituteInEquationWithContext(eq, bindings, file, systemName)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		newConstraintEquations[i] = out
 	}
 	newSystem.ConstraintEquations = newConstraintEquations
 

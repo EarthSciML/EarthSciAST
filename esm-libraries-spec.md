@@ -1419,7 +1419,16 @@ order; the application sequence and the reporting sequence are separate.
 
 1. **Extract dependent variables.** For each equation in both systems, extract the dependent variable from the LHS:
    - If the LHS is `D(var, t)`, the dependent variable is `var`.
-   - Otherwise, the dependent variable is the LHS expression itself.
+   - If the LHS is `var`, a definition of it (esm-spec §6.3.1), the dependent variable is `var`.
+   - If the LHS is either of these for elements of the variable, the dependent variable is `var`
+     too: one element, `D(var[2], t)` or `var[2]`, or a `faq` over them, `faq{k}(D(var[k], t))` or
+     `faq{k}(var[k])`, over any number of axes. So is the bare-index definition
+     `index(var, k…) ~ faq{k…}(…)`, whose subscripts the right-hand side's `output_idx` binds
+     (esm-spec §6.3.1): it is read as `faq{k…}(var[k…]) ~ faq{k…}(…)`, with the ranges of that
+     right-hand side. Each is matched like `D(var, t)`: directly, by `translate`, by the bare-name
+     fallback and by `_var` expansion.
+   - Any other LHS, an algebraic constraint, names no dependent variable. Its equation is not
+     matched, and step 5 preserves it.
 
 2. **Apply translations.** If a `translate` map is provided, build a mapping from system A
    variable names to system B variable names (with optional conversion factors). Translations use
@@ -1495,6 +1504,9 @@ order; the application sequence and the reporting sequence are separate.
      which of them the flattened system keeps, and the answer turns on which of them carries an
      initial condition:
 
+     A STATE here is an unknown no equation defines: `w ~ …` and the per-element definitions of
+     step 1 make `w` an observed (esm-spec §6.3.1), arrayed or not.
+
      - **Both are STATE variables.** Each carries its own initial condition, the merge keeps one,
        and nothing in the document says which one the merged tendency should integrate from. A
        library MUST raise `operator_compose_ambiguous_bare_name` and MUST NOT choose. Choosing
@@ -1513,8 +1525,51 @@ order; the application sequence and the reporting sequence are separate.
      `rhs_A + factor * rhs_B` argument-order-independent; those follow step 4 and step 5 as written,
      and the sum is arithmetically the same either way.
 
+   **The matched equations must write the same elements.** A variable's derivative or definition
+   may be written per element, and by several equations that each write a region of it. B's
+   equation is added to the equation of A whose left-hand side writes the same elements in the
+   same loops, a definition of A included when B's is a derivative and the other way round.
+   If A has equations for the variable and none of them does, the entry MUST be refused with
+   `conflicting_derivative` (`ConflictingDerivativeError`, for definitions too): the two
+   right-hand sides cannot be added element by element, and keeping both equations would give
+   one variable two. Two per-element left-hand sides write the same elements in the same loops
+   when their output indices, paired in order,
+   - are read by the variable at the same axes, at the same offset (`w[k+1]` and `w[m+1]`), and
+   - range over the same indices in the same order. Two `{"from": s}` ranges do so when they name
+     the same index set; two intervals when they visit the same integers in the same order
+     (`[1, 2, 4]` and `[1, 2, 3]`); an interval and a `{"from": s}` range when the interval is
+     `1` to the size of `s` and the variable's declared `shape`, if it has one, names `s` at that
+     axis.
+
+   The names of the loop symbols do not matter. `w[2]` and `D(w[2], t)` write the same single
+   element. A left-hand side whose loops this cannot read, such as `index(w, k + 1) ~ faq{k}(…)`,
+   matches nothing, so its entry is refused. `x` and `D(x, t)` write every element of `x` in
+   axis order, so each writes the same elements as a per-element left-hand side that covers the
+   whole variable in axis order. For a variable that declares no `shape`, a `{"from": s}` range and an
+   interval that starts at 1 count as covering their axis. Pinned by the flatten cases `compose_per_cell`,
+   `compose_per_cell_ranges`, `compose_per_cell_translate`, `compose_per_cell_whole`,
+   `compose_per_cell_regions` and `compose_per_cell_placeholder`, and for definitions by
+   `compose_definitions`, `compose_definitions_bare_name`, `compose_definitions_whole`,
+   `tests/coupling/compose_definitions_regions.esm`, `compose_definition_with_derivative` and
+   `compose_definition_placeholder`. A definition whose right-hand side is a call is read as its
+   expansion: `compose_called_definition_first` and `compose_called_definition_second`. Refused, in `tests/coupling/`: `compose_per_cell_partial_range`,
+   `compose_per_cell_axis_order`, `compose_per_cell_whole_against_part`,
+   `compose_definitions_partial_range`, `compose_definitions_element` and
+   `compose_definitions_shifted`.
+
 4. **Combine matched equations.** For each matched pair:
-   - The final equation for variable `x` has the original LHS: `D(x, t)`.
+   - The final equation for variable `x` has the original LHS: `D(x, t)`. Two per-element
+     equations keep A's LHS, so `faq{k}(D(A.w[k])) ~ faq{k}(2*k)` and
+     `faq{m}(D(B.w[m])) ~ faq{m}(3*m)` become
+     `faq{k}(D(A.w[k])) ~ faq{k}(2*k) + faq{m}(3*m)`: element `k` has the derivative `5*k`. When
+     only one of the two is per element, the merged LHS is `D(x, t)` if `x` declares a `shape`,
+     and A's LHS otherwise.
+   - Two definitions merge the same way, with `x` in the place of `D(x, t)`. A bare-index
+     definition is written with its loops, `faq{k…}(x[k…])`, because the merged right-hand side
+     is a sum and binds none. When one equation is a derivative and the other a definition, the
+     merged LHS is the derivative's: `D(w, t) ~ a` and `w ~ b` give `D(w, t) ~ a + b`. Its form is
+     decided as above: `D(x, t)` if either side is for the whole variable and `x` declares a
+     `shape`.
    - The RHS is the sum of both systems' RHS expressions: `rhs_A + factor * rhs_B`, where `factor` is the conversion factor from the translate map (default 1).
    - On a **translation match**, B's dependent variable is rewritten to A's target throughout
      `rhs_B` before summing. §10.2 says a `translate` pair names two spellings of *the same physical
@@ -1747,14 +1802,14 @@ All libraries (including Core tier) must implement the flattening algorithm. Fla
      component's declared local names, so a loop symbol or a document-scoped index set named
      by an `on` column is left alone. Normative statement and rationale:
      **CONFORMANCE_SPEC §5.5.6**. Loop-index symbols (`output_idx`, `ranges` keys, an
-     `integral`'s `int_var`, the free loop symbols of an operator `makearray`, esm-spec
+     `integral`'s `var`, the free loop symbols of an operator `makearray`, esm-spec
      §4.3.2) are resolved positionally and are NOT namespaced — and a join
      name that is one of the clause-bearing node's OWN binders stays a loop symbol even when
      a local variable of that name is declared, a shadowing esm-spec §4.3.1 permits.
    - The same shadowing holds for a loop symbol's **occurrences** in expression position,
      not only for the binder fields themselves (esm-spec §4.3, "Shadowing"). Inside a node
      of any `op` that binds `j` (an `output_idx` entry, a `ranges` key, or an `integral`'s
-     `int_var`), a bare `j` in any of the node's children — `expr`, `filter`, `key`, range
+     `var`), a bare `j` in any of the node's children — `expr`, `filter`, `key`, range
      bounds, an integrand, nested nodes — is the loop index and MUST NOT be prefixed, even
      when the component declares a variable named `j`; a `j` outside that node is the
      variable and is prefixed as usual. A dotted `j.x` is not shadowed: if `j` is a local
@@ -1762,6 +1817,20 @@ All libraries (including Core tier) must implement the flattening algorithm. Fla
      occurrence turns `faq(output_idx: [j], expr: index(u, j))` into a read of `u` at the
      constant subscript `Component.j`, a different model with no diagnostic. Pinned by
      `tests/scoping/index_symbol_shadows_variable.esm` in the flatten conformance corpus.
+     A name a reference binds to a definition's parameter is namespaced as its occurrences in
+     the expansion are (esm-spec §9.6.4 rule 2), so one that the body writes as an `integral`'s
+     `var` or a `ranges` `from`, or reads inside a loop of that name, stays as written there.
+     Pinned by `definition_name_in_two_roles.esm`,
+     `definition_name_in_two_roles_per_cell.esm` and `definition_binds_its_argument.esm` in
+     `tests/conformance/flatten/fixtures/`.
+   - A `faq` on an equation's left-hand side binds its `output_idx` symbols over the
+     right-hand side too (esm-spec §4.3). When the right-hand side reads one of them
+     freely, `faq{k}(y[k]) ~ 2*u[k] + k`, flatten writes the right-hand side out in that
+     frame, `faq{k}(2*u[k] + k)`: `output_idx` is the left-hand side's, and `ranges` its
+     entries for those symbols. Every later step, and every consumer of the flattened
+     system, then reads a right-hand side that stands by itself. A right-hand side that
+     reads none of the symbols is left as written. Pinned by
+     `tests/conformance/flatten/fixtures/indexed_definition_loop_symbols.esm`.
 
    **Between steps 2 and 3 — Expand coupling imports (esm-spec §10.10).** Before applying coupling
    rules, replace each `coupling_import` entry in the coupling sequence with the concrete edges its
@@ -1985,7 +2054,11 @@ TypeScript `camelCase`, others verbatim).
   step 4 attributes to a component other than `systems[0]` moves to the end of that
   component's equations, after the last equation of that component and of every component
   declared before it; several such equations keep their order relative to each other, and each
-  trails those an earlier entry moved. Ordering is observable — a binding's parameter vector
+  trails those an earlier entry moved. The equation that a `variable_map` expression transform
+  writes (esm-spec §10.4) is the last equation of the top-level component that contains its
+  target, after those of that component's subsystems, and is attributed to that top-level
+  component; several such equations keep the order of their entries (pinned by the flatten
+  case `transform_into_subsystem`). Ordering is observable — a binding's parameter vector
   is positional — so lexicographic sorting, insertion-hash order, or any order that varies
   with the host language's map implementation is non-conforming.
 - **Full metadata, not names.** Each `name → variable` map carries the complete declared
@@ -2362,7 +2435,7 @@ The hybrid flattening path defines eight named errors that every implementation 
 
 | Error | Status | Trigger |
 |---|---|---|
-| `ConflictingDerivativeError` | **raised** | Two systems define non-additive equations for the same dependent variable — the same §4.7.5 flatten check (a species is both an explicit `D(X,t)` LHS and a reaction reactant/product), or a state left with two initial conditions `ic(x)` after coupling (§4.7.1 step 3). Not a dimension-mapping error. |
+| `ConflictingDerivativeError` | **raised** | Two systems define non-additive equations for the same dependent variable — the same §4.7.5 flatten check (a species is both an explicit `D(X,t)` LHS and a reaction reactant/product), two equations of one derivative that an `operator_compose` matches but that write different elements (§4.7.1 step 3), or a state left with two initial conditions `ic(x)` after coupling (§4.7.1 step 3). Not a dimension-mapping error. |
 | `DimensionPromotionError` | **raised (repurposed)** | Not by Interface validation (which no longer exists), but by the §10.5 pointwise spatial lift / array shape-promotion: a species' operator makearrays yield no full-rank interior-stencil gather, or elementwise array-observed operands resolve to conflicting grid shapes. |
 | `DomainUnitMismatchError` | **raised (optional parity)** | An OPTIONAL preflight over `variable_map` couplings whose `transform == "identity"`, when the source and target variables carry non-empty, declared-**different** units. A units check on an identity `variable_map`, not tied to any Interface; `conversion_factor` and `param_to_var` transforms are exempt. Implemented in the Julia binding. |
 | `UnmappedDomainError` | *reserved / never raised* | Formerly: a cross-domain coupling with no `Interface` mapping rule. With Interfaces removed and 0D↔N-D handled by implicit broadcast, nothing raises it. |

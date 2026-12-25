@@ -1,0 +1,30 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "edge",
+    "description": "One edge whose transform calls a definition `f` in scope in the subsystem `T` of the component bound to `Receiving`."
+  },
+  "coupling_roles": {
+    "Giving": {
+      "description": "has F"
+    },
+    "Receiving": {
+      "description": "has T.F_in, with `f` in scope there"
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Giving.F",
+      "to": "Receiving.T.F_in",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "f",
+        "bindings": {
+          "x": "Giving.F"
+        }
+      }
+    }
+  ]
+}

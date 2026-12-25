@@ -3300,8 +3300,9 @@ enum NestedBox {
     /// The body reaches no array-producing nested `faq` through elementwise
     /// operators.
     None,
-    /// Every one it reaches is over the output box: the same output index
-    /// symbols, in order, over the same ranges.
+    /// Every one it reaches is over the output box: the same ranges in order,
+    /// whatever its loops are called, unless it names an axis of the output box
+    /// in another position.
     Same,
     /// One it reaches is over another box (described).
     Other(String),
@@ -3332,7 +3333,12 @@ fn nested_faq_box(e: &Expr, cell: &CellBox) -> NestedBox {
         }
         VecOp::Aggregate => match faq_spec(node) {
             Some(spec) if !spec.ranges.is_empty() => {
-                if spec.idx_names == cell.names && spec.ranges[..] == cell.ranges[..] {
+                let aligned = spec
+                    .idx_names
+                    .iter()
+                    .zip(cell.names)
+                    .all(|(s, axis)| s == axis || !cell.names.contains(s));
+                if aligned && spec.ranges[..] == cell.ranges[..] {
                     NestedBox::Same
                 } else {
                     NestedBox::Other(format!(

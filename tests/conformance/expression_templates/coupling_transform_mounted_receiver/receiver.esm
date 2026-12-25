@@ -1,0 +1,85 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "receiver",
+    "description": "A component whose definitions `twice` and `unused` nothing in this file references. Only a mounting document's coupling transform can use them."
+  },
+  "models": {
+    "Receiver": {
+      "operators": {
+        "half_rule": {
+          "params": [
+            "a"
+          ],
+          "match": {
+            "op": "/",
+            "args": [
+              "a",
+              2
+            ]
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              0.5,
+              "a"
+            ]
+          }
+        },
+        "twice": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        },
+        "unused": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              9,
+              "x"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "offset": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "F_in": {
+          "type": "parameter",
+          "units": "1",
+          "description": "Receives the coupling transform."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "F_in"
+        }
+      ]
+    }
+  }
+}
