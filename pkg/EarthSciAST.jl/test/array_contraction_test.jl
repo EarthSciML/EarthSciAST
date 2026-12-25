@@ -369,12 +369,65 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
         @test _ac_fired(tn) == 1
         @test _ac_fired(to) == 0
         # `Q[c,2]`'s fixed subscript, and `Q[c,4]`'s; `Q[c,15]` is not in range.
-        @test _ac_tally(tn, :state_gather_in_range) == (fix <= NK ? 2 : 1)
+        # Each is emitted twice: folded by rows, and cell by cell for a short row.
+        @test _ac_tally(tn, :row_fold) == 1
+        @test _ac_tally(tn, :state_gather_in_range) == 2 * (fix <= NK ? 2 : 1)
         @test _ac_outs(dn, vn, NC) == _ac_outs(do_, vo, NC)
         w(k) = 0.1 * k + 1 / 3
         ghost(c) = fix <= NK ? q(c, fix) : 0.0
         @test _ac_outs(dn, vn, NC) ==
             [foldl(+, [w(k) * (q(c, 2) + q(c, k)) + w(k) * ghost(c) for k in NK:-1:1]; init = 0.0) for c in 1:NC]
+    end
+
+    # `out[c] = Σ_k D[m[c],k]·Q[c,k]`, k ascending or descending, folded by rows:
+    # the row of `D` a cell reads is worked out once per cell, ahead of the fold,
+    # and only for a read every cell makes. Rows of 3 cells keep the
+    # cell-by-cell fold, and 300 cells take more than one block.
+    @testset "a fold by rows over $NC cells$(guarded ? ", a guarded read" : "")" for
+        NC in (3, 16, 300), guarded in (false, true)
+        NK, NR = 9, 4
+        ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+        op(o, a...) = Dict("op" => o, "args" => Any[a...])
+        cst(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+        ax(idxs, rngs, ex) = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[idxs...],
+            "ranges" => Dict(rngs), "expr" => ex
+        )
+        d(r, k) = r == 2 ? -0.0 : sin(r + 10k)
+        # A guarded read is off `D` at every third cell, where the guard skips it.
+        m(c) = guarded && c % 3 == 0 ? 7 : 1 + c % NR
+        q(c, k) = c == 2 ? 0.0 : cos(c - 3k) / k
+        read = ix(cst([[d(r, k) for k in 1:NK] for r in 1:NR]), ix(cst([Float64(m(c)) for c in 1:NC]), "c"), "k")
+        guarded && (read = op("ifelse", op("<", ix(cst([Float64(m(c)) for c in 1:NC]), "c"), 5.0), read, 0.5))
+        dv(r, k) = r > NR ? 0.5 : d(r, k)
+        qr = ["c" => Any[1, NC], "k" => Any[1, NK]]
+        agg = ax(["c"], ["c" => Any[1, NC], "k" => Any[NK, -1, 1]], op("*", read, ix("Q", "c", "k")))
+        agg["semiring"] = "sum_product"
+        ddt = Dict("op" => "D", "args" => Any[ix("Q", "c", "k")], "wrt" => "t")
+        doc = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "ac_rows"),
+            "models" => Dict(
+                "R" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "Q" => Dict("type" => "unknown", "shape" => Any["c", "k"]),
+                        "conc" => Dict("type" => "unknown", "shape" => Any["c"])
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => ax(["c", "k"], qr, ddt), "rhs" => ax(["c", "k"], qr, 0.0)),
+                        Dict("lhs" => _ac_lhs("conc", "c", NC), "rhs" => agg),
+                    ]
+                )
+            )
+        )
+        ics = merge(
+            Dict{String, Any}("R.Q[$c,$k]" => q(c, k) for c in 1:NC, k in 1:NK),
+            Dict{String, Any}("R.conc[$c]" => 0.0 for c in 1:NC)
+        )
+        dn, vn, tn = _ac_du(doc, ics)
+        @test _ac_fired(tn) == 1
+        @test _ac_tally(tn, :row_fold) == 1
+        want = [foldl(+, [dv(m(c), k) * q(c, k) for k in NK:-1:1]; init = 0.0) for c in 1:NC]
+        @test reinterpret(UInt64, _ac_outs(dn, vn, NC)) == reinterpret(UInt64, want)
     end
 
     @testset "zero-allocation steady-state f!" begin
