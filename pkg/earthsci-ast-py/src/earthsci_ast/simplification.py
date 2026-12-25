@@ -92,6 +92,14 @@ class _Tree:
     def map_operands(self, e: Any, fn: Callable[[Any, str, int], Any]) -> Any:
         """``e`` with ``fn(child, field, position)`` applied to every child."""
 
+    def shares_operands(self, e: Any) -> bool:
+        """Whether ``e`` is a form power lowering wrote, which repeats an operand."""
+        return False
+
+    def is_shared_operand(self, e: Any) -> bool:
+        """Whether ``e`` is the operand such a form repeats."""
+        return False
+
     def binds(self, e: Any) -> frozenset[str]:
         """The names node ``e`` binds for its subtree: a ``faq`` or
         ``makearray`` loop symbol (``output_idx``, a ``ranges`` key) and an
@@ -173,6 +181,12 @@ class _TypedTree(_Tree):
         # carrying one is left as it is.
         return isinstance(e, ExprNode) and all(getattr(e, n) is None for n in _NODE_FIELDS)
 
+    def shares_operands(self, e):
+        return bool(e.share_operands)
+
+    def is_shared_operand(self, e):
+        return bool(e.shared_operand)
+
     def make(self, op, args):
         return ExprNode(op=op, args=list(args))
 
@@ -228,7 +242,12 @@ class _Simplifier:
     def __init__(self, tree: _Tree):
         self.t = tree
         self.fired = 0
-        self.memo: dict[tuple[int, bool, bool], tuple[Any, Any]] = {}
+        # Each node already simplified in one position: the node, what it became
+        # and how many times a rule applied in it.
+        self.memo: dict[tuple, tuple[Any, Any, int]] = {}
+        # Inside the form power lowering writes for one power, the nodes of that
+        # form already counted; ``None`` elsewhere.
+        self.form: set[int] | None = None
         self.ids: dict[int, tuple[Any, bool]] = {}
         self.faults: dict[int, tuple[Any, bool]] = {}
         # The loop symbols and integration variables enclosing nodes bind
@@ -240,13 +259,26 @@ class _Simplifier:
     def walk(
         self, e: Any, shape_required: bool, gather_base: bool = False, rounded: bool = False
     ) -> Any:
+        """``e`` simplified. A node object that occurs again is simplified once
+        and counted at every occurrence, except that the operand a lowered power
+        repeats counts once."""
         t = self.t
         if not t.is_node(e):
             return e
+        outer_form = self.form
+        counted = outer_form is not None and id(e) in outer_form
+        if outer_form is not None:
+            outer_form.add(id(e))
         key = (id(e), shape_required, gather_base, rounded, self.scope)
         hit = self.memo.get(key)
         if hit is not None and hit[0] is e:
+            self.fired += 0 if counted else hit[2]
             return hit[1]
+        before = self.fired
+        if t.shares_operands(e):
+            self.form = set()
+        elif t.is_shared_operand(e):
+            self.form = None
         op = t.op(e)
         outer = self.scope
         inner = outer | t.binds(e)
@@ -264,8 +296,9 @@ class _Simplifier:
                 self.scope = outer
 
         mapped = t.map_operands(e, child)
+        self.form = outer_form
         out = self.at(mapped, shape_required, gather_base, rounded)
-        self.memo[key] = (e, out)
+        self.memo[key] = (e, out, self.fired - before)
         return out
 
     def at(self, e: Any, value_path: bool, gather_base: bool = False, rounded: bool = False) -> Any:
@@ -684,6 +717,17 @@ def simplify_flattened(flat: Any) -> int:
     def f(e: Any) -> Any:
         return s.walk(e, True)
 
+    # The conversion of a data-fed parameter is also held by its loader field,
+    # and counts there.
+    of_fields = {id(field.unit_conversion) for field in flat.loader_fields}
+
+    def conversion(e: Any) -> Any:
+        fired = s.fired
+        out = f(e)
+        if id(e) in of_fields:
+            s.fired = fired
+        return out
+
     def update(rule: Any) -> Any:
         if isinstance(rule, ParameterUpdate):
             binding = rule.from_source
@@ -692,7 +736,7 @@ def simplify_flattened(flat: Any) -> int:
                 when=f(rule.when),
                 expression=f(rule.expression),
                 from_source=(
-                    replace(binding, unit_conversion=f(binding.unit_conversion))
+                    replace(binding, unit_conversion=conversion(binding.unit_conversion))
                     if binding is not None
                     else None
                 ),

@@ -20,7 +20,7 @@ from itertools import pairwise
 from typing import Any
 
 from .classification import _args, _field, _is_time_derivative, _op, _slot
-from .expr_walk import walk
+from .expr_walk import walk_once
 
 Box = tuple[tuple[int, int], ...]
 
@@ -42,7 +42,7 @@ def _strip_time_derivative(node: Any) -> Any:
 def writes_elementwise(lhs: Any) -> bool:
     """A left-hand side containing ``index`` or ``faq``: its target is arrayed
     even when it declares no ``shape`` (esm-spec §4.9.4 item 2)."""
-    return any(_op(node) in ("index", "faq") for node in walk(lhs))
+    return any(_op(node) in ("index", "faq") for node in walk_once(lhs))
 
 
 def lhs_region(lhs: Any, index_sets: dict[str, Any]) -> Box | str | None:

@@ -38,6 +38,7 @@ __all__ = [
     "loop_symbols",
     "map_children",
     "walk",
+    "walk_once",
 ]
 
 # The child-bearing ExprNode fields and their codec kinds, in canonical visit
@@ -213,6 +214,23 @@ def walk(expr: Any) -> Iterator[Any]:
     if isinstance(expr, ExprNode):
         for child in iter_children(expr):
             yield from walk(child)
+
+
+def walk_once(expr: Any, seen: set[int] | None = None) -> Iterator[Any]:
+    """:func:`walk` with a node object that occurs again yielded, with
+    everything under it, only the first time; leaves are yielded wherever a
+    yielded node holds them. For a question whose answer an equal second
+    occurrence cannot change. ``seen`` carries the nodes met across calls."""
+    seen = set() if seen is None else seen
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ExprNode):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(reversed(list(iter_children(node))))
+        yield node
 
 
 def fresh_loops(exprs: list[Expr], n: int) -> list[str]:

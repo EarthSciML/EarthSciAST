@@ -41,7 +41,7 @@ from .compiler import (
 from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM, ErrorCode
 from .errors import IcReadsStateError, MissingDataError, MissingInitialValueError
 from .esm_types import EsmFile, Expr, ExprNode, is_aggregate_op
-from .expr_walk import iter_children, map_children
+from .expr_walk import iter_children, map_children, walk_once
 from .expression import UnsupportedConstructError
 from .flatten import (
     FlattenedEquation,
@@ -1070,13 +1070,10 @@ def _expr_referenced_names(expr: Expr) -> set[str]:
     a dependency edge hidden in a bound is never dropped.
     """
     refs: set[str] = set()
-    stack: list[Any] = [expr]
-    while stack:
-        e = stack.pop()
+    for e in walk_once(expr):
         if isinstance(e, str):
             refs.add(e)
         elif isinstance(e, ExprNode):
-            stack.extend(iter_children(e))
             # A value-equality `join` reads its key columns: an observed column
             # (a per-component bin column) must be materialized first.
             for clause in getattr(e, "join", None) or []:
