@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
-from array_program_helpers import ALGEBRAIC
+from array_program_helpers import ALGEBRAIC, document, faq, index, op
 from public_program_helpers import GRIDDED, NativeReference, assert_same_fields
 from public_program_helpers import PUBLIC_SUITE as SUITE
 
@@ -314,6 +314,32 @@ def test_a_forcing_set_that_does_not_fit_is_refused(gridded) -> None:
             0.0,
             esa.default_forcing_set(other),
         )
+
+
+def test_a_call_without_64_bit_mode_is_refused(jax, gridded) -> None:
+    arguments = np.ones(gridded.n_states), [], esa.parameter_vector(gridded), 0.0
+    forcing = esa.default_forcing_set(gridded)
+    jax.config.update("jax_enable_x64", False)
+    with pytest.raises(esa.CompilerUnavailableError, match="64-bit mode"):
+        gridded(*arguments, forcing)
+
+
+def test_a_parameter_that_shaped_the_program_cannot_change(jax) -> None:
+    # Which terms the sum has depends on `k`, and the program holds their list.
+    joined = faq(index("u", "i"), [], {"i": "x", "j": "x"}, join=[{"on": [["keys", "j"]]}])
+    keys = faq(op("ceil", op("*", "k", "i")), ["i"], {"i": "x"})
+    shaped = document(
+        {"keys": keys, "part": joined},
+        shapes={"keys": ["x"]},
+        rhs=faq(op("*", index("u", "i"), "part"), ["i"], {"i": "x"}),
+    )
+    program = esa.rhs_program(esa.esm_problem(shaped, (0.0, 1.0), p={"M.k": 0.5}, compiler="jax"))
+    assert program.baked_parameters == {"M.k": 0.5}
+    u, forcing = np.ones(program.n_states), esa.default_forcing_set(program)
+    program(u, [], esa.parameter_vector(program, {"M.k": 0.5}), 0.0, forcing)
+    # The declared default is not the value the Problem was built with.
+    with pytest.raises(SimulationError, match=r"'M\.k' shaped .* built with 0\.5"):
+        program(u, [], esa.parameter_vector(program), 0.0, forcing)
 
 
 def test_a_program_is_asked_for_where_a_problem_is_given(jax) -> None:

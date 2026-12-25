@@ -23,6 +23,7 @@ from ..compiler import CompilerRefusedRuleError, use_policy
 from ..errors import SimulationError
 from ..prepared_system import PreparedSystem, prepare_system
 from .forcing import ForcingSet, default_forcing
+from .runtime import require_jax
 
 if TYPE_CHECKING:
     from ..flatten import FlattenedSystem
@@ -125,6 +126,8 @@ class Program:
 
         ``rest`` is what the fragment takes after ``forcing``.
         """
+        # The 64-bit mode may have been turned off since the program was built.
+        require_jax()
         arguments = (
             _vector("u", u, self.n_states),
             _vector("aux", aux, _length(self.aux_layout)),
@@ -142,12 +145,14 @@ class Program:
 
     def refuse_baked_change(self, p: np.ndarray) -> None:
         """Raise if ``p`` changes a parameter whose value shaped the program."""
-        for index, slot in enumerate(self.parameters):
-            held = self.baked_parameters.get(slot.name)
-            if held is not None and p[index] != held:
+        if not self.baked_parameters:
+            return
+        for slot, given in zip(self.parameters, p):
+            held = self.baked_parameters.get(slot.name, given)
+            if given != held:
                 raise SimulationError(
                     f"parameter '{slot.name}' shaped the compiled program, which was built with "
-                    f"{held} and is given {p[index]}; build a new Problem to change it"
+                    f"{held} and is given {given}; build a new Problem to change it"
                 )
 
 

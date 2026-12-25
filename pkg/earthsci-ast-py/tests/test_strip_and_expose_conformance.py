@@ -1,7 +1,7 @@
 """Strip and expose (issue #543, CONFORMANCE_SPEC §5.57), driven by the shared
 manifest at ``tests/conformance/strip_and_expose/``.
 
-Python implements ``strip`` and ``stripped`` in full and refuses
+Python implements ``strip`` and ``stripped`` in full. Under ``native`` it refuses
 ``compile_kernels`` with ``compiler_unavailable`` (API_SPEC §5.8).
 """
 
@@ -39,13 +39,21 @@ def test_per_class_strip(case):
             )
 
 
+@pytest.fixture(params=["native", "jax"])
+def compiler(request):
+    if request.param == "jax":
+        request.getfixturevalue("jax")
+    return request.param
+
+
 @pytest.mark.parametrize("case", MANIFEST["stripped_goldens"], ids=lambda c: c["id"])
-def test_stripped_object_matches_the_golden(case):
+def test_stripped_object_matches_the_golden(case, compiler):
     prob = esm_problem(
         _path(case["path"]),
         tuple(case.get("tspan", (0.0, 1.0))),
         p=case.get("p") or None,
         strip=case["strip"],
+        compiler=compiler,
     )
     want = (CATEGORY_DIR / case["golden"]).read_text()
     assert stripped(prob).canonical_json() == want

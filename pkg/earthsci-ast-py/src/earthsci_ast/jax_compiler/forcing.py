@@ -53,10 +53,11 @@ def make_forcing_set(slots: Sequence[ForcingSlot], buffers: Sequence[Any]) -> Fo
 
 
 def _on_device(slot: ForcingSlot, buffer: Any) -> jax.Array:
-    """``buffer`` on JAX's device. A JAX array is shared, anything else copied."""
+    """``buffer`` on JAX's device. A binary64 JAX array is shared, anything else
+    copied."""
     import jax
 
-    if not isinstance(buffer, jax.Array):
+    if not isinstance(buffer, jax.Array) or buffer.dtype != np.float64:
         buffer = np.array(buffer, dtype=np.float64)
     if buffer.shape != (prod(slot.shape),):
         raise SimulationError(
