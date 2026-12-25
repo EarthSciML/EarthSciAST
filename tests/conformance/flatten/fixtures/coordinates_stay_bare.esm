@@ -1,0 +1,67 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "coordinates_stay_bare",
+    "description": "Which bare names are coordinates (esm-spec §4.9.1). `lon` in the `ic` equation is one because an initialization equation reads the conventional names `x`, `y`, `z`, `lon`, `lat`, `lev`; `cell` is one because it is a key of `index_sets`. None is declared, so none is prefixed. `z` in the `ic` equation is declared by `M`, so it is that variable, `M.z`."
+  },
+  "index_sets": {
+    "cell": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "parameter",
+          "default": 2.0
+        },
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "cell"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "u"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u"
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "z",
+              {
+                "op": "sin",
+                "args": [
+                  "lon"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -25,7 +25,7 @@
 using Test
 using EarthSciAST
 using ForwardDiff
-include("testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 # `(f!, u0, p, var_map, stats, counts)` of one build, from the build report.
@@ -109,16 +109,12 @@ _cfs_ics(N) = Dict{String, Float64}(
     end
 
     @testset "(3) Dual bit-identity vs the interpreter oracle" begin
-        JON = ForwardDiff.jacobian(uu -> _cfs_du(fON, uu, pON, 0.4), uON)
-        JNC = ForwardDiff.jacobian(uu -> _cfs_du(fNC, uu, pNC, 0.4), uNC)
+        JON = rhs_jacobian(fON, uON, pON, 0.4)
+        JNC = rhs_jacobian(fNC, uNC, pNC, 0.4)
         @test _cfs_bitsame(JON, JNC)
         # Direct Dual-seeded in-place call (no jacobian scaffolding): values
         # and the one partial, element by element.
-        DT = ForwardDiff.Dual{:cfs, Float64, 1}
-        ud = DT[
-            DT(uON[i], ForwardDiff.Partials((0.5 + 0.01i,)))
-                for i in eachindex(uON)
-        ]
+        ud = [seeded_dual(uON[i], 0.5 + 0.01i) for i in eachindex(uON)]
         da = _cfs_du(fON, ud, pON, 0.4)
         db = _cfs_du(fNC, ud, pNC, 0.4)
         @test all(ForwardDiff.value.(da) .=== ForwardDiff.value.(db))

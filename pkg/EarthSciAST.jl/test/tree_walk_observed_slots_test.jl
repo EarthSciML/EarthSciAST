@@ -18,10 +18,9 @@
 
 using Test
 using EarthSciAST
-using ForwardDiff
 const ESM = EarthSciAST
 
-include("testutils.jl")  # zero_alloc_harness.jl → rhs_alloc_bytes
+include("dual_helpers.jl")
 
 _obs_n(x) = NumExpr(Float64(x))
 _obs_v(n) = VarExpr(n)
@@ -333,10 +332,10 @@ _obs_D(v) = _obs_op("D", _obs_v(v); wrt = "t")
         k, x = 1.3, 0.8
         dref = -2k * x + cos(k * x^2) * 2k * x
         # over the STATE (in place — the Dual alt buffer)
-        J = ForwardDiff.jacobian((du, u) -> f!(du, u, p, 0.0), similar(u0), u0)
+        J = rhs_jacobian(f!, u0, p, 0.0)
         @test isapprox(J[1, 1], dref; rtol = 1.0e-12, atol = 1.0e-12)
         # over the PARAMETERS (Dual p values; u stays Float64)
-        g = ForwardDiff.derivative(
+        g = dual_derivative(
             kk -> begin
                 du = zeros(typeof(kk), 1)
                 f!(du, u0, (; var"M.k" = kk), 0.0)

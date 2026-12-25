@@ -23,6 +23,7 @@ from .flatten import (
     FlattenedSystem,
     _integrated_state_names,
     infer_variable_shapes,
+    normalize_indexed_definitions,
 )
 from .index_alignment import axis_sizes, promoted_axes
 from .numpy_interpreter import ragged_factor_scope
@@ -167,6 +168,7 @@ def prepare_system(
     """Resolve ``flat`` and its data. The arguments are those of
     :func:`~earthsci_ast.simulation_array._build_numpy_rhs`, which documents
     them."""
+    flat = normalize_indexed_definitions(flat)
     shapes = infer_variable_shapes(flat)
     # Prefer the concrete grid shapes assigned by the pointwise lift (esm-spec
     # §10.5). A lifted species' own operator makearray reads offset cells

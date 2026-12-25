@@ -1214,10 +1214,15 @@ except (OSError, ValueError):
     sys.exit(0)
 for x in report.get("named_exclusions") or []:
     print(f"{x['binding']} / {x['compiler']} refused {x['fixture']}: {x['code']} — {x['reason']}")
+for x in report.get("property_exclusions") or []:
+    print(f"{x['binding']} / {x['compiler']} excludes {x['fixture']} from {x['property']}: {x['reason']}")
 for b, br in (report.get("bindings") or {}).items():
     for fid, fr in (br.get("fixtures") or {}).items():
         if fr.get("stale_exclusion"):
             print(fr["stale_exclusion"])
+        for rec in (fr.get("properties") or {}).values():
+            if rec.get("stale_exclusion"):
+                print(f"{fid}: {rec['stale_exclusion']}")
 PY
 }
 
@@ -1282,7 +1287,8 @@ _run_inline_tests_stage() {
             julia)
                 python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" \
                     --bindings "$binding" --compiler "$compiler" --output "$report" \
-                    --adapter-output "$raw_dir/$tier.json" || rc=$?
+                    --adapter-output "$raw_dir/$tier.json" \
+                    --reference-output "$OUTPUT_DIR/inline_tests/raw_julia_interpreter/$tier.json" || rc=$?
                 ;;
             rust)
                 env EARTHSCI_INLINE_TESTS_ADAPTER_RUST="$(rust_adapter_command earthsci-inline-tests-adapter-rust)" \

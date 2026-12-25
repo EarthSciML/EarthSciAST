@@ -82,6 +82,7 @@ from .flatten import (
     _flatten_composed,
     _has_array_op,
     infer_variable_shapes,
+    normalize_indexed_definitions,
 )
 from .json_walk import decode_document, pointer_token
 from .numpy_interpreter import (
@@ -944,7 +945,7 @@ def _esm_problem_under(
     # (an array bound to a parameter the body reads as a scalar) is lifted to a
     # per-cell `faq` here, after flatten, so an array a coupling feeds into a
     # parameter the component declared scalar is seen too.
-    flat = lift_elementwise_applications(flat)
+    flat = lift_elementwise_applications(normalize_indexed_definitions(flat))
     compile_cache_owner = input if isinstance(input, FlattenedSystem) else None
 
     # Check the composed equations before the document passes rewrite their

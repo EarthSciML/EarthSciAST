@@ -43,6 +43,13 @@
 #   error        anything else the load, the build or the run threw. Per
 #                fixture, and RED whatever the fixture's `required` map says.
 #
+# THE BUILD PROPERTIES (CONFORMANCE_SPEC §5.45.6). `run_inline_tests` builds one
+# whole-model problem per test through `esm_problem`, and hands each one here
+# before it integrates it. The adapter evaluates that problem's right-hand side
+# at the run's initial state and reports the values, and under `native` the bytes
+# a repeated call allocates. It grades nothing: a problem it could not evaluate
+# is reported with its error, and the runner decides.
+#
 # A refusal is never a fallback: nothing here retries a refused fixture under
 # another compiler, and nothing here weakens an assertion to make one pass.
 
@@ -52,7 +59,9 @@
 # `stiffness: "high"`), and a second env carrying the same list would be one
 # more Manifest to keep alive for no coverage.
 include(joinpath(@__DIR__, "adapter_support.jl"))
-activate_adapter_env(normpath(joinpath(@__DIR__, "compiler_agreement_env")))
+if abspath(PROGRAM_FILE) == @__FILE__
+    activate_adapter_env(normpath(joinpath(@__DIR__, "compiler_agreement_env")))
+end
 
 using EarthSciAST
 using JSON3
@@ -159,6 +168,43 @@ struct CompilerUnavailable <: Exception
     reason::String
 end
 
+# A value as JSON carries it: a finite number, or the name `float()` reads.
+json_number(x::Float64) = isfinite(x) ? x : isnan(x) ? "NaN" : x > 0 ? "Infinity" : "-Infinity"
+
+# The bytes one call of `f!` allocates once it is warm: the least of five calls
+# after three, so an allocation every call makes is never missed and a stray one
+# of the runtime's is not reported.
+function steady_state_bytes(f!::F, du, u, p::P, t) where {F, P}
+    for _ in 1:3
+        f!(du, u, p, t)
+    end
+    best = typemax(Int)
+    for _ in 1:5
+        best = min(best, @allocated f!(du, u, p, t))
+    end
+    return best
+end
+
+# What §5.45.6 asks of one test's problem: its right-hand side at the run's
+# initial state, keyed by state element. `du` starts as NaN, so an element the
+# right-hand side never writes does not read as a zero tendency.
+function build_properties(test, prob, compiler)
+    row = Dict{String, Any}("test_id" => String(test.id))
+    try
+        u = copy(prob.u0)
+        du = fill(NaN, length(u))
+        t0 = first(prob.tspan)
+        prob.f!(du, u, prob.p, t0)
+        row["rhs"] = Dict{String, Any}(String(n) => json_number(du[i]) for (n, i) in prob.var_map)
+        if compiler == "native"
+            row["allocated_bytes"] = steady_state_bytes(prob.f!, du, u, prob.p, t0)
+        end
+    catch err
+        row["error"] = first(sprint(showerror, err), 400)
+    end
+    return row
+end
+
 # One fixture's answer. Throws `CompilerUnavailable` for a run in which the
 # compiler, not the document, was what failed.
 function run_fixture(manifest, fx, manifest_path, compiler)
@@ -166,6 +212,7 @@ function run_fixture(manifest, fx, manifest_path, compiler)
     isfile(path) || error("fixture document not found at $path")
     file = load_path(path)
     integ = manifest.integrators.julia
+    builds = Dict{String, Any}[]
     results = run_inline_tests(
         file;
         model_name = String(fx.model),
@@ -173,7 +220,8 @@ function run_fixture(manifest, fx, manifest_path, compiler)
         reltol = Float64(integ.reltol),
         abstol = Float64(integ.abstol),
         base_dir = dirname(path),
-        compiler = Symbol(compiler)
+        compiler = Symbol(compiler),
+        on_problem = (test, prob) -> push!(builds, build_properties(test, prob, compiler))
     )
     isempty(results) && error(
         "the document declares no inline assertions for model " *
@@ -208,7 +256,7 @@ function run_fixture(manifest, fx, manifest_path, compiler)
             "reason" => first(results[1].message, 400),
         )
     end
-    return Dict{String, Any}("assertions" => entries)
+    return Dict{String, Any}("assertions" => entries, "builds" => builds)
 end
 
 write_payload(output_path, payload) = write_report(output_path, JSON3.write(payload))

@@ -24,8 +24,7 @@
 # region chosen by a subscript of two loop indices), be refused by name.
 
 using Test
-using ForwardDiff
-include("testutils.jl")
+include("dual_helpers.jl")
 
 const _NLM = EarthSciAST
 
@@ -87,12 +86,11 @@ function _nlm_agree(doc)
         end; u
     )
     un, ui = lay(pn), lay(pi_)
-    f(p) = (d, u) -> p.f!(d, u, p.p, 0.3)
-    dn = fill(NaN, length(un)); f(pn)(dn, un)
-    di = fill(NaN, length(ui)); f(pi_)(di, ui)
+    dn = fill(NaN, length(un)); pn.f!(dn, un, pn.p, 0.3)
+    di = fill(NaN, length(ui)); pi_.f!(di, ui, pi_.p, 0.3)
     same = all(dn[pn.var_map[k]] === di[j] for (k, j) in pi_.var_map)
-    Jn = ForwardDiff.jacobian(f(pn), similar(un), un)
-    Ji = ForwardDiff.jacobian(f(pi_), similar(ui), ui)
+    Jn = rhs_jacobian(pn.f!, un, pn.p, 0.3)
+    Ji = rhs_jacobian(pi_.f!, ui, pi_.p, 0.3)
     jsame = all(
         isequal(Jn[pn.var_map[a], pn.var_map[b]], Ji[ia, ib])
             for (a, ia) in pi_.var_map for (b, ib) in pi_.var_map
