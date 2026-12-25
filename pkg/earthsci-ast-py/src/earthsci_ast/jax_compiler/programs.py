@@ -142,18 +142,23 @@ class Program:
         arguments = (
             _vector("u", u, self.n_states),
             _vector("aux", aux, _length(self.aux_layout)),
-            _vector("p", p, len(self.parameters)),
+            self.checked_arguments(p, forcing),
         )
-        self.refuse_baked_change(arguments[2])
+        time = np.asarray(t, dtype=np.float64)
+        value = self.source.compiled.run(self.program, *arguments, time, forcing.buffers, *rest)
+        return np.asarray(value)
+
+    def checked_arguments(self, p: Any, forcing: ForcingSet) -> np.ndarray:
+        """``p`` as a vector. Raises if it or ``forcing`` does not go with the program."""
+        parameters = _vector("p", p, len(self.parameters))
+        self.refuse_baked_change(parameters)
         if forcing.slots != self.forcing_slots:
             raise SimulationError(
                 "this forcing set was made for other slots: "
                 f"{_shown(forcing.slots)}, where the program has {_shown(self.forcing_slots)}"
             )
         self.refuse_baked_forcing_change(forcing)
-        time = np.asarray(t, dtype=np.float64)
-        value = self.source.compiled.run(self.program, *arguments, time, forcing.buffers, *rest)
-        return np.asarray(value)
+        return parameters
 
     def refuse_baked_change(self, p: np.ndarray) -> None:
         """Raise if ``p`` changes a parameter whose value shaped the program."""

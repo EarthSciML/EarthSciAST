@@ -621,11 +621,10 @@ IC_INVALID_ARGUMENT = "ic_invalid_argument"
 IC_SYSTEM_UNSOLVED = "ic_system_unsolved"
 
 #: A kernel spec's output, ``dt_params`` entry or map target does not resolve.
-#: Python does not compile kernels; registered for the uniform vocabulary.
 KERNEL_OUTPUT_UNRESOLVED = "kernel_output_unresolved"
 
 #: An event affect compiled as a kernel reads, bare, a variable its event also
-#: assigns. Registered for the uniform vocabulary.
+#: assigns.
 AFFECT_READS_POST_VALUE = "affect_reads_post_value"
 
 
