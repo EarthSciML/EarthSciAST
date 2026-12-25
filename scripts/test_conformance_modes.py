@@ -151,6 +151,15 @@ class Modes(unittest.TestCase):
         self.assertIn("determinism self-test", self.log)
         self.assertEqual(len(list((self.out / "reports").glob("*.html"))), 1)
 
+    def test_default_run_fails_on_a_wrong_output(self):
+        for output in ("results.json", "property_corpus.json"):
+            with self.subTest(output=output):
+                stage = "run_go_tests"
+                if output == "property_corpus.json":
+                    stage = "run_property_corpus_producer"
+                before = f'{stage}() {{ mkdir -p "$OUTPUT_DIR/go"; echo "{{}}" > "$OUTPUT_DIR/go/{output}"; }}'
+                self.assertEqual(self.run_script(before=before), 1, self.log)
+
     def test_binding_only_runs_and_grades_that_binding(self):
         self.assertEqual(self.run_script("--binding-only", "rust"), 0, self.log)
         self.assertTrue(self.ran)
