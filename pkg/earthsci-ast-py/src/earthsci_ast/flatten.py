@@ -12,7 +12,7 @@ This module is the Python equivalent of EarthSciAST.jl/src/flatten.jl.
 from __future__ import annotations
 
 import warnings
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -3934,7 +3934,10 @@ def _refuse_conflicting_initial_conditions(
     counted statically is read as all of them."""
     set_by: dict[str, set[int] | None] = {}
     clashes: list[str] = []
+    times_set = Counter(target for target, _ in ics)
     for target, value in ics:
+        if times_set[target] == 1:
+            continue
         cells: set[int] | None = None
         var = flat.state_variables.get(target)
         extents = [
