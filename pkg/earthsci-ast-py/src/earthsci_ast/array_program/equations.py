@@ -6,13 +6,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial, reduce
 from math import prod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 # Imported for the operators they register.
 from . import arrays as _arrays  # noqa: F401
 from . import reductions as _reductions  # noqa: F401
 from ..classification import _derivative_targets
 from ..esm_types import ExprNode, is_aggregate_op
+from ..expr_walk import iter_free_names
 from ..simulation_array import rule_label
 from ..sympy_bridge import SimulationError
 from .constants import ConstantEvaluator, evaluate_observeds, fixed_observeds
@@ -172,12 +173,19 @@ def _output_scope(lowering: Lowering, lhs: ExprNode) -> Scope:
 
 def _cell_values(lowering: Lowering, name: str, eq: FlattenedEquation, scope: Scope) -> ValueId:
     """The right-hand side over the box of the left-hand side. A ``faq`` has its
-    own output axes, which stand for those of the left-hand side in order."""
-    if isinstance(eq.rhs, ExprNode) and is_aggregate_op(eq.rhs.op):
-        whole = Scope()
-        value = lowering.materialize(lowering.expression(eq.rhs, whole), whole)
-        return _fit_derivative(lowering, name, value, scope.box)
-    return lowering.value(eq.rhs, scope)
+    own output axes, which stand for those of the left-hand side in order. So does
+    arithmetic on them that reads no symbol of the left-hand side."""
+    rhs = eq.rhs
+    if not isinstance(rhs, ExprNode):
+        return lowering.value(rhs, scope)
+    aggregate = is_aggregate_op(rhs.op)
+    if not aggregate and not scope.symbols.keys().isdisjoint(iter_free_names(rhs, seen=set())):
+        return lowering.value(rhs, scope)
+    whole = Scope()
+    value = lowering.materialize(lowering.expression(rhs, whole), whole)
+    if not aggregate and lowering.builder.shape_of(value) not in ((), scope.box):
+        _refuse_extents(lowering, name, value, scope.box)
+    return _fit_derivative(lowering, name, value, scope.box)
 
 
 def _fit_derivative(lowering: Lowering, name: str, value: ValueId, shape: Shape) -> ValueId:
@@ -190,11 +198,15 @@ def _fit_derivative(lowering: Lowering, name: str, value: ValueId, shape: Shape)
     else:
         fits = prod(found) == prod(shape)
     if not fits and prod(found) != 1:
-        raise SimulationError(
-            f"array_shape_mismatch: D({name}): the right-hand side has the shape {found} "
-            f"and the cells it is written to have the shape {shape}"
-        )
+        _refuse_extents(lowering, name, value, shape)
     return lowering.fit(value, shape)
+
+
+def _refuse_extents(lowering: Lowering, name: str, value: ValueId, shape: Shape) -> NoReturn:
+    raise SimulationError(
+        f"array_shape_mismatch: D({name}): the right-hand side has the shape "
+        f"{lowering.builder.shape_of(value)} and the cells it is written to have the shape {shape}"
+    )
 
 
 def _place(
