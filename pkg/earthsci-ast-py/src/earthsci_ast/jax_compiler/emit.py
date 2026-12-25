@@ -7,6 +7,7 @@ when it was built, so nothing here depends on the value of an input.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, NamedTuple
@@ -23,6 +24,7 @@ from ..array_program.nodes import (
     Block,
     Box,
     Broadcast,
+    Cadence,
     Call,
     Compare,
     Concatenate,
@@ -52,6 +54,7 @@ from ..array_program.nodes import (
     Unary,
     ValueId,
     WriteBlock,
+    operands,
 )
 from ..array_program.targets import LaneTarget, TileTarget, WholeDomain
 from ..array_program.verify import box_shape
@@ -173,6 +176,26 @@ def emit(program: ArrayProgram, options: EmitOptions = EmitOptions()) -> Fragmen
     return Fragment(program, options)
 
 
+def _moved_and_kept(block: Block) -> set[ValueId]:
+    """The values a gather reads and something else reads too."""
+    readers = Counter(block.results)
+    for node in block.nodes:
+        readers.update(set(operands(node)))
+    gathered = {node.x for node in block.nodes if isinstance(node, Gather)}
+    return {value for value in gathered if readers[value] > 1}
+
+
+def _computed_once(value: jax.Array) -> jax.Array:
+    """``value``, kept from being recomputed by everything that reads it.
+
+    XLA merges cheap arithmetic into each of its readers when they read it at
+    different positions. In a chain of stencils every stage then recomputes the
+    stages before it, and the work was measured to grow much faster than the
+    length of the chain.
+    """
+    return lax.optimization_barrier(value)
+
+
 class BlockWalk:
     """The walk of one block: the values so far, and how each node is emitted."""
 
@@ -180,6 +203,8 @@ class BlockWalk:
         self.program = program
         self.options = options
         self.inputs = inputs
+        #: The block being walked.
+        self.current = program.body
         self._values: list[jax.Array] = []
         #: The results of the loops and calls emitted so far. Nodes that differ
         #: only in the result they name are one loop or call.
@@ -191,12 +216,17 @@ class BlockWalk:
         body is a block of its own, walked inside the loop."""
         inner = BlockWalk(self.program, self.options, self.inputs)
         inner._functions = self._functions
+        inner.current = block
         inner._values = list(parameters)
+        moved = _moved_and_kept(block)
         for node in block.nodes:
             emitter = _EMITTERS.get(type(node))
             if emitter is None:
                 raise ProgramError(f"no JAX code for this node: {node}")
-            inner._values.append(emitter(inner, node))
+            value = emitter(inner, node)
+            if len(inner._values) in moved and isinstance(node, (Unary, Binary, Select)):
+                value = _computed_once(value)
+            inner._values.append(value)
         return inner._values
 
     def value(self, value: ValueId) -> jax.Array:
@@ -310,7 +340,6 @@ _BINARY: dict[str, Callable[[jax.Array, jax.Array], jax.Array]] = {
     "add": lax.add,
     "subtract": lax.sub,
     "multiply": lax.mul,
-    "divide": lax.div,
     "power": jnp.power,
     "minimum": lax.min,
     "maximum": lax.max,
@@ -339,7 +368,47 @@ def _unary(walk: BlockWalk, node: Unary) -> jax.Array:
     return _UNARY[node.op](walk.value(node.x))
 
 
+def _divisor_is_rewritten(block: Block, divisor: ValueId) -> bool:
+    """Whether XLA may turn a division by ``divisor`` into a product.
+
+    It does so when the divisor is one constant number, a square root or a power.
+    A parameter is a constant too when the caller closes over it. Nodes that only move values are looked through, because XLA drops one that
+    moves nothing. A call's code is merged into its caller, so its arguments and
+    results may be anything.
+    """
+    kind = block.type_of(divisor)
+    # Protecting a single number costs nothing.
+    if not kind.shape or kind.cadence <= Cadence.PARAMETER or divisor < len(block.parameters):
+        return True
+    node = block.nodes[divisor - len(block.parameters)]
+    if isinstance(node, Unary):
+        return node.op == "sqrt"
+    if isinstance(node, Binary):
+        return node.op == "power"
+    if isinstance(node, (Gather, Reshape, Transpose, Broadcast)):
+        return _divisor_is_rewritten(block, node.x)
+    if isinstance(node, (Concatenate, Assemble)):
+        return any(_divisor_is_rewritten(block, v) for v in operands(node))
+    return isinstance(node, Call)
+
+
+def _divide(walk: BlockWalk, node: Binary) -> jax.Array:
+    """A true division: a quotient that a float can hold exactly comes out exact.
+
+    XLA turns ``x / c`` into ``x * (1 / c)``, whose last bit can be wrong. This is
+    not a matter of tolerance: ``floor``, ``ceil``, rounding, comparisons,
+    conversions to integers and subscripts turn an error in the last bit into one
+    of a whole unit. The barrier hides what the divisor is.
+    """
+    x, y = walk.value(node.x), walk.value(node.y)
+    if _divisor_is_rewritten(walk.current, node.y):
+        y = lax.optimization_barrier(y)
+    return lax.div(*_spread(x, y))
+
+
 def _binary(walk: BlockWalk, node: Binary) -> jax.Array:
+    if node.op == "divide":
+        return _divide(walk, node)
     return _BINARY[node.op](*_spread(walk.value(node.x), walk.value(node.y)))
 
 

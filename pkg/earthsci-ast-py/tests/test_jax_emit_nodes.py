@@ -554,7 +554,7 @@ def test_the_tables_of_operations_are_complete() -> None:
     from earthsci_ast.jax_compiler import emit
 
     assert set(emit._UNARY) == UNARY_OPS
-    assert set(emit._BINARY) == BINARY_OPS
+    assert set(emit._BINARY) | {"divide"} == BINARY_OPS
     assert set(emit._COMPARE) == COMPARE_OPS == COMPARISONS.keys()
 
 
