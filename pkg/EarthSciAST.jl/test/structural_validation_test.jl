@@ -4,6 +4,7 @@ Tests for ESM Format structural validation functionality.
 
 using Test
 using EarthSciAST
+using OrderedCollections: OrderedDict
 
 include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
 
@@ -98,13 +99,60 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 @test isempty(EarthSciAST.validate_structural(file))
             end
 
-            other_lhs = OpExpr("D", ASTExpr[VarExpr("Other.x")]; wrt = "t")
-            lhs = OpExpr("D", ASTExpr[VarExpr("x")]; wrt = "t")
-            mini = Model(variables, [Equation(other_lhs, NumExpr(0.0))])
-            other = Model(variables, [Equation(lhs, NumExpr(0.0))])
-            file = EsmFile("2.6.0", metadata; models = Dict("Mini" => mini, "Other" => other))
-            errors = EarthSciAST.validate_structural(file)
-            @test any(e -> e.path == "/models/Mini" && e.error_type == "equation_count_mismatch", errors)
+        end
+
+        # esm-spec §4.9.4: an equation for another model's unknown counts for the
+        # model that holds it, so validate accepts each of these and flatten
+        # judges the composed system.
+        @testset "An equation for another model's unknown is judged at flatten" begin
+            d(name) = OpExpr("D", ASTExpr[VarExpr(name)]; wrt = "t")
+            u() = ModelVariable(UnknownVariable, default = 1.0)
+            both(mini, other) = EsmFile("2.6.0", metadata; models = OrderedDict("Mini" => mini, "Other" => other))
+            function refused(file)
+                @test isempty(EarthSciAST.validate_structural(file))
+                err = try
+                    flatten(file)
+                    nothing
+                catch e
+                    e
+                end
+                @test err isa EarthSciAST.FlattenError
+                @test_throws EarthSciAST.FlattenError esm_problem(file, (0.0, 1.0))
+                return EarthSciAST.error_code(err), sprint(showerror, err)
+            end
+            x() = Dict("x" => u())
+            one(lhs, rhs) = Model(x(), [Equation(lhs, rhs)])
+
+            # The same right-hand side: one equation is left, and `Mini.x` has none.
+            code, text = refused(both(one(d("Other.x"), NumExpr(0.0)), one(d("x"), NumExpr(0.0))))
+            @test code == "equation_count_mismatch" && occursin("1 equations for 2 unknowns; no equation targets Mini.x", text)
+            # `2` and `2.0`, and a `D` with and without `wrt`, are the same.
+            rhs(v, w) = OpExpr("+", ASTExpr[v, OpExpr("D", ASTExpr[VarExpr("Other.y")]; wrt = w)])
+            other = Model(
+                Dict("x" => u(), "y" => u()),
+                [Equation(d("x"), rhs(IntExpr(2), nothing)), Equation(d("y"), NumExpr(1.0))]
+            )
+            code, _ = refused(both(one(d("Other.x"), rhs(NumExpr(2.0), "t")), other))
+            @test code == "equation_count_mismatch"
+
+            # Different ones, of a state and of an observed.
+            for (l, r) in ((d("Other.x"), d("x")), (VarExpr("Other.x"), VarExpr("x")), (VarExpr("Other.x"), d("x")))
+                code, text = refused(both(one(l, NumExpr(1.0)), one(r, NumExpr(2.0))))
+                @test code == "conflicting_derivative" && occursin("Other.x", text) && occursin("Mini and Other", text)
+            end
+
+            # One more unknown in `Mini`, which has its own equation for `x`.
+            mini = Model(
+                Dict("x" => u(), "y" => u()),
+                [Equation(d("x"), NumExpr(0.0)), Equation(d("Other.x"), NumExpr(0.0))]
+            )
+            code, text = refused(both(mini, one(d("x"), NumExpr(0.0))))
+            @test code == "equation_count_mismatch" && occursin("no equation targets Mini.y", text)
+
+            # Each defines the other's unknown: balanced, and defined once.
+            file = both(one(d("Other.x"), NumExpr(1.0)), one(d("Mini.x"), NumExpr(2.0)))
+            @test isempty(EarthSciAST.validate_structural(file))
+            @test length(flatten(file).equations) == 2
         end
 
         # An unknown only the right side of an implicit equation names has its

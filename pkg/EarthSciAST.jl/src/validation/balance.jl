@@ -141,9 +141,9 @@ Reported at the MODEL's pointer under `equation_count_mismatch`, with
 `unknowns` the unknowns as paths relative to the model (`x`, `Sub.x`), sorted,
 `equations` the count and, when some unknown is the target of no equation,
 `missing_equations_for` (sorted). An unknown no LHS names is no finding while
-the count matches: an implicit equation may hold it on the right (`0 ~ S - 1`).
-It is one, under the same code, when an equation defines another model's unknown:
-that equation is not this model's.
+the count matches: an implicit equation may hold it on the right (`0 ~ S - 1`),
+and an equation for another model's unknown is judged where both models are in
+hand, by `flatten` ([`_merge_repeated_definitions!`](@ref)).
 
 The caller decides which models are checked: a coupled model and an operator
 model only balance after composition, which flatten checks.
@@ -192,15 +192,6 @@ function validate_model_balance(model::Model, path::String, scope::String)::Vect
         _report!(
             errors, ERROR_CODES.EQUATION_COUNT_MISMATCH, path,
             "Number of equations ($n_eqs) does not match number of unknowns ($n_unknowns)",
-            details
-        )
-    elseif !isempty(missing_for) && any(n -> !startswith(n, "$scope."), credited)
-        # The count matches only because an equation defines another model's
-        # unknown (`D(Other.x) ~ …`), which leaves one of this model's without.
-        _report!(
-            errors, ERROR_CODES.EQUATION_COUNT_MISMATCH, path,
-            "Model declares unknown '$scope.$(first(missing_for))' but has no defining " *
-                "equation for it",
             details
         )
     end

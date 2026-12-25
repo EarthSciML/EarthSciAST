@@ -953,7 +953,8 @@ anchors their `ref`s and `load_ref` optionally overrides the resolver (see
 
 Throws `ConflictingDerivativeError` if any species is both the LHS of an
 explicit `D(X, t) = ...` equation and a reactant/product of a reaction — such
-a system is over-determined. Refuses a composed system whose equations do not
+a system is over-determined — or if two components still define one unknown
+differently after the coupling ([`_merge_repeated_definitions!`](@ref)). Refuses a composed system whose equations do not
 balance its unknowns (`equation_count_mismatch`, esm-spec §4.9.4,
 [`_flat_balance_refusal`](@ref)); the internal `_check_balance = false` skips
 that count, for a build that makes it after its own refusals
@@ -977,6 +978,7 @@ function flatten(
     file, records = _flatten_preflight(file; base_path, load_ref, supplied_names = _supplied_names)
     st = _collect_components(file, records)
     _apply_coupling!(st)
+    _merge_repeated_definitions!(st.equations)
     pointwise = _apply_pointwise_lift!(st)
     # esm-libraries-spec §4.7.5 step 3a: a right-hand-side time derivative of an
     # ODE unknown resolves to the tendency this system defines for it (esm-spec
@@ -1501,6 +1503,84 @@ function _apply_coupling!(st::FlattenState)
         _map_flat_sites!(rewrite, st)
     end
     return st
+end
+
+# The component that wrote an equation, by its full dotted path (a subsystem is
+# its own component); of an equation a coupling entry wrote, the component of the
+# unknown `name` it defines.
+function _definition_source(f::_FlatEq, name::String)::String
+    path = f.contribs[1].origins[1].component
+    return path === nothing ? _component_root(name) : path
+end
+
+# The ops that make an equation one of an array's: several components may each
+# write a part of one array.
+_is_array_op(e::ASTExpr) = e isa OpExpr && (e.op == "faq" || _op_category(e.op) === :array)
+_has_array_op(eq::Equation) =
+    _any_subexpr_once(_is_array_op, eq.lhs) || _any_subexpr_once(_is_array_op, eq.rhs)
+
+# The document form of an expression two equations are compared by: canonical
+# (`canonicalize_document`), a time derivative's `wrt` written out, and without
+# the node annotations that change no value.
+function _definition_key(value)
+    value isa AbstractVector && return Any[_definition_key(v) for v in value]
+    value isa AbstractDict || return value
+    out = Dict{String, Any}(
+        String(k) => _definition_key(v) for (k, v) in pairs(value) if !(String(k) in ("id", "expect_cadence"))
+    )
+    get(out, "op", nothing) == "D" && get!(out, "wrt", "t")
+    return out
+end
+_definition_key(e::ASTExpr) = _definition_key(
+    _canonical_document_numbers(_canonicalize_document_value(serialize_expression(e), false))
+)
+_same_definition(a::ASTExpr, b::ASTExpr) =
+    _expr_equal(a, b) || isequal(_definition_key(a), _definition_key(b))
+
+"""
+    _merge_repeated_definitions!(pool::Vector{_FlatEq}) -> pool
+
+After the coupling, an unknown two components define by a `D(x)` or bare `x`
+left-hand side: `ConflictingDerivativeError` when the right-hand sides differ
+(esm-libraries-spec §4.7.6.10), and one equation, the first, when they are the
+same. The balance ([`_flat_balance_refusal`](@ref)) then counts what is left.
+An equation with an array op may write a part of the unknown and is not judged
+here, and neither are two equations of one component.
+"""
+function _merge_repeated_definitions!(pool::Vector{_FlatEq})
+    # The components defining each unknown; only one with two is looked at.
+    first_source = Dict{String, String}()
+    shared = Set{String}()
+    for f in pool
+        name = lhs_dependent_variable(f.eq.lhs)
+        name === nothing && continue
+        source = _definition_source(f, name)
+        get!(first_source, name, source) == source || push!(shared, name)
+    end
+    isempty(shared) && return pool
+    seen = Dict{String, _FlatEq}()
+    authored = Set{Tuple{String, String}}()
+    dropped = Int[]
+    for (i, f) in enumerate(pool)
+        name = lhs_dependent_variable(f.eq.lhs)
+        (name === nothing || !(name in shared) || _has_array_op(f.eq)) && continue
+        source = _definition_source(f, name)
+        again = (name, source) in authored
+        push!(authored, (name, source))
+        other = get(seen, name, nothing)
+        if other !== nothing && _definition_source(other, name) != source
+            _same_definition(other.eq.rhs, f.eq.rhs) || throw(
+                ConflictingDerivativeError(
+                    [name],
+                    "two components ($(_definition_source(other, name)) and $source) define one " *
+                        "unknown by non-additive equations"
+                )
+            )
+            again || (push!(dropped, i); continue)
+        end
+        seen[name] = f
+    end
+    return deleteat!(pool, dropped)
 end
 
 # Step 3b: the §10.5 pointwise lift over the state's tables
