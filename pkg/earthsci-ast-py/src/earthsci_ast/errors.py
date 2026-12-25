@@ -276,13 +276,21 @@ class RangeRestrictionError(SimulationError):
 
     ``code`` is one of the ``range_*`` codes of
     :mod:`~earthsci_ast.error_handling`, and ``variable`` and ``index_set`` are
-    those the message names, where it names one.
+    those the message names, where it names one. ``missing`` is the first and the
+    last cell that a tile reads and does not store.
     """
 
     def __init__(
-        self, code: str, message: str, *, variable: str | None = None, index_set: str | None = None
+        self,
+        code: str,
+        message: str,
+        *,
+        variable: str | None = None,
+        index_set: str | None = None,
+        missing: tuple[int, int] | None = None,
     ) -> None:
         self.code = code
         self.variable = variable
         self.index_set = index_set
+        self.missing = missing
         super().__init__(f"{code}: {message}")
