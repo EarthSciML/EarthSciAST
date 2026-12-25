@@ -144,41 +144,6 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
     end
 
     # ---------------------------------------------------------------------------
-    # Forward-mode derivatives at one dual-number type.
-    #
-    # `ForwardDiff.derivative` / `gradient` / `jacobian` tag their dual numbers
-    # with the type of the function they are given, and `gradient` / `jacobian`
-    # also size them by the length of the input. Every closure and every length is
-    # then a number type of its own, for which a built right-hand side (and the
-    # interpreter's walker) compiles again. The helpers below seed one input
-    # component per call at `Dual{Nothing, Float64, 1}`, so each right-hand side
-    # compiles once, whatever differentiates it. Use them wherever the derivative
-    # is what is tested; call ForwardDiff's own functions where that call is.
-    #
-    # They need `using ForwardDiff` in the calling file. This prelude does not load
-    # it: the package's ForwardDiff extension stays out of files that do not ask
-    # for it.
-    # ---------------------------------------------------------------------------
-
-    # `x` as a dual number with the given partials, under the one fixed tag.
-    seeded_dual(x, partials...) = ForwardDiff.Dual{Nothing}(x, partials...)
-
-    # The derivative of `f` (a number or an array) at the number `x`.
-    dual_derivative(@nospecialize(f), x) = ForwardDiff.partials.(f(seeded_dual(x, 1.0)), 1)
-
-    # The partial derivatives of `f` at the vector `x`, one per component of `x`.
-    function _dual_partials(@nospecialize(f), x)
-        seeded(j) = [seeded_dual(x[i], Float64(i == j)) for i in eachindex(x)]
-        return [ForwardDiff.partials.(f(seeded(j)), 1) for j in eachindex(x)]
-    end
-    # The gradient of a number-valued `f`, and the Jacobian of a vector-valued one.
-    dual_gradient(@nospecialize(f), x) = _dual_partials(f, x)
-    dual_jacobian(@nospecialize(f), x) = reduce(hcat, _dual_partials(f, x))
-
-    # The state Jacobian of the right-hand side `f!` at `(u, p, t)`.
-    rhs_jacobian(@nospecialize(f!), u, p, t) = dual_jacobian(uu -> rhs_du(f!, uu, p, t), u)
-
-    # ---------------------------------------------------------------------------
     # Stub data providers (the provider protocol of providers.jl).
     # ---------------------------------------------------------------------------
     # The same sample at every time and no refresh times: a CONST source.

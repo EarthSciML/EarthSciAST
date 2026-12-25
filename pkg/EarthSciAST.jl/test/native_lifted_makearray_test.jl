@@ -25,7 +25,7 @@
 
 using Test
 using ForwardDiff
-include("testutils.jl")
+include("dual_testutils.jl")
 
 const _NLM = EarthSciAST
 

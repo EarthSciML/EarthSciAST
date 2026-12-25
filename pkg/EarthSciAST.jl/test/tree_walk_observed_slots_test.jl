@@ -21,7 +21,7 @@ using EarthSciAST
 using ForwardDiff
 const ESM = EarthSciAST
 
-include("testutils.jl")  # zero_alloc_harness.jl → rhs_alloc_bytes
+include("dual_testutils.jl")  # zero_alloc_harness.jl → rhs_alloc_bytes
 
 _obs_n(x) = NumExpr(Float64(x))
 _obs_v(n) = VarExpr(n)

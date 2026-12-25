@@ -28,7 +28,7 @@ using Test
 using EarthSciAST
 using ForwardDiff
 using JSON3
-include("testutils.jl")
+include("dual_testutils.jl")
 const ESM = EarthSciAST
 
 # Miniature duo_extend-shaped fixture. 2 tiles, N×N interior, halo-1 extended

@@ -14,7 +14,7 @@
 using Test
 using EarthSciAST
 using ForwardDiff
-include("testutils.jl")
+include("dual_testutils.jl")
 const ESM = EarthSciAST
 
 # Build an evaluator under the (default) affine path or the byte-identical

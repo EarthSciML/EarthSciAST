@@ -15,7 +15,7 @@
 using Test
 using ForwardDiff
 using JSON3
-include("testutils.jl")
+include("dual_testutils.jl")
 
 const _ACT = EarthSciAST
 const _ACT_REPO = normpath(joinpath(@__DIR__, "..", "..", ".."))

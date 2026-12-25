@@ -16,7 +16,7 @@
 # catastrophic magnitude (a reassociated fold would not reproduce them), and it
 # allocates nothing on a steady call.
 using Test
-include("testutils.jl")
+include("dual_testutils.jl")
 
 using EarthSciAST
 using ForwardDiff

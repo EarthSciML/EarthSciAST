@@ -25,7 +25,7 @@
 using Test
 using EarthSciAST
 using ForwardDiff
-include("testutils.jl")
+include("dual_testutils.jl")
 const ESM = EarthSciAST
 
 # `(f!, u0, p, var_map, stats, counts)` of one build, from the build report.

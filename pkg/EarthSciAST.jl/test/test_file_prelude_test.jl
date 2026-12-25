@@ -72,7 +72,7 @@ const _PRELUDE_SUBSUITES = (_PRELUDE_MTK_DIR, _PRELUDE_REACTANT_DIR, _PRELUDE_IN
 
 # The spellings of the prelude include: `testutils.jl` from this directory,
 # `../testutils.jl` from a sub-suite's.
-const _PRELUDE_TESTUTILS_INCLUDES = ("testutils.jl", "../testutils.jl")
+const _PRELUDE_TESTUTILS_INCLUDES = ("testutils.jl", "../testutils.jl", "dual_testutils.jl")
 
 # ---------------------------------------------------------------------------
 # AST walk. `Meta.parseall` reads a file without running it, so the scan sees
@@ -127,7 +127,10 @@ function _prelude_facts(path::AbstractString)
     function def_name(x)
         x isa Symbol && return x
         x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
+        if x.head === :call && !isempty(x.args)
+            # In (obj::T)(args...), obj is a local argument.
+            return Meta.isexpr(x.args[1], :(::)) ? nothing : def_name(x.args[1])
+        end
         x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
         return nothing
     end
@@ -152,7 +155,7 @@ function _prelude_facts(path::AbstractString)
                 :function, :macro, :(=), :const, :struct, :abstract,
                 :global, :local,
             )
-            n = def_name(isempty(e.args) ? nothing : e.args[1])
+            n = def_name(isempty(e.args) ? nothing : e.args[e.head === :struct ? 2 : 1])
             n === nothing || push!(defined, n)
         end
         for a in e.args
@@ -166,9 +169,9 @@ function _prelude_facts(path::AbstractString)
 end
 
 """
-    _testutils_exports() -> Set{Symbol}
+    _testutils_exports(file) -> Set{Symbol}
 
-The names testutils.jl defines, read from testutils.jl — so a helper added there
+The names a prelude defines, read from its source — so a helper added there
 is covered without touching this file.
 
 TOP-LEVEL definitions only. testutils.jl wraps its whole body in an
@@ -177,12 +180,15 @@ the first definition: a local `x` inside `_stencil_model`'s body is not a name
 anyone can borrow, and counting it would flag every file in the tree that
 happens to use an `x`.
 """
-function _testutils_exports()
+function _testutils_exports(file = "testutils.jl")
     out = Set{Symbol}()
     function def_name(x)
         x isa Symbol && return x
         x isa Expr || return nothing
-        x.head === :call && !isempty(x.args) && return def_name(x.args[1])
+        if x.head === :call && !isempty(x.args)
+            # In (obj::T)(args...), obj is a local argument.
+            return Meta.isexpr(x.args[1], :(::)) ? nothing : def_name(x.args[1])
+        end
         x.head in (:where, :(::)) && !isempty(x.args) && return def_name(x.args[1])
         return nothing
     end
@@ -195,12 +201,12 @@ function _testutils_exports()
         elseif e.head === :const && !isempty(e.args)
             toplevel(e.args[1])
         elseif e.head in (:function, :macro, :(=), :struct)
-            n = def_name(e.args[1])
+            n = def_name(e.args[e.head === :struct ? 2 : 1])
             n === nothing || push!(out, n)
         end
         return
     end
-    path = joinpath(_PRELUDE_TEST_DIR, "testutils.jl")
+    path = joinpath(_PRELUDE_TEST_DIR, file)
     toplevel(Meta.parseall(read(path, String); filename = path))
     delete!(out, :ESM_TESTUTILS_LOADED)   # the include guard, not a helper
     return out
@@ -275,19 +281,19 @@ function _prelude_lines(path::AbstractString)
     for (i, line) in enumerate(eachline(path))
         startswith(lstrip(line), "#") && continue
         using_test === nothing && occursin(r"^\s*using\s+Test\b", line) && (using_test = i)
-        include_tu === nothing && occursin(r"include\(\"(\.\./)?testutils\.jl\"\)", line) &&
+        include_tu === nothing && occursin(r"include\(\"(\.\./)?(dual_)?testutils\.jl\"\)", line) &&
             (include_tu = i)
     end
     return (using_test, include_tu)
 end
 
 """
-    _missing_prelude(path, tu_names, tu_gives, pkgs) -> Vector{String}
+    _missing_prelude(path, tu_names, dual_names, tu_gives, pkgs) -> Vector{String}
 
 The lines `path` should carry and does not, each spelled as the line to add.
 """
 function _missing_prelude(
-        path::AbstractString, tu_names::Set{Symbol},
+        path::AbstractString, tu_names::Set{Symbol}, dual_names::Set{Symbol},
         tu_gives::Set{Symbol}, pkgs::Set{Symbol}
     )
     f = _prelude_facts(path)
@@ -308,6 +314,11 @@ function _missing_prelude(
     end
 
     # (3) a name testutils.jl defines, without the include that defines it.
+    # The derivative prelude includes the common one and loads ForwardDiff.
+    if !isempty(setdiff(intersect(f.symbols, dual_names), f.defined)) &&
+            "dual_testutils.jl" ∉ f.includes
+        push!(missing_lines, "include(\"dual_testutils.jl\")")
+    end
     borrowed = sort!(String.(collect(setdiff(intersect(f.symbols, tu_names), f.defined))))
     isempty(borrowed) || has_tu ||
         push!(
@@ -327,6 +338,9 @@ end
 
 @testset "every test file carries the prelude it uses" begin
     tu_names = _testutils_exports()
+    dual_names = _testutils_exports("dual_testutils.jl")
+    @test Symbol("UntypedRhs") in tu_names && :rhs ∉ tu_names
+    @test Symbol("seeded_dual") in dual_names
     tu_gives = _testutils_provides()
     pkgs = _declared_packages()
     @test :TESTUTILS_REPO_ROOT in tu_names && :_require_fixture in tu_names
@@ -345,7 +359,7 @@ end
 
     offenders = String[]
     for f in files
-        lines = _missing_prelude(f, tu_names, tu_gives, pkgs)
+        lines = _missing_prelude(f, tu_names, dual_names, tu_gives, pkgs)
         isempty(lines) && continue
         push!(
             offenders,

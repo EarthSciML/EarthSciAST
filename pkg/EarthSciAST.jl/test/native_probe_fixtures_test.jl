@@ -37,7 +37,7 @@
 using Test
 using EarthSciAST
 using ForwardDiff
-include("testutils.jl")
+include("dual_testutils.jl")
 
 const _NPF = EarthSciAST
 const _NPF_DIR = joinpath(TESTUTILS_REPO_ROOT, "tests", "fixtures", "native_probes")

@@ -32,7 +32,7 @@
 using Test
 using EarthSciAST
 using ForwardDiff
-include("testutils.jl")
+include("dual_testutils.jl")
 const ESM = EarthSciAST
 
 # D(u[i]) = Δ²u[i] + Σ_{k=1..3} W[i,k]·k        (W a const array, N×3)
