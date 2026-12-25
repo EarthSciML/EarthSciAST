@@ -163,25 +163,7 @@ const ESMJ = EarthSciAST
         ) == 2.0
     end
 
-    # ---- Unmatched → additive identity 0̄ (per semiring) ---------------------
-    @testset "no match contributes the semiring identity 0̄" begin
-        isets = Dict(
-            "A" => ESMJ.IndexSet("categorical"; members = ["x"]),
-            "B" => ESMJ.IndexSet("categorical"; members = ["y"])
-        )
-        for (sr, expected) in (
-                ("sum_product", 0.0), ("max_product", -Inf),
-                ("min_sum", Inf), ("max_sum", -Inf),
-            )
-            @test scalar_du(;
-                semiring = sr, body = _idx("one", "i", "j"),
-                ranges = Dict("i" => _R("A"), "j" => _R("B")),
-                join = Any[[("i", "j")]], index_sets = isets,
-                const_arrays = Dict("one" => ones(1, 1))
-            ) == expected
-        end
-    end
-
+    # ---- Unmatched → additive identity 0̄ -------------------------------------
     @testset "partial match leaves unmatched output cells at identity (array output)" begin
         # out[i] = Σ_k v[i,k] where member(i)==member(k). i=A matches k=A; i=B none.
         isets = Dict(

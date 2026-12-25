@@ -1,0 +1,63 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "empty reduction identities",
+    "description": "A `faq` reduction with no term is its semiring's additive identity (esm-spec §4.3.1): 0 for sum_product, +Infinity for min_sum, -Infinity for max_product and max_sum. The reduction is empty twice over: a range with no element, and a join between two categorical sets with no member in common. A finite `expected` cannot equal a NaN or an infinity, so those assertions fail by design; the manifest's `cases` declares each value and verdict (CONFORMANCE_SPEC §5.45.7). `count` integrates the number of values the right-hand side itself reads as declared.",
+    "authors": ["EarthSciML Authors and Contributors"],
+    "tags": ["conformance", "scalar_operator_semantics", "inline-test", "faq", "semiring", "empty-reduction", "non-finite"],
+    "license": "MIT"
+  },
+  "index_sets": {
+    "left": {"kind": "categorical", "members": ["x"]},
+    "right": {"kind": "categorical", "members": ["y"]}
+  },
+  "models": {
+    "Empty": {
+      "variables": {
+        "table": {"type": "unknown", "units": "1", "shape": ["left", "right"]},
+        "empty_sum_product": {"type": "unknown", "units": "1"},
+        "empty_min_sum": {"type": "unknown", "units": "1"},
+        "empty_max_product": {"type": "unknown", "units": "1"},
+        "empty_max_sum": {"type": "unknown", "units": "1"},
+        "unmatched_sum_product": {"type": "unknown", "units": "1"},
+        "unmatched_min_sum": {"type": "unknown", "units": "1"},
+        "unmatched_max_product": {"type": "unknown", "units": "1"},
+        "unmatched_max_sum": {"type": "unknown", "units": "1"},
+        "agree": {"type": "unknown", "units": "1"},
+        "count": {"type": "unknown", "units": "1", "default": 0.0}
+      },
+      "equations": [
+        {"lhs": "table", "rhs": {"op": "const", "args": [], "value": [[1.0]]}},
+        {"lhs": "empty_sum_product", "rhs": {"op": "faq", "args": [], "output_idx": [], "semiring": "sum_product", "ranges": {"k": [1, 0]}, "expr": 1.0}},
+        {"lhs": "empty_min_sum", "rhs": {"op": "faq", "args": [], "output_idx": [], "semiring": "min_sum", "ranges": {"k": [1, 0]}, "expr": 1.0}},
+        {"lhs": "empty_max_product", "rhs": {"op": "faq", "args": [], "output_idx": [], "semiring": "max_product", "ranges": {"k": [1, 0]}, "expr": 1.0}},
+        {"lhs": "empty_max_sum", "rhs": {"op": "faq", "args": [], "output_idx": [], "semiring": "max_sum", "ranges": {"k": [1, 0]}, "expr": 1.0}},
+        {"lhs": "unmatched_sum_product", "rhs": {"op": "faq", "args": ["table"], "output_idx": [], "semiring": "sum_product", "ranges": {"i": {"from": "left"}, "j": {"from": "right"}}, "join": [{"on": [["i", "j"]]}], "expr": {"op": "index", "args": ["table", "i", "j"]}}},
+        {"lhs": "unmatched_min_sum", "rhs": {"op": "faq", "args": ["table"], "output_idx": [], "semiring": "min_sum", "ranges": {"i": {"from": "left"}, "j": {"from": "right"}}, "join": [{"on": [["i", "j"]]}], "expr": {"op": "index", "args": ["table", "i", "j"]}}},
+        {"lhs": "unmatched_max_product", "rhs": {"op": "faq", "args": ["table"], "output_idx": [], "semiring": "max_product", "ranges": {"i": {"from": "left"}, "j": {"from": "right"}}, "join": [{"on": [["i", "j"]]}], "expr": {"op": "index", "args": ["table", "i", "j"]}}},
+        {"lhs": "unmatched_max_sum", "rhs": {"op": "faq", "args": ["table"], "output_idx": [], "semiring": "max_sum", "ranges": {"i": {"from": "left"}, "j": {"from": "right"}}, "join": [{"on": [["i", "j"]]}], "expr": {"op": "index", "args": ["table", "i", "j"]}}},
+        {"lhs": "agree", "rhs": {"op": "+", "args": [{"op": ">", "args": [{"op": "/", "args": [1.0, "empty_sum_product"]}, 0.0]}, {"op": ">", "args": ["empty_min_sum", 1e+308]}, {"op": "<", "args": ["empty_max_product", -1e+308]}, {"op": "<", "args": ["empty_max_sum", -1e+308]}, {"op": ">", "args": [{"op": "/", "args": [1.0, "unmatched_sum_product"]}, 0.0]}, {"op": ">", "args": ["unmatched_min_sum", 1e+308]}, {"op": "<", "args": ["unmatched_max_product", -1e+308]}, {"op": "<", "args": ["unmatched_max_sum", -1e+308]}]}},
+        {"lhs": {"op": "D", "args": ["count"], "wrt": "t"}, "rhs": "agree"}
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {"start": 0.0, "end": 1.0},
+          "tolerance": {"rel": 0.0, "abs": 0.0},
+          "description": "Each numeric semiring over an empty range and over an unsatisfied join.",
+          "assertions": [
+            {"variable": "empty_sum_product", "time": 0.0, "expected": 0.0},
+            {"variable": "empty_min_sum", "time": 0.0, "expected": 0.0},
+            {"variable": "empty_max_product", "time": 0.0, "expected": 0.0},
+            {"variable": "empty_max_sum", "time": 0.0, "expected": 0.0},
+            {"variable": "unmatched_sum_product", "time": 0.0, "expected": 0.0},
+            {"variable": "unmatched_min_sum", "time": 0.0, "expected": 0.0},
+            {"variable": "unmatched_max_product", "time": 0.0, "expected": 0.0},
+            {"variable": "unmatched_max_sum", "time": 0.0, "expected": 0.0},
+            {"variable": "count", "time": 1.0, "expected": 8.0, "tolerance": {"rel": 1e-09}}
+          ]
+        }
+      ]
+    }
+  }
+}
