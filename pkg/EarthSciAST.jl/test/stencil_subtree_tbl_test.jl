@@ -31,7 +31,6 @@
 # reduction instead, and it still matches the oracle).
 using Test
 using EarthSciAST
-include("testutils.jl")
 include("dual_helpers.jl")
 const ESM = EarthSciAST
 

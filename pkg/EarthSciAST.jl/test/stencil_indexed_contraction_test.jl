@@ -27,7 +27,6 @@
 using Test
 using EarthSciAST
 using JSON3
-include("testutils.jl")
 include("dual_helpers.jl")
 const ESM = EarthSciAST
 

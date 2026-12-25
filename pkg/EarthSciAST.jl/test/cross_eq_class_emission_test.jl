@@ -44,7 +44,6 @@
 using Test
 using EarthSciAST
 using ForwardDiff
-include("testutils.jl")
 include("dual_helpers.jl")
 const ESM = EarthSciAST
 

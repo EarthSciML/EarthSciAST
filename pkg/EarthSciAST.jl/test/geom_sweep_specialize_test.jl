@@ -7,7 +7,6 @@
 # pass for `+0.0` and `NaN` must match `NaN`.
 
 using Test
-include("testutils.jl")
 include("dual_helpers.jl")
 using EarthSciAST
 using ForwardDiff

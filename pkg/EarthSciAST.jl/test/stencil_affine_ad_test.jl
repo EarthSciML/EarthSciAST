@@ -13,7 +13,6 @@
 # the equation), so a silent fallback can't make the comparison pass trivially.
 using Test
 using EarthSciAST
-include("testutils.jl")
 include("dual_helpers.jl")
 const ESM = EarthSciAST
 

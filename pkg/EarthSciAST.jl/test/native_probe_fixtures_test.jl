@@ -36,7 +36,6 @@
 #     entry off the permutation turns from the reference's -0.0 into +0.0.
 using Test
 using EarthSciAST
-include("testutils.jl")
 include("dual_helpers.jl")
 
 const _NPF = EarthSciAST

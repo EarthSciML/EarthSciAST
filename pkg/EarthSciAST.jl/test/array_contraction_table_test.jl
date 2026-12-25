@@ -14,7 +14,6 @@
 
 using Test
 using JSON3
-include("testutils.jl")
 include("dual_helpers.jl")
 
 const _ACT = EarthSciAST

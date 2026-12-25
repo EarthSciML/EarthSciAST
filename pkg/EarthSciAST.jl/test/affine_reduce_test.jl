@@ -19,7 +19,6 @@
 #     ghost along the contracted axis cuts it).
 
 using Test
-include("testutils.jl")
 include("dual_helpers.jl")
 
 const _AR = EarthSciAST

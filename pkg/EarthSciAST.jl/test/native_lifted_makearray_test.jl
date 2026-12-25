@@ -24,7 +24,6 @@
 # region chosen by a subscript of two loop indices), be refused by name.
 
 using Test
-include("testutils.jl")
 include("dual_helpers.jl")
 
 const _NLM = EarthSciAST

@@ -2,8 +2,8 @@
 #
 # Every test file that needs the shared repo root, the canonical
 # expression-builder helpers, the JSON-normalization helper, or the fixture
-# check does `include("testutils.jl")` near its top. runtests.jl runs each file
-# in a module of its own, and so does a standalone run
+# check includes testutils.jl directly or through dual_helpers.jl.
+# runtests.jl runs each file in its own module, as does a standalone run
 # (`julia --project -e 'include("test/<file>")'`), so each gets its own copy.
 # The guard is per including module (`@__MODULE__`), which makes a second
 # include from the same file (or a `module` it wraps itself in) harmless.

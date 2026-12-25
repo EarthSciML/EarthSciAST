@@ -18,7 +18,6 @@
 # path (a copied buffer would fail), matching stencil_affine_pgather_test.jl.
 using Test
 using EarthSciAST
-include("testutils.jl")
 include("dual_helpers.jl")
 const ESM = EarthSciAST
 

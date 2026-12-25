@@ -21,7 +21,6 @@ using EarthSciAST
 using JSON3
 using OrdinaryDiffEqTsit5
 
-include("testutils.jl")
 include("dual_helpers.jl")
 
 const _RS = EarthSciAST

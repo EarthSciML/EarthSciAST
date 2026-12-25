@@ -1,8 +1,8 @@
 # Shared forward-mode derivative helpers for the EarthSciAST.jl suite.
 #
 # A test file that differentiates a built right-hand side or observed does
-# `include("dual_helpers.jl")` next to its `include("testutils.jl")`. They are a
-# file of their own because they load ForwardDiff, and with it the package's
+# `include("dual_helpers.jl")` which also includes `testutils.jl`. These helpers
+# live separately because they load ForwardDiff, and with it the package's
 # ForwardDiff extension: files that do not differentiate stay clear of both, and
 # the sub-suites that include testutils.jl have no ForwardDiff in their
 # environments. The guard is per including module, as in testutils.jl.

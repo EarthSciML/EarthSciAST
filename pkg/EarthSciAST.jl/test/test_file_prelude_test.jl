@@ -325,6 +325,9 @@ The lines `path` should carry and does not, each spelled as the line to add.
 function _missing_prelude(path::AbstractString, shared::AbstractDict, pkgs::Set{Symbol})
     f = _prelude_facts(path)
     direct = _shared_includes(f)
+    # dual_helpers.jl already loads testutils.jl. Avoid parsing it twice.
+    @test !("dual_helpers.jl" in direct && "testutils.jl" in direct) ||
+        error("$path should remove its direct include of testutils.jl")
     included = union(direct, (shared[s].includes for s in direct)...)
     missing_lines = String[]
 

@@ -24,7 +24,6 @@
 
 using Test
 using EarthSciAST
-include("testutils.jl")
 include("dual_helpers.jl")
 
 const _TB = EarthSciAST

@@ -28,7 +28,6 @@
 #     forces the pure-unroll reference.
 
 using Test
-include("testutils.jl")
 include("dual_helpers.jl")
 
 const _CL_ESS = EarthSciAST

@@ -20,7 +20,6 @@
 #      parameter directions), agreeing bit-for-bit with the unmerged build.
 using Test
 using EarthSciAST
-include("testutils.jl")
 include("dual_helpers.jl")
 const ESM = EarthSciAST
 

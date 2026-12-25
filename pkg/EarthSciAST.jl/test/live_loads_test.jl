@@ -12,7 +12,6 @@
 #   3. LIVENESS — a write to an input is seen at the next call, announced or not,
 #      and a program workspace reads the forcing set it is handed.
 using Test
-include("testutils.jl")
 include("dual_helpers.jl")
 using EarthSciAST
 const LLA = EarthSciAST

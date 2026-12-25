@@ -18,7 +18,6 @@
 #   5. A warmed Float64 call allocates nothing.
 using Test
 using EarthSciAST
-include("testutils.jl")
 include("dual_helpers.jl")
 const ESM = EarthSciAST
 
