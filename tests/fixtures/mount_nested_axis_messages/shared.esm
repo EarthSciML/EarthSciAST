@@ -1,0 +1,11 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "shared", "description": "Both subsystems contribute cells."},
+ "models": {
+  "Mid": {
+   "variables": {"b": {"type": "unknown", "units": "1", "default": 0.0}},
+   "subsystems": {"S": {"ref": "./sub_cells.esm"}, "T": {"ref": "./leaf.esm", "index_set_rename": {"src_cells": "cells"}}},
+   "equations": [{"lhs": {"op": "D", "args": ["b"], "wrt": "t"}, "rhs": 0.0}]
+  }
+ }
+}
