@@ -471,6 +471,7 @@ fn levels(extra: Value) -> Value {
                 "w": array(json!(["sp"])),
                 "ord": {"type": "parameter", "shape": ["lev"], "default": [3, 1, 2, 5, 4]},
                 "gain": {"type": "parameter", "default": 0.3},
+                "offset": {"type": "parameter", "default": 1},
                 "b": {"type": "parameter", "default": 0.7},
                 "kf": {"type": "unknown", "shape": ["lev"]},
                 "tg": {"type": "unknown", "shape": ["lev", "sp"]},
@@ -489,6 +490,8 @@ fn levels(extra: Value) -> Value {
                         op("*", json!([op("-", json!([at("kf", std::slice::from_ref(&k))])), q])),
                         op("*", json!(["gain", "b", at("kz", &[op("-", json!([LEV + 1, "k"]))])])),
                         at("kz", &[at("ord", std::slice::from_ref(&k))]),
+                        // This shared lookup needs the offset gathered for this lane.
+                        at("ord", &[op("min", json!([LEV, op("+", json!(["k", "offset"]))]))]),
                         at("wave", std::slice::from_ref(&k)),
                         "phase",
                         extra
@@ -528,7 +531,7 @@ pub fn check_lanes_of_many_columns() {
     );
     let pointwise = build(ix(json!("tg"), &[json!("k"), json!("s")]));
     let with_rows = build(rows);
-    let own = ["M.kz", "M.tab", "M.gain"].map(String::from);
+    let own = ["M.kz", "M.tab", "M.gain", "M.offset"].map(String::from);
     let level = || LaneKind::Columns {
         sets: vec!["lev".into()],
     };
@@ -551,15 +554,20 @@ pub fn check_lanes_of_many_columns() {
         let times = [0.5, 0.75, 1.25];
         let columns: Vec<_> = (0..n_columns)
             .map(|c| {
-                let gain = [("M.gain".to_string(), 0.2 + c as f64)]
-                    .into_iter()
-                    .collect();
-                let p = prog.parameter_vector(&gain).expect("parameters");
+                let params = [
+                    ("M.gain".to_string(), 0.2 + c as f64),
+                    ("M.offset".to_string(), 1.0 + c as f64),
+                ]
+                .into_iter()
+                .collect();
+                let p = prog.parameter_vector(&params).expect("parameters");
                 let set = (base
                     .replace(slot("M.kz"), values(LEV, c + 20).into())
                     .expect("kz"))
                 .replace(slot("M.tab"), values(LEV * SP, c + 40).into())
-                .expect("tab");
+                .expect("tab")
+                .replace(slot("M.w"), vec![0.5; SP].into())
+                .expect("independently allocated shared w");
                 let u = values(LEV * SP, c);
                 let mut du = vec![f64::NAN; u.len()];
                 prog.eval_into(

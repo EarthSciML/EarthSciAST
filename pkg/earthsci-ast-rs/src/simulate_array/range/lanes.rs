@@ -281,6 +281,8 @@ pub struct LaneInputs {
     fits: u64,
     capacity: usize,
     forcing: Option<ForcingSet>,
+    /// Other immutable sets whose shared arrays match the current gather.
+    compatible: HashSet<u64>,
     bufs: GatherBufs,
     /// Scratch for rounding the gather's parameters.
     params: Vec<f64>,
@@ -556,6 +558,7 @@ impl LaneProgram {
             fits: self.inner.id,
             capacity: self.inner.capacity,
             forcing: None,
+            compatible: HashSet::new(),
             bufs: self.gather_bufs(),
             params: Vec::new(),
         }
@@ -581,6 +584,7 @@ impl LaneProgram {
         // Cleared until this gather succeeds: a failed gather leaves the
         // buffers half-written, and they must not evaluate.
         inputs.forcing = None;
+        inputs.compatible.clear();
         if p.len() != inner.n_params {
             return Err(shape("p", inner.n_params, p.len()));
         }
@@ -641,13 +645,18 @@ impl LaneProgram {
         let first = match &inputs.forcing {
             None => true,
             Some(ours) => {
-                if ours.epoch() != theirs.epoch() {
+                if ours.epoch() != theirs.epoch() && !inputs.compatible.contains(&theirs.epoch()) {
+                    let mut compared = false;
                     for &k in &inner.slot_of[PROG] {
                         let (a, b) = (&ours.bufs()[k as usize], &theirs.bufs()[k as usize]);
-                        let same = Arc::ptr_eq(a, b)
-                            || a.iter()
-                                .zip(b.iter())
-                                .all(|(x, y)| x.to_bits() == y.to_bits());
+                        if Arc::ptr_eq(a, b) {
+                            continue;
+                        }
+                        compared = true;
+                        let same = a
+                            .iter()
+                            .zip(b.iter())
+                            .all(|(x, y)| x.to_bits() == y.to_bits());
                         if !same {
                             return Err(RhsError::ForcingSignature {
                                 detail: format!(
@@ -657,6 +666,9 @@ impl LaneProgram {
                                 ),
                             });
                         }
+                    }
+                    if compared {
+                        inputs.compatible.insert(theirs.epoch());
                     }
                 }
                 false
@@ -2105,7 +2117,7 @@ impl Rewriter<'_> {
         self.frame.is_none()
             && read_mentions_lane(read)
             && !mentions(read, &mut |x| {
-                sc.is_loop(x) || x == "t" || x == LANE_T || self.no_hoist.contains(x)
+                sc.is_loop(x) || x == "t" || is_lane_value(x) || self.no_hoist.contains(x)
             })
     }
 
