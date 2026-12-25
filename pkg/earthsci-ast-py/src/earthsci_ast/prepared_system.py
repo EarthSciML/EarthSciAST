@@ -10,7 +10,7 @@ expression, so what it returns does not depend on how a compiler evaluates one.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -29,6 +29,7 @@ from .index_alignment import axis_sizes, promoted_axes
 from .numpy_interpreter import ragged_factor_scope
 from .precision import binary32_keys, effective_element_types, refuse_inexact_key, round_declared
 from .recurrence_group import stacked_element_types
+from .shared_expressions import SharedExpressions
 from .system_resolution import (
     _algebraically_defined_states,
     _align_named_operands,
@@ -132,6 +133,9 @@ class PreparedSystem:
     ic_time: float
     ic_inputs: dict[str, np.ndarray]
     ic_boundaries: dict[str, Sequence[str]]
+    #: Equal expressions of this system as one object, for a compiler that
+    #: remembers what it did by the identity of a node.
+    expressions: SharedExpressions = field(default_factory=SharedExpressions, repr=False)
 
     @property
     def narrow_states(self) -> np.ndarray:

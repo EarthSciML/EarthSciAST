@@ -153,6 +153,8 @@ class Lowering:
     def expression(self, e: Expr, scope: Scope) -> Lowered:
         """Lower ``e``, leaving a literal or an index form as it is."""
         if isinstance(e, ExprNode):
+            # An expression that is written out twice is lowered once.
+            e = self.prepared.expressions.of(e)
             key = (id(e), id(scope))
             if key not in self._lowered:
                 lowerer = LOWERERS.get(e.op)
