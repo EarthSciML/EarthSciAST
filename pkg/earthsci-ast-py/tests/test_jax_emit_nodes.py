@@ -393,7 +393,8 @@ def test_where_a_tile_and_where_lanes_are() -> None:
         },
         LaneTarget(("x", "y"), 3, "per_lane"),
     )
-    cells = np.array([[0, 1, 2], [7, 8, 9]], np.int32)
+    # Cells count from one, positions in a program from zero.
+    cells = np.array([[1, 2, 3], [8, 9, 10]], np.int32)
     found = lanes(nothing, nothing, np.array([0.1, 0.2, 0.3]), (), cells).value
     np.testing.assert_array_equal(found["o"], np.array([7, 8, 9]), strict=True)
     np.testing.assert_array_equal(found["t"], [0.1, 0.2, 0.3])

@@ -19,7 +19,7 @@ import numpy as np
 
 from ..array_program import ArrayProgram, LoweringOptions, WholeDomain, lower_system
 from ..array_program.nodes import ForcingSlot, ParameterSlot, StateBlock
-from ..compiler import CompilerRefusedRuleError, use_policy
+from ..compiler import use_policy
 from ..errors import SimulationError
 from ..esm_types import ExprNode
 from ..expr_walk import walk
@@ -35,13 +35,6 @@ if TYPE_CHECKING:
     from .problem_build import ArrayProblemBuild, CompiledPrograms
 
 ParamSlot = ParameterSlot
-
-
-def not_provided(entry_point: str) -> CompilerRefusedRuleError:
-    """The refusal of an entry point that the ``jax`` compiler does not have."""
-    return CompilerRefusedRuleError(
-        "jax", f"`{entry_point}`", "this compiler does not provide this entry point"
-    )
 
 
 @dataclass(frozen=True)
@@ -137,6 +130,12 @@ class Program:
 
         ``rest`` is what the fragment takes after ``forcing``.
         """
+        return self._run(u, aux, p, t, forcing, *rest)
+
+    def _run(
+        self, u: Any, aux: Any, p: Any, t: Any, forcing: ForcingSet, *rest: Any, cells: Any = None
+    ) -> np.ndarray:
+        """The compiled call. ``cells`` are those of lanes, for the message of a check."""
         # The 64-bit mode may have been turned off since the program was built.
         require_jax()
         arguments = (
@@ -145,7 +144,9 @@ class Program:
             self.checked_arguments(p, forcing),
         )
         time = np.asarray(t, dtype=np.float64)
-        value = self.source.compiled.run(self.program, *arguments, time, forcing.buffers, *rest)
+        value = self.source.compiled.run(
+            self.program, *arguments, time, forcing.buffers, *rest, cells=cells
+        )
         return np.asarray(value)
 
     def checked_arguments(self, p: Any, forcing: ForcingSet) -> np.ndarray:

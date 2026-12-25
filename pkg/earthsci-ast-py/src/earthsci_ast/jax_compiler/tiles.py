@@ -117,14 +117,14 @@ def _invalid(index_set: str, problem: str) -> RangeRestrictionError:
     )
 
 
-def _extent(prepared: PreparedSystem, index_set: str) -> int:
-    """The number of members of ``index_set``."""
+def extent_of(prepared: PreparedSystem, index_set: str, role: str = "is cut") -> int:
+    """The number of members of ``index_set``, which ``role`` says the use of."""
     sets = prepared.flat.index_sets
     if index_set not in sets:
-        raise _invalid(index_set, "is cut, and the model has none of that name")
+        raise _invalid(index_set, f"{role}, and the model has none of that name")
     shape = _resolve_index_set_shape([index_set], sets, prepared.derived_extents)
     if shape is None:
-        raise _invalid(index_set, "is cut, and has no fixed extent")
+        raise _invalid(index_set, f"{role}, and has no fixed extent")
     return int(shape[0])
 
 
@@ -132,7 +132,7 @@ def check_decomposition(op: RhsProgram, dec: Decomposition) -> None:
     """Raise ``range_box_invalid`` for index sets that cannot be cut this way."""
     prepared = op.source.prepared
     for index_set, period in dec.axes.items():
-        extent = _extent(prepared, index_set)
+        extent = extent_of(prepared, index_set)
         if period is not None and period != extent:
             raise _invalid(index_set, f"has the period {period} and {extent} cells")
     for faces, cells in dec.faces.items():
@@ -140,11 +140,11 @@ def check_decomposition(op: RhsProgram, dec: Decomposition) -> None:
             raise _invalid(faces, f"holds the faces of '{cells}', which is not cut")
         if faces in dec.axes:
             raise _invalid(faces, "is cut both as cells and as faces")
-        extent = _extent(prepared, cells)
-        if _extent(prepared, faces) != extent + 1:
+        extent = extent_of(prepared, cells)
+        if extent_of(prepared, faces) != extent + 1:
             raise _invalid(
                 faces,
-                f"has {_extent(prepared, faces)} members, where the {extent} cells of "
+                f"has {extent_of(prepared, faces)} members, where the {extent} cells of "
                 f"'{cells}' have {extent + 1} faces",
             )
 
@@ -188,7 +188,7 @@ def tile_cuts(
                 raise _invalid(index_set, f"is cut and has not {kind} range")
     cuts = []
     for index_set, period in dec.axes.items():
-        extent = _extent(op.source.prepared, index_set)
+        extent = extent_of(op.source.prepared, index_set)
         (first, last), (low, high) = owned[index_set], storage[index_set]
         if not 1 <= first <= last <= extent:
             raise _invalid(

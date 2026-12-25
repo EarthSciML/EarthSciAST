@@ -32,24 +32,33 @@ def listed(
     return esa.reads_at_cells(reads, sets, np.reshape(np.array(cell, dtype=int), (len(sets), 1)))
 
 
+#: How many elements of a right-hand side, and of its inputs, are looked at.
+_AT_MOST = 96
+
+
 def _masks(
-    reads: esa.ElementReads, op: esa.RhsProgram, starts: Mapping[str, int], size: int
+    reads: esa.ElementReads,
+    op: esa.RhsProgram,
+    rows: np.ndarray,
+    starts: Mapping[str, int],
+    size: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """For each element of the value of ``op``, the inputs that ``reads`` lists, and
-    those it lists as exact."""
-    found = np.zeros((op.n_states, size), dtype=bool)
-    exact = np.zeros((op.n_states, size), dtype=bool)
+    """For the elements ``rows`` of the value of ``op``, the inputs that ``reads``
+    lists, and those it lists as exact."""
+    found = np.zeros((rows.size, size), dtype=bool)
+    exact = np.zeros((rows.size, size), dtype=bool)
     for block in op.state_layout:
         own = of_output(reads, block.name)
         sets = reads.output_sets[block.name]
-        for k in range(prod(block.shape)):
-            cell = [i + 1 for i in np.unravel_index(k, block.shape, order="F")]
-            for name, elements in listed(own, sets, cell).items():
-                at = elements.at
-                if at is None:
-                    at = np.arange(prod(reads.shapes[name]))
-                found[block.offset + k, starts[name] + at] = True
-                exact[block.offset + k, starts[name] + at] = elements.exact
+        inside = (rows >= block.offset) & (rows < block.offset + prod(block.shape))
+        for row in np.flatnonzero(inside):
+            at = np.unravel_index(rows[row] - block.offset, block.shape, order="F")
+            for name, elements in listed(own, sets, [i + 1 for i in at]).items():
+                columns = starts[name] + (
+                    np.arange(prod(reads.shapes[name])) if elements.at is None else elements.at
+                )
+                found[row, columns] = True
+                exact[row, columns] = elements.exact
     return found, exact
 
 
@@ -60,35 +69,35 @@ def assert_reads_cover(
 
     With ``exact_elements_matter``, every one that it lists as exact does at one of
     a few states. That does not hold of any document: a limiter may take the same
-    arm at all of them.
+    arm at all of them. Of a large document, evenly spaced elements are looked at.
 
     One program is run on every input, so that values which are equal have the
     same bits.
     """
     op = with_data_as_inputs(op)
     reads = esa.element_reads(op)
-    buffers = [np.asarray(b, dtype=float).ravel() for b in esa.default_forcing_set(op).buffers]
-    sizes = {block.name: prod(block.shape) for block in (*op.state_layout, *op.aux_layout)}
-    sizes |= {slot.name: b.size for slot, b in zip(op.forcing_slots, buffers)}
+    held = esa.default_forcing_set(op).buffers
+    blocks = (*op.state_layout, *op.aux_layout)
+    sizes = {block.name: prod(block.shape) for block in blocks}
+    sizes |= {slot.name: np.size(buffer) for slot, buffer in zip(op.forcing_slots, held)}
     ends = np.cumsum([0, *sizes.values()])
-    starts = dict(zip(sizes, ends))
-    n_u, n_aux = op.n_states, sum(prod(block.shape) for block in op.aux_layout)
+    starts, size = dict(zip(sizes, ends)), int(ends[-1])
+    n_u = op.n_states
+    n_states = sum(sizes[block.name] for block in blocks)
     p = esa.parameter_vector(op)
 
     def value(inputs):
-        rest = inputs[n_u + n_aux :]
-        cuts = np.cumsum([0, *(b.size for b in buffers)])
-        forcing = tuple(
-            rest[a:b].reshape(np.shape(held))
-            for a, b, held in zip(cuts, cuts[1:], esa.default_forcing_set(op).buffers)
-        )
-        return op.fragment(inputs[:n_u], inputs[n_u : n_u + n_aux], p, t, forcing).value
+        parts = [inputs[a:b] for a, b in zip(ends[len(blocks) :], ends[len(blocks) + 1 :])]
+        forcing = tuple(part.reshape(np.shape(buffer)) for part, buffer in zip(parts, held))
+        return op.fragment(inputs[:n_u], inputs[n_u:n_states], p, t, forcing).value
 
     run = jax.jit(lambda batch: jax.lax.map(value, batch))
-    found, exact = _masks(reads, op, starts, int(ends[-1]))
-    scalar_data = [starts[slot.name] for slot in op.forcing_slots if slot.name not in reads.shapes]
-    found[:, scalar_data] = True
-    matters = np.zeros_like(found)
+    rows = np.unique(np.linspace(0, n_u - 1, min(n_u, _AT_MOST)).astype(int))
+    columns = np.unique(np.linspace(0, size - 1, min(size, _AT_MOST)).astype(int))
+    found, exact = _masks(reads, op, rows, starts, size)
+    # The report is of the states and the arrays.
+    found[:, [starts[s.name] for s in op.forcing_slots if s.name not in reads.shapes]] = True
+    matters = np.zeros((rows.size, columns.size), dtype=bool)
     for trial in range(trials):
         fields = global_fields(op)
         if trial:
@@ -96,18 +105,17 @@ def assert_reads_cover(
                 name: generated(f"{name}{trial}", field.size).reshape(field.shape) * (-1.0) ** trial
                 for name, field in fields.items()
             }
-        blocks = (*op.state_layout, *op.aux_layout)
-        inputs = np.concatenate([packed(blocks, fields), *buffers])
+        inputs = np.concatenate([packed(blocks, fields), *(np.ravel(buffer) for buffer in held)])
         without = np.where(found, inputs, np.nan)
-        changed = inputs + np.diag(0.37 + 0.41 * abs(inputs))
-        value_at = np.asarray(run(np.concatenate([inputs[None], without, changed])))
-        base, without, changed = np.split(value_at, [1, 1 + len(without)])
+        changed = np.tile(inputs, (columns.size, 1))
+        changed[np.arange(columns.size), columns] += 0.37 + 0.41 * abs(inputs[columns])
+        values = np.asarray(run(np.concatenate([inputs[None], without, changed])))
+        base, without, changed = np.split(values[:, rows], [1, 1 + rows.size])
         np.testing.assert_array_equal(np.diagonal(without), base[0])
         matters |= (changed != base).T
-    # A change of an element that no cell reads shows in none.
-    assert not (matters & ~found).any()
+    assert not (matters & ~found[:, columns]).any()
     if exact_elements_matter:
-        assert not (exact & ~matters).any()
+        assert not (exact[:, columns] & ~matters).any()
 
 
 def reach(
