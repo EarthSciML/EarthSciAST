@@ -3293,7 +3293,7 @@ Obligations, per binding:
    carry a written field at some construct MUST refuse it
    (`element_type_uncarried`), and one that does not evaluate binary32 at all
    MUST refuse the variable (`float32_unsupported`, §5.18.2), as Julia and
-   Python do. Mixing a mounted binary32 variable with a
+   Python's `native` and `interpreter` do. Mixing a mounted binary32 variable with a
    binary64 one of the mounting document, by an equation or by a coupling, is
    `mixed_element_type` (§5.18.2a).
 4. **Time integration.** A mounted leaf's binary32 state follows
@@ -3303,7 +3303,8 @@ Obligations, per binding:
 Gate: `tests/conformance/mount_element_type/` (README there). `expected.json`
 pins, per fixture, every written field and every load-time refusal (all five
 bindings), and the evaluated values at zero tolerance plus the build-time
-refusals (the bindings that evaluate per-variable precision — today Rust).
+refusals (the bindings that evaluate per-variable precision: Rust, and Python
+under `jax`).
 
 #### 5.18.3 Implementation note: the fast paths
 
@@ -3359,8 +3360,10 @@ builds and passes its test: a key and a non-key variable of another model
 share a bare name, and the non-key's unrepresentable values are not a key's
 (P8 matches a key by its fully scoped name).
 
-`bindings_required` is `["rust"]` today. Julia and Python refuse a build that
-needs binary32 evaluation (`float32_unsupported`, §5.18.2b point 3); Go and
+Rust runs the gate, and so does Python under `jax`
+(`pkg/earthsci-ast-py/tests/test_jax_precision.py`), the witnesses at zero
+tolerance too. Julia, and Python's other compilers, refuse a build
+that needs binary32 evaluation (`float32_unsupported`, §5.18.2b point 3); Go and
 TypeScript do not evaluate but carry and re-emit the field (§5.18.2b point 1).
 Status is tracked in `ESM_COMPLIANCE_VALIDATION_MATRIX.md` §Precision.
 
@@ -3379,8 +3382,14 @@ its trajectory with the existing binary64 reference.
 
 Rust uses a single scalar type for its built-in integrator. It refuses mixed
 state types and Float32 runs with distinct output, span, or provider-refresh
-times that coincide on its binary32 clock. Julia and Python currently
-refuse builds requiring Float32 dynamics with `float32_unsupported`.
+times that coincide on its binary32 clock.
+
+Python runs the document under `jax` with every method of its `solve`, and `x` is
+exactly 1 at each output. It rounds each binary32 state after every accepted
+step and keeps its clock, norms and linear algebra in binary64, so it takes a
+state vector of both types; `solution.precision` reports them. Julia, and Python's
+other compilers, refuse builds requiring Float32 dynamics with
+`float32_unsupported`.
 
 #### 5.18.6 Declared and unspecified precision
 
@@ -6096,7 +6105,7 @@ Every fixture declares exactly one `tolerance_class`. A value passes when
 | `algebraic` | 1e-13 | 1e-300 | `+ − × ÷`, stencils, gathers — arithmetic whose reassociation is the only freedom |
 | `transcendental` | 1e-12 | 1e-300 | `cos`, `sin`, `exp`, `log`, `sqrt`, `atan2`, `^` — a decade of slack for libm differences between a host libm and an XLA lowering |
 | `reduction` | 1e-11 | `atol_scaled · maxᵢ|wantᵢ|` | sums and other folds, whose error grows with the summation order the emitter chooses |
-| `float32` | 1e-5 | 1e-30 | reserved for precision-changing fixtures; unused while §5.38.4 excludes them |
+| `float32` | 1e-5 | 1e-30 | binary32 results compared with a binary64 reference; this tier has no such fixture while §5.38.4 excludes them |
 | `exact` | 0 | 0 | a fixture whose evaluation ORDER fixes every bit: a causal recurrence (§5.19.1) with no multiply, which an XLA-class backend may contract into a fused multiply-add, and no in-body reduction, which it may reassociate |
 
 A zero band (`rtol = atol = 0`, the `exact` class) is **bit identity** rather
@@ -6134,6 +6143,7 @@ What the floor allows, and what it does not:
   threads, returns the same bits.
 * A quotient whose exact value is a binary64 number comes out as that number, so
   a `floor`, a comparison, an integer conversion or a subscript of it is right.
+  The same holds in binary32 for a binary32 quotient.
 * A function with a jump (`floor`, `ceil`, `sign`, a comparison) of an INEXACT
   argument can differ from another compiler's by the whole jump. A fused
   multiply-add can move `floor(x * 0.7 + 0.3)` across an integer. That is not a
@@ -7705,8 +7715,13 @@ the contributions selected by #539 provenance, writing only that operator's
 variables — over a tile of a horizontal decomposition or over lanes, under
 `compiler = native`, and the result is BITWISE that binding's whole-domain
 evaluation of the same selected program (API_SPEC.md §5.8, "Range-restricted
-right-hand sides"; issue #540). Python exports the entry points and each raises
-`compiler_unavailable`; TypeScript and Go have no simulator.
+right-hand sides"; issue #540). Python does so under `compiler = jax`, a compiler
+that is never compared bit for bit (§5.38.2): there each comparison below with
+`G_k` holds at the class of the operations it does, `algebraic` or
+`transcendental`, relative to the largest magnitude of the variable. What the
+section says of reports, layouts, refusals and inputs is exact for it too. Python's
+other compilers raise `compiler_unavailable` from every entry point; TypeScript
+and Go have no simulator.
 
 **Fixtures.** `tests/conformance/range_restricted_rhs/`. `manifest.json`
 (generated by `scripts/gen-range-restricted-rhs-manifest.py`) lists every case:
@@ -7724,8 +7739,8 @@ by case kind, and names each binding's test file.
    rank storage box — each tile's storage is filled from the global state,
    periodic cells outside `1..N` from their wrapped index and dead halo cells
    with NaN; `du_S` is prefilled with NaN. Every owned row equals `G_k` bit for
-   bit, every element outside the owned rows is still NaN after the call, and
-   the inputs are unchanged. The owned rows of a tiling, scattered into one
+   bit, every element outside the owned rows is still NaN after the call (in
+   Python, which returns a new array, 0), and the inputs are unchanged. The owned rows of a tiling, scattered into one
    vector, cover every element of `G_k` exactly once and equal it bitwise.
 2. **Boundary regions.** The EarthSciDiscretizations 1-D and latlon3d PPM
    documents, copied unmodified: periodic by explicit wraps, inflow with halo
@@ -7738,7 +7753,12 @@ by case kind, and names each binding's test file.
    a periodic seam; a dead halo left out of storage is not an error.
 4. **Lanes (bitwise).** A random permutation of every cell (or column), a batch
    with duplicates, and padding past `n`: every lane `l <= n` equals `G_k` at
-   its cell bitwise, through both the plain and the pre-gathered call. Negative
+   its cell bitwise, through both the plain and the pre-gathered call (Python has
+   the plain call only, and marks the lanes in use with a mask). A batch at mixed
+   times over an observed of `t` that reads other cells is refused by a binding that
+   computes such an observed over the whole domain once per call, and otherwise
+   gives each lane its value at its own time; the manifest's
+   `whole_domain_time_fill` says which a binding does. Negative
    control: swapping two lanes' state inputs without swapping their cells MUST
    make the comparison fail.
 5. **Element reads.** `element_reads` gives, at every cell of every output of
@@ -7766,7 +7786,7 @@ variable and index set the case names.
 
 **The state.** A seeded generator, not stored values: element `k` (column-major
 over the declared shape) of state `v` is `0.5 + h(v, k)`, `h` a 32-bit integer
-hash of FNV-1a(`v`) and `k` given exactly in the manifest, so both bindings
+hash of FNV-1a(`v`) and `k` given exactly in the manifest, so all bindings
 build the same state without a libm dependence. Parameters keep their defaults
 and `t = 0`.
 
@@ -7776,10 +7796,13 @@ golden. Cross-binding agreement of the whole-domain right-hand sides is the
 §5.9.1 RHS band (`rtol 1e-9`, `atol 1e-11`) and is not re-tested here.
 
 **Gate.** Each binding's test file runs every case and fails on any case kind it
-does not recognize. It runs in that binding's ordinary test suite.
+does not recognize. It runs in that binding's ordinary test suite. For Python
+`scripts/run-program-surface-conformance.py`, which
+`scripts/test-conformance.sh --jax-only` runs, fails unless every case of
+the manifest passed under `jax`.
 
 **Out of scope.** Windowed forcing and a forcing reach report (#541's
-`ForcingSet`), XLA tile and lane programs (#544), MPI and halo exchange (the
+`ForcingSet`), tile and lane programs of the `xla` compiler (#544), MPI and halo exchange (the
 caller's), and run-time tile boxes.
 
 
@@ -7789,9 +7812,9 @@ caller's), and run-time tile boxes.
 program that is built once, immutable and shared across threads, evaluated with
 one caller-owned workspace per concurrent caller and an immutable forcing set
 stamped with a process-unique epoch, under `compiler = native` (API_SPEC.md
-§5.8, "The public right-hand side"; issue #541). Python exports `rhs_program`,
-`forcing_set` and `default_forcing_set`, and each raises `compiler_unavailable`;
-TypeScript and Go have no simulator.
+§5.8, "The public right-hand side"; issue #541). Python does under
+`compiler = jax`, whose programs are pure functions without a workspace; its other
+compilers raise `compiler_unavailable`. TypeScript and Go have no simulator.
 
 **Fixtures.** `tests/conformance/public_rhs_program/`. `manifest.json`
 (generated by `scripts/gen-public-rhs-program-manifest.py`) lists every case:
@@ -7813,24 +7836,27 @@ follows and names each binding's test file.
    binding's existing single-threaded evaluation bitwise (Rust: the solve's
    taped right-hand side through a fresh `EsmProblem::debug_solve_rhs` handle
    whose forcing holds the set's data; Julia `f!` of a Problem built with
-   `param_arrays` holding the set's data).
+   `param_arrays` holding the set's data). Python compares with a Problem of the
+   `native` compiler that holds the set's data, at the `algebraic` class of §5.38.2.
 3. **Concurrency.** 16 threads (Julia: 16 tasks spawned with `Threads.@spawn`)
-   × 1,000 calls, each thread with its own workspace, over seeded `(u, p, t,
+   × 1,000 calls, each thread with its own workspace (Python: none), over seeded `(u, p, t,
    forcing)` tasks with a seeded per-thread pick, equal the serial results
    bitwise. Rust adds a ThreadSanitizer run of the same test in a nightly CI leg
    when the repository has a nightly-toolchain workflow; otherwise the test's
    documentation says how to run it under ThreadSanitizer by hand.
 4. **History independence.** A workspace that has evaluated every other task, in
-   a seeded order, gives task 1 the same bits as a fresh workspace.
+   a seeded order, gives task 1 the same bits as a fresh workspace. In Python
+   the program itself gives the bits of its first call.
 5. **Stale forcing.** Replacing one buffer and calling again with the same `p`
    changes the result, and the new result equals the reference for the new set.
    Negative control: the same sequence on the binding's old path (Rust: one
    `debug_solve_rhs` handle, forcing overwritten in place through
    `forcing_handle()`; Julia: `f!` with `forcing_buffers(prob)` overwritten in
-   place) reproduces the stale result bitwise, proving the test can fail. The manifest's `stale_control` says on which cases each binding runs
+   place) reproduces the stale result bitwise, proving the test can fail. Python has
+   no such path, and checks that the replacement compiles nothing. The manifest's `stale_control` says on which cases each binding runs
    the control.
 6. **Faults.** A state that faults returns `RhsError::Fault` (Rust) or throws
-   `TreeWalkError` (Julia) with the fault's code. The faulted workspace's next
+   `TreeWalkError` (Julia) or `SimulationError` (Python) with the fault's code. The faulted workspace's next
    call succeeds and equals a fresh workspace's result. While one thread faults
    on every call, every other thread's calls succeed and equal the serial
    results bitwise.
@@ -7843,10 +7869,13 @@ follows and names each binding's test file.
    `parameter_vector`, `n_states`, `state_layout`, `ForcingSet`, `ForcingSlot`,
    `ParamSlot`, `StateBlock`; Rust `ForcingSet`, `ForcingSlot`, `SlotKind`,
    `ParamSlot`, `StateBlock`, `RhsError`; Python `forcing_set`,
-   `default_forcing_set`), and each binding's surface test checks both
+   `default_forcing_set`, `replace_forcing`, `forcing_epoch`,
+   `parameter_vector`, `ForcingSet`, `ForcingSlot`, `ParamSlot`, `StateBlock`,
+   `RhsProgram`), and each binding's surface test checks both
    directions.
 
-Beside these, each binding tests what no document pins:
+Beside these, each binding tests what no document pins (Python what applies to
+programs without workspaces and lane buffers):
 
 - **Workspace identity.** A workspace used with a clone of its program, or after
   the program handle has moved, works; one used with a different program (a
@@ -7874,13 +7903,16 @@ Beside these, each binding tests what no document pins:
 existing evaluation, or the program's own serial results. Cross-binding
 agreement of the right-hand side is the §5.9.1 RHS band and is not re-tested
 here. The draws are seeded from the 32-bit hash of the range-restricted suite,
-so the inputs need no libm and both bindings build the same ones.
+so the inputs need no libm and all bindings build the same ones.
 
 **Gate.** Each binding's test file runs every case and fails on a case kind it
-does not recognize. It runs in that binding's ordinary test suite.
+does not recognize. It runs in that binding's ordinary test suite. For Python
+`scripts/run-program-surface-conformance.py`, which
+`scripts/test-conformance.sh --jax-only` runs, fails unless every case of
+the manifest passed under `jax`.
 
 **Out of scope.** Observed outputs read from a workspace (#543), `Float32`
-state and precision semantics (#542), XLA programs (#544), internal parallelism
+state and precision semantics (#542), programs of the `xla` compiler (#544), internal parallelism
 of one evaluation, and windowed forcing. The opt-in threaded workspaces in
 Julia and Rust (API_SPEC.md §5.8, item 8) are covered by binding-specific
 tests.
@@ -7983,9 +8015,14 @@ in its last bit.
 **Adapters.** Rust — `pkg/earthsci-ast-rs/tests/initial_state_conformance.rs`,
 which also checks each case against a zero-length solve bit for bit, and that a
 static Problem has no initial state and that a Float32 Problem returns rounded
-initial values. `bindings_required` is `["rust"]`: Julia
-holds the state in the `prob.u0` field and Python only as `init(prob).u`, and
-neither exports `initial_state` yet (`bindings_pending` in the manifest says so).
+initial values. Python —
+`pkg/earthsci-ast-py/tests/test_initial_state_conformance.py`, under `jax`, with
+the same checks; its other compilers hold the state only as `init(prob).u` and
+raise `compiler_unavailable`. `scripts/run-program-surface-conformance.py`, which
+`scripts/test-conformance.sh --jax-only` runs, fails unless every case
+of the manifest passed. Julia
+holds the state in the `prob.u0` field and does not export `initial_state` yet
+(`bindings_pending` in the manifest says so).
 Go and TypeScript do not simulate.
 
 ### 5.54 Mount-Edge Data-Source Location Binding (`url_substitutions`) (normative)
@@ -8070,15 +8107,20 @@ parameter, each with a scalar default) with each case's providers, whose fields
 are dyadic rationals so the right-hand side is exact. Each case pins the
 program's forcing slots, its default forcing set (column-major), the program's
 right-hand side at the default state with that set, and the Problem's own
-right-hand side at its initial state, all bitwise. `no_providers` is the
+right-hand side at its initial state, all bitwise under `native`. Under `jax` the
+slots and the forcing set are bitwise and the right-hand sides are held to the
+`algebraic` class of §5.38.2. `no_providers` is the
 control; the const and discrete providers are each keyed both ways (full and
 bare names), and `exact_key_shadows_bare_key` passes both spellings at once;
 the discrete cases deliver `base + slope * t`, so they also pin
 the time each is sampled at (`tspan[0]`, or an explicit `sample_time`).
 
 **Adapters.** Julia `pkg/EarthSciAST.jl/test/conformance_provider_forcing_test.jl`
-and Rust `pkg/earthsci-ast-rs/tests/provider_forcing_conformance.rs`. Python's
-`rhs_program` raises `compiler_unavailable`; Go and TypeScript do not simulate.
+and Rust `pkg/earthsci-ast-rs/tests/provider_forcing_conformance.rs`, under
+`native`, and Python `pkg/earthsci-ast-py/tests/test_provider_forcing_program.py`,
+under `jax` and gated by `scripts/run-program-surface-conformance.py`. Python's
+other compilers read the providers and have no `rhs_program`. Go and TypeScript do
+not simulate.
 
 ### 5.56 An `ic` Right-Hand Side Is Evaluated at the Start of the Run (normative)
 
@@ -8140,7 +8182,7 @@ sections:
    runs it).
 2. **Per-class strip** — each §5.39 event and implicit-equation document
    builds with its own class stripped and still refuses with each other class
-   alone; the Wiener-noise documents refuse under all four; `D(a + b) ~ 3`
+   alone; the Wiener-noise documents refuse under all four together; `D(a + b) ~ 3`
    refuses under `algebraic`; a `crossing` parameter update refuses under
    `parameter_updates` alone and builds with `continuous_events` added; event
    edges that arrive through a `coupling_import` refuse unless their class is
@@ -8162,15 +8204,16 @@ sections:
 5. **Remaining right-hand side** — for each event document, the `rhs` kernel
    with empty `z` equals, bitwise, the right-hand side of the same document with
    its events deleted (the transform is applied at run time; no derived
-   document is committed), at the probes the manifest lists.
+   document is committed), at the probes the manifest lists. Under `jax`, at the
+   `algebraic` class of §5.38.2.
 6. **Kernel probes** — fixed `(u, z, p, t, dt)` and an analytic anchor per
    output, gated with the §5.38.2 tolerance classes: a 1-D shallow-shelf-shaped
    residual with the velocity algebraic, at the exact discrete profile (where it
    vanishes) and away from it; a geometry-source step map at two `dt` values of
    one kernel; an ignition-time map reading `t` and `dt`; a per-cell CFL limit
    and its scalar minimum; a discrete condition and its simultaneous affect
-   with `Pre`; and the stripped right-hand side reading `z`. Each binding also
-   compiles every kernel under `interpreter` and gates it against `native`
+   with `Pre`; and the stripped right-hand side reading `z`. Julia and Rust also
+   compile every kernel under `interpreter` and gate it against `native`
    with the same tolerances.
 7. **Refusals** — `affect_reads_post_value` (an affect reading, bare, a
    variable its event assigns, spelled locally or through a subsystem) and
@@ -8181,8 +8224,9 @@ sections:
 
 **Adapters.** Julia `pkg/EarthSciAST.jl/test/strip_and_expose_conformance_test.jl`,
 Rust `pkg/earthsci-ast-rs/tests/strip_and_expose_conformance.rs`, Python
-`pkg/earthsci-ast-py/tests/test_strip_and_expose_conformance.py` (sections 1–4
-and 7's refusal of `compile_kernels` with `compiler_unavailable`). Go and
+`pkg/earthsci-ast-py/tests/test_strip_and_expose_conformance.py` (every section
+under `jax`, gated by `scripts/run-program-surface-conformance.py`; under `native`
+sections 1–4 and the refusal of `compile_kernels` with `compiler_unavailable`). Go and
 TypeScript do not simulate and register the three codes only.
 
 ### 5.58 Document Source Formats: the Golden Set (normative)

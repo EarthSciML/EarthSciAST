@@ -771,13 +771,13 @@ observed_field(prob, name) -> Array
 compiler(prob) -> <vocabulary value>
 compiler_report(prob) -> per-rule tier record
 EnsembleProblem(prob, rewrite) -> EnsembleProblem
-rhs_program(prob) -> program                     # Julia, Rust; see below
+rhs_program(prob) -> program                     # see below
 select(prog, writes, terms) -> program
 halo(op, dec) -> (variable, index set) => (lo, hi)
 restrict(op, dec, owned, storage) -> tile        # Rust: RhsProgram::tile
 lanes(op, kind, ...) -> lane program
-esm_problem(..., strip) / stripped(prob)         # Julia, Rust, Python; see below
-compile_kernels(prob, specs) -> kernel set       # Julia, Rust
+esm_problem(..., strip) / stripped(prob)         # see below
+compile_kernels(prob, specs) -> kernel set
 ```
 
 A `Solution` carries `retcode` (SciML `ReturnCode`) and is read **by flattened
@@ -886,12 +886,14 @@ the three codes, as every registry lists the whole vocabulary.
 #### The initial state: `initial_state`
 
 ```
-initial_state(prob) -> u0                      # Rust only; extension tier
+initial_state(prob) -> u0                      # Rust, Python (`jax`)
 ```
 
 The state a Problem integrates from at `tspan[0]`, one value per state element,
 aligned with the Problem's state names (Rust: `prob.state_variable_names()`, the
-flattened element names a `Solution`'s state rows carry). It is built exactly as
+flattened element names a `Solution`'s state rows carry; Python: the order of a
+`Solution`'s rows, which `RhsProgram.from_problem_state` puts into a program's
+layout). It is built exactly as
 a solve builds it, without integrating: per element, the first of the Problem's
 `u0` entry (then a run-time override) for an ODE state, an initialization
 equation — an explicit `ic` equation or field initial condition, or the solve
@@ -906,20 +908,21 @@ scope (§6.6.5). So it depends on neither `tspan` nor any solver option, and a
 field `ic` reads the forcing as construction bound it, without the
 discrete-cadence fields a solve refreshes, so it gives the same state before and
 after a solve. A Problem with no dynamic backend has no initial state. Nothing to
-integrate is `NotDynamic`. An element with no initial value produces
-`InvalidInitialCondition`. Float32 state values are returned rounded to their
+integrate is `NotDynamic` in Rust and a `SimulationError` in Python. An element
+with no initial value is `InvalidInitialCondition` in Rust; in Python the Problem
+is refused at construction. Float32 state values are returned rounded to their
 declared precision. A Rust
 `RhsProgram`'s `default_state()` is the declared defaults alone.
 
 The SciML name `u0` already means the CALLER's override bindings in Python
 (`prob.u0`, a dict) and Rust (`EsmProblem::u0()`), so the built state takes a
 name of its own. Julia holds it in the `prob.u0` field (a vector indexed through
-`prob.var_map`), an extension seam rather than an exported accessor. Python has
-no accessor: the built state is reachable only as `init(prob).u` before the
-first step. The shared cases in `tests/conformance/initial_state/`
-(CONFORMANCE_SPEC §5.53) are keyed by element name, so a second binding that
-adds `initial_state` runs them as they stand; the name becomes `stable` once it
-does.
+`prob.var_map`), an extension seam rather than an exported accessor. Python's
+`initial_state` needs `compiler="jax"`; under another compiler it raises
+`compiler_unavailable`, and the built state is `init(prob).u` before the first
+step. The shared cases in `tests/conformance/initial_state/`
+(CONFORMANCE_SPEC §5.53) are keyed by element name, so a binding that adds
+`initial_state` runs them as they stand.
 
 Rust also exports the extension-tier `initial_state_with_snapshot(prob, snapshot)`
 for replay. The snapshot maps flattened state block names to complete blocks
@@ -1177,7 +1180,7 @@ check.
 | registry | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `&[PassInfo]` |
 | check | `pass_switches(passes)` → `Dict{String, Bool}` | `pass_switches(passes)` → `dict[str, bool]` | `PassSwitches::parse(text)`, `PassSwitches::with(name, on)` → `Result` |
 | report | `compiler_report(prob).passes` → `PassRecord`s | `prob.compiler_report.passes` → `PassRecord`s | `prob.compiler_report().passes()` → `&[PassRecord]` |
-| report of a program built from the Problem | `pass_records(x)` → `PassRecord`s, `x` an `RhsProgram`, `TileProgram`, `LaneProgram` or `CellProgram` (or the Problem) | none (Python builds no program: its program calls answer `compiler_unavailable`, "Range-restricted right-hand sides: selection, tiles and lanes" below) | `passes()` → `&[PassRecord]` on `RhsProgram`, `TileProgram`, `LaneProgram`, `CellProgram` and `Kernel`; shown by their `Debug` |
+| report of a program built from the Problem | `pass_records(x)` → `PassRecord`s, `x` an `RhsProgram`, `TileProgram`, `LaneProgram` or `CellProgram` (or the Problem) | none of its own; the Problem's report holds for every program built from it | `passes()` → `&[PassRecord]` on `RhsProgram`, `TileProgram`, `LaneProgram`, `CellProgram` and `Kernel`; shown by their `Debug` |
 | backend passes | native compiler (`:native`; the out-of-place form `:xla` lowers for the passes listed for it) | none | tape executor (`tape`) and XLA emitter (`xla`) |
 
 A `PassInfo` carries `name`, `level` (`document` or `backend`), `backends` (the
@@ -1384,17 +1387,19 @@ survives composition, which is the spelling composition produces anyway.
 
 #### The public right-hand side: programs, workspaces and forcing sets
 
-**Status.** Julia and Rust, under `compiler = native` (issue #541, RFC U4).
-Python exports `rhs_program`, `forcing_set` and `default_forcing_set`, and each
-raises `compiler_unavailable`. TypeScript and Go have no simulator and export
-none of it. No schema or format change. `CONFORMANCE_SPEC.md` §5.51 is the gate;
+**Status.** Julia and Rust, under `compiler = native`, and Python, under
+`compiler = jax` (issue #541, RFC U4). Under any other compiler Python's entry
+points raise `compiler_unavailable`, naming the call. TypeScript and Go have no
+simulator and export none of it. No schema or format change. `CONFORMANCE_SPEC.md` §5.51 is the gate;
 its fixtures are `tests/conformance/public_rhs_program/`.
 
 A Problem's right-hand side is a **program**: built once, immutable, and shared
 by every thread that evaluates it. Everything an evaluation mutates lives in a
 **workspace** the caller owns, one per concurrent caller. Forcing is not state
 of the program: it is an argument, an immutable **forcing set** stamped with an
-epoch no other set carries. The tile and lane programs of "Range-restricted
+epoch no other set carries. A Python program has no workspace, since a compiled
+JAX function mutates nothing; its counterpart is the **fragment** ("Fragments of
+the `jax` compiler" below). The tile and lane programs of "Range-restricted
 right-hand sides" below are programs in the same sense and follow every rule
 here except where that section says otherwise.
 
@@ -1402,22 +1407,23 @@ here except where that section says otherwise.
 
 | Canonical | Julia | Rust | Python |
 |---|---|---|---|
-| `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
+| `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | `rhs_program(prob) -> RhsProgram` |
 | program under another compiler | — | `rhs_program_compiled(&prob, Compiler) -> Result<RhsProgram, SimulateError>` (Rust only; see "Compilers") | — |
 | workspace | `rhs_workspace(x)` | `new_workspace(&self) -> RhsWorkspace` on `RhsProgram`, `TileProgram`, `LaneProgram` | — |
 | threaded workspace | `rhs_workspace(x, threads::Integer)` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
-| states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | — |
-| parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | — |
-| forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | — |
-| forcing set | `forcing_set(x, bufs) -> ForcingSet` | `ForcingSet::new(&RhsProgram, Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError>` | raises `compiler_unavailable` |
-| default forcing | `default_forcing_set(x) -> ForcingSet` | `RhsProgram::default_forcing(&self) -> ForcingSet` | raises `compiler_unavailable` |
-| from a provider sample | `forcing_from_sample(sample, slot::ForcingSlot) -> Vector{Float64}`, `forcing_from_sample(sample, name; shape = nothing) -> Array{Float64}` | `forcing_from_sample(&ArrayD<f64>, &ForcingSlot) -> Result<Arc<[f64]>, ProviderError>` | — |
-| refresh | `replace_forcing(fs, slot, buf) -> ForcingSet` | `ForcingSet::replace(&self, slot: usize, Arc<[f64]>) -> Result<ForcingSet, RhsError>` | — |
-| epoch | `forcing_epoch(fs) -> UInt64` | `ForcingSet::epoch(&self) -> u64` | — |
-| evaluate | `rhs!(du, x, ws, u, aux, p, t, fs) -> du` | `eval_into(&self, u, aux, p, t, forcing: &ForcingSet, du, ws) -> Result<(), RhsError>` on `RhsProgram` and `TileProgram` | — |
-| evaluate lanes | `rhs!(du, lanes, ws, u, aux, p, t, fs, cells, n)` | `LaneProgram::eval_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, n, du, ws) -> Result<(), RhsError>` | — |
+| states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | `prog.n_states`, `prog.state_layout`, `prog.from_problem_state(y)` |
+| parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | `prog.parameters`, `parameter_vector(prog, overrides=None) -> ndarray` |
+| forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | `prog.forcing_slots` |
+| forcing set | `forcing_set(x, bufs) -> ForcingSet` | `ForcingSet::new(&RhsProgram, Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError>` | `forcing_set(prog, bufs) -> ForcingSet` |
+| default forcing | `default_forcing_set(x) -> ForcingSet` | `RhsProgram::default_forcing(&self) -> ForcingSet` | `default_forcing_set(prog) -> ForcingSet` |
+| from a provider sample | `forcing_from_sample(sample, slot::ForcingSlot) -> Vector{Float64}`, `forcing_from_sample(sample, name; shape = nothing) -> Array{Float64}` | `forcing_from_sample(&ArrayD<f64>, &ForcingSlot) -> Result<Arc<[f64]>, ProviderError>` | `forcing_from_sample(sample, slot) -> ndarray` |
+| refresh | `replace_forcing(fs, slot, buf) -> ForcingSet` | `ForcingSet::replace(&self, slot: usize, Arc<[f64]>) -> Result<ForcingSet, RhsError>` | `replace_forcing(fs, slot, buf) -> ForcingSet` |
+| epoch | `forcing_epoch(fs) -> UInt64` | `ForcingSet::epoch(&self) -> u64` | `forcing_epoch(fs) -> int` |
+| evaluate | `rhs!(du, x, ws, u, aux, p, t, fs) -> du` | `eval_into(&self, u, aux, p, t, forcing: &ForcingSet, du, ws) -> Result<(), RhsError>` on `RhsProgram` and `TileProgram` | `prog(u, aux, p, t, fs) -> du`; a `TileProgram` also takes `origin=None` |
+| evaluate lanes | `rhs!(du, lanes, ws, u, aux, p, t, fs, cells, n)` | `LaneProgram::eval_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, n, du, ws) -> Result<(), RhsError>` | `lanes(u, aux, p, t, fs, cells, active=None) -> du` |
 | pre-gathered lanes | `gather_lane_inputs!(li, lanes, p, t, fs, cells, n)`, then `rhs!(du, lanes, ws, u, aux, p, t, li, cells, n)` | `LaneProgram::gather_lane_inputs(&self, &mut LaneInputs, p, t, forcing: &ForcingSet, cells, n) -> Result<(), RhsError>`, then `eval_gathered_into(&self, u, aux, &LaneInputs, p, t, cells, n, du, ws) -> Result<(), RhsError>` | — |
-| array parameters | `esm_problem(…; runtime_array_parameters = false)`: `true`, `false`, or a collection of names | `ProblemOptions::runtime_array_parameters: RuntimeArrayParameters` (`None`, the default; `All`; `Named(BTreeSet<String>)`; `From<bool>`) | — |
+| array parameters | `esm_problem(…; runtime_array_parameters = false)`: `true`, `false`, or a collection of names | `ProblemOptions::runtime_array_parameters: RuntimeArrayParameters` (`None`, the default; `All`; `Named(BTreeSet<String>)`; `From<bool>`) | `esm_problem(…, runtime_array_parameters=False)`: `True`, `False`, or a collection of names |
+| as a function of arrays | — | `RhsProgram::xla_fragment` (Rust only; see "XLA emission fragments") | `prog.fragment`, `prog.fragment_with(fold=…)` on every program and kernel |
 
 The entry point is the free function `rhs_program(prob)`: the Problem stays
 between the document and the program, so construction (§2.5.2 of
@@ -1486,6 +1492,16 @@ precision on the calling thread for the duration of the evaluation.
 (`name::String`, `offset::Int` 1-based, `shape::Vector{Int}`) are exported.
 `parameters` is the existing export, with a method on programs.
 
+**Python types.** `RhsProgram`, `TileProgram`, `LaneProgram`, `CellProgram` and
+`Kernel` are the programs. `ForcingSet`, `ForcingSlot` (`name`, `kind`,
+`"forcing"` or `"array_parameter"`, `shape`, `element_type`, `exact`),
+`ParamSlot` (`name`, `default`, `element_type`) and `StateBlock` (`name`,
+`shape`, `offset` 0-based, `strides`, `element_type`) are frozen records.
+`exact` marks a binary32 slot whose values reach a key, which refuses a value
+binary32 cannot hold (esm-spec §11.3.3). `state_type`, `aux_type` and
+`parameter_type` of a program give the element type of each vector: binary32
+when every entry of it is, else binary64.
+
 ##### Thread safety (normative)
 
 - **Rust.** `RhsProgram`, `TileProgram`, `LaneProgram` and `ForcingSet` are
@@ -1500,7 +1516,9 @@ precision on the calling thread for the duration of the evaluation.
   are built. `rhs!` is reentrant across distinct workspaces: any number of tasks
   may evaluate one program at once, each with its own workspace, threaded
   (item 8 of the semantics below) or not.
-- **Both.** A workspace serves one call at a time. Sharing one between
+- **Python.** A program, a forcing set and a layout are never mutated after they
+  are built, and any number of threads may call one program at once.
+- **Julia and Rust.** A workspace serves one call at a time. Sharing one between
   concurrent calls is a caller error (Rust prevents it with `&mut`).
 
 ##### Semantics of an evaluation (normative)
@@ -1508,24 +1526,30 @@ precision on the calling thread for the duration of the evaluation.
 1. **Purity.** The output is a function of the program, `u`, `aux`, `p`, `t` and
    the forcing set's contents, and of nothing else. It is bitwise identical
    across threads, across workspaces, whatever a workspace evaluated before, and
-   under any interleaving of concurrent calls.
+   under any interleaving of concurrent calls. In Python this holds for one
+   program on one device and thread count, called from the host; a fragment
+   inside a caller's own compiled function is compiled with it and agrees at the
+   tolerances of `CONFORMANCE_SPEC.md` §5.38.2.
 2. **Reference.** On the same inputs a program equals the binding's existing
-   single-threaded evaluation bitwise: in Rust, the solve's taped right-hand
+   single-threaded evaluation. In Python the reference is the `native` Problem
+   that holds the same data, at the tolerances of `CONFORMANCE_SPEC.md` §5.38.2.
+   In Julia and Rust the two are equal bitwise: in Rust, the solve's taped right-hand
    side (the hidden `EsmProblem::debug_solve_rhs` handle) with its forcing
    buffer holding the same data; in Julia, the Problem's `f!` with its forcing buffers holding the same
    data. Same kernels, same order.
 3. **Output.** A whole-domain program zeroes `du` and then writes it; a state
    with no `D(·)` equation comes back `0`. A tile writes only its owned rows and
    a lane program only lanes `1..n`, leaving every other element untouched
-   ("Range-restricted right-hand sides").
-4. **Workspace.** A workspace belongs to the program that made it and to every
+   ("Range-restricted right-hand sides"). A Python program returns a new `du`,
+   in which every such element is `0`.
+4. **Workspace (Julia and Rust).** A workspace belongs to the program that made it and to every
    clone of that program. Passing it to another program — including a program
    `select`ed, tiled or laned from this one — is `RhsError::ForeignProgram {
    what: "workspace" }` in Rust and an `ArgumentError` in Julia, never undefined
    behaviour. The check is on a stable identity of the shared program, not on
    the address of the handle, so moving or cloning the handle keeps a workspace
    valid.
-5. **Section caching.** The compiled program keeps its constant, segment and
+5. **Section caching (Julia and Rust).** The compiled program keeps its constant, segment and
    continuous sections, and each workspace keys them on its own inputs:
    - the constant section re-runs when the bitwise hash of `p` differs from the
      one the workspace last primed;
@@ -1535,7 +1559,7 @@ precision on the calling thread for the duration of the evaluation.
      program is built with every forcing slot in its discrete set), so no
      forcing value is ever cached past a change of set.
    A fresh workspace primes both on its first call.
-6. **No allocation.** After warm-up, a call allocates nothing, including a
+6. **No allocation (Julia and Rust).** After warm-up, a call allocates nothing, including a
    call that re-runs the constant or segment section because `p` or the forcing
    set changed (Rust: the counting-allocator test; Julia ≥ 1.12: `@allocated`
    is zero). Julia's lane and cell gathers have an exception for non-affine subscripts
@@ -1554,10 +1578,13 @@ precision on the calling thread for the duration of the evaluation.
    `"aux"`, `"p"`, `"du"`); a forcing set built for another forcing signature
    is `RhsError::ForcingSignature`, and a workspace from another program
    `RhsError::ForeignProgram`. Julia throws `DimensionMismatch` for a length
-   and `ArgumentError` for a set or workspace that does not belong.
+   and `ArgumentError` for a set or workspace that does not belong. A Python
+   call raises `SimulationError`, with the fault's `code` for a fault; a fragment
+   raises nothing and returns the record of its checks.
 8. **No internal threads.** By default, an evaluation never spawns threads,
    joins threads, or runs on a global pool. In Julia this applies to `rhs!`
-   (the Problem's own `f!`, used by `solve`, may use Polyester chunking).
+   (the Problem's own `f!`, used by `solve`, may use Polyester chunking). In
+   Python the JAX runtime owns the threads.
    Julia and Rust offer the opt-in workspaces below.
 
    **Julia's threaded workspace.** A caller MAY opt a whole-domain or tile
@@ -1603,7 +1630,8 @@ precision on the calling thread for the duration of the evaluation.
      lane program, evaluates serially on any workspace.
 9. **Precision is the program's.** An evaluation arms the program's precision
    itself; no result depends on a thread's ambient precision. The state is
-   `f64` (Julia `Float64`) only; a generic state scalar is #542's (RFC U5).
+   `f64` (Julia `Float64`), and also `f32` in Rust and Python for a document
+   whose states are binary32 ("Declared precision and external RHS evaluation").
 
 ##### States and parameters (normative)
 
@@ -1612,8 +1640,8 @@ precision on the calling thread for the duration of the evaluation.
   "Selection" below.
 - `state_layout(prog)` lists the `u` blocks in flat-layout order (0-d states by
   sorted name, then arrays by sorted name): the flattened name, the offset of
-  its first element (0-based in Rust, 1-based in Julia), and its declared shape
-  (empty for a 0-d state). Each block is column-major, first index fastest. It
+  its first element (0-based in Rust and Python, 1-based in Julia), and its
+  declared shape (empty for a 0-d state). Each block is column-major, first index fastest. It
   is derived from `tile_layout(prog)` / `RhsProgram::layout()` and agrees with
   it by construction.
 - **The parameter vector.** `p` is a dense `f64` vector of length
@@ -1650,8 +1678,9 @@ precision on the calling thread for the duration of the evaluation.
   `prod(shape)` (1 for a 0-d slot), **column-major** (first index fastest), the
   same convention as the state. Rust takes `Arc<[f64]>`; Julia takes any
   `AbstractVector{Float64}` (or array) of that length and reads it in linear
-  order. A set does not copy its buffers and its holders must not mutate them:
-  Rust enforces it, and in Julia mutating a buffer after building a set is
+  order; Python takes a flat array and puts it on the device. A set does not copy its buffers and its holders must not mutate them:
+  Rust and Python (whose set holds immutable device arrays) enforce it, and in
+  Julia mutating a buffer after building a set is
   undefined behaviour (the epoch would not change). Any transpose into the
   compiled kernels' layout happens in the load, never per call.
 - **From a provider sample.** `forcing_from_sample(sample, slot)` is the
@@ -1665,12 +1694,13 @@ precision on the calling thread for the duration of the evaluation.
   by flattened parameter name and the slot's entry is taken (a bare array or
   number is a single-variable sample, the field itself; a missing entry is a
   `RefreshError`); a Rust `DataProvider` feeds the one parameter its key
-  names, so its sample is that field's array.
+  names, so its sample is that field's array, and Python's method takes the
+  field's array.
   That field's dimensions, in the order the provider delivered them (a
   source's file order, the record dimension first when two records are
   delivered), must be the slot's shape, axis by axis, and a 0-d slot takes one
   value; anything else is an error (Julia `DimensionMismatch`; Rust
-  `ProviderError`). `esm_problem` refuses such a sample the same way, checking
+  `ProviderError`; Python `SimulationError`). `esm_problem` refuses such a sample the same way, checking
   it against the parameter's declared shape wherever that shape resolves
   before the build (a shape naming a derived index set is not checked there),
   and a refresh is checked against the buffer it rewrites. The buffer is the
@@ -1682,8 +1712,7 @@ precision on the calling thread for the duration of the evaluation.
   is not a function of a whole sample. Julia's name method, without `shape`,
   is the array `esm_problem` binds for a provider (the delivered dimensions, a
   fresh copy); the slot method checks the shape and returns that array's
-  linear view. In Rust a discrete provider is first sampled when a solve
-  starts, so `default_forcing` holds provider data for const providers only.
+  linear view.
 - **The records a sample holds.** `provider_sample_times(p, t)` (Julia) and
   `DataProvider::sample_times(&self, t) -> Result<Vec<f64>, ProviderError>`
   (Rust) return the anchors of the source records that the sample at `t`
@@ -1720,8 +1749,8 @@ precision on the calling thread for the duration of the evaluation.
 - **Refresh is a swap.** `replace_forcing(fs, slot, buf)` / `replace` returns a
   NEW set with a new epoch, sharing every other buffer; the old set is
   unchanged and stays valid for whoever still holds it. `slot` is 0-based in
-  Rust and 1-based in Julia; a slot past the end is `RhsError::SlotIndex` in
-  Rust. There is no in-place refresh and no invalidation call.
+  Rust and Python and 1-based in Julia; a slot past the end is
+  `RhsError::SlotIndex` in Rust and a `SimulationError` in Python. There is no in-place refresh and no invalidation call.
 - **Default.** `default_forcing_set(x)` / `default_forcing()` is the Problem's
   forcing when `rhs_program(prob)` ran: provider data, a caller's array, or the
   declared default broadcast over the slot's shape, and for an
@@ -1753,7 +1782,15 @@ exactly as with the option off; a name that is not a shaped parameter with a
 value and no `update` is refused at construction with an error that names it.
 A run-time array parameter is read like forcing, through the segment section.
 Whichever form is given, the program evaluated with its default forcing set
-equals the program built with the option off, bitwise.
+equals the program built with the option off: bitwise in Julia and Rust, at the
+tolerances of `CONFORMANCE_SPEC.md` §5.38.2 in Python.
+
+**Values that shape a Python program.** Under `jax` an array's size is fixed when
+the program is built, so a value that decides a size or a list of terms is built
+in although its slot or its entry of `p` remains: the members of a derived index
+set, the pairs of a `join`, a data-dependent range. `prog.baked_parameters` and
+`prog.baked_forcing` name them. A call with another value is refused; a fragment
+does not look, so its caller must.
 
 A host that sets some array parameters per run and leaves the rest at their
 values names the ones it sets: the others are then build-time data, which the
@@ -1762,7 +1799,9 @@ faster than one that reads them from slots).
 
 ##### Compilers
 
-`rhs_program` requires `compiler = native` for the semantics above. A native
+In Julia and Rust `rhs_program` requires `compiler = native` for the semantics
+above, and in Python `compiler = jax`; a rule `jax` cannot lower is refused with
+`compiler_refused_rule` when the Problem or the derived program is built. A native
 Problem one of whose rules did not tape is refused at `rhs_program` with
 `compiler_refused_rule`, naming the rule. `compiler = interpreter` is kept as the
 reference oracle where the binding can meet the thread-safety rules above with
@@ -1800,7 +1839,7 @@ the XLA runtime is `RhsError::Runtime`. Julia has no `xla` program, and none
 is planned: Julia's XLA route is the Problem's own compiler.
 
 **Not here.** Observed outputs are not readable from a workspace; they are
-compiled as kernels instead ("Strip and expose" below). Precision semantics of a `Float32` document (#542, RFC U5). An `xla`
+compiled as kernels instead ("Strip and expose" below). An `xla`
 program in any binding but Rust, and the tile and lane programs of one.
 Internal parallelism of one evaluation.
 
@@ -1845,11 +1884,48 @@ selection, not the compiled model's state vector. Every other element of
 ops, `first_fault` runs it on the host and `fault` gives a device predicate
 (`None` for a fault scan, which has no device form).
 
+##### Fragments of the `jax` compiler (Python only)
+
+`prog.fragment` is a program as a pure JAX function that is not compiled, for a
+caller that puts it inside a computation of its own: an integrator's loop,
+several operators in one step, a `vmap`. It takes the arguments of a call, with
+the buffers of a forcing set (`fs.buffers`) in place of the set, and returns
+`(value, checks)`:
+
+| Program | Fragment | Value |
+|---|---|---|
+| `RhsProgram` | `f(u, aux, p, t, forcing)` | `du` |
+| `TileProgram` | `f(u, aux, p, t, forcing, origin)` | `du` over the storage box, `0` outside the owned box |
+| `LaneProgram` | `f(u, aux, p, t, forcing, cells, active)`; `active` may be left out | `du`, `0` in lanes not in use |
+| `CellProgram` | `f(du, u, aux, p, t, forcing, cells, count)` | `du` with the listed cells replaced |
+| `Kernel` | `f(u, z, p, t, dt, forcing)` | its outputs in one vector |
+
+`origin` is the 0-based global position of the tile's first storage cell along
+each cut axis. Tiles whose programs have equal signatures share one fragment and
+differ in `origin` only; every tile of one shape away from the domain's edges and
+seams does. `cells` is `int32` and 1-based, `active` a `bool` per lane.
+`fragment_with(fold=…)` chooses the order of the reductions: `"sequential"` (the
+default, the order of every other compiler), `"tree"` or `"device"`, which are
+faster on some devices and round differently.
+
+A call checks what its fragment cannot. The caller of a fragment MUST see to it
+that:
+
+- JAX's 64-bit mode is on, and each vector has the program's `state_type`,
+  `aux_type` or `parameter_type`; `t` is binary64.
+- The entries of `p` in `baked_parameters` and the buffers of `baked_forcing`
+  hold the values the program was built with.
+- Every cell of a lane or cell program is in `1..N` of its index set. One that is
+  not gives a wrong value and fails no check.
+- `origin` is one the tile's program holds at (`TileProgram.__call__` checks it).
+- `checks` is read. It records the first check that failed, and the value is
+  unspecified where one did; `LaneProgram.fault(checks, cells)` turns the record
+  of lanes into the error a call raises.
+
 #### Range-restricted right-hand sides: selection, tiles and lanes
 
-**Status.** Julia and Rust, under `compiler = native` (issue #540, RFC U3).
-Python exports the entry points and each raises `compiler_unavailable`.
-TypeScript and Go have no simulator and export none of it. No schema or format
+**Status.** Julia and Rust, under `compiler = native`, and Python, under
+`compiler = jax` (issue #540, RFC U3). TypeScript and Go have no simulator and export none of it. No schema or format
 change: the decomposition, the boxes and the selection are API arguments.
 `CONFORMANCE_SPEC.md` §5.50 is the gate; its fixtures are
 `tests/conformance/range_restricted_rhs/`.
@@ -1861,27 +1937,31 @@ selected by #539 provenance, writing only that operator's variables — over a
 extended local array) or over **lanes** (a run-time list of cells or columns).
 Index space stays global, so a `makearray` boundary region applies exactly where
 the global domain has a boundary and interior stencils apply at every other tile
-edge. The contract is bitwise: the tiles' owned outputs, assembled, equal the
-operator's whole-domain right-hand side bit for bit, and every lane equals its
-cell.
+edge. Under `native` the contract is bitwise: the tiles' owned outputs,
+assembled, equal the operator's whole-domain right-hand side bit for bit, and
+every lane equals its cell. Under `jax` every program is compiled as one piece
+and rounds in an order of its own, so there each "bitwise" of this section reads
+"at the tolerances of `CONFORMANCE_SPEC.md` §5.38.2, relative to the largest
+magnitude of the variable".
 
 ##### The surface
 
 | Canonical | Julia | Rust | Python |
 |---|---|---|---|
-| `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
-| `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
-| `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | raises `compiler_unavailable` |
-| `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | raises `compiler_unavailable` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them | raises `compiler_unavailable` |
-| `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | raises `compiler_unavailable` |
-| evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | — |
+| `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | `rhs_program(prob) -> RhsProgram` |
+| `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | `select(prog, *, writes="all", terms="all") -> RhsProgram` |
+| `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | `halo(op, dec) -> dict[tuple[str, str], tuple[int, int]]` |
+| `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | `restrict(op, dec, *, owned, storage) -> TileProgram` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
+| `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | `cell_program(op, sets, *, capacity=64) -> CellProgram` |
+| evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | `cp(u, aux, p, t, fs, cells, du=None) -> du` |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
 | reuse a lane slot map | — | `CellProgram::lane_slots_into(&self, batch, out: &mut LaneSlots) -> Result<(), RhsError>` fills an existing map, which can start at `LaneSlots::default()` | — |
-| layout | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` | `RhsProgram::layout() -> &TileLayout`, `TileProgram::layout() -> &TileLayout`, `LaneProgram::layout() -> &LaneLayout` | — |
-| workspace, evaluate | see "The public right-hand side" above | see "The public right-hand side" above | — |
+| layout | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` | `RhsProgram::layout() -> &TileLayout`, `TileProgram::layout() -> &TileLayout`, `LaneProgram::layout() -> &LaneLayout` | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` |
+| workspace, evaluate | see "The public right-hand side" above | see "The public right-hand side" above | see "The public right-hand side" above |
 | pre-gathered lane inputs | `lane_inputs(lanes, L)`, then as above | `LaneProgram::lane_inputs(&self) -> LaneInputs`, then as above | — |
-| decomposition | `Decomposition(; axes, faces)` | `Decomposition { axes: Vec<AxisCut>, faces: Vec<(String, String)> }`, `AxisCut { index_set: String, period: Option<i64> }` | — |
+| decomposition | `Decomposition(; axes, faces)` | `Decomposition { axes: Vec<AxisCut>, faces: Vec<(String, String)> }`, `AxisCut { index_set: String, period: Option<i64> }` | `Decomposition(axes, faces={})` |
+| element reads | `element_reads(op)`, `reads_at_cells(reads, sets, cells)` | `RhsProgram::element_reads(&self)`, `ElementReads::at_cells` | `element_reads(op) -> ElementReads`, `reads_at_cells(reads, sets, cells) -> dict[str, CellElements]` |
 
 Julia's `restrict` is Rust's `tile`; the RFC names both and both are kept.
 
@@ -1911,17 +1991,26 @@ take one. A program carries the flattened system it was built from, so
   is `&[i32]` holding `[D, capacity]` column-major, `p` is the program's
   parameter vector (`RhsProgram::parameters()`), the forcing is a `ForcingSet`,
   and every `eval_into` returns `Result<(), RhsError>` (above).
+- **Python.** `writes` is `"all"` or a list of flattened state names, `terms`
+  `"all"` or a list of `TermOrigin`. `dec = Decomposition(axes={"lon": 144,
+  "lat": None}, faces={"lon_nodes": "lon"})`, the period or `None` per axis.
+  `owned` and `storage` are mappings from index set to an inclusive `(lo, hi)`.
+  `kind` is `"cells"` or `"columns"`. Every call returns a new array: a tile's
+  `du` is `0` outside the owned box, a lane's is `0` where `active` is false, and
+  a cell program returns a copy of `du`, or of zeros, with the listed cells
+  replaced. `tile(…, origin=…)` moves a tile to where its program also holds, and
+  refuses any other place.
 
 **Layouts.** `TileLayout` holds two lists of `TileBlock`, `u` and `aux`, and
 their lengths. A `TileBlock` is `{ name, sets, storage, owned, base, strides }`:
 the variable, its index sets in shape order, its storage box and owned box per
 set (inclusive, global coordinates; `owned` is empty for an `aux` block), its
-base offset in the buffer (1-based in Julia, 0-based in Rust) and its
+base offset in the buffer (1-based in Julia, 0-based in Rust and Python) and its
 column-major strides. A whole-domain program's layout is the same record with
 storage = owned = the variable's global box. `LaneLayout` holds `u` and `aux`
 lists of `LaneBlock { name, sets, extents, offset }` — the variable's non-lane
-index sets, their extents and its offset in units of lanes (below) — and the
-lane sets.
+index sets, their extents and its offset in units of lanes (below; 1-based in
+Julia, 0-based in Rust and Python) — and the lane sets.
 
 ##### Selection (normative)
 
@@ -2056,7 +2145,7 @@ the union over the reads of its output.
 
 `reads_at_cells(reads, sets, cells)` (Rust `ElementReads::at_cells`) lists the
 elements the outputs at a list of cells read, per variable: positions within the
-variable, column-major (0-based in Rust, 1-based in Julia), or every element,
+variable, column-major (0-based in Rust and Python, 1-based in Julia), or every element,
 and whether each read they come from is exact. `cells` is the cell list
 `cell_program` takes. An output that lacks one of `sets`, or has one element
 along it, lies on every cell. For axes pinned by a cell,
@@ -2067,8 +2156,6 @@ merge the images of all runs on an unpinned axis, even if they name only a few
 elements. If several input axes follow the same unpinned axis, the query may
 visit each index of that axis to preserve their correlation, taking the product
 of these index sets when several axes require this treatment.
-
-Python raises `compiler_unavailable` from both.
 
 ##### Tile semantics (normative)
 
@@ -2101,7 +2188,8 @@ The compiler reaches this by the following rules.
    needs it; observeds are never exchanged.
 4. **Writes.** Only the `(W_k, owned)` rows of `du` are written. Every other
    element of `du` is left untouched. Tiles sharing a storage box may therefore
-   write one shared `du` concurrently.
+   write one shared `du` concurrently. Python returns a new `du_S` in which every
+   other element is `0`, so tiles are assembled by their owned rows or by a sum.
 5. **Dead halo cells.** Storage cells outside `1..N` on a non-periodic axis are
    never read. The caller may leave them uninitialized; the conformance test
    fills them with NaN.
@@ -2209,6 +2297,9 @@ keep their global 1-based values.
   It returns the term directly on a match and the reducer identity on a miss.
   Julia also reads per lane an observed defined by a `makearray`, and an array
   `faq` that writes an axis of one cell as a literal in its `output_idx`.
+  Python lowers the lanes from the whole-domain array program and has none of
+  these restrictions on form; what it refuses is a read of a state, or of
+  something computed from one, at another cell.
 - **Terms chosen by the cell.** A lane's loop index is its position in the
   batch, not its cell. A contraction whose terms the cell chooses (a `join`
   that matches on an output index along a lane set, or a range whose bounds
@@ -2263,7 +2354,7 @@ keep their global 1-based values.
   per forcing set, as in the whole-domain program. A name that is no forcing
   slot of the program is a build error, and an array over a lane set is
   refused: a lane already reads its own cell of it.
-- **Pre-gathered inputs.** `lane_inputs` returns per-lane buffers for every
+- **Pre-gathered inputs (Julia and Rust).** `lane_inputs` returns per-lane buffers for every
   non-state input, `gather_lane_inputs!` fills them for a `cells` list, and the
   pre-gathered evaluation reads them in place of the gathers. Its results are
   bitwise those of the plain call. In Julia a read under a guard (a lazy
@@ -2289,7 +2380,11 @@ keep their global 1-based values.
   the cell chooses ("Terms chosen by the cell", above). For builds that use a
   whole-domain time fill, a call whose lanes `1..n` have different times raises
   an error naming those observeds (Rust `RhsError::MixedTimes`, Julia
-  `ArgumentError`).
+  `ArgumentError`). Python is told when the program is built that a call gives a
+  time per lane (`times="per_lane"`, `t` of `L` entries). It has no whole-domain
+  time fill: whatever depends on `t`, the value of an observed at another cell
+  included, is computed at each lane's own time, so no batch is refused for its
+  times.
 - **Cost.** Lane work is proportional to the active lanes, or to the padded
   chunk widths when a Julia section has fixed bounds.
   Each observed of a state or of `t` that has a lane form is computed per
@@ -2300,10 +2395,14 @@ keep their global 1-based values.
   per workspace or once for the lane program and shared by its workspaces,
   and then gathered at each lane's cell; or per lane, in each call, bitwise
   equal to the whole-domain value at the lane's cell. The two are equivalent.
+  A Python program keeps nothing between calls and computes per lane.
   So the first call on a workspace, or the first after a new parameter vector
   or forcing set, may do domain-sized work for these observeds; every other
   call does not recompute those domain-wide observeds.
-- **Capacity.** Julia loops over lanes with a run-time count, so one build
+- **Capacity.** A Python program is compiled per capacity, and a call takes a
+  mask `active` of `L` entries in place of a count: lanes not in use are computed
+  and returned as `0`, and fail no check whatever their cell and inputs are.
+  Julia loops over lanes with a run-time count, so one build
   serves every `L` (`L = size(cells, 2)`). If a section must evaluate the
   entire internal chunk, the remaining slots copy the chunk's first active lane,
   including its time. Rust slot boxes are static, so a lane
@@ -2343,14 +2442,16 @@ blocks) evaluates those and nothing else.
 - **Errors.** A `u`, `aux` or `du` of the wrong length, or a `cells` whose
   length is not a multiple of `D`, is a length error (Rust
   `RhsError::Shape`, Julia `DimensionMismatch`); a cell outside its set's
-  extent is Rust `RhsError::Shape`, Julia `ArgumentError`.
+  extent is Rust `RhsError::Shape`, Julia `ArgumentError`. Both are a
+  `SimulationError` in Python.
 
-##### Native only, and strict
+##### Compilers, and no fallback
 
 `select` works on any program. `halo`, `restrict`/`tile`, `lanes` and `cell_program` require a
-program built with `compiler = native`; under any other compiler they raise
+program built with `compiler = native`, in Python `compiler = jax`; under any
+other compiler they raise
 `compiler_unavailable`, naming the call. There is no fallback to the interpreter
-and no path that evaluates the global `F` and discards the rest. A native tier
+and no path that evaluates the global `F` and discards the rest. A compiler
 that cannot be restricted raises `range_global_locality` where decision 8 below
 covers it, and otherwise `compiler_refused_rule` naming the rule and saying
 "tile restriction" or "lane". A silent wrong answer is never an option.
@@ -2366,7 +2467,7 @@ locality. A contraction along an axis that is NOT cut is ordinary per-tile work.
 | `range_selection_writes_incomplete` | `select` | `writes` omits a variable whose kept contributions are non-empty. Names the variable and the origins. |
 | `range_box_invalid` | `halo`, `restrict` / `tile`, `lanes` | An owned box not inside its storage box or outside `1..N`; an unknown index set; a face set declared against an axis the decomposition does not cut; a period that is not the axis's extent; lane sets that do not match the kind. Names the index set. |
 
-**Cost (normative for Julia and Rust).** A tile's call touches, copies,
+**Cost (normative for Julia and Rust; the first sentence for Python too).** A tile's call touches, copies,
 transposes or fills no cell outside its storage box: the run cost is O(need
 box), never O(domain). Building a tile may re-lower (Rust) but never
 re-flattens or re-parses the document. A steady-state call allocates nothing
@@ -2376,14 +2477,15 @@ per capacity.
 **Not here.** Halo exchange, MPI and threading are the caller's. Tile boxes are
 fixed at build; there is no run-time box argument. Restricted observeds are not
 exported. `global` operators (SSA, connected components, horizontal sums) stay
-whole-domain. XLA tile and lane programs are U13's. A `makearray` origin for a
+whole-domain. A `makearray` origin for a
 whole-domain program (the RFC's open question 5) is not settled here.
 
 #### Strip and expose: stripped constructs and standalone kernels
 
 **Status.** Julia and Rust, under `compiler = native` and `interpreter` (issue
-#543, RFC U6). Python implements `strip` and `stripped` in full and raises
-`compiler_unavailable` from `compile_kernels`. TypeScript and Go do not simulate
+#543, RFC U6). Python implements `strip` and `stripped` under `native`,
+`interpreter` and `jax`, and `compile_kernels` under `jax`; under the others it
+raises `compiler_unavailable`. TypeScript and Go do not simulate
 and register the three diagnostic codes only. No schema or format change: no
 document gains a field. `CONFORMANCE_SPEC.md` §5.57 is the gate; its fixtures
 are `tests/conformance/strip_and_expose/`.
@@ -2401,24 +2503,24 @@ right-hand side's ABI (**expose**). The compiler exposes; the caller runs.
 | Canonical | Julia | Rust | Python |
 |---|---|---|---|
 | strip | `esm_problem(…; strip = ())`, a collection of `Symbol`s or strings | `ProblemOptions::strip: StripSet` (default empty) | `esm_problem(…, strip=())`, an iterable of strings |
-| the classes | `:continuous_events`, `:discrete_events`, `:parameter_updates`, `:algebraic` | `StripSet::CONTINUOUS_EVENTS`, `DISCRETE_EVENTS`, `PARAMETER_UPDATES`, `ALGEBRAIC` (`\|`-combinable; `StripSet::parse(&str)`) | `"continuous_events"`, `"discrete_events"`, `"parameter_updates"`, `"algebraic"` |
+| the classes | `:continuous_events`, `:discrete_events`, `:parameter_updates`, `:algebraic`, `:initialization` | `StripSet::CONTINUOUS_EVENTS`, `DISCRETE_EVENTS`, `PARAMETER_UPDATES`, `ALGEBRAIC`, `INITIALIZATION` (`\|`-combinable; `StripSet::parse(&str)`) | `"continuous_events"`, `"discrete_events"`, `"parameter_updates"`, `"algebraic"`, `"initialization"` |
 | stripped object | `stripped(prob) -> StrippedConstructs` | `stripped(&prob) -> &StrippedConstructs` | `stripped(prob) -> StrippedConstructs` |
 | canonical JSON | `canonical_json(s::StrippedConstructs) -> String` | `StrippedConstructs::canonical_json(&self) -> String` | `StrippedConstructs.canonical_json() -> str` |
 | anything removed? | `is_stripped(prob) -> Bool` | `EsmProblem::is_stripped(&self) -> bool` | `is_stripped(prob) -> bool` |
-| compile | `compile_kernels(prob, specs) -> KernelSet` | `compile_kernels(&prob, &[KernelSpec]) -> Result<KernelSet, SimulateError>` | raises `compiler_unavailable` |
-| a spec | a `Dict` or a JSON string per spec; `specs` a vector of them, or one JSON array string | `KernelSpec::from_json(&serde_json::Value) -> Result<KernelSpec, SimulateError>` | — |
-| a kernel | `ks["name"] -> Kernel` | `KernelSet::get(&self, &str) -> Option<&Kernel>` | — |
-| shared layouts | `state_layout(ks)`, `z_layout(ks)` `-> Vector{StateBlock}` | `KernelSet::state_layout(&self)`, `z_layout(&self) -> &[StateBlock]` | — |
-| shared inputs | `parameters(ks)`, `parameter_vector(ks, overrides)`, `forcing_slots(ks)`, `default_forcing_set(ks)` | `KernelSet::parameters`, `parameter_vector`, `forcing_slots`, `default_forcing` | — |
+| compile | `compile_kernels(prob, specs) -> KernelSet` | `compile_kernels(&prob, &[KernelSpec]) -> Result<KernelSet, SimulateError>` | `compile_kernels(prob, specs) -> KernelSet` |
+| a spec | a `Dict` or a JSON string per spec; `specs` a vector of them, or one JSON array string | `KernelSpec::from_json(&serde_json::Value) -> Result<KernelSpec, SimulateError>` | a mapping or a JSON string per spec; `specs` a list of them, or one JSON array string |
+| a kernel | `ks["name"] -> Kernel` | `KernelSet::get(&self, &str) -> Option<&Kernel>` | `ks["name"] -> Kernel`; a `KernelSet` is a mapping |
+| shared layouts | `state_layout(ks)`, `z_layout(ks)` `-> Vector{StateBlock}` | `KernelSet::state_layout(&self)`, `z_layout(&self) -> &[StateBlock]` | `ks.state_layout`, `ks.z_layout` |
+| shared inputs | `parameters(ks)`, `parameter_vector(ks, overrides)`, `forcing_slots(ks)`, `default_forcing_set(ks)` | `KernelSet::parameters`, `parameter_vector`, `forcing_slots`, `default_forcing` | `ks.parameters`, `parameter_vector(ks, overrides)`, `ks.forcing_slots`, `default_forcing_set(ks)` |
 | workspace | `kernel_workspace(k)` | `Kernel::new_workspace(&self) -> KernelWorkspace` | — |
-| evaluate | `kernel!(out, k, ws, u, z, p, t, dt, fs) -> out` | `Kernel::eval_into(&self, u, z, p, t, dt, forcing: &ForcingSet, out, ws) -> Result<(), RhsError>` | — |
-| output layout | `kernel_layout(k) -> Vector{KernelBlock}`, `length(k)` | `Kernel::layout(&self) -> &[KernelBlock]`, `Kernel::len(&self)` | — |
+| evaluate | `kernel!(out, k, ws, u, z, p, t, dt, fs) -> out` | `Kernel::eval_into(&self, u, z, p, t, dt, forcing: &ForcingSet, out, ws) -> Result<(), RhsError>` | `kernel(u, z, p, t, dt, fs) -> out` |
+| output layout | `kernel_layout(k) -> Vector{KernelBlock}`, `length(k)` | `Kernel::layout(&self) -> &[KernelBlock]`, `Kernel::len(&self)` | `kernel_layout(k) -> tuple[KernelBlock, ...]` |
 
 `KernelBlock` is `(label, offset, shape)`: the output's label (below), the
-offset of its first element (0-based in Rust, 1-based in Julia) and its shape
+offset of its first element (0-based in Rust and Python, 1-based in Julia) and its shape
 (empty for a scalar). `KernelSet`, `Kernel`, `KernelSpec`, `KernelBlock`,
 `StripSet` and `StrippedConstructs` are exported (Rust: re-exported at the crate
-root). `KernelSet`, `Kernel` and `KernelSpec` are `Send + Sync + Clone` in Rust;
+root; Python has no `KernelSpec` and no `StripSet`). `KernelSet`, `Kernel` and `KernelSpec` are `Send + Sync + Clone` in Rust;
 `KernelWorkspace` is `Send` and not `Sync`, as `RhsWorkspace` is.
 
 ##### The five classes (normative)
@@ -2573,7 +2675,8 @@ Any output may carry `"label"` to override the default label; `k` in `out[k]`
 is the output's 1-based position in the spec. An `index` that is not an
 integer `>= 1` is `kernel_output_unresolved`. An `expr` output's shape is the
 output shape of a top-level `faq` (each output range `{"from": <index set>}`),
-the declared shape of a bare variable name, and otherwise scalar.
+the declared shape of a bare variable name, and otherwise the shape its operands
+align to (esm-spec §4.3.4), a scalar when every operand is one.
 
 - **Concatenation.** `out` holds the outputs in spec order, each column-major.
   `kernel_layout(k)` lists one block per output.
@@ -2600,6 +2703,7 @@ the declared shape of a bare variable name, and otherwise scalar.
 ```
 kernel!(out, k, ws, u, z, p, t, dt, fs)          # Julia
 k.eval_into(u, z, p, t, dt, &fs, out, &mut ws)   // Rust
+out = k(u, z, p, t, dt, fs)                      # Python
 ```
 
 - `u` — the `u` layout above, length `n_states(ks)`; `z` — the `z` layout,
@@ -2623,7 +2727,8 @@ that section's semantics apply unchanged: built once and immutable, a
 workspace per concurrent caller, pure, bitwise reproducible across threads and
 workspaces, allocation-free after warm-up, no internal threads, faults returned
 as values (`RhsError` in Rust, `TreeWalkError` in Julia), and length errors
-naming the argument (`"u"`, `"z"`, `"p"`, `"out"`). The kernel names are
+naming the argument (`"u"`, `"z"`, `"p"`, `"out"`). For Python that section's
+rules for a compiler without workspaces hold. The kernel names are
 flattened names on every route.
 
 ##### Refusals (normative)
@@ -2633,14 +2738,16 @@ flattened names on every route.
 | `stripped_problem_not_solvable` | `solve`, `init` | The Problem is stripped. Names the removed classes. |
 | `kernel_output_unresolved` | `compile_kernels` | An output, `dt_params` entry or target does not resolve (see esm-spec §9.6.6). Names the kernel and the output. |
 | `affect_reads_post_value` | `compile_kernels` | An affect reads, bare, a variable its event assigns. Names the event and the variable. |
-| `compiler_unavailable` | `esm_problem`, `compile_kernels` | `strip` under `mtk`, `sympy`, `xla` or `jax`; `compile_kernels` in Python. |
-| `compiler_refused_rule` | `compile_kernels` | Under `native`, a kernel rule the compiled tiers cannot express, as for any rule (§2.5.10 of esm-libraries-spec); never a fallback. |
+| `compiler_unavailable` | `esm_problem`, `compile_kernels` | `strip` under `mtk`, `sympy` or `xla`; `compile_kernels` in Python under any compiler but `jax`. |
+| `compiler_refused_rule` | `compile_kernels` | Under `native` or `jax`, a kernel rule the compiled tiers cannot express, as for any rule (§2.5.10 of esm-libraries-spec); never a fallback. |
 
 ##### Compilers
 
-`strip` and `compile_kernels` serve `native` and `interpreter`. Kernels obey the
+`strip` serves `native`, `interpreter` and `jax`, and `compile_kernels` the first
+two in Julia and Rust and `jax` in Python. Kernels obey the
 Problem's compiler: under `native` they are lowered to the same tape (Rust) or
-generated code (Julia) as the right-hand side, and refuse what it refuses.
+generated code (Julia) as the right-hand side, under `jax` to the same array
+program, and refuse what it refuses.
 `mtk` runs events and implicit equations itself and refuses `strip` with
 `compiler_unavailable`, as do `sympy` and `xla`.
 
@@ -2649,7 +2756,8 @@ scheduling are the caller's; a binding never runs a stripped construct.
 Wiener noise. A structural matching of residuals to `z` blocks (the RFC's open
 question 2), affects exposed as small algebraic systems (open question 1) and a
 derived-document form of a kernel spec (open question 5) are not settled here.
-Range-restricted kernels (tiles and lanes) and XLA kernels are future work.
+Range-restricted kernels (tiles and lanes) and kernels of the `xla` compiler are
+future work.
 
 #### Declared precision and external RHS evaluation
 
@@ -2672,6 +2780,15 @@ Julia's `operator_ir(prob; unspecified_eltype = Float32)` requests binary32
 for the selected StableHLO evaluation group. `emit_fragment` uses the IR's
 resolved element type. A supplied `eltype` must agree with the IR. The native
 `rhs_program` refuses this choice with `float32_unsupported`.
+
+In Python a variable declared `"Float32"` is binary32 under `compiler = jax`, in
+a solve, a program and a kernel alike; each slot and block of a program names its
+`element_type`, and `state_type`, `aux_type` and `parameter_type` give the type of
+the vectors. The working precision of an undeclared variable is the document's
+`domain.element_type`, else binary64; there is no option of the call. Under
+`native` and `interpreter`, which compute in binary64, a document with a binary32
+state is refused with `float32_unsupported`.
+
 `emit_fragment(ir; calls = :functions)`, the default, emits the operator once
 per trace as a private function, and each template instance it references
 once per argument shape, with a `func.call` at every use; template references

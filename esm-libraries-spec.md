@@ -685,8 +685,8 @@ document, which is a defect.
 
 #### 2.5.11 Range-restricted right-hand sides
 
-A Problem's right-hand side covers the whole model over the whole domain. Julia
-and Rust also expose it as a program value, `rhs_program(prob)`, from which a
+A Problem's right-hand side covers the whole model over the whole domain. Julia,
+Rust and Python also expose it as a program value, `rhs_program(prob)`, from which a
 caller derives one operator's program by provenance (`select(prog; writes,
 terms)`, a rewrite of the flattened system keyed by the per-term origins of
 §4.7.5), asks how far its owned output reaches into each state along a
@@ -695,13 +695,13 @@ from an extended local array (`restrict`; Rust `tile`), or evaluates it over a
 run-time list of cells or columns (`lanes`), or evaluates it at a run-time list
 of cells in its own whole-domain layout, writing only those cells
 (`cell_program`). Index space stays global, and each restricted evaluation is
-bitwise the selected program's whole-domain evaluation. A lane program reads
+bitwise the selected program's whole-domain evaluation (under `jax`, within the
+tolerances of `CONFORMANCE_SPEC.md` §5.38.2). A lane program reads
 an operator reference (§9.6.4) through its body and never expands it. The surface, the selection rules, the tile and lane semantics, the
 layouts and the four `range_*` diagnostics are normative in `API_SPEC.md` §5.8,
 "Range-restricted right-hand sides"; `CONFORMANCE_SPEC.md` §5.50 is the gate.
-Tiles, lanes and cell programs require `compiler = native` and are refused with
-`compiler_unavailable` under any other. Python exports the entry points and
-raises `compiler_unavailable` from each.
+Tiles, lanes and cell programs require `compiler = native`, in Python
+`compiler = jax`, and are refused with `compiler_unavailable` under any other.
 
 #### 2.5.12 The public right-hand side
 
@@ -717,9 +717,9 @@ A construction option, `runtime_array_parameters`, makes shaped parameters
 (all of them, or only the named ones) run-time forcing-set inputs instead of
 baked constants. The surface and the
 semantics are normative in `API_SPEC.md` §5.8, "The public right-hand side";
-`CONFORMANCE_SPEC.md` §5.51 is the gate. Python exports `rhs_program`,
-`forcing_set` and `default_forcing_set`, and raises `compiler_unavailable` from
-each.
+`CONFORMANCE_SPEC.md` §5.51 is the gate. Python implements it under
+`compiler = jax`, where a program is a pure function and has no workspace, and
+raises `compiler_unavailable` under its other compilers.
 
 #### 2.5.13 Strip and expose
 
@@ -729,7 +729,7 @@ because running the model without the construct reports a number the document
 does not describe. An external integrator that runs those constructs ITSELF
 needs them handed over instead. `esm_problem` therefore takes `strip`, a set of
 construct classes drawn from `continuous_events`, `discrete_events`,
-`parameter_updates` and `algebraic`; empty is the default and changes nothing.
+`parameter_updates`, `algebraic` and `initialization`; empty is the default and changes nothing.
 For each class the caller names, the build removes the class's constructs from
 what it lowers, compiles the rest, and returns them as one structured object,
 `stripped(prob)`, flattened and fully namespaced. Algebraic unknowns leave the
@@ -749,8 +749,9 @@ JSON, the kernel spec, the ABI and the three diagnostics
 (`stripped_problem_not_solvable`, `kernel_output_unresolved`,
 `affect_reads_post_value`) are normative in `API_SPEC.md` §5.8, "Strip and
 expose"; `CONFORMANCE_SPEC.md` §5.57 is the gate. Julia and Rust implement all of
-it under `compiler = native` and `interpreter`. Python implements `strip` and
-`stripped` in full and raises `compiler_unavailable` from `compile_kernels`.
+it under `compiler = native` and `interpreter`, and Python under `jax`. Python's
+`native` and `interpreter` implement `strip` and `stripped` and raise
+`compiler_unavailable` from `compile_kernels`.
 
 #### 2.5.14 Optimization passes
 
