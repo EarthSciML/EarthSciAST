@@ -42,6 +42,14 @@
 # per level. A subscript that reads only parameters or build-time data is left
 # where it is: the tiers below resolve those at build.
 #
+# THE DEFINITION OF AN ARRAY written as a scalar, `a = Σ_l u[l]` or
+# `a = 2·Σ_l u[l]` over [x], gets its loop over the cells later, in equation
+# preparation, and would then fold the reduction at every cell. Its scalar
+# reductions read none of that loop's indices, so they are lifted over the
+# one-cell set by the same rule: through elementwise operators, never from a
+# lazily evaluated operand, which stays as written and is folded at the cells
+# that select it.
+#
 # The lifted definition is the reduction itself with S added as its output
 # indices (for a gather, a `faq` over S whose body is the gather), so its
 # terms and fold order are the original's, cell for cell.
@@ -418,78 +426,35 @@ function _hoist_owner_dims(owner::String, hc::_HoistCtx, index_sets::AbstractDic
     return shape, dims
 end
 
-# A lazy branch needs its reduction only if some output cell takes it.
-# Store the selection over the owner's axes so ordinary equation prep handles
-# broadcasting, then guard the singleton fill with the number of selected cells.
-function _hoist_guarded(g, guard, owner, hc)
-    shape = String[String(s) for s in hc.model_vars[owner].shape]
-    mask = _hoist_define!(hc, (objectid(guard), ["mask", owner]), "", owner) do name
-        shape, OpExpr("ifelse", ASTExpr[guard, IntExpr(1), IntExpr(0)]), VarExpr(name)
-    end
-    return _hoist_define!(hc, (objectid(g), [mask.name]), "", owner) do name
-        ids = ["\0selected$i" for i in eachindex(shape)]
-        ranges = Dict{String, Any}(i => IndexSetRef(s) for (i, s) in zip(ids, shape))
-        cell = OpExpr("index", ASTExpr[mask, VarExpr.(ids)...])
-        count = OpExpr("faq", ASTExpr[mask]; output_idx = Any[], ranges, expr_body = cell)
-        needed = OpExpr(">", ASTExpr[count, IntExpr(0)])
-        body = OpExpr("ifelse", ASTExpr[needed, g, IntExpr(0)])
-        def = OpExpr(
-            "faq", ASTExpr[]; output_idx = Any[_HOIST_ONE_IDX],
-            ranges = Dict{String, Any}(_HOIST_ONE_IDX => IndexSetRef(_HOIST_ONE_SET)),
-            expr_body = body
-        )
-        [_HOIST_ONE_SET], def, OpExpr("index", ASTExpr[VarExpr(name), IntExpr(1)])
-    end
-end
-
 # Memoized on node identity: this runs over every plain equation, and a body
 # that shares a subexpression (a doubling DAG of `n + n`) must be walked once
 # per distinct node, not once per path. `split`, when given, is the set of
-# region-split operands to lift and the left-hand side's shape.
+# region-split operands to lift and the left-hand side's shape. `shaped` is set
+# for the definition of an array: its scalar reductions are then lifted (see the
+# header), and never those in a lazy operand.
 function _hoist_operand_walk(
         e::ASTExpr, owner::String, hc::_HoistCtx,
-        memo::IdDict{OpExpr, ASTExpr}, split = nothing, od = nothing, broadcast = false, guard = nothing
+        memo::IdDict{OpExpr, ASTExpr}, split = nothing, od = nothing, shaped = false
     )
     e isa OpExpr || return e
     o = e::OpExpr
-    # A shaped definition will acquire its output loops during equation prep.
-    # No authored reduction can depend on those fresh indices.
-    if broadcast && _is_faq_op(o.op) && isempty(something(o.output_idx, ()))
-        guard === nothing || return _hoist_guarded(o, guard, owner, hc)
-        reader = _hoist_try(o, String[], nothing, Set{String}(), owner, hc)
-        return something(reader, o)
+    if shaped && _hoist_scalar_reduction(o)
+        return something(_hoist_try(o, String[], nothing, Set{String}(), owner, hc), o)
     end
     _hoist_plain(o) || return o
     hit = get(memo, o, nothing)
     hit === nothing || return hit
     new = o.args
-    conditional = broadcast && o.op == "ifelse" && length(o.args) == 3
-    logical = broadcast && o.op in ("and", "or")
-    path = guard
-    for j in (conditional || logical ? eachindex(o.args) : _hoist_eager_args(o))
+    for j in _hoist_eager_args(o)
         a = o.args[j]
-        b = if (conditional || logical) && j > 1
-            # Each logical operand narrows the previous path. Both ifelse
-            # branches start from the enclosing guard.
-            if conditional
-                path = guard
-                selected = j == 2 ? new[1] : OpExpr("not", ASTExpr[new[1]])
-            else
-                prev = new[j - 1]
-                selected = o.op == "and" ? prev : OpExpr("not", ASTExpr[prev])
-            end
-            path = path === nothing ? selected : OpExpr("and", ASTExpr[path, selected])
-            _hoist_operand_walk(a, owner, hc, IdDict{OpExpr, ASTExpr}(), nothing, nothing, true, path)
-        elseif guard !== nothing
-            _hoist_operand_walk(a, owner, hc, memo, split, od, broadcast, guard)
-        elseif split !== nothing && a isa OpExpr && haskey(split[1], a::OpExpr)
+        b = if split !== nothing && a isa OpExpr && haskey(split[1], a::OpExpr)
             _hoist_lift_split(a::OpExpr, owner, split[2], hc)
-        elseif a isa OpExpr && _hoist_filtered_producer(a) && !_array_obs_inline_forced()
+        elseif a isa OpExpr && _hoist_filtered_producer(a::OpExpr)
             _hoist_lift_producer(a::OpExpr, owner, hc)
         elseif a isa OpExpr && _hoist_filtered_producer_on(a::OpExpr, od)
             _hoist_lift_producer(a::OpExpr, owner, hc; shape = od[1])
         else
-            _hoist_operand_walk(a, owner, hc, memo, split, od, broadcast)
+            _hoist_operand_walk(a, owner, hc, memo, split, od, shaped)
         end
         if b !== a
             new === o.args && (new = copy(o.args))
@@ -549,27 +514,23 @@ function _hoist_nested_reductions(model::Model, index_sets::AbstractDict)
         model.variables, OrderedDict{String, ModelVariable}(), Equation[],
         Dict{Tuple{UInt, Vector{String}}, ASTExpr}(), Dict{String, String}()
     )
-    # The interpreter keeps authored loops intact. Only share reductions
-    # that equation prep would otherwise duplicate in generated loops.
-    interpreter = _array_obs_inline_forced()
     eqs = model.equations
     for (i, eq) in enumerate(model.equations)
         rhs = eq.rhs
-        v = eq.lhs isa VarExpr ? get(model.variables, eq.lhs.name, nothing) : nothing
-        broadcast = v !== nothing && _is_array_shape(v.shape) && rhs isa OpExpr &&
-            (_hoist_scalar_reduction(rhs) || (_is_scalar_op(rhs.op) && rhs.op != "Pre"))
-        interpreter && !broadcast && continue
-        if rhs isa OpExpr && (_hoist_plain(rhs) || broadcast) &&
+        v = eq.lhs isa VarExpr ? get(model.variables, (eq.lhs::VarExpr).name, nothing) : nothing
+        shaped = v !== nothing && _is_array_shape(v.shape)
+        if rhs isa OpExpr &&
+                (_hoist_plain(rhs::OpExpr) || (shaped && _hoist_scalar_reduction(rhs::OpExpr))) &&
                 (eq.lhs isa VarExpr || (eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "D"))
             owner = _hoist_owner(eq.lhs)
             split = nothing
-            od = interpreter ? nothing : _hoist_owner_dims(owner, hc, index_sets)
+            od = _hoist_owner_dims(owner, hc, index_sets)
             if od !== nothing
                 ops = _hoist_split_operands!(OpExpr[], rhs, od[2], IdDict{OpExpr, Nothing}())
                 length(ops) >= 2 &&
                     (split = (IdDict{OpExpr, Nothing}(o => nothing for o in ops), od[1]))
             end
-            new_rhs = _hoist_operand_walk(rhs, owner, hc, IdDict{OpExpr, ASTExpr}(), split, od, broadcast)
+            new_rhs = _hoist_operand_walk(rhs, owner, hc, IdDict{OpExpr, ASTExpr}(), split, od, shaped)
             new_rhs === rhs && continue
             eqs === model.equations && (eqs = copy(model.equations))
             eqs[i] = Equation(eq.lhs, new_rhs; _comment = eq._comment)

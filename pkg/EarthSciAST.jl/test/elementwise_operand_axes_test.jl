@@ -84,8 +84,10 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
     end
     @testset "offset state positions" begin
         ranges = Dict("i" => [5, 8])
-        rate = Dict("lhs" => jfaq(jD(jidx("w", "i")), ["i"], ranges),
-            "rhs" => jfaq(jop("*", 0.0, "i"), ["i"], ranges))
+        rate = Dict(
+            "lhs" => jfaq(jD(jidx("w", "i")), ["i"], ranges),
+            "rhs" => jfaq(jop("*", 0.0, "i"), ["i"], ranges)
+        )
         state = Dict("w" => Dict("type" => "unknown", "default" => 1.0))
         b = EarthSciAST.Internal.build(_eoa_doc("w", N; vars = state, eqs = [rate]); compiler)
         for i in 5:8
@@ -179,73 +181,71 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
     end
 end
 
-@testset "one state reduction per broadcast" begin
-    has_exp(node) = node.op === :exp || any(has_exp, node.children)
-    for n in (8, 32)
-        nodes = Dict("i" => Dict("from" => "nodes"))
-        total = jfaq(jop("exp", jidx("u", "i")), [], nodes)
-        vars = Dict(
-            "u" => Dict("type" => "unknown", "shape" => ["nodes"], "default" => 0.5),
-            "a" => Dict("type" => "unknown", "shape" => ["nodes"])
+# `a` over the nodes is a scalar reduction, or arithmetic on one. The native
+# compiler folds it once unless a condition selects it per cell; the interpreter
+# evaluates it as written.
+const _EOA_NODES = Dict("i" => Dict("from" => "nodes"))
+
+_eoa_vars() = EarthSciAST.OrderedDict(
+    "u" => EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; shape = ["nodes"], default = 1.0),
+    "a" => EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; shape = ["nodes"]),
+)
+_eoa_sets() = EarthSciAST.OrderedDict("nodes" => EarthSciAST.IndexSet("interval"; size = 4))
+function _eoa_lifted(def)
+    model = EarthSciAST.Model(_eoa_vars(), [EarthSciAST.Equation(VarExpr("a"), def)])
+    return EarthSciAST._hoist_nested_reductions(model, _eoa_sets())[3]
+end
+
+@testset "a scalar reduction that fills an array ($compiler)" for compiler in (:interpreter, :native)
+    total = jfaq(jop("*", jidx("u", "i"), jidx("q", "i")), [], _EOA_NODES)     # 10 at u = 1
+    fault = jfaq(jidx("q", jop("+", "i", "n")), [], _EOA_NODES)                # outside q
+    n = Dict("n" => Dict("type" => "parameter", "default" => 2.0))
+    some, none = jop(">", "q", 1.5), jop(">", "q", 9.0)
+    for (def, want) in (
+            (total, fill(10.0, 4)),
+            (jop("*", 2, total), fill(20.0, 4)),
+            (jop("+", "q", total), [11.0, 12.0, 13.0, 14.0]),
+            (jop("ifelse", some, total, 0.0), [0.0, 10.0, 10.0, 10.0]),
+            (jop("ifelse", none, total, "q"), [1.0, 2.0, 3.0, 4.0]),
+            (jop("ifelse", jop(">", total, 9.0), "q", 0.0), [1.0, 2.0, 3.0, 4.0]),
+            (jop("ifelse", jop("and", some, jop(">", total, 9.0)), 1.0, 0.0), [0.0, 1.0, 1.0, 1.0]),
+            (jop("ifelse", jop("or", some, jop(">", total, 11.0)), 1.0, 0.0), [0.0, 1.0, 1.0, 1.0]),
+            (jop("ifelse", none, fault, 3.0), fill(3.0, 4)),
         )
-        eqs = [
-            Dict("lhs" => "a", "rhs" => total),
-            Dict("lhs" => jfaq(jD(jidx("u", "i")), ["i"], nodes),
-                "rhs" => jfaq(jidx("a", "i"), ["i"], nodes)),
-        ]
-        doc = jdoc(vars, eqs; index_sets = Dict("nodes" => Dict("kind" => "interval", "size" => n)))
-        b = EarthSciAST.Internal.build(doc; compiler = :interpreter)
-        du = similar(b.u0)
-        b.f!(du, b.u0, b.p, 0.0)
-        @test du ≈ fill(n * exp(0.5), n)
-        fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
-        @test count(has_exp, fills) == 1
+        @test _eoa_du(_eoa_doc(nothing, ["nodes"]; vars = n, def), compiler) == want
+    end
+    for def in (fault, jop("*", 2, fault), jop("ifelse", some, fault, 0.0))
+        @test_throws EarthSciAST.TreeWalkError _eoa_du(_eoa_doc(nothing, ["nodes"]; vars = n, def), compiler)
     end
 end
 
-@testset "a conditional broadcast shares only a demanded state reduction" begin
-    term = jop("exp", jop("sqrt", jidx("u", "i")))
-    total = jfaq(term, [], Dict("i" => Dict("from" => "nodes")))
-    def = jop("ifelse", jop(">", "u", 0), total, 0)
-    doc = _eoa_doc(nothing, ["nodes"]; def)
-    for compiler in (:interpreter, :native)
-        b = EarthSciAST.Internal.build(doc; compiler)
-        du = similar(b.u0)
-        for x in (1.0, -1.0, 4.0)
-            b.f!(du, fill(x, 4), b.p, 0.0)
-            @test du ≈ fill(x > 0 ? 4 * exp(sqrt(x)) : 0.0, 4)
-        end
-        if compiler == :interpreter
-            has_exp(node) = node.op === :exp || any(has_exp, node.children)
-            fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
-            @test count(has_exp, fills) == 1
-        end
-    end
-end
-
-@testset "logical broadcasts share a reduction only when reached" begin
+@testset "the interpreter folds the reduction in every cell, as written" begin
     has_exp(node) = node.op === :exp || any(has_exp, node.children)
-    term = jop("exp", jop("sqrt", jidx("u", "i")))
-    total = jfaq(term, [], Dict("i" => Dict("from" => "nodes")))
-    for op in ("and", "or")
-        # Each negative state stops at a different guard before sqrt.
-        stop(x) = jop("==", "u", x)
-        operand(x) = op == "and" ? jop("not", stop(x)) : stop(x)
-        logic = jop(op, operand(-1), operand(-2), jop(">", total, 16))
-        def = jop("ifelse", stop(-3), 0, logic)
-        doc = _eoa_doc(nothing, ["nodes"]; def)
-        for compiler in (:interpreter, :native)
-            b = EarthSciAST.Internal.build(doc; compiler)
-            du = similar(b.u0)
-            for x in (1.0, -1.0, -2.0, -3.0, 4.0)
-                b.f!(du, fill(x, 4), b.p, 0.0)
-                expected = x == 4 || (op == "or" && x in (-1, -2))
-                @test du == fill(expected, 4)
-            end
-            if compiler == :interpreter
-                fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
-                @test count(has_exp, fills) == 1
-            end
+    total = jfaq(jop("exp", jidx("u", "i")), [], _EOA_NODES)
+    for def in (total, jop("*", 2, total))
+        b = EarthSciAST.Internal.build(_eoa_doc(nothing, ["nodes"]; def); compiler = :interpreter)
+        fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
+        @test count(has_exp, fills) == 4
+    end
+end
+
+@testset "what is lifted from the definition of an array" begin
+    op(o, args...) = OpExpr(o, ASTExpr[args...])
+    total = OpExpr(
+        "faq", ASTExpr[]; output_idx = Any[], ranges = Dict{String, Any}("i" => EarthSciAST.IndexSetRef("nodes")),
+        expr_body = op("index", VarExpr("u"), VarExpr("i"))
+    )
+    cond(k) = op(">", VarExpr("u"), NumExpr(Float64(k)))
+    @test length(_eoa_lifted(total)) == 1
+    @test length(_eoa_lifted(op("*", NumExpr(2.0), total))) == 1
+    # One node read twice is folded once.
+    @test length(_eoa_lifted(op("+", total, op("*", NumExpr(2.0), total)))) == 1
+    # Nothing is lifted from a lazy operand, however often its node is shared.
+    for name in ("ifelse", "and", "or"), depth in (1, 20, 60)
+        e = total
+        for k in 1:depth
+            e = op(name, cond(k), e, e)
         end
+        @test isempty(_eoa_lifted(op("*", NumExpr(1.0), e)))
     end
 end

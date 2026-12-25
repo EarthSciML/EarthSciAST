@@ -1552,7 +1552,9 @@ function _build_evaluator_impl_inner(
         _pass_fired!("interning", ictx.merged[])
     end
     # ---- Nested reductions lifted to internal observeds (hoist.jl) ----
-    model, index_sets, _ = _hoist_nested_reductions(model, index_sets)
+    # The interpreter evaluates every definition as it is written.
+    _array_obs_inline_forced() ||
+        ((model, index_sets, _) = _hoist_nested_reductions(model, index_sets))
     # ---- Caller-key canonicalization (esm-spec §6.6) ----
     # A spec-spelled LOCAL override key (`pert_amp`) is rewritten onto the
     # flattening-qualified parameter name the build resolves (`M.pert_amp`)
