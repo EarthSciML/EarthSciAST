@@ -1,0 +1,97 @@
+{
+  "fixture": "exact_quotient",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "hours_after_the_epoch",
+      "assertion_idx": 1,
+      "variable": "whole_hours[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "hours_after_the_epoch",
+      "assertion_idx": 2,
+      "variable": "whole_hours[2000]",
+      "actual": 2000.0
+    },
+    {
+      "test_id": "hours_after_the_epoch",
+      "assertion_idx": 3,
+      "variable": "floor_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "hours_after_the_epoch",
+      "assertion_idx": 4,
+      "variable": "ceil_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "hours_after_the_epoch",
+      "assertion_idx": 5,
+      "variable": "hours_reached",
+      "actual": 2000.0
+    },
+    {
+      "test_id": "hours_after_the_epoch",
+      "assertion_idx": 6,
+      "variable": "equal_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "hours_after_the_epoch",
+      "assertion_idx": 7,
+      "variable": "subscript_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 1,
+      "variable": "whole_hours[1]",
+      "actual": 490001.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 2,
+      "variable": "whole_hours[2000]",
+      "actual": 492000.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 3,
+      "variable": "floor_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 4,
+      "variable": "ceil_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 5,
+      "variable": "hours_reached",
+      "actual": 2000.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 6,
+      "variable": "equal_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 7,
+      "variable": "subscript_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_hours",
+      "assertion_idx": 8,
+      "variable": "log10_misses",
+      "actual": 0.0
+    }
+  ]
+}

@@ -300,6 +300,33 @@
     ]
    },
    "named_exclusions": []
+  },
+  {
+   "id": "exact_calendar",
+   "path": "fixtures/exact_calendar.esm",
+   "model": "ExactCalendar",
+   "golden": "golden/exact_calendar.json",
+   "tags": [
+    "expression_templates",
+    "division"
+   ],
+   "note": "Authored here: the templates at every whole hour of 100 days and at the start of 100 eras of 400 years, where the quotients they take the floor of are exact. Each instant is built from the fields asked for, so the document is its own oracle.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
   }
  ]
 }

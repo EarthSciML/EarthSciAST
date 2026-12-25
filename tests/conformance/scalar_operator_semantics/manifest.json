@@ -426,6 +426,37 @@
         "s_left": "An integrated state.",
         "s_right": "An integrated state."
       }
+    },
+    {
+      "id": "exact_quotient",
+      "path": "fixtures/exact_quotient.esm",
+      "model": "ExactQuotient",
+      "golden": "golden/exact_quotient.json",
+      "tags": [
+        "scalar",
+        "operators",
+        "esm-spec-4.2",
+        "division",
+        "log10",
+        "static-evaluation"
+      ],
+      "note": "Authored here: floor, ceil, a comparison and a subscript of a quotient that binary64 holds exactly, and floor(log10(x)) at whole powers of ten. Every expected value is a count or a whole number known without any division, at zero tolerance.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
     }
   ]
 }
