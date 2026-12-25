@@ -307,6 +307,69 @@ fn whole_du(prog: &RhsProgram, u: &[f64], aux: &[f64]) -> Vec<f64> {
 }
 
 #[test]
+fn indexed_derivative_broadcasts_singleton_in_its_own_frame() {
+    let mut eq = faq_eq(
+        d_of(ix("w", vec![json!("i")])),
+        json!("i"),
+        json!({"i":[1,3]}),
+        &["i"],
+    );
+    eq["rhs"]["ranges"]["i"] = json!([5, 5]);
+    let doc = model(
+        json!({"x":{"kind":"interval","size":3}}),
+        json!({"w":{"type":"unknown","units":"1","shape":["x"],"default":0}}),
+        json!([eq]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        assert_eq!(whole_du(&program(&doc, compiler), &[0.0; 3], &[]), [5.0; 3]);
+    }
+}
+
+#[test]
+fn indexed_derivative_broadcasts_a_differently_named_axis() {
+    let mut eq = faq_eq(
+        d_of(ix("w", vec![json!("i"), json!("j")])),
+        json!("k"),
+        json!({"i": [1, 3], "j": [1, 2]}),
+        &["i", "j"],
+    );
+    eq["rhs"]["output_idx"] = json!(["k"]);
+    eq["rhs"]["ranges"] = json!({"k": [5, 7]});
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": 3}, "y": {"kind": "interval", "size": 2}}),
+        json!({"w": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 0}}),
+        json!([eq]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        assert_eq!(
+            whole_du(&program(&doc, compiler), &[0.0; 6], &[]),
+            [5.0, 6.0, 7.0, 5.0, 6.0, 7.0]
+        );
+    }
+}
+
+#[test]
+fn shifted_definition_cannot_use_implicit_zero_fill() {
+    let doc = model(
+        json!({"x":{"kind":"interval","size":4}}),
+        json!({
+            "u":{"type":"unknown","units":"1","shape":["x"],"default":0},
+            "F":{"type":"unknown","units":"1","shape":["x"]}
+        }),
+        json!([
+            {"lhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":[2,4]},
+                "expr":ix("F",vec![json!({"op":"-","args":["i",1]})])},"rhs":7},
+            {"lhs":ix("F",vec![json!(4)]),"rhs":0},
+            faq_eq(d_of(ix("u",vec![json!("i")])),ix("F",vec![json!("i")]),json!({"i":[1,4]}),&["i"])
+        ]),
+    );
+    let err = esm_problem(&doc, (0.0, 1.0), ProblemOptions::default())
+        .err()
+        .expect("shifted split definition");
+    assert_eq!(err.code(), Some("indexed_definition_unsupported_form"));
+}
+
+#[test]
 fn select_follows_an_observed_defined_over_part_of_its_set() {
     // `F` is defined over `x` in two parts, `F[2:4] ~ G * u[i]` and `F[1] ~ 0`.
     let n = 4;
@@ -335,6 +398,18 @@ fn select_follows_an_observed_defined_over_part_of_its_set() {
             .select(&RhsSelection::default())
             .expect("the selection keeps both definitions of `F`");
         assert!(op.flattened().observed_variables.contains_key("M.G"));
+        let definitions: Vec<_> = op
+            .flattened()
+            .equations
+            .iter()
+            .map(|eq| json!(eq.lhs))
+            .collect();
+        assert!(definitions.contains(&ix("M.F", vec![json!(1)])));
+        assert!(
+            definitions
+                .iter()
+                .any(|lhs| lhs["expr"] == ix("M.F", vec![json!("i")]))
+        );
         let u = varied(op.layout().u_len);
         let g = 3.0 * u[1];
         let want = [0.0, g * u[1], g * u[2], g * u[3]];

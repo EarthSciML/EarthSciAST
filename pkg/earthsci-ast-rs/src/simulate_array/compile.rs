@@ -1699,7 +1699,7 @@ fn indexed_target(l: &ExpressionNode) -> Option<(&String, &[Expr], bool)> {
 ///
 /// `array_shape_mismatch` when the two frames differ in extent, or the right-hand
 /// side has more axes. An array of fewer axes, or of one element along an axis,
-/// is not decided here and is left as authored.
+/// is gathered explicitly for derivatives.
 fn match_indexed_frames(
     model: &mut Model,
     index_sets: &HashMap<String, IndexSet>,
@@ -1733,6 +1733,25 @@ fn match_indexed_frames(
             let aligns = elements.len() <= cells.len()
                 && elements.iter().zip(&cells).all(|(&n, c)| n == *c || n == 1);
             if aligns {
+                if derivative {
+                    // Read the RHS in its own frame. Singleton axes always
+                    // take position one, and missing axes need no subscript.
+                    let mut args = vec![eq.rhs.clone()];
+                    for ((sym, [lo, _]), n) in l_syms.iter().zip(&l_box).zip(elements) {
+                        let mut pos = Expr::Variable(sym.clone());
+                        if n == 1 {
+                            pos = Expr::Integer(1);
+                        } else {
+                            crate::faq::shift_symbol(&mut pos, sym, 1 - lo);
+                        }
+                        args.push(pos);
+                    }
+                    model.equations[i].rhs = Expr::operator(ExpressionNode {
+                        op: "index".into(),
+                        args,
+                        ..Default::default()
+                    });
+                }
                 continue;
             }
             return Err(CompileError::coded_build_err(
@@ -4206,19 +4225,31 @@ fn others_are_zero_fill(
         .variables
         .get(name)
         .and_then(|v| resolve_declared_shape(v.shape.as_deref()?, index_sets));
-    let (Some(declared), Some(frame)) = (declared, faq_node(&eq.lhs)) else {
+    use crate::region_cover::{Region, check_cover, lhs_region};
+    let (Some(declared), Some(rule)) = (declared, extract_algebraic_faq(&eq.lhs, &eq.rhs)) else {
         return false;
     };
-    let ends_with_array = |(sym, &extent): (&String, &usize)| {
-        let bounds = frame.ranges.as_ref().and_then(|r| r.get(sym)?.bounds());
-        bounds.is_some_and(|[lo, hi]| lo >= 1 && usize::try_from(hi) == Ok(extent))
-    };
-    others.iter().all(|other| zero(&other.rhs))
-        && output_symbols(frame).len() == declared.len()
-        && output_symbols(frame)
+    let shape: Vec<_> = declared.iter().map(|&n| n as i64).collect();
+    if rule.ranges.len() != shape.len()
+        || !rule
+            .ranges
             .iter()
-            .zip(&declared)
-            .all(ends_with_array)
+            .zip(&shape)
+            .all(|(&(lo, hi), &n)| 1 <= lo && lo <= hi && hi == n)
+        || !others.iter().all(|other| zero(&other.rhs))
+    {
+        return false;
+    }
+    // check_cover skips unknown regions and inconsistent ranks. Require
+    // concrete boxes so success proves the zeros fill exactly the gaps.
+    let regions: Vec<_> = std::iter::once(eq)
+        .chain(others.iter().copied())
+        .map(|e| lhs_region(&e.lhs, &|_| None))
+        .collect();
+    regions
+        .iter()
+        .all(|r| matches!(r, Region::Box(b) if b.len() == shape.len()))
+        && check_cover(&regions, Some(&shape)).is_none()
 }
 
 /// The refusal of an observed unknown whose cells several equations define

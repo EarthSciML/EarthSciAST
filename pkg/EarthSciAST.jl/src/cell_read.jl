@@ -524,12 +524,14 @@ function _faq_rhs_at_cell(lhs::OpExpr, rhs::OpExpr, variables, index_sets, deriv
     (isempty(loops) || lhs.ranges === nothing || rhs.ranges === nothing) && return rhs
     same_symbols = rhs.output_idx == lhs.output_idx
     same(eq) = same_symbols && all(l -> eq(get(lhs.ranges, l, nothing), get(rhs.ranges, l, nothing)), loops)
-    same((a, b) -> _same_cell_range(a, b, index_sets, derived_extents)) && return rhs
     sets = _producer_index_sets(rhs)
     align = _usable_align(_lhs_frame_align(lhs, loops, variables), loops)
+    same_frame = same((a, b) -> _same_cell_range(a, b, index_sets, derived_extents))
     if sets !== nothing && align !== nothing && allunique(sets) && issubset(sets, align.axes)
+        same_frame && sets == align.axes && return rhs
         return _index_wrap_producer(rhs, loops, align)
     end
+    same_frame && return rhs
     cells = _cell_faq_shape(lhs, index_sets, derived_extents)
     elements = _cell_faq_shape(rhs, index_sets, derived_extents)
     (cells === nothing || elements === nothing) && return rhs
