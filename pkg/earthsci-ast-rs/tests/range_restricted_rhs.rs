@@ -349,6 +349,39 @@ fn indexed_derivative_broadcasts_a_differently_named_axis() {
 }
 
 #[test]
+fn interpreter_reuses_broadcast_faq_arrays() {
+    let n = MASK_SIZE;
+    for singleton in [false, true] {
+        let mut eq = faq_eq(
+            d_of(ix("w", vec![json!("i"), json!("j")])),
+            json!("k"),
+            json!({"i": [1, n], "j": [1, 2]}),
+            &["i", "j"],
+        );
+        eq["rhs"]["output_idx"] = json!(["k"]);
+        eq["rhs"]["ranges"] = json!({"k": [1, n]});
+        if singleton {
+            eq["rhs"]["output_idx"] = json!(["k", "l"]);
+            eq["rhs"]["ranges"]["l"] = json!([1, 1]);
+        }
+        let doc = model(
+            json!({"x": {"kind": "interval", "size": n}, "y": {"kind": "interval", "size": 2}}),
+            json!({"w": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 0}}),
+            json!([eq]),
+        );
+        let prog = program(&doc, Compiler::Interpreter);
+        let u = vec![0.0; 2 * n];
+        let before = LARGE_ALLOCS.with(Cell::get);
+        let du = whole_du(&prog, &u, &[]);
+        // Each materialization allocates at least one n-element buffer.
+        assert!(LARGE_ALLOCS.with(Cell::get) - before < 32);
+        for (i, value) in du.iter().enumerate() {
+            assert_eq!(*value, (i % n + 1) as f64);
+        }
+    }
+}
+
+#[test]
 fn shifted_definition_cannot_use_implicit_zero_fill() {
     let doc = model(
         json!({"x":{"kind":"interval","size":4}}),

@@ -2316,8 +2316,8 @@ fn eval_index_args(args: &[Expr], ctx: &mut EvalCtx) -> (DimI, bool) {
     (raw, in_bounds)
 }
 
-/// Mark the gathers of `expr` at exactly the loop `axes` whose array, a `faq`
-/// or an operator reference, does not depend on them, so that one evaluation of
+/// Mark the gathers of `expr` whose array, a `faq`
+/// or an operator reference, does not depend on the loop axes, so one evaluation of
 /// the array serves the whole loop.
 ///
 /// Only descend through elementwise operators, which introduce no bindings.
@@ -2330,12 +2330,15 @@ pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut Eva
         }
     } else if node.op == "index"
         && let Some(base @ Expr::Operator(producer)) = node.args.first()
-        && (crate::faq::is_faq_op(&producer.op) || producer.op == crate::operator_refs::APPLY_OP)
-        && node.args.len() == axes.len() + 1
-        && node.args[1..]
-            .iter()
-            .zip(axes)
-            .all(|(a, axis)| matches!(a, Expr::Variable(v) if v == axis))
+        // A faq is materialized in full even for broadcast or shifted subscripts.
+        // References can probe individual cells, so only cache full traversals.
+        && (crate::faq::is_faq_op(&producer.op)
+            || (producer.op == crate::operator_refs::APPLY_OP
+                && node.args.len() == axes.len() + 1
+                && node.args[1..]
+                    .iter()
+                    .zip(axes)
+                    .all(|(a, axis)| matches!(a, Expr::Variable(v) if v == axis))))
     {
         let reads = super::compile::initializer_reads(base, ctx.ops);
         if axes.iter().all(|axis| !reads.contains(axis)) {
