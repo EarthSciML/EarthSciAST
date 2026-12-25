@@ -256,7 +256,9 @@ function _cc_values(
                 "join key column $name",
                 "the join gate's key column", length(cells)
             )
-            scope = _CellScope(String[], used)
+            # Different rows can first read different parameters.
+            scope = _CellScope(collect(keys(used)), _EMPTY_PARAMS)
+            p = _cell_params(scope, used)
             arr = Array{Float64}(undef, ext...)
             for c in cells
                 v = try
@@ -266,7 +268,7 @@ function _cc_values(
                         Dict{String, Int}(), ca
                     )
                     node = _compile(r, Dict{String, Int}(), scope)
-                    _eval_node(node, Float64[], _cell_params(scope, used), 0.0)
+                    _eval_node(node, Float64[], p, 0.0)
                 catch err
                     err isa EarthSciASTError || rethrow()
                     return nothing
