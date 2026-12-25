@@ -397,8 +397,7 @@ fn shifted_definition_cannot_use_implicit_zero_fill() {
         ]),
     );
     let err = esm_problem(&doc, (0.0, 1.0), ProblemOptions::default())
-        .err()
-        .expect("shifted split definition");
+        .expect_err("shifted split definition");
     assert_eq!(err.code(), Some("indexed_definition_unsupported_form"));
 }
 
