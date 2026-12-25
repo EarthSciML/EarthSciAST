@@ -141,9 +141,14 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 @test code == "conflicting_derivative" && occursin("Other.x", text) && occursin("Mini and Other", text)
             end
 
-            # Equal values still constrain different quantities.
-            code, _ = refused(both(one(VarExpr("Other.x"), NumExpr(1.0)), one(d("x"), NumExpr(1.0))))
-            @test code == "conflicting_derivative"
+            # A derivative and a bare equation are no repetition, whatever their
+            # values: the unknown is defined twice (CONFORMANCE §5.52), and the
+            # message names it and both equations.
+            for (l, r) in ((VarExpr("Other.x"), d("x")), (d("Other.x"), VarExpr("x")))
+                code, text = refused(both(one(l, NumExpr(1.0)), one(r, NumExpr(1.0))))
+                @test code == "equation_count_mismatch" && occursin("'Other.x'", text)
+                @test all(e -> occursin("`$(Equation(e, NumExpr(1.0)))`", text), (d("Other.x"), VarExpr("Other.x")))
+            end
 
             sets = Dict("i" => EarthSciAST.IndexSet("interval"; size = 2))
             a = ModelVariable(ParameterVariable; shape = ["i"], default = 1.0)
