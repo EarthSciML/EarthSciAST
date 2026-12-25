@@ -4025,7 +4025,7 @@ fn index_gather_keeps_broadcast_subscripts_materialized() {
 /// and between the levels (rounded).
 #[test]
 fn a_subscript_constant_along_a_run_is_resolved_once() {
-    let (cells, na, ne, rows) = (9, 5, 7, 4);
+    let (cells, na, rows) = (9, 5, 4);
     let sets = |v: &[(&str, usize)]| -> serde_json::Value {
         v.iter()
             .map(|(k, n)| (k.to_string(), json!([1, n])))
@@ -4034,7 +4034,9 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
     };
     let at = |v: &str, ix_: &[&str]| ix(v, ix_.iter().map(|x| json!(x)).collect());
     let row = at("row", &["c"]);
-    let doc = |also: bool| {
+    let doc = |also: bool, ne: usize| {
+        // The table read at a fixed last subscript steps over a stride along `a`.
+        let nt = ne.max(2);
         let mut rhs = plus(
             op(
                 "*",
@@ -4045,6 +4047,7 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
             ),
             ix("s", vec![json!("e"), row.clone(), json!("a")]),
         );
+        rhs = plus(rhs, ix("tb", vec![row.clone(), json!("a"), json!(2)]));
         if also {
             rhs = plus(rhs, row.clone());
         }
@@ -4061,7 +4064,7 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
                 "equations": [
                     d_eq_over("row", &["c"], sets(&[("c", cells)]), json!(0)),
                     d_eq_over("tb", &["r", "a", "e"],
-                        sets(&[("r", rows), ("a", na), ("e", ne)]), json!(0)),
+                        sets(&[("r", rows), ("a", na), ("e", nt)]), json!(0)),
                     d_eq_over("s", &["e", "r", "a"],
                         sets(&[("e", ne), ("r", rows), ("a", na)]), json!(0)),
                     d_eq_over("u", &["c", "a", "e"],
@@ -4070,8 +4073,9 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
             }}
         })
     };
-    for also in [false, true] {
-        let compiled = compile(doc(also));
+    // One element along `e` ends the box in an axis of extent 1.
+    for (also, ne) in [(false, 7), (true, 7), (false, 1), (true, 1)] {
+        let compiled = compile(doc(also, ne));
         let prog = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), false)).0;
         let subs: Vec<_> = prog
             .instrs
@@ -4084,17 +4088,19 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
                 _ => None,
             })
             .collect();
-        assert_eq!(subs.len(), 2, "{:?}", prog.instrs);
+        let shape = |s: SlotId| &prog.tables.slots[s as usize].shape[..];
+        assert_eq!(subs.len(), 3, "{:?}", prog.instrs);
         assert_eq!(subs[0], subs[1], "both reads share the narrowed subscript");
-        assert_eq!(prog.tables.slots[subs[0] as usize].shape[..], [cells, 1, 1]);
+        assert_eq!(shape(subs[0]), [cells, 1, 1]);
+        assert_eq!(shape(subs[2]), [cells, 1]);
 
-        // One resolution per cell for each of the contiguous and strided reads.
+        // One resolution per cell for each of the three reads.
         let mut scratch = scratch_with(&compiled, prog);
         let state = seeded_state(compiled.state_variable_names().len(), 7, -1.0, 6.0);
         SUBSCRIPT_RESOLUTIONS.set(0);
         fast_dy(&compiled, &mut scratch, &state, 0.0, &[]);
-        assert_eq!(SUBSCRIPT_RESOLUTIONS.get(), 2 * cells);
-        ab_check(doc(also), -1.0, 6.0);
+        assert_eq!(SUBSCRIPT_RESOLUTIONS.get(), 3 * cells);
+        ab_check(doc(also, ne), -1.0, 6.0);
     }
 }
 

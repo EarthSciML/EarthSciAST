@@ -1256,10 +1256,11 @@ unsafe fn index_gather_runs(
         split -= 1;
         row *= shape[split];
     }
-    // No contiguous axis: one strided loop over the last one.
-    let strided = split == nd;
+    // No contiguous axis: one strided loop over the last one of more than one
+    // element.
+    let strided = row == 1;
     if strided {
-        split = nd - 1;
+        split -= 1;
         row = shape[split];
     }
     let step = if strided { step_out[split] } else { 1 };
