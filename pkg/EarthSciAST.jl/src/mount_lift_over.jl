@@ -479,7 +479,7 @@ function _lift_bare_reads!(out, e, whole, visited = IdDict{Any, UInt8}())
             _lift_bare_reads!(out, _raw_get(e, key, nothing), false, visited)
         end
     elseif op == "makearray"
-        foreach(v -> _lift_bare_reads!(out, v, whole, visited), _raw_get(e, "values", []))
+        _each(v -> _lift_bare_reads!(out, v, whole, visited), _raw_get(e, "values", []))
     elseif !isempty(op)
         elementwise = op == "broadcast" || _is_scalar_op(op)
         for (i, arg) in enumerate(_raw_get(e, "args", []))
