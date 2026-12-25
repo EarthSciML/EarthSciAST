@@ -1870,12 +1870,16 @@ fn check_regions(sys: &Value, noun: &str) -> Result<(), DiagnosticError> {
     let Some(o) = sys.as_object() else {
         return Ok(());
     };
-    for eq in o
-        .get("equations")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    let list = |key: &str| o.get(key).and_then(Value::as_array).into_iter().flatten();
+    for (i, reaction) in list("reactions").enumerate() {
+        if let Some(why) = misfit(&reaction["rate"]) {
+            return Err(err(
+                codes::LIFT_OVER_UNSUPPORTED,
+                format!("lift_over: {noun}, reaction {i} rate: {why}"),
+            ));
+        }
+    }
+    for eq in list("equations").chain(list("constraint_equations")) {
         let (lhs, rhs) = (&eq["lhs"], &eq["rhs"]);
         let refuse = |why: String| {
             err(
@@ -1886,7 +1890,7 @@ fn check_regions(sys: &Value, noun: &str) -> Result<(), DiagnosticError> {
                 ),
             )
         };
-        if let Some(why) = misfit(rhs) {
+        if let Some(why) = misfit(lhs).or_else(|| misfit(rhs)) {
             return Err(refuse(why));
         }
         let faq = rhs.as_object().filter(|r| faq_rank(r) > 0);

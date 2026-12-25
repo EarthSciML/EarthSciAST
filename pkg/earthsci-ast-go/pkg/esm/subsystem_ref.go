@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -73,7 +72,7 @@ func resolveSubsystemRefsWithMeta(file *ESMFile, basePath string, parentMeta, ap
 	if err != nil {
 		return err
 	}
-	if err := resolveSubsystemRefsInternal(file, basePath, visited, file.IndexSets, mounted, parentMeta, apiMeta, parentMeta, precision, received); err != nil {
+	if err := resolveSubsystemRefsInternal(file, basePath, visited, newIndexSetRegistry(file.IndexSets), mounted, parentMeta, apiMeta, parentMeta, precision, received); err != nil {
 		return err
 	}
 	if err := finishTransforms(); err != nil {
@@ -86,7 +85,7 @@ func resolveSubsystemRefsWithMeta(file *ESMFile, basePath string, parentMeta, ap
 // visited paths for circular reference detection and threads the importing
 // document's index_sets registry (esm-spec §4.7 index-set merge) and its closed
 // metaparameter environment (esm-spec §9.7.6 binding site 3).
-func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[string]bool, registry map[string]IndexSet, sources *mountedSources, parentMeta, apiMeta, rootEnv map[string]int64, precision string, received receivers) error {
+func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[string]bool, registry *indexSetRegistry, sources *mountedSources, parentMeta, apiMeta, rootEnv map[string]int64, precision string, received receivers) error {
 	// Top-level `models.<k>` / `reaction_systems.<k>` mount edges FIRST: the
 	// component each one splices in may itself carry `subsystems`, and the walk
 	// below is what resolves those.
@@ -371,7 +370,7 @@ func landTopLevelReactionSystem(file *ESMFile, name string, raw []byte, orders m
 // against an unfolded importer declaration is the fold-before-merge collision
 // issue #198 reported.
 func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
-	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, rootEnv map[string]int64, precision string, received receivers) error {
+	registry *indexSetRegistry, sources *mountedSources, host mountLiftHost, apiMeta, rootEnv map[string]int64, precision string, received receivers) error {
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		edges := file.topLevelRefs[form.section]
@@ -460,7 +459,7 @@ func liftedTopLevelNames(view map[string]any) map[string]bool {
 // inliner drops them, so the leaf's assertions are never interpreted by a
 // document that may go on to couple it.
 func inlineNestedTopLevelRefs(view map[string]any, basePath string, visited map[string]bool,
-	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64,
+	registry *indexSetRegistry, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64,
 	pathPrefix string, precision string, orders map[string][]string, received receivers) error {
 	for _, mount := range topLevelMounts {
 		form := mount.form
@@ -574,18 +573,91 @@ func foldMountContribution(declRaw any, env map[string]int64) any {
 	return out
 }
 
+// nestedAxisEdge is the mount edge that can rename an axis a document holds only
+// through a mount nested inside it (esm-spec §4.7 "Renaming is per edge"): the
+// file carrying the edge, the edge's ref, and key, the axis's name in the
+// document the edge mounts.
+type nestedAxisEdge struct {
+	file, ref, key string
+}
+
+type nestedAxisEdges []nestedAxisEdge
+
+// renameAdvice says where to rename axis, and how, for a diagnostic about an
+// outer edge.
+func (edges nestedAxisEdges) renameAdvice(axis, to string) string {
+	var lines []string
+	if len(edges) > 1 {
+		lines = append(lines, "Rename all contributing edges together.")
+	}
+	for _, e := range edges {
+		lines = append(lines, fmt.Sprintf("Index set '%s' reaches the mounted document only through a mount nested inside it, so rename it at that nested mount's edge, in %s, not at the outer edge: %s.",
+			axis, e.file, renameExample(e.ref, e.key, to)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renameExample is a mount edge renaming one axis, as a diagnostic shows it.
+func renameExample(ref, key, to string) string {
+	r, _ := json.Marshal(ref)
+	k, _ := json.Marshal(key)
+	v, _ := json.Marshal(to)
+	return fmt.Sprintf(`{"ref": %s, "index_set_rename": {%s: %s}}`, r, k, v)
+}
+
+// axisOrigin is which of a document's own mounts brought it an axis: the
+// mount's ref, and key, the axis's name in the mounted document before the
+// edge's `index_set_rename`. nested is the edge to rename the axis at when it
+// reached the mounted document through a mount nested inside that one.
+type axisOrigin struct {
+	ref, key string
+	nested   nestedAxisEdges
+}
+
+// indexSetRegistry is a document's index-set registry while its mounts merge
+// into it, with the origin of each axis a mount added.
+type indexSetRegistry struct {
+	sets    map[string]IndexSet
+	origins map[string][]axisOrigin
+}
+
+func newIndexSetRegistry(sets map[string]IndexSet) *indexSetRegistry {
+	return &indexSetRegistry{sets: sets, origins: map[string][]axisOrigin{}}
+}
+
+// indexSetConflict is the `subsystem_index_set_conflict` error for every merge
+// site: esm-spec §9.6.6 requires it to name both contributors, both definitions
+// and the `index_set_rename` remedy.
+func indexSetConflict(n string, origin axisOrigin, decl, existing IndexSet) error {
+	to := n + "_2"
+	advice := fmt.Sprintf(", e.g. %s.", renameExample(origin.ref, origin.key, to))
+	if origin.nested != nil {
+		advice = ". " + origin.nested.renameAdvice(n, to)
+	}
+	return newETErr(CodeSubsystemIndexSetConflict,
+		fmt.Sprintf("index set '%s' from subsystem ref '%s' (%s) collides with a non-deep-equal declaration already in the importing document's registry (%s) — contributed by the document's own `index_sets` or by an earlier mount. A referenced subsystem file's top-level index_sets merge into the importing document's registry; deep-equal redeclaration is idempotent, a size/kind disagreement is a load-time error (esm-spec §4.7). If the two are genuinely different axes that happen to share a name, rename one at its mount edge with `index_set_rename` (esm-spec §4.7 \"Mount-edge index-set renaming\")%s",
+			n, origin.ref, showIndexSet(decl), showIndexSet(existing), advice))
+}
+
 // mergeSubsystemIndexSets merges a referenced subsystem file's (already
 // metaparameter-folded) top-level `index_sets` into the importing document's
 // registry (esm-spec §4.7, mirroring the §9.7.5 template-import merge).
 // Deep-equal redeclaration is idempotent; a non-equal collision is the
 // load-time error `subsystem_index_set_conflict` (§9.6.6) — the mounted-mesh
-// failure mode this makes loud. Mirrors the Julia reference
-// `_merge_subsystem_index_sets!`.
-func mergeSubsystemIndexSets(registry map[string]IndexSet, view map[string]any, ref string,
-	rootEnv map[string]int64) error {
+// failure mode this makes loud. edge is the mount of ref, and nestedAxes the
+// axes only a mount nested inside view contributed (foldNestedIndexSets).
+func mergeSubsystemIndexSets(registry *indexSetRegistry, view, edge map[string]any, ref string,
+	nestedAxes map[string]nestedAxisEdges, rootEnv map[string]int64) error {
 	isetsRaw, ok := view["index_sets"].(map[string]any)
 	if !ok {
 		return nil
+	}
+	authored := map[string]string{}
+	renames, _ := edge["index_set_rename"].(map[string]any)
+	for from, to := range renames {
+		if s, ok := to.(string); ok {
+			authored[s] = from
+		}
 	}
 	for _, n := range sortedKeys(isetsRaw) {
 		folded := foldMountContribution(isetsRaw[n], rootEnv)
@@ -600,21 +672,29 @@ func mergeSubsystemIndexSets(registry map[string]IndexSet, view map[string]any, 
 		if err := json.Unmarshal(b, &decl); err != nil {
 			return fmt.Errorf("subsystem index set %q from ref %q: %w", n, ref, err)
 		}
-		if existing, has := registry[n]; has {
+		origin := axisOrigin{ref: ref, key: isetRenamed(n, authored)}
+		if nested, ok := nestedAxes[n]; ok {
+			origin.nested = nested
+		}
+		if existing, has := registry.sets[n]; has {
 			if !indexSetDeepEqual(existing, decl) {
-				return newETErr(CodeSubsystemIndexSetConflict,
-					fmt.Sprintf("index set '%s' from subsystem ref '%s' (%s) collides with a non-deep-equal declaration already in the importing document's registry (%s) — contributed by the document's own `index_sets` or by an earlier mount (subsystem index_sets merge into the importing registry; deep-equal redeclaration is idempotent, a size/kind disagreement is a load-time error — esm-spec §4.7). If the two are genuinely different axes that happen to share a name, rename one at its mount edge with `index_set_rename` (esm-spec §4.7 \"Mount-edge index-set renaming\"), e.g. {\"ref\": \"%s\", \"index_set_rename\": {\"%s\": \"%s_2\"}}", n, ref, showIndexSet(decl), showIndexSet(existing), ref, n, n))
+				return indexSetConflict(n, origin, decl, existing)
+			}
+			if previous, ok := registry.origins[n]; ok {
+				registry.origins[n] = append(previous, origin)
 			}
 			continue
 		}
-		registry[n] = decl
+		registry.sets[n] = decl
+		registry.origins[n] = []axisOrigin{origin}
 	}
 	return nil
 }
 
 // foldNestedIndexSets reconciles the axes a mounted leaf's OWN nested mounts
 // contributed with the leaf's own (by now metaparameter-folded) `index_sets`,
-// and records in nestedContributed the names that were the nested mounts' alone.
+// and returns the ones that were the nested mounts' alone, each with the edge to
+// rename it at. file is the leaf, which carries those mounts.
 //
 // Splitting them out is what lets one mount edge answer esm-spec §4.7's two
 // opposite questions about `index_set_rename` correctly:
@@ -634,49 +714,51 @@ func mergeSubsystemIndexSets(registry map[string]IndexSet, view map[string]any, 
 // `subsystem_index_set_conflict` when they are not — the §4.7 merge rule, run
 // at the leaf instead of at the importer, which is where it ran before the
 // nested walk moved ahead of the fixpoint.
-func foldNestedIndexSets(view map[string]any, leafRegistry map[string]IndexSet, nestedContributed map[string]bool, ref string) error {
-	if len(leafRegistry) == 0 {
-		return nil
+func foldNestedIndexSets(view map[string]any, leafRegistry *indexSetRegistry, file, ref string) (map[string]nestedAxisEdges, error) {
+	nestedAxes := map[string]nestedAxisEdges{}
+	if len(leafRegistry.sets) == 0 {
+		return nestedAxes, nil
 	}
 	isets, _ := view["index_sets"].(map[string]any)
 	if isets == nil {
 		isets = map[string]any{}
 	}
-	names := make([]string, 0, len(leafRegistry))
-	for n := range leafRegistry {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		decl := leafRegistry[n]
+	for _, n := range sortedKeys(leafRegistry.sets) {
+		decl, origins := leafRegistry.sets[n], leafRegistry.origins[n]
 		if existingRaw, has := isets[n]; has {
 			b, err := json.Marshal(existingRaw)
 			if err != nil {
-				return fmt.Errorf("index set %q of ref %q: %w", n, ref, err)
+				return nil, fmt.Errorf("index set %q of ref %q: %w", n, ref, err)
 			}
 			var existing IndexSet
 			if err := json.Unmarshal(b, &existing); err != nil {
-				return fmt.Errorf("index set %q of ref %q: %w", n, ref, err)
+				return nil, fmt.Errorf("index set %q of ref %q: %w", n, ref, err)
 			}
 			if !indexSetDeepEqual(existing, decl) {
-				return newETErr(CodeSubsystemIndexSetConflict,
-					fmt.Sprintf("index set '%s' contributed by a mount nested inside ref '%s' (%s) collides with a non-deep-equal declaration of the same name in that document itself (%s) — deep-equal redeclaration is idempotent, a size/kind disagreement is a load-time error (esm-spec §4.7)", n, ref, showIndexSet(decl), showIndexSet(existing)))
+				return nil, indexSetConflict(n, origins[0], decl, existing)
 			}
 			continue
 		}
 		b, err := json.Marshal(decl)
 		if err != nil {
-			return fmt.Errorf("nested subsystem index set %q from ref %q: %w", n, ref, err)
+			return nil, fmt.Errorf("nested subsystem index set %q from ref %q: %w", n, ref, err)
 		}
 		var raw any
 		if err := json.Unmarshal(b, &raw); err != nil {
-			return fmt.Errorf("nested subsystem index set %q from ref %q: %w", n, ref, err)
+			return nil, fmt.Errorf("nested subsystem index set %q from ref %q: %w", n, ref, err)
 		}
 		isets[n] = raw
-		nestedContributed[n] = true
+		// An axis from deeper still is renamed at the deepest edge.
+		for _, origin := range origins {
+			if origin.nested != nil {
+				nestedAxes[n] = append(nestedAxes[n], origin.nested...)
+			} else {
+				nestedAxes[n] = append(nestedAxes[n], nestedAxisEdge{file: file, ref: origin.ref, key: origin.key})
+			}
+		}
 	}
 	view["index_sets"] = isets
-	return nil
+	return nestedAxes, nil
 }
 
 // mountForm names which of esm-spec §4.7's two attachment points a `{ref}` mount
@@ -783,7 +865,7 @@ func anchorInjectedImports(entries []any, mountingBase string) []any {
 //
 // `received` gives what the component under each key receives from the coupling
 // above it; its transforms resolve in the leaf's own fixpoint (esm-spec §10.4).
-func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map[string]bool, registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64, pathPrefix string, form mountForm, precision string, landed map[string]map[string][]string, received receivers) (err error) {
+func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map[string]bool, registry *indexSetRegistry, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64, pathPrefix string, form mountForm, precision string, landed map[string]map[string][]string, received receivers) (err error) {
 	if len(subsystems) == 0 {
 		return nil
 	}
@@ -1006,7 +1088,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// axes are still RAW here, and one whose `size` is a metaparameter name
 		// does not decode into the typed IndexSet at all. Reconciling the two
 		// sides waits for `foldNestedIndexSets` below, after the fold.
-		leafRegistry := map[string]IndexSet{}
+		leafRegistry := newIndexSetRegistry(map[string]IndexSet{})
 		// esm-spec §4.7 "A mounted document's data sources": the leaf's own
 		// nested mounts merge their (already located) `data_sources` into the
 		// LEAF, which then carries them up through this edge.
@@ -1169,19 +1251,19 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// still reach an axis the leaf declares itself even where a nested
 		// mount declares a deep-equal one — the §4.7 merge already made those
 		// one axis, so the rename covers the whole resolved leaf.
-		nestedContributed := map[string]bool{}
-		if err := foldNestedIndexSets(view, leafRegistry, nestedContributed, ref); err != nil {
+		nestedAxes, err := foldNestedIndexSets(view, leafRegistry, refKey, ref)
+		if err != nil {
 			return err
 		}
 
 		// Scoped to what THIS document declares and imports: an axis that
 		// reached the registry only through a mount nested inside it is renamed
-		// (or not) at that nested edge, so `nestedContributed` is held out.
+		// (or not) at that nested edge, so `nestedAxes` is held out.
 		// Absent or empty => identity, so an edge that does not use the field
 		// resolves exactly as before.
 		if m, ok := value.(map[string]any); ok {
 			if err := applyMountIndexSetRename(view, m["index_set_rename"],
-				fmt.Sprintf("%s ref %q", form.noun, ref), nestedContributed); err != nil {
+				fmt.Sprintf("%s ref %q", form.noun, ref), nestedAxes); err != nil {
 				return err
 			}
 		}
@@ -1192,7 +1274,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// size/kind disagreement fails loudly (subsystem_index_set_conflict).
 		// A lift checks the renamed leaf's vocabulary before this merge.
 		if len(liftAxes) == 0 {
-			if err := mergeSubsystemIndexSets(registry, view, ref, rootEnv); err != nil {
+			if err := mergeSubsystemIndexSets(registry, view, edge, ref, nestedAxes, rootEnv); err != nil {
 				return err
 			}
 		}
@@ -1266,7 +1348,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 				component["operators"] = operators
 				mountedRegistries(view, received(key))
 			}
-			if err := mergeSubsystemIndexSets(registry, view, ref, rootEnv); err != nil {
+			if err := mergeSubsystemIndexSets(registry, view, edge, ref, nestedAxes, rootEnv); err != nil {
 				return err
 			}
 		}
@@ -1532,13 +1614,13 @@ func hasNestedSubsystemRef(raw any) bool {
 // `authored` (the text `view` was decoded from), with each mounted component's
 // authored orders grafted in at its pointer. Both results are nil for a
 // document that mounts nothing.
-func inlineRootRefsRaw(view map[string]any, authored string, basePath string, apiMeta map[string]int64) (map[string]IndexSet, map[string][]string, error) {
+func inlineRootRefsRaw(view map[string]any, authored string, basePath string, apiMeta map[string]int64) (*indexSetRegistry, map[string][]string, error) {
 	if !documentHasSubsystemRefs(view) {
 		return nil, nil, nil
 	}
 	orders := extractTemplateOrders(authored)
 	visited := make(map[string]bool)
-	staged := map[string]IndexSet{}
+	staged := newIndexSetRegistry(map[string]IndexSet{})
 	// esm-spec §4.7 "A mounted document's data sources": every mount's
 	// (already located) `data_sources` collect here and merge into the root's
 	// raw view below, the root's own entry winning a clash.
@@ -1600,19 +1682,18 @@ func inlineRootRefsRaw(view map[string]any, authored string, basePath string, ap
 // machinery could lower through it, and the `index_sets` waited until here,
 // where they are compared deep-equal against a registry whose own sizes the
 // close has already folded.
-func applyStagedIndexSets(file *ESMFile, staged map[string]IndexSet, rootEnv map[string]int64) error {
-	if len(staged) == 0 {
+func applyStagedIndexSets(file *ESMFile, staged *indexSetRegistry, rootEnv map[string]int64) error {
+	if staged == nil {
 		return nil
 	}
-	if file.IndexSets == nil {
+	if file.IndexSets == nil && len(staged.sets) > 0 {
 		file.IndexSets = map[string]IndexSet{}
 	}
-	for _, n := range sortedKeys(staged) {
-		decl := staged[n]
+	for _, n := range sortedKeys(staged.sets) {
+		decl := staged.sets[n]
 		if existing, has := file.IndexSets[n]; has {
 			if !indexSetDeepEqual(existing, decl) {
-				return newETErr(CodeSubsystemIndexSetConflict,
-					fmt.Sprintf("index set '%s' from a §4.7 mount (%s) collides with a non-deep-equal declaration already in the importing document's registry (%s) — deep-equal redeclaration is idempotent, a size/kind disagreement is a load-time error (esm-spec §4.7)", n, showIndexSet(decl), showIndexSet(existing)))
+				return indexSetConflict(n, staged.origins[n][0], decl, existing)
 			}
 			continue
 		}
