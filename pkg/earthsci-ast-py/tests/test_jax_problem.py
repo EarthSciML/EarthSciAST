@@ -22,6 +22,7 @@ from earthsci_ast import (
     SimulationError,
     esm_problem,
     init,
+    load_path,
     load_string,
     observed_field,
     remake,
@@ -33,12 +34,21 @@ from earthsci_ast.cli.compiler_agreement_adapter import (
     tests_dir_for,
 )
 from earthsci_ast.compiler import CompilerUnavailableError
+from earthsci_ast.elementwise_lift import ElementwiseLiftError
 from earthsci_ast.errors import EarthSciAstError, IcReadsStateError
-from earthsci_ast.problem import EnsembleProblem
+from earthsci_ast.jax_compiler import problem_build
+from earthsci_ast.problem import EnsembleProblem, initial_rhs
 from earthsci_ast.simulation_common import Solution
 
 AGREEMENT = CONFORMANCE_DIR / "compiler_agreement" / "manifest.json"
 AGREEMENT_FIXTURES = json.loads(AGREEMENT.read_text())["fixtures"]
+
+ALIGNMENT = CONFORMANCE_DIR / "broadcast_alignment"
+FAULTING = [
+    fixture
+    for fixture in json.loads((ALIGNMENT / "manifest.json").read_text())["fixtures"]
+    if fixture.get("expected_fault")
+]
 
 
 def _over_x(body: object) -> dict:
@@ -228,6 +238,81 @@ def test_a_failed_check_of_an_observed_is_raised_with_its_code(jax) -> None:
     solution = solve(problem)
     assert solution.retcode is ReturnCode.Failure
     assert "E_TREEWALK_CONSTARRAY_OOB" in solution.message
+
+
+# --------------------------------------------------------------------------- #
+# Extents that do not align
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("fixture", FAULTING, ids=lambda f: f["id"])
+def test_a_misaligned_document_is_refused_before_lowering(jax, monkeypatch, fixture) -> None:
+    def lowered(*_: object, **__: object) -> None:
+        pytest.fail("the document was lowered")
+
+    monkeypatch.setattr(problem_build, "lower_system", lowered)
+    monkeypatch.setattr(problem_build, "lower_starting_values", lowered)
+    refusals = []
+    for compiler in ("interpreter", "jax"):
+        with pytest.raises((EarthSciAstError, ElementwiseLiftError)) as raised:
+            esm_problem(load_path(str(ALIGNMENT / fixture["path"])), (0.0, 1.0), compiler=compiler)
+        refusals.append((type(raised.value), str(raised.value)))
+    assert refusals[0] == refusals[1]
+    assert fixture["expected_fault"]["code"] in refusals[1][1]
+
+
+def test_the_sides_of_an_indexed_derivative_pair_as_in_the_interpreter(jax) -> None:
+    path = str(ALIGNMENT / "fixtures" / "derivative_sides_by_position.esm")
+    found, expected = (
+        initial_rhs(esm_problem(load_path(path), (0.0, 1.0), compiler=compiler))
+        for compiler in ("jax", "interpreter")
+    )
+    assert list(found) == list(expected)
+    assert_field(*(np.array(list(d.values())) for d in (found, expected)), ALGEBRAIC)
+
+
+def _derivative_of_6_cells(rhs: dict, compiler: str):
+    return esm_problem(
+        load_string(
+            json.dumps(
+                {
+                    "esm": "2.6.0",
+                    "metadata": {"name": "Shapes"},
+                    "index_sets": {
+                        "x": {"kind": "interval", "size": 2},
+                        "y": {"kind": "interval", "size": 3},
+                    },
+                    "models": {
+                        "M": {
+                            "variables": {
+                                "w": {"type": "unknown", "shape": ["x", "y"], "default": 0.0}
+                            },
+                            "equations": [{"lhs": op("D", "w", wrt="t"), "rhs": rhs}],
+                        }
+                    },
+                }
+            )
+        ),
+        (0.0, 1.0),
+        compiler=compiler,
+    )
+
+
+def test_a_derivative_with_other_extents_is_refused(jax) -> None:
+    """Six elements for six cells, but in rows of two where the state has three."""
+    turned = op("transpose", op("const", value=[[1, 2, 3], [4, 5, 6]]))
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
+        _derivative_of_6_cells(turned, "jax")
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
+        initial_rhs(_derivative_of_6_cells(turned, "interpreter"))
+
+
+def test_a_derivative_of_another_rank_fills_the_cells_in_order(jax) -> None:
+    flat = op("reshape", op("const", value=[1, 2, 3, 4, 5, 6]), shape=[6])
+    found, expected = (
+        initial_rhs(_derivative_of_6_cells(flat, compiler)) for compiler in ("jax", "interpreter")
+    )
+    assert found == expected
 
 
 # --------------------------------------------------------------------------- #

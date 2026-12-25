@@ -5,7 +5,6 @@ forms of its equations, its extents, its data and its initial conditions.
 
 from __future__ import annotations
 import logging as _logging
-import math
 import time as _time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
@@ -15,10 +14,11 @@ from . import compiler as _compiler
 from ._show import show_equation, show_expr
 from .classification import (
     _derivative_targets,
-    faq_output_box,
+    anonymous_extent_mismatch,
     indexed_observed_extent_mismatch,
     is_implicit_lhs,
     walk,
+    written_extents,
 )
 from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM, ErrorCode
 from .esm_types import Expr, ExprNode, is_aggregate_op
@@ -30,6 +30,7 @@ from .flatten import (
     _integrated_state_names,
 )
 from .index_alignment import (
+    ELEMENTWISE_OPS,
     align_expression,
     axis_sizes,
     first_unalignable_operand,
@@ -514,8 +515,6 @@ def _assert_no_unsolved_algebraic_constraint(
 def _assert_driver_equations_are_appliable(
     equations: list[FlattenedEquation],
     state_layout: dict[str, slice],
-    shapes: dict[str, tuple[int, ...]],
-    index_sets: dict[str, Any],
 ) -> None:
     """Refuse a driver equation the per-step RHS would not apply.
 
@@ -538,9 +537,6 @@ def _assert_driver_equations_are_appliable(
             )
         target = _differentiated_lhs_target(lhs)
         if target is not None and target in state_layout:
-            shape = shapes.get(target)
-            if shape and whole_definition_target(lhs) == target:
-                _check_whole_faq_shape(target, eq.rhs, shape, index_sets)
             continue
         raise UnsupportedConstructError(
             "algebraic equation",
@@ -551,26 +547,17 @@ def _assert_driver_equations_are_appliable(
         )
 
 
-def _check_whole_faq_shape(
-    target: str, rhs: Expr, shape: tuple[int, ...], index_sets: dict[str, Any]
+def _refuse_unalignable_arrays(
+    name: str, lhs: Expr, rhs: Expr, shape: tuple[int, ...] | None, index_sets: dict[str, Any]
 ) -> None:
-    """Check the same shape and broadcast cases as the driver for a static FAQ box."""
-    try:
-        box = faq_output_box(rhs, index_sets)
-    except ValueError:
-        return  # The extents must be resolved at evaluation time.
-    if box is None:
+    """Refuse an equation for ``name`` whose right-hand side is, or combines
+    elementwise, an anonymous array that does not fit the cells it writes."""
+    extents = written_extents(lhs, shape, index_sets)
+    if extents is None:
         return
-    rhs_shape = tuple(max(0, hi - lo + 1) for lo, hi in box)
-    rhs_size = math.prod(rhs_shape)
-    if rhs_size in (1, math.prod(shape)) or (
-        len(rhs_shape) == len(shape) and all(a in (1, b) for a, b in zip(rhs_shape, shape))
-    ):
-        return
-    raise SimulationError(
-        f"D({target}): RHS produces {rhs_size} elements for a state of shape {shape} "
-        f"({math.prod(shape)} cells)"
-    )
+    mismatch = anonymous_extent_mismatch(name, extents, rhs, index_sets, ELEMENTWISE_OPS)
+    if mismatch is not None:
+        raise SimulationError(mismatch)
 
 
 def _expr_referenced_names(expr: Expr) -> set[str]:

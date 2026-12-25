@@ -142,8 +142,8 @@ pub struct LoadOptions {
 /// component beside the host ([`crate::FlattenedSystem::lifted`]), and
 /// nothing builds the whole system from such a document until
 /// [`crate::write_lifts`] has written the lifts. A construct the lifted
-/// equations cannot express is accepted. A lift at a `subsystems` or a
-/// `reaction_systems` edge, or inside a mounted document, is still written
+/// equations cannot express is accepted, a reaction system among them. A lift
+/// at a `subsystems` edge, or inside a mounted document, is still written
 /// into the equations.
 pub fn load_document_recording_lifts(
     document: &Value,

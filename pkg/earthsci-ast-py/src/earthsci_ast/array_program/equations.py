@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial, reduce
+from math import prod
 from typing import TYPE_CHECKING
 
 # Imported for the operators they register.
@@ -13,6 +14,7 @@ from . import reductions as _reductions  # noqa: F401
 from ..classification import _derivative_targets
 from ..esm_types import ExprNode, is_aggregate_op
 from ..simulation_array import rule_label
+from ..sympy_bridge import SimulationError
 from .constants import ConstantEvaluator, begin_observeds
 from .expressions import Lowering
 from .names import StateLayout, blocks_of, element_type_of
@@ -28,6 +30,7 @@ from .nodes import (
     OutsideRange,
     Reshape,
     RoundSubscript,
+    Shape,
     Transpose,
     ValueId,
 )
@@ -140,15 +143,14 @@ def _lower_derivative(lowering: Lowering, eq: FlattenedEquation) -> Output | _Sc
     if isinstance(target, str) and not scope.symbols:
         shape = lowering.prepared.shapes.get(target, ())
         value = lowering.materialize(lowering.expression(eq.rhs, scope), scope)
-        return Output(
-            "derivative", target, lowering.fit(value, shape), tuple((0, n) for n in shape)
-        )
+        value = _fit_derivative(lowering, target, value, shape)
+        return Output("derivative", target, value, tuple((0, n) for n in shape))
     if not isinstance(target, ExprNode) or target.op != "index" or not target.args:
         lowering.refuse("its left-hand side is not a derivative of a state or of its elements")
     name = target.args[0]
     if not isinstance(name, str) or name not in lowering.prepared.state_layout:
         lowering.refuse("its left-hand side is not a derivative of a state")
-    value = _cell_values(lowering, eq, scope)
+    value = _cell_values(lowering, name, eq, scope)
     subscripts = [as_affine(lowering.expression(s, scope).value) for s in target.args[1:]]
     return _place(lowering, name, subscripts, value, scope)
 
@@ -168,14 +170,31 @@ def _output_scope(lowering: Lowering, lhs: ExprNode, scope: Scope) -> Scope:
     return replace(scope, box=tuple(box), symbols=symbols)
 
 
-def _cell_values(lowering: Lowering, eq: FlattenedEquation, scope: Scope) -> ValueId:
+def _cell_values(lowering: Lowering, name: str, eq: FlattenedEquation, scope: Scope) -> ValueId:
     """The right-hand side over the box of the left-hand side. A ``faq`` has its
     own output axes, which stand for those of the left-hand side in order."""
     if isinstance(eq.rhs, ExprNode) and is_aggregate_op(eq.rhs.op):
         whole = Scope(element_type=scope.element_type)
         value = lowering.materialize(lowering.expression(eq.rhs, whole), whole)
-        return lowering.fit(value, scope.box)
+        return _fit_derivative(lowering, name, value, scope.box)
     return lowering.value(eq.rhs, scope)
+
+
+def _fit_derivative(lowering: Lowering, name: str, value: ValueId, shape: Shape) -> ValueId:
+    """``value`` over the cells ``shape`` of the derivative of ``name``. Extents
+    that do not align with the cells are ``array_shape_mismatch``, as many elements
+    as there are cells included (esm-spec §4.3.4)."""
+    found = lowering.builder.shape_of(value)
+    if len(found) == len(shape):
+        fits = all(n in (1, m) for n, m in zip(found, shape))
+    else:
+        fits = prod(found) == prod(shape)
+    if not fits and prod(found) != 1:
+        raise SimulationError(
+            f"array_shape_mismatch: D({name}): the right-hand side has the shape {found} "
+            f"and the cells it is written to have the shape {shape}"
+        )
+    return lowering.fit(value, shape)
 
 
 def _place(

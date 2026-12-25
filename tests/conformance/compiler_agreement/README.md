@@ -645,7 +645,7 @@ workflow that provisions it, at the same frequency as the main conformance run:
 | `interpreter`, `native` | the default run (`.github/workflows/conformance-testing.yml`) |
 | `mtk` | `.github/workflows/mtk-compiler.yml` — Julia only, same triggers as the conformance workflow, its own depot cache keyed on `scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, which fetches the 144 MB `xla_extension` and exports `XLA_EXTENSION_DIR` first |
-| `jax` | the `python-jax` job of `.github/workflows/conformance-testing.yml`, which installs the `jax` extra and runs `test-conformance.sh --jax-only`: this stage, the compiled leg of `../compiled_rhs/` and every inline-test tier, under `jax` alone |
+| `jax` | the `python-jax` job of `.github/workflows/conformance-testing.yml`, which installs the `jax` extra and runs `test-conformance.sh --jax-only`: this stage, the compiled leg of `../compiled_rhs/` and every inline-test tier, under `jax`, and the Python `interpreter` stage of the inline-test tiers that it is compared with |
 | `sympy` | not yet wired |
 
 `--compiler-agreement-only` runs the self-test plus that compiler's producer

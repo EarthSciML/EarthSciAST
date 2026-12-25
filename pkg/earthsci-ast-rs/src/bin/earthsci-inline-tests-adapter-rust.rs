@@ -17,7 +17,9 @@
 //! {"binding":"rust","compiler":"<value>",
 //!  "fixtures":{<id>:{"assertions":[{"test_id":…,"assertion_idx":…,
 //!                                   "variable":…,"passed":…,"actual":…,
-//!                                   "message":…}]}}}
+//!                                   "message":…}],
+//!                    "builds":[{"test_id":…,"rhs":{<element>:…},
+//!                               "allocated_bytes":…}]}}}
 //! ```
 //!
 //! A compiler that cannot evaluate a document answers that fixture's
@@ -30,13 +32,20 @@
 //! in request order or `{"error": "..."}` for the line.
 //!
 //! Everything of substance lives in [`earthsci_ast::inline_tests_adapter`], so
-//! a test runs this exact path in-process.
+//! a test runs this exact path in-process. The binary adds only the counting
+//! allocator `allocated_bytes` is measured with.
+
+#[path = "support/counting_alloc.rs"]
+mod counting_alloc;
 
 use std::io;
 use std::process::ExitCode;
 
 use earthsci_ast::adapter_support::adapter_main;
 use earthsci_ast::inline_tests_adapter::{configure, run_jsonl};
+
+#[global_allocator]
+static GLOBAL: counting_alloc::CountingAlloc = counting_alloc::CountingAlloc;
 
 fn main() -> ExitCode {
     if std::env::args().skip(1).eq(["--jsonl"]) {
@@ -48,5 +57,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    adapter_main("inline-tests-adapter-rust", Some("--compiler"), configure)
+    adapter_main("inline-tests-adapter-rust", Some("--compiler"), |v| {
+        configure(v, Some(|call| counting_alloc::bytes_requested(call)))
+    })
 }

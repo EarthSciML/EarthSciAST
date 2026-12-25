@@ -76,7 +76,6 @@ from .system_resolution import (  # noqa: F401
     _assert_no_unsolved_algebraic_constraint,
     _bare_index_definition_rhs,
     _binning_coord_arrays,
-    _check_whole_faq_shape,
     _collect_algebraic_substitutions,
     _const_factor_alias_names,
     _const_input_boundaries,
@@ -104,6 +103,7 @@ from .system_resolution import (  # noqa: F401
     _plan_initialization_system,
     _rebind_index_syms,
     _reconstruct_model_json,
+    _refuse_unalignable_arrays,
     _refuse_unalignable_operand,
     _refuse_unsized_scalar_broadcast,
     _resolve_index_set_shape,
@@ -504,11 +504,11 @@ def _apply_equation_to_dy(
                     # result for a 3-D state has the wrong rank and still errors
                     # rather than being right-aligned onto the last axis.
                     dy[start : start + n] = np.broadcast_to(arr, shape).reshape(-1)
-                elif arr.size == n:
+                elif arr.size == n and arr.ndim != len(shape):
                     dy[start : start + n] = arr.reshape(-1)
                 else:
                     raise SimulationError(
-                        f"D({inner}): RHS produced {arr.size} elements for a "
+                        f"array_shape_mismatch: D({inner}): RHS produced {arr.size} elements for a "
                         f"state of shape {shape} ({n} cells)"
                     )
                 return
@@ -2061,7 +2061,7 @@ def _observed_trajectory(
             expected = build.shapes.get(name)
             if expected and array.shape != expected:
                 raise SimulationError(
-                    f"observed '{name}' produces shape {array.shape}, expected {expected}"
+                    f"array_shape_mismatch: observed '{name}' produces shape {array.shape}, expected {expected}"
                 )
             return array
         if name in scalars:

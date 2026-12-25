@@ -46,6 +46,7 @@ from .system_resolution import (
     _collect_algebraic_substitutions,
     _const_input_boundaries,
     _detect_value_invention_states,
+    _differentiated_lhs_target,
     _feed_back_vi_members,
     _fetch_gated_providers,
     _frontdoor_extents_and_members,
@@ -53,6 +54,7 @@ from .system_resolution import (
     _initial_condition_bindings,
     _order_observed_equations,
     _plan_initialization_system,
+    _refuse_unalignable_arrays,
     _refuse_unsized_scalar_broadcast,
     _resolve_index_set_shape,
     _state_field_value,
@@ -405,6 +407,13 @@ def prepare_system(
         if var is not None and (isinstance(value, (int, float)) or boolean_literal):
             _refuse_unsized_scalar_broadcast(name, var.shape, flat.index_sets)
 
+    for name, rhs in ordered_observed:
+        _refuse_unalignable_arrays(name, name, rhs, shapes.get(name), flat.index_sets)
+    for eq in source_equations:
+        target = _differentiated_lhs_target(eq.lhs)
+        if target is not None:
+            _refuse_unalignable_arrays(target, eq.lhs, eq.rhs, shapes.get(target), flat.index_sets)
+
     # Index-set NAME alignment (esm-spec §4.3; issue #100). Runs BEFORE the
     # algebraic elimination and the compile below so the substituted/compiled
     # trees already carry the aligned operands.
@@ -416,7 +425,7 @@ def prepare_system(
     # Every equation that survives to the per-step driver must actually reach a
     # slot of ``dy``; one that does not leaves its target frozen and the run
     # reports the initial value as the trajectory (esm-spec §9.6.6).
-    _assert_driver_equations_are_appliable(working_equations, state_layout, shapes, flat.index_sets)
+    _assert_driver_equations_are_appliable(working_equations, state_layout)
 
     # Parameter resolution: overrides win over defaults.
     #

@@ -31,7 +31,8 @@ pub enum CompileError {
     )]
     UnsupportedConstruct {
         /// Which construct: [`CONTINUOUS_EVENT`], [`DISCRETE_EVENT`],
-        /// [`IMPLICIT_EQUATION`], [`STEPPED_RANGE`] or [`WIENER_NOISE`].
+        /// [`IMPLICIT_EQUATION`], [`INDEXED_LHS`], [`SPLIT_DEFINITION`],
+        /// [`STEPPED_RANGE`] or [`WIENER_NOISE`].
         construct: &'static str,
         /// Which evaluator refused it, e.g. `"Rust array evaluator"`.
         evaluator: &'static str,
@@ -659,6 +660,13 @@ pub const INITIALIZATION_SYSTEM: &str = "initialization system";
 /// range (`[start, step, stop]`, esm-spec §4.3.1) in a position where this
 /// evaluator cannot give its symbol the stepped values.
 pub const STEPPED_RANGE: &str = "stepped range";
+/// [`CompileError::UnsupportedConstruct`]'s `construct` for an unknown that
+/// several equations define between them, each some of its cells (esm-spec
+/// §4.9.4).
+pub const SPLIT_DEFINITION: &str = "split definition";
+/// [`CompileError::UnsupportedConstruct`]'s `construct` for a definition whose
+/// indexed left-hand side is not the whole unknown in order (esm-spec §6.3.1).
+pub const INDEXED_LHS: &str = "indexed left-hand side";
 /// The array runtime (`crate::simulate_array`), as a refusal names it.
 pub const ARRAY_EVALUATOR: &str = "Rust array evaluator";
 /// [`CompileError::UnsupportedConstruct`]'s `construct` for a `variable_map`
