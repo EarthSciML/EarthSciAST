@@ -1,0 +1,94 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_reactions_host",
+    "description": "A reaction system and the column model it is joined to by `operator_compose`, both lifted over x. A binding that keeps a lifted component as authored loads it, and its cell is the pair mounted without the lift. A binding that rewrites refuses it with lift_over_unsupported, and emitting it is refused with the same code everywhere."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "reactions-column.esm",
+      "lift_over": [
+        "x"
+      ]
+    },
+    "Host": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "x",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0,
+              3.0
+            ],
+            [
+              4.0,
+              5.0,
+              6.0
+            ]
+          ]
+        },
+        "K": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.5,
+            2.0
+          ]
+        }
+      },
+      "equations": []
+    }
+  },
+  "reaction_systems": {
+    "Chem": {
+      "ref": "reactions-mechanism.esm",
+      "lift_over": [
+        "x"
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Col",
+        "Chem"
+      ],
+      "translate": {
+        "Col.A": "Chem.A",
+        "Col.B": "Chem.B"
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "Host.F",
+      "to": "Col.source",
+      "transform": "param_to_var"
+    },
+    {
+      "type": "variable_map",
+      "from": "Host.K",
+      "to": "Chem.k",
+      "transform": "param_to_var"
+    }
+  ]
+}

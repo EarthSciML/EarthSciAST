@@ -88,6 +88,31 @@ _components(root) = (
 )
 
 """
+    _import_scopes(root)
+
+The scopes of a raw document that may carry `operator_imports` (esm-spec
+§9.7.2), as `(path, node)`: each model and reaction system and each subsystem
+below it at any depth, a component before its subsystems. `path` is the scope's
+keys from the root.
+"""
+function _import_scopes(root)
+    out = Tuple{Vector{String}, Any}[]
+    function walk(path, node)
+        push!(out, (path, node))
+        subs = _raw_get(node, "subsystems")
+        _is_object(subs) || return
+        for (k, sub) in pairs(subs)
+            _is_object(sub) && walk([path; "subsystems"; string(k)], sub)
+        end
+        return
+    end
+    for (kind, name, comp) in _components(root)
+        walk([kind, name], comp)
+    end
+    return out
+end
+
+"""
     _to_ordered(x)
 
 Deep-normalize any JSON carrier (a `JSON3.Object`/`JSON3.Array` straight off

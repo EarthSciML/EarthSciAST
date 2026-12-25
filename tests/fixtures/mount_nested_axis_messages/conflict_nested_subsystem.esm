@@ -1,0 +1,12 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "conflict_nested_subsystem", "description": "conflict_nested.esm with the mount in a subsystems block."},
+ "index_sets": {"src_cells": {"kind": "interval", "size": 1}},
+ "models": {
+  "Trace": {
+   "variables": {"s": {"type": "unknown", "shape": ["src_cells"], "units": "1", "default": 0.0}},
+   "subsystems": {"Mounted": {"ref": "./sub.esm"}},
+   "equations": [{"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 0.0}]
+  }
+ }
+}

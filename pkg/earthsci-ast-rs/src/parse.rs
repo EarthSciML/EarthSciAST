@@ -142,8 +142,8 @@ pub struct LoadOptions {
 /// component beside the host ([`crate::FlattenedSystem::lifted`]), and
 /// nothing builds the whole system from such a document until
 /// [`crate::write_lifts`] has written the lifts. A construct the lifted
-/// equations cannot express is accepted. A lift at a `subsystems` or a
-/// `reaction_systems` edge, or inside a mounted document, is still written
+/// equations cannot express is accepted, a reaction system among them. A lift
+/// at a `subsystems` edge, or inside a mounted document, is still written
 /// into the equations.
 pub fn load_document_recording_lifts(
     document: &Value,
@@ -397,7 +397,7 @@ struct LoadFacts {
     mount_declared: std::collections::BTreeSet<String>,
     closed_metaparameters: std::collections::BTreeMap<String, i64>,
     /// The mounts' `index_sets`, merged once the root has closed.
-    staged_index_sets: serde_json::Map<String, Value>,
+    staged_index_sets: crate::ref_loading::StagedIndexSets,
     /// Whether mount resolution marked template expansions.
     mounts_marked: bool,
     /// The lifts this load recorded ([`load_document_recording_lifts`]).
@@ -723,7 +723,7 @@ fn pass_staged_index_sets(doc: &mut Doc<'_>) -> Result<(), PassError> {
     let closed_env =
         crate::ref_loading::root_metaparameter_env(&doc.value, &doc.options.metaparameters);
     let staged = std::mem::take(&mut doc.facts.staged_index_sets);
-    crate::ref_loading::apply_staged_index_sets(&mut doc.value, staged, &closed_env)
+    crate::ref_loading::apply_staged_index_sets(&mut doc.value, &staged, &closed_env)
         .map_err(PassError::Schema)
 }
 

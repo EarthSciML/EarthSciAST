@@ -538,7 +538,7 @@ impl<'a> ModelCtx<'a> {
             let eq_path = format!("{}/initialization_equations/{eq_idx}", self.model_path);
             // The pointer is the containing expression FIELD (§7.1.2) — `.../<eq>/lhs`
             // or `.../<eq>/rhs` — not the whole equation.
-            for (field, expr, mut binders) in sides_with_binders(equation) {
+            for (field, expr, mut binders) in sides_with_binders(equation, &self.operators) {
                 binders.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
                 let path = format!("{eq_path}/{field}");
                 let seen = &mut self.ref_walk();
@@ -688,7 +688,8 @@ impl<'a> ModelCtx<'a> {
         *self.faq_equations.borrow_mut() = Some(faq);
     }
 
-    /// Returns whether the equation contains a `faq` node.
+    /// Returns whether the equation contains a `faq` node, or a call whose
+    /// definition may hold one.
     fn check_one_equation_refs(
         &self,
         eq_idx: usize,
@@ -703,7 +704,7 @@ impl<'a> ModelCtx<'a> {
         // property of the equation, not of one side.)
         let coordinates = crate::initialization::is_initialization_equation(equation);
         let mut seen = self.ref_walk();
-        for (field, expr, mut binders) in sides_with_binders(equation) {
+        for (field, expr, mut binders) in sides_with_binders(equation, &self.operators) {
             if coordinates {
                 binders.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
             }
@@ -2625,6 +2626,7 @@ pub(crate) fn lhs_name_errors(
     model: &crate::Model,
 ) -> Vec<StructuralError> {
     let mut out = Vec::new();
+    let operators = esm_file.component_operators(&format!("models.{model_name}"));
     let mut scope: HashSet<String> = esm_file
         .metaparameters
         .as_ref()
@@ -2640,6 +2642,7 @@ pub(crate) fn lhs_name_errors(
             &node.pointer,
             node.component,
             &scope,
+            &operators,
             &mut out,
         );
     }
@@ -2668,6 +2671,7 @@ fn lhs_name_errors_in(
     path: &str,
     model: &crate::Model,
     doc_scope: &HashSet<String>,
+    operators: &crate::operator_refs::OperatorRegistry,
     out: &mut Vec<StructuralError>,
 ) {
     let names = |sym: &str| doc_scope.contains(sym) || model.variables.contains_key(sym);
@@ -2691,7 +2695,7 @@ fn lhs_name_errors_in(
                 details: serde_json::json!({ "variable": name }),
             });
         }
-        let bound = rhs_output_idx(eq);
+        let bound = rhs_output_idx(eq, operators);
         let mut free: Vec<String> = Vec::new();
         collect_free_lhs_subscripts(lhs, &bound, &names, &mut free);
         let subject = lhs_subject_name(lhs);
@@ -2795,11 +2799,25 @@ fn is_bare_index(lhs: &crate::Expr) -> bool {
 
 /// The right-hand side's `output_idx` when `eq` is the bare-index definition
 /// `index(V, k) ~ faq{k}(…)`, the one form whose left-hand subscripts come from
-/// there (esm-spec §6.3.1). An integer entry is written as a number, which
-/// names no subscript.
-fn rhs_output_idx(eq: &crate::Equation) -> HashSet<String> {
-    match &eq.rhs {
-        crate::Expr::Operator(n) if n.op == "faq" && is_bare_index(&eq.lhs) => n
+/// there (esm-spec §6.3.1). The `faq` is read through references to
+/// `operators`. An integer entry is written as a number, which names no
+/// subscript.
+fn rhs_output_idx(
+    eq: &crate::Equation,
+    operators: &crate::operator_refs::OperatorRegistry,
+) -> HashSet<String> {
+    if !is_bare_index(&eq.lhs) {
+        return HashSet::new();
+    }
+    let instances;
+    let rhs = if crate::operator_refs::reference(&eq.rhs).is_some() {
+        instances = crate::operator_refs::Instances::new(operators.clone());
+        instances.expanded_root(&eq.rhs)
+    } else {
+        std::borrow::Cow::Borrowed(&eq.rhs)
+    };
+    match rhs.as_ref() {
+        crate::Expr::Operator(n) if n.op == "faq" => n
             .output_idx
             .iter()
             .flatten()
@@ -2834,9 +2852,12 @@ fn lhs_target_symbols(lhs: &crate::Expr) -> HashSet<String> {
 /// there before its own nodes bind any. A node binds its symbols inside itself
 /// only (esm-spec §4.3.1); [`lhs_target_symbols`] and [`rhs_output_idx`] are
 /// what crosses the equals sign.
-fn sides_with_binders(eq: &crate::Equation) -> [(&'static str, &crate::Expr, HashSet<String>); 2] {
+fn sides_with_binders<'e>(
+    eq: &'e crate::Equation,
+    operators: &crate::operator_refs::OperatorRegistry,
+) -> [(&'static str, &'e crate::Expr, HashSet<String>); 2] {
     [
-        ("lhs", &eq.lhs, rhs_output_idx(eq)),
+        ("lhs", &eq.lhs, rhs_output_idx(eq, operators)),
         ("rhs", &eq.rhs, lhs_target_symbols(&eq.lhs)),
     ]
 }
@@ -2994,7 +3015,7 @@ fn validate_aggregate_constraints(
         if faq_equations.is_none_or(|faq| faq.get(eq_idx).copied().unwrap_or(true)) {
             faq_bare_array_operand_errors(
                 &equation.lhs,
-                &equation.rhs,
+                &crate::binders::in_left_hand_frame(&equation.lhs, &equation.rhs),
                 &format!("{model_path}/equations/{eq_idx}/rhs"),
                 &var_shapes,
                 &named,
@@ -3978,7 +3999,7 @@ fn validate_array_broadcast_shapes(
     // check. esm 1.0.0 leaves nothing array-shaped on the variable itself.
 }
 
-/// Refuse a definition, a `D(u)` right-hand side or an explicit initial
+/// Refuse a definition, a `D(u)` right-hand side or a solved initial
 /// condition that does not cover the unknown's declared shape
 /// ([`crate::shape_cover`]). An axis without a load-time extent is
 /// checked at flatten.
@@ -3996,13 +4017,10 @@ fn validate_declared_shape_cover(
     let size = |set: &str| extents.extent(set).and_then(|n| i64::try_from(n).ok());
     for (eq_idx, equation) in model.equations.iter().enumerate() {
         let (name, side, rhs, target) =
-            if let Some((name, value)) = crate::initialization::explicit_form(equation) {
-                let side = if std::ptr::eq(value, &equation.rhs) {
-                    "rhs"
-                } else {
-                    "lhs"
-                };
-                (name, side, value, Target::Initial)
+            if let Some(name) = crate::initialization::ic_name(&equation.lhs) {
+                (name, "rhs", &equation.rhs, Target::Initial)
+            } else if let Some(name) = crate::initialization::ic_name(&equation.rhs) {
+                (name, "lhs", &equation.lhs, Target::Initial)
             } else if let Some(name) = whole_array_lhs_target(&equation.lhs) {
                 (name, "rhs", &equation.rhs, Target::Whole)
             } else {
@@ -5458,8 +5476,10 @@ impl<'a> ReactionScope<'a> {
                 errors.push(e);
             }
         }
+        // A call is read as written here, as `check` reads one.
+        let no_operators = crate::operator_refs::OperatorRegistry::default();
         for (i, eq) in rs.constraint_equations.iter().flatten().enumerate() {
-            for (side, expr, binders) in sides_with_binders(eq) {
+            for (side, expr, binders) in sides_with_binders(eq, &no_operators) {
                 let path = format!("{}/constraint_equations/{i}/{side}", self.pointer);
                 self.check(expr, &self.names, &binders, &path, i, errors);
             }

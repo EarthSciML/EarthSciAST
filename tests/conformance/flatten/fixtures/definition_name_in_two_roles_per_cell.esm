@@ -1,0 +1,216 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "definition_name_in_two_roles_per_cell",
+    "description": "The cases of definition_name_in_two_roles.esm with array arguments: each call is still an elementwise application (esm-spec §9.6.11), read once per cell of `lev`, which names both the index set and an array."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "lev": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 2.0
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 3.0
+        },
+        "range_only": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "`lev` only names the range: 3 * 3"
+        },
+        "range_and_factor": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "`lev` names the range and is a factor outside it: 3 * 3 * 2"
+        },
+        "range_and_summand": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "`lev` names the range and is read inside the sum: 3 * (3 * 2)"
+        },
+        "loop_and_free": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "The body binds `lev` as a loop symbol and also reads the array: 3 * (1+2+3) + 2"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "range_only",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "scaled_count",
+            "bindings": {
+              "a": "x",
+              "s": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "range_and_factor",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "scaled_count_times",
+            "bindings": {
+              "a": "x",
+              "s": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "range_and_summand",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "sum_of_product",
+            "bindings": {
+              "a": "x",
+              "s": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "loop_and_free",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "sum_and_free",
+            "bindings": {
+              "a": "x"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "scaled_count": {
+          "params": [
+            "a",
+            "s"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "a",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "s"
+                  }
+                },
+                "expr": 1
+              }
+            ]
+          }
+        },
+        "scaled_count_times": {
+          "params": [
+            "a",
+            "s"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "a",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "s"
+                  }
+                },
+                "expr": 1
+              },
+              "s"
+            ]
+          }
+        },
+        "sum_of_product": {
+          "params": [
+            "a",
+            "s"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "s"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "a",
+                "s"
+              ]
+            }
+          }
+        },
+        "sum_and_free": {
+          "params": [
+            "a"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "lev": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "a",
+                    "lev"
+                  ]
+                }
+              },
+              "lev"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

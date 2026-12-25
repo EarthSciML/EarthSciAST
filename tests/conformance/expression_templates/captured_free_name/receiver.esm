@@ -1,0 +1,76 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "receiver",
+    "description": "Declares `z` and the definition `f` that reads it; mounted by transform_mounted.esm and transform_library.esm."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Sink": {
+      "variables": {
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "An array over cells"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "f_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.0,
+          "description": "Receives"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "f_in"
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "sin",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "z",
+                      1
+                    ]
+                  }
+                ]
+              },
+              "p"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

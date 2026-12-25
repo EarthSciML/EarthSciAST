@@ -442,6 +442,18 @@ end
         @test reshape(_liftref_rates(doc, :native), 2, 3, 3) ==
             [expected * (i == j) for x in 1:2, i in 1:3, j in 1:3]
     end
+    @testset "many lifted array parameters and one scalar" begin
+        arrays = ["a$i" for i in 1:64]
+        reads = [_liftref_op("index", a, "pos") for a in arrays]
+        op = Dict("params" => [arrays; "pos"], "body" => _liftref_op("+", reads...))
+        bindings = Dict(Symbol(a) => "q" for a in arrays)
+        doc = _liftref_mount(
+            Dict("total" => op),
+            Dict("q" => q, "u" => Dict("type" => "unknown", "default" => 0.0)),
+            [Dict("lhs" => rate, "rhs" => _liftref_call("total"; bindings..., pos = 2))]
+        )
+        @test _liftref_rates(doc, :native) == fill(20 * length(arrays), 2)
+    end
     @testset "index into an array alias" begin
         doc = _liftref_mount(
             Dict("alias" => Dict("params" => ["a"], "body" => "a")),
@@ -450,27 +462,13 @@ end
         )
         @test _liftref_rates(doc, :native) == [10, 10]
     end
-    @testset "free name at calls with and without a shadowing loop" begin
-        doc = _liftref_mount(
-            Dict("level" => Dict("params" => [], "body" => _liftref_op("+", "k", _liftref_op("index", "q", 1)))),
-            Dict(
-                "q" => q, "k" => Dict("type" => "parameter", "default" => 10.0),
-                "other" => Dict("type" => "unknown"), "u" => state
-            ),
-            [
-                Dict("lhs" => "other", "rhs" => _liftref_call("level")),
-                Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_op("+", _liftref_call("level"), "other"))),
-            ]
-        )
-        @test _liftref_rates(doc, :native) == repeat([31, 32, 33]; inner = 2)
-    end
     @testset "closing a caller loop preserves a nested reduction index" begin
         reduction = merge(
             _liftref_op("faq"), Dict("output_idx" => [], "ranges" => Dict("k" => [1, 2]), "reduce" => "+", "expr" => "k")
         )
         doc = _liftref_mount(
             Dict("helper" => Dict("params" => [], "body" => _liftref_op("+", "k", reduction))),
-            Dict("k" => q, "u" => state),
+            Dict("u" => state),
             [Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_call("helper")))]
         )
         @test _liftref_rates(doc, :native) == repeat([4, 5, 6]; inner = 2)
@@ -512,7 +510,7 @@ end
         @test EarthSciAST._unround_bound_subscript(sub, rc) === sub
         @test EarthSciAST._unround_bound_subscript(rounded(EarthSciAST.IntExpr(3)), rc) == EarthSciAST.IntExpr(3)
     end
-    @testset "a column profile reads its caller's shadowing loop" begin
+    @testset "a column profile reads its caller's loop" begin
         profile = _liftref_faq(1)
         profile["output_idx"] = ["j"]
         profile["ranges"] = Dict("j" => Dict("from" => "lev"))
@@ -528,7 +526,7 @@ end
                 "profile" => Dict("params" => ["a"], "body" => profile),
                 "sample" => Dict("params" => ["a"], "body" => reduction),
             ),
-            Dict("q" => q, "k" => Dict("type" => "parameter", "default" => 7.0), "u" => Dict("type" => "unknown", "default" => 0.0)),
+            Dict("q" => q, "u" => Dict("type" => "unknown", "default" => 0.0)),
             [Dict("lhs" => rate, "rhs" => _liftref_call("sample"; a = "q"))]
         )
         @test _liftref_rates(doc, :native) == [23, 23]

@@ -122,11 +122,12 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 			continue
 		}
 		sym, _ := raw.(string)
-		r, known := faqRange(node.Ranges[sym], extents)
-		if !known {
-			r, known = steppedSpan(node.Ranges[sym], cells)
+		if span, inline := steppedSpan(node.Ranges[sym], cells); inline {
+			spans = append(spans, axisSpan{lo: span[0], hi: span[1], known: true})
+			continue
 		}
-		spans = append(spans, axisSpan{lo: r[0], hi: r[1], known: known})
+		r, known := faqRange(node.Ranges[sym], extents)
+		spans = append(spans, axisSpan{lo: r.lo, hi: r.hi, known: known})
 	}
 	return spans, true
 }
@@ -139,6 +140,9 @@ func steppedSpan(raw any, cells bool) (span [2]int64, ok bool) {
 	v, ok := inlineValues(raw)
 	if !ok {
 		return span, false
+	}
+	if v.step == 1 {
+		return [2]int64{v.start, v.start + v.count - 1}, true
 	}
 	if last := v.start + (v.count-1)*v.step; cells && v.count > 0 {
 		return [2]int64{min(v.start, last), max(v.start, last)}, true
@@ -304,9 +308,11 @@ func cellsSet(value Expression, axes []string, extents map[string]int64) Express
 
 // indexSetExtents gives the extent of each index set that has one.
 func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
-	extents := intervalSizes(flat.IndexSets)
+	extents := make(map[string]int64, len(flat.IndexSets))
 	for _, s := range flat.IndexSets {
-		if s.Set.Kind == "categorical" {
+		if s.Set.Kind == "interval" && s.Set.Size != nil {
+			extents[s.Name] = int64(*s.Set.Size)
+		} else if s.Set.Kind == "categorical" {
 			extents[s.Name] = int64(len(s.Set.Members))
 		}
 	}
@@ -429,9 +435,9 @@ func repeatedIndexMessage(outputs []any, sym string) string {
 
 // checkShapeCovers refuses an `output_idx` that names a symbol twice
 // (repeated_output_index, esm-spec §4.3.1), and a definition, a `D(u)`
-// right-hand side or an explicit initial condition that does not cover the
+// right-hand side or a solved initial condition that does not cover the
 // unknown's declared shape (array_shape_mismatch, §6.3, §11.4.3).
-func checkShapeCovers(flat *FlattenedSystem) error {
+func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 	var sides []Expression
 	for _, eqs := range [][]FlattenedEquation{flat.Equations, flat.InitializationEquations} {
 		for _, eq := range eqs {
@@ -454,9 +460,9 @@ func checkShapeCovers(flat *FlattenedSystem) error {
 		}
 	}
 
-	extents := flat.indexSetExtents()
+	extents := lookup.extents
 	check := func(name string, value Expression, target coverTarget) error {
-		shape := flat.declaredShape(name)
+		shape := lookup.shapes[name]
 		// Placing by name refuses an index set the shape lacks. An initial
 		// condition was placed when it was split out; a definition keeps the
 		// form it has.
@@ -503,16 +509,19 @@ func checkShapeCovers(flat *FlattenedSystem) error {
 	return nil
 }
 
-// declaredShape is the declared shape of the unknown name, nil for a scalar.
-func (flat *FlattenedSystem) declaredShape(name string) []string {
-	for _, group := range [][]FlattenedVariable{flat.StateVariables, flat.ObservedVariables} {
+type shapeLookup struct {
+	shapes  map[string][]string
+	extents map[string]int64
+}
+
+func (flat *FlattenedSystem) shapeLookup() shapeLookup {
+	shapes := make(map[string][]string, len(flat.StateVariables)+len(flat.ObservedVariables))
+	for _, group := range [][]FlattenedVariable{flat.ObservedVariables, flat.StateVariables} {
 		for _, v := range group {
-			if v.Name == name {
-				return v.Shape
-			}
+			shapes[v.Name] = v.Shape
 		}
 	}
-	return nil
+	return shapeLookup{shapes, flat.indexSetExtents()}
 }
 
 // placeInitialValue is the value of an initial condition of name with its
@@ -520,12 +529,12 @@ func (flat *FlattenedSystem) declaredShape(name string) []string {
 // their index sets name, and repeated along the others and along singletons, as
 // in an equation's right-hand side. An array written out in place that is
 // shorter than name becomes an aggregation over the cells it sets.
-func placeInitialValue(flat *FlattenedSystem, name string, value Expression) (Expression, error) {
-	shape := flat.declaredShape(name)
+func (lookup shapeLookup) placeInitialValue(name string, value Expression) (Expression, error) {
+	shape := lookup.shapes[name]
 	if len(shape) == 0 {
 		return value, nil
 	}
-	return placeInFrame(cellsSet(value, shape, flat.indexSetExtents()), name, shape)
+	return placeInFrame(cellsSet(value, shape, lookup.extents), name, shape)
 }
 
 // placeInFrame is expr with each aggregation on its value path put in the frame
@@ -617,7 +626,7 @@ func aggregationInFrame(node ExprNode, expr Expression, name string, axes []stri
 }
 
 // validateDeclaredShapeCover reports, as array_shape_mismatch, every definition,
-// `D(u)` right-hand side and explicit initial condition of a model that does not
+// `D(u)` right-hand side and solved initial condition of a model that does not
 // cover the unknown's declared shape (findShapeMismatch). An axis without a
 // load-time extent is skipped here and checked at flatten.
 func (s *structuralScan) validateDeclaredShapeCover(modelName string, model *Model, basePath string) {
@@ -631,12 +640,11 @@ func (s *structuralScan) validateDeclaredShapeCover(modelName string, model *Mod
 	}
 	for i, eq := range model.Equations {
 		side, target := "rhs", coverWhole
-		name, value, initial := explicitInitialCondition(eq.LHS, eq.RHS)
-		if initial {
-			target = coverInitial
-			if left, ok := asExprNode(eq.LHS); !ok || left.Op != "ic" {
-				side = "lhs"
-			}
+		name, value := "", eq.RHS
+		if left, ok := icTarget(eq.LHS); ok {
+			name, target = left, coverInitial
+		} else if right, ok := icTarget(eq.RHS); ok {
+			name, value, target, side = right, eq.LHS, coverInitial, "lhs"
 		} else {
 			var ok bool
 			if name, ok = wholeArrayLHSTarget(eq.LHS); !ok {

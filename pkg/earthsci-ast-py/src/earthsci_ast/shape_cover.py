@@ -110,7 +110,9 @@ def _span(sym: Any, ranges: dict, extents: dict[str, int], cells: bool) -> Span:
         if step == 1:
             return start, stop
         values = range(start, stop + (1 if step > 0 else -1), step)
-        return (min(values), max(values)) if cells and values else (1, len(values))
+        if cells and values:
+            return min(values[0], values[-1]), max(values[0], values[-1])
+        return 1, len(values)
     if isinstance(spec, dict) and isinstance(spec.get("from"), str) and not spec.get("of"):
         extent = extents.get(spec["from"])
         return None if extent is None else (1, extent)

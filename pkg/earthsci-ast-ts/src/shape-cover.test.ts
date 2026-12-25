@@ -12,6 +12,7 @@ import { ConflictingDerivativeError, FlattenError, flatten } from './flatten.js'
 import { loadString } from './parse.js'
 import { initialValuesMeet } from './shape-cover.js'
 import { fixturesDir } from './test-helpers.js'
+import { validate } from './validate.js'
 
 const read = (path: string) =>
   readFileSync(fixturesDir('conformance', 'declared_shape_cover', path), 'utf-8')
@@ -85,4 +86,14 @@ describe('two explicit initial conditions of one unknown (esm-spec §11.4.3)', (
     expect(initialValuesMeet(over(a) as never, over(b) as never)).toBe(meet)
     expect(initialValuesMeet(over(b) as never, over(a) as never)).toBe(meet)
   })
+})
+
+it('validates the shape of a solved initialization equation', () => {
+  const file = loadString(read('fixtures/initial_condition_solved_long.esm'))
+  expect(validate(file).structural_errors).toContainEqual(
+    expect.objectContaining({
+      code: 'array_shape_mismatch',
+      path: '/models/InitialConditionSolvedLong/equations/3/rhs',
+    }),
+  )
 })

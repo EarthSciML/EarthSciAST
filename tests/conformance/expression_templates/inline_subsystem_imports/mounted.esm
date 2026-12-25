@@ -1,0 +1,31 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "mounted",
+    "description": "esm-spec \u00a74.7, \u00a79.7.2: a relative `ref` in the `operator_imports` of an inline subsystem resolves against the file that holds it. The file mounted here, as a component and as a subsystem, imports `./scaling.esm` from its own directory in its inline subsystem."
+  },
+  "models": {
+    "Direct": {
+      "ref": "./components/assembly.esm"
+    },
+    "Host": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Asm": {
+          "ref": "./components/assembly.esm"
+        }
+      }
+    }
+  }
+}

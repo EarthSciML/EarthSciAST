@@ -89,7 +89,7 @@ function _reaction_system_references(file::EsmFile, rs_name::AbstractString, rs:
     suffixes = nothing
     _foreach_component(rs, _pointer("", "reaction_systems", rs_name); scope = rs_name, sorted = true) do c, p, _, owner
         scope = union(shared, String[sp.name for sp in c.species], String[q.name for q in c.parameters])
-        crossing = _crossing_binders(c.constraint_equations, _pointer(p, "constraint_equations"))
+        crossing = _crossing_binders(c.constraint_equations, _pointer(p, "constraint_equations"), nothing)
         foreach_expression(c, p; subsystems = false) do e, at, kind
             kind === :rate || kind in _REFERENCE_CHECKED_SITES || return nothing
             site_scope = scope
@@ -251,23 +251,6 @@ function _validate_imported_coupling_edges(file::EsmFile; index = nothing)::Vect
         end
     end
     return errors
-end
-
-# The solved-for name an equation defines: a bare `VarExpr` LHS (`x = …`) or the
-# first argument of an operator LHS (`D(x, t) = …`, `ic(x) = …`). These are the
-# model's unknowns and are in scope for its equations even when not separately
-# listed under `variables` (an ODE state may appear only as `D(u)`). Dotted
-# cross-system targets are left to the qualified-reference resolver. Returns
-# `nothing` when no bare local name can be extracted.
-function _equation_lhs_target(eq::Equation)::Union{String, Nothing}
-    lhs = eq.lhs
-    if isa(lhs, VarExpr)
-        return occursin('.', lhs.name) ? nothing : lhs.name
-    elseif isa(lhs, OpExpr) && !isempty(lhs.args) && isa(lhs.args[1], VarExpr)
-        name = lhs.args[1].name
-        return occursin('.', name) ? nothing : name
-    end
-    return nothing
 end
 
 """
@@ -463,11 +446,10 @@ function _check_component_references!(
         templates = nothing
     )
     # Names in scope for this model's equations: its declared variables (state,
-    # parameter, observed), the document-scoped `index_sets` registry (a
+    # parameter, observed) and the document-scoped `index_sets` registry (a
     # legitimate non-variable identifier namespace an aggregate may name — RFC
-    # semiring-faq-unified-ir §5.2), and each equation's LHS target (a
-    # solved-for unknown, e.g. an ODE state referenced as `D(u)` that is not
-    # separately listed under `variables`). Bound loop indices are added per-node
+    # semiring-faq-unified-ir §5.2). An equation declares nothing: a name only
+    # its LHS solves for is undefined. Bound loop indices are added per-node
     # during the descent (see `validate_expression_references`).
     #
     # A COUPLED model instead resolves against the DOCUMENT-WIDE declared names
@@ -480,10 +462,6 @@ function _check_component_references!(
     scope = Set{String}(keys(model.variables))
     is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
     union!(scope, keys(file.index_sets))
-    for eq in model.equations
-        target = _equation_lhs_target(eq)
-        target === nothing || push!(scope, target)
-    end
 
     # (a) The DOMAIN's names. Neither the independent variable nor a spatial
     # coordinate is an entry of any `variables` block, yet both are perfectly
@@ -515,7 +493,8 @@ function _check_component_references!(
     shared = is_coupled ? _RefScope(names.declared) : nothing
     local_scope = _RefScope(scope, shared, String[])
     reference_scope = nothing
-    crossing = _crossing_binders(model.equations, _pointer(path, "equations"))
+    registry = templates === nothing ? nothing : templates.reg
+    crossing = _crossing_binders(model.equations, _pointer(path, "equations"), registry)
     foreach_expression(model, path; subsystems = false) do e, at, kind
         kind in _REFERENCE_CHECKED_SITES || return nothing
         if kind === :test_reference
@@ -677,10 +656,10 @@ end
 # left-hand side binds around the variable it defines or differentiates
 # (`faq{i}(y[i])`, `index(y, i)`, under a `D` or not), and the right-hand
 # `output_idx` of a bare-index definition.
-function _crossing_binders(equations, path::String)
+function _crossing_binders(equations, path::String, registry)
     out = Dict{String, Vector{String}}()
     for (k, eq) in enumerate(equations)
-        for (side, bound) in (("lhs", _rhs_output_idx(eq)), ("rhs", _lhs_target_symbols(eq.lhs)))
+        for (side, bound) in (("lhs", _rhs_output_idx(eq, registry)), ("rhs", _lhs_target_symbols(eq.lhs)))
             isempty(bound) || (out[_pointer(path, k, side)] = bound)
         end
     end

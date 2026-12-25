@@ -1,0 +1,128 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "unbound_subscript_beside_called_definition",
+    "description": "`v[m+1] ~ doubled(g)`, where the body of `doubled` is a `faq` over `k`. The `faq` binds `k` and not `m` (esm-spec §6.3.1, §9.6.4 rule 2), so `m` names nothing. `z` is the same with `doubled` called by its name.",
+    "authors": [
+      "EarthSciAST conformance"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0,
+            4.0
+          ]
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ]
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "operators": {
+        "doubled": {
+          "defines": "doubled",
+          "params": [
+            "field"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "field",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "v",
+              {
+                "op": "+",
+                "args": [
+                  "m",
+                  1
+                ]
+              }
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "doubled",
+            "bindings": {
+              "field": "g"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "z",
+              {
+                "op": "+",
+                "args": [
+                  "m",
+                  1
+                ]
+              }
+            ]
+          },
+          "rhs": {
+            "op": "doubled",
+            "args": [
+              "g"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
