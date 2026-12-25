@@ -18,8 +18,7 @@
 #   5. A warmed Float64 call allocates nothing.
 using Test
 using EarthSciAST
-using ForwardDiff
-include("testutils.jl")
+include("dual_helpers.jl")
 const ESM = EarthSciAST
 
 _scg_n(x) = NumExpr(Float64(x))
