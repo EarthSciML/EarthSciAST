@@ -11,7 +11,7 @@ from . import reductions as _reductions  # noqa: F401
 from ..classification import _derivative_targets
 from ..esm_types import ExprNode, is_aggregate_op
 from ..simulation_array import rule_label
-from .constants import ConstantEvaluator
+from .constants import ConstantEvaluator, evaluate_observeds, fixed_observeds
 from .expressions import Lowering
 from .names import StateLayout, order_live_observeds, state_blocks
 from .nodes import (
@@ -60,6 +60,8 @@ def lower_system(
     equations = prepared.driver_equations if options.derivatives else []
     roots = [e for eq in equations for e in (eq.lhs, eq.rhs)]
     live, _ = order_live_observeds(prepared, lowering.names, [*roots, *options.observeds])
+    fixed = fixed_observeds(lowering)
+    evaluate_observeds(lowering, [name for name in live if name in fixed])
     for name in live:
         lowering.variable(name)
     outputs: list[Output] = []

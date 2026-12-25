@@ -64,9 +64,12 @@ class Lowering:
         prepared: PreparedSystem,
         target: TargetPlan,
         evaluate: ConstantEvaluator,
+        names: NameTable | None = None,
     ) -> None:
+        from .constants import ConstantStore
+
         self.prepared = prepared
-        self.names: NameTable = classify_names(prepared)
+        self.names: NameTable = names or classify_names(prepared)
         self.target = target
         self.evaluate = evaluate
         #: The block being built. A loop's lowering works in :meth:`subblock`.
@@ -76,6 +79,8 @@ class Lowering:
         self.rule = "the document"
         #: Scalar parameters whose value shaped the program.
         self.baked_parameters: set[str] = set()
+        #: What was computed while the program was being built.
+        self.constants = ConstantStore()
         self._variables: dict[str, ValueId] = {}
         self._open: list[str] = []
         # The key's objects are kept so that their identities stay theirs.
@@ -198,6 +203,10 @@ class Lowering:
                 # One element without a declared axis is a scalar.
                 return builder.add(Reshape(value, ())) if np.shape(array) else value
             return value
+        if name in self.constants.observeds:
+            held = self.constants.observeds[name]
+            self.target.computed(name, held.shape)
+            return builder.constant(held)
         return self._observed(kind, name)
 
     def _observed(self, kind: str, name: str) -> ValueId:
