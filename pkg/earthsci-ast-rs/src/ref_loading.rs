@@ -255,6 +255,8 @@ pub(crate) struct NestedAxisEdge {
     key: String,
 }
 
+type NestedAxisEdges = BTreeMap<String, Vec<NestedAxisEdge>>;
+
 /// Where to rename `axis`, and how, for a diagnostic about an outer edge.
 pub(crate) fn rename_advice(edges: &[NestedAxisEdge], axis: &str, to: &str) -> String {
     let mut lines = Vec::new();
@@ -892,7 +894,7 @@ struct MountedLeaf {
     /// resolved against the leaf's directory; `None` when it declares none.
     data_sources: Option<Value>,
     /// The leaf's index sets that only a mount nested inside it contributed.
-    nested_axes: BTreeMap<String, Vec<NestedAxisEdge>>,
+    nested_axes: NestedAxisEdges,
 }
 
 /// The §4.7 edge pipeline, run once for both mount forms ("Two mount forms, one
@@ -975,7 +977,7 @@ fn resolve_loaded_leaf(
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
     receiver: Option<&ReceivingOperators<'_>>,
-) -> Result<(Option<Value>, BTreeMap<String, Vec<NestedAxisEdge>>), DiagnosticError> {
+) -> Result<(Option<Value>, NestedAxisEdges), DiagnosticError> {
     // A §4.7 mount MUST NOT target a template-library file — the two reference
     // mechanisms are disjoint (esm-spec §9.7.1) — nor a coupling-library file,
     // which is imported via a `coupling_import` coupling entry (§10.9).
@@ -1139,7 +1141,7 @@ fn resolve_loaded_leaf(
     // it renameable below.
     let before_nested = index_set_names(comp);
     apply_staged_index_sets(comp, &staged_nested, &leaf_env)?;
-    let nested_axes: BTreeMap<String, Vec<NestedAxisEdge>> = staged_nested
+    let nested_axes: NestedAxisEdges = staged_nested
         .origins
         .into_iter()
         .filter(|(name, _)| !before_nested.contains(name))
