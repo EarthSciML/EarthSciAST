@@ -15,6 +15,7 @@ from ..esm_types import Expr
 from ..expr_walk import _operator_nodes, iter_free_names
 from ..numpy_interpreter import _scoped_array_name
 from .expressions import Lowering
+from .names import order_live_observeds
 from .nodes import Affine, ArrayProgram, InputSignature, IntegerValue, Output, ValueId
 from .scope import Scope
 from .targets import WholeDomain, WholeDomainPlan
@@ -138,6 +139,15 @@ def evaluate_observeds(lowering: Lowering, names: Sequence[str]) -> None:
 
     if missing:
         _evaluate(lowering, lower)
+
+
+def begin_observeds(lowering: Lowering, roots: Sequence[Expr]) -> list[str]:
+    """The observeds that the expressions ``roots`` need, in dependency order.
+    Computes now, together, those of them that no run can change."""
+    live, _ = order_live_observeds(lowering.prepared, lowering.names, roots)
+    fixed = fixed_observeds(lowering)
+    evaluate_observeds(lowering, [name for name in live if name in fixed])
+    return live
 
 
 def constant_variable(lowering: Lowering, name: str) -> np.ndarray:

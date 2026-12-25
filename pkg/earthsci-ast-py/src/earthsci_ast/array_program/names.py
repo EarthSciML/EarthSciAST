@@ -3,14 +3,14 @@ needs, and where the inputs sit."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
 from typing import TYPE_CHECKING, Literal
 
 from ..expr_walk import iter_free_names
 from ..recurrence import mentions
-from .nodes import ForcingSlot, ParameterSlot, Shape, StateBlock
+from .nodes import ArrayProgram, ForcingSlot, ParameterSlot, Shape, StateBlock
 
 if TYPE_CHECKING:
     from ..esm_types import Expr
@@ -143,10 +143,23 @@ def state_blocks(
     names: Sequence[str], shapes: Mapping[str, Shape], layout: StateLayout
 ) -> tuple[StateBlock, ...]:
     """Where each of ``names`` sits in a flat state vector."""
-    strides = row_major_strides
     if layout == "public":
         names = sorted(names, key=lambda name: (bool(shapes.get(name)), name))
-        strides = column_major_strides
+        return _blocks(names, shapes, column_major_strides)
+    return _blocks(names, shapes, row_major_strides)
+
+
+def output_blocks(program: ArrayProgram) -> tuple[StateBlock, ...]:
+    """Where each output of ``program`` sits in one vector that holds them in
+    order, each whole and column-major."""
+    shapes = {o.name: tuple(stop - start for start, stop in o.box) for o in program.outputs}
+    return _blocks(list(shapes), shapes, column_major_strides)
+
+
+def _blocks(
+    names: Sequence[str], shapes: Mapping[str, Shape], strides: Callable[[Shape], tuple[int, ...]]
+) -> tuple[StateBlock, ...]:
+    """Blocks one after another, in the order of ``names``."""
     blocks = []
     offset = 0
     for name in names:

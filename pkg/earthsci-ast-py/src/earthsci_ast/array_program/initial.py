@@ -16,9 +16,9 @@ from ..errors import SimulationError
 from ..esm_types import Expr
 from ..index_alignment import align_expression, axis_sizes
 from ..simulation_array import _refuse_unalignable_operand
-from .constants import ConstantEvaluator, evaluate_observeds, fixed_observeds
+from .constants import ConstantEvaluator, begin_observeds
 from .expressions import Lowering
-from .names import order_live_observeds, state_blocks
+from .names import state_blocks
 from .nodes import (
     Affine,
     ArrayProgram,
@@ -85,9 +85,7 @@ def lower_starting_values(
     the state vector before them, the parameters, the time and the forcing.
     ``prepared`` is that of :func:`start_of_run`."""
     lowering = Lowering(prepared, plan_target(WholeDomain(), prepared), evaluate)
-    live, _ = order_live_observeds(prepared, lowering.names, [value for _, value in assignments])
-    fixed = fixed_observeds(lowering)
-    evaluate_observeds(lowering, [name for name in live if name in fixed])
+    begin_observeds(lowering, [value for _, value in assignments])
     written: dict[str, ValueId] = {}
     for target, value in assignments:
         with lowering.rule_scope(f"ic({target})"):
