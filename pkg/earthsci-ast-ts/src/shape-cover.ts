@@ -391,5 +391,6 @@ function aggregationInFrame(node: Faq, axes: readonly string[]): Expression {
     ranges[sym] = { from: axis }
     return sym
   })
-  return carryTemplateOrigin(node, { ...node, output_idx: outputIdx, ranges } as Expression & object)
+  return carryTemplateOrigin(node, { ...node, output_idx: outputIdx, ranges } as Expression &
+    object)
 }
