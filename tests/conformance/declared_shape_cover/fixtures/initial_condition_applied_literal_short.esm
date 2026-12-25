@@ -1,0 +1,126 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "InitialConditionAppliedLiteralShort",
+    "description": "An initial condition that applies a definition to an array, elementwise (esm-spec §9.6.11), where the definition's body adds a literal array of 3 rows, neither 1 nor 4 (§4.3.4 rule 2), to its argument. Refused with `array_shape_mismatch`.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "InitialConditionAppliedLiteralShort": {
+      "operators": {
+        "shifted": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "x",
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  [
+                    11,
+                    12,
+                    13
+                  ],
+                  [
+                    21,
+                    22,
+                    23
+                  ],
+                  [
+                    31,
+                    32,
+                    33
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ],
+          "default": 0.0
+        },
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u"
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shifted",
+            "bindings": {
+              "x": "a"
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "u[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
