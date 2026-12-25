@@ -1165,6 +1165,29 @@ pub(super) unsafe fn index_gather(dst: *mut f64, spec: &IndexGatherSpec, src: &S
         unsafe { *dst = x };
         return;
     }
+    // A subscript that does not vary along the innermost axes is resolved
+    // once per run of them, and the run is a plain copy.
+    let head = (0..nd)
+        .rev()
+        .find(|&a| shape[a] > 1 && istr[a] != 0)
+        .map_or(0, |a| a + 1);
+    if total(&shape[head..]) > 1 {
+        // SAFETY: the caller's contract.
+        unsafe {
+            index_gather_runs(
+                dst,
+                shape,
+                head,
+                &step_out,
+                base,
+                src,
+                (n_data, s_data),
+                ip,
+                &istr,
+            )
+        };
+        return;
+    }
     // The last output axis runs as a tight inner loop with constant steps;
     // the odometer advances once per row.
     let last = nd - 1;
@@ -1202,6 +1225,80 @@ pub(super) unsafe fn index_gather(dst: *mut f64, spec: &IndexGatherSpec, src: &S
             pos[d] = 0;
         }
     }
+}
+
+/// [`index_gather`] where the subscript varies along the output axes before
+/// `head` only: one resolution per position of those, then the box of the
+/// other axes copied whole (or filled with the ghost zero). `data` is the
+/// data axis's extent and source stride, `base` and `step_out` the source
+/// offset of the other axes.
+///
+/// # Safety
+/// As [`index_gather`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn index_gather_runs(
+    dst: *mut f64,
+    shape: &[usize],
+    head: usize,
+    step_out: &[i64],
+    base: i64,
+    src: &SrcView,
+    data: (usize, i64),
+    ip: *const f64,
+    istr: &[i64],
+) {
+    let (n_data, s_data) = data;
+    let nd = shape.len();
+    let run = total(&shape[head..]);
+    // The innermost axes over which the source is contiguous: one copy each.
+    let (mut split, mut row) = (nd, 1usize);
+    while split > head && (shape[split - 1] == 1 || step_out[split - 1] == row as i64) {
+        split -= 1;
+        row *= shape[split];
+    }
+    // No contiguous axis: one strided loop over the last one.
+    let strided = split == nd;
+    if strided {
+        split = nd - 1;
+        row = shape[split];
+    }
+    let step = if strided { step_out[split] } else { 1 };
+    // Row steps of the output within one run.
+    let mut rows: SmallVec<[(usize, i64, i64); 4]> = SmallVec::new();
+    let mut out_step = run as i64;
+    for a in head..split {
+        out_step /= shape[a] as i64;
+        rows.push((shape[a], step_out[a], out_step));
+    }
+    let mut lead: SmallVec<[(usize, i64, i64); 4]> = SmallVec::new();
+    for a in 0..head {
+        lead.push((shape[a], step_out[a], istr[a]));
+    }
+    let mut k = 0usize;
+    for_rows(&lead, |soff, ioff| {
+        // SAFETY: the caller's contract: `idx` is live at every position of
+        // the box, the resolved position lies on the data axis, and `dst`
+        // holds the box.
+        unsafe {
+            let d0 = dst.add(k);
+            k += run;
+            let Some(p) = data_subscript(*ip.offset(ioff as isize), n_data) else {
+                std::slice::from_raw_parts_mut(d0, run).fill(0.0);
+                return;
+            };
+            let s0 = src.ptr.offset((base + soff + s_data * p as i64) as isize);
+            for_rows(&rows, |so, dof| {
+                let (s, d) = (s0.offset(so as isize), d0.offset(dof as isize));
+                if step == 1 {
+                    std::ptr::copy_nonoverlapping(s, d, row);
+                } else {
+                    for j in 0..row {
+                        *d.add(j) = *s.offset(j as isize * step as isize);
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// `Instr::DataGather`: `dst` (contiguous row-major over `spec.shape`)

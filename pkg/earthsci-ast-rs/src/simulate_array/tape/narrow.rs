@@ -33,6 +33,13 @@
 //!   instruction, an elementwise reader or subscript just excluded) keeps
 //!   reading the full value, as before.
 //!
+//! A second rule covers the subscripts a CALL computes
+//! ([`narrow_call_subscripts`]): a lane program reads a table at its lane's
+//! own level, `t[level[lane], a, e]`, and the lowering broadcasts the one
+//! subscript per lane over the whole `[lane, a, e]` box. The rule, for any
+//! executor: *a data subscript that does not vary along the innermost axes of
+//! its box is resolved once per run of those axes, and the run is copied.*
+//!
 //! When every reader reads a narrow copy, the full value is read only inside
 //! its own section, so the slab coloring recycles its storage like any other
 //! temporary. The values every
@@ -212,6 +219,101 @@ fn gather_mask(p: &GatherPlan, srcm: u32) -> u32 {
         }
     }
     m
+}
+
+/// A subscript the call itself broadcasts ([`super::narrow`]'s second rule):
+/// where an [`Instr::IndexGather`] of the CONTINUOUS section reads its
+/// subscript from a broadcast [`Instr::Gather`] that does not vary along the
+/// box's innermost axis, it reads the gather's narrow form instead, extent 1
+/// along every axis the subscript does not vary along. The executor then
+/// resolves the subscript once per run and copies the run
+/// ([`super::exec`]'s `index_gather`). A broadcast nothing else reads is not
+/// written at all.
+///
+/// Returns how many broadcasts it narrowed.
+pub(super) fn narrow_call_subscripts(prog: &mut TapeProgram) -> usize {
+    let cont = prog.section_range(Cadence::Continuous);
+    let is_index_gather = |i: &Instr| matches!(i, Instr::IndexGather { .. });
+    if !prog.instrs[cont.clone()].iter().any(is_index_gather) {
+        return 0;
+    }
+    let du = DefUse::of(prog);
+    let guarded = prog.guarded_positions();
+    let mut edits: Vec<(usize, Instr, bool)> = Vec::new();
+    let mut rewrites: Vec<(usize, SlotId, SlotId)> = Vec::new();
+    for def in cont {
+        let Instr::Gather { src, plan, out } = prog.instrs[def] else {
+            continue;
+        };
+        let s = out as usize;
+        let d = &prog.tables.slots[s];
+        let r = d.shape.len();
+        if d.scalar || r == 0 || r > MAX_RANK || du.n_defs[s] != 1 || guarded[def] {
+            continue;
+        }
+        let subs: SmallVec<[usize; 4]> = du.readers[s]
+            .iter()
+            .map(|&rd| rd as usize)
+            .filter(|&rd| {
+                matches!(&prog.instrs[rd], Instr::IndexGather { src, idx, spec, .. }
+                    if *src != SrcRef::Slot(out)
+                        && *idx == Operand::Slot(out)
+                        && prog.tables.index_gathers[*spec as usize].shape == d.shape)
+            })
+            .collect();
+        if subs.is_empty() {
+            continue;
+        }
+        let m = gather_mask(&prog.tables.plans[plan as usize], u32::MAX);
+        let narrow: DimU = (0..r)
+            .map(|a| if m & (1 << a) != 0 { d.shape[a] } else { 1 })
+            .collect();
+        if m & (1 << (r - 1)) != 0
+            || d.elems() < super::sink::MIN_BROADCAST_RATIO * narrow.iter().product::<usize>()
+        {
+            continue;
+        }
+        let only_subscripts = du.readers[s]
+            .iter()
+            .all(|&rd| subs.contains(&(rd as usize)))
+            && !prog.exports.iter().any(|(_, e)| *e == out);
+        let (origin, cadence) = (d.origin.clone(), d.cadence);
+        let mut short = prog.tables.plans[plan as usize].clone();
+        for a in (0..r).filter(|&a| m & (1 << a) == 0) {
+            short.segs[a] = SmallVec::from_elem((0, 1, 0), 1);
+        }
+        short.shape = narrow.clone();
+        let n_slot = push_slot(prog, &narrow, &origin, cadence);
+        let gather = Instr::Gather {
+            src,
+            plan: push_plan(prog, short),
+            out: n_slot,
+        };
+        edits.push((def, gather, only_subscripts));
+        rewrites.extend(subs.iter().map(|&rd| (rd, out, n_slot)));
+    }
+    for (rd, from, to) in rewrites {
+        if let Instr::IndexGather { idx, .. } = &mut prog.instrs[rd] {
+            debug_assert_eq!(*idx, Operand::Slot(from));
+            *idx = Operand::Slot(to);
+        }
+    }
+    let narrowed = edits.len();
+    let edits: Vec<_> = edits
+        .into_iter()
+        .map(|(def, gather, only_subscripts)| {
+            let mut body = Vec::with_capacity(2);
+            if !only_subscripts {
+                body.push((prog.instrs[def].clone(), def));
+            }
+            body.push((gather, def));
+            (def..def + 1, body)
+        })
+        .collect();
+    if !edits.is_empty() {
+        prog.splice(edits);
+    }
+    narrowed
 }
 
 /// The narrow-copy rewrite (module docs). Runs on the unfused program,
