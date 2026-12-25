@@ -99,6 +99,10 @@ supply integration tolerances when the caller leaves them unset.
 
 ### CLI
 
+Version 0.23.0 uses diffsol for simulation. The CLI has no `integrator`
+feature, so `--backend integrator`, `esm plan`, `esm run`, and `esm analyze`
+are unavailable until EarthSciIntegrator supports EarthSciAST 0.23.
+
 ```bash
 # Validate an ESM file
 esm validate model.esm
@@ -111,15 +115,6 @@ esm pretty model.esm -f markdown
 
 # Run a simulation
 esm simulate model.esm --time 10 -o results.json
-
-# ... on EarthSciIntegrator instead of diffsol (a build with the
-# `integrator` feature; see cli/README.md)
-esm simulate model.esm --time 10 --backend integrator -o results.zarr
-
-# ... or plan an EarthSciIntegrator run configuration once and run the plan
-# (for large models, whose planning takes minutes; see cli/README.md)
-esm plan run.json -o plan/
-esm run plan/ -o results.zarr
 
 # Write GRIDDED output: dimension-labeled, row-major [time, ...spatial]
 # arrays with CF coordinates, plus the named observed fields alongside the
@@ -190,7 +185,7 @@ Lint:
 ```bash
 # The default lint workflow covers features that build without XLA.
 cargo clippy --all-targets --features \
-  conformance-adapters,wasm,benchmarks,esio,integrator \
+  conformance-adapters,wasm,benchmarks,esio \
   -- -D warnings
 
 # Run the XLA workflow's lint after configuring the extension and libclang.

@@ -1387,6 +1387,9 @@ pub(crate) struct TileLowering {
     /// it is not the state's own: a called function's array argument is the
     /// caller's array (`tape/lower/calls.rs`). Empty in a tile's own build.
     pub(crate) names: Vec<String>,
+    /// The bounds of a state variable's every element, where the caller keeps
+    /// them: a lane's cell is inside its index set.
+    pub(crate) state_ranges: Vec<(String, (f64, f64))>,
     /// The loop symbol of a lane build's lanes: each lane repeats the
     /// document's own box, so a decision about that box leaves the lanes out.
     pub(crate) lane: Option<String>,
@@ -4561,6 +4564,11 @@ pub(super) fn build_tape_program(
     b.observed_rules = observed_rules;
     b.tile = tile;
     b.faq_subscripts_are_global = tile.is_some_and(|tile| tile.faq_subscripts_are_global);
+    for (name, range) in tile.iter().flat_map(|t| &t.state_ranges) {
+        if let Some(&ix) = b.state_ix.get(name.as_str()) {
+            b.argument_ranges.insert(ix as u32, *range);
+        }
+    }
     b.lane = tile.and_then(|tile| tile.lane.clone());
     b.baked_params = baked_join_key_params(compiled);
     b.passes = passes;

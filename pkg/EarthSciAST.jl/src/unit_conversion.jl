@@ -122,10 +122,11 @@ function apply_unit_conversion!(
                 "free variable, got $(free)"
         )
     )
-    sym = Symbol(free[1])
-    node = _compile(conversion, Dict{String, Int}(), Set{Symbol}([sym]))
+    convert_raw = _named_value_evaluator(conversion, free)
+    raw = [0.0]
     @inbounds for i in eachindex(values)
-        values[i] = _eval_node(node, Float64[], NamedTuple{(sym,)}((values[i],)), 0.0)
+        raw[1] = values[i]
+        values[i] = convert_raw(raw)
     end
     return values
 end

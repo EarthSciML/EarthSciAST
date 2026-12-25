@@ -1,6 +1,6 @@
 name = "EarthSciAST"
 uuid = "c7bf5e87-b31b-4281-bdce-ffb8a46ec87c"
-version = "0.22.0"
+version = "0.23.0"
 authors = ["EarthSciML Authors and Contributors"]
 
 [deps]
@@ -105,10 +105,9 @@ Blosc = "0.7"
 # 0.3 is the first release with `provider_from_esm` (EarthSciML/EarthSciIO#30),
 # which `providers_from_document` builds every source with.
 EarthSciIO = "0.4, 0.5"
-EarthSciIntegrator = "0.8, 0.9, 0.10"
+EarthSciIntegrator = "0.8, 0.9, 0.10, 0.11"
 JSON = "1"
 Parquet2 = "0.2"
-SnoopCompileCore = "3"
 ZipFile = "0.10"
 
 [extras]
@@ -118,7 +117,6 @@ JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 Parquet2 = "98572fba-bba0-415d-956f-fa77e587d26d"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 InteractiveUtils = "b77e0a4c-d291-57a0-90e8-8db25a27a240"
-SnoopCompileCore = "e2b509da-e806-4183-be48-004708413034"
 ZipFile = "a5390f91-8eb1-5f08-bee0-b1d1ffed6cea"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 ComponentArrays = "b0b7db55-cfe3-40fc-9ded-d10e2dbeff66"
@@ -138,4 +136,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 # runs. Adding one of them back here would make every `Pkg.test()` resolve and
 # precompile the SciML symbolic stack again. Reactant likewise: its tests are in
 # test/reactant/, with its own environment, run by .github/workflows/xla-backends.yml.
-test = ["Test", "Logging", "InteractiveUtils", "Pkg", "ComponentArrays", "ForwardDiff", "DiffEqCallbacks", "OrdinaryDiffEqRosenbrock", "OrdinaryDiffEqTsit5", "Random", "SciMLBase", "EarthSciIO", "Blosc", "JSON", "Parquet2", "SnoopCompileCore", "ZipFile"]
+test = ["Test", "Logging", "InteractiveUtils", "Pkg", "ComponentArrays", "ForwardDiff", "DiffEqCallbacks", "OrdinaryDiffEqRosenbrock", "OrdinaryDiffEqTsit5", "Random", "SciMLBase", "EarthSciIO", "Blosc", "JSON", "Parquet2", "ZipFile"]

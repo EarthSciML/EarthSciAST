@@ -67,6 +67,7 @@ DOCS = {
     "lanes_scalar_model": {"document": "fixtures/lanes_scalar_model.esm"},
     "lanes_select": {"document": "fixtures/lanes_select.esm"},
     "lanes_makearray_overwrite": {"document": "fixtures/lanes_makearray_overwrite.esm"},
+    "lanes_makearray_many_regions": {"document": "fixtures/lanes_makearray_many_regions.esm"},
     "lanes_makearray_one_cell_set": {"document": "fixtures/lanes_makearray_one_cell_set.esm"},
     "lanes_makearray_one_cell_elementwise": {
         "document": "fixtures/lanes_makearray_one_cell_elementwise.esm"
@@ -646,6 +647,30 @@ def lane_cases():
             ],
             "negative_control": {"batch": "mixed_levels", "swap_lanes": [1, 2]},
             "covers": ["lanes", "makearray_region_along_lane_set"],
+        }
+    )
+    # Two makearrays of many regions, cut along both lane sets, with
+    # overlaps, a hole, regions that differ only in their numbers and regions
+    # of several expressions: every cell, in batches of any mixture of regions.
+    rrng = random.Random(1150)
+    cells = [[i, k] for k in range(1, 4) for i in range(1, 13)]
+    rrng.shuffle(cells)
+    out.append(
+        {
+            "id": "lanes_makearray_many_regions",
+            "kind": "lanes",
+            **doc_ref("lanes_makearray_many_regions"),
+            "selection": SELECT_ALL,
+            "lane_kind": "cells",
+            "lane_sets": ["lon", "lev"],
+            "capacity": 14,
+            "batches": [
+                {"id": "mixed_1", "cells": cells[:14], "n": 14},
+                {"id": "mixed_2", "cells": cells[14:28], "n": 14},
+                {"id": "mixed_padded", "cells": cells[28:] + [cells[28]] * 6, "n": 8},
+            ],
+            "negative_control": {"batch": "mixed_1", "swap_lanes": [1, 2]},
+            "covers": ["lanes", "makearray_many_regions"],
         }
     )
     # A scalar observed that depends on t, read by an initial condition

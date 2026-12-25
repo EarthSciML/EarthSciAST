@@ -28,8 +28,7 @@
 #     forces the pure-unroll reference.
 
 using Test
-using ForwardDiff
-include("testutils.jl")
+include("dual_helpers.jl")
 
 const _CL_ESS = EarthSciAST
 
@@ -151,7 +150,7 @@ end
         M = 50
         f!, u0, p, _, vmap = _cl_build(_cl_doc(M); loop = true)
         g(u) = (d = similar(u, eltype(u)); f!(d, u, p, 0.0); d[vmap["Repro.s"]])
-        J = ForwardDiff.gradient(g, u0)
+        J = dual_gradient(g, u0)
         @test J[vmap["Repro.x"]] == M * (M + 1) ÷ 2     # d(du_s)/dx = Σk, loop var has 0 deriv
         @test J[vmap["Repro.s"]] == 0.0
     end
@@ -201,7 +200,7 @@ end
             end
             g(u) = (d = similar(u, eltype(u)); f!(d, u, p, 0.0); d[vmap["Repro.s"]])
             tiers = [r.tier for r in rep.compiler_report.rules if occursin("s", r.rule)]
-            (ForwardDiff.gradient(g, u0), tiers, g(u0))
+            (dual_gradient(g, u0), tiers, g(u0))
         end
         @test all(x -> x === -0.0, runs[1][1])
         @test all(r -> r[3] === val, runs)
@@ -564,7 +563,7 @@ end
         end
         # out[1,1] = Σ_{k,l} W(1,1,k,l)·q[k,l], so ∂/∂q[a,b] = W(1,1,a,b) for a,b∈1..M.
         g(u) = (d = similar(u, eltype(u)); fl(d, u, p, 0.0); d[vml["R.out[1,1]"]])
-        J = ForwardDiff.gradient(g, u0)
+        J = dual_gradient(g, u0)
         W11(a, b) = Float64((1 + 2 + 3a + 5b) % 7)
         @test all(J[vml["R.q[$a,$b]"]] == ((1 <= a <= M && 1 <= b <= M) ? W11(a, b) : 0.0) for a in 1:3, b in 1:3)
     end
