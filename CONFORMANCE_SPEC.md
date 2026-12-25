@@ -501,7 +501,7 @@ The categories a divergence can be scored against, and what "agree" means in eac
 | **Simulation** | Numeric tolerance (§5.9) | The ONE category where a tolerance is legitimate, because the quantity being compared is a floating-point trajectory, not a serialization. Governed by §5.9's explicit rel/abs tolerances — a stated numeric tolerance on a numeric quantity, which is a different thing from a percentage of fixtures allowed to disagree. |
 | **Relational index sets / dense IDs** | Byte-identical | Outputs of the value-invention primitive `distinct` (over a scalar integer `key`, e.g. a `pair_key` / `edge_key` definition), the `rank_of` / `rank_of_set` definitions over its members, and group-by / value-equality joins. Governed by the **§5.5 cross-binding determinism contract** — these outputs are consumed by other nodes, so a divergence is a different *model*, not different formatting. |
 | **Cumulative (prefix and suffix) reductions** | Bit-identical | A `faq` whose `filter` is a monotone comparison of its one contracted index against an output index (esm-spec §4.3.1). A **forward** scan (`<=` / `<`, and the mirrored `i >= j` / `i > j`) folds its window ascending, lowest `j` first; a **reverse** scan (`>=` / `>`, and the mirrored `i <= j` / `i < j`) folds its window descending, highest `j` first. Either way the value is a fully determined left fold and not an "irreducibly floating-point" quantity, which is exactly what licenses a binding to evaluate it with an `O(N)` running accumulator (swept up for a forward scan, down for a reverse one) instead of the `O(N²)` triangle. Every executing binding computes both directions this way, interpreter and compiled path alike — Rust and Python with a running accumulator inside the array evaluator, Julia by splitting the equation into an elementwise term pass plus a post-pass fold (`tree_walk/scan.jl`) so its per-cell kernel model stays intact. The forward scans are pinned against an independent triangular oracle at catastrophic-cancellation magnitudes (`pkg/earthsci-ast-rs/tests/cumulative_prefix_scan.rs`, `pkg/earthsci-ast-py/tests/test_cumulative_prefix_scan.py`, `pkg/EarthSciAST.jl/test/scan_prefix_test.jl`); the reverse scans by the to-top fixtures of `tests/conformance/native_model_shapes/` (`makearray_prefix_scan_*`) and the `makearray_scan` scaling family. |
-| **Causal self-reference (recurrence) along an index axis** | Bit-identical | An equation whose defining `faq` body reads the array being defined at a strictly earlier position on one output axis (esm-spec §4.3.1.1). The sweep order is fixed and each cell is published before the axis advances, so the value is a fully determined function of the document exactly as a left fold is — there is no reassociation left to choose, and a divergence is a defect rather than a floating-point fact. Governed by the **§5.19 recurrence contract**, which also forbids every reordering implementation strategy and requires fixtures that pin the arithmetic ORDER (a cancellation ladder, a lag > 1, a symbol-valued lag) rather than an exactly-representable answer a wrong order would also reach. |
+| **Causal self-reference (recurrence) along an index axis** | Bit-identical | An equation whose defining `faq` body reads the array being defined at a strictly earlier position on one output axis (esm-spec §4.3.1.1). The sweep order is fixed and each cell is published before the axis advances, so the value is a fully determined function of the document exactly as a left fold is — there is no reassociation left to choose, and a divergence is a defect rather than a floating-point fact. The `jax` compiler keeps the order but may fuse a multiply and an add, so it is compared at its tolerance floor (§5.38.2). Governed by the **§5.19 recurrence contract**, which also forbids every reordering implementation strategy and requires fixtures that pin the arithmetic ORDER (a cancellation ladder, a lag > 1, a symbol-valued lag) rather than an exactly-representable answer a wrong order would also reach. |
 | **Conservative-regridding geometry (areas / weights)** | Invariants exact; areas within rel + abs tol | The overlap areas `A_ij` (the `overlap_area_planar` / `overlap_area_spherical` definitions of `lib/geometry.esm`) and the weights `W_ij` are **tolerance-based** — a floating-point overlap area depends on the summation order of its edge contributions. Gated primarily on the physical invariants (conservation + partition-of-unity), with a combined rel + abs area tolerance and a sliver floor; the integer **candidate overlap-pair index set** stays byte-identical (§5.5). Governed by the **§5.8 geometry tolerance contract**. |
 
 > **Note.** The only two places a tolerance is legitimate are the ones where the
@@ -896,11 +896,12 @@ Cross-binding conformance: the `guarded_*` fixtures of
 `tests/conformance/const_array_gather_bounds/` (an `ifelse` branch and a `faq`
 filter, on an inline and a named const, each not taken and taken) and
 `tests/conformance/native_model_shapes/` `guarded_out_of_range_*` (the same
-guard over every cell, static and on the right-hand-side path). **Python is
-non-conforming here as of 2026-10-15**: both its compilers evaluate the
-untaken branch and fault. It is exempt from the not-taken fixtures (each
-records the reason in the manifest's `skip_bindings`) until it is brought in
-line; the taken cases already conform.
+guard over every cell, static and on the right-hand-side path). Python's
+`interpreter` and `jax` compilers conform. **Python's `native` compiler does
+not cover this rule yet**: it refuses, by name, a gather it cannot show to be in
+range under a `filter` or over an array of conditions. The first tier skips
+Python on its not-taken fixtures for that reason (`skip_bindings`), and the
+second lists the refusals as named exclusions.
 
 #### 5.5.6 Spatial overlap join-gate and gated-select pushdown (normative)
 
@@ -1771,6 +1772,12 @@ squared may flush the result `2^-1040` to zero. For the IEEE special-value rules
 in esm-spec §4.2, this backend may treat subnormal operands of `^` as signed
 zeros. For example, `(-2^-1023)^0.5` may yield `+0` when the base is flushed
 to `-0`, or NaN when the negative base is preserved.
+
+**Exemption: the `jax` compiler.** Python's `jax` compiler is exempt from the
+one-ulp bound and has the looser bounds of esm-spec §4.2 "Accuracy" instead. On
+a CPU it may also flush subnormal operands and results to zero, in every
+operation and not in `^` alone. For example, `x - floor(x)` at an `x` of
+`-2^-1074` may yield `0` where the exact difference rounds to `1`.
 
 ### 5.6 Closed Semiring Registry (normative)
 
@@ -3433,7 +3440,10 @@ the §5.2 *Forward cumulative (prefix) reductions* company rather than under the
 
 Together these make the result a **fully determined** function of the document, in
 the same sense a left fold is. There is no reassociation left for a binding to
-choose, so a divergence is a defect, not a floating-point fact. A conformance
+choose, so a divergence is a defect, not a floating-point fact. The `jax`
+compiler sweeps in the same order, but may fuse a multiply and an add of the
+body, so its values are held to its tolerance floor (§5.38.2) instead of to the
+bits. A conformance
 fixture for this category MUST therefore pin the arithmetic **order**, not merely
 the answer to a loose tolerance — see §5.19.3.
 
@@ -6032,9 +6042,10 @@ function it tests is the one the runner reaches — and both are needed.
 ### 5.38 Compiled Right-Hand-Side Conformance (normative)
 
 §5.9 governs the **interpreters'** agreement on a discretized RHS and a
-trajectory. This section governs the **compiled backends**: the two emitters —
-Julia's direct StableHLO emission through the Reactant extension, and Rust's
-XlaBuilder emission through the `xla` crate — must reproduce the **reference
+trajectory. This section governs the **compiled backends**: the three emitters —
+Julia's direct StableHLO emission through the Reactant extension, Rust's
+XlaBuilder emission through the `xla` crate, and Python's `jax` compiler, which
+traces a JAX program — must reproduce the **reference
 interpreter's** right-hand side `f(u, p, t)` at fixed probe states, within a
 written per-class tolerance. It is simultaneously the cross-binding gate for the
 three interpreters themselves (Julia reference, Rust, Python), so it runs before
@@ -6047,8 +6058,7 @@ Shared fixtures, probes, tolerance classes and exclusions live in
 adapter CLI, output JSON) is `tests/conformance/compiled_rhs/README.md`.
 
 Go and TypeScript are **out of scope** — they implement only the rewrite half
-(no `faq`/`makearray` evaluator, so no RHS hook to probe). Python has **no
-compiled backend** in this plan; it participates with its interpreter only.
+(no `faq`/`makearray` evaluator, so no RHS hook to probe).
 
 #### 5.38.1 What is compared
 
@@ -6106,8 +6116,32 @@ largest entry is 1e3 is an absolute floor of 1e-11.
 A fixture MAY carry a tighter or looser bound than its class only with a written
 reason in its manifest entry.
 
-XLA on CPU flushes subnormal floating-point values to zero, a property of both
-lanes that this tier accepts; integer results (counts, ranks, arg indices) are
+**The tolerance floor of a compiler.** Results of the `jax` compiler are never
+compared for bit identity with another compiler's or with a golden. Wherever
+this document, a manifest or an inline test asks for a band tighter than the
+`algebraic` class, zero bands included, a runner compares `jax` at that class:
+`|got − want| ≤ max(atol, 1e-300, 1e-13 · S)`, or the band asked for if that is
+wider. `S` is the largest magnitude among the reference values of the same
+field, so that a zero beside large entries is not held to an impossible bound.
+Goldens and fixtures do not change: the floor is written once, in
+`scripts/conformance_lib.py`, and applies to every tier that names a compiler.
+A runner for a binding's own inline tests does not apply it; it uses the band
+the document gives.
+
+What the floor allows, and what it does not:
+
+* One compiled program, run again on the same device with the same number of
+  threads, returns the same bits.
+* A quotient whose exact value is a binary64 number comes out as that number, so
+  a `floor`, a comparison, an integer conversion or a subscript of it is right.
+* A function with a jump (`floor`, `ceil`, `sign`, a comparison) of an INEXACT
+  argument can differ from another compiler's by the whole jump. A fused
+  multiply-add can move `floor(x * 0.7 + 0.3)` across an integer. That is not a
+  defect of the compiler; a fixture that needs one answer from every compiler
+  puts its probes away from the jump, or on an argument that is exact.
+
+XLA on CPU flushes subnormal floating-point values to zero, a property of all
+three lanes that this tier accepts; integer results (counts, ranks, arg indices) are
 therefore exact except where an input is subnormal.
 
 #### 5.38.3 A refusal is a hard error, and a NAMED exclusion
@@ -6125,8 +6159,8 @@ The runner then splits on the fixture's `compiled_required` list:
   exclusion**, with the binding, the fixture, the rule and the reason, in the
   report and on the console. It is never a pass and never a silent skip.
 
-`compiled_required` is empty for every fixture in phase 1; phase 2 fills it as
-coverage lands, and each name added is a one-way ratchet.
+`compiled_required` is filled as coverage lands, and each name added is a one-way
+ratchet. Python is listed on every fixture.
 
 **This rule is not special to the compiled backends.** The compiled emitters
 are two members of a closed vocabulary a caller names through `compiler`
@@ -6155,7 +6189,7 @@ about what an engine can lower.
 A fixture that carries a `precision` node, or an `element_type` other than
 `Float64`, is **excluded by name** in the manifest's `excluded` array with the
 reason *"precision-changing; excluded until both compiled emitters lower it
-(ruling 2026-09-13)"*. Neither emitter lowers a precision change today, and an
+(ruling 2026-09-13)"*. No emitter lowers a precision change today, and an
 emitter that silently widened one to `Float64` would produce a **better** answer
 than the reference — the hardest kind of wrong to notice, since it looks right
 (the same failure §5.19.3a pins for the recurrence fold). The exclusion is a
@@ -6185,8 +6219,10 @@ is not required as a named exclusion.
 
 The producer modes run from `test-conformance.sh`: `--engine interpreter` for
 Julia, Rust and Python (all three `bindings_required`), and `--engine compiled`
-for Julia and Rust (both `bindings_optional` until phase 2, so an `unavailable`
-answer skips **visibly** with its reason printed). Any mismatch beyond tolerance,
+for Julia, Rust and Python (all `bindings_optional`, so an `unavailable` answer
+skips **visibly** with its reason printed). `test-conformance.sh --jax-only`,
+which the `python-jax` job of `.github/workflows/conformance-testing.yml` runs,
+exists to measure Python's compiled leg, so there an `unavailable` fails. Any mismatch beyond tolerance,
 any required-binding refusal, and any required-binding `unavailable` exits
 non-zero.
 
@@ -6725,7 +6761,10 @@ against their anchors with no refusals, but no stage runs the Julia `xla`
 producer with its Reactant-bearing environment instantiated (see below), and
 `bindings_required` would make an `unavailable` red for a reason that says
 nothing about the compiler. Julia crosses on the same one-way ratchet once such a
-stage exists. The one shape `xla` refuses by name in Julia — a document binding
+stage exists. **Python is `bindings_required` for `jax`** and runs all eight
+fixtures with no refusals. That entry carries an INSTALLATION condition — the
+`jax` extra, Python 3.12 or newer and JAX's 64-bit mode — which the stage that
+runs this compiler owes it. The one shape `xla` refuses by name in Julia — a document binding
 LIVE FORCING BUFFERS, whose device re-sync is not wired to the refresh callback
 yet — is carried in the tier README's status rather than here, because no
 fixture in the tier binds one and it is therefore a coverage note, not a
@@ -6835,12 +6874,14 @@ The gate:
   binding may list `native` on `bindings_optional`, which the manifest
   validator rejects. Python is exempt from this rule: its `native` refusal is
   governed by the `required` map like the specialty compilers' below;
-* a **refusal from `xla`, `mtk` or `sympy`** is a **named exclusion** — reported
+* a **refusal from `xla`, `mtk`, `sympy` or `jax`** is a **named exclusion** — reported
   with the binding, the compiler, the fixture, the rule and the reason, in the
   report and on the console, and green for now. It is never a pass and never a
   silent skip. The manifest's per-fixture `required` map (binding → the
   compilers that MUST run it) flips it to RED as coverage lands, a one-way
-  ratchet exactly as §5.38.3's `compiled_required` is;
+  ratchet exactly as §5.38.3's `compiled_required` is. For `jax` the map names
+  every fixture, so any `jax` refusal is RED here: that compiler is meant to
+  cover what `native` covers, not some documents only;
 * an **`unavailable`** compiler is reported with its reason and skipped, but
   only for a binding the manifest lists in that compiler's `bindings_optional`;
   an unavailable compiler in a `bindings_required` binding is RED. Availability
@@ -6851,10 +6892,10 @@ The gate:
 * an **`error`** is RED for any binding and any compiler. Unlike a refusal it
   says nothing about what a compiler can run, so `required` does not excuse it.
 
-This is §5.38.3's split, generalized from the two compiled backends to every
+This is §5.38.3's split, generalized from the compiled backends to every
 member of the vocabulary. The named-exclusion list is the coverage backlog of
-`xla`, `mtk` and `sympy`, and this tier is where it is read; `native` and the
-interpreter have none.
+`xla`, `mtk` and `sympy`, and this tier is where it is read; `native`, `jax` and
+the interpreter have none.
 
 #### 5.44.4 Shape
 
@@ -6877,7 +6918,7 @@ another compiler as a named exclusion.
 The producer stages in `scripts/test-conformance.sh` are one per binding per
 compiler, named `compiler-agreement <compiler> producer (<binding>)`:
 `interpreter` and `native` for Julia, Rust and Python; `xla` for Rust and
-Julia; `mtk` for Julia; `sympy` for Python.
+Julia; `mtk` for Julia; `sympy` and `jax` for Python.
 
 **Not every stage runs in the DEFAULT run of that script, and which ones do not
 is a rule rather than a gap.** `test-conformance.sh` with no options is what a
@@ -6900,7 +6941,7 @@ first. Today:
 | `mtk` | `.github/workflows/mtk-compiler.yml`, same triggers as the conformance workflow, with its own Julia depot cache keyed on `pkg/EarthSciAST.jl/scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, after it fetches the `xla_extension` release and exports `XLA_EXTENSION_DIR`. Julia is `bindings_optional` there; its producer needs `pkg/EarthSciAST.jl/scripts/compiler_agreement_reactant_env`, and runs meanwhile as `python3 scripts/run-compiler-agreement-conformance.py --bindings julia --compiler xla` |
 | `sympy` | not yet wired |
-| `jax` | not yet wired |
+| `jax` | the `python-jax` job of `.github/workflows/conformance-testing.yml`, which installs the Python package with its `jax` extra, turns on JAX's 64-bit mode and runs `scripts/test-conformance.sh --jax-only`: this tier, the compiled leg of §5.38 and every tier of §5.45, under `jax` alone |
 
 A compiler that needs a package the other stages do not gets its own adapter
 ENVIRONMENT as well as its own workflow: a dependency left in a shared adapter
@@ -7107,7 +7148,8 @@ The gate:
   exclude the interpreter as well — the binding then runs the document under no
   compiler, which is not a `native` gap — and anything else is a manifest error.
   Python is exempt: a Python `native` exclusion may carry any code, but its
-  `native` gap must still be a named exclusion.
+  `native` gap must still be a named exclusion. The `jax` compiler is required
+  wherever it can run the document at all, and what it cannot is listed below.
   An unnamed refusal, or one whose code has drifted from the ledger, is RED. It
   is never a pass and never a silent skip;
 * an **`unavailable`** is RED for a binding the manifest lists in
@@ -7134,7 +7176,23 @@ error the self-test rejects, because it says two things at once.
 
 An exclusion that no longer excludes anything — the binding ran the fixture
 cleanly — is reported as a **stale-exclusion note**, not a failure. Failing the
-binding that got better is the one way a ratchet can run backwards.
+binding that got better is the one way a ratchet can run backwards. The `jax`
+compiler is the exception: its list of exclusions is meant to become empty, so
+an exclusion under `jax` that no longer excludes anything is RED until it is
+removed.
+
+A fixture's `jax_assertion_exclusions` leaves single assertions out of the
+`jax` comparison: a map from the variable an assertion reads to the reason. The
+rest of the fixture is still required. The runner reports each excluded
+assertion by test ID and index, fails one that passes, and fails an exclusion
+that matches no assertion. The assertions listed today are the calendar
+instants whose fraction of a second is subnormal, in `datetime_templates`; the
+CPU flushes them to zero (esm-spec §4.2 "Accuracy").
+
+A manifest's `scope_excluded` gives, for a binding, either a reason, which
+leaves the binding out of the tier, or an object with `compilers` and `reason`,
+which leaves out those compilers alone. A fixture must not require a pair that
+is left out, and naming one on the command line is an error.
 
 The optional Lean interpreter can score the scalar part of a fixture through
 `lean_assertion_exclusions`. This manifest field maps assertion variable names

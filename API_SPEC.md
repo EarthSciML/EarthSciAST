@@ -960,6 +960,13 @@ requires `native` for every fixture; a `native` refusal of anything else is a
 defect, and no tier ledger excuses it. Python is exempt: its `native` gaps are
 recorded as named exclusions in the tiers that meet them.
 
+**`jax` is held to the same coverage.** Although it is a specialty compiler, its
+specialty is a dependency and not a kind of document, so it is meant to run
+whatever `native` covers and to refuse only what is outside that scope. The
+compiler-driven tiers require it for every fixture. Single assertions it cannot
+meet are listed with their reasons (`CONFORMANCE_SPEC.md` §5.45.3), and an
+entry that is no longer needed fails the check.
+
 **A binding that does not implement a value refuses it.** Never by selecting
 another one: the point of naming a compiler is that the caller knows which ran.
 The three failures are the registry codes of esm-spec §9.6.6 —
@@ -983,6 +990,13 @@ side and the finite-difference Jacobian differenced out of it on the compiled
 executable, and every other pass on that tape — and a rule that did not lower
 to the tape is refused before the emitter is reached, so the refusal names the
 rule and its cadence tier rather than an instruction.
+
+**How closely `jax` agrees.** Its results are compared by tolerance and never
+bit for bit: at the class a comparison states, and at the `algebraic` class
+(relative `1e-13`) where the comparison asks for less (`CONFORMANCE_SPEC.md`
+§5.38.2). Its elementary functions have looser bounds than the other compilers'
+(esm-spec §4.2 "Accuracy"). One compiled program gives the same bits each time
+it runs on the same device with the same number of threads.
 
 **Every Problem reports what ran.** `compiler` gives the vocabulary value the
 build actually used, and `compiler_report` gives, per rule, the tier it landed
@@ -2606,7 +2620,7 @@ flattened names on every route.
 | `stripped_problem_not_solvable` | `solve`, `init` | The Problem is stripped. Names the removed classes. |
 | `kernel_output_unresolved` | `compile_kernels` | An output, `dt_params` entry or target does not resolve (see esm-spec §9.6.6). Names the kernel and the output. |
 | `affect_reads_post_value` | `compile_kernels` | An affect reads, bare, a variable its event assigns. Names the event and the variable. |
-| `compiler_unavailable` | `esm_problem`, `compile_kernels` | `strip` under `mtk`, `sympy` or `xla`; `compile_kernels` in Python. |
+| `compiler_unavailable` | `esm_problem`, `compile_kernels` | `strip` under `mtk`, `sympy`, `xla` or `jax`; `compile_kernels` in Python. |
 | `compiler_refused_rule` | `compile_kernels` | Under `native`, a kernel rule the compiled tiers cannot express, as for any rule (§2.5.10 of esm-libraries-spec); never a fallback. |
 
 ##### Compilers

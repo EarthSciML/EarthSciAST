@@ -616,7 +616,10 @@ what each value MEANS, which is the part a binding must not reinterpret.
   older than 3.12, or with JAX's 64-bit mode off, the binding answers
   `compiler_unavailable` naming what is missing. Naming it changes how the
   right-hand side is evaluated, not who integrates it: `solve` runs the same
-  host integrator as the binding's other compilers.
+  host integrator as the binding's other compilers. Its results agree with the
+  other compilers' within a tolerance and not to the bit
+  (`CONFORMANCE_SPEC.md` §5.38.2). It is meant to cover what `native` covers,
+  so a refusal of anything else is a gap to close.
 
 **The default is `native`, and it is strict.** A binding MUST build under
 `native` when no compiler is named. It MUST NOT choose `interpreter`, or any
