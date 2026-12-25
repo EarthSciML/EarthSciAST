@@ -1,0 +1,43 @@
+{
+  "fixture": "compose_definitions_bare_name",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "tendency",
+      "assertion_idx": 1,
+      "variable": "w",
+      "actual": 5.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 2,
+      "variable": "w",
+      "actual": 10.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 3,
+      "variable": "w",
+      "actual": 15.0
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 4,
+      "variable": "iw",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 5,
+      "variable": "iw",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 6,
+      "variable": "iw",
+      "actual": 14.999999999999993
+    }
+  ]
+}

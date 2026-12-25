@@ -296,7 +296,7 @@ end
     _lift_elementwise_applications_flat!(pool, field_ics, states, params, observeds, registry; seed, stale)
 
 Flatten's last step (esm-spec §9.6.11, "A flattened system keeps its
-applications' meaning on the wire"): every equation `x = rhs`, and every field
+applications' meaning on the wire"): every equation `x = rhs` or `D(x) = rhs`, and every field
 initial condition `ic(x) = rhs`, that applies a template elementwise becomes
 the per-cell `faq` the build would lift it to. Its template references stay
 references, each binding read at the cell by its parameter's role
@@ -338,8 +338,8 @@ function _lift_elementwise_applications_flat!(
             _refuse_anonymous_arrays(rhs, VarExpr(target), ctx)
         end
         for (n, eq) in enumerate(equations)
-            eq.lhs isa VarExpr || continue
-            name = (eq.lhs::VarExpr).name
+            name = _equation_target(eq.lhs)
+            name === nothing && continue
             _has_elementwise_application(eq.rhs, shapes, ctx) || continue
             sh = get(shapes, name, String[])
             isempty(sh) && continue

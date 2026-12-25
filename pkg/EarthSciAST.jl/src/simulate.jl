@@ -89,7 +89,7 @@ caller who names the surviving state has said what they mean.
 function _resolve_merged_renames(renames::AbstractDict, overrides::AbstractDict)
     (isempty(renames) || isempty(overrides)) && return overrides
     keytype(overrides) <: AbstractString || return overrides
-    any(haskey(renames, String(k)) for k in keys(overrides)) || return overrides
+    _anyof(k -> haskey(renames, k), _key_names(overrides)) || return overrides
     out = empty(overrides)
     for (key, value) in overrides
         k = String(key)
@@ -636,7 +636,7 @@ function _refuse_provider_registry_overlap(
     )
     for (label, reg) in registries
         reg === nothing && continue
-        asked = _routable_keys(flat_rec, keys(reg))
+        asked = _routable_keys(flat_rec, _key_names(reg))
         isempty(asked) && continue
         normalized, _, ambiguous, collisions = canonicalize_keys(Any, table, asked)
         for (k, cands) in sort!(collect(ambiguous), by = first)
@@ -739,7 +739,7 @@ _callback_set(cbs) = throw(
 )
 
 _compose_callbacks(cbs::AbstractVector) =
-    isempty(cbs) ? nothing : length(cbs) == 1 ? cbs[1] : _callback_set(cbs)
+    isempty(cbs) ? nothing : length(cbs) == 1 ? cbs[1] : _dynamic(_callback_set, cbs)
 
 # --------------------------------------------------------------------------- #
 # The compiler-built backend seam (API_SPEC §5.8).
@@ -948,6 +948,8 @@ struct EsmProblem
     stripped::Any
 end
 
+_def_new_typed(EsmProblem)
+
 # The keyword constructor every construction site uses, so a field added to
 # the struct is an error at each site rather than a shifted argument.
 EsmProblem(;
@@ -956,8 +958,8 @@ EsmProblem(;
     n_equations, buffer_time, dirty = Ref(false), output_meta, run_file,
     param_classes, build, callback, tstops, save_everystep, sinks, lifecycle_sinks,
     symcache = Ref{Any}(nothing), merged_renames, ic_restart = nothing, stripped = nothing
-) = EsmProblem(
-    f!, u0, tspan, p, var_map, param_buffers, discrete_providers, dm, n_equations,
+) = _new_typed(
+    EsmProblem, f!, u0, tspan, p, var_map, param_buffers, discrete_providers, dm, n_equations,
     buffer_time, dirty, output_meta, run_file, param_classes, build, callback, tstops,
     save_everystep, sinks, lifecycle_sinks, symcache, merged_renames, ic_restart, stripped
 )
@@ -1079,7 +1081,7 @@ function _desugar_pushdown_for_build(raw, model_name, base_path)
     _pushdown_record(raw) === nothing || return raw
     doc = _pd_local_names(_wire_old_spellings(raw))
     matches = Pair{String, AbstractDict}[]
-    for name in sort!(collect(keys(models)))
+    for name in _str_keys(models)
         rewritten = _desugar_pushdown(raw, doc, name, base_path)
         rewritten === raw || push!(matches, name => rewritten)
     end
@@ -1542,8 +1544,8 @@ end
 
 function _supplied_reference_names(req::_ProblemRequest)
     return Set{String}(
-        string(k) for d in (req.const_arrays, req.param_arrays, req.providers)
-            if d !== nothing for k in keys(d)
+        k for d in (req.const_arrays, req.param_arrays, req.providers)
+            if d !== nothing for k in _key_names(d)
     )
 end
 
@@ -1795,7 +1797,7 @@ function _esm_problem(
     provider_shapes = providers === nothing ? Dict{String, Vector{Int}}() :
         _provider_declared_shapes(
             prep.flat,
-            (get(provider_targets, String(k), String(k)) for k in keys(providers))
+            (get(provider_targets, k, k) for k in _key_names(providers))
         )
 
     # esm-spec §6.6.2: a `p` binding is a scalar, or — for a SHAPED parameter —

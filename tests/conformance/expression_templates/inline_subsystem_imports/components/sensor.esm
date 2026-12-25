@@ -1,0 +1,33 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "sensor",
+    "description": "A leaf that writes an operator it does not define; the component that mounts it has a rule for it."
+  },
+  "models": {
+    "Sensor": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0
+        },
+        "r": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "r",
+          "rhs": {
+            "op": "square_it",
+            "args": [
+              "a"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

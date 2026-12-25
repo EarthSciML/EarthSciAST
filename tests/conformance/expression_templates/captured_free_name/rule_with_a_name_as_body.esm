@@ -1,0 +1,79 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "rule_with_a_name_as_body",
+    "description": "The body of the rule `r` is just the name `s`, a variable. The rule replaces a node inside a loop over `s` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_free_name_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "An array over cells"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "s"
+            ],
+            "ranges": {
+              "s": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "tan",
+              "args": [
+                1
+              ]
+            }
+          }
+        }
+      ],
+      "operators": {
+        "r": {
+          "params": [
+            "p"
+          ],
+          "match": {
+            "op": "tan",
+            "args": [
+              "p"
+            ]
+          },
+          "body": "s"
+        }
+      }
+    }
+  }
+}

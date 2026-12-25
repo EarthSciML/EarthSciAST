@@ -540,7 +540,10 @@ func jsonEqual(a, b any) bool {
 // leaf — a metavariable captures it whole, and any other pattern node sees it
 // only as the literal its instance binds in a structural position (and never
 // matches an operand-position parameter).
-func matchPattern(pattern, node any, params map[string]struct{}, bindings map[string]any, bv *bodyView) bool {
+//
+// `at` is where `node` stands; it records the metavariables captured where no
+// variable is read (nil when no caller reads them).
+func matchPattern(pattern, node any, params map[string]struct{}, bindings map[string]any, bv *bodyView, at *matchPlace) bool {
 	if ns, ok := node.(string); ok && bv.isParam(ns) {
 		ps, pIsStr := pattern.(string)
 		_, pIsMeta := params[ps]
@@ -549,7 +552,7 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 			if !has {
 				return false
 			}
-			return matchPattern(pattern, lit, params, bindings, nil)
+			return matchPattern(pattern, lit, params, bindings, nil, at)
 		}
 	}
 	if pb, ok := pattern.(bool); ok {
@@ -558,6 +561,9 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 	}
 	if ps, ok := pattern.(string); ok {
 		if _, isParam := params[ps]; isParam {
+			if at != nil && !at.readsVariable(node) {
+				at.notRead[ps] = true
+			}
 			if existing, seen := bindings[ps]; seen {
 				return jsonEqual(existing, node)
 			}
@@ -580,7 +586,7 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 			return false
 		}
 		for i := range pa {
-			if !matchPattern(pa[i], na[i], params, bindings, bv) {
+			if !matchPattern(pa[i], na[i], params, bindings, bv, at) {
 				return false
 			}
 		}
@@ -591,12 +597,17 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 		if !ok {
 			return false
 		}
+		inner, structural := at.inside(nm, bv)
 		for k, pv := range pm {
 			nv, present := nm[k]
 			if !present {
 				return false
 			}
-			if !matchPattern(pv, nv, params, bindings, bv) {
+			place := structural
+			if isOperandField(nm, k) {
+				place = inner
+			}
+			if !matchPattern(pv, nv, params, bindings, bv, place) {
 				return false
 			}
 		}
@@ -610,6 +621,127 @@ func matchPattern(pattern, node any, params map[string]struct{}, bindings map[st
 // Static match-scoping constraints (`where`, esm-spec §9.6.1;
 // docs/rfcs/match-pattern-scoping-constraints.md)
 // ---------------------------------------------------------------------------
+
+// matchPlace is where a node being matched stands: `bound`, the loop symbols in
+// scope there (esm-spec §4.3, "Shadowing"), and whether it is an operand, not a
+// scalar field or a `ranges` entry. `notRead` collects, over the whole match,
+// the metavariables captured where no variable is read.
+type matchPlace struct {
+	bound   nameSet
+	operand bool
+	notRead nameSet
+}
+
+// readsVariable reports whether `node` at this place can read a variable: it is
+// an operand, and no loop symbol.
+func (at *matchPlace) readsVariable(node any) bool {
+	name, _ := node.(string)
+	return at.operand && !at.bound[name]
+}
+
+// inside is the place of the operands of the node `n` at this place, and that of
+// its other fields.
+func (at *matchPlace) inside(n map[string]any, bv *bodyView) (operand, structural *matchPlace) {
+	if at == nil {
+		return nil, nil
+	}
+	structural = &matchPlace{notRead: at.notRead}
+	if !at.operand {
+		return structural, structural
+	}
+	return &matchPlace{bound: namesBoundIn(n, at.bound, bv), operand: true, notRead: at.notRead}, structural
+}
+
+// nameSet is a set of names; the nil set is empty.
+type nameSet map[string]bool
+
+// namesBoundIn is `bound` with the loop symbols `node` binds for its children
+// (esm-spec §4.3, "Shadowing"). A `ranges` key is no substitution site
+// (§9.6.1), so in the body `bv` views one spelled as a parameter does not bind
+// that parameter.
+func namesBoundIn(node map[string]any, bound nameSet, bv *bodyView) nameSet {
+	var names []string
+	if idx, ok := node["output_idx"].([]any); ok {
+		for _, x := range idx {
+			if s, ok := x.(string); ok {
+				names = append(names, s)
+			}
+		}
+	}
+	if ranges, ok := node["ranges"].(map[string]any); ok {
+		for k := range ranges {
+			if !bv.isParam(k) {
+				names = append(names, k)
+			}
+		}
+	}
+	if v, ok := node["var"].(string); ok && node["op"] == "integral" {
+		names = append(names, v)
+	}
+	if len(names) == 0 {
+		return bound
+	}
+	inner := make(nameSet, len(bound)+len(names))
+	for s := range bound {
+		inner[s] = true
+	}
+	for _, s := range names {
+		inner[s] = true
+	}
+	return inner
+}
+
+// loopScopes maps each object of a tree to the loop symbols in scope there,
+// keyed as rewriteMemo is. A document tree holds each object once.
+type loopScopes map[uintptr]nameSet
+
+// loopScopes is loopSymbolsInScope for a component where a `where` can read
+// them, nil for any other.
+func (L *lowering) loopScopes(tree any, bv *bodyView) loopScopes {
+	if !L.constrained && len(L.leafBodies) == 0 {
+		return nil
+	}
+	return loopSymbolsInScope(tree, bv)
+}
+
+// loopSymbolsInScope records the loop symbols in scope at each object of `tree`
+// that is below a binder. A `faq` on the left-hand side of an equation binds
+// its symbols over the right-hand side too (esm-spec §4.3). Mirrors the Julia
+// `_loop_symbols_in_scope`.
+func loopSymbolsInScope(tree any, bv *bodyView) loopScopes {
+	scopes := loopScopes{}
+	visitInLoops(tree, bv, func(n map[string]any, bound nameSet) {
+		if len(bound) > 0 {
+			scopes[mapPtr(n)] = bound
+		}
+	})
+	return scopes
+}
+
+// visitInLoops calls fn on each object of `tree` with the loop symbols in scope
+// there.
+func visitInLoops(tree any, bv *bodyView, fn func(n map[string]any, bound nameSet)) {
+	var walk func(x any, bound nameSet)
+	walk = func(x any, bound nameSet) {
+		switch n := x.(type) {
+		case []any:
+			for _, c := range n {
+				walk(c, bound)
+			}
+		case map[string]any:
+			fn(n, bound)
+			inner := namesBoundIn(n, bound, bv)
+			for k, c := range n {
+				if lhs, ok := n["lhs"].(map[string]any); ok && k == "rhs" {
+					walk(c, namesBoundIn(lhs, inner, bv))
+				} else {
+					walk(c, inner)
+				}
+			}
+		}
+	}
+	walk(tree, nil)
+}
 
 // componentShapeEnv is the static shape environment of one component: every
 // declared variable name mapped to its declared `shape` (ordered index-set
@@ -674,15 +806,16 @@ func strSliceEqual(a, b []string) bool {
 // equals the required list exactly (same names, same order). Everything else — a
 // compound sub-AST, a numeric literal, a scalar-field-bound literal, a scoped
 // (`System.var`) reference, an undeclared name, a scalar variable, or a param
-// that never bound — fails the constraint. The judgment is deliberately
-// syntactic and conservative: no shape inference over compound expressions, so
-// eligibility depends only on declarations and is byte-identical across
-// bindings.
+// that never bound — fails the constraint, and so does a param of `notRead`,
+// those captured where no variable is read (matchPlace). The judgment is
+// deliberately syntactic and conservative: no shape inference over compound
+// expressions, so eligibility depends only on declarations and is byte-identical
+// across bindings.
 //
 // Inside a template body (`bv` non-nil) a captured value that is one of the
 // body's parameters satisfies a constraint iff its instance binds a bare
 // variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
-func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEnv map[string][]string, bv *bodyView) bool {
+func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEnv map[string][]string, bv *bodyView, notRead nameSet) bool {
 	if whereC == nil {
 		return true
 	}
@@ -692,11 +825,11 @@ func whereSatisfied(whereC map[string][]string, bindings map[string]any, shapeEn
 			return false
 		}
 		bs, ok := b.(string)
-		if !ok {
+		if !ok || notRead[p] {
 			return false
 		}
 		if bv.isParam(bs) {
-			if bv.entries[bs] != shapeEntry(req) {
+			if bv.kinds[bs] != shapeEntry(req) {
 				return false
 			}
 			continue
@@ -912,6 +1045,9 @@ type matchRule struct {
 	// §9.6.3 constraint 2, §9.6.12) — `pattern` is `{op: defines, args:
 	// params}` and the node may carry no field besides `op` and `args`.
 	exact bool
+	// owner is the path of the subsystem that owns the definition ("" for the
+	// component's own), the innermost one around the site.
+	owner string
 }
 
 // depthRec is one entry of lowering.depth: the reference a firing wrote (held
@@ -939,19 +1075,67 @@ type lowering struct {
 	// arities: the operand counts the definitions of each defined operator
 	// take (esm-spec §9.6.12 "Arity").
 	arities map[string]map[int]bool
-	// hidden: the registry entries that are no definition in scope where this
-	// context resolves calls (definitionOwners.hiddenAt): reached by
-	// references, never by a call here, and counted for no arity.
-	hidden map[string]bool
-	// owners records which subsystem blocks contributed each merged entry
-	// (nil when nothing is mounted); at builds the context a call site at a
-	// subsystem path resolves with (definitionScope).
-	owners   definitionOwners
-	at       func(path string) (*lowering, error)
-	shapeEnv map[string][]string
-	enums    map[string]map[string]int
-	scope    string
-	depth    map[uintptr]depthRec
+	// owners records which blocks contributed each merged entry
+	// (nil when nothing is mounted), mounted the owner paths a mount left. That
+	// component's own file has applied its definitions already (esm-spec §4.7).
+	owners  definitionOwners
+	mounted map[string]bool
+	// path is the subsystem whose declarations (shapeEnv) a `where` reads here,
+	// home the innermost owner of the definitions in scope here.
+	path, home string
+	shapeEnv   map[string][]string
+	// constrained reports whether any definition carries a `where`. Without
+	// one, declarations and the loop symbols that shadow them do not matter.
+	constrained bool
+	// leafBodies are the variables whose bare name is the body of a definition.
+	leafBodies nameSet
+	// at builds the context with the given path and home. It is nil when every
+	// site below the component resolves alike.
+	at    func(path, home string) (*lowering, error)
+	enums map[string]map[string]int
+	scope string
+	depth map[uintptr]depthRec
+}
+
+// scopeAt is the context of the subsystem path `path` ("" for the component).
+func (L *lowering) scopeAt(path string) (*lowering, error) {
+	if L.at == nil {
+		return L, nil
+	}
+	return L.at(path, L.owners.innermost(path))
+}
+
+// bodyContext is the context the body of the registry entry `name` is rewritten
+// with when it is used here, and the path of the entry's owner. It is this
+// context (esm-spec §9.6.4 rule 3), except that the definitions of a mounted
+// component between here and the owner do not apply: they had their turn in that
+// component's own file. An entry only a subsystem below owns is read there.
+func (L *lowering) bodyContext(name string) (*lowering, string, error) {
+	if L.at == nil {
+		return L, "", nil
+	}
+	owner, ok := L.owners.ownerOf(name, L.home)
+	if !ok {
+		below := sortedKeys(L.owners[name])[0]
+		at, err := L.scopeAt(below)
+		return at, below, err
+	}
+	home := L.home
+	for p := L.home; p != owner; p = parentPath(p) {
+		if L.mounted[p] {
+			home = L.owners.innermost(parentPath(p))
+		}
+	}
+	if home == L.home {
+		return L, owner, nil
+	}
+	at, err := L.at(L.path, home)
+	return at, owner, err
+}
+
+// parentPath drops the last segment of a dotted path.
+func parentPath(path string) string {
+	return path[:max(strings.LastIndexByte(path, '.'), 0)]
 }
 
 func (L *lowering) depthOf(n map[string]any) (int, bool) {
@@ -966,13 +1150,13 @@ func (L *lowering) setDepth(n map[string]any, d int) {
 // bodyView is how the rewrite engine sees a template body it rewrites for one
 // template instance (esm-spec §9.6.4 rule 3): `params` — the template's
 // parameters, each a leaf; `lit` — the literal the instance binds to each
-// parameter in a structural position; `entries` — each parameter's instance
-// entry (instanceEntry), which a `where` `shape` constraint reads. Mirrors the
-// Julia `_BodyView`.
+// parameter in a structural position; `kinds` — the kind of what it
+// binds to each parameter (instanceEntry), which a `where` `shape` constraint
+// reads. Mirrors the Julia `_BodyView`.
 type bodyView struct {
-	params  map[string]struct{}
-	lit     map[string]any
-	entries map[string]string
+	params map[string]struct{}
+	lit    map[string]any
+	kinds  map[string]string
 }
 
 func (bv *bodyView) isParam(s string) bool {
@@ -987,13 +1171,17 @@ func (bv *bodyView) isParam(s string) bool {
 // (esm-spec §9.6.3 constraint 7): a reference to the rule bound to what the
 // match captured, a parameter the match never bound being bound to its own
 // name. A rule whose body is a single leaf writes the leaf (for one of its
-// parameters, what that parameter bound): there is no body to share. Mirrors
-// the Julia `_rule_reference`.
-func ruleReference(rule *matchRule, captured map[string]any) any {
+// parameters, what that parameter bound): there is no body to share. `keepLeaf`
+// writes the reference all the same, for the check of captured names
+// (capturedNames). Mirrors the Julia `_rule_reference`.
+func ruleReference(rule *matchRule, captured map[string]any, keepLeaf bool) any {
 	switch body := rule.body.(type) {
 	case map[string]any, []any:
 		_ = body
 	case string:
+		if keepLeaf {
+			break
+		}
 		if _, isParam := rule.params[body]; isParam {
 			if v, ok := captured[body]; ok {
 				return v
@@ -1018,6 +1206,22 @@ func ruleReference(rule *matchRule, captured map[string]any) any {
 		"name":     rule.name,
 		"bindings": b,
 	}
+}
+
+// capturesLeafBody reports whether the body of `rule` is just the name of a
+// variable, and a loop around the fired node may bind that name (`bound`, where
+// the body `bv` views may give a loop its name by a parameter).
+func (L *lowering) capturesLeafBody(rule *matchRule, bv *bodyView, bound nameSet) bool {
+	name, _ := rule.body.(string)
+	if _, isParam := rule.params[name]; isParam || !L.leafBodies[name] {
+		return false
+	}
+	for loop := range bound {
+		if loop == name || bv.isParam(loop) {
+			return true
+		}
+	}
+	return false
 }
 
 // rewriteMemo memoizes one rewritePass over a (possibly structurally shared)
@@ -1045,17 +1249,18 @@ type rewriteMemoEntry struct {
 // descends into the values of its `bindings`, which are expressions of the
 // call site. `bv` is the template-body view when `node` is a template body
 // being rewritten for one instance (§9.6.4 rule 3), nil at a component's
-// expression positions. `last` records the name of the last rule that fired.
+// expression positions, and `scopes` holds the loop symbols in scope at each of
+// its objects. `last` records the name of the last rule that fired.
 //
 // The pass is IDENTITY-PRESERVING (returns the same map/slice when no rewrite
 // fired at or below it — the returned bool doubles as "result is a new
 // object") and memoized by pointer identity. Mirrors the Julia `_rewrite_pass`.
-func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, memo rewriteMemo) (any, bool) {
+func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, scopes loopScopes, memo rewriteMemo) (any, bool) {
 	switch n := node.(type) {
 	case []any:
 		var out []any
 		for i, c := range n {
-			nc, ch := rewritePass(c, L, pass, last, bv, memo)
+			nc, ch := rewritePass(c, L, pass, last, bv, scopes, memo)
 			if ch && out == nil {
 				out = make([]any, len(n))
 				copy(out, n[:i])
@@ -1082,7 +1287,7 @@ func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, me
 			}
 			var nb map[string]any
 			for _, bk := range sortedKeys(b) {
-				nv, ch := rewritePass(b[bk], L, pass, last, bv, memo)
+				nv, ch := rewritePass(b[bk], L, pass, last, bv, scopes, memo)
 				if ch {
 					if nb == nil {
 						nb = cloneMapAny(b)
@@ -1103,9 +1308,9 @@ func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, me
 			memo[key] = rewriteMemoEntry{out: nn, changed: true}
 			return nn, true
 		}
-		if rule, bindings := selectDefinition(L, n, op, bv); rule != nil {
+		if rule, bindings := selectDefinition(L, n, op, bv, scopes[key]); rule != nil {
 			*last = rule.name
-			r := ruleReference(rule, bindings)
+			r := ruleReference(rule, bindings, L.capturesLeafBody(rule, bv, scopes[key]))
 			if rm, ok := r.(map[string]any); ok && isApplyMap(rm) {
 				L.setDepth(rm, pass)
 			}
@@ -1115,7 +1320,7 @@ func rewritePass(node any, L *lowering, pass int, last *string, bv *bodyView, me
 		// No rule fired here — descend into children.
 		var out map[string]any
 		for _, k := range sortedKeys(n) {
-			nv, ch := rewritePass(n[k], L, pass, last, bv, memo)
+			nv, ch := rewritePass(n[k], L, pass, last, bv, scopes, memo)
 			if ch {
 				if out == nil {
 					out = cloneMapAny(n)
@@ -1146,7 +1351,7 @@ func rewriteToFixpoint(node any, L *lowering, scope string, bv *bodyView) (any, 
 	current := node
 	for pass := 1; pass <= MaxRewritePasses+1; pass++ {
 		// Fresh memo per pass: a node's rewrite result is pass-local.
-		next, changed := rewritePass(current, L, pass, &last, bv, rewriteMemo{})
+		next, changed := rewritePass(current, L, pass, &last, bv, L.loopScopes(current, bv), rewriteMemo{})
 		current = next
 		if !changed {
 			return current, pass - 1, nil // fixpoint reached
@@ -1191,6 +1396,37 @@ type couplingTransformSite struct {
 	entry map[string]any
 }
 
+// anyWhere reports whether a registry entry carries a `where`.
+func anyWhere(tpl map[string]any) bool {
+	for _, d := range tpl {
+		if dm, ok := d.(map[string]any); ok && dm["where"] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// transformSubsystem is the subsystem path, below the receiving component, of
+// the variable the variable_map entry writes ("" for the component's own).
+func transformSubsystem(entry map[string]any) string {
+	to, _ := entry["to"].(string)
+	_, below, _ := strings.Cut(to, ".")
+	return parentPath(below)
+}
+
+// subsystemAt is the subsystem of comp at the dotted path (comp itself for "",
+// nil when absent).
+func subsystemAt(comp map[string]any, path string) map[string]any {
+	if path == "" {
+		return comp
+	}
+	for _, k := range strings.Split(path, ".") {
+		subs, _ := comp["subsystems"].(map[string]any)
+		comp, _ = subs[k].(map[string]any)
+	}
+	return comp
+}
+
 // collectCouplingTransformSites assigns each top-level `coupling` entry with
 // "type" == "variable_map" and an OBJECT "transform" to its RECEIVING
 // component — the first dot-segment of "to", looked up under models first,
@@ -1206,22 +1442,8 @@ func collectCouplingTransformSites(view map[string]any) map[[2]string][]coupling
 		return sites
 	}
 	for idx, entryRaw := range coupling {
-		entry, ok := entryRaw.(map[string]any)
+		entry, recv, ok := expressionTransformEntry(entryRaw)
 		if !ok {
-			continue
-		}
-		if t, _ := entry["type"].(string); t != "variable_map" {
-			continue
-		}
-		if _, isObj := entry["transform"].(map[string]any); !isObj {
-			continue
-		}
-		to, _ := entry["to"].(string)
-		recv := to
-		if i := strings.Index(to, "."); i >= 0 {
-			recv = to[:i]
-		}
-		if recv == "" {
 			continue
 		}
 		for _, kind := range templateComponentKinds {
@@ -1458,10 +1680,12 @@ func RejectExpressionTemplatesPreV04(view map[string]any) error {
 // `isetNames` is the consuming document's merged index_sets registry, against
 // which each rule's `where` shape constraints are resolved at registration
 // (esm-spec §9.6.1; `operator_constraint_unknown_index_set`). scope is the
-// diagnostic prefix (e.g. "models.M").
-func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[string]struct{}, scope string, hidden map[string]bool) (*lowering, error) {
+// diagnostic prefix (e.g. "models.M"). Only the definitions the component or a
+// subsystem on the path `home` owns are in scope; the rest stay in `named`, for
+// references.
+func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[string]struct{}, scope string, owners definitionOwners, home string) (*lowering, error) {
 	L := &lowering{named: map[string]any{}, callRules: map[string][]matchRule{}, arities: map[string]map[int]bool{},
-		hidden: hidden}
+		owners: owners, home: home}
 	if tplMap == nil {
 		return L, nil
 	}
@@ -1493,9 +1717,10 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 		match, ok := decl["match"]
 		hasMatch := ok && match != nil
 		refOnly := isReferenceOnly(decl)
-		if !hasMatch && (refOnly || hidden[name]) {
-			// reached only through an explicit reference (esm-spec §9.6.1), or another
-			// subsystem's definition (component-local scope): never by a call here.
+		owner, visible := owners.ownerOf(name, home)
+		if !visible || (!hasMatch && refOnly) {
+			// another subsystem's definition (component-local scope), or one
+			// reached only through an explicit reference (esm-spec §9.6.1).
 		} else if !hasMatch {
 			addArity(defines, len(plist))
 		} else if rop, ok := matchRootOp(decl); ok && !isCoreOp(rop) {
@@ -1506,7 +1731,14 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 		if err != nil {
 			return nil, err
 		}
-		if !hasMatch && !refOnly && !hidden[name] && !isCoreOp(defines) && defines != applyExpressionTemplateOp {
+		if !visible {
+			continue
+		}
+		declIdx, merged := owners[name][owner]
+		if !merged {
+			declIdx = idx
+		}
+		if !hasMatch && !refOnly && !isCoreOp(defines) && defines != applyExpressionTemplateOp {
 			args := make([]any, len(plist))
 			for i, p := range plist {
 				args[i] = p
@@ -1518,7 +1750,8 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 				params:    pset,
 				body:      decl["body"],
 				priority:  rulePriority(decl),
-				declIdx:   idx,
+				declIdx:   declIdx,
+				owner:     owner,
 				whereC:    whereC,
 				exact:     true,
 			})
@@ -1533,13 +1766,14 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 			params:    pset,
 			body:      decl["body"],
 			priority:  rulePriority(decl),
-			declIdx:   idx,
+			declIdx:   declIdx,
+			owner:     owner,
 			whereC:    whereC,
 		})
 	}
 	// Deterministic selection order (esm-spec §9.6.3): highest `priority`
-	// first, then a definition with a `where` before one without (esm 2.4.0),
-	// then declaration order. selectDefinition takes the FIRST eligible one.
+	// first, then the nearest owner, then a definition with a `where` before one
+	// without (esm 2.4.0), then declaration order. selectDefinition takes the FIRST eligible one.
 	sort.SliceStable(L.rules, func(i, j int) bool { return selectionLess(&L.rules[i], &L.rules[j]) })
 	for _, v := range L.callRules {
 		sort.SliceStable(v, func(i, j int) bool { return selectionLess(&v[i], &v[j]) })
@@ -1640,10 +1874,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			// authored subsystem with its own block) keeps its references and
 			// brings its template definitions; they join this component's
 			// registry here, before its fixpoint (hoistMountedTemplates).
-			owners := hoistMountedTemplates(compObj, cname, "/"+kind+"/"+cname, orders)
-			// Static shape environment for `where` constraint evaluation
-			// (esm-spec §9.6.1): declared variable shapes only.
-			shapeEnv := componentShapeEnv(compObj)
+			owners, renames, mounted := hoistMountedTemplates(compObj, cname, "/"+kind+"/"+cname, orders)
 			tplMap, _ := compObj["operators"].(map[string]any)
 			if tplMap != nil {
 				if err := validateTemplates(tplMap, cscope); err != nil {
@@ -1661,30 +1892,35 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			if orders != nil {
 				order = orders["/"+kind+"/"+cname+"/operators"]
 			}
-			L, err := buildRewriteContext(tplMap, order, isetNames, cscope, owners.hiddenAt(""))
+			constrained, leaves := anyWhere(tplMap), leafBodies(tplMap, compObj)
+			byPath := map[[2]string]*lowering{}
+			depth := map[uintptr]depthRec{}
+			var at func(path, home string) (*lowering, error)
+			at = func(path, home string) (*lowering, error) {
+				key := [2]string{path, home}
+				if Lp, ok := byPath[key]; ok {
+					return Lp, nil
+				}
+				Lp, err := buildRewriteContext(tplMap, order, isetNames, cscope, owners, home)
+				if err != nil {
+					return nil, err
+				}
+				// One depth record per component: rule 3 reads it to tell the
+				// references a firing wrote.
+				Lp.enums, Lp.scope, Lp.depth = enums, cscope, depth
+				Lp.mounted, Lp.path, Lp.at, Lp.constrained = mounted, path, at, constrained
+				Lp.leafBodies = leaves
+				Lp.shapeEnv = componentShapeEnv(subsystemAt(compObj, path))
+				byPath[key] = Lp
+				return Lp, nil
+			}
+			L, err := at("", "")
 			if err != nil {
 				return err
 			}
-			L.shapeEnv, L.enums, L.scope, L.depth = shapeEnv, enums, cscope, map[uintptr]depthRec{}
-			if owners != nil {
-				L.owners = owners
-				byPath := map[string]*lowering{"": L}
-				L.at = func(path string) (*lowering, error) {
-					if Lp, ok := byPath[path]; ok {
-						return Lp, nil
-					}
-					Lp, err := buildRewriteContext(tplMap, order, isetNames, cscope, owners.hiddenAt(path))
-					if err != nil {
-						return nil, err
-					}
-					// One depth record per component: rule 3 reads it to tell
-					// the references a firing wrote.
-					Lp.shapeEnv, Lp.enums, Lp.scope, Lp.depth = shapeEnv, enums, cscope, L.depth
-					byPath[path] = Lp
-					return Lp, nil
-				}
+			if owners == nil && !constrained {
+				L.at = nil
 			}
-			named, rules := L.named, L.rules
 			// Outermost-first, priority-ordered, bounded-fixpoint rewrite per
 			// non-template field (esm-spec §9.6.3): each firing writes a
 			// reference to its rule (constraint 7); references are leaves for
@@ -1695,7 +1931,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 					continue
 				}
 				scope := fmt.Sprintf("%s.%s.%s", kind, cname, k)
-				if k == "subsystems" && L.owners != nil {
+				if k == "subsystems" && L.at != nil {
 					if err := rewriteSubsystemsScoped(compObj[k], "", L, scope); err != nil {
 						return err
 					}
@@ -1711,11 +1947,22 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			// Expression transforms of variable_map coupling entries whose
 			// receiving component is this one rewrite to fixpoint with the
 			// same context, as if they were a field of the component (esm-spec
-			// §10.4). A template-less receiver leaves the transform unrewritten.
-			if len(named) > 0 || len(rules) > 0 || len(L.callRules) > 0 {
-				for _, site := range couplingSites[[2]string{kind, cname}] {
+			// §10.4), unless its registry still waits for a mount.
+			sites := couplingSites[[2]string{kind, cname}]
+			for _, site := range sites {
+				if rn := renames[transformSubsystem(site.entry)]; len(rn) > 0 {
+					site.entry["transform"] = renameApplyRefs(site.entry["transform"], rn)
+				}
+			}
+			if !awaitsMount(compObj) {
+				for _, site := range sites {
 					scope := fmt.Sprintf("coupling[%d].transform", site.idx)
-					rewritten, _, err := rewriteToFixpoint(site.entry["transform"], L, scope, nil)
+					// A transform into a subsystem is an expression of that subsystem.
+					Lt, err := L.scopeAt(transformSubsystem(site.entry))
+					if err != nil {
+						return err
+					}
+					rewritten, _, err := rewriteToFixpoint(site.entry["transform"], Lt, scope, nil)
 					if err != nil {
 						return err
 					}
@@ -1725,7 +1972,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			}
 			lowerings = append(lowerings, cl)
 			if _, dup := registries[cname]; !dup {
-				registries[cname] = named
+				registries[cname] = L.named
 			}
 		}
 	}
@@ -1735,7 +1982,8 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 	// references (§9.6.9): unknown name / bindings mismatch, against the
 	// registry as rule 3 left it.
 	for _, cl := range lowerings {
-		if err := applyRule3(cl.comp, cl.L, cl.transforms); err != nil {
+		instances, err := applyRule3(cl.comp, cl.L, cl.transforms)
+		if err != nil {
 			return err
 		}
 		for _, k := range sortedKeys(cl.comp) {
@@ -1753,8 +2001,18 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 		}
 		// esm-spec §9.6.12 "Arity": surviving calls in the component, in the
 		// transforms it receives, and in the bodies its references reach.
-		if err := checkComponentArity(cl.comp, cl.L, cl.transforms); err != nil {
+		if err := checkComponentArity(cl.comp, cl.L, cl.transforms, instances); err != nil {
 			return err
+		}
+		captures := newCapturedNames(cl.L.named)
+		if err := captures.checkComponent(cl.comp, cl.L.scope); err != nil {
+			return err
+		}
+		for _, entry := range cl.transforms {
+			declared := declaredNames(subsystemAt(cl.comp, transformSubsystem(entry)))
+			if err := captures.check(entry["transform"], declared, cl.L.scope+" coupling transform"); err != nil {
+				return err
+			}
 		}
 		markSubsystemOwned(cl.comp, cl.L)
 	}
@@ -1775,10 +2033,10 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 	return validateMakearrayRegionsInRegistries(registries)
 }
 
-// rewriteSubsystemsScoped rewrites each subsystem below a component whose
-// registry holds subsystem blocks (L.owners) with the context of its own path:
-// a call there resolves to, and an arity counts, only the definitions the
-// component or a subsystem on the path to it owns (esm-spec §9.6.3
+// rewriteSubsystemsScoped rewrites each subsystem below a component with the
+// context of its own path (scopeAt): a call there resolves to, and an arity
+// counts, only the definitions the component or a subsystem on the path to it
+// owns, and a `where` reads the subsystem's declarations (esm-spec §9.6.3
 // constraint 4, §9.6.12).
 func rewriteSubsystemsScoped(subsRaw any, prefix string, L *lowering, scope string) error {
 	subs, ok := subsRaw.(map[string]any)
@@ -1799,7 +2057,7 @@ func rewriteSubsystemsScoped(subsRaw any, prefix string, L *lowering, scope stri
 			subs[k] = rewritten
 			continue
 		}
-		Lp, err := L.at(path)
+		Lp, err := L.scopeAt(path)
 		if err != nil {
 			return err
 		}
@@ -1905,7 +2163,8 @@ func resolveAndLowerJSONCapturing(jsonStr, basePath string, metaparameters map[s
 // returns the reference-preserving form of the model equations whose
 // references reach a unit-bearing definition (captureLoweredUnitEquations),
 // taken before Expand-at-build. With mark, the root of each expansion carries
-// its templateOrigin (expandLoadedDocument).
+// its templateOrigin (expandLoadedDocument). A non-nil authoredOrders receives
+// the order of the index sets, the imported ones included.
 func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters map[string]int64,
 	authoredMountDeclared map[string]bool, authoredOrders map[string][]string, mark bool) (string, map[string]*orderedMap, map[string]loweredUnitEquation, error) {
 	// Old spellings (esm-spec §9.6.12) when the caller skipped the wire
@@ -1924,6 +2183,7 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	for p, keys := range authoredOrders {
 		orders[p] = keys
 	}
+	authored := authoredTemplateNames(view, orders)
 	// esm-spec §9.7.10 form B: fold any coupling-entry injection into the target
 	// components' own `operator_imports` BEFORE resolution, so the
 	// ordinary import resolver + §9.6.3 fixpoint lower the target under the
@@ -1953,7 +2213,10 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	if err := lowerExpressionTemplatesOrdered(view, orders); err != nil {
 		return "", nil, nil, err
 	}
-	componentTemplates := captureComponentTemplates(view, orders, jsonStr)
+	if authoredOrders != nil {
+		authoredOrders["/index_sets"] = orders["/index_sets"]
+	}
+	componentTemplates := captureComponentTemplates(view, orders, authored)
 	loweredUnits := captureLoweredUnitEquations(view)
 	// Expand-at-build (§9.6.4 rule 2 / RFC §7.7): the raw §9.7 pipeline emits the
 	// Option-A image (references replaced by their expansion, registries
@@ -1973,18 +2236,14 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 // captureComponentTemplates snapshots every component's `operators`
 // block, keyed "<section>.<component>", in the DOCUMENT order the components
 // are declared in, each block as emit materializes it (esm-spec §9.6.4 rule 5,
-// materializeComponentBlock): the entries authored in `source` first, in
+// materializeComponentBlock): the entries `authored` names first, in
 // authored order, then the closure of the component's surviving references,
 // sorted — the typed load path's registry, as the Julia
 // `_materialize_components!` gives it. Components with an empty block are
 // omitted, so the common document yields an empty map and flatten's registry
 // merge is a no-op.
-func captureComponentTemplates(view map[string]any, orders map[string][]string, source string) map[string]*orderedMap {
+func captureComponentTemplates(view map[string]any, orders, authored map[string][]string) map[string]*orderedMap {
 	out := map[string]*orderedMap{}
-	var authored map[string][]string
-	if origView, err := decodeJSONView([]byte(source)); err == nil {
-		authored = authoredTemplateNames(origView, extractTemplateOrders(source))
-	}
 	received := receivedTransformRefs(view)
 	for _, kind := range templateComponentKinds {
 		comps, ok := view[kind].(map[string]any)

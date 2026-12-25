@@ -14,16 +14,20 @@ once their nested references are renamed, share ONE entry named
 carry identically (a leaf mounted twice) stays one definition, and each owner's
 references are renamed to its entry in lockstep.
 
+A nested reference names the entry of the nearest owner that has one: the body's
+own, then the subsystems around it, then `around`, the owner of the component
+all the others are subsystems of.
+
 Returns the merged registry AND the per-component rename map
 (`path → (old name => new name)`). The caller MUST apply that map to the owning
 component's reference sites — `flatten` does so alongside namespacing — or the
 renamed entries become unreachable. `nothing` in ⇒ empty out.
 """
-function _merge_flat_registry(component_templates; rule_names = Set{String}())
+function _merge_flat_registry(component_templates; rule_names = Set{String}(), around::Union{Nothing, String} = nothing)
     merged = OrderedDict{String, Any}()
     rename = OrderedDict{String, Dict{String, String}}()
     component_templates === nothing && return (merged, rename)
-    byname = OrderedDict{String, Vector{Tuple{String, Any}}}()
+    byname = OrderedDict{String, OrderedDict{String, Any}}()   # name => (path => decl)
     # Document order (esm-libraries-spec §4.7.5 step 4, normative): components
     # in the order the file declares them, entries in the order their block
     # declares them.
@@ -32,49 +36,68 @@ function _merge_flat_registry(component_templates; rule_names = Set{String}())
         path = String(last(split(compkey, "."; limit = 2)))
         for (k, _) in pairs(block)
             name = string(k)
-            push!(get!(byname, name, Tuple{String, Any}[]), (path, _raw_get(block, name)))
+            get!(byname, name, OrderedDict{String, Any}())[path] = _raw_get(block, name)
         end
     end
     collide = _registry_collision_names(byname, rule_names)
     used_names = Set{String}(rule_names)
     union!(used_names, (n for n in keys(byname) if n ∉ collide))
-    # A colliding name's entries, callees first: each owner's entry with its
-    # nested references renamed to that owner's entries, grouped by deep
-    # equality; a group is one entry, named after its first owner.
-    groups = Dict{String, Vector{Tuple{String, Any}}}()
-    function settle(name::String)
-        haskey(groups, name) && return groups[name]
-        gs = Tuple{String, Any}[]
-        for (path, decl) in byname[name]
-            rn = Dict{String, String}()
-            for c in sort!(_collect_apply_names!(String[], decl))
-                (c in collide && c != name) || continue
-                settle(c)
-                new = get(get(rename, path, Dict{String, String}()), c, nothing)
-                new === nothing || (rn[c] = new)
-            end
-            d = isempty(rn) ? decl : _rename_apply_refs(decl, rn)
-            i = findfirst(g -> _json_equal(g[2], d), gs)
-            if i === nothing
-                owner = startswith(path, '\0') ? path[2:end] : path
-                base = "$owner.$name"
-                key = base
-                suffix = 2
-                while key in used_names
-                    key = "$(base)_$suffix"
-                    suffix += 1
-                end
-                push!(used_names, key)
-                push!(gs, (key, d))
-                i = length(gs)
-            end
-            get!(rename, path, Dict{String, String}())[name] = gs[i][1]
+    function owner_of(path::String, name::String)
+        at = path
+        while !haskey(byname[name], at)
+            dot = findlast('.', at)
+            dot === nothing && return haskey(byname[name], around) ? around : nothing
+            at = at[1:prevind(at, dot)]
         end
-        groups[name] = gs
-        return gs
+        return at
     end
-    for (name, _) in byname
-        name in collide && settle(name)
+    # A colliding name's entries, callees first: each owner's entry with its
+    # nested references renamed, grouped by deep equality; a group is one entry,
+    # named after its first owner.
+    groups = Dict(name => Tuple{String, Any}[] for name in collide)
+    started = Set{Tuple{String, String}}()
+    # Name the entries of `name`, in document order, up to that of the owner
+    # `up_to`.
+    function settle(name::String, up_to::Union{Nothing, String})
+        for (path, decl) in byname[name]
+            if (path, name) ∉ started
+                push!(started, (path, name))
+                settle_entry(name, path, decl)
+            end
+            path == up_to && return
+        end
+        return
+    end
+    function settle_entry(name::String, path::String, decl)
+        rn = Dict{String, String}()
+        for c in sort!(_collect_apply_names!(String[], decl))
+            owner = c in collide ? owner_of(path, c) : nothing
+            owner === nothing && continue
+            settle(c, owner)
+            # An entry still being settled is one this body recurses into; its
+            # first name keeps the cycle for the check of the merged block.
+            rn[c] = get(get(rename, owner, Dict{String, String}()), c, "$(_shown_owner(owner)).$c")
+        end
+        d = isempty(rn) ? decl : _rename_apply_refs(decl, rn)
+        gs = groups[name]
+        i = findfirst(g -> _json_equal(g[2], d), gs)
+        if i === nothing
+            base = "$(_shown_owner(path)).$name"
+            key = base
+            suffix = 2
+            while key in used_names
+                key = "$(base)_$suffix"
+                suffix += 1
+            end
+            push!(used_names, key)
+            push!(gs, (key, d))
+            i = length(gs)
+        end
+        get!(rename, path, Dict{String, String}())[name] = gs[i][1]
+        return
+    end
+    for name in keys(byname)
+        name in collide && settle(name, nothing)
     end
     for (name, occ) in byname
         if name in collide
@@ -82,11 +105,15 @@ function _merge_flat_registry(component_templates; rule_names = Set{String}())
                 merged[newname] = decl
             end
         else
-            merged[name] = occ[1][2]
+            merged[name] = first(values(occ))
         end
     end
     return (merged, rename)
 end
+
+# An owner path as a name shows it (`_merge_mounted_blocks` marks the component's
+# own with a NUL).
+_shown_owner(path::String) = String(chopprefix(path, "\0"))
 
 # ===========================================================================
 # Flatten: template-registry merge (esm-spec §9.6.4 rule 7, §10.7;

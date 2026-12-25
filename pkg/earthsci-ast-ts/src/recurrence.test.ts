@@ -588,8 +588,8 @@ describe("the frame's ranges (§4.3.1.1)", () => {
   }
 
   it('lets an axis the recurrence does not fold along start elsewhere', () => {
-    expect(findings(validate(planeDoc({ k: [1, 4], j: [2, 3] })))).toEqual([])
-    expect(onlyFinding(planeDoc({ k: [2, 4], j: [1, 4] })).details).toEqual({
+    expect(findings(validate(planeDoc({ k: [1, 4], j: [2, 5] })))).toEqual([])
+    expect(onlyFinding(planeDoc({ k: [2, 5], j: [1, 4] })).details).toEqual({
       variable: 's',
       recurrence_axis: 'k',
     })

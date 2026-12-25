@@ -1054,13 +1054,13 @@ function _tpl_bkey(tt::_TplTable, e::ASTExpr, fr::Union{Nothing, _TplFrame})
             print(io, ']')
         elseif spec.kind === :expr_map
             print(io, '{')
-            for kk in sort!(collect(keys(v)))
+            for kk in _str_keys(v)
                 print(io, kk, '=', _tpl_bkey(tt, v[kk], fr), ',')
             end
             print(io, '}')
         elseif f === :ranges
             print(io, '{')
-            for kk in sort!(collect(keys(v)))
+            for kk in _str_keys(v)
                 rv = v[kk]
                 print(io, kk, '=')
                 if rv isa AbstractVector
@@ -1076,7 +1076,7 @@ function _tpl_bkey(tt::_TplTable, e::ASTExpr, fr::Union{Nothing, _TplFrame})
             end
             print(io, '}')
         elseif v isa AbstractDict
-            print(io, repr(sort!(collect(v); by = x -> string(first(x)))))
+            print(io, repr(sort!(_dict_entries(v); by = x -> string(first(x)))))
         else
             print(io, repr(v))
         end

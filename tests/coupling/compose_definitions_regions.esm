@@ -1,0 +1,117 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_definitions_regions",
+    "description": "esm-libraries-spec §4.7.1: a definition written in regions takes each of B's equations at the region that writes the same elements, a single element included. A writes [1, 2] and element 3 of w, both as 2*k. B gives them in the other order: 30 on element 3 and 3*m on [1, 2]. The values are 2+3, 4+6 and 6+30; no binding evaluates a definition written in regions, so only the flattened equations are checked. w declares no shape: its elements are the ones the two equations write."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "w",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              3
+            ]
+          },
+          "rhs": 6
+        }
+      ]
+    },
+    "B": {
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "A.w",
+              3
+            ]
+          },
+          "rhs": 30
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "A.w",
+                "m"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "m"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

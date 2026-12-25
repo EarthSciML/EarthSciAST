@@ -22,9 +22,7 @@ structure System where
 
 /-- The value-position arguments of a definition's expansion. -/
 def valueArguments (tree : Json) : List Json :=
-  match get tree Rewrite.valueArgumentsField with
-  | some (.arr arguments) => arguments
-  | _ => []
+  (Rewrite.applicationArguments tree).1
 
 /-- An ordered list of index sets, empty for a scalar; `none` is *undecided*. -/
 abbrev Axes := Option (List String)

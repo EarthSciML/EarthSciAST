@@ -1,0 +1,56 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "array_region_cover_stepped_undeclared_gap",
+    "description": "esm-spec §4.9.4: `u` declares no shape, so its elements run from the smallest index written to the largest, here [1, 9]. [1, 2, 9] writes the odd ones, and nothing writes u[2]."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 10
+    }
+  },
+  "models": {
+    "Rod": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            },
+            "ranges": {
+              "i": [
+                1,
+                2,
+                9
+              ]
+            }
+          },
+          "rhs": 1
+        }
+      ]
+    }
+  }
+}

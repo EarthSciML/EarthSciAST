@@ -162,6 +162,9 @@ diagnostic_code_registry! {
     /// esm 2.4.0 (esm-spec §9.6.12 "Arity"): a call of a defined operator
     /// carries an operand count none of its definitions in scope takes.
     OPERATOR_ARITY_MISMATCH = "operator_arity_mismatch";
+    /// A loop around a call binds the name of a declared variable that the
+    /// definition's body spells (esm-spec §9.6.3 constraint 5).
+    OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured";
     /// esm 2.4.0 (esm-spec §9.6.12 "Core names are reserved"): a definition
     /// whose `defines`, written or inferred, is a core operator's name.
     OPERATOR_DEFINES_CORE_OP = "operator_defines_core_op";
@@ -608,6 +611,9 @@ diagnostic_code_registry! {
     /// "Ragged ranges"): the range binds the POSITION k in 1..offsets[parent],
     /// so the body reads positions where the author meant members.
     RAGGED_VALUES_NOT_GATHERED = "ragged_values_not_gathered" => RaggedValuesNotGathered;
+    /// A `faq`'s `output_idx` names one symbol more than once (esm-spec
+    /// §4.3.1): a symbol names one loop, so two axes would share one index.
+    REPEATED_OUTPUT_INDEX = "repeated_output_index" => RepeatedOutputIndex;
     /// A tile's owned or storage box is malformed: an unknown index set, a
     /// face set not declared against a decomposed axis, a box outside
     /// `1..N`, or an owned box not inside its storage box (API_SPEC §5.8).
@@ -1030,6 +1036,7 @@ mod error_code_tests {
             "operator_body_references_pushdown_rewritten_variable",
             "operator_constraint_unknown_index_set",
             "operator_defines_core_op",
+            "operator_free_name_captured",
             "operator_import_cycle",
             "operator_import_index_set_conflict",
             "operator_import_is_coupling_library",
@@ -1070,6 +1077,7 @@ mod error_code_tests {
             "reference_mentions_time",
             "relational_node_in_continuous",
             "removed_op",
+            "repeated_output_index",
             "reserved_index_symbol",
             "reserved_variable_name",
             "rewrite_rule_nonterminating",

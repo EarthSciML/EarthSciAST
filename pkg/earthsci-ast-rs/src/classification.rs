@@ -29,8 +29,10 @@
 //! point, so the answer never depends on `HashMap` iteration order (the
 //! conformance goldens compare order-independently for exactly that reason).
 
-use crate::types::{Equation, Expr, Model, ModelVariable, VariableType};
+use crate::binders::in_left_hand_frame;
+use crate::types::{Equation, Expr, HasSubsystems, Model, ModelVariable, VariableType};
 use indexmap::IndexMap;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The `wrt` value naming the independent (time) variable.
@@ -397,7 +399,9 @@ pub fn system_kind(model: &Model) -> SystemKind {
 /// Each observed unknown's defining RHS, keyed by name.
 ///
 /// An observed's definition lives in the model's `equations` (esm-spec
-/// §6.3.1): the equation whose left-hand side is the bare variable.
+/// §6.3.1): the equation whose left-hand side is the bare variable. A
+/// right-hand side that reads the loop symbols of an indexed left-hand side
+/// stands in them here, so that it can be read without its equation.
 pub fn observed_definitions(model: &Model) -> BTreeMap<String, Expr> {
     observed_definitions_of_parts(&model.variables, &model.equations)
 }
@@ -674,7 +678,7 @@ struct UnknownPartition<'a> {
     ode_states: Vec<&'a str>,
     observed: BTreeSet<&'a str>,
     inlined: BTreeSet<&'a str>,
-    observed_definitions: BTreeMap<&'a str, &'a Expr>,
+    observed_definitions: BTreeMap<&'a str, Cow<'a, Expr>>,
 }
 
 impl<'a> UnknownPartition<'a> {
@@ -705,7 +709,7 @@ impl<'a> UnknownPartition<'a> {
                 LhsFormRef::Bare(name) => {
                     if is_unknown(name) {
                         if !observed.contains(name) {
-                            observed_definitions.insert(name, &eq.rhs);
+                            observed_definitions.insert(name, in_left_hand_frame(&eq.lhs, &eq.rhs));
                         }
                         if matches!(eq.lhs, Expr::Variable(_)) {
                             inlined.insert(name);
@@ -829,6 +833,61 @@ pub(crate) fn observed_definitions_of_parts(
     owned_definitions(UnknownPartition::of(variables, equations).observed_definitions)
 }
 
+/// The unknowns the models of a document target by a dotted name, each by its
+/// full scoped name (esm-spec §4.6): `M.c` for `M.c ~ …` inside `M`, and `P.S.c`
+/// for `S.c ~ …` inside its parent `P`. [`Classification`] reads a model's own
+/// names, so it does not see these.
+#[derive(Default)]
+pub(crate) struct DottedTargets {
+    /// Named by a bare left-hand side, so inlined.
+    pub(crate) bare: BTreeSet<String>,
+    /// Defined by a left-hand side of either form.
+    pub(crate) defined: BTreeSet<String>,
+    /// Under a time derivative.
+    pub(crate) differentiated: BTreeSet<String>,
+}
+
+impl DottedTargets {
+    /// Those of `models` and their subsystems.
+    pub(crate) fn of(models: Option<&IndexMap<String, Model>>) -> Self {
+        let mut out = Self::default();
+        for (name, model) in models.into_iter().flatten() {
+            out.visit(name, model);
+        }
+        out
+    }
+
+    fn visit(&mut self, path: &str, model: &Model) {
+        let subsystem = |head: &str| {
+            (model.subsystems.as_ref()).is_some_and(|subsystems| subsystems.contains_key(head))
+        };
+        // A subsystem's name is read here, any other from the top level.
+        let full = |name: &str| {
+            let (head, _) = name.split_once('.')?;
+            Some(if subsystem(head) {
+                format!("{path}.{name}")
+            } else {
+                name.to_string()
+            })
+        };
+        for eq in &model.equations {
+            match lhs_form_ref(&eq.lhs) {
+                LhsFormRef::Derivative(name) => self.differentiated.extend(full(name)),
+                LhsFormRef::Bare(name) => {
+                    if matches!(eq.lhs, Expr::Variable(_)) {
+                        self.bare.extend(full(name));
+                    }
+                    self.defined.extend(full(name));
+                }
+                LhsFormRef::Expression => {}
+            }
+        }
+        for (name, sub) in model.inline_subsystems() {
+            self.visit(&format!("{path}.{name}"), sub);
+        }
+    }
+}
+
 /// Whether any equation's left-hand side is a bare (or indexed) variable, the
 /// only form that defines an observed unknown.
 fn defines_by_name(equations: &[Equation]) -> bool {
@@ -837,9 +896,9 @@ fn defines_by_name(equations: &[Equation]) -> bool {
         .any(|eq| matches!(lhs_form_ref(&eq.lhs), LhsFormRef::Bare(_)))
 }
 
-fn owned_definitions(defs: BTreeMap<&str, &Expr>) -> BTreeMap<String, Expr> {
+fn owned_definitions(defs: BTreeMap<&str, Cow<'_, Expr>>) -> BTreeMap<String, Expr> {
     defs.into_iter()
-        .map(|(name, rhs)| (name.to_string(), rhs.clone()))
+        .map(|(name, rhs)| (name.to_string(), rhs.into_owned()))
         .collect()
 }
 

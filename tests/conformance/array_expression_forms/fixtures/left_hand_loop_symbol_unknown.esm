@@ -1,0 +1,127 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "left_hand_loop_symbol_unknown",
+    "description": "esm-spec §4.3: the loop symbol `k` of the definition of `w` hides the unknown `k`, so `w` does not read `k`, and `k = w[1] + w[3]` closes no cycle."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "k": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "w",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": "k",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "w",
+                  1
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "w",
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "every element at the start",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "w",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 2
+            },
+            {
+              "variable": "w",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 4
+            },
+            {
+              "variable": "w",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 6
+            },
+            {
+              "variable": "k",
+              "time": 0.0,
+              "expected": 8
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -77,6 +77,24 @@
       "note": "The rewrite fixpoint (outermost-first passes, priority then effective-declaration-order selection, where-filtering before selection, 64-pass bound) is a deterministic function of the loaded document."
     },
     {
+      "id": "spec.9.6.3.nearest-owner-selected",
+      "section": "9.6.3",
+      "quote": "At equal `priority` the nearest owner's definition MUST be selected, at every depth, whichever carries a `where`.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "Among the eligible definitions of the component or subsystem where a node stands and of those around it, a higher priority wins, then the nearest owner, then a where clause, then declaration order. No definition hides another of the same name (Q-178)."
+    },
+    {
+      "id": "spec.9.6.3.outer-definition-read-where-used",
+      "section": "9.6.3",
+      "quote": "*An enclosing component's definition used in a subsystem.* It MUST be read in the scope where it is used.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "The where clause of an enclosing component's definition reads the subsystem's declarations, and its body is rewritten with the subsystem's definitions first. Those of a mounted component take no part in it (Q-179)."
+    },
+    {
       "id": "spec.9.6.3.bindings-cover-params",
       "section": "9.6.3",
       "quote": "Bindings MUST cover every entry of the definition's `params` exactly — no missing keys, no extras.",
@@ -93,6 +111,15 @@
       "phase": 4,
       "area": "rewrite",
       "note": "Substitution never checks field admissibility; validation of the expanded-equivalent form rejects an inadmissible scalar-field value."
+    },
+    {
+      "id": "spec.9.6.3.free-name-not-captured",
+      "section": "9.6.3",
+      "quote": "A call of a definition whose body spells a free name that the component owning the call declares MUST be refused with `operator_free_name_captured` when a loop around the call binds that name.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "The loops around a call are those of the nodes around it, of a left-hand faq, and those around the calls that lead to it. A free name the component does not declare is the loop index of the caller, which stays legal (Q-181)."
     },
     {
       "id": "spec.9.6.3.expansion-no-evaluation",
@@ -565,7 +592,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Flatten writes each elementwise template application, in an equation or a field initial condition, as the per-cell faq the build would lift it to, so the flattened system written out and read back denotes the same system. A variable declared shape [] is never lifted; when the lift refuses any right-hand side, nothing is lifted."
+      "note": "Flatten writes each elementwise template application, in a definition, a time derivative (Q-165) or a field initial condition, as the per-cell faq the build would lift it to, so the flattened system written out and read back denotes the same system. A variable declared shape [] is never lifted; when the lift refuses any right-hand side, nothing is lifted."
     },
     {
       "id": "spec.9.7.1.library-no-component-payload",
@@ -575,6 +602,15 @@
       "phase": 4,
       "area": "rewrite",
       "note": "A document with top-level expression_templates and any of models/reaction_systems/data_sources/coupling/domain is rejected with template_library_illegal_payload."
+    },
+    {
+      "id": "spec.9.7.2.inline-subsystem-imports",
+      "section": "9.7.2",
+      "quote": "its `operator_imports` MUST resolve exactly as a component's do, and are visible in that subsystem and below it",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "An inline subsystem at any depth, of a model or a reaction system, imports definitions for itself: its equations, its match rules, and a coupling transform into it."
     },
     {
       "id": "spec.9.7.2.url-ref-unsupported",
@@ -1020,6 +1056,15 @@
       "area": "coupling",
       "note": "An Expression transform contains at least one reference to the entry's from variable.",
       "concern": "No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree). Fixed editorially 2026-12-16 (Q-62): the check runs on the reference-preserving tree, apply_operator bindings values count, and the code is variable_map_transform_missing_from."
+    },
+    {
+      "id": "spec.10.4.mounted-receiver-definitions",
+      "section": "10.4",
+      "quote": "a loader MUST keep them until the coupling transforms the component receives are resolved",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "A coupling transform into a mounted component resolves against the definitions the mounted file declares and imports, used there or not, as into the same component written inline; a definition no reference reaches is dropped, and a missing one is operator_unknown_definition."
     },
     {
       "id": "spec.10.4.library-transform-lowered",

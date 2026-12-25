@@ -1,0 +1,49 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "unknown_definition",
+    "description": "esm-spec §10.4: a coupling transform resolves against the receiving component's definitions, mounted or not. No definition of receiver.esm is named `thrice`, so the reference is refused with operator_unknown_definition, as it is when the receiver is written inline."
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0
+        }
+      },
+      "equations": []
+    },
+    "Sink": {
+      "ref": "./receiver.esm"
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "op": "+",
+        "args": [
+          {
+            "op": "apply_operator",
+            "args": [],
+            "name": "thrice",
+            "bindings": {
+              "x": "Src.F"
+            }
+          },
+          {
+            "op": "/",
+            "args": [
+              "Sink.offset",
+              2
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
