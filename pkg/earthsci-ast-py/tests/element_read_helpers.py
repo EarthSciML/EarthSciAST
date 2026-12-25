@@ -63,7 +63,7 @@ def _masks(
 
 
 def assert_reads_cover(
-    op: esa.RhsProgram, *, exact_elements_matter: bool, trials: int = 4, t: float = 0.0
+    op: esa.RhsProgram, *, exact_elements_matter: bool, trials: int = 8, t: float = 0.0
 ) -> None:
     """No element that the report of ``op`` leaves out matters.
 
@@ -111,6 +111,7 @@ def assert_reads_cover(
         changed[np.arange(columns.size), columns] += 0.37 + 0.41 * abs(inputs[columns])
         values = np.asarray(run(np.concatenate([inputs[None], without, changed])))
         base, without, changed = np.split(values[:, rows], [1, 1 + rows.size])
+        assert np.isfinite(base).all()
         np.testing.assert_array_equal(np.diagonal(without), base[0])
         matters |= (changed != base).T
     assert not (matters & ~found[:, columns]).any()

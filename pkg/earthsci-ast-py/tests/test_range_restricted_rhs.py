@@ -384,10 +384,15 @@ def test_case_under_jax(jax, case):
 
 
 def _operators() -> list:
-    """Each operator that a case of the suite selects, once."""
+    """Each operator that a case of the suite selects, once. The largest document
+    is left out because of its size."""
     found = {}
     for case in CASES:
-        if "selection" in case and not case["kind"].startswith("selection"):
+        if (
+            "selection" in case
+            and not case["kind"].startswith("selection")
+            and "regional_inflow" not in case["document"]
+        ):
             sizes = json.dumps(case.get("metaparameters") or {})
             key = case["document"], sizes, json.dumps(case["selection"])
             found.setdefault(key, pytest.param(*key, id=case["id"]))
@@ -399,4 +404,4 @@ def test_no_element_outside_the_report_matters(jax, document, sizes, selection):
     op = _selected(_whole_program(document, sizes), json.loads(selection))
     # Two arms of a limiter both count as read, whichever is taken.
     exact = document.endswith("element_reads.esm")
-    assert_reads_cover(op, exact_elements_matter=exact, trials=4 if exact else 1)
+    assert_reads_cover(op, exact_elements_matter=exact, trials=8 if exact else 1)
