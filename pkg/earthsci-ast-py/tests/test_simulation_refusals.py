@@ -295,9 +295,9 @@ def test_array_build_refuses_a_driver_equation_it_cannot_apply(monkeypatch):
     driver set, which is the shape the per-step right-hand side cannot write into
     `dy`.
     """
-    import earthsci_ast.simulation_array as simulation_array
+    import earthsci_ast.prepared_system as prepared_system
 
-    monkeypatch.setattr(simulation_array, "_algebraically_defined_states", lambda flat, vi: set())
+    monkeypatch.setattr(prepared_system, "_algebraically_defined_states", lambda flat, vi: set())
     with pytest.raises(UnsupportedConstructError) as excinfo:
         _build(SUBSYSTEM_ALGEBRAIC_UNKNOWN, "native")
     message = str(excinfo.value)
