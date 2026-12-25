@@ -325,6 +325,37 @@ def test_a_kernel_that_assigns_a_value_of_another_type_is_refused() -> None:
     assert found.tolist() == [1.0, 0.1]
 
 
+def _beyond(name: str) -> dict[str, Any]:
+    """``name`` read at a subscript that passes 2**24 on its way to 1."""
+    last = _op("min", _op("*", "j", 200000), 1)
+    return _op("faq", output_idx=[], expr=_op("index", name, last), ranges={"j": [1, 100]})
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"expr": _beyond("M.u")},
+        {"assign": "M.a", "from": _beyond("M.u")},
+        {"expr": _op("ifelse", _op("<", _beyond("M.u"), 1), 1, 0)},
+    ],
+    ids=["value", "map", "comparison"],
+)
+@pytest.mark.parametrize("by_document", [False, True])
+def test_a_kernel_with_a_subscript_binary32_cannot_count_to_is_refused(
+    output: dict[str, Any], by_document: bool
+) -> None:
+    kind = {} if by_document else {"element_type": "Float32"}
+    variables = {"u": _unknown("x", default=1.0, **kind), "a": _unknown(default=1.0, **kind)}
+    equations = [(_d("u"), _op("-", "u")), (_d("a"), _op("-", "a"))]
+    specs = [{"name": "g", "outputs": [output]}]
+    problem = _problem(_document(variables, equations, "Float32" if by_document else None))
+    with pytest.raises(PrecisionError, match="index expression") as error:
+        esa.compile_kernels(problem, specs)
+    assert error.value.code == "float32_unsupported"
+    # The same kernel of a binary64 document counts exactly.
+    esa.compile_kernels(_problem(_without_binary32(_document(variables, equations, None))), specs)
+
+
 # --------------------------------------------------------------------------- #
 # Documents with both precisions
 # --------------------------------------------------------------------------- #
