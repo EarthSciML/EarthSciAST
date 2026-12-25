@@ -86,10 +86,10 @@ pub fn resolve_subsystem_refs_raw(
     value: &mut Value,
     base_path: &Path,
 ) -> Result<(), DiagnosticError> {
-    let staged = resolve_subsystem_refs_with_metaparameters(value, base_path, &BTreeMap::new())?;
+    let staged = resolve_mounts(value, base_path, &BTreeMap::new(), &[])?;
     // This seam has no §9.7.6 close of its own to defer past — it IS just ref
     // resolution — so the staged §4.7 contributions land immediately.
-    apply_staged_index_sets(value, staged, &BTreeMap::new())
+    apply_staged_index_sets(value, &staged, &BTreeMap::new())
 }
 
 /// Merge the §4.7 contributions a deferred root walk STAGED into the mounting
@@ -102,10 +102,10 @@ pub fn resolve_subsystem_refs_raw(
 /// whose own sizes the close has already folded.
 pub(crate) fn apply_staged_index_sets(
     value: &mut Value,
-    staged: Map<String, Value>,
+    staged: &StagedIndexSets,
     env: &BTreeMap<String, i64>,
 ) -> Result<(), DiagnosticError> {
-    if staged.is_empty() {
+    if staged.decls.is_empty() {
         return Ok(());
     }
     let Some(obj) = value.as_object_mut() else {
@@ -116,7 +116,9 @@ pub(crate) fn apply_staged_index_sets(
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
-    merge_subsystem_index_sets(&mut registry, &staged, "a §4.7 mount", env)?;
+    for (name, raw) in &staged.decls {
+        merge_index_set(&mut registry, name, raw, &staged.origins[name], env)?;
+    }
     obj.insert("index_sets".to_string(), Value::Object(registry));
     Ok(())
 }
@@ -168,7 +170,7 @@ pub fn resolve_subsystem_refs_with_metaparameters(
     base_path: &Path,
     api_meta: &BTreeMap<String, i64>,
 ) -> Result<Map<String, Value>, DiagnosticError> {
-    resolve_mounts(value, base_path, api_meta, &[])
+    Ok(resolve_mounts(value, base_path, api_meta, &[])?.decls)
 }
 
 pub(crate) fn resolve_mounts(
@@ -176,7 +178,7 @@ pub(crate) fn resolve_mounts(
     base_path: &Path,
     api_meta: &BTreeMap<String, i64>,
     recorded_lifts: &[crate::lift_record::LiftedMount],
-) -> Result<Map<String, Value>, DiagnosticError> {
+) -> Result<StagedIndexSets, DiagnosticError> {
     let root_meta = root_metaparameter_env(value, api_meta);
     let mut visited = HashSet::new();
     let root_precision =
@@ -192,7 +194,6 @@ pub(crate) fn resolve_mounts(
             enclosing_precision: root_precision,
         },
         &mut visited,
-        true,
         None,
         recorded_lifts,
     )
@@ -241,50 +242,132 @@ pub(crate) fn index_set_decls_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Merge a referenced subsystem file's top-level `index_sets` into the
-/// importing document's `registry` (esm-spec §4.7). Deep-equal redeclaration is
-/// idempotent; a non-deep-equal collision is `subsystem_index_set_conflict`.
-/// Deep equality is [`index_set_decls_equal`]: order-independent structural
-/// equality, with `"records": false` the same as an absent `records`.
-fn merge_subsystem_index_sets(
-    registry: &mut Map<String, Value>,
-    loaded: &Map<String, Value>,
+/// The mount edge that can rename an axis a document holds only through a mount
+/// nested inside it (esm-spec §4.7 "Renaming is per edge").
+#[derive(Clone, Debug)]
+pub(crate) struct NestedAxisEdge {
+    /// The document that carries the edge.
+    file: PathBuf,
+    /// The edge's `ref`, as written there.
+    ref_str: String,
+    /// The axis's name in the document the edge mounts: the key an
+    /// `index_set_rename` on this edge uses.
+    key: String,
+}
+
+impl NestedAxisEdge {
+    /// Where to rename `axis`, and how, for a diagnostic about an outer edge.
+    pub(crate) fn rename_advice(&self, axis: &str, to: &str) -> String {
+        format!(
+            "Index set '{axis}' reaches the mounted document only through a mount nested inside \
+             it, so rename it at that nested mount's edge, in {}, not at the outer edge: {}.",
+            self.file.display(),
+            rename_example(&self.ref_str, &self.key, to)
+        )
+    }
+}
+
+/// Which of a document's own mounts brought it an axis.
+#[derive(Clone, Debug)]
+struct AxisOrigin {
+    /// The mount's `ref`, as written.
+    ref_str: String,
+    /// The axis's name in the mounted document, before the edge's rename.
+    key: String,
+    /// The edge to rename the axis at, when it reached the mounted document
+    /// through a mount nested inside that one.
+    nested: Option<NestedAxisEdge>,
+}
+
+/// The `index_sets` a document's mounts contribute, held back until that
+/// document has closed ([`apply_staged_index_sets`]), each with its origin.
+#[derive(Default)]
+pub(crate) struct StagedIndexSets {
+    decls: Map<String, Value>,
+    origins: BTreeMap<String, AxisOrigin>,
+}
+
+/// A mount edge renaming one axis, as a diagnostic shows it.
+fn rename_example(ref_str: &str, key: &str, to: &str) -> String {
+    format!("{{\"ref\": \"{ref_str}\", \"index_set_rename\": {{\"{key}\": \"{to}\"}}}}")
+}
+
+/// Stage the resolved `leaf`'s top-level `index_sets`, which `edge` (a mount of
+/// `ref_str`) contributes to the document that carries it (esm-spec §4.7).
+fn stage_index_sets(
+    staged: &mut StagedIndexSets,
+    leaf: &MountedLeaf,
+    edge: &Map<String, Value>,
     ref_str: &str,
     env: &BTreeMap<String, i64>,
 ) -> Result<(), DiagnosticError> {
-    for (n, raw) in loaded {
-        // esm-spec §4.7 "Index-set merge": fold the incoming contribution
-        // against the MOUNTING document's closed environment before comparing.
-        // Two IDENTICAL declarations, one folded and one not, are otherwise a
-        // `subsystem_index_set_conflict` — issue #198.
-        let owned = crate::template_imports::fold_mount_contribution(raw, env);
-        crate::lower_expression_templates::reject_negative_index_set_size(n, &owned)?;
-        let decl = &owned;
-        if let Some(existing) = registry.get(n) {
-            if !index_set_decls_equal(existing, decl) {
-                return Err(err(
-                    codes::SUBSYSTEM_INDEX_SET_CONFLICT,
-                    format!(
-                        "index set '{n}' from subsystem ref '{ref_str}' ({}) collides with a \
-                         non-deep-equal declaration already in the importing document's registry \
-                         ({}) — contributed by the document's own `index_sets` or by an earlier \
-                         mount. A referenced subsystem file's top-level index_sets merge into the \
-                         importing document's registry; deep-equal redeclaration is idempotent, a \
-                         size/kind disagreement is a load-time error (esm-spec §4.7). If the two \
-                         are genuinely different axes that happen to share a name, rename one at \
-                         its mount edge with `index_set_rename` (esm-spec §4.7 \"Mount-edge \
-                         index-set renaming\"), e.g. \
-                         {{\"ref\": \"{ref_str}\", \"index_set_rename\": {{\"{n}\": \"{n}_2\"}}}}.",
-                        show_index_set(decl),
-                        show_index_set(existing),
-                    ),
-                ));
-            }
-        } else {
-            registry.insert(n.clone(), decl.clone());
+    let Some(loaded) = leaf.doc.get("index_sets").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let renames = edge.get("index_set_rename").and_then(Value::as_object);
+    for (name, raw) in loaded {
+        let key = renames
+            .and_then(|m| m.iter().find(|(_, to)| to.as_str() == Some(name)))
+            .map_or(name, |(from, _)| from);
+        let origin = AxisOrigin {
+            ref_str: ref_str.to_string(),
+            key: key.clone(),
+            nested: leaf.nested_axes.get(name).cloned(),
+        };
+        if merge_index_set(&mut staged.decls, name, raw, &origin, env)? {
+            staged.origins.insert(name.clone(), origin);
         }
     }
     Ok(())
+}
+
+/// Merge one mounted index set into `registry` (esm-spec §4.7), and say whether
+/// it was new there. Deep-equal redeclaration is idempotent; a non-deep-equal
+/// collision is `subsystem_index_set_conflict`. Deep equality is
+/// [`index_set_decls_equal`]: order-independent structural equality, with
+/// `"records": false` the same as an absent `records`.
+fn merge_index_set(
+    registry: &mut Map<String, Value>,
+    n: &str,
+    raw: &Value,
+    origin: &AxisOrigin,
+    env: &BTreeMap<String, i64>,
+) -> Result<bool, DiagnosticError> {
+    // esm-spec §4.7 "Index-set merge": fold the incoming contribution
+    // against the MOUNTING document's closed environment before comparing.
+    // Two IDENTICAL declarations, one folded and one not, are otherwise a
+    // `subsystem_index_set_conflict` — issue #198.
+    let decl = crate::template_imports::fold_mount_contribution(raw, env);
+    crate::lower_expression_templates::reject_negative_index_set_size(n, &decl)?;
+    let Some(existing) = registry.get(n) else {
+        registry.insert(n.to_string(), decl);
+        return Ok(true);
+    };
+    if index_set_decls_equal(existing, &decl) {
+        return Ok(false);
+    }
+    let ref_str = &origin.ref_str;
+    let to = format!("{n}_2");
+    let advice = match &origin.nested {
+        Some(nested) => format!(". {}", nested.rename_advice(n, &to)),
+        None => format!(", e.g. {}.", rename_example(ref_str, &origin.key, &to)),
+    };
+    Err(err(
+        codes::SUBSYSTEM_INDEX_SET_CONFLICT,
+        format!(
+            "index set '{n}' from subsystem ref '{ref_str}' ({}) collides with a \
+             non-deep-equal declaration already in the importing document's registry \
+             ({}) — contributed by the document's own `index_sets` or by an earlier \
+             mount. A referenced subsystem file's top-level index_sets merge into the \
+             importing document's registry; deep-equal redeclaration is idempotent, a \
+             size/kind disagreement is a load-time error (esm-spec §4.7). If the two \
+             are genuinely different axes that happen to share a name, rename one at \
+             its mount edge with `index_set_rename` (esm-spec §4.7 \"Mount-edge \
+             index-set renaming\"){advice}",
+            show_index_set(&decl),
+            show_index_set(existing),
+        ),
+    ))
 }
 
 /// Wording for [`load_ref_document`]'s diagnostics, so each call site keeps its
@@ -561,10 +644,9 @@ fn walk_top_level(
     value: &mut Value,
     doc: &DocScope<'_>,
     visited: &mut HashSet<PathBuf>,
-    defer: bool,
     receiver: Option<&ReceivingOperators<'_>>,
     recorded_lifts: &[crate::lift_record::LiftedMount],
-) -> Result<Map<String, Value>, DiagnosticError> {
+) -> Result<StagedIndexSets, DiagnosticError> {
     // esm-spec §4.7 "Working precision crosses a mount": THIS document's
     // effective precision is its own `domain.element_type`, else the one it
     // inherits from the document mounting it (`"Float64"` at a root). Every
@@ -623,7 +705,7 @@ fn walk_top_level(
     };
     let obj = match value.as_object_mut() {
         Some(o) => o,
-        None => return Ok(Map::new()),
+        None => return Ok(StagedIndexSets::default()),
     };
 
     // esm-spec §4.7 / §9.7.10: a top-level `models.<k>` that is a bare `{ref}`
@@ -637,51 +719,29 @@ fn walk_top_level(
     // against `parent_meta` (the mounting document's full closed environment),
     // while only `api_meta` — the loader-API bindings, §9.7.6 site 4 —
     // backfills the leaf's own close.
-    // `defer` splits INLINING from MERGING (esm-spec §4.7). The content must be
-    // spliced in HERE, before the root's own §9.7 machinery, so a rewrite target
-    // inside a mounted component lowers at all; but the `index_sets` it
+    // INLINING is split from MERGING (esm-spec §4.7). The content must be
+    // spliced in HERE, before the document's own §9.7 machinery, so a rewrite
+    // target inside a mounted component lowers at all; but the `index_sets` it
     // contributes must not join the registry until the mounting document has
-    // CLOSED (§9.7.6 site 3: "subsystem refs resolve post-close"). At the root
-    // the contributions are therefore collected and handed back for
-    // `parse::load_value` to merge after the close; nested scopes have already
-    // closed by the time they get here and merge in place.
+    // CLOSED (§9.7.6 site 3: "subsystem refs resolve post-close"). They are
+    // therefore staged and handed back for the caller to merge after the close
+    // ([`apply_staged_index_sets`]).
     //
     // A top-level `reaction_systems.<k>` `{ref}` (a string `ref` and no `species`) is
     // the same edge at the other attachment point, and runs the same pipeline
     // (§4.7 "Two mount forms, one mechanism"). Models first, then reaction
     // systems, so the two forms' contributions stage in a fixed order.
-    let mut staged: Map<String, Value> = Map::new();
+    let mut staged = StagedIndexSets::default();
     for form in [&MODEL_MOUNT, &REACTION_SYSTEM_MOUNT] {
-        inline_toplevel_refs(
-            form,
-            obj,
-            &scope,
-            visited,
-            if defer { Some(&mut staged) } else { None },
-            receiver,
-        )?;
+        inline_toplevel_refs(form, obj, &scope, visited, &mut staged, receiver)?;
     }
 
-    // The importing document's index-set registry starts from its own
-    // top-level `index_sets` — already carrying whatever the top-level model
-    // mounts above merged in, since they run first — and model subsystem refs
-    // merge theirs into it (esm-spec §4.7). Reaction-system subsystem refs do
-    // NOT merge (Julia resolver scope), so they thread `None`.
-    // When deferring, the registry starts EMPTY and the document's own
-    // `index_sets` are left alone: they are the mounting document's to close,
-    // and the contributions are compared against them only afterwards.
-    let mut registry: Map<String, Value> = if defer {
-        staged
-    } else {
-        obj.get("index_sets")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default()
-    };
-
+    // Model subsystem refs stage theirs beside the top-level mounts' (esm-spec
+    // §4.7). Reaction-system subsystem refs do NOT merge (Julia resolver
+    // scope), so they thread `None`.
     if let Some(map) = obj.get_mut("models").and_then(|v| v.as_object_mut()) {
         for (_name, system) in map.iter_mut() {
-            walk_subsystems(system, &scope, visited, Some(&mut registry))?;
+            walk_subsystems(system, &scope, visited, Some(&mut staged))?;
         }
     }
     if let Some(map) = obj
@@ -696,16 +756,7 @@ fn walk_top_level(
     crate::lift_record::refuse_sibling_reads(obj.get("models"), &written_lifts)?;
     hoist_subsystem_data_sources(obj)?;
 
-    // Write the merged registry back so the merged axes are visible post-load
-    // (and, for a file loaded as a subsystem ref, so the importer can read this
-    // file's complete index_sets to merge in turn).
-    if defer {
-        return Ok(registry);
-    }
-    if !registry.is_empty() {
-        obj.insert("index_sets".to_string(), Value::Object(registry));
-    }
-    Ok(Map::new())
+    Ok(staged)
 }
 
 /// The private key a `subsystems.<k>` mount carries its leaf's resolved
@@ -827,6 +878,8 @@ struct MountedLeaf {
     /// The leaf's `data_sources`, bound by the edge's `url_substitutions` and
     /// resolved against the leaf's directory; `None` when it declares none.
     data_sources: Option<Value>,
+    /// The leaf's index sets that only a mount nested inside it contributed.
+    nested_axes: BTreeMap<String, NestedAxisEdge>,
 }
 
 /// The §4.7 edge pipeline, run once for both mount forms ("Two mount forms, one
@@ -884,19 +937,20 @@ fn resolve_mount_edge(
         receiver.as_ref(),
     );
     visited.remove(&canonical);
-    let data_sources = result?;
+    let (data_sources, nested_axes) = result?;
     Ok(MountedLeaf {
         doc: comp,
         canonical,
         leaf_dir,
         precision,
         data_sources,
+        nested_axes,
     })
 }
 
 /// Steps 1 (after the load) to 6 of [`resolve_mount_edge`], on the loaded leaf
 /// `comp`, in place. Returns the leaf's resolved `data_sources`, taken out of
-/// `comp`.
+/// `comp`, and [`MountedLeaf::nested_axes`].
 #[allow(clippy::too_many_arguments)]
 fn resolve_loaded_leaf(
     comp: &mut Value,
@@ -908,7 +962,7 @@ fn resolve_loaded_leaf(
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
     receiver: Option<&ReceivingOperators<'_>>,
-) -> Result<Option<Value>, DiagnosticError> {
+) -> Result<(Option<Value>, BTreeMap<String, NestedAxisEdge>), DiagnosticError> {
     // A §4.7 mount MUST NOT target a template-library file — the two reference
     // mechanisms are disjoint (esm-spec §9.7.1) — nor a coupling-library file,
     // which is imported via a `coupling_import` coupling entry (§10.9).
@@ -986,10 +1040,9 @@ fn resolve_loaded_leaf(
     // edge's `bindings`, the overlay that makes the leaf's fold environment
     // CLOSED rather than just its defaults (see `walk_top_level`).
     //
-    // `defer: true` is load-bearing, and it is the SAME split the root makes:
-    // the content splices in early so the fixpoint can lower through it, but
+    // The content splices in early so the fixpoint can lower through it, but
     // the `index_sets` it contributes are STAGED, not merged, because THIS leaf
-    // has not closed yet. They land in `apply_staged_index_sets` after the
+    // has not closed yet, as at the root. They land in `apply_staged_index_sets` after the
     // close below.
     let leaf_env = root_metaparameter_env(comp, &bindings);
     let staged_nested = walk_top_level(
@@ -1003,7 +1056,6 @@ fn resolve_loaded_leaf(
             enclosing_precision: scope.precision,
         },
         visited,
-        true,
         receiver,
         &[],
     )?;
@@ -1073,10 +1125,20 @@ fn resolve_loaded_leaf(
     // leaf declares itself is idempotent and adds no key, which is what leaves
     // it renameable below.
     let before_nested = index_set_names(comp);
-    apply_staged_index_sets(comp, staged_nested, &leaf_env)?;
-    let nested_contributed: BTreeSet<String> = index_set_names(comp)
-        .difference(&before_nested)
-        .cloned()
+    apply_staged_index_sets(comp, &staged_nested, &leaf_env)?;
+    let nested_axes: BTreeMap<String, NestedAxisEdge> = staged_nested
+        .origins
+        .into_iter()
+        .filter(|(name, _)| !before_nested.contains(name))
+        .map(|(name, origin)| {
+            // An axis from deeper still is renamed at the deepest edge.
+            let edge = origin.nested.unwrap_or_else(|| NestedAxisEdge {
+                file: canonical.to_path_buf(),
+                ref_str: origin.ref_str,
+                key: origin.key,
+            });
+            (name, edge)
+        })
         .collect();
 
     // esm-spec §4.7 "Mount-edge index-set renaming", pipeline step 2.
@@ -1084,13 +1146,8 @@ fn resolve_loaded_leaf(
     // vocabulary, so it applies HERE — after the close and fold above, over
     // the leaf's own and imported axes only: an axis that reached the registry
     // through a mount nested inside it is renamed (or not) at that nested
-    // edge, so `nested_contributed` is held out. Absent or empty ⇒ identity.
-    crate::template_imports::apply_mount_index_set_rename(
-        comp,
-        edge,
-        nouns.edge,
-        &nested_contributed,
-    )?;
+    // edge, so `nested_axes` is held out. Absent or empty ⇒ identity.
+    crate::template_imports::apply_mount_index_set_rename(comp, edge, nouns.edge, &nested_axes)?;
 
     // §4.7 "Binding a data source's location at the mount": this edge's
     // `url_substitutions` bind the leaf's placeholders FIRST, so a spliced
@@ -1107,10 +1164,11 @@ fn resolve_loaded_leaf(
         nouns.edge,
     )?;
     crate::data_source_urls::resolve_data_source_urls(comp, leaf_dir)?;
-    Ok(comp
+    let data_sources = comp
         .as_object_mut()
         .and_then(|o| o.remove("data_sources"))
-        .filter(|v| v.as_object().is_some_and(|m| !m.is_empty())))
+        .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()));
+    Ok((data_sources, nested_axes))
 }
 
 /// esm-spec §4.7 "Lifting a mounted component over index sets": an edge's
@@ -1189,8 +1247,7 @@ fn finish_mounted_component(
 /// differs: the component lands under the same key of this document's
 /// `models` block, a `model` selector picks one of a multi-model leaf, and the
 /// leaf's inline `tests` are dropped (§6.6: they do not cross a mount edge).
-/// The leaf's renamed `index_sets` merge into THIS document's registry (or are
-/// staged, when the root defers its merge) under the
+/// The leaf's renamed `index_sets` are staged for THIS document's registry under the
 /// deep-equal-or-`subsystem_index_set_conflict` rule.
 ///
 /// The same function serves a top-level `reaction_systems.<k>` `{ref}`, through
@@ -1201,7 +1258,7 @@ fn inline_toplevel_refs(
     obj: &mut Map<String, Value>,
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
-    mut staged: Option<&mut Map<String, Value>>,
+    staged: &mut StagedIndexSets,
     receiver: Option<&ReceivingOperators<'_>>,
 ) -> Result<(), DiagnosticError> {
     // An entry is a mount edge only when its `ref` is a STRING (and it carries
@@ -1327,28 +1384,16 @@ fn inline_toplevel_refs(
         // machinery has no close to run, so a `size` naming a metaparameter the
         // ASSEMBLER declares still arrives here SYMBOLIC and merges that way, to
         // be closed by the mounting document's own §9.7.6 pass.
-        // `merge_subsystem_index_sets` compares declarations structurally and
+        // `merge_index_set` compares declarations structurally and
         // has no symbolic handling, so on that path the idempotence it enforces
         // is SYNTACTIC: a mount that restates the leaf's axis verbatim
         // (`size: "n_rows"`) merges clean, and one that restates it with the
         // concrete number the name folds to (`size: 7`) is a
         // `subsystem_index_set_conflict`. Python agrees on both.
-        if let Some(loaded) = leaf.doc.get("index_sets").and_then(|v| v.as_object())
-            && !loaded.is_empty()
-        {
-            // Deferred at the ROOT (see `walk_top_level`): the contribution is
-            // staged, not merged, until the mounting document has closed.
-            if let Some(staged) = staged.as_deref_mut() {
-                merge_subsystem_index_sets(staged, loaded, ref_str, scope.merge_env)?;
-            } else {
-                let registry = obj
-                    .entry("index_sets".to_string())
-                    .or_insert_with(|| Value::Object(Map::new()));
-                if let Some(registry) = registry.as_object_mut() {
-                    merge_subsystem_index_sets(registry, loaded, ref_str, scope.merge_env)?;
-                }
-            }
-        }
+        //
+        // Staged, not merged, until this document has closed (see
+        // `walk_top_level`).
+        stage_index_sets(staged, &leaf, entry_obj, ref_str, scope.merge_env)?;
         // Not `enums`: it is file-local (esm-spec §9.3), and the leaf's `enum`
         // ops were already lowered against it at the edge.
     }
@@ -1468,13 +1513,13 @@ fn absolutize_nested_refs(value: &mut Value, base_dir: &Path) {
 }
 
 /// Walk a model or reaction system value and resolve any refs in its
-/// `subsystems` map. `registry`, when `Some`, accumulates referenced files'
+/// `subsystems` map. `staged`, when `Some`, accumulates referenced files'
 /// top-level `index_sets` (esm-spec §4.7 model-subsystem merge).
 fn walk_subsystems(
     value: &mut Value,
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
-    mut registry: Option<&mut Map<String, Value>>,
+    mut staged: Option<&mut StagedIndexSets>,
 ) -> Result<(), DiagnosticError> {
     let Some(subs) = value
         .as_object_mut()
@@ -1490,7 +1535,7 @@ fn walk_subsystems(
     // esm-spec §9.6.4 rule 1).
     for entry in subs.values_mut() {
         let taken = std::mem::take(entry);
-        *entry = resolve_value(taken, scope, visited, registry.as_deref_mut())?;
+        *entry = resolve_value(taken, scope, visited, staged.as_deref_mut())?;
     }
 
     Ok(())
@@ -1639,13 +1684,13 @@ fn close_mount_edge(
 /// in this `subsystems.<k>` slot — and that the leaf must hold exactly one
 /// system ([`single_system_block`]); its `tests` stay (a subsystem's tests
 /// are never run by the mounting document). The leaf's renamed `index_sets`
-/// merge into `registry` when it is `Some` (model subsystems; reaction-system
+/// go to `staged` when it is `Some` (model subsystems; reaction-system
 /// subsystems do not merge).
 fn resolve_value(
     value: Value,
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
-    registry: Option<&mut Map<String, Value>>,
+    staged: Option<&mut StagedIndexSets>,
 ) -> Result<Value, DiagnosticError> {
     if let Some(obj) = value.as_object()
         && let Some(ref_val) = obj.get("ref")
@@ -1695,16 +1740,14 @@ fn resolve_value(
 
         // esm-spec §4.7 "Index-set merge", step 3: bottom-up into the
         // importing document's registry.
-        if let Some(reg) = registry
-            && let Some(loaded) = leaf.doc.get("index_sets").and_then(|v| v.as_object())
-        {
-            merge_subsystem_index_sets(reg, loaded, ref_str, scope.merge_env)?;
+        if let Some(staged) = staged {
+            stage_index_sets(staged, &leaf, obj, ref_str, scope.merge_env)?;
         }
         return Ok(system);
     }
 
     let mut value = value;
-    walk_subsystems(&mut value, scope, visited, registry)?;
+    walk_subsystems(&mut value, scope, visited, staged)?;
     Ok(value)
 }
 

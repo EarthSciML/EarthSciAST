@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 
 import pytest
 
@@ -381,3 +383,91 @@ def test_a_rename_of_an_axis_only_a_nested_mount_declares_is_refused(name):
     # That axis is renamed at its own edge (esm-spec §4.7).
     with pytest.raises(ExpressionTemplateError, match="index_set_rename_unknown_name"):
         load_path(_fixture(f"fixtures/mount_edge_rename_nested_scope/{name}"))
+
+
+# --- Issue #1230: a diagnostic about an axis only a nested mount contributes
+# points to that mount's edge, the one place a rename is accepted.
+
+
+@pytest.fixture
+def nested_axis_dir(tmp_path):
+    """A copy of the shared fixtures a test may edit."""
+    root = tmp_path / "docs"
+    shutil.copytree(_fixture("fixtures/mount_nested_axis_messages"), root)
+    return root
+
+
+def _follow_nested_axis_advice(message):
+    """Write the edge ``message`` suggests into the file it names; returns both."""
+    found = re.search(
+        r"nested mount's edge, in (.+), not at the outer edge: (\{.*?\}\})\.", message
+    )
+    assert found, message
+    file, edge = found[1], json.loads(found[2])
+
+    def put(node):
+        if not isinstance(node, dict):
+            return
+        if node.get("ref") == edge["ref"]:
+            node.update(edge)
+        for value in node.values():
+            put(value)
+
+    with open(file) as f:
+        doc = json.load(f)
+    put(doc)
+    with open(file, "w") as f:
+        json.dump(doc, f)
+    return file, edge
+
+
+@pytest.mark.parametrize(
+    ("root", "through", "holder", "to"),
+    [
+        ("conflict_nested.esm", "./sub.esm", "sub.esm", "src_cells_2"),
+        ("conflict_nested_subsystem.esm", "./sub.esm", "sub.esm", "src_cells_2"),
+        ("conflict_nested_twice.esm", "./mid.esm", "sub.esm", "src_cells_2"),
+        ("conflict_nested_renamed.esm", "./sub_cells.esm", "sub_cells.esm", "cells_2"),
+    ],
+)
+def test_a_conflict_over_a_nested_axis_points_to_the_edge_that_can_rename_it(
+    nested_axis_dir, root, through, holder, to
+):
+    path = str(nested_axis_dir / root)
+    with pytest.raises(ExpressionTemplateError) as err:
+        load_path(path)
+    assert err.value.code == "subsystem_index_set_conflict"
+    assert f"from subsystem ref '{through}'" in str(err.value)
+    file, edge = _follow_nested_axis_advice(str(err.value))
+    assert file == str(nested_axis_dir / holder)
+    assert edge == {"ref": "./leaf.esm", "index_set_rename": {"src_cells": to}}
+    assert load_path(path).index_sets[to]["size"] == 77
+
+
+def test_a_conflict_over_an_own_axis_suggests_this_edge(nested_axis_dir):
+    with pytest.raises(ExpressionTemplateError) as err:
+        load_path(str(nested_axis_dir / "conflict_direct.esm"))
+    assert str(err.value).endswith(
+        ', e.g. {"ref": "./leaf.esm", "index_set_rename": {"src_cells": "src_cells_2"}}.'
+    )
+
+
+def test_renaming_a_nested_axis_on_the_outer_edge_points_to_the_nested_edge(nested_axis_dir):
+    with pytest.raises(ExpressionTemplateError) as err:
+        load_path(str(nested_axis_dir / "rename_nested.esm"))
+    assert err.value.code == "subsystem_index_set_rename_unknown_name"
+    file, edge = _follow_nested_axis_advice(str(err.value))
+    assert file == str(nested_axis_dir / "sub.esm")
+    assert edge == {"ref": "./leaf.esm", "index_set_rename": {"src_cells": "src_cells_leaf"}}
+    # The same document without the outer rename.
+    fixed = load_path(str(nested_axis_dir / "conflict_nested.esm"))
+    assert fixed.index_sets["src_cells_leaf"]["size"] == 77
+
+
+def test_a_refused_rename_whose_nested_mount_does_not_resolve_keeps_its_code(nested_axis_dir):
+    # The search for the nested edge fails; the refusal is reported without it.
+    (nested_axis_dir / "leaf.esm").unlink()
+    with pytest.raises(ExpressionTemplateError) as err:
+        load_path(str(nested_axis_dir / "rename_nested.esm"))
+    assert err.value.code == "subsystem_index_set_rename_unknown_name"
+    assert "nested mount's edge" not in str(err.value)

@@ -265,4 +265,75 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT
         @test err !== nothing
         @test occursin("ircular", sprint(showerror, err))
     end
+
+    # Issue #1230: a diagnostic about an axis only a nested mount contributes
+    # points to that mount's edge, the one place a rename is accepted.
+    @testset "diagnostics about a nested mount's axis" begin
+        # A copy of the shared fixtures a test may edit.
+        function fixtures()
+            dir = realpath(mktempdir())
+            source = joinpath(repo_root, "tests", "fixtures", "mount_nested_axis_messages")
+            for name in readdir(source)
+                write(joinpath(dir, name), read(joinpath(source, name)))
+            end
+            return dir
+        end
+        refusal(path) = try
+            EarthSciAST.load_path(path)
+            error("$(path) loaded")
+        catch e
+            e isa ExpressionTemplateError || rethrow()
+            e
+        end
+        put!(node, edge) = nothing
+        function put!(node::AbstractDict, edge)
+            get(node, "ref", nothing) == edge["ref"] && merge!(node, edge)
+            foreach(v -> put!(v, edge), collect(values(node)))
+            return nothing
+        end
+        # Write the edge `message` suggests into the file it names; returns both.
+        function follow_advice(message)
+            found = match(
+                r"nested mount's edge, in (.+), not at the outer edge: (\{.*?\}\})\.", message
+            )
+            @test found !== nothing
+            file, edge = String(found[1]), JSON3.read(found[2], Dict{String, Any})
+            doc = JSON3.read(read(file, String), Dict{String, Any})
+            put!(doc, edge)
+            write(file, JSON3.write(doc))
+            return file, edge
+        end
+
+        for (root, through, holder, to) in (
+                ("conflict_nested.esm", "./sub.esm", "sub.esm", "src_cells_2"),
+                ("conflict_nested_subsystem.esm", "./sub.esm", "sub.esm", "src_cells_2"),
+                ("conflict_nested_twice.esm", "./mid.esm", "sub.esm", "src_cells_2"),
+                ("conflict_nested_renamed.esm", "./sub_cells.esm", "sub_cells.esm", "cells_2"),
+            )
+            dir = fixtures()
+            err = refusal(joinpath(dir, root))
+            @test err.code == "subsystem_index_set_conflict"
+            @test occursin("from subsystem ref '$(through)'", err.message)
+            file, edge = follow_advice(err.message)
+            @test file == joinpath(dir, holder)
+            @test edge == Dict("ref" => "./leaf.esm", "index_set_rename" => Dict("src_cells" => to))
+            @test EarthSciAST.load_path(joinpath(dir, root)).index_sets[to].size == 77
+        end
+
+        # An axis the mounted document declares itself is renamed on this edge.
+        dir = fixtures()
+        @test endswith(
+            refusal(joinpath(dir, "conflict_direct.esm")).message,
+            ", e.g. {\"ref\": \"./leaf.esm\", \"index_set_rename\": {\"src_cells\": \"src_cells_2\"}}."
+        )
+
+        err = refusal(joinpath(dir, "rename_nested.esm"))
+        @test err.code == "subsystem_index_set_rename_unknown_name"
+        file, edge = follow_advice(err.message)
+        @test file == joinpath(dir, "sub.esm")
+        @test edge["index_set_rename"] == Dict("src_cells" => "src_cells_leaf")
+        # The same document without the outer rename.
+        fixed = EarthSciAST.load_path(joinpath(dir, "conflict_nested.esm"))
+        @test fixed.index_sets["src_cells_leaf"].size == 77
+    end
 end

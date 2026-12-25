@@ -1,0 +1,12 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "conflict_nested", "description": "src_cells collides with the one sub.esm holds through its mount of leaf.esm."},
+ "index_sets": {"src_cells": {"kind": "interval", "size": 1}},
+ "models": {
+  "Trace": {
+   "variables": {"s": {"type": "unknown", "shape": ["src_cells"], "units": "1", "default": 0.0}},
+   "equations": [{"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 0.0}]
+  },
+  "Mounted": {"ref": "./sub.esm"}
+ }
+}

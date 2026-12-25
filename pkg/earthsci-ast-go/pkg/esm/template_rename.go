@@ -842,14 +842,14 @@ func mountRenameWalk(x any, m map[string]string) {
 // An absent, nil or empty map is the identity and leaves view untouched, which
 // is what makes the field purely additive.
 //
-// nestedContributed names the index sets that reached view["index_sets"] only
+// nestedAxes holds the index sets that reached view["index_sets"] only
 // through a mount NESTED INSIDE the referenced document. esm-spec §4.7 scopes
 // this edge to "what THIS referenced document declares and imports", so those
 // names are held out of the edge's vocabulary and naming one is
 // `subsystem_index_set_rename_unknown_name`. A name the leaf ALSO declares
 // itself is not in the set and is renamed normally, which is what carries the
 // rename through the nested component the §4.7 merge already unified it with.
-func applyMountIndexSetRename(view map[string]any, renameRaw any, where string, nestedContributed map[string]bool) error {
+func applyMountIndexSetRename(view map[string]any, renameRaw any, where string, nestedAxes map[string]nestedAxisEdge) error {
 	if renameRaw == nil {
 		return nil
 	}
@@ -861,20 +861,25 @@ func applyMountIndexSetRename(view map[string]any, renameRaw any, where string, 
 	isets, _ := view["index_sets"].(map[string]any)
 	declared := make([]string, 0, len(isets))
 	for _, n := range sortedKeys(isets) {
-		if !nestedContributed[n] {
+		if _, nested := nestedAxes[n]; !nested {
 			declared = append(declared, n)
 		}
 	}
 
 	// Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
 	for _, key := range sortedKeys(requested) {
-		if _, ok := isets[key]; !ok || nestedContributed[key] {
+		nested, isNested := nestedAxes[key]
+		if _, ok := isets[key]; !ok || isNested {
 			listed := "none"
 			if len(declared) > 0 {
 				listed = strings.Join(declared, ", ")
 			}
+			advice := ""
+			if isNested {
+				advice = ". " + nested.renameAdvice(key, requested[key])
+			}
 			return newETErr(CodeSubsystemIndexSetRenameUnknownName,
-				fmt.Sprintf("%s: `index_set_rename` names index set '%s', which the resolved mounted document does not declare (it declares: %s). Keys speak the MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 \"Mount-edge index-set renaming\")", where, key, listed))
+				fmt.Sprintf("%s: `index_set_rename` names index set '%s', which the resolved mounted document does not declare (it declares: %s). Keys speak the MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 \"Mount-edge index-set renaming\")%s", where, key, listed, advice))
 		}
 	}
 

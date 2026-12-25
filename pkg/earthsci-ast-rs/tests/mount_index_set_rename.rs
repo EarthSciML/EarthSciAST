@@ -445,3 +445,131 @@ fn a_toplevel_reaction_system_ref_is_mounted() {
     assert_eq!(species, ["A", "B"]);
     assert_eq!(rs.reactions.len(), 1);
 }
+
+/// The refusal of `tests/fixtures/mount_nested_axis_messages/<name>`.
+fn nested_axis_refusal(dir: &std::path::Path, name: &str) -> String {
+    load_path(dir.join(name))
+        .expect_err("the document does not load")
+        .to_string()
+}
+
+/// A copy of the shared fixtures a test may edit.
+fn nested_axis_fixtures(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("esm_nested_axis_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    for entry in std::fs::read_dir(fixture("fixtures/mount_nested_axis_messages")).expect("dir") {
+        let path = entry.expect("entry").path();
+        std::fs::copy(&path, dir.join(path.file_name().expect("name"))).expect("copy");
+    }
+    dir.canonicalize().expect("scratch dir exists")
+}
+
+/// Write the edge a diagnostic suggests into the file it names; returns both.
+fn follow_nested_axis_advice(message: &str) -> (PathBuf, serde_json::Value) {
+    fn put(node: &mut serde_json::Value, edge: &serde_json::Value) {
+        match node {
+            serde_json::Value::Object(o) if o.get("ref") == Some(&edge["ref"]) => {
+                o.insert("index_set_rename".into(), edge["index_set_rename"].clone());
+            }
+            serde_json::Value::Object(o) => o.values_mut().for_each(|v| put(v, edge)),
+            _ => {}
+        }
+    }
+    let (_, rest) = message
+        .split_once("nested mount's edge, in ")
+        .expect(message);
+    let (file, rest) = rest.split_once(", not at the outer edge: ").expect(message);
+    let edge = rest.split_once("}}").expect(message).0.to_string() + "}}";
+    let edge: serde_json::Value = serde_json::from_str(&edge).expect("the edge is JSON");
+    let text = std::fs::read_to_string(file).expect("the named file exists");
+    let mut doc: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    put(&mut doc, &edge);
+    std::fs::write(file, doc.to_string()).expect("write");
+    (PathBuf::from(file), edge)
+}
+
+/// Issue #1230: a `subsystem_index_set_conflict` over an axis that only a nested
+/// mount contributes points to that mount's edge, the one place a rename is
+/// accepted, and following it makes the document load.
+#[test]
+fn a_conflict_over_a_nested_axis_points_to_the_edge_that_can_rename_it() {
+    for (root, through, holder, to) in [
+        ("conflict_nested.esm", "./sub.esm", "sub.esm", "src_cells_2"),
+        (
+            "conflict_nested_subsystem.esm",
+            "./sub.esm",
+            "sub.esm",
+            "src_cells_2",
+        ),
+        (
+            "conflict_nested_twice.esm",
+            "./mid.esm",
+            "sub.esm",
+            "src_cells_2",
+        ),
+        (
+            "conflict_nested_renamed.esm",
+            "./sub_cells.esm",
+            "sub_cells.esm",
+            "cells_2",
+        ),
+    ] {
+        let dir = nested_axis_fixtures(root);
+        let message = nested_axis_refusal(&dir, root);
+        assert!(
+            message.contains("[subsystem_index_set_conflict]")
+                && message.contains(&format!("from subsystem ref '{through}'")),
+            "{root}: {message}"
+        );
+        let (file, edge) = follow_nested_axis_advice(&message);
+        assert_eq!(file, dir.join(holder), "{root}: {message}");
+        assert_eq!(
+            edge,
+            serde_json::json!({"ref": "./leaf.esm", "index_set_rename": {"src_cells": to}}),
+            "{root}"
+        );
+        let loaded = load_path(dir.join(root)).unwrap_or_else(|e| panic!("{root}: {e}"));
+        assert_eq!(loaded.index_sets.expect("index_sets")[to].size, Some(77));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// An axis the mounted document declares itself is still renamed on this edge.
+#[test]
+fn a_conflict_over_an_own_axis_suggests_this_edge() {
+    let message = nested_axis_refusal(
+        &fixture("fixtures/mount_nested_axis_messages"),
+        "conflict_direct.esm",
+    );
+    assert!(
+        message.ends_with(
+            r#", e.g. {"ref": "./leaf.esm", "index_set_rename": {"src_cells": "src_cells_2"}}."#
+        ),
+        "{message}"
+    );
+}
+
+/// Issue #1230: naming a nested mount's axis on the outer edge says where the
+/// axis comes from, and the edge it shows is the one to write there.
+#[test]
+fn renaming_a_nested_axis_on_the_outer_edge_points_to_the_nested_edge() {
+    let dir = nested_axis_fixtures("rename");
+    let message = nested_axis_refusal(&dir, "rename_nested.esm");
+    assert!(
+        message.contains("[subsystem_index_set_rename_unknown_name]"),
+        "{message}"
+    );
+    let (file, edge) = follow_nested_axis_advice(&message);
+    assert_eq!(file, dir.join("sub.esm"));
+    assert_eq!(
+        edge,
+        serde_json::json!({"ref": "./leaf.esm", "index_set_rename": {"src_cells": "src_cells_leaf"}})
+    );
+    // The same document without the outer rename.
+    let loaded = load_path(dir.join("conflict_nested.esm")).expect("the advice works");
+    assert_eq!(
+        loaded.index_sets.expect("index_sets")["src_cells_leaf"].size,
+        Some(77)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
