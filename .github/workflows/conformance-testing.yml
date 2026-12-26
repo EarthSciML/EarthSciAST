@@ -693,7 +693,7 @@ jobs:
       # conformance adapters are a separate build, which Formal repeats.
       FEATURES: >-
         earthsci-ast/wasm,earthsci-ast/benchmarks
-      FEATURES_ESIO: earthsci-ast/esio,earthsci-ast-cli/esio
+      FEATURES_NEWER: earthsci-ast/esio,earthsci-ast-cli/esio,earthsci-ast-cli/integrator
     defaults:
       run:
         working-directory: pkg/earthsci-ast-rs
@@ -816,9 +816,9 @@ jobs:
         working-directory: .
         run: scripts/check-browser-wasm-deps.sh
 
-      - name: Enable EarthSciIO on newer Rust toolchains
+      - name: Enable EarthSciIO and EarthSciIntegrator on newer Rust toolchains
         if: matrix.rust != '1.89.0'
-        run: echo "FEATURES_ALL=$FEATURES,$FEATURES_ESIO" >> "$GITHUB_ENV"
+        run: echo "FEATURES_ALL=$FEATURES,$FEATURES_NEWER" >> "$GITHUB_ENV"
 
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
@@ -901,7 +901,8 @@ jobs:
         # for both: a second `cargo test -p earthsci-ast-cli` resolved the
         # library differently and recompiled it, which pushed this job past
         # its time limit. Each feature is qualified by its package. Off the
-        # MSRV leg also exercises the EarthSciIO bridge.
+        # MSRV leg the tool has both backends. The integrator pulls earthsciio
+        # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
         run: |
           # Use cheaper code generation for the native correctness suites.
           cargo test --verbose --timings --workspace \

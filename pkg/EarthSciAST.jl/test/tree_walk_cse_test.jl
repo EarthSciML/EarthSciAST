@@ -29,7 +29,6 @@ _cse_n(x) = NumExpr(Float64(x))
 _cse_v(n) = VarExpr(n)
 _cse_op(op, args...; kw...) = OpExpr(op, ESM.ASTExpr[args...]; kw...)
 _cse_D(varname) = _cse_op("D", _cse_v(varname); wrt = "t")
-_cse_const(v) = OpExpr("const", ESM.ASTExpr[]; value = v)
 
 @testset "tree_walk common-subexpression elimination" begin
 
@@ -449,55 +448,6 @@ end
     @test rep4.stats.n_cse_slots == 2
     @test du4[vm4["M.x"]] === sin(1.0)
     @test du4[vm4["M.y"]] === cos(1.0)
-end
-
-@testset "CSE distinguishes the signs of zero const payloads" begin
-    vars = Dict{String, ModelVariable}(
-        "x" => ModelVariable(UnknownVariable; default = 0.0),
-        "y" => ModelVariable(UnknownVariable; default = 0.0),
-        "p" => ModelVariable(ParameterVariable; default = 2.0),
-    )
-    reciprocal(z) = _cse_op(
-        "/", _cse_n(1.0),
-        _cse_op("*", _cse_v("p"), _cse_op("const"; value = z, units = "1"))
-    )
-    eqs = ESM.Equation[
-        ESM.Equation(_cse_D("x"), reciprocal(-0.0)),
-        ESM.Equation(_cse_D("y"), reciprocal(0.0)),
-    ]
-    for compiler in (:interpreter, :native)
-        f!, u0, p, _ts, vm, _rep = ESM.Internal.build(ESM.Model(vars, eqs); compiler)
-        du = similar(u0)
-        f!(du, u0, p, 0.0)
-        @test du[vm["M.x"]] === -Inf
-        @test du[vm["M.y"]] === Inf
-    end
-end
-
-@testset "inline const arrays differing only in a zero's sign are not interned together" begin
-    # `[0.0, -0.0] == [0.0, 0.0]`, but the two read different elements, so
-    # interning one literal for both would make `1/(p*z[2])` read `-0.0` in the
-    # equation that wrote `0.0`.
-    vars = Dict{String, ModelVariable}(
-        "x" => ModelVariable(UnknownVariable; default = 0.0),
-        "y" => ModelVariable(UnknownVariable; default = 0.0),
-        "p" => ModelVariable(ParameterVariable; default = 2.0),
-    )
-    reciprocal(z) = _cse_op(
-        "/", _cse_n(1.0),
-        _cse_op("*", _cse_v("p"), _cse_op("index", _cse_const(z), IntExpr(2)))
-    )
-    eqs = ESM.Equation[
-        ESM.Equation(_cse_D("x"), reciprocal([0.0, -0.0])),
-        ESM.Equation(_cse_D("y"), reciprocal([0.0, 0.0])),
-    ]
-    for compiler in (:interpreter, :native)
-        f!, u0, p, _ts, vm, _rep = ESM.Internal.build(ESM.Model(vars, eqs); compiler)
-        du = similar(u0)
-        f!(du, u0, p, 0.0)
-        @test du[vm["M.x"]] === -Inf
-        @test du[vm["M.y"]] === Inf
-    end
 end
 
 # ================================================================

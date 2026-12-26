@@ -1,0 +1,43 @@
+{
+  "fixture": "signed_zero_literals",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "from_neg_zero",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "from_pos_zero",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "from_neg_element",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "from_pos_element",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "element_times_one",
+      "actual": -0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "count",
+      "actual": 4.999999999999998
+    }
+  ]
+}
