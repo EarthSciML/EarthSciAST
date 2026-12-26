@@ -388,7 +388,9 @@ _SCOPE in ("", "all", "fixtures") || error("ESM_TEST_SCOPE is \"all\" or \"fixtu
 _selected(group::Symbol) = isempty(_SELECTED) || group in _SELECTED
 _in_scope(class::Symbol) = _SCOPE != "fixtures" || class !== :private
 
-const _WORKERS = something(tryparse(Int, get(ENV, "ESM_TEST_WORKERS", "1")), 0)
+const _WORKERS = let count = get(ENV, "ESM_TEST_WORKERS", "")
+    isempty(count) ? 1 : something(tryparse(Int, count), 0)
+end
 _WORKERS >= 1 || error("ESM_TEST_WORKERS is a number of processes, not \"$(ENV["ESM_TEST_WORKERS"])\"")
 
 const _JOBS = [
