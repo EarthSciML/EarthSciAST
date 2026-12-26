@@ -257,8 +257,8 @@ fn drop_unprofitable(prog: &TapeProgram, moves: &mut [Option<u32>], du: &DefUse)
         for s in slots(pc) {
             if moves[s as usize].is_none()
                 && !prog.tables.slots[s as usize].scalar
-                && du.readers[s as usize].iter().all(|&rd| is_moved(rd))
                 && counted.insert(s)
+                && du.readers[s as usize].iter().all(|&rd| is_moved(rd))
             {
                 *g += 1;
             }
