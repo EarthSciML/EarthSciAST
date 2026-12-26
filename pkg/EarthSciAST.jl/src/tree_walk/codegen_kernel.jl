@@ -277,9 +277,12 @@ mutable struct _CGFunction
     nest::_CGNest
     tx::_CGKernelTx
     # The template call targets emitted so far (`_cg_call_fn!`): target →
+    # which subscripts are known to be on their axes (`_cg_site_axes`) →
     # (name, position in `helpers`, definition). An entry whose definition a
     # declined kernel's rollback cut from `helpers` is stale.
-    callfns::IdDict{Any, Tuple{Symbol, Int, Expr}}
+    callfns::IdDict{Any, Dict{Vector{Bool}, Tuple{Symbol, Int, Expr}}}
+    # Per call target, the axes of its subscripts (`_cg_call_axes`).
+    callaxes::IdDict{Any, Vector{Any}}
     # Per emitted call function: its count tables and the table of each count
     # (`_cg_site_count_tables`).
     callcounts::IdDict{Any, Tuple{Vector{Tuple{Int, Int, Int}}, Vector{Int}}}
@@ -312,7 +315,7 @@ _CGFunction(budget::Int, shared_cache::Union{Nothing, _CSECache} = nothing; nst:
     _CGFunction(
     _CGTabs(), Int[], _CGPrologue(), Any[], 0, budget, 0, shared_cache, 0,
     _CGSlotSpace(nst), _CGNest(), _CGKernelTx(_CGMark(0, 0, 0, 0, 0), Dict{_CGBodyKey, Symbol}()),
-    IdDict{Any, Tuple{Symbol, Int, Expr}}(),
+    IdDict{Any, Dict{Vector{Bool}, Tuple{Symbol, Int, Expr}}}(), IdDict{Any, Vector{Any}}(),
     IdDict{Any, Tuple{Vector{Tuple{Int, Int, Int}}, Vector{Int}}}(), Dict{Symbol, Int}(),
     IdDict{Any, Int}(), Dict{Any, Int}(),
     IdDict{Vector{Float64}, Vector{Float64}}(), IdDict{Any, Vector{Any}}(),
@@ -1062,9 +1065,9 @@ struct _CGCallCtx
     # reads a table through a parameter, never through the function's tabs.
     consts::Vector{Any}
     constsyms::Vector{Symbol}
-    # Per scalar argument, the integers a call passes in it, or `nothing`.
-    # Set only when the range of a call's result is worked out at a site
-    # (array_contraction.jl `_cg_int_span`); an emitted body assumes none.
+    # Per scalar argument, the integers a call passes in it, or `nothing`: in
+    # an emitted body, the axis of a subscript that every call of this
+    # function is known to keep to (`_cg_call_axes`).
     argspans::Vector{Any}
 end
 _CGCallCtx(args, arrs, argspans = Any[nothing for _ in args]) = _CGCallCtx(
@@ -1128,7 +1131,7 @@ end
 function _cg_emit_call(ctx::_CGFunction, kc, nd::_Node)
     site = nd.payload::_CallSite
     tg = site.target
-    f = _cg_call_fn!(ctx, tg)
+    f = _cg_call_fn!(ctx, tg, _cg_site_axes(ctx, kc, tg, nd.children))
     args = Any[_cg_emit(ctx, kc, c) for c in nd.children]
     for a in site.arrays
         if a.data isa _FwdArr
@@ -1257,9 +1260,67 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
     return Expr(:let, Expr(:block, binds...), Expr(:block, :(@inbounds $A.flat[$off])))
 end
 
-# The emitted function of target `tg` (minted on first use in `ctx`).
-function _cg_call_fn!(ctx::_CGFunction, tg::_CallTarget)
-    got = get(ctx.callfns, tg, nothing)
+# Per scalar argument of `tg`, the integers on every axis the body subscripts
+# with it: the axes of the block arrays, the constant arrays and the literal
+# tables it reads at the argument itself, there or in a call the body passes it
+# on to. `nothing` for an argument that is no such subscript. A state array's
+# axis is the site's, so it is not among them.
+function _cg_call_axes(ctx::_CGFunction, tg::_CallTarget)
+    return get!(ctx.callaxes, tg) do
+        axes_ = Any[nothing for _ in tg.slots]
+        meet!(c::_Node, lo, hi) = c.kind === _NK_ARG && (
+            a = axes_[c.idx]; axes_[c.idx] = a === nothing ? (lo, hi) : (max(a[1], lo), min(a[2], hi))
+        )
+        seen = _NodeIdMap{Nothing}()
+        function visit(n::_Node)
+            haskey(seen, n) && return nothing
+            seen[n] = nothing
+            if n.kind === _NK_ARG_GATHER
+                ref = n.payload::_ArgGatherRef
+                kind = ref.target.arrkinds[ref.j]
+                if kind === :block
+                    sg = ref.target.blocks[ref.j]::_StateGather
+                    foreach(d -> meet!(n.children[d], sg.lo[d], sg.hi[d]), eachindex(n.children))
+                elseif kind !== :state
+                    dims = ref.target.arrdims[ref.j]
+                    length(dims) == length(n.children) && foreach(d -> meet!(n.children[d], 1, dims[d]), eachindex(dims))
+                end
+            elseif n.kind === _NK_CONST_GATHER
+                dims = (n.payload::_ConstGatherArray).dims
+                length(dims) == length(n.children) && foreach(d -> meet!(n.children[d], 1, dims[d]), eachindex(dims))
+            elseif n.kind === _NK_CALL
+                inner = _cg_call_axes(ctx, (n.payload::_CallSite).target)
+                for (c, a) in zip(n.children, inner)
+                    a === nothing || meet!(c, a...)
+                end
+            end
+            foreach(visit, n.children)
+            return nothing
+        end
+        visit(tg.body)
+        axes_
+    end
+end
+
+# The axes of `tg`'s subscripts (`_cg_call_axes`) that the call with arguments
+# `args` keeps to, `nothing` for the others. A call function is emitted once
+# per answer, so its reads test the range of only those subscripts that some
+# call may take off the axis, or pass a value that is no integer.
+function _cg_site_axes(ctx::_CGFunction, kc, tg::_CallTarget, args)
+    known(a, c) = begin
+        (a === nothing || a[1] > a[2]) && return nothing
+        s = _cg_int_span(kc, c)
+        return s !== nothing && a[1] <= s[1] && s[2] <= a[2] ? a : nothing
+    end
+    return Any[known(a, c) for (c, a) in zip(args, _cg_call_axes(ctx, tg))]
+end
+
+# The emitted function of target `tg` whose subscripts `axes_` are on their axes
+# (`_cg_site_axes`), minted on first use in `ctx`.
+function _cg_call_fn!(ctx::_CGFunction, tg::_CallTarget, axes_::Vector{Any} = Any[nothing for _ in tg.slots])
+    variants = get!(() -> Dict{Vector{Bool}, Tuple{Symbol, Int, Expr}}(), ctx.callfns, tg)
+    known = Bool[a !== nothing for a in axes_]
+    got = get(variants, known, nothing)
     if got !== nothing
         name, at, def = got
         if at <= length(ctx.helpers) && ctx.helpers[at] === def
@@ -1271,7 +1332,8 @@ function _cg_call_fn!(ctx::_CGFunction, tg::_CallTarget)
     arrsyms = Symbol[Symbol("_cgA", j) for j in eachindex(tg.arrslots)]
     # A block array is no parameter: its base is a scalar argument.
     arrparams = Symbol[arrsyms[j] for j in eachindex(tg.arrslots) if tg.passed[j] != 0]
-    kc = _CGCallCtx(argsyms, arrsyms)
+    kc = _CGCallCtx(argsyms, arrsyms, axes_)
+    any(known) && _tally_cascade!(:call_subscripts_in_range)
     body = _cg_emit_region(ctx, kc, tg.body)
     ln = LineNumberNode(0, Symbol("ess-template-call"))
     # Its emitted size with the inlined calls in it counted whole: a body
@@ -1294,7 +1356,7 @@ function _cg_call_fn!(ctx::_CGFunction, tg::_CallTarget)
     )
     def = Expr(:macrocall, Symbol(small ? "@inline" : "@noinline"), ln, fdef)
     push!(ctx.helpers, def)
-    ctx.callfns[tg] = (name, length(ctx.helpers), def)
+    variants[known] = (name, length(ctx.helpers), def)
     ctx.callcounts[tg] = (copy(kc.ctabs), copy(kc.ctocc))
     ctx.callconsts[tg] = copy(kc.consts)
     _tally_cascade!(:cg_call_fn)

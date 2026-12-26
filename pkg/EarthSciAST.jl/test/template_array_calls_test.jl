@@ -766,3 +766,64 @@ end
         @test rates(Dict("sample" => definition(ix(profile, "i"))), grid(ref("sample"))) == [-Inf, 20, 30]
     end
 end
+
+# A scalar argument that a body uses as a subscript: at one site the cell's own
+# index, which is always on the axis, at another a parameter, which may not be.
+# The body is emitted once for each: the first reads without a range test, the
+# second keeps it.
+@testset "a subscript argument known to be on its axis" begin
+    N = _TA_N
+    ix(a, s...) = _ta_op("index", a, s...)
+    doc = Dict(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "subscript_argument"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => N)),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict(
+                    "row" => Dict(
+                        "params" => Any["K", "q", "r"], "body" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => Dict("m" => Any[1, N]),
+                            "expr" => _ta_op("*", ix("K", "r", "m"), ix("q", "m")),
+                        )
+                    ),
+                ),
+                "variables" => Dict(
+                    "q" => Dict("type" => "unknown", "units" => "1", "shape" => Any["x"], "default" => 1.0),
+                    "kr" => Dict("type" => "parameter", "units" => "1", "default" => 2.0),
+                    "K" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => Any["x", "x"],
+                        "default" => Any[Any[0.1 * sin(i + 3.0 * m) for m in 1:N] for i in 1:N]
+                    ),
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => Dict(
+                            "op" => "faq", "output_idx" => Any["i"], "args" => Any[], "ranges" => Dict("i" => Any[1, N]),
+                            "expr" => Dict("op" => "D", "args" => Any[ix("q", "i")], "wrt" => "t")
+                        ),
+                        "rhs" => Dict(
+                            "op" => "faq", "output_idx" => Any["i"], "args" => Any[], "ranges" => Dict("i" => Any[1, N]),
+                            "expr" => _ta_op(
+                                "+", _ta_ref("row", Dict("K" => "K", "q" => "q", "r" => "i")),
+                                _ta_op("*", ix("q", "i"), _ta_ref("row", Dict("K" => "K", "q" => "q", "r" => "kr")))
+                            )
+                        ),
+                    ),
+                ],
+            )
+        ),
+    )
+    mktempdir() do dir
+        fix = joinpath(dir, "subscript_argument.esm")
+        open(io -> JSON3.write(io, doc), fix, "w")
+        fast, counts, alloc = _ta_build_and_probe(fix)
+        atload, _, _ = _ta_build_and_probe(fix; atload = true)
+        interp, _, _ = _ta_build_and_probe(fix; compiler = :interpreter)
+        @test alloc == 0
+        @test fast == atload == interp
+        @test all(du -> sum(abs, du) > 0, fast)
+        @test get(counts, :call_targets, 0) == 1
+        @test get(counts, :call_subscripts_in_range, 0) == 1
+        @test get(counts, :cg_call_fn, 0) == 2
+    end
+end
