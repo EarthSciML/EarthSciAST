@@ -884,12 +884,6 @@ function expandAllNode(
         if (rv !== node[k]) changed = true
         out[k] = rv
       }
-      if (node.op === 'reshape' && Array.isArray(out.shape) && out.shape.some(isObject)) {
-        throw new EsmMachineryError(
-          ERROR_CODES.OPERATOR_BINDINGS_MISMATCH,
-          `${scope}: reshape dimensions must be integers or strings`,
-        )
-      }
       res = changed ? carryTemplateOrigin(node, out) : node
       if (changed && shapeEnv !== undefined) {
         const mark = (position: number | 'lhs' | 'rhs' | 'transform', from: Json, to: Json) => {

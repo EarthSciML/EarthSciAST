@@ -164,12 +164,3 @@ func TestSavedCallsWhereNoCallMayStand(t *testing.T) {
 		requireSaved(t, file, `{"op": "*", "args": [4, `+bounds+`]}`)
 	}
 }
-
-func TestSavedCallsRejectExpressionReshapeDimension(t *testing.T) {
-	file := loadSavedCalls(t, savedCall("reshaped", savedCall("twice", "3")))
-	file.Models["M"].Equations[0].RHS.(ExprNode).Args[0] = 4.0
-	_, err := ToJSON(file)
-	if err == nil || !strings.Contains(err.Error(), "reshape dimensions") {
-		t.Fatalf("expected invalid reshape dimension, got %v", err)
-	}
-}

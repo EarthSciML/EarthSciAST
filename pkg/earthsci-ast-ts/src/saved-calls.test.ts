@@ -148,10 +148,6 @@ describe('saving an edited document', () => {
     expect(validateSchema(JSON.parse(toJson(file)))).toEqual([])
   })
 
-  it('rejects an expression substituted for a reshape dimension', () => {
-    expect(() => documentWith(call('reshaped', call('twice', 3)))).toThrow(/reshape dimensions/)
-  })
-
   it('saves deeply shared calls without walking their expansion', () => {
     let nested: unknown = 'k'
     for (let i = 0; i < 36; i++) nested = call('twice', nested)

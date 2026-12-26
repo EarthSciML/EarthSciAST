@@ -13,7 +13,6 @@ import pytest
 
 from earthsci_ast import load_document, to_json
 from earthsci_ast.esm_types import EsmFile
-from earthsci_ast.json_walk import ExpressionTemplateError
 
 
 def _call(name: str, a: Any) -> dict[str, Any]:
@@ -151,8 +150,3 @@ def test_no_call_is_written_where_the_format_takes_none(name, size, fields):
     operand = OPERATORS[name]["body"]["args"][1]
     assert _saved(file)[0] == _product(4, {**operand, **fields})
     load_document(json.loads(to_json(file)))
-
-
-def test_expression_substituted_for_reshape_dimension_is_rejected():
-    with pytest.raises(ExpressionTemplateError, match="reshape dimensions"):
-        _load(_call("reshaped", _call("twice", 3)))

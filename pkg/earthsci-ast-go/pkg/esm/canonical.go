@@ -152,7 +152,6 @@ func (w canonicalWalk) value(rv reflect.Value) (any, error) {
 		}
 		if w.marks {
 			w.markMap(result, rv)
-			return result, checkReshapeDimensions(result)
 		}
 		return result, nil
 
@@ -249,9 +248,6 @@ func (w canonicalWalk) object(rv reflect.Value) (any, error) {
 		result[name] = val
 	}
 	if holder, ok := rv.Interface().(expansionHolder); ok && w.marks {
-		if err := checkReshapeDimensions(result); err != nil {
-			return nil, err
-		}
 		origin, leaves := holder.expandedFrom()
 		if origin != nil && origin.Call != "" {
 			result[templateOriginKey] = origin.Call
@@ -261,20 +257,6 @@ func (w canonicalWalk) object(rv reflect.Value) (any, error) {
 		}
 	}
 	return result, nil
-}
-
-// A binding can substitute an expression into a previously symbolic extent
-// after schema validation. Check both typed nodes and raw subsystem maps.
-func checkReshapeDimensions(node map[string]any) error {
-	if node["op"] == "reshape" {
-		dims, _ := node["shape"].([]any)
-		for _, dim := range dims {
-			if _, ok := dim.(map[string]any); ok {
-				return fmt.Errorf("reshape dimensions must be integers or strings")
-			}
-		}
-	}
-	return nil
 }
 
 func parseJSONTag(field reflect.StructField) (name string, omitempty, skip bool) {
