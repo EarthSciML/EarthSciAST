@@ -1,8 +1,10 @@
 package esm
 
 import (
+	"encoding/json"
 	"maps"
 	"reflect"
+	"strconv"
 )
 
 // Load provenance of a template expansion. The load expands every
@@ -10,15 +12,144 @@ import (
 // flatten_elementwise.go) applies only to what came from one, so the load marks
 // the root of each expansion. While the document is JSON the mark is a member
 // under a private key. In a loaded file it is outside the document: in
-// ExprNode.origin for a typed node, and in ESMFile.templateOrigins for a node of
+// ExprNode.origin and the `applied` members for a typed node, and in
+// ESMFile.templateOrigins for a node of
 // an inline subsystem, which stays a raw map.
 
 // templateOriginKey is the private key a mark has in the JSON a load works on.
 const templateOriginKey = "__esm_template_origin"
 
-// templateOrigin says that a node is the root of a definition's expansion. An
-// expansion that is a bare name or a number has no node to mark; it holds
-// nothing to lift.
+// appliedNamesKey is the private key under which a JSON object that holds bare
+// names an application expanded to keeps their appliedNames.
+const appliedNamesKey = "__esm_applied_names"
+
+// transformSourceKey is the private key under which a coupling entry whose
+// transform was expanded keeps the transform as it was, for a save.
+const transformSourceKey = "__esm_transform_source"
+
+// transformSource is the reference form of an expanded transform.
+type transformSource struct {
+	to   string
+	call json.RawMessage
+	// The expansion and its origin as the load returned them. A transform that
+	// differs was edited since, and is saved as it stands.
+	expanded Expression
+	applied  *templateOrigin
+}
+
+// expandTransform is the coupling entry with the references in its transform
+// expanded against the registry `named` of the component that receives it, each
+// expansion marked, and the transform as written under transformSourceKey.
+func expandTransform(entry, named map[string]any, scope string, shapes map[string][]string) (map[string]any, error) {
+	res, err := expandAllMarked(entry, named, scope, shapes)
+	if err != nil {
+		return nil, err
+	}
+	out := res.(map[string]any)
+	var refs []string
+	if collectApplyNames(&refs, entry["transform"]); shapes != nil && len(refs) > 0 {
+		out[transformSourceKey] = entry["transform"]
+	}
+	return out, nil
+}
+
+// rememberTransforms records the expanded transforms as the load leaves them.
+func (file *ESMFile) rememberTransforms() {
+	for i, entry := range file.Coupling {
+		if vm, ok := entry.(VariableMapCoupling); ok && vm.source != nil && vm.source.expanded == nil {
+			source := *vm.source
+			source.expanded, source.applied = cloneExpression(vm.Transform), vm.applied
+			vm.source = &source
+			file.Coupling[i] = vm
+		}
+	}
+}
+
+// cloneExpression is a copy of expr that shares no node, list or map with it.
+func cloneExpression(expr Expression) Expression {
+	switch e := expr.(type) {
+	case ExprNode:
+		return cloneTransformNode(e)
+	case *ExprNode:
+		if e == nil {
+			return e
+		}
+		out := cloneTransformNode(*e)
+		return &out
+	case []any:
+		out := cloneSlice(e)
+		for i := range out {
+			out[i] = cloneExpression(out[i])
+		}
+		return out
+	case map[string]any:
+		out := cloneMap(e)
+		for k := range out {
+			out[k] = cloneExpression(out[k])
+		}
+		return out
+	}
+	return expr
+}
+
+func cloneTransformNode(node ExprNode) ExprNode {
+	out, _ := mapExprChildren(node, func(e Expression) (Expression, error) {
+		return cloneExpression(e), nil
+	})
+	// mapExprChildren leaves literal payloads and operator metadata untouched.
+	out.Value = cloneExpression(node.Value)
+	out.Axis = cloneExpression(node.Axis)
+	out.Shape = cloneExpression(node.Shape).([]any)
+	out.Perm = cloneExpression(node.Perm).([]any)
+	out.OutputIdx = cloneExpression(node.OutputIdx).([]any)
+	out.Wrt, out.Dim = clonePtr(node.Wrt), clonePtr(node.Dim)
+	out.Fn, out.Var = clonePtr(node.Fn), clonePtr(node.Var)
+	out.Name, out.Units = clonePtr(node.Name), clonePtr(node.Units)
+	out.Reduce, out.Semiring = clonePtr(node.Reduce), clonePtr(node.Semiring)
+	out.Distinct = clonePtr(node.Distinct)
+	out.ID, out.ExpectCadence = clonePtr(node.ID), clonePtr(node.ExpectCadence)
+	return out
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// savedTransform is the transform to save for v: the call it was expanded from,
+// or, for a bare name that is an expansion, the name in expression form, since a
+// string there is a named transform. It is nil when v.Transform is saved as it
+// stands. fromCall reports the first case.
+func (v VariableMapCoupling) savedTransform() (transform any, fromCall bool) {
+	s := v.source
+	if s != nil && v.To == s.to && reflect.DeepEqual(v.applied, s.applied) && reflect.DeepEqual(v.Transform, s.expanded) {
+		return s.call, true
+	}
+	if name, ok := v.Transform.(string); ok && v.applied != nil {
+		return map[string]any{"op": "+", "args": []any{name}}, false
+	}
+	return nil, false
+}
+
+// appliedNames is the origin of each bare name an application expanded to, by
+// the position its holder has it at: an operand's index in an operator node, or
+// the member's name in an equation or a coupling entry. A bare name has no
+// place for a mark of its own.
+type appliedNames map[string]*templateOrigin
+
+// operand is the origin of the i-th operand, nil when no application expanded to it.
+func (a appliedNames) operand(i int) *templateOrigin {
+	if a == nil {
+		return nil
+	}
+	return a[strconv.Itoa(i)]
+}
+
+// templateOrigin says that a node is the root of a definition's expansion, or
+// that a bare name is one (appliedNames).
 type templateOrigin struct {
 	Name string `json:"name"`
 	// Dead holds the declared shape of each shaped variable that the dropped
@@ -48,8 +179,8 @@ func originOf(node, named map[string]any, shapeEnv map[string][]string) template
 type markedMaps map[uintptr]markedMap
 
 type markedMap struct {
-	node   map[string]any
-	origin any
+	node  map[string]any
+	marks map[string]any
 }
 
 // takeTemplateOrigins moves the marks in the inline subsystems of file from the
@@ -63,12 +194,18 @@ func (file *ESMFile) takeTemplateOrigins() {
 				take(e)
 			}
 		case map[string]any:
-			if origin, ok := x[templateOriginKey]; ok {
-				delete(x, templateOriginKey)
+			marks := map[string]any{}
+			for _, key := range []string{templateOriginKey, appliedNamesKey} {
+				if mark, ok := x[key]; ok {
+					marks[key] = mark
+					delete(x, key)
+				}
+			}
+			if len(marks) > 0 {
 				if file.templateOrigins == nil {
 					file.templateOrigins = markedMaps{}
 				}
-				file.templateOrigins[reflect.ValueOf(x).Pointer()] = markedMap{node: x, origin: origin}
+				file.templateOrigins[reflect.ValueOf(x).Pointer()] = markedMap{node: x, marks: marks}
 			}
 			for _, e := range x {
 				take(e)
@@ -103,9 +240,7 @@ func (file *ESMFile) withTemplateOrigins() *ESMFile {
 			for k, e := range x {
 				out[k] = mark(e)
 			}
-			if m, ok := file.templateOrigins[reflect.ValueOf(x).Pointer()]; ok {
-				out[templateOriginKey] = m.origin
-			}
+			maps.Copy(out, file.templateOrigins[reflect.ValueOf(x).Pointer()].marks)
 			return out
 		}
 		return v

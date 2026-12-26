@@ -166,6 +166,7 @@ const GROUPS = [
         "tree_walk_faq_test.jl" => :fixture,
         "faq_position_test.jl" => :private,
         "broadcast_alignment_test.jl" => :private,
+        "elementwise_operand_axes_test.jl" => :private,
         "faq_body_producer_test.jl" => :private,
         "tree_walk_inline_const_index_test.jl" => :private,
         "reference_const_array_index_test.jl" => :private,

@@ -1,0 +1,495 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "01_recurrence_doubling": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceDoubling.s: output_compiled",
+            "observed RecurrenceDoubling.s: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "doubling_evaluates"
+        ]
+      }
+    ],
+    "02_recurrence_cancellation_ladder": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceCancellationLadder.s: output_compiled",
+            "observed RecurrenceCancellationLadder.s: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "ladder_is_the_left_fold"
+        ]
+      }
+    ],
+    "03_recurrence_multi_lag": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceMultiLag.s: output_compiled",
+            "observed RecurrenceMultiLag.s: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 9,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "two_lags_evaluate"
+        ]
+      }
+    ],
+    "04_recurrence_banded_lag_fold": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "simplification": 1,
+            "taken_branch": 2
+          },
+          "rules": [
+            "observed RecurrenceBandedLagFold.r: output_compiled",
+            "observed RecurrenceBandedLagFold.r: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 6,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "banded_lag_fold_is_the_ascending_left_fold"
+        ]
+      }
+    ],
+    "05_recurrence_two_axes": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceOnOneOfTwoAxes.m: output_compiled",
+            "observed RecurrenceOnOneOfTwoAxes.m: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 12,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "folds_along_one_axis_only"
+        ]
+      }
+    ],
+    "07_recurrence_thirty_eight_lags": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "simplification": 1,
+            "taken_branch": 2
+          },
+          "rules": [
+            "observed RecurrenceThirtyEightLags.r: output_compiled",
+            "observed RecurrenceThirtyEightLags.r: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 40,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "thirty_eight_lags_in_one_node"
+        ]
+      }
+    ],
+    "08_recurrence_parameter_valued_lag": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "RecurrenceParameterValuedLag.n"
+            ]
+          },
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceParameterValuedLag.s: output_compiled",
+            "observed RecurrenceParameterValuedLag.s: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 5,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "parameter_valued_lag_evaluates"
+        ]
+      }
+    ],
+    "09_recurrence_through_expression_template": [
+      {
+        "lowering": {
+          "counts": {
+            "cg_call_fn": 1,
+            "cg_split_by_value": 1,
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceThroughExpressionTemplate.s: output_compiled",
+            "observed RecurrenceThroughExpressionTemplate.s: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "self_read_through_a_template_binding_evaluates"
+        ]
+      }
+    ],
+    "10_recurrence_slice_batch": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceSliceBatch.V: output_compiled",
+            "observed RecurrenceSliceBatch.V: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 384,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "slices_match_the_sequential_sweep"
+        ]
+      }
+    ],
+    "13_recurrence_group_two_variables": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 6,
+            "taken_branch": 3
+          },
+          "rules": [
+            "observed RecurrenceGroupTwoVariables.a: output_compiled",
+            "observed RecurrenceGroupTwoVariables.b: output_compiled",
+            "observed __esm_recurrence_group__RecurrenceGroupTwoVariables.a__RecurrenceGroupTwoVariables.b: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "group_evaluates"
+        ]
+      }
+    ],
+    "14_recurrence_group_order_pin": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1,
+            "share_subtrees": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 5,
+            "taken_branch": 3
+          },
+          "rules": [
+            "observed RecurrenceGroupOrderPin.a: output_compiled",
+            "observed RecurrenceGroupOrderPin.b: output_compiled",
+            "observed __esm_recurrence_group__RecurrenceGroupOrderPin.a__RecurrenceGroupOrderPin.b: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 16,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "group_is_the_left_fold"
+        ]
+      }
+    ],
+    "15_recurrence_group_same_cell_order": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2,
+            "taken_branch": 2
+          },
+          "rules": [
+            "observed RecurrenceGroupSameCellOrder.a: output_compiled",
+            "observed RecurrenceGroupSameCellOrder.u: output_compiled",
+            "observed __esm_recurrence_group__RecurrenceGroupSameCellOrder.a__RecurrenceGroupSameCellOrder.u: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 10,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "same_cell_read_follows_its_target"
+        ]
+      }
+    ],
+    "16_recurrence_group_contracting_member": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1,
+            "share_subtrees": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 6,
+            "taken_branch": 5
+          },
+          "rules": [
+            "observed RecurrenceGroupContractingMember.a: output_compiled",
+            "observed RecurrenceGroupContractingMember.b: output_compiled",
+            "observed __esm_recurrence_group__RecurrenceGroupContractingMember.a__RecurrenceGroupContractingMember.b: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "contracting_member_evaluates"
+        ]
+      }
+    ],
+    "17_recurrence_group_frame_spellings": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 6,
+            "taken_branch": 3
+          },
+          "rules": [
+            "observed RecurrenceGroupFrameSpellings.a: output_compiled",
+            "observed RecurrenceGroupFrameSpellings.b: output_compiled",
+            "observed __esm_recurrence_group__RecurrenceGroupFrameSpellings.a__RecurrenceGroupFrameSpellings.b: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "frame_spellings_evaluate"
+        ]
+      }
+    ],
+    "18_recurrence_group_same_cell_spellings": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 3,
+            "taken_branch": 3
+          },
+          "rules": [
+            "observed RecurrenceGroupSameCellSpellings.a: output_compiled",
+            "observed RecurrenceGroupSameCellSpellings.b: output_compiled",
+            "observed RecurrenceGroupSameCellSpellings.c: output_compiled",
+            "observed __esm_recurrence_group__RecurrenceGroupSameCellSpellings.a__RecurrenceGroupSameCellSpellings.b__RecurrenceGroupSameCellSpellings.c: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 12,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 3,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "same_cell_reads_by_lag_not_by_spelling"
+        ]
+      }
+    ],
+    "19_recurrence_step_of_one": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 1
+          },
+          "rules": [
+            "observed RecurrenceStepOfOne.s: output_compiled",
+            "observed RecurrenceStepOfOne.s: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "step_of_one_evaluates"
+        ]
+      }
+    ],
+    "valid_recurrence_causal_self_reference": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "simplification": 1,
+            "taken_branch": 2
+          },
+          "rules": [
+            "observed RecurrenceCausalSelfReference.r: output_compiled",
+            "observed RecurrenceCausalSelfReference.r: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 6,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "banded_lag_fold_is_the_ascending_left_fold"
+        ]
+      }
+    ]
+  }
+}
