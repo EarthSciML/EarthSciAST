@@ -23,7 +23,7 @@ from . import op_registry
 from .classification import faq_loop_symbols, in_left_hand_frame, observed_definitions
 from .json_walk import pointer_token
 from .esm_types import EsmFile, Expr, ExprNode, Model, ReactionSystem
-from .expr_walk import iter_children, map_children
+from .expr_walk import iter_children, map_children, walk_once
 
 # ---------------------------------------------------------------------------
 # The shared ESM unit contract (esm-spec §4.8 / docs/content/units-standard.md).
@@ -1144,10 +1144,13 @@ def unresolvable_const_units(expr: Any) -> list[str]:
     """Every declared ``const`` unit string in the expression ``expr`` that
     does not resolve (esm-spec §4.8.5 item 2), in walk order."""
     out: list[str] = []
+    # The nodes with none under them, so one that occurs again has none either.
+    clean: set[int] = set()
 
     def walk(node: Any) -> None:
-        if not isinstance(node, ExprNode):
+        if not isinstance(node, ExprNode) or id(node) in clean:
             return
+        before = len(out)
         if node.op == "const" and isinstance(node.units, str):
             try:
                 parse_unit(node.units)
@@ -1155,6 +1158,8 @@ def unresolvable_const_units(expr: Any) -> list[str]:
                 out.append(node.units)
         for child in iter_children(node):
             walk(child)
+        if len(out) == before:
+            clean.add(id(node))
 
     walk(expr)
     return out
@@ -1757,11 +1762,7 @@ KNOWN_PHYSICAL_CONSTANTS: dict[str, tuple[str, str]] = {
 
 def _references_name(expr: Any, name: str) -> bool:
     """Whether ``expr`` has the bare name ``name`` as a leaf anywhere."""
-    if isinstance(expr, str):
-        return expr == name
-    if isinstance(expr, ExprNode):
-        return any(_references_name(c, name) for c in iter_children(expr))
-    return False
+    return any(isinstance(node, str) and node == name for node in walk_once(expr))
 
 
 class UnitValidator:
@@ -1780,6 +1781,10 @@ class UnitValidator:
         # `const`) other than zero is DIMENSIONLESS at scale 1 instead of
         # undeterminable. Only the dimensionless-literal warning pass sets it.
         self.dimensionless_literals = False
+        # The types of the nodes met in the running :meth:`_type` call, by node
+        # identity, and those nodes, some of which are parsed during the call.
+        self._typed: dict[int, _Typed | None] | None = None
+        self._kept: list[ExprNode] = []
         # Targets of the current component's scoped references (`Leaf.p`,
         # `sub.v`), consulted after `known_units` (see ScopedUnits).
         self.scoped_units: Mapping[str, ScopedUnit] = {}
@@ -2575,12 +2580,33 @@ class UnitValidator:
             return None
 
         if isinstance(expr, ExprNode):
+            return self._type_once(expr)
+
+        return None
+
+    def _type_once(self, expr: ExprNode) -> _Typed | None:
+        """:meth:`_type` of a node. While the outermost call runs, a node object
+        that occurs again keeps the type it had, unless typing it met a
+        ``definition_unit_mismatch`` finding, which each occurrence reports."""
+        types = self._typed
+        outermost = types is None
+        if types is None:
+            types = self._typed = {}
+        try:
+            if id(expr) in types:
+                return types[id(expr)]
+            findings = len(self._definition_findings)
             typed = self._type_node(expr)
             if expr.template_call is not None:
                 typed = self._definition_call_unit(expr.template_call, typed)
+            if len(self._definition_findings) == findings:
+                types[id(expr)] = typed
+                self._kept.append(expr)
             return typed
-
-        return None
+        finally:
+            if outermost:
+                self._typed = None
+                self._kept.clear()
 
     # --- definition unit expressions (esm-spec §4.8.3, §9.6.12 "Units") -------
 
@@ -3184,8 +3210,13 @@ def _nonzero_literals(exprs: list[Any]) -> list[str]:
     """The distinct nonzero bare literals in ``exprs``, in walk order, spelled
     as JSON numbers -- what the dimensionless-literal warning names."""
     out: list[str] = []
+    seen: set[int] = set()
 
     def walk(node: Any) -> None:
+        if isinstance(node, ExprNode):
+            if id(node) in seen:
+                return
+            seen.add(id(node))
         value = bare_literal_value(node)
         if value is not None:
             if value != 0:
@@ -3335,7 +3366,7 @@ def angle_normalization_factor(unit) -> float | None:
     return None if scale.is_one() else float(scale)
 
 
-def normalize_angle_arguments(expr: Expr, env: dict[str, Any], _validator=None) -> Expr:
+def normalize_angle_arguments(expr: Expr, env: dict[str, Any]) -> Expr:
     """Rewrite every ``sin``/``cos``/``tan`` whose argument is an angle at a
     scale other than 1 so the argument reaches the evaluator in RADIANS.
 
@@ -3350,47 +3381,56 @@ def normalize_angle_arguments(expr: Expr, env: dict[str, Any], _validator=None) 
     checker still sees the authored spelling, and so still reports the
     argument's declared unit rather than a literal-poisoned ``unknown``.
     """
-    if not isinstance(expr, ExprNode):
-        return expr
-
     # ONE validator for the whole walk. It is a pure function of `env` — which
     # does not change during the walk — so rebuilding it per node would rebuild
     # the pint registry per trig call.
-    validator = _validator
-    if validator is None:
-        validator = UnitValidator()
-        validator.known_units = env
-        # An array element carries its array's declared unit (esm-spec §4.8.3),
-        # so `cos(index(lat, i))` with `lat` in `deg` is converted like `cos(lat)`.
+    validator = UnitValidator()
+    # An array element carries its array's declared unit (esm-spec §4.8.3),
+    # so `cos(index(lat, i))` with `lat` in `deg` is converted like `cos(lat)`.
+    validator.known_units = env
 
-    # Children first, so a nested `sin(theta [deg])` inside another argument is
-    # converted too. IDENTITY-PRESERVING: ``map_children`` always rebuilds, and
-    # template expansion leaves structurally SHARED sub-expressions, so a
-    # subtree in which nothing changed is returned as the SAME object rather
-    # than rematerialized as a tree.
-    changed = False
+    # Each node already rewritten: the node, which keeps its id its own, and
+    # what it became.
+    memo: dict[int, tuple[ExprNode, Expr]] = {}
 
-    def rewrite_child(child: Expr) -> Expr:
-        nonlocal changed
-        out = normalize_angle_arguments(child, env, validator)
-        if out is not child:
-            changed = True
-        return out
+    def rewrite(expr: Expr) -> Expr:
+        if not isinstance(expr, ExprNode):
+            return expr
+        if id(expr) not in memo:
+            memo[id(expr)] = (expr, rewrite_node(expr))
+        return memo[id(expr)][1]
 
-    mapped = map_children(expr, rewrite_child)
-    node = mapped if changed else expr
+    def rewrite_node(expr: ExprNode) -> Expr:
+        # Children first, so a nested `sin(theta [deg])` inside another argument
+        # is converted too. IDENTITY-PRESERVING: ``map_children`` always
+        # rebuilds, and template expansion leaves structurally SHARED
+        # sub-expressions, so a subtree in which nothing changed is returned as
+        # the SAME object rather than rematerialized as a tree.
+        changed = False
 
-    if node.op not in _CIRCULAR_FUNCS or len(node.args) != 1:
-        return node
+        def rewrite_child(child: Expr) -> Expr:
+            nonlocal changed
+            out = rewrite(child)
+            if out is not child:
+                changed = True
+            return out
 
-    try:
-        typed = validator._type(node.args[0])
-    except (DimensionalMismatchError, UnparseableUnitError):
-        return node
-    if typed is None or typed.dim != _ANGLE_DIMENSIONALITY or typed.scale.is_one():
-        return node
-    scaled = ExprNode(op="*", args=[node.args[0], float(typed.scale)])
-    return replace(node, args=[scaled])
+        mapped = map_children(expr, rewrite_child)
+        node = mapped if changed else expr
+
+        if node.op not in _CIRCULAR_FUNCS or len(node.args) != 1:
+            return node
+
+        try:
+            typed = validator._type(node.args[0])
+        except (DimensionalMismatchError, UnparseableUnitError):
+            return node
+        if typed is None or typed.dim != _ANGLE_DIMENSIONALITY or typed.scale.is_one():
+            return node
+        scaled = ExprNode(op="*", args=[node.args[0], float(typed.scale)])
+        return replace(node, args=[scaled])
+
+    return rewrite(expr)
 
 
 def flattened_unit_env(variables) -> dict[str, Any]:

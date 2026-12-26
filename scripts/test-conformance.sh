@@ -1,8 +1,13 @@
 #!/bin/bash
 
 # Cross-language conformance testing script for ESM Format implementations
-# Tests Julia, TypeScript, Python, and Rust implementations against the same test fixtures
+# Tests Julia, TypeScript, Python, Rust, and Go implementations against the same test fixtures
 # Generates comparable outputs and detects divergence across languages
+#
+# A run is the harness self-tests, then each binding's stages, then the
+# comparison of what the bindings wrote. `--binding-only` runs one binding's
+# part and `--compare-only` runs the rest over outputs that already exist, so
+# the parts can run on different machines through the same code.
 
 set -e  # Exit on any error
 
@@ -79,6 +84,20 @@ CORPUS_MANIFEST="$OUTPUT_DIR/corpus_manifest.json"
 # fails the run. What is skipped is the part another job already did.
 SKIP_BINDING_SUITES="${ESM_CONFORMANCE_SKIP_BINDING_SUITES:-0}"
 
+# The five bindings. Every one is required in the default run.
+ALL_BINDINGS=(julia typescript python rust go)
+
+# `--binding-only <binding>`: that binding's stages, graded, and nothing else.
+BINDING_ONLY=""
+
+# `--compare-only <bindings>`: no producers. The harness self-tests and the
+# cross-binding gates run over outputs already in $OUTPUT_DIR. The value names
+# the bindings whose outputs must be there.
+COMPARE_ONLY=""
+
+# How many of one binding's stages may run at once (`--jobs`).
+STAGE_JOBS=1
+
 # Per-stage wall-clock, printed as a table at the end of the run. The harness
 # had no timing breakdown, so "which stage eats the budget" could only be
 # guessed at from the log's own [HH:MM:SS] prefixes (issue #224).
@@ -114,13 +133,30 @@ COMPILER_AGREEMENT_VOCABULARY="interpreter native xla mtk sympy"
 
 usage() {
     cat <<'USAGE'
-Usage: test-conformance.sh [--skip-binding-suites]
+Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
+       test-conformance.sh --binding-only <binding> [--skip-binding-suites] [--jobs <n>]
+       test-conformance.sh --compare-only <binding>[,<binding>...]
        test-conformance.sh --compiler-agreement-only <compiler>
 
   --skip-binding-suites   Do not re-run each binding's own test suite before
                           generating its conformance outputs. CI runs those
                           suites in separate jobs. Equivalent to setting
                           ESM_CONFORMANCE_SKIP_BINDING_SUITES=1.
+  --binding-only <binding>
+                          Run ONLY one binding's stages and grade them. Its
+                          outputs replace that binding's earlier ones under
+                          conformance-results/; other bindings' stay. <binding>
+                          is one of: julia, typescript, python, rust, go.
+  --compare-only <binding>[,<binding>...]
+                          Run no binding: run the harness self-tests, then
+                          compare the outputs already under conformance-results/
+                          and write the report. The bindings named MUST have
+                          outputs there; any other binding without them is
+                          reported as not run.
+  --jobs <n>              Run up to <n> of a binding's stages at once
+                          (default 1). Each stage's log is still printed whole,
+                          in a fixed order, once they have all finished; until
+                          then it is in conformance-results/stage_logs/.
   --compiler-agreement-only <compiler>
                           Run ONLY the compiler-agreement harness self-test and
                           that one compiler's producer stages; skip every other
@@ -191,6 +227,26 @@ setup_output_dirs() {
     log "Setting up output directories..."
     rm -rf "$OUTPUT_DIR"
     mkdir -p "$JULIA_OUTPUT" "$TYPESCRIPT_OUTPUT" "$PYTHON_OUTPUT" "$RUST_OUTPUT" "$GO_OUTPUT"
+    mkdir -p "$OUTPUT_DIR/comparison" "$OUTPUT_DIR/reports"
+}
+
+# Remove what an earlier run left for one binding, and the comparison made from
+# it, so a stage that writes nothing cannot be graded on old output. The other
+# bindings' outputs stay for a later `--compare-only`.
+clear_binding_outputs() {
+    local binding="$1"
+    log "Clearing earlier $binding outputs..."
+    rm -rf "${OUTPUT_DIR:?}/$binding" "$OUTPUT_DIR/stage_logs/$binding" \
+        "$OUTPUT_DIR"/*/"${binding}"_* \
+        "$OUTPUT_DIR"/inline_tests/raw_"${binding}"_* \
+        "$OUTPUT_DIR"/inline_tests/*_"${binding}"_*_report.json
+    clear_comparison
+    mkdir -p "$OUTPUT_DIR/$binding"
+}
+
+clear_comparison() {
+    rm -rf "${OUTPUT_DIR:?}/comparison" "$OUTPUT_DIR/reports" \
+        "$OUTPUT_DIR/property_corpus_report.json"
     mkdir -p "$OUTPUT_DIR/comparison" "$OUTPUT_DIR/reports"
 }
 
@@ -396,18 +452,28 @@ run_rust_tests() {
     fi
 }
 
+# The bindings the cross-binding gates look at, and the ones of those that must
+# have outputs. `main` narrows them for `--binding-only` and `--compare-only`.
+COMPARED_BINDINGS=("${ALL_BINDINGS[@]}")
+REQUIRED_BINDINGS=("${ALL_BINDINGS[@]}")
+
 # Compare outputs between languages and detect divergence.
 #
-# ALL FIVE bindings are compared (Go was missing entirely — audit F9), and the
-# comparator now asserts each fixture against its DECLARED outcome and its pinned
-# error codes/paths, not merely against the other bindings. Any divergence exits
-# non-zero: there is no longer a threshold band that passes at 70% (audit C2).
+# The comparator asserts each fixture against its DECLARED outcome and its pinned
+# error codes/paths, not merely against the other bindings, so with one binding
+# it still grades that binding. Any divergence exits non-zero.
 compare_outputs() {
     log "Comparing cross-language outputs..."
 
+    local -a optional=()
+    if [ -n "$BINDING_ONLY" ]; then
+        optional=(--optional-languages)
+    fi
     python3 "$SCRIPT_DIR/compare-conformance-outputs.py" \
+        "${optional[@]}" \
         --output-dir "$OUTPUT_DIR" \
-        --languages julia typescript python rust go \
+        --languages "${COMPARED_BINDINGS[@]}" \
+        --required-languages "${REQUIRED_BINDINGS[@]}" \
         --manifest "$CORPUS_MANIFEST" \
         --comparison-output "$OUTPUT_DIR/comparison/analysis.json"
 
@@ -432,11 +498,6 @@ generate_report() {
     return 1
 }
 
-# Run the property-corpus cross-binding round-trip check (gt-3fbf). Each
-# binding reads the shared hypothesis-generated corpus, parses and
-# re-serializes each expression, and the runner diffs the outputs. Writes
-# a per-fixture divergence report alongside the per-language conformance
-# outputs so reviewers can see which expression shapes cause divergence.
 # Sanity-check the cross-binding determinism harness: the committed goldens
 # (tests/conformance/determinism/manifest.json) are coherent, the rank base-pin
 # round-trips, and the negative controls hold. The formal workflow checks the
@@ -1251,7 +1312,7 @@ _launch_inline_tests_adapter() {
 # in `raw_<binding>_<compiler>`, because every other compiler's right-hand side
 # is compared with the same binding's interpreter output (CONFORMANCE_SPEC
 # §5.45.6), so the interpreter stage of a binding runs first. The Julia adapter
-# has already written its outputs in one launch.
+# has already written its outputs (`launch_inline_tests_julia`).
 _run_inline_tests_stage() {
     local binding="$1" compiler="$2"
     local adapter dir tier manifest report rc=0 note raw_dir
@@ -1302,15 +1363,29 @@ _run_inline_tests_stage() {
 # `interpreter` is the reference evaluator and is complete over the evaluable
 # core, so a refusal from it is a defect rather than coverage — which is why
 # every tier of this family names it as well as the strict `native` default.
+#
+# The Julia adapter takes every tier in one launch, and both compilers too, so
+# the second compiler reuses the methods the first one compiled. That is the
+# least total work. With more than one job, `run_binding_stages` launches it once
+# per compiler instead, which is more total work but finishes sooner.
 run_inline_tests_conformance_julia() {
+    launch_inline_tests_julia interpreter native || return 1
+    grade_inline_tests_julia
+}
+
+# Launch the Julia adapter once, for every tier under each compiler named.
+launch_inline_tests_julia() {
     if ! check_language_availability julia "$JULIA_DIR"; then
         error "Julia's toolchain is missing — the inline-test gate requires it"
         return 1
     fi
-    local log_path compiler tier manifest raw_dir rc=0
+    local log_path compiler tier manifest raw_dir
     local -a batch_args=() compiler_args=()
     log_path="$OUTPUT_DIR/inline_tests/julia_adapter.log"
-    for compiler in interpreter native; do
+    if [ $# -eq 1 ]; then
+        log_path="$OUTPUT_DIR/inline_tests/julia_$1_adapter.log"
+    fi
+    for compiler in "$@"; do
         compiler_args=(--compiler "$compiler")
         raw_dir="$OUTPUT_DIR/inline_tests/raw_julia_$compiler"
         rm -rf "$raw_dir" && mkdir -p "$raw_dir" || return 1
@@ -1328,11 +1403,15 @@ run_inline_tests_conformance_julia() {
         fi
     done
 
-    # Grade both batches even when an adapter failure left only some reports.
     if [ "${#batch_args[@]}" -gt 0 ]; then
-        log "Running the Julia inline-test adapter for both baseline compilers..."
+        log "Running the Julia inline-test adapter ($*)..."
         _launch_inline_tests_adapter julia "$log_path" "${batch_args[@]}"
     fi
+}
+
+# Grade both compilers even when an adapter failure left only some reports.
+grade_inline_tests_julia() {
+    local rc=0
     _run_inline_tests_stage julia interpreter || rc=1
     _run_inline_tests_stage julia native || rc=1
     return "$rc"
@@ -1470,12 +1549,34 @@ run_compiler_agreement_only() {
     done <<< "$ledger"
 }
 
-run_property_corpus() {
-    log "Running property-corpus round-trip across bindings..."
-    local corpus="$PROJECT_ROOT/tests/property_corpus/expressions"
-    if [ ! -d "$corpus" ] || [ -z "$(ls "$corpus"/expr_*.json 2>/dev/null)" ]; then
-        warning "Property corpus empty or missing at $corpus — regenerating"
-        python3 "$SCRIPT_DIR/generate-property-corpus.py" --count 50 --out "$corpus"
+# The property-corpus round trip (gt-3fbf). Each binding reads the shared
+# hypothesis-generated corpus, parses and re-serializes each expression, and
+# saves the result beside its other outputs. `compare_property_corpus` diffs
+# those files and writes a per-fixture divergence report, so reviewers can see
+# which expression shapes cause divergence.
+PROPERTY_CORPUS="$PROJECT_ROOT/tests/property_corpus/expressions"
+
+ensure_property_corpus() {
+    if [ ! -d "$PROPERTY_CORPUS" ] || [ -z "$(ls "$PROPERTY_CORPUS"/expr_*.json 2>/dev/null)" ]; then
+        warning "Property corpus empty or missing at $PROPERTY_CORPUS — regenerating"
+        python3 "$SCRIPT_DIR/generate-property-corpus.py" --count 50 --out "$PROPERTY_CORPUS"
+    fi
+}
+
+run_property_corpus_producer() {
+    log "Running the property-corpus round trip ($1)..."
+    python3 "$SCRIPT_DIR/run-property-corpus-conformance.py" \
+        --corpus "$PROPERTY_CORPUS" \
+        --bindings "$1" \
+        --save-outputs "$OUTPUT_DIR"
+}
+
+compare_property_corpus() {
+    log "Comparing property-corpus round trips..."
+    # Naming no binding selects all five and any saved optional participant.
+    local -a only=()
+    if [ -n "$BINDING_ONLY" ]; then
+        only=(--bindings "$BINDING_ONLY")
     fi
 
     # THE gate: bindings that re-serialize the same expression differently do not
@@ -1500,11 +1601,13 @@ run_property_corpus() {
     # exception tests that normalization itself: its canonical form is authored
     # in tests/property_corpus/expected/ under the same name, and is its oracle.
     python3 "$SCRIPT_DIR/run-property-corpus-conformance.py" \
-        --corpus "$corpus" \
+        --corpus "$PROPERTY_CORPUS" \
+        --saved-outputs "$OUTPUT_DIR" \
+        "${only[@]}" \
+        --required-bindings "${REQUIRED_BINDINGS[@]}" \
         --output "$OUTPUT_DIR/property_corpus_report.json" \
         --fail-on-divergence \
-        --fail-on-source-mismatch \
-        --require-all-bindings
+        --fail-on-source-mismatch
 }
 
 # Main execution
@@ -1556,6 +1659,142 @@ run_stage() {
     fi
 }
 
+# Stages that may run at once. `queue_stage` takes what `run_stage` takes. With
+# one job it runs the stage on the spot. With more it starts the stage in the
+# background once a job is free, with the output in a file, and
+# `finish_queued_stages` waits for all of them, then prints each log whole and
+# collects each verdict, in the order they were queued. A stage that reads
+# another stage's output is run after `finish_queued_stages`, not queued.
+declare -a QUEUED_STAGES=()
+STAGE_LOG_DIR=""
+
+queue_stage() {
+    local name="$1" base
+    if [ "$STAGE_JOBS" -eq 1 ]; then
+        run_stage "$@"
+        cd "$PROJECT_ROOT"
+        return 0
+    fi
+    while [ "$(jobs -rp | wc -l)" -ge "$STAGE_JOBS" ]; do
+        wait -n || true
+    done
+    base="$STAGE_LOG_DIR/${#QUEUED_STAGES[@]}"
+    QUEUED_STAGES+=("$name")
+    log "Starting: $name"
+    # The subshell has its own copy of the timing and failure lists, so it
+    # writes what this stage added to them to a file for the parent to read.
+    (
+        STAGE_TIMINGS=()
+        FAILED_STAGES=()
+        run_stage "$@"
+        {
+            for line in "${STAGE_TIMINGS[@]}"; do printf 'timing\t%s\n' "$line"; done
+            for line in "${FAILED_STAGES[@]}"; do printf 'failed\t%s\n' "$line"; done
+        } > "$base.verdict"
+    ) > "$base.log" 2>&1 &
+}
+
+finish_queued_stages() {
+    local i base kind value
+    wait
+    for i in "${!QUEUED_STAGES[@]}"; do
+        base="$STAGE_LOG_DIR/$i"
+        echo
+        cat "$base.log"
+        if [ ! -s "$base.verdict" ]; then
+            error "${QUEUED_STAGES[$i]} ended without a verdict"
+            FAILED_STAGES+=("${QUEUED_STAGES[$i]}")
+            continue
+        fi
+        while IFS=$'\t' read -r kind value; do
+            case "$kind" in
+                timing) STAGE_TIMINGS+=("$value") ;;
+                failed) FAILED_STAGES+=("$value") ;;
+            esac
+        done < "$base.verdict"
+    done
+    QUEUED_STAGES=()
+}
+
+# Bring the environments the Julia adapters activate up to date. Each adapter
+# does this for itself, but two that start together on a fresh checkout would
+# write the same Manifest.toml at the same time.
+prepare_julia_adapter_envs() {
+    check_language_availability julia "$JULIA_DIR" || return 1
+    log "Preparing the Julia adapter environments..."
+    julia --startup-file=no -e '
+        include(joinpath(ARGS[1], "adapter_support.jl"))
+        foreach(activate_adapter_env, unique(abspath.(ARGS[2:end])))' \
+        "$JULIA_DIR/scripts" "$JULIA_DIR/scripts/compiler_agreement_env" \
+        "${ESM_JULIA_CONFORMANCE_ENV:-$JULIA_DIR/scripts/pde_sim_adapter}"
+}
+
+# Every stage of one binding. TypeScript and Go have only the two corpora:
+# neither has an evaluator, so the numerical tiers do not name them.
+run_binding_stages() {
+    local binding="$1"
+    if [ "$STAGE_JOBS" -gt 1 ]; then
+        STAGE_LOG_DIR="$OUTPUT_DIR/stage_logs/$binding"
+        mkdir -p "$STAGE_LOG_DIR"
+        if [ "$binding" = julia ]; then
+            run_stage "adapter environments (julia)" prepare_julia_adapter_envs
+            # The longest two, so they start first.
+            queue_stage "inline-test interpreter adapter (julia)" launch_inline_tests_julia interpreter
+            queue_stage "inline-test native adapter (julia)" launch_inline_tests_julia native
+        fi
+    fi
+
+    queue_stage "binding:$binding" "run_${binding}_tests"
+    queue_stage "property-corpus producer ($binding)" run_property_corpus_producer "$binding"
+    case "$binding" in
+        typescript|go)
+            finish_queued_stages
+            return 0
+            ;;
+    esac
+
+    queue_stage "determinism producer ($binding)" "run_determinism_conformance_$binding"
+    queue_stage "cadence producer ($binding)" "run_cadence_conformance_$binding"
+    queue_stage "PDE-simulation producer ($binding)" "run_pde_simulation_conformance_$binding"
+    queue_stage "full-pipeline PDE producer ($binding)" "run_pde_pipeline_conformance_$binding"
+    queue_stage "compiled-RHS interpreter producer ($binding)" "run_compiled_rhs_conformance_interpreter_$binding"
+    if [ "$binding" != python ]; then
+        queue_stage "compiled-RHS compiled producer ($binding)" "run_compiled_rhs_conformance_compiled_$binding"
+    fi
+    # No `mtk` and no `xla` stage here on purpose — each is gated just as often,
+    # in its own workflow, via `--compiler-agreement-only`. See the tier header.
+    queue_stage "compiler-agreement interpreter producer ($binding)" "run_compiler_agreement_interpreter_$binding"
+    queue_stage "compiler-agreement native producer ($binding)" "run_compiler_agreement_native_$binding"
+
+    # The native inline-test grading reads the interpreter's output.
+    if [ "$binding" != julia ]; then
+        queue_stage "inline-test interpreter producer ($binding)" "run_inline_tests_interpreter_$binding"
+        finish_queued_stages
+        run_stage "inline-test native producer ($binding)" "run_inline_tests_native_$binding"
+    elif [ "$STAGE_JOBS" -gt 1 ]; then
+        finish_queued_stages
+        run_stage "inline-test interpreter and native producers (julia)" grade_inline_tests_julia
+    else
+        run_stage "inline-test interpreter and native producers (julia)" run_inline_tests_conformance_julia
+    fi
+}
+
+# The checks that run no binding: each harness against its own goldens and
+# negative controls, and the schema's field classification.
+run_harness_checks() {
+    run_stage "metaparameter-substitution field classification" \
+        check_metaparameter_substitution_fields
+    run_stage "determinism self-test" run_determinism_conformance_self_test
+    run_stage "geometry self-test" run_geometry_conformance_self_test
+    run_stage "cadence self-test" run_cadence_conformance_self_test
+    run_stage "PDE-simulation self-test" run_pde_simulation_conformance_self_test
+    run_stage "full-pipeline PDE self-test" run_pde_pipeline_conformance_self_test
+    run_stage "compiled-RHS self-test" run_compiled_rhs_conformance_self_test
+    run_stage "compiler-agreement self-test" run_compiler_agreement_conformance_self_test
+    run_stage "native-coverage self-test" run_native_coverage_self_test
+    run_stage "inline-test self-test" run_inline_tests_conformance_self_test
+}
+
 # Print every stage's wall-clock, slowest first. Without this the only way to
 # learn where a 45-minute run went was to diff the log's timestamp prefixes by
 # hand — and when the run is killed at the wall there is no summary at all
@@ -1590,7 +1829,20 @@ finish_run() {
     exit 1
 }
 
+# A name outside the five is a broken invocation, not a binding that did not run.
+require_binding_name() {
+    local name
+    for name in "${ALL_BINDINGS[@]}"; do
+        if [ "$2" = "$name" ]; then
+            return 0
+        fi
+    done
+    error "$1: '$2' is not a binding. Expected one of: ${ALL_BINDINGS[*]}"
+    exit 2
+}
+
 main() {
+    local binding
     while [ $# -gt 0 ]; do
         case "$1" in
             --skip-binding-suites) SKIP_BINDING_SUITES=1 ;;
@@ -1609,11 +1861,43 @@ main() {
                         ;;
                 esac
                 ;;
+            --binding-only)
+                shift
+                BINDING_ONLY="${1:-}"
+                require_binding_name --binding-only "$BINDING_ONLY"
+                ;;
+            --compare-only)
+                shift
+                COMPARE_ONLY="${1:-}"
+                IFS=',' read -r -a REQUIRED_BINDINGS <<< "$COMPARE_ONLY"
+                if [ ${#REQUIRED_BINDINGS[@]} -eq 0 ]; then
+                    require_binding_name --compare-only ""
+                fi
+                for binding in "${REQUIRED_BINDINGS[@]}"; do
+                    require_binding_name --compare-only "$binding"
+                done
+                ;;
+            --jobs)
+                shift
+                STAGE_JOBS="${1:-}"
+                if ! [[ "$STAGE_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+                    error "--jobs needs a positive integer, not '$STAGE_JOBS'"
+                    exit 2
+                fi
+                ;;
             -h|--help) usage; exit 0 ;;
             *) error "Unknown option: $1"; usage >&2; exit 2 ;;
         esac
-        shift
+        [ $# -eq 0 ] || shift
     done
+    local mode modes=0
+    for mode in "$BINDING_ONLY" "$COMPARE_ONLY" "$COMPILER_AGREEMENT_ONLY"; do
+        [ -z "$mode" ] || modes=$((modes + 1))
+    done
+    if [ "$modes" -gt 1 ]; then
+        error "Give at most one of --binding-only, --compare-only and --compiler-agreement-only"
+        exit 2
+    fi
 
     # The single-compiler gate is the WHOLE run when it is asked for: the
     # compiler-agreement self-test and that compiler's producer stages, and
@@ -1628,7 +1912,9 @@ main() {
 
     log "Starting cross-language conformance testing..."
     log "Project root: $PROJECT_ROOT"
-    if [ "$SKIP_BINDING_SUITES" = "1" ]; then
+    if [ -n "$COMPARE_ONLY" ]; then
+        log "No binding runs. Outputs required from: ${REQUIRED_BINDINGS[*]}"
+    elif [ "$SKIP_BINDING_SUITES" = "1" ]; then
         log "Per-binding test suites: SKIPPED. Producers still run."
     else
         log "Per-binding test suites: enabled"
@@ -1643,105 +1929,54 @@ main() {
         INLINE_TESTS_TIERS+=("$tier")
     done <<< "$inline_test_tiers"
 
-    setup_output_dirs
+    local what="Cross-language conformance testing"
+    local -a run_bindings=("${ALL_BINDINGS[@]}")
+    if [ -n "$BINDING_ONLY" ]; then
+        what="Conformance of the $BINDING_ONLY binding"
+        run_bindings=("$BINDING_ONLY")
+        COMPARED_BINDINGS=("$BINDING_ONLY")
+        REQUIRED_BINDINGS=("$BINDING_ONLY")
+        clear_binding_outputs "$BINDING_ONLY"
+    elif [ -n "$COMPARE_ONLY" ]; then
+        what="Cross-language comparison"
+        run_bindings=()
+        clear_comparison
+    else
+        setup_output_dirs
+    fi
 
     # Nothing can be tested without the corpus manifest, so this one IS fatal.
     if ! build_corpus_manifest; then
         error "Corpus manifest could not be built — nothing to test"
         exit 1
     fi
+    ensure_property_corpus
 
-    run_stage "metaparameter-substitution field classification" \
-        check_metaparameter_substitution_fields
+    if [ -z "$BINDING_ONLY" ]; then
+        run_harness_checks
+    fi
 
-    declare -a successful_languages=()
-    declare -a failed_languages=()
-
-    for lang in julia typescript python rust go; do
-        local lang_start lang_secs
-        lang_start=$(date +%s)
-        if "run_${lang}_tests"; then
-            lang_secs=$(( $(date +%s) - lang_start ))
-            record_timing "binding:$lang (suite+producer)" "$lang_secs"
-            success "binding:$lang complete (${lang_secs}s)"
-            successful_languages+=("$lang")
-        else
-            lang_secs=$(( $(date +%s) - lang_start ))
-            record_timing "binding:$lang (suite+producer, FAILED)" "$lang_secs"
-            error "binding:$lang FAILED (${lang_secs}s)"
-            failed_languages+=("$lang")
-            FAILED_STAGES+=("binding:$lang")
-        fi
-        cd "$PROJECT_ROOT"
+    for binding in "${run_bindings[@]}"; do
+        run_binding_stages "$binding"
     done
 
-    log "Test execution summary:"
-    if [ ${#successful_languages[@]} -gt 0 ]; then
-        success "Successful languages: ${successful_languages[*]}"
-    fi
-    if [ ${#failed_languages[@]} -gt 0 ]; then
-        error "Failed languages: ${failed_languages[*]}"
+    if [ -z "$BINDING_ONLY$COMPARE_ONLY" ] && {
+        [ -n "${EARTHSCI_PROPERTY_CORPUS_ADAPTER_LEAN:-}" ] ||
+            command -v earthsci-property-corpus-adapter-lean >/dev/null
+    }; then
+        run_stage "property-corpus producer (lean)" run_property_corpus_producer lean
     fi
 
-    # The cross-language gates run even when a binding failed: a binding whose
-    # test suite is red may still have produced results.json, and the comparator
-    # reports a MISSING results.json as a coverage failure. Either way the run
-    # already exits non-zero — running the rest just makes the report complete.
-    log "Running cross-language gates..."
-
+    # The comparison runs even when a binding failed: a binding whose test suite
+    # is red may still have written its outputs, and one that wrote none is
+    # reported as a coverage failure.
     run_stage "cross-language comparison" compare_outputs
-    run_stage "conformance report" generate_report
-    run_stage "property-corpus round-trip" run_property_corpus
+    if [ -z "$BINDING_ONLY" ]; then
+        run_stage "conformance report" generate_report
+    fi
+    run_stage "property-corpus round-trip" compare_property_corpus
 
-    run_stage "determinism self-test" run_determinism_conformance_self_test
-    run_stage "determinism producer (julia)" run_determinism_conformance_julia
-    run_stage "determinism producer (rust)" run_determinism_conformance_rust
-    run_stage "determinism producer (python)" run_determinism_conformance_python
-
-    run_stage "geometry self-test" run_geometry_conformance_self_test
-
-    run_stage "cadence self-test" run_cadence_conformance_self_test
-    run_stage "cadence producer (julia)" run_cadence_conformance_julia
-    run_stage "cadence producer (rust)" run_cadence_conformance_rust
-    run_stage "cadence producer (python)" run_cadence_conformance_python
-
-    run_stage "PDE-simulation self-test" run_pde_simulation_conformance_self_test
-    run_stage "PDE-simulation producer (julia)" run_pde_simulation_conformance_julia
-    run_stage "PDE-simulation producer (rust)" run_pde_simulation_conformance_rust
-    run_stage "PDE-simulation producer (python)" run_pde_simulation_conformance_python
-
-    run_stage "full-pipeline PDE self-test" run_pde_pipeline_conformance_self_test
-    run_stage "full-pipeline PDE producer (julia)" run_pde_pipeline_conformance_julia
-    run_stage "full-pipeline PDE producer (rust)" run_pde_pipeline_conformance_rust
-    run_stage "full-pipeline PDE producer (python)" run_pde_pipeline_conformance_python
-
-    run_stage "compiled-RHS self-test" run_compiled_rhs_conformance_self_test
-    run_stage "compiled-RHS interpreter producer (julia)" run_compiled_rhs_conformance_interpreter_julia
-    run_stage "compiled-RHS interpreter producer (rust)" run_compiled_rhs_conformance_interpreter_rust
-    run_stage "compiled-RHS interpreter producer (python)" run_compiled_rhs_conformance_interpreter_python
-    run_stage "compiled-RHS compiled producer (julia)" run_compiled_rhs_conformance_compiled_julia
-    run_stage "compiled-RHS compiled producer (rust)" run_compiled_rhs_conformance_compiled_rust
-
-    run_stage "compiler-agreement self-test" run_compiler_agreement_conformance_self_test
-    run_stage "compiler-agreement interpreter producer (julia)" run_compiler_agreement_interpreter_julia
-    run_stage "compiler-agreement interpreter producer (rust)" run_compiler_agreement_interpreter_rust
-    run_stage "compiler-agreement interpreter producer (python)" run_compiler_agreement_interpreter_python
-    run_stage "compiler-agreement native producer (julia)" run_compiler_agreement_native_julia
-    run_stage "compiler-agreement native producer (rust)" run_compiler_agreement_native_rust
-    run_stage "compiler-agreement native producer (python)" run_compiler_agreement_native_python
-    # No `mtk` and no `xla` stage here on purpose — each is gated just as often,
-    # in its own workflow, via `--compiler-agreement-only`. See the tier header.
-
-    run_stage "native-coverage self-test" run_native_coverage_self_test
-
-    run_stage "inline-test self-test" run_inline_tests_conformance_self_test
-    run_stage "inline-test interpreter and native producers (julia)" run_inline_tests_conformance_julia
-    run_stage "inline-test interpreter producer (rust)" run_inline_tests_interpreter_rust
-    run_stage "inline-test interpreter producer (python)" run_inline_tests_interpreter_python
-    run_stage "inline-test native producer (rust)" run_inline_tests_native_rust
-    run_stage "inline-test native producer (python)" run_inline_tests_native_python
-
-    finish_run "Cross-language conformance testing"
+    finish_run "$what"
 }
 
 # Check if script is being run directly

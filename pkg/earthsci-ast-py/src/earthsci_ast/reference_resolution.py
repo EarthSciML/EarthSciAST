@@ -288,16 +288,32 @@ class _DocNode:
     model: str
 
 
-def _walk_id_bearing_nodes(value, path: str, out: list[tuple[dict, str]]) -> None:
-    """Collect ``(node, path)`` for every operator node under ``value``."""
-    if isinstance(value, dict):
-        if _is_node(value):
-            out.append((value, path))
-        for k, v in value.items():
-            _walk_id_bearing_nodes(v, f"{path}/{pointer_token(k)}", out)
-    elif isinstance(value, list):
-        for i, v in enumerate(value):
-            _walk_id_bearing_nodes(v, f"{path}/{i}", out)
+def _addressable_nodes(value, path: str) -> list[tuple[dict, str]]:
+    """``(node, path)`` for every operator node under ``value`` that a reference
+    can address, at every place it occurs: a ``faq``, and any node with an
+    ``id``."""
+    out: list[tuple[dict, str]] = []
+    # The containers with no such node under them: one that occurs again has
+    # none there either.
+    barren: set[int] = set()
+
+    def visit(value, path: str) -> None:
+        if not isinstance(value, (dict, list)) or id(value) in barren:
+            return
+        before = len(out)
+        if isinstance(value, dict):
+            if _is_node(value) and ("id" in value or value["op"] in AGGREGATE_OPS):
+                out.append((value, path))
+            for k, v in value.items():
+                visit(v, f"{path}/{pointer_token(k)}")
+        else:
+            for i, v in enumerate(value):
+                visit(v, f"{path}/{i}")
+        if len(out) == before:
+            barren.add(id(value))
+
+    visit(value, path)
+    return out
 
 
 def _document_id_nodes(document: dict):
@@ -313,9 +329,7 @@ def _document_id_nodes(document: dict):
         if not isinstance(model, dict):
             return
         for root in _WALK_ROOTS:
-            found: list[tuple[dict, str]] = []
-            _walk_id_bearing_nodes(model.get(root), root, found)
-            for node, path in found:
+            for node, path in _addressable_nodes(model.get(root), root):
                 nid = node.get("id")
                 if isinstance(nid, str) and nid:
                     yield nid, f"{prefix}/{path}", node, model_name
@@ -569,9 +583,7 @@ def _build_reference_graph(
         declared = component.get("variables")
         variables: dict = declared if isinstance(declared, dict) else {}
         for root_key in _WALK_ROOTS:
-            found: list[tuple[dict, str]] = []
-            _walk_id_bearing_nodes(component.get(root_key), f"{prefix}{root_key}", found)
-            for node, path in found:
+            for node, path in _addressable_nodes(component.get(root_key), f"{prefix}{root_key}"):
                 key = register_node(node, path)
                 if key is not None:
                     pending.append((node, variables, key, path))

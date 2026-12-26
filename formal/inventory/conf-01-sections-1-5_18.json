@@ -29,6 +29,14 @@
       "note": "substitute is total on operator nodes with empty or missing args and returns a structurally equal node."
     },
     {
+      "id": "conf.4.5.compare-only-named-bindings-have-outputs",
+      "section": "4.5",
+      "quote": "The bindings it names MUST have outputs",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Harness rule for `test-conformance.sh --compare-only`: a binding named on the command line without outputs fails the run."
+    },
+    {
       "id": "conf.5.5.pure-function-of-total-order",
       "section": "5.5",
       "quote": "Every emitted set, key, and dense ID MUST be a **pure function of a defined total order over tuples**.",
