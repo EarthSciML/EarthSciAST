@@ -330,9 +330,8 @@ def _scatter(
     builder = lowering.builder
     guard = scope.guard
     if guard is not None and builder.shape_of(guard):
-        guard = builder.add(
-            Gather(builder.broadcast(guard, scope.box), tuple(at), ("inside",) * len(at), box)
-        )
+        inside: tuple[Outside, ...] = tuple("inside" for _ in at)
+        guard = builder.add(Gather(builder.broadcast(guard, scope.box), tuple(at), inside, box))
     inner = replace(scope, box=box, symbols=symbols, guard=guard)
     if relation.remaining is not None:
         admitted = lowering.truth(lowering.expression(relation.remaining, inner), inner)
