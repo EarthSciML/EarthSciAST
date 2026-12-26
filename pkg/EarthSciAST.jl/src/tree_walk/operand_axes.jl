@@ -153,7 +153,7 @@ end
 function _joined_axes(w::_AxisScope, operands, at::OpExpr)
     all_axes = collect(Union{Nothing, Vector{_Axis}}, operands)
     any(isnothing, all_axes) && return nothing
-    arrays = Vector{_Axis}[a for a in all_axes if !isempty(a)]
+    arrays = Vector{_Axis}[a for a in all_axes if !isempty(a)]::Vector{Vector{_Axis}}
     isempty(arrays) && return _Axis[]
     named = _Axis[]
     for a in arrays, x in a
