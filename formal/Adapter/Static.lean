@@ -195,21 +195,37 @@ apply every definition of its file (§9.7.3); the component itself may apply onl
 the names each import admits, and naming another one is refused. -/
 private def importedScope (dir : System.FilePath) (component : Json) :
     ExceptT String IO ImportedScope := do
-  let mut bodies := []
-  let mut scope := []
-  let mut admitted := (← liftExcept (Templates.definitionEntries component)).map Prod.fst
+  let locals ← liftExcept (Templates.definitionEntries component)
+  let mut admitted := locals.map Prod.fst
+  let mut imported : List (String × Json) := []
   for (library, only) in ← Templates.importedLibraries dir component do
     for field in ["operator_imports", "expression_template_imports"] do
       if (library.getObjVal? field).isOk then
         liftExcept (unsupported "an imported library that imports another")
-    let definitions ← liftExcept (templateScope library)
-    scope := definitions ++ scope
-    bodies := templateBodies library ++ bodies
-    admitted := (definitions.map Prod.fst).filter (fun name => only.all (·.contains name)) ++ admitted
+    let entries ← liftExcept (Templates.definitionEntries library)
+    let selected := only.getD (entries.map Prod.fst)
+    admitted := selected ++ admitted
+    -- Carry private helpers for expansion, without admitting them at call sites.
+    let mut pending := selected
+    let mut kept : List String := []
+    repeat
+      let name :: rest := pending | break
+      pending := rest
+      if kept.contains name then continue
+      let some entry := entries.lookup name | throw s!"operator_import_unknown_name: {name}"
+      kept := name :: kept
+      pending := appliedNames (entry.getObjValD "body") ++ pending
+    for (name, entry) in entries do
+      unless kept.contains name do continue
+      if let some prior := imported.lookup name <|> locals.lookup name then
+        unless prior == entry do throw s!"operator_import_name_conflict: {name}"
+      else
+        imported := (name, entry) :: imported
   for name in appliedNames (component.getObjValD "equations") do
     unless admitted.contains name do
       liftExcept (unsupported s!"operator {name} is not defined or imported")
-  return (scope, bodies)
+  let library := Json.mkObj [("operators", Json.mkObj imported)]
+  return (← liftExcept (templateScope library), templateBodies library)
 
 /-- A definition as authored, with its template references expanded (§9.6.4). -/
 private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (expression : Json) :
@@ -647,7 +663,21 @@ private def reduceField (name op : String) (field : Val Float) : Except String F
 
 /-- The values already computed for a request list, by variable, time and
 overrides: the assertions on one array share its evaluation. -/
-private abbrev ValueCache := List ((String × UInt64 × String) × Val Float)
+private structure CachedValue where
+  value : Val Float
+  indexed : Option (List Nat × Array (Val Float))
+
+private abbrev ValueCache := List ((String × UInt64 × String) × CachedValue)
+
+private def CachedValue.cell (cached : CachedValue) (indices : List Int) :
+    Except EvalError (Val Float) := do
+  if indices.isEmpty then return cached.value
+  if let some (dims, cells) := cached.indexed then
+    if indices.length == dims.length then
+      let offset ← indexOffset 0 dims indices
+      let some cell := cells[offset]? | throw (.typeError "index: inconsistent array extents")
+      return cell
+  indexCell cached.value indices
 
 private def evalRequest (model : Model) (tests : Array Json) (request : Json) :
     StateT ValueCache (Except String) Json := do
@@ -674,16 +704,18 @@ private def evalRequest (model : Model) (tests : Array Json) (request : Json) :
     | none => pure elements
   let overrides := test.getObjValD "parameter_overrides"
   let key := (name, atTime.toBits, overrides.compress)
-  let value ← match (← get).lookup key with
+  let cached ← match (← get).lookup key with
     | some value => pure value
     | none =>
       let value ← model.value name atTime overrides
-      modify ((key, value) :: ·)
-      pure value
+      let indexed := value.arrayData.map fun (dims, cells) => (dims, cells.toArray)
+      let cached : CachedValue := ⟨value, indexed⟩
+      modify ((key, cached) :: ·)
+      pure cached
   let result ← match reduce with
-    | some op => reduceField name op value
+    | some op => reduceField name op cached.value
     | none =>
-      let cell ← if indices.isEmpty then pure value else evalResult (indexCell value indices)
+      let cell ← evalResult (cached.cell indices)
       scalar name cell
   return .str (toString result.toBits)
 

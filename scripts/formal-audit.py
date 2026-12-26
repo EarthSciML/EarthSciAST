@@ -43,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -589,13 +590,16 @@ def check_fixtures(args):
         "EARTHSCI_INLINE_TESTS_ADAPTER_LEAN": f"{sys.executable} {SCRIPTS / 'run-lean-inline-tests.py'}",
     }
 
-    def recompute(command):
+    def recompute(tier):
+        command = OWNED_TIERS[tier]
+        if command[0] == INLINE_RUNNER:
+            command = (*command, "--output", Path(directory) / f"{tier}.json")
         return subprocess.run(
             [sys.executable, *map(str, command)], capture_output=True, text=True, env=env, cwd=ROOT
         )
 
-    with ThreadPoolExecutor() as pool:
-        for tier, proc in zip(OWNED_TIERS, pool.map(recompute, OWNED_TIERS.values()), strict=True):
+    with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor() as pool:
+        for tier, proc in zip(OWNED_TIERS, pool.map(recompute, OWNED_TIERS), strict=True):
             out = (proc.stdout + proc.stderr).strip()
             if proc.returncode:
                 report.error(f"{tier}: the committed outputs are not what esm-lean gives:\n{out}")

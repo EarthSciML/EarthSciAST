@@ -2152,7 +2152,7 @@ def self_test(manifest_path: Path) -> int:
     _golden_controls(check, fx, authored, golden, good, rtol, atol)
     _declared_case_controls(check, fx, authored[0], rtol, atol)
     _availability_controls(check, manifest, fx, golden, authored, good, rtol, atol)
-    _optional_participant_controls(check, manifest, fx, golden, authored, rtol, atol)
+    _optional_participant_controls(check, manifest_path, manifest, fx, golden, authored, rtol, atol)
     _output_identity_controls(check)
     for binding in dict.fromkeys(b for gated in PROPERTIES.values() for b in gated):
         _property_controls(check, fx, authored, binding)
@@ -2763,6 +2763,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
 
 def _optional_participant_controls(
     check: Any,
+    manifest_path: Path,
     manifest: dict,
     fx: dict,
     golden: dict,
@@ -2856,22 +2857,28 @@ def _optional_participant_controls(
     import io
 
     for owner, other in (("julia", "lean"), ("lean", "julia")):
-        variant = copy.deepcopy(manifest)
-        for f in variant["fixtures"]:
-            f["reference_binding"] = owner
+        # Fixtures without goldens can have owner-specific refusal ledgers.
+        fixtures = [
+            {**f, "path": str(fixture_path(manifest_path, f)), "reference_binding": owner}
+            for f in manifest["fixtures"]
+            if has_golden(f)
+        ]
+        variant = {**manifest, "fixtures": fixtures}
         with tempfile.TemporaryDirectory(prefix="inline-tests-mint-") as d:
             mp = Path(d) / "manifest.json"
             mp.write_text(json.dumps(variant))
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
                 rc = write_golden_mode(
                     argparse.Namespace(
                         write_golden=True, manifest=mp, bindings=other, compiler=REFERENCE_COMPILER
                     )
                 )
         check(
-            rc == 2,
+            rc == 2
+            and f"these goldens are minted from the {owner} {REFERENCE_COMPILER}"
+            in stderr.getvalue(),
             f"control/mint/{other}-refused-where-{owner}-owns",
-            f"--write-golden from {other} exited {rc}",
+            f"--write-golden from {other} exited {rc}: {stderr.getvalue()}",
         )
     lean_owned = {**fx, "reference_binding": "lean", "lean_assertion_exclusions": {}}
     moved = _stub_entry(authored, golden)
