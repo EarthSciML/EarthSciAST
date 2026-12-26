@@ -131,6 +131,8 @@ mod faq_equality_scatter_conformance;
 mod faq_simulate;
 #[path = "field_ic_unlowered_operator.rs"]
 mod field_ic_unlowered_operator;
+#[path = "fixed_parameters.rs"]
+mod fixed_parameters;
 #[path = "flatten.rs"]
 mod flatten;
 #[path = "flatten_conformance.rs"]

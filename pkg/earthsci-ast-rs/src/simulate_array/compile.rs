@@ -1033,6 +1033,7 @@ impl ArrayCompiled {
             any_index,
             ops,
             derived_extents,
+            invention_params,
         } = resolve_for_compile(
             model,
             &mut flat_ics,
@@ -1198,6 +1199,7 @@ impl ArrayCompiled {
             declared_forcing_shapes,
             forcing_defaults,
             unvalued_shaped_params,
+            invention_params,
             unread_broadcasts,
             held_at_ic: held_at_ic_names,
             tape_cache: tape::TapeCache::new(),
@@ -1227,6 +1229,8 @@ struct ResolvedModel {
     /// resolved by the same passes as the model's expressions.
     ops: std::sync::Arc<crate::operator_refs::Instances>,
     derived_extents: HashMap<String, i64>,
+    /// The scalar parameters value invention read.
+    invention_params: Vec<String>,
 }
 
 /// Resolve a [`NormalizedModel`]'s data-dependent structure for the compile:
@@ -1305,6 +1309,8 @@ fn resolve_for_compile(
     let derived = materialize_derived_extents(&model, &index_sets, supplied, &vi_ops);
     refuse_derived_axis_mismatches(&derived_axis_arrays, &index_sets, &derived.extents)?;
     bind_member_factors(&mut model, &derived.member_factors);
+    let invention_params =
+        crate::value_invention::invention_parameters(&model, &index_sets, &vi_ops);
     // Drop value-invention (relational) scaffolding — `distinct` producers
     // and membership sets over `kind: "derived"` index sets — plus the
     // `join.on` gates keyed on them, BEFORE join/range resolution. The
@@ -1420,6 +1426,7 @@ fn resolve_for_compile(
         any_index: census.index,
         ops: std::sync::Arc::new(ops),
         derived_extents: derived.extents,
+        invention_params,
     })
 }
 

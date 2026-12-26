@@ -259,6 +259,7 @@ fn each_reversible(prog: &TapeProgram) -> bool {
 /// say whether it carries axes.
 fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
     let TapeProgram {
+        baked_params: _,
         instrs,
         precision: _,
         n_const: _,
