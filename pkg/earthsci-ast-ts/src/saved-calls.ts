@@ -82,6 +82,7 @@ class CallRestorer {
   private members(value: Record<string, unknown>): unknown {
     const out: Record<string, unknown> = {}
     let changed = false
+    const copied = new Set<unknown>()
     for (const [k, v] of Object.entries(value)) {
       const r = this.restore(v)
       changed ||= r !== v
@@ -90,7 +91,7 @@ class CallRestorer {
     for (const { path, application } of literalApplications(value)) {
       const call = this.call(valueAt(value, path), application)
       if (call === undefined) continue
-      setAt(out, path, call)
+      setAt(out, path, call, copied)
       changed = true
     }
     return changed ? out : value
@@ -130,17 +131,23 @@ function valueAt(holder: unknown, path: readonly (string | number)[]): unknown {
   )
 }
 
-/** Set `value` at `path` below `holder`, copying the arrays on the way to it. */
+/**
+ * Set `value` at `path` below `holder`, copying each array on the way to it that
+ * is not in `copied`, which holds the copies made so far.
+ */
 function setAt(
   holder: Record<string, unknown>,
   path: readonly (string | number)[],
   value: unknown,
+  copied: Set<unknown>,
 ): void {
   let at = holder
   for (const step of path.slice(0, -1)) {
-    const copy = [...(at[step] as unknown[])]
-    at[step] = copy
-    at = copy as unknown as Record<string, unknown>
+    if (!copied.has(at[step])) {
+      at[step] = [...(at[step] as unknown[])]
+      copied.add(at[step])
+    }
+    at = at[step] as Record<string, unknown>
   }
   at[path[path.length - 1]!] = value
 }
