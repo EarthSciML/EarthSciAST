@@ -1,0 +1,723 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "IndexedRhsFaqByNameDerivative",
+    "description": "The derivative form of `indexed_rhs_faq_by_name`.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "y": {
+      "kind": "interval",
+      "size": 2
+    },
+    "z": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "IndexedRhsFaqByNameDerivative": {
+      "variables": {
+        "same_order": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "z"
+          ],
+          "default": 0.0
+        },
+        "transposed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "z"
+          ],
+          "default": 0.0
+        },
+        "swapped_symbols": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "z"
+          ],
+          "default": 0.0
+        },
+        "one_axis": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "z"
+          ],
+          "default": 0.0
+        },
+        "inline": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "z"
+          ],
+          "default": 0.0
+        },
+        "inline_left": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "z"
+          ],
+          "default": 0.0
+        },
+        "inline_left_one_axis": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "z"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              },
+              "j": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "same_order",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "p",
+              "q"
+            ],
+            "ranges": {
+              "p": {
+                "from": "y"
+              },
+              "q": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "p"
+                  ]
+                },
+                "q"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              },
+              "j": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "transposed",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q",
+              "p"
+            ],
+            "ranges": {
+              "q": {
+                "from": "z"
+              },
+              "p": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "p"
+                  ]
+                },
+                "q"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              },
+              "j": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "swapped_symbols",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "z"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "j"
+                  ]
+                },
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              },
+              "j": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "one_axis",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q"
+            ],
+            "ranges": {
+              "q": {
+                "from": "z"
+              }
+            },
+            "expr": "q"
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              },
+              "j": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "inline",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                2
+              ],
+              "j": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                2
+              ],
+              "j": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "inline_left",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q",
+              "p"
+            ],
+            "ranges": {
+              "q": {
+                "from": "z"
+              },
+              "p": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "p"
+                  ]
+                },
+                "q"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                2
+              ],
+              "j": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "inline_left_one_axis",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "q"
+                ],
+                "ranges": {
+                  "q": {
+                    "from": "z"
+                  }
+                },
+                "expr": "q"
+              }
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "same_order[1,1]",
+              "time": 1.0,
+              "expected": 11
+            },
+            {
+              "variable": "same_order[1,2]",
+              "time": 1.0,
+              "expected": 12
+            },
+            {
+              "variable": "same_order[1,3]",
+              "time": 1.0,
+              "expected": 13
+            },
+            {
+              "variable": "same_order[2,1]",
+              "time": 1.0,
+              "expected": 21
+            },
+            {
+              "variable": "same_order[2,2]",
+              "time": 1.0,
+              "expected": 22
+            },
+            {
+              "variable": "same_order[2,3]",
+              "time": 1.0,
+              "expected": 23
+            },
+            {
+              "variable": "transposed[1,1]",
+              "time": 1.0,
+              "expected": 11
+            },
+            {
+              "variable": "transposed[1,2]",
+              "time": 1.0,
+              "expected": 12
+            },
+            {
+              "variable": "transposed[1,3]",
+              "time": 1.0,
+              "expected": 13
+            },
+            {
+              "variable": "transposed[2,1]",
+              "time": 1.0,
+              "expected": 21
+            },
+            {
+              "variable": "transposed[2,2]",
+              "time": 1.0,
+              "expected": 22
+            },
+            {
+              "variable": "transposed[2,3]",
+              "time": 1.0,
+              "expected": 23
+            },
+            {
+              "variable": "swapped_symbols[1,1]",
+              "time": 1.0,
+              "expected": 11
+            },
+            {
+              "variable": "swapped_symbols[1,2]",
+              "time": 1.0,
+              "expected": 12
+            },
+            {
+              "variable": "swapped_symbols[1,3]",
+              "time": 1.0,
+              "expected": 13
+            },
+            {
+              "variable": "swapped_symbols[2,1]",
+              "time": 1.0,
+              "expected": 21
+            },
+            {
+              "variable": "swapped_symbols[2,2]",
+              "time": 1.0,
+              "expected": 22
+            },
+            {
+              "variable": "swapped_symbols[2,3]",
+              "time": 1.0,
+              "expected": 23
+            },
+            {
+              "variable": "one_axis[1,1]",
+              "time": 1.0,
+              "expected": 1
+            },
+            {
+              "variable": "one_axis[1,2]",
+              "time": 1.0,
+              "expected": 2
+            },
+            {
+              "variable": "one_axis[1,3]",
+              "time": 1.0,
+              "expected": 3
+            },
+            {
+              "variable": "one_axis[2,1]",
+              "time": 1.0,
+              "expected": 1
+            },
+            {
+              "variable": "one_axis[2,2]",
+              "time": 1.0,
+              "expected": 2
+            },
+            {
+              "variable": "one_axis[2,3]",
+              "time": 1.0,
+              "expected": 3
+            },
+            {
+              "variable": "inline[1,1]",
+              "time": 1.0,
+              "expected": 11
+            },
+            {
+              "variable": "inline[1,2]",
+              "time": 1.0,
+              "expected": 12
+            },
+            {
+              "variable": "inline[1,3]",
+              "time": 1.0,
+              "expected": 13
+            },
+            {
+              "variable": "inline[2,1]",
+              "time": 1.0,
+              "expected": 21
+            },
+            {
+              "variable": "inline[2,2]",
+              "time": 1.0,
+              "expected": 22
+            },
+            {
+              "variable": "inline[2,3]",
+              "time": 1.0,
+              "expected": 23
+            },
+            {
+              "variable": "inline_left[1,1]",
+              "time": 1.0,
+              "expected": 11
+            },
+            {
+              "variable": "inline_left[1,2]",
+              "time": 1.0,
+              "expected": 12
+            },
+            {
+              "variable": "inline_left[1,3]",
+              "time": 1.0,
+              "expected": 13
+            },
+            {
+              "variable": "inline_left[2,1]",
+              "time": 1.0,
+              "expected": 21
+            },
+            {
+              "variable": "inline_left[2,2]",
+              "time": 1.0,
+              "expected": 22
+            },
+            {
+              "variable": "inline_left[2,3]",
+              "time": 1.0,
+              "expected": 23
+            },
+            {
+              "variable": "inline_left_one_axis[1,1]",
+              "time": 1.0,
+              "expected": 2
+            },
+            {
+              "variable": "inline_left_one_axis[1,2]",
+              "time": 1.0,
+              "expected": 4
+            },
+            {
+              "variable": "inline_left_one_axis[1,3]",
+              "time": 1.0,
+              "expected": 6
+            },
+            {
+              "variable": "inline_left_one_axis[2,1]",
+              "time": 1.0,
+              "expected": 2
+            },
+            {
+              "variable": "inline_left_one_axis[2,2]",
+              "time": 1.0,
+              "expected": 4
+            },
+            {
+              "variable": "inline_left_one_axis[2,3]",
+              "time": 1.0,
+              "expected": 6
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

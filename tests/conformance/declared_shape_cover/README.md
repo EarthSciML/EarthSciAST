@@ -7,9 +7,9 @@ What defines an arrayed unknown covers its declared shape (esm-spec §6.3
 |---|---|---|
 | A `faq` over index sets of the declared shape, each at most once | aligned by name (§4.3.4 rule 1): it may leave an axis out, and repeats along it, or name the axes in another order | the same |
 | A singleton output index `1` | repeats along its axis (§4.3.1) | the same |
-| Any other array: a `faq` over an inline interval or over one index set twice, a `makearray`, a literal array | has the declared extents, or `array_shape_mismatch` | sets the cells it covers; a cell the unknown does not have is `array_shape_mismatch` (§11.4.3) |
-| An operand of an elementwise operator that is such an array (§4.3.4 rule 2) | has the declared extent or one element on each axis, or `array_shape_mismatch` | the same |
-| More or fewer axes than the declared shape, with no names to align by | `array_shape_mismatch` | the same |
+| Any other array: a `faq` over an inline interval or over one index set twice, a `makearray`, a literal array | has the declared extent or one element on each axis, and may leave trailing axes out (§4.3.4 rule 2), or `array_shape_mismatch` | sets the cells it covers; a cell the unknown does not have is `array_shape_mismatch` (§11.4.3) |
+| An operand of an elementwise operator that is such an array (§4.3.4 rule 2) | the same as when it is the whole right-hand side | has the declared extent or one element on each axis, and may leave trailing axes out, or `array_shape_mismatch` |
+| More axes than the declared shape, with no names to align by | `array_shape_mismatch` | the same; so are fewer |
 | An index set the declared shape lacks | `array_shape_mismatch` (§4.3.4) | the same |
 | An `output_idx` that names a symbol twice | `repeated_output_index` (§4.3.1) | the same |
 
