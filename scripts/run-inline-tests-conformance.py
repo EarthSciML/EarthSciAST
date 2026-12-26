@@ -1150,8 +1150,10 @@ def compare_fixture(
                 f"passed={case['passed']}: {got.get('message', '')}"
             )
             continue
-        if case is None and not passed and not _admitted_by_floor(
-            raw, want, compiler, expected_scales[field]
+        if (
+            case is None
+            and not passed
+            and not _admitted_by_floor(raw, want, compiler, expected_scales[field])
         ):
             problems.append(
                 f"{label}: the binding's own §6.6.3 predicate FAILED — actual {raw!r} vs "
