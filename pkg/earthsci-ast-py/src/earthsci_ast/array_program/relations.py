@@ -20,7 +20,7 @@ import numpy as np
 from ..compiler import CompilerRefusedRuleError
 from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_free_names
-from ..numpy_interpreter import EvalContext, _resolve_join
+from ..numpy_interpreter import EvalContext, _folds_descending, _resolve_join
 from ..sympy_bridge import SimulationError
 from .constants import constant_variable, evaluate_rows, fixed_observeds
 from .expressions import Lowering
@@ -145,16 +145,15 @@ def _numbered(
 def _shared_numbers(left: _Columns, right: _Columns) -> tuple[np.ndarray, np.ndarray]:
     """The rows of two relations as numbers that are equal where the columns the
     two share are."""
-    numbers = [np.zeros(_rows(side), dtype=np.int64) for side in (left, right)]
-    for name in left.keys() & right.keys():
-        split = len(numbers[0])
-        both = np.concatenate([left[name], right[name]])
-        values, codes = np.unique(both, return_inverse=True)
-        combined = np.concatenate(numbers) * len(values) + codes
-        # Numbered afresh each time, so that no product of extents overflows.
-        _, combined = np.unique(combined, return_inverse=True)
-        numbers = [combined[:split], combined[split:]]
-    return numbers[0], numbers[1]
+    shared = left.keys() & right.keys()
+    count = _rows(left) + _rows(right)
+    columns = [np.concatenate((left[name], right[name])) for name in shared]
+    if not columns:
+        return np.zeros(_rows(left), dtype=np.int64), np.zeros(_rows(right), dtype=np.int64)
+    codes: dict[Any, int] = {}
+    keys = columns[0] if len(columns) == 1 else zip(*columns)
+    numbers = np.fromiter((codes.setdefault(k, len(codes)) for k in keys), np.int64, count)
+    return numbers[: _rows(left)], numbers[_rows(left) :]
 
 
 def _rows(columns: _Columns) -> int:
@@ -165,9 +164,11 @@ def _matches(left: _Columns, right: _Columns) -> tuple[np.ndarray, np.ndarray, n
     """For each row of ``left``, where its matches start in the order ``right`` is
     returned in, and how many there are."""
     wanted, held = _shared_numbers(left, right)
+    # Stable integer argsort uses radix sort. Dense codes index the buckets directly.
     order = np.argsort(held, kind="stable")
-    first = np.searchsorted(held[order], wanted, side="left")
-    return order, first, np.searchsorted(held[order], wanted, side="right") - first
+    counts = np.bincount(held, minlength=len(wanted) + len(held))
+    first = np.cumsum(counts) - counts
+    return order, first[wanted], counts[wanted]
 
 
 def _natural_join(relations: Sequence[_Columns]) -> _Columns:
@@ -401,6 +402,31 @@ class _Conditions:
         ):
             return None
         try:
+            # Split a sum or difference of two indices across the join. Only
+            # rearrange integer arithmetic that is exact in float64.
+            for k, pair in enumerate(part.args):
+                if (
+                    not sides[1 - k]
+                    and isinstance(pair, ExprNode)
+                    and pair.op in ("+", "-")
+                    and len(pair.args) == len(sides[k]) == 2
+                ):
+                    a, b = pair.args
+                    if not isinstance(a, str) or not isinstance(b, str):
+                        continue
+                    target = evaluate_rows(self.lowering, [part.args[1 - k]], {}, 1)[0]
+                    if target.size != 1:
+                        continue
+                    total = float(target.item())
+                    x, y = self.values(a), self.values(b)
+                    if (
+                        total.is_integer()
+                        and abs(total) < 2**52
+                        and np.all(np.abs(x) < 2**52)
+                        and np.all(np.abs(y) < 2**52)
+                    ):
+                        wanted = int(total) - y if pair.op == "+" else int(total) + y
+                        return [({a: x}, x), ({b: y}, wanted)]
             found = []
             for side, symbols in zip(part.args, sides):
                 columns = self.grid(symbols)
@@ -473,9 +499,14 @@ def find_relation(
             values = conditions.values(symbol)
             low = int(values.min()) if len(values) else 1
             groups[symbol] = (low, int(np.max(values, initial=low)) - low + 1)
+    outputs = [s for s in node.output_idx or [] if isinstance(s, str)]
+    reverse = _folds_descending(node.filter, contracted, outputs)
     order = np.lexsort(
         [
-            *(joined[symbol] for symbol in reversed(sorted(contracted))),
+            *(
+                -joined[symbol] if reverse else joined[symbol]
+                for symbol in reversed(sorted(contracted))
+            ),
             _numbered(joined, groups, _rows(joined)),
         ]
     )

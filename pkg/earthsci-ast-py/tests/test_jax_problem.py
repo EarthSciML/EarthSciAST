@@ -464,3 +464,24 @@ def test_construction_makes_no_object_for_each_cell(jax) -> None:
     assert large[2] < small[2] + 200_000 * 8 * 12
     # The arrays are filled and the right-hand side runs once, so this is loose.
     assert large[0] < 20 * max(small[0], 0.05)
+
+
+def test_observed_checks_only_cover_the_requested_outputs(jax) -> None:
+    document = _document(variables={"indexed": {"type": "unknown"}})
+    document["models"]["M"]["equations"].append(
+        {"lhs": "indexed", "rhs": index("f", op("ceil", "s"))}
+    )
+    build = _problem(document).build
+    build.observed_values(["M.rate", "M.indexed"], 0.0, build.y0)
+    changed = np.full_like(build.y0, 5.0)
+    assert build.observed_at("rate", 0.0, changed) == pytest.approx(0.7)
+    with pytest.raises(SimulationError, match="outside"):
+        build.observed_at("indexed", 0.0, changed)
+
+
+def test_segmented_problem_rejects_a_backend(jax) -> None:
+    def backend(prob, **options):
+        return prob.build.y0
+
+    with pytest.raises(ValueError, match="segmented"):
+        solve(_refreshed_problem(), backend=backend)

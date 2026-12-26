@@ -273,3 +273,90 @@ def test_a_filter_keeps_the_conditions_that_are_not_equalities(jax) -> None:
         "and", op("==", index("right", "j"), index("left", "i")), op(">", "j", "u")
     )
     np.testing.assert_array_equal(observed(source, "s"), [0.0, 7.0, 11.0])
+
+
+def test_guarded_skewed_groups_use_scatter(jax) -> None:
+    bins = np.full(TERMS, 7.0)
+    bins[0] = 1
+    source = _grouped(bins, "+", "filter")
+    equation = next(e for e in source["models"]["M"]["equations"] if e["lhs"] == "s")
+    grouped = equation["rhs"]
+    grouped["expr"] = index("c", op("-", "j", 1))
+    equation["rhs"] = faq(
+        op("ifelse", op(">", "h", "u"), index(grouped, "h"), -1.0),
+        "h",
+        {"h": {"from": "x"}},
+    )
+    assert ScatterFold in {type(node) for node in _program_nodes(source, "s")}
+    expected = np.zeros(GROUPS)
+    expected[:2] = -1.0
+    expected[6] = _values()[:-1].sum()
+    assert_field(observed(source, "s"), expected, 1e-13)
+
+
+def test_joined_reverse_scan_folds_from_the_high_end(jax) -> None:
+    source = document(
+        {"x": 4},
+        {"a": ["x"], "b": ["x"], "c": ["x"], "s": ["x"]},
+        {
+            "a": const(np.ones(4)),
+            "b": const(np.ones(4)),
+            "c": const([1e16, 1.0, -1e16, 1.0]),
+            "s": faq(
+                index("c", "j"),
+                "i",
+                {"i": {"from": "x"}, "j": {"from": "x"}},
+                reduce="+",
+                filter=op(">=", "j", "i"),
+                join=[{"on": [["a", "b"]]}],
+            ),
+        },
+    )
+    assert observed(source, "s")[0] == 0.0
+
+
+@pytest.mark.parametrize("anti", [True, False], ids=["anti_diagonal", "one_to_one"])
+def test_linear_equality_construction(jax, monkeypatch, anti) -> None:
+    from earthsci_ast.array_program import relations
+
+    n = 10000
+    condition = op("==", op("+", "i", "j"), op("+", n, 1)) if anti else op("==", "i", "j")
+    source = document(
+        {"x": n},
+        {"s": ["x"]},
+        {
+            "s": faq(
+                op("*", "u", "j"),
+                "i",
+                {"i": {"from": "x"}, "j": {"from": "x"}},
+                reduce="+",
+                filter=condition,
+            )
+        },
+    )
+    grid = relations._Conditions.grid
+
+    def bounded_grid(self, symbols):
+        assert len(symbols) <= 1
+        return grid(self, symbols)
+
+    monkeypatch.setattr(relations._Conditions, "grid", bounded_grid)
+
+    class Construction:
+        rows = 0
+
+        def fromiter(self, keys, dtype, count):
+            self.rows += count
+            return np.fromiter(keys, dtype, count)
+
+        def __getattr__(self, name):
+            assert name not in ("unique", "searchsorted")
+            return getattr(np, name)
+
+    construction = Construction()
+    monkeypatch.setattr(relations, "np", construction)
+    program = program_of(build_of(source), ["M.s"])
+    assert 0 < construction.rows <= 4 * n
+    assert max(np.prod(t.shape) for t in program.body.types) <= n
+    expected = 2.0 * np.arange(1, n + 1)
+    np.testing.assert_array_equal(observed(source, "s"), expected[::-1] if anti else expected)

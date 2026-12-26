@@ -35,7 +35,7 @@ from .nodes import (
 )
 from .ranges import RaggedRange, SteppedRange, longest_row, resolve_range
 from .relations import Relation, contracted_symbols, find_relation
-from .scope import Lowered, Scope, shift_affine
+from .scope import Lowered, Scope, add_affine, scale_affine, shift_affine
 
 
 class _Reducer(NamedTuple):
@@ -285,7 +285,7 @@ def _scatter(
     """The reduction as one pass over the admitted combinations, each folded into
     the cells of its group; ``None`` where a table of the groups does better, or
     where the groups are not whole axes of the box."""
-    if not relation.count or not relation.is_sparse or scope.guard is not None or scope.sweep:
+    if not relation.count or not relation.is_sparse or scope.sweep:
         return None
     axes: list[int] = []
     for symbol, (low, extent) in relation.groups.items():
@@ -297,26 +297,37 @@ def _scatter(
     rest = [axis for axis in range(len(scope.box)) if axis not in axes]
     box = (relation.count, *(scope.box[axis] for axis in rest))
     symbols = {}
-    for symbol, form in scope.symbols.items():
-        if symbol in relation.groups:
-            continue
-        moved = []
-        for term, coefficient in form.terms:
-            if not isinstance(term, AxisPosition) or term.axis not in rest:
-                return None
-            moved.append((AxisPosition(1 + rest.index(term.axis)), coefficient))
-        symbols[symbol] = Affine.of(form.constant, moved)
     for symbol, values in relation.entries.items():
         held = _spread(lowering, values, box, (0,))
         symbols[symbol] = Affine.of(0, [(IntegerValue(held), 1)])
+    # Map the original box axes to entry positions for both outer symbols
+    # and the guard of each contributing cell.
+    at = [Affine(0)] * len(scope.box)
+    for axis, (symbol, (low, _)) in zip(axes, relation.groups.items()):
+        at[axis] = shift_affine(symbols[symbol], -low)
+    for k, axis in enumerate(rest, 1):
+        at[axis] = axis_form(k, 0)
+    for symbol, form in scope.symbols.items():
+        if symbol in symbols:
+            continue
+        moved = Affine(form.constant)
+        for term, coefficient in form.terms:
+            if not isinstance(term, AxisPosition):
+                return None
+            moved = add_affine(moved, scale_affine(at[term.axis], coefficient))
+        symbols[symbol] = moved
     builder = lowering.builder
-    inner = replace(scope, box=box, symbols=symbols)
-    admitted = None
+    guard = scope.guard
+    if guard is not None and builder.shape_of(guard):
+        guard = builder.add(
+            Gather(builder.broadcast(guard, scope.box), tuple(at), ("inside",) * len(at), box)
+        )
+    inner = replace(scope, box=box, symbols=symbols, guard=guard)
     if relation.remaining is not None:
         admitted = lowering.truth(lowering.expression(relation.remaining, inner), inner)
         inner = lowering.guarded(inner, admitted)
     assert e.expr is not None
-    terms, identity = _terms(lowering, e.expr, reducer, admitted, inner)
+    terms, identity = _terms(lowering, e.expr, reducer, inner.guard, inner)
     folded = builder.add(
         ScatterFold(
             reducer.op,

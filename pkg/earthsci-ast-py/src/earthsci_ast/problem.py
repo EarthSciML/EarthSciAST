@@ -2472,7 +2472,8 @@ def solve(
         installed package that provides one, such as ``"earthsci_integrator"``.
         Only a Problem built with ``compiler="jax"`` can be handed over; any other,
         or a package that is not installed, is ``compiler_unavailable``. Callbacks
-        run only with SciPy, so naming both is an error.
+        run only with SciPy, so naming both is an error. Segmented runs with
+        loaders or discrete providers also require SciPy.
 
     Returns
     -------
@@ -2519,6 +2520,8 @@ def solve(
     with use_policy(policy_for(prob)), phase_scope("solve"):
         if backend is not None:
             run = resolve_backend(backend, prob.compiler)
+            if prob.engine in ("loaders", "discrete_providers"):
+                raise ValueError("solve: segmented problems cannot run with a backend")
             if cb is not None:
                 raise ValueError(
                     "solve: callbacks do not run with a backend; give one or the other"
