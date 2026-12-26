@@ -37,6 +37,63 @@
         ]
       }
     ],
+    "definition_operand_chosen": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "DefinitionOperandChosen.off",
+              "DefinitionOperandChosen.on"
+            ]
+          },
+          "passes": {
+            "interning": 13
+          },
+          "rules": [
+            "observed DefinitionOperandChosen.h_full_off: output_compiled",
+            "observed DefinitionOperandChosen.h_full_on: output_compiled",
+            "observed DefinitionOperandChosen.h_one_off: output_compiled",
+            "observed DefinitionOperandChosen.h_one_on: output_compiled",
+            "observed DefinitionOperandChosen.h_profile_off: output_compiled",
+            "observed DefinitionOperandChosen.h_profile_on: output_compiled",
+            "observed DefinitionOperandChosen.h_two_off: output_compiled",
+            "observed DefinitionOperandChosen.h_two_on: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 8
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "definition_operand_of_definition": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed DefinitionOperandOfDefinition.h_beside: output_compiled",
+            "observed DefinitionOperandOfDefinition.h_interval: output_compiled",
+            "observed DefinitionOperandOfDefinition.h_one: output_compiled",
+            "observed DefinitionOperandOfDefinition.h_profile: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
     "initial_condition_covers": [
       {
         "lowering": {
