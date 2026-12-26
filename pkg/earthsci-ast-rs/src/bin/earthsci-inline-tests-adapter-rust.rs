@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! earthsci-inline-tests-adapter-rust --manifest <manifest.json> \
-//!     --output <out.json> --compiler <interpreter|native|xla|mtk|sympy>
+//!     --output <out.json> --compiler <interpreter|native|xla|mtk|sympy|jax>
 //! earthsci-inline-tests-adapter-rust --jsonl
 //! ```
 //!

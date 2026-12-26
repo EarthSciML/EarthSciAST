@@ -222,6 +222,11 @@ pub(super) fn unavailable_reason(compiler: Compiler) -> Option<String> {
              neither; `sympy` is provided by the Python binding"
                 .to_string(),
         ),
+        Compiler::Jax => Some(
+            "a JAX-compiled right-hand side needs Python and JAX, and this binding has neither; \
+             `jax` is provided by the Python binding"
+                .to_string(),
+        ),
     }
 }
 

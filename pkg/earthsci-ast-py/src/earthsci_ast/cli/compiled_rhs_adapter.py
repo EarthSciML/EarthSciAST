@@ -2,16 +2,15 @@
 
 The tier (``tests/conformance/compiled_rhs/README.md``) checks that every
 binding reproduces the same right-hand side ``f(u, p, t)`` at a written set of
-probe states. Its two engines are the AST *interpreter* and, for the bindings
-that have one, a *compiled* backend. Python has no compiled backend in this
-plan (ruling of 2026-09-13): it participates with its interpreter only, and
-answers ``--engine compiled`` with the whole-output ``unavailable`` form the
-contract defines, so the runner prints a named reason instead of silently
-skipping a binding.
+probe states. Its two engines are the AST *interpreter* and a *compiled*
+backend, which in this binding is the ``jax`` compiler. Where JAX is missing or
+not set up, ``--engine compiled`` answers with the whole-output ``unavailable``
+form the contract defines, so the runner prints a named reason instead of
+silently skipping a binding.
 
-The interpreter engine is :func:`earthsci_ast.evaluate_rhs` -- the same
-single-shot, integrator-free RHS hook the PDE-simulation tier uses, with the
-same bare column-major element spelling (``u[1]``, ``u[2,3]``, ``s``).
+Both engines are :func:`earthsci_ast.evaluate_rhs` -- the same single-shot,
+integrator-free RHS hook the PDE-simulation tier uses, with the same bare
+column-major element spelling (``u[1]``, ``u[2,3]``, ``s``).
 
 The runner discovers this adapter via ``$EARTHSCI_COMPILED_RHS_ADAPTER_PYTHON``
 or on PATH as ``earthsci-compiled-rhs-adapter-python``. This package installs
@@ -37,18 +36,20 @@ from pathlib import Path
 from typing import Any
 
 from earthsci_ast import EsmFile, evaluate_rhs, load_path
+from earthsci_ast.compiler import (
+    CompilerRefusedRuleError,
+    CompilerUnavailableError,
+    resolve_compiler,
+)
 
 #: The binding name this adapter reports under.
 BINDING = "python"
 
-#: Engines this adapter understands. ``compiled`` is accepted and answered with
-#: the ``unavailable`` form rather than rejected, because the runner asks every
-#: binding for both engines and wants a reason, not an argparse error.
+#: Engines this adapter understands.
 ENGINES = ("interpreter", "compiled")
 
-#: Why ``--engine compiled`` is unavailable here. The text is the ruling, so the
-#: runner's report names the decision rather than a machine's configuration.
-COMPILED_UNAVAILABLE_REASON = "Python has no compiled backend (ruling 2026-09-13)"
+#: The compiler (``API_SPEC.md`` §5.8) that is this binding's compiled engine.
+COMPILED_ENGINE_COMPILER = "jax"
 
 
 def _bare(name: str) -> str:
@@ -142,7 +143,7 @@ def _project(
 def run_fixture(
     fixture: dict[str, Any], tests_dir: Path, compiler: str | None = None
 ) -> dict[str, Any]:
-    """Evaluate one manifest fixture's RHS at every probe with the interpreter.
+    """Evaluate one manifest fixture's RHS at every probe under ``compiler``.
 
     Consumes ``path`` (relative to ``tests_dir``), ``state_order``,
     ``parameters`` (overrides; an empty map means the fixture's own defaults)
@@ -186,18 +187,24 @@ def run_manifest(
 ) -> dict[str, Any]:
     """The whole adapter payload for one manifest and one engine.
 
-    ``compiled`` short-circuits to the contract's whole-output ``unavailable``
-    form. ``interpreter`` runs every fixture; a fixture whose evaluation raises
-    becomes an ``{"error": ...}`` entry -- the convention the other Python
-    conformance adapters share (see :mod:`earthsci_ast.cli._adapter_main`) --
-    so one bad fixture is reported by name instead of aborting the run."""
+    ``compiled`` builds with :data:`COMPILED_ENGINE_COMPILER`, and answers with
+    the contract's whole-output ``unavailable`` form where that compiler cannot
+    run. A compiled engine that cannot lower a fixture reports it as ``refused``,
+    naming the rule. A fixture whose evaluation raises anything else becomes an
+    ``{"error": ...}`` entry -- the convention the other Python conformance
+    adapters share (see :mod:`earthsci_ast.cli._adapter_main`) -- so one bad
+    fixture is reported by name instead of aborting the run."""
     if engine == "compiled":
-        return {
-            "binding": BINDING,
-            "engine": engine,
-            "status": "unavailable",
-            "reason": COMPILED_UNAVAILABLE_REASON,
-        }
+        compiler = COMPILED_ENGINE_COMPILER
+        try:
+            resolve_compiler(compiler)
+        except CompilerUnavailableError as exc:
+            return {
+                "binding": BINDING,
+                "engine": engine,
+                "status": "unavailable",
+                "reason": str(exc),
+            }
 
     tests_dir = tests_dir_for(manifest_path)
     fixtures: dict[str, Any] = {}
@@ -205,7 +212,11 @@ def run_manifest(
         try:
             fixtures[fixture["id"]] = run_fixture(fixture, tests_dir, compiler)
         except Exception as exc:  # noqa: BLE001 - surface per-fixture failure to the runner
-            fixtures[fixture["id"]] = {"error": f"{type(exc).__name__}: {exc}"}
+            if engine == "compiled" and isinstance(exc, CompilerRefusedRuleError):
+                record = {"status": "refused", "rule": exc.rule, "reason": exc.reason}
+            else:
+                record = {"error": f"{type(exc).__name__}: {exc}"}
+            fixtures[fixture["id"]] = record
     return {"binding": BINDING, "engine": engine, "fixtures": fixtures}
 
 
@@ -214,12 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--engine", choices=ENGINES, default="interpreter")
-    # `--engine` and `--compiler` are different questions and both stay.
-    # `--engine` is this tier's own axis — whether a binding has a COMPILED
-    # backend at all — and Python answers `compiled` with `unavailable`.
-    # `--compiler` is API_SPEC §5.8's closed vocabulary: WHICH of this binding's
-    # strategies evaluates the right-hand side. Omitted, it means the strict
-    # `native` default.
+    # `--engine` is this tier's own axis: the interpreter, or the compiled
+    # backend of the binding. `--compiler` is API_SPEC §5.8's closed vocabulary:
+    # WHICH of this binding's strategies evaluates the right-hand side under
+    # `--engine interpreter`. Omitted, it means the strict `native` default.
     parser.add_argument("--compiler", default=None)
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 

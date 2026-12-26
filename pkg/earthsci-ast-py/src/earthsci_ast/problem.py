@@ -105,9 +105,7 @@ from .sharing import sharing_expressions
 from .simplification import simplify_flattened
 from .simulation_array import (
     BuildInspection,
-    _build_numpy_rhs,
     _differentiated_lhs_target,
-    _element_names,
     _fill_build_inspection,
     _NumpyRhsBuild,
     _resolve_index_set_shape,
@@ -117,6 +115,7 @@ from .simulation_array import (
     probe_output_time_observeds,
     refuse_ic_reads_state,
     rule_label,
+    single_build,
 )
 from .simulation_common import (
     SCIPY_AVAILABLE,
@@ -149,6 +148,7 @@ from .simulation_scalar import (
 # entry point may default to a concrete tolerance — that would occupy level 1 of
 # the §2.2.2 chain and the document could never win. Hence the `noqa`.
 from .solver import DEFAULT_ABSTOL, DEFAULT_RELTOL, resolve_tolerances  # noqa: F401
+from .solver_backend import SolveBackend, resolve_backend
 from .sympy_bridge import SimulationError, _unbalanced
 from .template_imports import resolve_template_machinery
 
@@ -573,7 +573,7 @@ def esm_problem(
     compiler:
         WHICH strategy builds the right-hand side, over §5.8's closed
         vocabulary — ``"native"``, ``"interpreter"``, ``"xla"``, ``"mtk"``,
-        ``"sympy"``. ``None`` means ``"native"``, and the default is STRICT.
+        ``"sympy"``, ``"jax"``. ``None`` means ``"native"``, and the default is STRICT.
 
         * ``"native"`` — whole-box vectorized NumPy for EVERY document, scalar
           ones included. A rule the vectorized tiers cannot express is a BUILD
@@ -600,6 +600,11 @@ def esm_problem(
           array document (an array op anywhere, or a resolvable declared
           ``shape``) and an algebraic constraint it cannot solve. ``cse``
           applies to this compiler and no other.
+        * ``"jax"`` — the whole document lowered to typed array operations and
+          compiled with JAX. Needs the ``jax`` extra, Python 3.12 and JAX's
+          64-bit mode (``compiler_unavailable`` otherwise). Strict: a rule it
+          cannot lower is ``compiler_refused_rule`` at construction, and nothing
+          runs on NumPy instead.
         * ``"xla"`` / ``"mtk"`` — in the vocabulary, not provided here:
           ``compiler_unavailable``, never answered by building something else.
 
@@ -1143,7 +1148,7 @@ def _esm_problem_under(
     scalar_build: _ScalarRhsBuild | None = None
     scalar_build_error: Exception | None = None
     if engine == "array":
-        build = _build_numpy_rhs(
+        build = single_build(policy.compiler)(
             flat,
             p,
             u0,
@@ -1162,7 +1167,7 @@ def _esm_problem_under(
         # the observed graph, which is exactly what `observed_field` reads back.
         # Materialize it through the NumPy interpreter — the same build the
         # pre-EsmProblem `prepare` did for exactly these documents.
-        build = _build_numpy_rhs(
+        build = single_build(policy.compiler)(
             flat,
             p,
             u0,
@@ -1666,7 +1671,12 @@ def exercise_every_evaluation(
     at ``(u0, p, t0)`` — one still waiting for a provider, say — has always been
     allowed to build here and fail at ``solve``. Turning those into build errors
     would be a different change, made by accident.
+
+    ``jax`` decides everything when it lowers, and runs its right-hand side once
+    as it builds, so it leaves nothing to exercise.
     """
+    if not isinstance(build, _NumpyRhsBuild):
+        return
     try:
         with phase_scope("rhs"):
             build.rhs_function(float(t0), build.y0)
@@ -2404,13 +2414,14 @@ def policy_for(prob: EsmProblem) -> CompilerPolicy:
 def solve(
     prob: EsmProblem | EnsembleProblem,
     *,
-    alg: str = DEFAULT_ALG,
+    alg: str | None = None,
     abstol: float | None = None,
     reltol: float | None = None,
     saveat: Any = None,
     callback: Any = None,
     maxiters: int | None = None,
     trajectories: int | None = None,
+    backend: SolveBackend | str | None = None,
 ) -> Solution | list[Solution]:
     """Run ``prob`` to completion and return its :class:`Solution`.
 
@@ -2432,7 +2443,8 @@ def solve(
         back).
     alg:
         The solver algorithm. This binding's ecosystem has no first-class
-        algorithm object, so a SciPy method name is accepted (§2.5.3).
+        algorithm object, so a SciPy method name is accepted (§2.5.3). ``None``
+        is :data:`DEFAULT_ALG`, or a ``backend``'s own default.
     abstol, reltol:
         Absolute and relative INTEGRATION tolerances. ``None`` (the default)
         means "not given" and resolves per esm-spec §2.2.2, most-specific
@@ -2454,6 +2466,14 @@ def solve(
         Budget of right-hand-side evaluations. When spent, the run stops and
         reports :attr:`ReturnCode.MaxIters`. ``None`` (the default) is
         unbudgeted.
+    backend:
+        The integrator that runs the Problem in place of SciPy: a function of the
+        form :class:`~earthsci_ast.solver_backend.SolveBackend`, or the name of an
+        installed package that provides one, such as ``"earthsci_integrator"``.
+        Only a Problem built with ``compiler="jax"`` can be handed over; any other,
+        or a package that is not installed, is ``compiler_unavailable``. Callbacks
+        run only with SciPy, so naming both is an error. Segmented runs with
+        loaders or discrete providers also require SciPy.
 
     Returns
     -------
@@ -2481,6 +2501,7 @@ def solve(
             saveat=saveat,
             callback=callback,
             maxiters=maxiters,
+            backend=backend,
         )
 
     # esm-spec §2.2.2: caller > document `solver` block > binding default. Read
@@ -2488,7 +2509,7 @@ def solve(
     # holds however the problem was built (`prob.doc` is populated only on the
     # pushdown-rewrite path).
     abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
-    if not SCIPY_AVAILABLE:
+    if backend is None and not SCIPY_AVAILABLE:
         return _failure_result(_scipy_missing_message("solve"))
 
     # §2.5.4: an explicit `callback` REPLACES the EsmProblem's set. `None` means
@@ -2497,7 +2518,27 @@ def solve(
     cb = cbs if cbs else None
 
     with use_policy(policy_for(prob)), phase_scope("solve"):
-        return _solve_engine(prob, alg, reltol, abstol, saveat, cb, maxiters)
+        if backend is not None:
+            run = resolve_backend(backend, prob.compiler)
+            if prob.engine in ("loaders", "discrete_providers"):
+                raise ValueError("solve: segmented problems cannot run with a backend")
+            if cb is not None:
+                raise ValueError(
+                    "solve: callbacks do not run with a backend; give one or the other"
+                )
+            times = _saveat_times(saveat, *prob.tspan)
+            sol = run(
+                prob,
+                alg=alg,
+                abstol=abstol,
+                reltol=reltol,
+                saveat=None if times is None else times.tolist(),
+                maxiters=maxiters,
+            )
+            return _with_merged_renames(prob, sol)
+        return _solve_engine(
+            prob, DEFAULT_ALG if alg is None else alg, reltol, abstol, saveat, cb, maxiters
+        )
 
 
 def _solve_engine(
@@ -2673,7 +2714,10 @@ def remake(
 
     A substitution the EsmProblem cannot honour without a rebuild RAISES, naming
     the parameter and the class that makes it un-substitutable, rather than
-    silently rebuilding or silently ignoring it.
+    silently rebuilding or silently ignoring it. Under ``compiler="jax"`` that
+    includes a parameter whose value shaped the compiled program (one that a join
+    key or a range reads, or that is an array); any other parameter is an argument
+    of the program, and substituting it compiles nothing.
     """
     # Resolve merged-away spellings before anything reads the keys, exactly as
     # `esm_problem` does at the build front door (issue #230): `prob.p` /
@@ -2722,43 +2766,60 @@ def remake(
     rebind = p is not None or u0 is not None or new_start
     build = prob.build
     scalar_build = prob.scalar_build
+    # The seed was built for the ORIGINAL p / u0 / tspan, so a remake that
+    # rebinds any of them must not start from it. Dropping it costs the new
+    # problem one segment-0 build at its first run, which is what an
+    # unseeded segmented problem has always paid.
+    segment_seed = None if rebind or tspan is not None else prob.segment_seed
     # The rebuild is the SAME compiler's: a remake that quietly changed strategy
     # would make `prob.compiler` describe the original build only.
     # A stripped Problem's rebuild strips what its construction stripped: the
     # implicit initialization system stays the caller's (API_SPEC §5.8).
     with use_policy(policy_for(prob)), phase_scope("construction"), _strip_taken(prob):
         if rebind and prob.engine == "array":
-            build = _build_numpy_rhs(
+            ic_sampler = _ic_start_samples(
                 prob.flat,
-                new_p,
-                new_u0,
-                loader_arrays=prob.const_arrays,
-                static_cache=prob.static_cache,
-                sample_time=prob.sample_time,
-                build_only=True,
-                start_time=new_tspan[0],
-                const_array_boundaries=prob.const_array_boundaries,
-                ic_start_samples=_ic_start_samples(
-                    prob.flat,
-                    prob.providers,
-                    prob.const_arrays,
-                    {
-                        *prob.gated_provider_keys,
-                        *(
-                            str(k)
-                            for k, v in (prob.providers or {}).items()
-                            if _provider_is_discrete(v)
-                        ),
-                    },
-                    new_tspan[0],
-                    prob.sample_time,
-                ),
+                prob.providers,
+                prob.const_arrays,
+                {
+                    *prob.gated_provider_keys,
+                    *(
+                        str(k)
+                        for k, v in (prob.providers or {}).items()
+                        if _provider_is_discrete(v)
+                    ),
+                },
+                new_tspan[0],
+                prob.sample_time,
             )
-            exercise_every_evaluation(prob.flat, build, prob.sample_time)
+            if prob.compiler == "jax":
+                build = prob.build.rebound(
+                    new_p, new_u0, start_time=new_tspan[0], ic_start_samples=ic_sampler
+                )
+            else:
+                build = single_build(prob.compiler)(
+                    prob.flat,
+                    new_p,
+                    new_u0,
+                    loader_arrays=prob.const_arrays,
+                    static_cache=prob.static_cache,
+                    sample_time=prob.sample_time,
+                    build_only=True,
+                    start_time=new_tspan[0],
+                    const_array_boundaries=prob.const_array_boundaries,
+                    ic_start_samples=ic_sampler,
+                )
+                exercise_every_evaluation(prob.flat, build, prob.sample_time)
         elif rebind and prob.engine == "scalar":
             scalar_build = _build_scalar_rhs(
                 prob.flat, new_p, new_u0, cse=prob.cse, t0=new_tspan[0]
             )
+        elif rebind and prob.compiler == "jax" and prob.segment_seed is not None:
+            # A new span has other boundaries, so its first segment is set up again,
+            # but a parameter that shaped the program is refused all the same.
+            seeded = prob.segment_seed.build.rebound(new_p, new_u0)
+            if tspan is None:
+                segment_seed = replace(prob.segment_seed, build=seeded)
 
     return EsmProblem(
         flat=prob.flat,
@@ -2768,11 +2829,7 @@ def remake(
         compiler=prob.compiler,
         compiler_report=prob.compiler_report,
         engine=prob.engine,
-        # The seed was built for the ORIGINAL p / u0 / tspan, so a remake that
-        # rebinds any of them must not start from it. Dropping it costs the new
-        # problem one segment-0 build at its first run, which is what an
-        # unseeded segmented problem has always paid.
-        segment_seed=None if rebind or tspan is not None else prob.segment_seed,
+        segment_seed=segment_seed,
         build=build,
         scalar_build=scalar_build,
         scalar_build_error=None if scalar_build is not None else prob.scalar_build_error,
@@ -3018,7 +3075,7 @@ def _rhs_of(prob: EsmProblem) -> tuple[Callable, np.ndarray, list[str]]:
     """The compiled ``(rhs, u0, element names)`` a EsmProblem steps."""
     if prob.engine == "array" and prob.build is not None:
         build = prob.build
-        return build.rhs_function, build.y0, _element_names(build.state_names, build.shapes)
+        return build.rhs_function, build.y0, list(build.elem_names)
     build_s = prob.scalar_build
     if build_s is None:
         # `bare assert` would vanish under -O; this is a real reachable state

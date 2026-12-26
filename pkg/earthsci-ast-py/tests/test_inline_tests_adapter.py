@@ -81,8 +81,10 @@ def test_a_run_that_says_unavailable_is_unavailable_for_the_whole_output(
     assert len(calls) == 1, "the remaining fixtures must not be attempted"
 
 
-@pytest.mark.parametrize("compiler", ["interpreter", "native", "sympy"])
-def test_a_fixture_reports_the_right_hand_side_of_each_test(compiler) -> None:
+@pytest.mark.parametrize("compiler", ["interpreter", "native", "sympy", "jax"])
+def test_a_fixture_reports_the_right_hand_side_of_each_test(compiler, request) -> None:
+    if compiler == "jax":
+        request.getfixturevalue("jax")
     path = CONFORMANCE_DIR / "analytic_trajectories" / "manifest.json"
     manifest = json.loads(path.read_text())
     (fixture,) = [fx for fx in manifest["fixtures"] if fx["id"] == "decay"]
