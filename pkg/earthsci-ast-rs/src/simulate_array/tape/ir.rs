@@ -400,7 +400,10 @@ pub(crate) enum Instr {
     ///     out[drop(k, axes)] = kernel(op)(out[drop(k, axes)], src[k])
     /// ```
     ///
-    /// `axes` is ascending and duplicate-free; `out`'s box is `src_shape` with
+    /// `axes` is duplicate-free and lists the folded axes in visiting order,
+    /// the outermost first: ascending, except in a program stored
+    /// axis-reversed ([`super::layout`]), which lists them descending so that
+    /// the terms keep their logical order. `out`'s box is `src_shape` with
     /// those axes dropped (a scalar slot when every axis is reduced, which is
     /// the rank-0 `faq` case). `init` is always the reduction's identity.
     ///
@@ -417,7 +420,7 @@ pub(crate) enum Instr {
         op: BinCode,
         init: f64,
         src: SrcRef,
-        /// Source axes folded away, ASCENDING and duplicate-free.
+        /// Source axes folded away, in visiting order and duplicate-free.
         axes: SmallVec<[u8; 4]>,
         /// The one folded axis is walked from its high end: a reverse
         /// window (esm-spec §4.3.1). Only with a single folded axis.
@@ -2506,13 +2509,22 @@ pub(crate) struct GatherTable {
     pub src_shape: DimU,
     /// One source position per output element, or [`GATHER_GHOST`].
     pub pos: Vec<u32>,
+    /// The positions are runs of this many consecutive elements (1: none
+    /// known), the lanes of a list grouped by lanes.
+    pub run: u32,
 }
 
 /// The row offsets of one [`Instr::SegReduce`]: output cell `c` folds terms
 /// `rows[c] .. rows[c + 1]`.
+///
+/// With `lanes > 1` the list is grouped by lanes ([`super::lane_lists`]): its
+/// term `j` is the row `src[j * lanes ..][.. lanes]`, and row `q` of the output
+/// box (its last axis, the lanes) folds the terms `rows[q] .. rows[q + 1]` one
+/// row after another.
 #[derive(Clone, Debug)]
 pub(crate) struct SegTable {
     pub rows: Vec<u32>,
+    pub lanes: u32,
 }
 
 /// The constant part of one [`Instr::Sweep`].

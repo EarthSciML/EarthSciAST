@@ -151,7 +151,9 @@ jobs:
       # Every scripts/test_*.py: the workflows' own shape, the cache keys they
       # compute, and the modes of the conformance harness, on stand-in outputs.
       # They run no binding, but need git, jq and Cargo, which the runner has.
-      # All of them run, so one failure does not hide another.
+      # All of them run, so one failure does not hide another. Each goes through
+      # the unittest module, which runs a file's tests whether or not the file
+      # ends in a `unittest.main()` call.
       - name: Test the CI scripts and workflows
         if: ${{ !cancelled() }}
         run: |
@@ -159,7 +161,7 @@ jobs:
           failed=()
           for test in scripts/test_*.py; do
             echo "::group::$test"
-            python3 "$test" || failed+=("$test")
+            python3 -m unittest "$test" || failed+=("$test")
             echo "::endgroup::"
           done
           if [ ${#failed[@]} -gt 0 ]; then

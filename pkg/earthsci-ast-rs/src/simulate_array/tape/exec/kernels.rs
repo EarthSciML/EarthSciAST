@@ -948,8 +948,11 @@ pub(super) unsafe fn reduce_rows(
 }
 
 /// `Instr::Reduce` over any set of axes of a strided source: every source
-/// element in ROW-MAJOR order (the reduction's visiting order), folded into
-/// the output cell its kept axes name, `acc[cell] = f(acc[cell], x)`.
+/// element in the reduction's visiting order, folded into the output cell its
+/// kept axes name, `acc[cell] = f(acc[cell], x)`. The folded `axes` are walked
+/// with the first outermost: in ascending order that is the source's ROW-MAJOR
+/// walk; any other order runs them outside the kept axes, so that each step
+/// folds a whole row of cells.
 /// `acc` is the row-major output box, already seeded with the identity, and
 /// never aliases `src`. With `reverse`, the one folded axis `axes[0]` is
 /// walked from its end.
@@ -995,7 +998,13 @@ pub(super) unsafe fn reduce_strided(
     // reversed axis walked by a negative step from its last element.
     let mut base = 0i64;
     let mut dims: SmallVec<[(usize, i64, i64); 6]> = SmallVec::new();
-    for d in 0..nd {
+    let kept = (0..nd).filter(|d| !axes.contains(&(*d as u8)));
+    let walk: SmallVec<[usize; 6]> = if axes.is_sorted() {
+        (0..nd).collect()
+    } else {
+        axes.iter().map(|&a| a as usize).chain(kept).collect()
+    };
+    for d in walk {
         let mut s = strides[d];
         if reverse && axes.first() == Some(&(d as u8)) {
             base += s * (shape[d] as i64 - 1);
@@ -1194,6 +1203,42 @@ pub(super) unsafe fn index_gather(dst: *mut f64, spec: &IndexGatherSpec, src: &S
     let row = shape[last];
     let (s_step, i_step) = (step_out[last], istr[last]);
     let rows = total(&shape[..last]);
+    // A subscript that varies along the last axis alone (one per lane) is
+    // resolved once for all rows.
+    if rows > 1 && (0..last).all(|a| shape[a] == 1 || istr[a] == 0) {
+        let outer: SmallVec<[(usize, i64, i64); 4]> =
+            (0..last).map(|a| (shape[a], step_out[a], 0)).collect();
+        let mut offsets = [0i64; 128];
+        'gather: {
+            for start in (0..row).step_by(offsets.len()) {
+                let len = (row - start).min(offsets.len());
+                let at = &mut offsets[..len];
+                for (i, offset) in at.iter_mut().enumerate() {
+                    let j = (start + i) as i64;
+                    // SAFETY: the caller's contract.
+                    let v = unsafe { *ip.offset((j * i_step) as isize) };
+                    let Some(p) = data_subscript(v, n_data) else {
+                        // A ghost read takes the general loop for the whole box.
+                        break 'gather;
+                    };
+                    *offset = p as i64 * s_data + j * s_step;
+                }
+                let mut k = start;
+                for_rows(&outer, |soff, _| {
+                    // SAFETY: the caller's contract; every position is in range.
+                    unsafe {
+                        let from = src.ptr.offset((base + soff) as isize);
+                        let to = std::slice::from_raw_parts_mut(dst.add(k), len);
+                        for (d, &p) in to.iter_mut().zip(at.iter()) {
+                            *d = *from.offset(p as isize);
+                        }
+                    }
+                    k += row;
+                });
+            }
+            return;
+        }
+    }
     let mut pos: DimU = DimU::from_elem(0, last);
     let (mut soff, mut ioff) = (base, 0i64);
     let mut k = 0usize;
@@ -1484,10 +1529,23 @@ pub(super) unsafe fn data_gather_sub(sub: &Rv, shape: &[usize], k: usize) -> f64
 /// `pos[k]` is [`GATHER_GHOST`]. `pos` holds ROW-MAJOR flat positions into
 /// `src.shape`, which a source with other strides (a state array read in
 /// place, column-major) reaches by unravelling each one.
-pub(super) unsafe fn table_gather(dst: *mut f64, src: &SrcView, pos: &[u32]) {
+///
+/// With `run > 1` the positions are runs of that many consecutive elements,
+/// copied run by run.
+pub(super) unsafe fn table_gather(dst: *mut f64, src: &SrcView, pos: &[u32], run: usize) {
     let rm = rm_strides(src.shape);
     unsafe {
         if src.strides[..] == rm[..] {
+            if run > 1 {
+                for (r, p) in pos.chunks_exact(run).enumerate() {
+                    std::ptr::copy_nonoverlapping(
+                        src.ptr.add(p[0] as usize),
+                        dst.add(r * run),
+                        run,
+                    );
+                }
+                return;
+            }
             for (k, &p) in pos.iter().enumerate() {
                 *dst.add(k) = if p == GATHER_GHOST {
                     0.0
@@ -1509,6 +1567,57 @@ pub(super) unsafe fn table_gather(dst: *mut f64, src: &SrcView, pos: &[u32]) {
                 }
                 *src.ptr.offset(off as isize)
             };
+        }
+    }
+}
+
+/// `Instr::SegReduce` over a list grouped by lanes ([`SegTable::lanes`]): row
+/// `q` of `dst` folds the rows of terms `rows[q] .. rows[q + 1]` from `init`,
+/// one row after another, skipping a lane's term whose `mask` entry is `0`.
+pub(super) unsafe fn seg_reduce_lanes(
+    dst: *mut f64,
+    src: *const f64,
+    mask: Option<*const f64>,
+    rows: &[u32],
+    lanes: usize,
+    init: f64,
+    f: impl Fn(f64, f64) -> f64 + Copy,
+) {
+    unsafe {
+        for q in 0..rows.len() - 1 {
+            let acc = std::slice::from_raw_parts_mut(dst.add(q * lanes), lanes);
+            let term = |j: usize| std::slice::from_raw_parts(src.add(j * lanes), lanes);
+            let (mut j, b) = (rows[q] as usize, rows[q + 1] as usize);
+            if let Some(m) = mask {
+                acc.fill(init);
+                for j in j..b {
+                    let keep = std::slice::from_raw_parts(m.add(j * lanes), lanes);
+                    for ((y, &x), &k) in acc.iter_mut().zip(term(j)).zip(keep) {
+                        *y = if k != 0.0 { f(*y, x) } else { *y };
+                    }
+                }
+                continue;
+            }
+            if j == b {
+                acc.fill(init);
+                continue;
+            }
+            for (y, &x) in acc.iter_mut().zip(term(j)) {
+                *y = f(init, x);
+            }
+            j += 1;
+            // Two terms a pass, in order: half the loads and stores of the row.
+            while j + 1 < b {
+                for ((y, &x), &z) in acc.iter_mut().zip(term(j)).zip(term(j + 1)) {
+                    *y = f(f(*y, x), z);
+                }
+                j += 2;
+            }
+            if j < b {
+                for (y, &x) in acc.iter_mut().zip(term(j)) {
+                    *y = f(*y, x);
+                }
+            }
         }
     }
 }
