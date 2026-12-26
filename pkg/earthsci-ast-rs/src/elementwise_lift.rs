@@ -125,6 +125,7 @@ type ParamsBody = Rc<(Vec<String>, Expr)>;
 /// and the registry the cellwise variants it makes are added to.
 pub(crate) struct EwContext<'r> {
     registry: &'r mut IndexMap<String, Value>,
+    set_size: SetSize<'r>,
     operators: Option<OperatorRegistry>,
     bodies: HashMap<String, Option<ParamsBody>>,
     roles: HashMap<String, Rc<EwRoles>>,
@@ -193,12 +194,6 @@ fn written(extents: &Extents) -> String {
     )
 }
 
-/// The extents of an array without named axes that `node` computes, whatever
-/// the frame it is read in ([`crate::shape_cover::unnamed_extents`]).
-fn unnamed_extents(node: &ExpressionNode) -> Option<Vec<Option<i64>>> {
-    crate::shape_cover::unnamed_extents(node, &[], &|_| None)
-}
-
 fn node_key(node: &std::sync::Arc<ExpressionNode>) -> usize {
     std::sync::Arc::as_ptr(node) as usize
 }
@@ -206,8 +201,16 @@ fn node_key(node: &std::sync::Arc<ExpressionNode>) -> usize {
 impl<'r> EwContext<'r> {
     /// A context over `registry` (a flattened registry, or a component's).
     pub(crate) fn new(registry: &'r mut IndexMap<String, Value>) -> Self {
+        Self::with_sizes(registry, &|_| None)
+    }
+
+    pub(crate) fn with_sizes(
+        registry: &'r mut IndexMap<String, Value>,
+        set_size: SetSize<'r>,
+    ) -> Self {
         EwContext {
             registry,
+            set_size,
             operators: None,
             bodies: HashMap::new(),
             roles: HashMap::new(),
@@ -348,7 +351,7 @@ impl<'r> EwContext<'r> {
             }
         };
         let Expr::Operator(node) = e else { return };
-        if let Some(extents) = unnamed_extents(node) {
+        if let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size) {
             add(&spread(&extents));
         } else if node.op == APPLY_OP {
             let name = node.name.as_deref().unwrap_or_default();
@@ -732,7 +735,7 @@ impl<'r> EwContext<'r> {
             return index_at(e, axes.iter().map(|a| m.axes[a].clone()));
         }
         if !m.positions.is_empty()
-            && let Some(extents) = unnamed_extents(node)
+            && let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size)
         {
             return crate::shape_cover::read_by_position(e, &extents, &m.positions);
         }
@@ -1096,7 +1099,7 @@ pub(crate) fn lift_elementwise_applications_with(
     if !model.equations.iter().any(|e| holds_application(&e.rhs)) {
         return Ok(HashMap::new());
     }
-    let mut ctx = EwContext::new(registry);
+    let mut ctx = EwContext::with_sizes(registry, set_size);
     let LiftPlan {
         shapes,
         lifts,
@@ -1107,7 +1110,7 @@ pub(crate) fn lift_elementwise_applications_with(
         let Some((lhs, axes)) = lift else { continue };
         let rhs = &model.equations[k].rhs;
         let loops = fresh_loops(&mut ctx, rhs, axes.len());
-        let mut l = Lift::new(&mut ctx, &axes, &loops, &shapes, set_size, &lhs);
+        let mut l = Lift::new(&mut ctx, &axes, &loops, &shapes, &lhs);
         let body = intern_tree(&l.at_cell(rhs, &BTreeSet::new(), false)?);
         rewritten.push((k, faq_over(body, &axes, loops)));
     }
@@ -1329,7 +1332,6 @@ pub(crate) struct Lift<'c, 'r, 'a> {
     axes: &'a [String],
     loops: &'a [String],
     shapes: &'a HashMap<String, Vec<String>>,
-    set_size: SetSize<'a>,
     lhs: &'a str,
     memo: HashMap<(usize, bool, Vec<String>), Expr>,
 }
@@ -1341,7 +1343,6 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         axes: &'a [String],
         loops: &'a [String],
         shapes: &'a HashMap<String, Vec<String>>,
-        set_size: SetSize<'a>,
         lhs: &'a str,
     ) -> Self {
         Lift {
@@ -1349,7 +1350,6 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
             axes,
             loops,
             shapes,
-            set_size,
             lhs,
             memo: HashMap::new(),
         }
@@ -1400,7 +1400,9 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         if let Some(axes) = self.ctx.faq_axes(node) {
             return self.gather(expr, &axes);
         }
-        if let Some(extents) = unnamed_extents(node) {
+        if let Some(extents) =
+            crate::shape_cover::unnamed_extents(node, self.axes, self.ctx.set_size)
+        {
             self.fits(expr, &spread(&extents))?;
             return Ok(crate::shape_cover::read_by_position(
                 expr, &extents, self.loops,
@@ -1549,7 +1551,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
     /// computes, with `extents` other than 1, does not have the result's.
     fn fits(&self, expr: &Expr, extents: &Extents) -> Result<(), String> {
         let differs = |(axis, seen): (&String, &BTreeSet<i64>)| {
-            (self.set_size)(axis).is_some_and(|n| seen.iter().any(|m| *m != n))
+            (self.ctx.set_size)(axis).is_some_and(|n| seen.iter().any(|m| *m != n))
         };
         if extents.len() <= self.axes.len() && !self.axes.iter().zip(extents).any(differs) {
             return Ok(());
@@ -1711,7 +1713,11 @@ pub(crate) fn place_references_from(
         return Ok(());
     }
     let shapes = crate::structural::promoted_var_shapes(model);
-    let mut ctx = EwContext::new(registry);
+    let size = |set: &str| {
+        let extent = crate::initialization::index_set_size(index_sets.get(set)?)?;
+        i64::try_from(extent).ok()
+    };
+    let mut ctx = EwContext::with_sizes(registry, &size);
     ctx.reads_computed = true;
     for eq in &mut model.equations[first..] {
         let target = match &eq.lhs {
@@ -1821,19 +1827,17 @@ impl Place<'_, '_, '_> {
             if !self.misaligned(e) {
                 return Ok(None);
             }
-            let sets = self.index_sets;
-            let size = |set: &str| {
-                let extent = crate::initialization::index_set_size(sets.get(set)?)?;
-                i64::try_from(extent).ok()
-            };
             if let Some(loops) = self.loops {
-                return Lift::new(self.ctx, self.axes, loops, self.shapes, &size, self.target)
+                return Lift::new(self.ctx, self.axes, loops, self.shapes, self.target)
                     .at_cell(e, &loops.iter().cloned().collect(), false)
                     .map(Some);
             }
             let loops = fresh_loops(self.ctx, e, self.axes.len());
-            let body = Lift::new(self.ctx, self.axes, &loops, self.shapes, &size, self.target)
-                .at_cell(e, &BTreeSet::new(), false)?;
+            let body = Lift::new(self.ctx, self.axes, &loops, self.shapes, self.target).at_cell(
+                e,
+                &BTreeSet::new(),
+                false,
+            )?;
             return Ok(Some(faq_over(body, self.axes, loops)));
         }
         if !crate::op_registry::is_elementwise_node(node) {
@@ -2415,7 +2419,7 @@ mod tests {
         let (axes, loops) = (vec!["c".to_string()], vec!["_p0".to_string()]);
         let mut reg = IndexMap::new();
         let mut ctx = EwContext::new(&mut reg);
-        let mut l = Lift::new(&mut ctx, &axes, &loops, &shapes, &|_| None, "x");
+        let mut l = Lift::new(&mut ctx, &axes, &loops, &shapes, "x");
         let body = intern_tree(&l.at_cell(&e, &BTreeSet::new(), true).expect("lift"));
         let Expr::Operator(n) = &body else { panic!() };
         let (Expr::Operator(a), Expr::Operator(b)) = (&n.args[0], &n.args[1]) else {

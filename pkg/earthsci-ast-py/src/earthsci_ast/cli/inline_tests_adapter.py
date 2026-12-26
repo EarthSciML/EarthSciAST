@@ -78,7 +78,8 @@ BINDING = "python"
 #: NAMED EXCLUSION under the fixture's ledger -- never as a wrong answer, and
 #: never as a silent skip. Anything else is an ordinary assertion failure.
 #: ``array_shape_mismatch`` is the build declining a document whose operand has
-#: no axis to align to (esm-spec §4.3.4).
+#: no axis to align to (esm-spec §4.3.4). The second group names errors of the
+#: document itself, which ``validate`` reports too.
 REFUSAL_CODES = (
     "array_shape_mismatch",
     "compiler_refused_rule",
@@ -88,6 +89,13 @@ REFUSAL_CODES = (
     "unevaluable_operator",
     "unlowered_operator",
     "unsupported_construct",
+    "equation_defines_parameter",
+    "join_key_invalid_type",
+    "join_side_ambiguous",
+    "observed_cycle",
+    "operator_arity",
+    "operator_arity_mismatch",
+    "undefined_variable",
 )
 
 _TREEWALK_CODE = re.compile(r"\bE_TREEWALK_[A-Z0-9_]+")
@@ -119,7 +127,7 @@ def refusal_code(message: str) -> str | None:
     closed list plus the ``E_TREEWALK_*`` family, so an ordinary numeric failure
     -- whose message names no code -- can never be mistaken for a refusal."""
     for code in REFUSAL_CODES:
-        if code in message:
+        if re.search(rf"\b{code}\b", message):
             return code
     m = _TREEWALK_CODE.search(message)
     return m.group(0) if m else None
@@ -144,7 +152,8 @@ def _unavailable(compiler: str, reason: str) -> dict[str, Any]:
 
 
 def json_number(x: float) -> float | str:
-    """A value as JSON carries it: a finite number, or the name ``float()`` reads."""
+    """A value as JSON carries it: a finite number (a ``-0.0`` keeps its sign), or
+    one of the three names of CONFORMANCE_SPEC §5.45.7."""
     if math.isfinite(x):
         return x
     return "NaN" if math.isnan(x) else "Infinity" if x > 0 else "-Infinity"
@@ -189,7 +198,7 @@ def run_fixture(
             "assertion_idx": int(r.assertion_idx),
             "variable": r.variable,
             "passed": bool(r.passed),
-            "actual": None if r.actual is None else float(r.actual),
+            "actual": None if r.actual is None else json_number(float(r.actual)),
             "message": r.message,
         }
         for r in results
@@ -276,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     payload, failed = run_manifest(manifest, args.manifest, args.compiler)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2) + "\n")
+    args.output.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
     if failed:
         print(
             f"inline_tests_adapter: {len(failed)} fixture(s) errored: {', '.join(failed)}",

@@ -70,14 +70,14 @@ fn plan_and_run_are_refused_by_a_build_without_the_integrator() {
     let out = esm(&["plan", rc.to_str().unwrap(), "-o", "plan"]);
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("unavailable in this release"),
+        stderr(&out).contains("--features integrator"),
         "{}",
         stderr(&out)
     );
     let out = esm(&["run", "plan"]);
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("unavailable in this release"),
+        stderr(&out).contains("--features integrator"),
         "{}",
         stderr(&out)
     );

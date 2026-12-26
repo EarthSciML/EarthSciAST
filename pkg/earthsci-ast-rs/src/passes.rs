@@ -278,7 +278,8 @@ pub const PASSES: [PassInfo; 19] = [
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "a build-time value that varies along only some axes of its box is kept at \
-                  its natural size and read with stride 0 along the rest",
+                  its natural size and read with stride 0 along the rest, as is a data \
+                  subscript the call broadcasts over a table read",
     },
     PassInfo {
         name: "shared_constants",

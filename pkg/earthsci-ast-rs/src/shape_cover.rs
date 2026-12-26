@@ -576,6 +576,10 @@ pub(crate) fn unnamed_extents(
     if crate::faq::is_faq_op(&node.op) {
         return interval_extents(node, axes, set_size);
     }
+    if node.op == "reshape" {
+        let shape = node.shape.as_ref().filter(|s| !s.is_empty())?;
+        return Some(shape.iter().copied().map(Some).collect());
+    }
     Some(assembled_extents(node)?.into_iter().map(Some).collect())
 }
 
