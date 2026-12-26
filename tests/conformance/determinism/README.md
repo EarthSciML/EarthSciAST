@@ -28,31 +28,39 @@ tests/conformance/determinism/
 └── manifest.json     # the static golden example (inputs + expected outputs)
 ```
 
-The runner is `scripts/run-determinism-conformance.py` (a self-contained
-runner). It embeds the **reference
-implementation** of the primitives — the contract as code — and the committed
-golden in `manifest.json` is hand-derived and checked against it.
+The runner is `scripts/run-determinism-conformance.py`.
 
-## Two phases
+## The reference is Lean
 
-The harness runs in two layers — a reference self-test plus the now-live
-per-binding producers (the M2 value-equality joins and the M3 relational engine
-— `distinct` over integer keys, dense IDs — have landed):
+Every `expected` block is computed by the executable Lean model of the
+specification (`formal/`, `reference_binding: "lean"` in the manifest).
+`formal/Esm/Determinism.lean` proves the ordering, the dense ranks and that the
+order and multiplicity of the input do not matter. The formal workflow runs
+`scripts/formal-audit.py fixtures`, which fails when a committed block, or the
+model's answer for any variant, differs.
 
-1. **Now (skeleton, gated by `--self-test`).** The runner asserts the contract
-   against its embedded reference implementation and the golden example. It
-   verifies:
-   - every binding-neutral output equals the committed golden **byte-for-byte**;
-   - every adversarial input variant (permuted, duplicated, reversed
-     orientation) **collapses to the identical golden output**;
-   - the rank base-pin round-trips (a 1-based Julia emission normalizes back to
-     the canonical 0-based numbering);
-   - the harness actually **rejects** non-conforming output (unsorted /
-     first-seen order; float key components) — a harness that cannot detect a
-     violation is worthless.
+To regenerate the blocks, printing every value that changes:
 
-   This is wired into `scripts/test-conformance.sh` as
-   `run_determinism_conformance_self_test` and runs green parallel to M1.
+```sh
+(cd formal && lake build)
+EARTHSCI_DETERMINISM_ADAPTER_LEAN="formal/.lake/build/bin/esm-lean determinism" \
+  python3 scripts/run-determinism-conformance.py --write-golden --bindings lean
+```
+
+The adapter takes the manifest's producer inputs directly. It covers exact
+integer tuples and string-keyed integer sums. The proofs also cover exact
+equality match sets, while the relational template tier exercises ESM's scalar
+key encodings and arg-witness templates.
+
+## Two layers
+
+1. **Self-test (`--self-test`, no producer needed).** Each golden is coherent
+   (`serialized` is the canonical bytes of `index_set`, the dense IDs are its
+   positions), the rank base-pin round-trips (a 1-based Julia emission normalizes
+   back to the canonical 0-based numbering), and the harness **rejects**
+   non-conforming output (first-seen order; float key components).
+   `scripts/test-conformance.sh` runs it as
+   `run_determinism_conformance_self_test`.
 
 2. **Per-binding producers (live).** Each binding (Julia, Rust, Python) ships a
    thin adapter. The default run mode invokes every registered adapter on this
@@ -62,21 +70,6 @@ per-binding producers (the M2 value-equality joins and the M3 relational engine
    All three are in `bindings_required`, so a missing or mismatching producer
    fails CI; `scripts/test-conformance.sh` drives each via
    `EARTHSCI_DETERMINISM_ADAPTER_<BINDING>`.
-
-The Lean model is an optional producer for the same three fixtures and their
-variants. Use the workflow's commands to build and score it locally.
-
-```sh
-(cd formal && lake build)
-EARTHSCI_DETERMINISM_ADAPTER_LEAN="formal/.lake/build/bin/esm-lean determinism" \
-  python3 scripts/run-determinism-conformance.py --bindings lean
-```
-
-The determinism adapter takes the manifest's producer inputs directly. It
-covers exact integer tuples and string-keyed integer sums. The proofs in
-`formal/Esm/Determinism.lean` also cover exact equality match sets, while
-the relational template tier exercises ESM's scalar key encodings and
-arg-witness templates.
 
 ## The contract (summary — normative text is `CONFORMANCE_SPEC.md` §5.5)
 
@@ -159,12 +152,12 @@ or this document.
 
 ## Adding a fixture
 
-1. Author the input(s) and **hand-derive** the expected golden (do not dump it
-   from the reference implementation — the point is that
-   reference-output == hand-derived-golden is a real check).
-2. Add the fixture to `manifest.json` with `inputs.canonical`, at least one
-   adversarial `inputs.variants` entry, and the `expected` block.
-3. Run `python3 scripts/run-determinism-conformance.py --self-test` until green.
+1. Add the fixture to `manifest.json` with `inputs.canonical`, at least one
+   adversarial `inputs.variants` entry, and an `expected` block whose three
+   fields are `null`.
+2. Fill the block from Lean (`--write-golden --bindings lean`, above) and check it
+   against the contract by hand.
+3. Run `python3 scripts/run-determinism-conformance.py --self-test`.
 
 ## Related
 
