@@ -602,8 +602,17 @@ private partial def resolve (model : Model) (visiting : List String) (env : Env 
 
 def Model.value (model : Model) (name : String) (atTime : Float) (overrides : Json) :
     Except String (Val Float) := do
-  let (sizes, env) ← environment model atTime overrides
-  let (value, _) ← resolve {model with sizes} [] env name
+  let (sizes, initial) ← environment model atTime overrides
+  let model := {model with sizes}
+  -- §4.3.3: a consumer's guard cannot mask a separate array definition.
+  -- Include inferred shapes, leaving scalar dependencies and branches lazy.
+  let definitions := recurrenceDefinitions model.shapes model.equations
+  let mut env := initial
+  for dep in Recurrence.reachable (fun axis => sizes.lookup axis) definitions name do
+    if let some (_ :: _) := variableDims env dep then
+      let (_, extended) ← resolve model [] env dep
+      env := extended
+  let (value, _) ← resolve model [] env name
   return value
 
 private def scalar (name : String) : Val Float → Except String Float

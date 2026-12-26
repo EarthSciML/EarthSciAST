@@ -32,6 +32,10 @@ type TermOrigin struct {
 type Contribution struct {
 	Expr    Expression   `json:"expr"`
 	Origins []TermOrigin `json:"origins"`
+
+	// applied is load provenance: set when Expr is a bare name an application
+	// expanded to. See template_origin.go.
+	applied *templateOrigin
 }
 
 func componentOrigin(path string) TermOrigin { return TermOrigin{Component: path} }
@@ -79,11 +83,43 @@ func unionOrigins(contributions []Contribution, extra ...TermOrigin) []TermOrigi
 // invariant). A literal-zero operand is dropped from the tree; its contribution
 // stays recorded.
 func foldContributions(contributions []Contribution) Expression {
-	rhs := contributions[0].Expr
-	for _, c := range contributions[1:] {
-		rhs = addExprs(rhs, c.Expr)
-	}
+	rhs, _ := foldApplied(contributions)
 	return rhs
+}
+
+// foldApplied is foldContributions, and the origin of the sum when it is one
+// bare name an application expanded to. Such a name inside the sum is marked on
+// its `+`.
+func foldApplied(contributions []Contribution) (Expression, *templateOrigin) {
+	rhs, applied := contributions[0].Expr, contributions[0].applied
+	for _, c := range contributions[1:] {
+		switch {
+		case isNumericZero(rhs):
+			rhs, applied = c.Expr, c.applied
+		case !isNumericZero(c.Expr):
+			sum := ExprNode{Op: "+", Args: []any{rhs, c.Expr}}
+			sum.applied = appliedNames{}
+			if applied != nil {
+				sum.applied["0"] = applied
+			}
+			if c.applied != nil {
+				sum.applied["1"] = c.applied
+			}
+			rhs, applied = sum, nil
+		}
+	}
+	return rhs, applied
+}
+
+// scaleContributions is `factor * (b1 + b2 + …)`, contributions scaled as one
+// indivisible term.
+func scaleContributions(factor float64, contributions []Contribution) Contribution {
+	sum, applied := foldApplied(contributions)
+	scaled := ExprNode{Op: "*", Args: []any{factor, sum}}
+	if applied != nil {
+		scaled.applied = appliedNames{"1": applied}
+	}
+	return Contribution{Expr: scaled, Origins: unionOrigins(contributions)}
 }
 
 // Body is the sum the contributions stand for: RHS, or the `faq` body when the
@@ -102,7 +138,7 @@ func (e FlattenedEquation) Body() Expression {
 // origins, so every pass reads a list that folds to the equation's sum.
 func (e FlattenedEquation) contributionList() []Contribution {
 	if len(e.Contributions) == 0 {
-		return []Contribution{{Expr: e.Body(), Origins: []TermOrigin{}}}
+		return []Contribution{{Expr: e.Body(), Origins: []TermOrigin{}, applied: e.applied["rhs"]}}
 	}
 	return e.Contributions
 }
@@ -115,7 +151,8 @@ func equationFrom(eq FlattenedEquation, contributions []Contribution, lhs Expres
 	if len(contributions) == 0 {
 		contributions = eq.contributionList()
 	}
-	body := foldContributions(contributions)
+	body, applied := foldApplied(contributions)
+	eq.applied = appliedSides(eq.applied["lhs"], applied)
 	rhs := body
 	if eq.Lifted {
 		if node, ok := asExprNode(eq.RHS); ok {
@@ -129,13 +166,23 @@ func equationFrom(eq FlattenedEquation, contributions []Contribution, lhs Expres
 	return eq
 }
 
+// appliedSides is the appliedNames of an equation, nil when neither side is a
+// bare name an application expanded to.
+func appliedSides(lhs, rhs *templateOrigin) appliedNames {
+	if lhs == nil && rhs == nil {
+		return nil
+	}
+	return appliedNames{"lhs": lhs, "rhs": rhs}
+}
+
 // mapContributions is eq with f applied inside every contribution, origins
 // unchanged, and its left-hand side replaced by lhs.
 func mapContributions(eq FlattenedEquation, f func(Expression) Expression, lhs Expression) FlattenedEquation {
 	in := eq.contributionList()
 	out := make([]Contribution, len(in))
 	for i, c := range in {
-		out[i] = Contribution{Expr: f(c.Expr), Origins: c.Origins}
+		c.Expr = f(c.Expr)
+		out[i] = c
 	}
 	return equationFrom(eq, out, lhs)
 }

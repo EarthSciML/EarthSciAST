@@ -26,6 +26,7 @@ import {
   collectApplyNames,
   deepEqual,
   expandLoadedDocument,
+  scopedShapes,
   hoistMountedTemplates,
   MOUNTED_KEY,
   type SubsystemOwners,
@@ -35,10 +36,12 @@ import {
   atLeastEmitVersion,
   materializeComponentBlock,
   receivedTransformRefs,
+  rememberTransformSources,
   refClosure,
   rejectNegativeIndexSetSizes,
 } from './lower-expression-templates.js'
 import { ReceivedTransforms } from './received-transforms.js'
+import { bareApplication, markBareApplication } from './template-origin.js'
 import { deepClone } from './object-utils.js'
 import { applyMountLiftOver, liftedModels, refuseSiblingReads } from './lift-over.js'
 import {
@@ -1958,7 +1961,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       setComponentTemplates(file, key, registrySnapshot(lcomp, authored, names))
     }
     const expanded = lowerEnums(
-      expandLoadedDocument(lowered) as unknown as EsmFile,
+      expandLoadedDocument(lowered, scopedShapes(file)) as unknown as EsmFile,
     ) as unknown as Record<string, unknown>
     const out = (expanded[section] as Record<string, unknown> | undefined)?.[name]
     if (isPlainObject(out)) {
@@ -1967,7 +1970,11 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       rememberTemplateApplications({ [section]: { [name]: out } }, lowered)
     }
     const transforms = expanded.coupling as { transform: unknown }[]
-    received.entries.forEach((entry, i) => (entry.transform = transforms[i]!.transform))
+    received.entries.forEach((entry, i) => {
+      entry.transform = transforms[i]!.transform
+      markBareApplication(entry, 'transform', bareApplication(transforms[i]!, 'transform'))
+    })
+    rememberTransformSources(received.entries, lowered.coupling)
   }
 }
 

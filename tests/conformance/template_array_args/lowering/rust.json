@@ -1,0 +1,253 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "bilin_2d_grid": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 2,
+            "fuse": 6,
+            "kept_reach": 7,
+            "shared_constants": 7,
+            "state_layout": 1,
+            "value_numbering": 26
+          },
+          "rules": [
+            "observed template_array_args_bilin_2d_grid.B: const, taped",
+            "observed template_array_args_bilin_2d_grid.px: const, taped",
+            "observed template_array_args_bilin_2d_grid.py: const, taped",
+            "state derivative D(template_array_args_bilin_2d_grid.s_B): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_bilin_2d_grid_t0"
+        ]
+      }
+    ],
+    "bilin_both_array": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 2,
+            "fuse": 6,
+            "kept_reach": 8,
+            "shared_constants": 7,
+            "value_numbering": 31
+          },
+          "rules": [
+            "observed template_array_args_bilin_both_array.B: const, taped",
+            "observed template_array_args_bilin_both_array.B_out: const, taped",
+            "observed template_array_args_bilin_both_array.px: const, taped",
+            "observed template_array_args_bilin_both_array.py: const, taped",
+            "state derivative D(template_array_args_bilin_both_array.s_B): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_bilin_both_array_t0"
+        ]
+      }
+    ],
+    "bilin_x_array": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 2,
+            "fuse": 5,
+            "kept_reach": 6,
+            "shared_constants": 5,
+            "value_numbering": 30
+          },
+          "rules": [
+            "observed template_array_args_bilin_x_array.B: const, taped",
+            "observed template_array_args_bilin_x_array.B_out: const, taped",
+            "observed template_array_args_bilin_x_array.px: const, taped",
+            "state derivative D(template_array_args_bilin_x_array.s_B): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_bilin_x_array_t0"
+        ]
+      }
+    ],
+    "lin1d_composite": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "count_fold": 2,
+            "fuse": 3,
+            "kept_reach": 10,
+            "shared_constants": 8,
+            "value_numbering": 26
+          },
+          "rules": [
+            "observed template_array_args_lin1d_composite.Dz: const, taped",
+            "observed template_array_args_lin1d_composite.Dz_out: const, taped",
+            "observed template_array_args_lin1d_composite.E: const, taped",
+            "observed template_array_args_lin1d_composite.E_out: const, taped",
+            "observed template_array_args_lin1d_composite.lev: const, taped",
+            "state derivative D(template_array_args_lin1d_composite.s_Dz): continuous, taped",
+            "state derivative D(template_array_args_lin1d_composite.s_E): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_lin1d_composite_t0"
+        ]
+      }
+    ],
+    "lin1d_shaped": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 1,
+            "fuse": 1,
+            "kept_reach": 5,
+            "shared_constants": 4,
+            "value_numbering": 12
+          },
+          "rules": [
+            "observed template_array_args_lin1d_shaped.Dz: const, taped",
+            "observed template_array_args_lin1d_shaped.lev: const, taped",
+            "state derivative D(template_array_args_lin1d_shaped.s_Dz): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_lin1d_shaped_t0"
+        ]
+      }
+    ],
+    "lin1d_unshaped": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 1,
+            "fuse": 1,
+            "kept_reach": 6,
+            "shared_constants": 4,
+            "value_numbering": 13
+          },
+          "rules": [
+            "observed template_array_args_lin1d_unshaped.Dz: const, taped",
+            "observed template_array_args_lin1d_unshaped.Dz_out: const, taped",
+            "observed template_array_args_lin1d_unshaped.lev: const, taped",
+            "state derivative D(template_array_args_lin1d_unshaped.s_Dz): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_lin1d_unshaped_t0"
+        ]
+      }
+    ],
+    "lin3d": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 1,
+            "fuse": 3,
+            "kept_reach": 6,
+            "shared_constants": 4,
+            "state_layout": 1,
+            "value_numbering": 9
+          },
+          "rules": [
+            "observed template_array_args_lin3d.Dz: const, taped",
+            "observed template_array_args_lin3d.Dz_out: const, taped",
+            "observed template_array_args_lin3d.q: const, taped",
+            "state derivative D(template_array_args_lin3d.s_Dz): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_lin3d_t0"
+        ]
+      }
+    ],
+    "lin3d_levcol": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "count_fold": 2,
+            "fuse": 5,
+            "kept_reach": 12,
+            "shared_constants": 8,
+            "state_layout": 1,
+            "value_numbering": 21
+          },
+          "rules": [
+            "observed template_array_args_lin3d_levcol.Dz: const, taped",
+            "observed template_array_args_lin3d_levcol.Dz_out: const, taped",
+            "observed template_array_args_lin3d_levcol.F: const, taped",
+            "observed template_array_args_lin3d_levcol.F_out: const, taped",
+            "observed template_array_args_lin3d_levcol.lev: const, taped",
+            "observed template_array_args_lin3d_levcol.w: const, taped",
+            "state derivative D(template_array_args_lin3d_levcol.s_Dz): continuous, taped",
+            "state derivative D(template_array_args_lin3d_levcol.s_F): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_lin3d_levcol_t0"
+        ]
+      }
+    ],
+    "searchsorted_array": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 1,
+            "fuse": 1,
+            "kept_reach": 6,
+            "shared_constants": 3,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed template_array_args_searchsorted_array.S: const, taped",
+            "observed template_array_args_searchsorted_array.S_out: const, taped",
+            "observed template_array_args_searchsorted_array.q: const, taped",
+            "state derivative D(template_array_args_searchsorted_array.s_S): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_searchsorted_array_t0"
+        ]
+      }
+    ],
+    "unread_param": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 14,
+            "shared_constants": 4
+          },
+          "rules": [
+            "observed template_array_args_unread_param.Dw: const, taped",
+            "observed template_array_args_unread_param.Dz: const, taped",
+            "observed template_array_args_unread_param.u: const, taped",
+            "observed template_array_args_unread_param.ua: const, taped",
+            "observed template_array_args_unread_param.v: const, taped",
+            "observed template_array_args_unread_param.va: const, taped",
+            "state derivative D(template_array_args_unread_param.s_Dw): continuous, taped",
+            "state derivative D(template_array_args_unread_param.s_Dz): continuous, taped"
+          ]
+        },
+        "tests": [
+          "template_array_args_unread_param_t0"
+        ]
+      }
+    ]
+  }
+}
