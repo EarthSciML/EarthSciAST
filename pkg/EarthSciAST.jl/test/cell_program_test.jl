@@ -1234,6 +1234,10 @@ end
     p0 = Float64[s.default for s in parameters(prog)]
     own = ["M.w", "M.dt"]
     at = [findfirst(==(n), names) for n in own]
+    # What a call with values per cell gives for the call: NaN for the named
+    # parameters, so a definition that reads one other than per cell shows.
+    pc = copy(p0)
+    pc[at] .= NaN
     L = tile_layout(prog)
     fs = default_forcing_set(prog)
     state(j) = [0.1 + ((i * 7919 + 31 * j) % 101) / 101 for i in 0:(L.n_u - 1)]
@@ -1257,7 +1261,7 @@ end
         p(c) = (q = copy(p0); q[at] = vals[:, c]; q)
         for u in (state(1), state(2))
             du = fill(NaN, L.n_u)
-            rhs!(du, cp, ws, u, zeros(L.n_aux), p0, ts, fs, C; inputs = vals)
+            rhs!(du, cp, ws, u, zeros(L.n_aux), pc, ts, fs, C; inputs = vals)
             listed = Int[]
             for c in 1:n
                 whole = reference(prog, u, p(c), ts[c])
@@ -1281,7 +1285,7 @@ end
         C2, buffers = hcat(C, C), vcat(fill(2, n), fill(1, n))
         ts2, vals2 = vcat(ts, reverse(ts)), hcat(vals, reverse(vals; dims = 2))
         DU = fill(NaN, L.n_u, 2)
-        rhs!(DU, cp, ws, U, zeros(L.n_aux, 2), p0, ts2, fs, C2, buffers; inputs = vals2)
+        rhs!(DU, cp, ws, U, zeros(L.n_aux, 2), pc, ts2, fs, C2, buffers; inputs = vals2)
         for c in 1:(2n)
             q = copy(p0)
             q[at] = vals2[:, c]
@@ -1300,10 +1304,10 @@ end
         vals = [r == 1 ? rng(-1.0, 2.0, c + 3) : rng(1.0e-6, 2.0, c) for r in 1:2, c in 1:n]
         ts = [rng(0.0, 9.0, c) for c in 1:n]
         li = lane_inputs(lp, n)
-        gather_lane_inputs!(li, lp, p0, 0.0, fs, cells, n)
+        gather_lane_inputs!(li, lp, pc, 0.0, fs, cells, n)
         for from in (fs, li)
             du = zeros(nu * n)
-            rhs!(du, lp, rhs_workspace(lp), u, Float64[], p0, ts, from, cells, n; inputs = vals)
+            rhs!(du, lp, rhs_workspace(lp), u, Float64[], pc, ts, from, cells, n; inputs = vals)
             for c in 1:n
                 q = copy(p0)
                 q[at] = vals[:, c]

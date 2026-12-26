@@ -176,9 +176,12 @@ end
 # definition whose `faq` binds a loop index named `t` does not read time, so the
 # direct readers of `t` are found with `free_variables` (which subtracts binders)
 # and seeded themselves, rather than seeding `"t"` into the graph, whose reads
-# count bound loop symbols.
+# count bound loop symbols. In a lane build, so do the parameters each lane has
+# its own value of (`_range_lane_parameters`).
 function _dynamic_names(g::_DefGraph, state_var_names::Set{String})
-    time_readers = Set{String}(n for (n, rhs) in g.defs if "t" in free_variables(rhs))
+    own = _range_lane_parameters(_range_spec_now())
+    moves(free) = "t" in free || _anyof(in(free), own)
+    time_readers = Set{String}(n for (n, rhs) in g.defs if moves(free_variables(rhs)))
     return union!(_readers_of(g, union(state_var_names, time_readers)), time_readers)
 end
 

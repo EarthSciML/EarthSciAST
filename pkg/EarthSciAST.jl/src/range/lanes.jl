@@ -336,6 +336,7 @@ function _range_lane_cell_inputs(spec::_LaneSpec)
     append!(names, "__lane_in_$k" for k in eachindex(spec.gathers))
     return names
 end
+_range_lane_parameters(spec::_LaneSpec) = spec.inputs
 _range_lane_epoch(spec::_LaneSpec) = spec.fragment ? nothing : spec.lepoch
 # By address: a gather of a pre-gathered input with columns reads it through a
 # reshape, which shares its memory.
@@ -2941,8 +2942,10 @@ buffer is the workspace's: reentrant across distinct workspaces.
 A program built with `inputs` ([`lanes`](@ref)) reads each lane's values of
 those parameters from column `l` of the keyword `inputs`, a matrix with a row
 per name and at least `n` columns; without it every lane has the values of `p`.
-An observed of such a parameter that has no per-lane form is evaluated once per
-call at `p`: then every lane's value must be the one in `p`, or the call throws
+With it the entries of `p` for those parameters are not read, so a caller may
+put NaN there.
+The exception is an observed of such a parameter that has no per-lane form,
+evaluated once per call at `p`: every lane's value must then be the one in `p`, or the call throws
 an `ArgumentError` naming the observed.
 """
 function rhs!(
