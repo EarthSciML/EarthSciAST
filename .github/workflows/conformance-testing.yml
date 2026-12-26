@@ -111,7 +111,7 @@ jobs:
     needs: approve
     name: Repository consistency checks
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -392,8 +392,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.julia == 'true'
-    # A budget, not a measurement.
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       JULIA_CPU_TARGET: generic
       # Julia's default load path, spelled out: without .github/julia-ci the
