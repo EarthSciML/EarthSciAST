@@ -9005,7 +9005,7 @@ mod same_row_key_column_tests {
             "output_idx": ["i","j"], "expr": "i"});
         let row = json!({"op": "reshape", "args": [{"op": "const", "args": [], "value": [1,2,3]}], "shape": [1,3]});
         for (operand, expected) in [
-            (mixed, vec![3., 4., 5., 6.].repeat(3)),
+            (mixed, [3., 4., 5., 6.].repeat(3)),
             (row, [vec![3.; 4], vec![4.; 4], vec![5.; 4]].concat()),
         ] {
             let twice = json!({"op": "*", "args": [2,"x"]});
