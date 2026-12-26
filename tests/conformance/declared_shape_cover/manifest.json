@@ -1838,7 +1838,7 @@
             "interpreter",
             "native"
           ],
-          "code": "unevaluable_operator",
+          "code": "E_TREEWALK_UNSUPPORTED_SHAPE",
           "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
         }
       ],
