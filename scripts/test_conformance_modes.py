@@ -337,7 +337,6 @@ class Modes(unittest.TestCase):
 
     def test_write_lowering_removes_the_snapshot_of_a_scope_excluded_tier(self):
         source = ROOT / "tests" / "conformance" / "broadcast_alignment"
-        manifest = json.loads((source / "manifest.json").read_text())
         tests = self.work / "tests"
         tier = tests / "conformance" / "tier"
         (tier / "lowering").mkdir(parents=True)
@@ -348,7 +347,11 @@ class Modes(unittest.TestCase):
         """
         for binding in ("julia", "rust"):
             with self.subTest(binding=binding):
-                manifest["scope_excluded"] = {binding: "synthetic"}
+                manifest = json.loads((source / "manifest.json").read_text())
+                manifest["bindings_required"].remove(binding)
+                for fixture in manifest["fixtures"]:
+                    del fixture["required"][binding]
+                manifest["scope_excluded"][binding] = "synthetic"
                 (tier / "manifest.json").write_text(json.dumps(manifest))
                 snapshot = tier / "lowering" / f"{binding}.json"
                 snapshot.write_bytes((source / "lowering" / snapshot.name).read_bytes())
