@@ -23,6 +23,7 @@ import * as path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { loadString } from './parse.js'
 import { fixturesDir } from './test-helpers.js'
+import type { Model } from './types.js'
 
 interface NonfiniteCase {
   assertion_idx: number
@@ -72,7 +73,7 @@ describe('conformance: assertion_nonfinite (scope)', () => {
       // one no case declares. A fixture of nothing but failures would be
       // satisfied by a binding that failed every assertion.
       const mustFailNonFinite = fx.cases.filter((c) => typeof c.actual === 'string' && !c.passed)
-      const tests = file.models?.[fx.model]?.tests ?? []
+      const tests = (file.models?.[fx.model] as Model).tests ?? []
       const assertions = tests.flatMap((t) => t.assertions)
       expect(mustFailNonFinite.length).toBeGreaterThan(0)
       expect(assertions.length).toBeGreaterThan(fx.cases.length)

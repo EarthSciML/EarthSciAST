@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Generate the fractional-time and range-edge scenarios of the `datetime.*`
+"""Choose the fractional-time and range-edge scenarios of the `datetime.*`
 closed-function fixtures (`tests/closed_functions/datetime/*/expected.json`).
 
-esm-spec §9.2 decomposes a binary64 UTC time `t` into the day number
-`floor(t / 86400)` and the time of day `t - 86400 * floor(t / 86400)`, which
-lies in `[0, 86400)`; hour, minute and second come from `floor(time of day)`.
-Every expected value here is computed EXACTLY from that definition, never by
-calling a binding:
+This script owns which instants are probed and how each is described; the Lean
+model owns the expected values (`scripts/run-closed-functions-lean.py`). A new
+scenario is written with `"expected": null`, and
+`scripts/run-closed-functions-lean.py --write` fills it in.
+
+The descriptions name the civil date of each instant, computed exactly:
 
 * `t` is turned into the exact rational it denotes (`fractions.Fraction`),
   and the floor-divmod is done on that rational, so no rounding enters.
@@ -15,25 +16,19 @@ calling a binding:
   days, which repeat the calendar exactly) into the range that function
   accepts; the year is then shifted back by 400 per cycle. That covers any
   integer year, far beyond the stdlib's 1..9999.
-* `julian_day` is the standard Julian Date for every `t` (ruling Q-99): the
-  exact rational `t / 86400 + 2440587.5`, rounded once to the nearest binary64
-  (`Fraction.__float__` is correctly rounded). It is checked to equal
-  `(day + 2440588) + (tod - 43200) / 86400`, the split §9.2 computes it from,
-  and, from -4800-03-01 on, the Fliegel–van Flandern formula of §9.2's
-  informative note; before that date the fixture pins dates where FvF is off
-  by +1, -1 and -2 days.
-* Every function raises `closed_function_overflow` when the year of `t` is
-  outside Int32 (ruling Q-101) and when `t` is NaN or ±Inf (ruling Q-100);
-  each fixture carries those error scenarios. Non-finite inputs are written as
-  the strings "NaN", "Inf" and "-Inf", as in the interp fixtures.
+
+The instants outside the calendar domain `|t| < 2^52` s, where every definition
+gives NaN (esm-spec §9.8.2), are the edges of the Int32 year range, their
+neighbours, and a `t` that is NaN or ±Inf. Non-finite numbers are written as the
+strings "NaN", "Inf" and "-Inf", as in the interp fixtures.
 
 Inputs are written as the shortest repr of the binary64 value, so the JSON
-literal IS the input. Scenarios already in a fixture are kept and checked
-against the same exact computation; the generated ones (named `frac_*` and
-`int32_*`, `jd_*` and `nonfinite_*`) are replaced on every run, so the script is idempotent.
+literal IS the input. Scenarios written by hand are kept; the generated ones
+(named `frac_*`, `int32_*`, `jd_*` and `nonfinite_*`) are replaced on every run,
+each keeping its committed value, so the script is idempotent.
 
 Usage: python3 scripts/gen-datetime-fixtures.py [--check]
-  --check  exit non-zero if any fixture file would change (CI-friendly).
+  --check  exit non-zero if any fixture file would change.
 """
 
 import argparse
@@ -54,12 +49,8 @@ INT32_MIN = -(2**31)
 INT32_MAX = 2**31 - 1
 GENERATED_PREFIXES = ("frac_", "int32_", "jd_", "nonfinite_")
 JD_OFFSET = Fraction(4881175, 2)  # 2440587.5, the Julian Date of the epoch
+DOMAIN = 2.0**52  # seconds
 NONFINITE = [("nonfinite_nan", "NaN"), ("nonfinite_pos_inf", "Inf"), ("nonfinite_neg_inf", "-Inf")]
-
-
-class Overflow(Exception):
-    """`closed_function_overflow`: the year of `t` is not a signed 32-bit
-    integer, or `t` is not finite."""
 
 
 # ---------------------------------------------------------------------------
@@ -81,17 +72,13 @@ def day_number_from_civil(y, m, d):
     return _dt.date(y - 400 * k, m, d).toordinal() + k * CYCLE_DAYS - EPOCH_ORDINAL
 
 
-def is_leap(y):
-    return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
-
-
 def trunc_div(a, b):
     q = abs(a) // abs(b)
     return q if (a >= 0) == (b >= 0) else -q
 
 
 def fliegel_van_flandern(y, m, d):
-    """§9.2's informative Fliegel–van Flandern JDN, with C-style truncating
+    """The Fliegel–van Flandern JDN the 1.x functions used, with C-style truncating
     division (equal to the day number + 2440588 from -4800-03-01 on)."""
     a = trunc_div(m - 14, 12)
     return (
@@ -104,7 +91,7 @@ def fliegel_van_flandern(y, m, d):
 
 
 def decompose(t):
-    """Exact §9.2 decomposition of the binary64 `t`."""
+    """Exact calendar decomposition of the binary64 `t` (esm-spec §9.8.2)."""
     x = Fraction(t)  # the exact value of the double
     n = math.floor(x / DAY)  # day number
     tod = x - DAY * n  # exact time of day, in [0, 86400)
@@ -120,31 +107,7 @@ def decompose(t):
         "hour": s // 3600,
         "minute": (s % 3600) // 60,
         "second": s % 60,
-        "day_of_year": n - day_number_from_civil(y, 1, 1) + 1,
-        "is_leap_year": 1 if is_leap(y) else 0,
     }
-
-
-FVF_FIRST_DAY = day_number_from_civil(-4800, 3, 1)
-
-
-def evaluate(fn, t):
-    """Exact expected value of `datetime.<fn>(t)`; raises Overflow when the
-    year of `t` is outside Int32 or `t` is not finite (every function)."""
-    if isinstance(t, str) or not math.isfinite(t):
-        raise Overflow(t)
-    p = decompose(t)
-    if not INT32_MIN <= p["year"] <= INT32_MAX:
-        raise Overflow(p["year"])
-    if fn == "julian_day":
-        jd = Fraction(t) / DAY + JD_OFFSET
-        assert jd == (p["n"] + 2440588) + (p["tod"] - 43200) / Fraction(DAY)
-        if p["n"] >= FVF_FIRST_DAY:
-            assert fliegel_van_flandern(p["year"], p["month"], p["day"]) == p["n"] + 2440588
-        return float(jd)
-    v = p[fn]
-    assert INT32_MIN <= v <= INT32_MAX
-    return v
 
 
 def iso(t):
@@ -251,20 +214,19 @@ EXTRA = [
 ]
 
 
-def int32_edges():
-    """Largest/smallest doubles whose year is still an Int32, and their neighbours."""
+def out_of_domain_points():
+    """The doubles on each side of both ends of the Int32 year range, and the
+    non-finite times."""
     hi = float(t_of(INT32_MAX + 1))  # first instant of year 2^31
     lo = float(t_of(INT32_MIN))  # first instant of year -2^31
     assert Fraction(hi) == t_of(INT32_MAX + 1) and Fraction(lo) == t_of(INT32_MIN)
-    ok = [
+    points = [
         (
             "int32_year_max_last_double",
             math.nextafter(hi, -math.inf),
             "largest binary64 whose year is 2147483647 (Int32 max)",
         ),
         ("int32_year_min_first_instant", lo, "first instant of year -2147483648 (Int32 min)"),
-    ]
-    over = [
         ("int32_year_max_plus_one", hi, "first instant of year 2147483648: one past Int32 max"),
         (
             "int32_year_min_minus_one",
@@ -272,11 +234,14 @@ def int32_edges():
             "largest binary64 before year -2147483648: year -2147483649, one past Int32 min",
         ),
     ]
-    return ok, over
+    assert all(abs(t) >= DOMAIN for _, t, _ in points)
+    return [(name, t, f"{t!r} -> {iso(t)} ({why})") for name, t, why in points] + [
+        (name, lit, lit) for name, lit in NONFINITE
+    ]
 
 
-# Before -4800-03-01 the Fliegel–van Flandern formula of §9.2's informative
-# note is not the Julian Date; julian_day is (ruling Q-99). These pin dates
+# Before -4800-03-01 the Fliegel–van Flandern formula of the 1.x functions
+# is not the Julian Date; julian_day is (ruling Q-99). These pin dates
 # where FvF is off by each amount it can be, and far-past dates.
 def jd_points():
     pts = [
@@ -320,64 +285,41 @@ FUNCTIONS = [
 ]
 
 
-def generated_scenarios(fn):
-    out = []
-    points = []
-    for label, b in BOUNDARIES:
-        for suffix, t in probes(b):
-            points.append(
-                (f"frac_{label}_{suffix}", t, f"{PROBE_TEXT[suffix]} the {label} boundary")
-            )
+COMMENT = (
+    "Shared scenarios of the calendar definition of this name in lib/calendar.esm. "
+    "`inputs` are its arguments and `expected` its value (esm-spec §9.8.2), as computed by "
+    'the Lean model; a non-finite number is the string "NaN", "Inf" or "-Inf". A binding '
+    "agrees when its value is within `tolerance` (abs OR rel) of `expected`."
+)
+
+
+def generated_scenarios(fn, committed):
+    """The generated scenarios of `fn`, each with its value from `committed`
+    (`{(name, input): expected}`), or null for Lean to fill in."""
+    points = [
+        (f"frac_{label}_{suffix}", t, f"{PROBE_TEXT[suffix]} the {label} boundary")
+        for label, b in BOUNDARIES
+        for suffix, t in probes(b)
+    ]
     points += EXTRA
-    ok, _ = int32_edges()
-    points += ok
     if fn == "julian_day":
         points += jd_points()
-    for name, t, why in points:
-        out.append(
-            {
-                "name": name,
-                "description": f"t_utc = {t!r} -> {iso(t)} ({why}). Fields floor toward -inf (esm-spec §9.2).",
-                "inputs": [t],
-                "expected": evaluate(fn, t),
-            }
-        )
-    return out
-
-
-def generated_errors(fn):
-    _, over = int32_edges()
-    errs = []
-    for name, t, why in over:
-        try:
-            evaluate(fn, t)
-            raise AssertionError(f"{name} does not overflow")
-        except Overflow:
-            pass
-        errs.append(
-            {
-                "name": name,
-                "description": f"t_utc = {t!r} ({why}). The year of t is outside Int32, so every "
-                "datetime.* function MUST raise `closed_function_overflow` (esm-spec §9.2).",
-                "inputs": [t],
-                "expected_error_code": "closed_function_overflow",
-            }
-        )
-    for name, lit in NONFINITE:
-        errs.append(
-            {
-                "name": name,
-                "description": f"t_utc = {lit}. A non-finite t MUST raise `closed_function_overflow` "
-                "in every datetime.* function (esm-spec §9.2).",
-                "inputs": [lit],
-                "expected_error_code": "closed_function_overflow",
-            }
-        )
-    return errs
-
-
-def same(a, b):
-    return a == b and (not isinstance(a, float) or math.copysign(1, a) == math.copysign(1, b))
+    described = [
+        (name, t, f"{t!r} -> {iso(t)} ({why}). Fields floor toward -inf (esm-spec §9.8.2).")
+        for name, t, why in points
+    ] + [
+        (name, t, f"{text}. Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).")
+        for name, t, text in out_of_domain_points()
+    ]
+    return [
+        {
+            "name": name,
+            "description": f"t_utc = {text}",
+            "inputs": [t],
+            "expected": committed.get((name, repr(t))),
+        }
+        for name, t, text in described
+    ]
 
 
 def main():
@@ -385,56 +327,29 @@ def main():
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
 
-    bad, changed, added = [], [], 0
+    changed, generated = [], 0
     for fn in FUNCTIONS:
         path = FIXTURES / fn / "expected.json"
         text = path.read_text()
         spec = json.loads(text)
         assert spec["function"] == f"datetime.{fn}"
-        keep = [s for s in spec["scenarios"] if not s["name"].startswith(GENERATED_PREFIXES)]
-        for s in keep:
-            want = evaluate(fn, float(s["inputs"][0]))
-            tol = spec["tolerance"]
-            diff = abs(want - s["expected"])
-            if diff > max(tol["abs"], tol["rel"] * max(1.0, abs(want))):
-                bad.append(
-                    f"{fn}/{s['name']}: fixture has {s['expected']!r}, exact value is {want!r}"
-                )
-        gen = generated_scenarios(fn)
-        added += len(gen)
-        spec["scenarios"] = keep + gen
-        keep_err = [
-            e
-            for e in spec.get("error_scenarios", [])
-            if not e["name"].startswith(GENERATED_PREFIXES)
-        ]
-        for e in keep_err:
-            if e.get("expected_error_code") == "closed_function_overflow":
-                try:
-                    evaluate(fn, e["inputs"][0])
-                    bad.append(
-                        f"{fn}/{e['name']}: fixture expects an overflow, the exact value fits"
-                    )
-                except Overflow:
-                    pass
-        errs = keep_err + generated_errors(fn)
-        added += len(errs) - len(keep_err)
-        if errs:
-            spec["error_scenarios"] = errs
-        new = json.dumps(spec, indent=4, ensure_ascii=False) + "\n"
-        if new != text:
+        committed = {(s["name"], repr(s["inputs"][0])): s["expected"] for s in spec["scenarios"]}
+        by_hand = [s for s in spec["scenarios"] if not s["name"].startswith(GENERATED_PREFIXES)]
+        new = generated_scenarios(fn, committed)
+        spec["scenarios"] = by_hand + new
+        spec["_comment"] = COMMENT
+        generated += len(new)
+        new_text = json.dumps(spec, indent=4, ensure_ascii=False) + "\n"
+        if new_text != text:
             changed.append(path)
             if not args.check:
-                path.write_text(new)
+                path.write_text(new_text)
 
-    for b in bad:
-        print("MISMATCH", b)
     verb = "would change" if args.check else "wrote"
-    print(
-        f"{added} generated scenarios; {verb} {len(changed)} file(s); "
-        f"{len(bad)} hand-written scenario mismatch(es)"
-    )
-    if bad or (args.check and changed):
+    print(f"{generated} generated scenarios; {verb} {len(changed)} file(s)")
+    for path in changed:
+        print(f"  {path.relative_to(ROOT)}")
+    if args.check and changed:
         sys.exit(1)
 
 
