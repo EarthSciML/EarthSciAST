@@ -35,6 +35,8 @@ type Block = [f64; BLOCK];
 #[derive(Clone, Debug)]
 pub(crate) struct ShortCode {
     ops: Vec<ShortOp>,
+    /// Outputs written by their micro-op on whole blocks.
+    stored: SmallVec<[u64; 2]>,
     /// How each input is found for a run.
     inputs: Vec<InputAt>,
     /// Registers, the input registers included.
@@ -71,8 +73,31 @@ type Positions = Box<[u32]>;
 /// The positions the box elements `at` read through `plan`, or `None` when
 /// one of them lies outside its source.
 fn positions(plan: &ChunkGather, at: std::ops::Range<usize>) -> Option<Positions> {
-    at.map(|k| u32::try_from(plan.src_offset(k)?).ok())
-        .collect()
+    // Seek once per axis at the start of a piece, then walk the sorted
+    // segments forward until the coordinate wraps to the next row.
+    let mut cursor = SmallVec::<[usize; 4]>::from_elem(0, plan.shape.len());
+    let start = at.start;
+    at.map(|flat| {
+        let (mut rest, mut off) = (flat, 0i64);
+        for a in (0..plan.shape.len()).rev() {
+            let i = rest % plan.shape[a];
+            rest /= plan.shape[a];
+            let segs = &plan.segs[a];
+            let k = &mut cursor[a];
+            if i == 0 {
+                *k = 0;
+            } else if flat == start {
+                *k = segs.partition_point(|&(o, l, _)| o + l <= i);
+            }
+            while segs.get(*k).is_some_and(|&(o, l, _)| o + l <= i) {
+                *k += 1;
+            }
+            let &(o, _, src) = segs.get(*k)?;
+            off += plan.strides[a] * (src + i.checked_sub(o)?) as i64;
+        }
+        u32::try_from(off + plan.base).ok()
+    })
+    .collect()
 }
 
 /// The most runs of a group [`run_group`] runs.
@@ -443,7 +468,9 @@ impl ShortCode {
                 direct: NONE,
             });
         }
+        let mut stored = SmallVec::from_elem(0, fs.outputs.len().div_ceil(64));
         for &(mi, k) in &fs.direct {
+            stored[k as usize / 64] |= 1 << (k % 64);
             ops[mi as usize].direct = k as u16;
         }
         let inputs = fs.inputs.iter().map(|inp| match inp.shifted_ix {
@@ -455,6 +482,7 @@ impl ShortCode {
         });
         Some(ShortCode {
             ops,
+            stored,
             inputs: inputs.collect(),
             n_regs,
             group: GroupCode::of(fs),
@@ -751,14 +779,8 @@ unsafe fn run_short(
         }
     }
     straight(&ops[mi..]);
-    let mut stored: SmallVec<[u64; 2]> = SmallVec::from_elem(0, run.outs.len().div_ceil(64));
-    if whole {
-        for &(_, k) in &fs.direct {
-            stored[k as usize / 64] |= 1 << (k % 64);
-        }
-    }
     for (k, &(reg, out)) in run.outs.iter().enumerate() {
-        if !out.is_null() && stored[k / 64] >> (k % 64) & 1 == 0 {
+        if !out.is_null() && (!whole || code.stored[k / 64] >> (k % 64) & 1 == 0) {
             unsafe { copy_run(regs.add(reg as usize * SHORT), out.add(at), len) };
         }
     }
@@ -777,4 +799,31 @@ unsafe fn copy_run(src: *const f64, dst: *mut f64, len: usize) {
     for k in whole..len {
         unsafe { *dst.add(k) = *src.add(k) };
     }
+}
+
+#[test]
+fn periodic_positions_across_pieces_and_rows() {
+    use smallvec::smallvec;
+    let mut plan = ChunkGather {
+        shape: smallvec![2, 512],
+        strides: smallvec![2, 1],
+        segs: smallvec![
+            smallvec![(0, 2, 0)],
+            (0..256).map(|k| (2 * k, 2, 0)).collect(),
+        ],
+        base: 3,
+        whole: false,
+        offsets: None,
+        repeat: 0,
+        invariant: false,
+    };
+    for range in [0..1024, 451..579] {
+        let pos = positions(&plan, range.clone()).unwrap();
+        for (k, &p) in range.zip(pos.iter()) {
+            assert_eq!(p as usize, 3 + 2 * (k / 512) + k % 2);
+        }
+    }
+    plan.segs[1].remove(250);
+    assert!(positions(&plan, 499..503).is_none());
+    assert!(positions(&plan, 502..512).is_some());
 }

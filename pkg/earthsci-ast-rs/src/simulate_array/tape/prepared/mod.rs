@@ -137,8 +137,20 @@ impl Prepared {
         for c in [Cadence::Const, Cadence::Segment, Cadence::Continuous] {
             block_cuts[prog.section_range(c).start.min(n)] = true;
         }
+        let plan_full = plans_full(prog);
+        let plan_positions = plan_positions(prog, &plan_full);
         let tables = prog.slot_tables();
         for (pc, ins) in prog.instrs.iter().enumerate() {
+            if let Instr::Gather { src, plan, .. } = ins {
+                let i = *plan as usize;
+                if plan_positions[i].is_some() {
+                    assert_eq!(
+                        super::layout::src_shape(prog, src),
+                        &prog.tables.plans[i].src_shape[..],
+                        "gather source shape mismatch"
+                    );
+                }
+            }
             if let Instr::JmpIfZero {
                 n_true, n_false, ..
             } = ins
@@ -166,8 +178,8 @@ impl Prepared {
             work: super::exec::program_work(prog),
             block_cuts,
             dy: dy::DyPlacement::of(prog, &guarded),
-            plan_positions: plan_positions(prog),
-            plan_full: plans_full(prog),
+            plan_positions,
+            plan_full,
             asm_covered: assemblies_covered(prog),
             node_elems: prog
                 .fused
@@ -248,7 +260,7 @@ fn plans_full(prog: &TapeProgram) -> Vec<bool> {
 const SMALL_GATHER: usize = 128;
 
 /// See [`Prepared::plan_positions`].
-fn plan_positions(prog: &TapeProgram) -> Vec<Option<Box<[u32]>>> {
+fn plan_positions(prog: &TapeProgram, full: &[bool]) -> Vec<Option<Box<[u32]>>> {
     let positions = |(plan, full): (&GatherPlan, bool)| {
         let n: usize = plan.shape.iter().product();
         if !full || n == 0 || n > SMALL_GATHER {
@@ -278,7 +290,7 @@ fn plan_positions(prog: &TapeProgram) -> Vec<Option<Box<[u32]>>> {
             })
             .collect()
     };
-    (prog.tables.plans.iter().zip(plans_full(prog)))
+    (prog.tables.plans.iter().zip(full.iter().copied()))
         .map(positions)
         .collect()
 }

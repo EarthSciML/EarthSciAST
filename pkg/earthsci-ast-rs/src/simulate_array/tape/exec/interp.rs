@@ -1949,7 +1949,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
         Instr::Gather { src, plan, out } => {
             if let Some(at) = &env.prep.plan_positions[*plan as usize] {
                 let sv = resolve_src(src, env, slab);
-                assert_eq!(
+                debug_assert_eq!(
                     sv.shape,
                     &prog.tables.plans[*plan as usize].src_shape[..],
                     "gather source shape mismatch"
