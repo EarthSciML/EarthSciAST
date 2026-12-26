@@ -6,6 +6,7 @@
 using Test
 using JSON3
 using EarthSciAST
+using SpecialFunctions: loggamma
 const ESM_AOW = EarthSciAST
 import OrdinaryDiffEqTsit5
 include("testutils.jl")
@@ -57,6 +58,45 @@ end
                 )
             )
             @test r.status == ESM_AOW.PASS
+        end
+    end
+
+    @testset "a fault in an elementwise definition that no reader reads" begin
+        # `y = f(x)` over 4 nodes; the reader takes nodes 1 to 3 and the fault
+        # is at node 4. An operation outside its domain raises here for the
+        # operations below (esm-spec §4.2 leaves that to the binding).
+        nodes = Dict("i" => Dict("from" => "nodes"))
+        function doc(def, last)
+            vars = Dict(
+                "s" => Dict("type" => "unknown", "shape" => ["nodes"], "default" => 0.0),
+                "x" => Dict("type" => "parameter", "shape" => ["nodes"], "default" => [0.25, 0.5, 0.75, last]),
+                "tbl" => Dict("type" => "parameter", "shape" => ["nodes"], "default" => [0.1, 0.2, 0.3, 0.4]),
+                "m" => Dict("type" => "parameter", "shape" => ["nodes"], "default" => [1.0, 2.0, 3.0, last]),
+                "y" => Dict("type" => "unknown", "shape" => ["nodes"])
+            )
+            read = jfaq(jop("ifelse", jop("<=", "i", 3), jidx("y", "i"), 0.0), ("i",), nodes)
+            eqs = [
+                Dict("lhs" => "y", "rhs" => def),
+                Dict("lhs" => jfaq(jD(jidx("s", "i")), ("i",), nodes), "rhs" => read),
+            ]
+            return jdoc(vars, eqs; index_sets = Dict("nodes" => Dict("kind" => "interval", "size" => 4)))
+        end
+        x = [0.25, 0.5, 0.75]
+        table = jfaq(jidx("tbl", jidx("m", "i")), ("i",), nodes)
+        above = jop(">", "x", table)
+        for compiler in (:native, :interpreter)
+            for (def, f, good, bad, fault) in (
+                    (jop("acosh", jop("+", "x", 1.0)), v -> acosh(v + 1), 1.0, -0.5, DomainError),
+                    (jop("atanh", "x"), atanh, 0.5, 2.0, DomainError),
+                    (jop("loggamma", "x"), loggamma, 1.0, -0.5, DomainError),
+                    (above, v -> 1.0, 4.0, 5.0, "E_TREEWALK_CONSTARRAY_OOB"),
+                    (jop("ifelse", above, 2.0, 3.0), v -> 2.0, 4.0, 5.0, "E_TREEWALK_CONSTARRAY_OOB"),
+                )
+                @test _aow_du(doc(def, good), compiler)[2] ≈ [f.(x); 0.0]
+                @test_throws fault _aow_du(doc(def, bad), compiler)
+            end
+            # A pole of `loggamma` is the value Inf, not a fault.
+            @test _aow_du(doc(jop("loggamma", "x"), 0.0), compiler)[2] ≈ [loggamma.(x); 0.0]
         end
     end
 

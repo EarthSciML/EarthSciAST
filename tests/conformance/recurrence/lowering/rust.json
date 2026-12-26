@@ -1,0 +1,321 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "01_recurrence_doubling": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed RecurrenceDoubling.s: const, taped"
+          ]
+        },
+        "tests": [
+          "doubling_evaluates"
+        ]
+      }
+    ],
+    "02_recurrence_cancellation_ladder": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2,
+            "shared_constants": 1
+          },
+          "rules": [
+            "observed RecurrenceCancellationLadder.s: const, taped"
+          ]
+        },
+        "tests": [
+          "ladder_is_the_left_fold"
+        ]
+      }
+    ],
+    "03_recurrence_multi_lag": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed RecurrenceMultiLag.s: const, taped"
+          ]
+        },
+        "tests": [
+          "two_lags_evaluate"
+        ]
+      }
+    ],
+    "04_recurrence_banded_lag_fold": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2,
+            "shared_constants": 4,
+            "simplification": 1
+          },
+          "rules": [
+            "observed RecurrenceBandedLagFold.r: const, taped"
+          ]
+        },
+        "tests": [
+          "banded_lag_fold_is_the_ascending_left_fold"
+        ]
+      }
+    ],
+    "05_recurrence_two_axes": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed RecurrenceOnOneOfTwoAxes.m: const, taped"
+          ]
+        },
+        "tests": [
+          "folds_along_one_axis_only"
+        ]
+      }
+    ],
+    "06_recurrence_float32_state": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed RecurrenceFloat32State.s: const, taped"
+          ]
+        },
+        "tests": [
+          "carried_state_is_binary32_at_every_step"
+        ]
+      }
+    ],
+    "07_recurrence_thirty_eight_lags": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2,
+            "shared_constants": 39,
+            "simplification": 1
+          },
+          "rules": [
+            "observed RecurrenceThirtyEightLags.r: const, taped"
+          ]
+        },
+        "tests": [
+          "thirty_eight_lags_in_one_node"
+        ]
+      }
+    ],
+    "08_recurrence_parameter_valued_lag": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed RecurrenceParameterValuedLag.s: const, taped"
+          ]
+        },
+        "tests": [
+          "parameter_valued_lag_evaluates"
+        ]
+      }
+    ],
+    "09_recurrence_through_expression_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed RecurrenceThroughExpressionTemplate.s: const, taped"
+          ]
+        },
+        "tests": [
+          "self_read_through_a_template_binding_evaluates"
+        ]
+      }
+    ],
+    "10_recurrence_slice_batch": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2,
+            "shared_constants": 3
+          },
+          "rules": [
+            "observed RecurrenceSliceBatch.V: const, taped"
+          ]
+        },
+        "tests": [
+          "slices_match_the_sequential_sweep"
+        ]
+      }
+    ],
+    "13_recurrence_group_two_variables": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 6,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed RecurrenceGroupTwoVariables.a: const, taped",
+            "observed RecurrenceGroupTwoVariables.b: const, taped",
+            "observed __esm_recurrence_group__a__b: const, taped"
+          ]
+        },
+        "tests": [
+          "group_evaluates"
+        ]
+      }
+    ],
+    "14_recurrence_group_order_pin": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 6,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed RecurrenceGroupOrderPin.a: const, taped",
+            "observed RecurrenceGroupOrderPin.b: const, taped",
+            "observed __esm_recurrence_group__a__b: const, taped"
+          ]
+        },
+        "tests": [
+          "group_is_the_left_fold"
+        ]
+      }
+    ],
+    "15_recurrence_group_same_cell_order": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 6,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed RecurrenceGroupSameCellOrder.a: const, taped",
+            "observed RecurrenceGroupSameCellOrder.u: const, taped",
+            "observed __esm_recurrence_group__a__u: const, taped"
+          ]
+        },
+        "tests": [
+          "same_cell_read_follows_its_target"
+        ]
+      }
+    ],
+    "16_recurrence_group_contracting_member": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 6,
+            "value_numbering": 4
+          },
+          "rules": [
+            "observed RecurrenceGroupContractingMember.a: const, taped",
+            "observed RecurrenceGroupContractingMember.b: const, taped",
+            "observed __esm_recurrence_group__a__b: const, taped"
+          ]
+        },
+        "tests": [
+          "contracting_member_evaluates"
+        ]
+      }
+    ],
+    "17_recurrence_group_frame_spellings": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 6,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed RecurrenceGroupFrameSpellings.a: const, taped",
+            "observed RecurrenceGroupFrameSpellings.b: const, taped",
+            "observed __esm_recurrence_group__a__b: const, taped"
+          ]
+        },
+        "tests": [
+          "frame_spellings_evaluate"
+        ]
+      }
+    ],
+    "18_recurrence_group_same_cell_spellings": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 8,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed RecurrenceGroupSameCellSpellings.a: const, taped",
+            "observed RecurrenceGroupSameCellSpellings.b: const, taped",
+            "observed RecurrenceGroupSameCellSpellings.c: const, taped",
+            "observed __esm_recurrence_group__a__b__c: const, taped"
+          ]
+        },
+        "tests": [
+          "same_cell_reads_by_lag_not_by_spelling"
+        ]
+      }
+    ],
+    "19_recurrence_step_of_one": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed RecurrenceStepOfOne.s: const, taped"
+          ]
+        },
+        "tests": [
+          "step_of_one_evaluates"
+        ]
+      }
+    ],
+    "valid_recurrence_causal_self_reference": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 2,
+            "shared_constants": 4,
+            "simplification": 1
+          },
+          "rules": [
+            "observed RecurrenceCausalSelfReference.r: const, taped"
+          ]
+        },
+        "tests": [
+          "banded_lag_fold_is_the_ascending_left_fold"
+        ]
+      }
+    ]
+  }
+}

@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -206,11 +207,24 @@ func (file *ESMFile) receivedByMounts() (receivers, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	awaits := map[string]bool{}
+	for _, edges := range file.topLevelRefs {
+		for name := range edges {
+			awaits[name] = true
+		}
+	}
+	for name, model := range file.Models {
+		awaits[name] = awaits[name] || hasNestedSubsystemRef(map[string]any{"subsystems": model.Subsystems})
+	}
+	for name, rs := range file.ReactionSystems {
+		awaits[name] = awaits[name] || hasNestedSubsystemRef(map[string]any{"subsystems": rs.Subsystems})
+	}
 	finish := func() error {
 		coupling, _ := view["coupling"].([]any)
 		for i, raw := range coupling {
-			entry, _, ok := expressionTransformEntry(raw)
-			if !ok {
+			entry, receiver, ok := expressionTransformEntry(raw)
+			// The load expanded the transforms of every other receiver.
+			if !ok || !awaits[receiver] {
 				continue
 			}
 			if err := file.expandTransformReferences(entry, i); err != nil {
@@ -220,6 +234,7 @@ func (file *ESMFile) receivedByMounts() (receivers, func() error, error) {
 				return err
 			}
 		}
+		file.rememberTransforms()
 		return nil
 	}
 	return receiversOf(view), finish, nil
@@ -248,10 +263,28 @@ func (file *ESMFile) expandTransformReferences(entry map[string]any, index int) 
 	if err := newCapturedNames(definitions).check(entry["transform"], beside, scope); err != nil {
 		return err
 	}
-	expanded, err := expandAll(entry["transform"], definitions, scope)
+	expanded, err := expandTransform(entry, definitions, scope, file.scopedShapes())
 	if err != nil {
 		return err
 	}
-	entry["transform"] = expanded
+	maps.Copy(entry, expanded)
 	return nil
+}
+
+// scopedShapes is the declared shape of each shaped variable by scoped name, as
+// addScopedShapes gives it for a raw component.
+func (file *ESMFile) scopedShapes() map[string][]string {
+	shapes := map[string][]string{}
+	for name, model := range file.Models {
+		for v, decl := range model.Variables {
+			if dims := decl.Dims(); len(dims) > 0 {
+				shapes[name+"."+v] = dims
+			}
+		}
+		addScopedShapes(shapes, name+".", map[string]any{"subsystems": model.Subsystems})
+	}
+	for name, rs := range file.ReactionSystems {
+		addScopedShapes(shapes, name+".", map[string]any{"subsystems": rs.Subsystems})
+	}
+	return shapes
 }

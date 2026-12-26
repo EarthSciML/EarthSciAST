@@ -1,0 +1,96 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "dropped_transform_binding",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "As dropped_binding_mismatch, in the transform of a variable_map: Sink.fed over [lev] binds Host.Inner.g over [col], a subsystem's variable, to the parameter pick(a, b) = b never reads, so nothing is lifted."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Host": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        }
+      },
+      "equations": [],
+      "subsystems": {
+        "Inner": {
+          "variables": {
+            "g": {
+              "type": "parameter",
+              "shape": [
+                "col"
+              ],
+              "default": [
+                1.0,
+                2.0
+              ]
+            }
+          },
+          "equations": []
+        }
+      }
+    },
+    "Sink": {
+      "operators": {
+        "pick": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": "b"
+        }
+      },
+      "variables": {
+        "fed": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.x",
+      "to": "Sink.fed",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "pick",
+        "bindings": {
+          "a": "Host.Inner.g",
+          "b": "Host.x"
+        }
+      }
+    }
+  ]
+}

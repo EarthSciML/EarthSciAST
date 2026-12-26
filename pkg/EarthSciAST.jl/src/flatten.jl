@@ -1454,6 +1454,7 @@ function _apply_coupling!(st::FlattenState)
         end
     end
 
+    solved_for = collect(keys(st.states))
     for entry in file.coupling
         entry isa CouplingOperatorCompose || continue
         _compose_renames!(
@@ -1465,6 +1466,9 @@ function _apply_coupling!(st::FlattenState)
             )
         )
     end
+    # Document order (esm-libraries-spec §4.7.5 step 4): an observed that a merge
+    # made a state takes its declared place.
+    issubset(keys(st.states), solved_for) || _declared_order!(st.states, st.declared_unknowns)
     # The merge retargets the equation pool itself; every other site still
     # names a merged-away spelling it was namespaced to at collection
     # (CONFORMANCE_SPEC §5.35).
@@ -1490,13 +1494,7 @@ function _apply_coupling!(st::FlattenState)
     end
     # Document order (esm-libraries-spec §4.7.5 step 4): an observed a
     # replacement defined takes its declared place.
-    if length(st.observeds) > n_observeds
-        defined = copy(st.observeds)
-        empty!(st.observeds)
-        for name in st.declared_unknowns
-            haskey(defined, name) && (st.observeds[name] = defined[name])
-        end
-    end
+    length(st.observeds) > n_observeds && _declared_order!(st.observeds, st.declared_unknowns)
 
     # A template-registry body reads no component name (`_tpl_explicit_free`
     # made its free names parameters its references bind), so a replaced or
@@ -1524,6 +1522,16 @@ function _apply_coupling!(st::FlattenState)
     issorted(keys(st.observeds); by = component) ||
         (st.observeds = OrderedDict(sort!(collect(st.observeds); by = component ∘ first, alg = MergeSort)))
     return st
+end
+
+# Put `table`, unknowns by name, in the order `declared` lists them.
+function _declared_order!(table::OrderedDict, declared)
+    entries = copy(table)
+    empty!(table)
+    for name in declared
+        haskey(entries, name) && (table[name] = entries[name])
+    end
+    return table
 end
 
 # The component that wrote an equation, by its full dotted path (a subsystem is

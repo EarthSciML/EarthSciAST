@@ -1,10 +1,14 @@
 """Tests for the serialize module."""
 
 import json
+from pathlib import Path
 import tempfile
 import os
 
-from earthsci_ast import to_json, write_path
+import pytest
+
+from earthsci_ast.elementwise_lift import ElementwiseLiftError, lift_elementwise_applications
+from earthsci_ast import flatten, load_path, load_string, to_json, write_path
 from earthsci_ast.serialize import _serialize_expression
 from earthsci_ast.esm_types import (
     EsmFile,
@@ -169,3 +173,42 @@ def test_write_path():
         # Clean up
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
+
+
+def test_bare_transform_roundtrip():
+    fixtures = Path(__file__).resolve().parents[3] / "tests/conformance/flatten_wire/fixtures"
+    path = fixtures / "transform_application.esm"
+    original = load_path(path)
+    saved = to_json(original)
+
+    def transforms(doc):
+        return {
+            eq.lhs: _serialize_expression(eq.rhs)
+            for eq in flatten(doc).equations
+            if isinstance(eq.lhs, str)
+        }
+
+    expected = transforms(original)
+    assert expected["B.same"]["op"] == "faq"
+    assert transforms(load_string(saved)) == expected
+
+    edited = load_path(path)
+    assert edited.coupling[2].transform == edited.coupling[3].transform
+    edited.coupling[2].transform = edited.coupling[3].transform
+    assert transforms(load_string(to_json(edited)))["B.sum"] == expected["B.copied"]
+
+    original.coupling[2].transform.args[1] = 1
+    assert json.loads(to_json(original))["coupling"][2]["transform"]["args"][1] == 1
+
+    data = json.loads(path.read_text())
+    data["index_sets"]["col"] = {"kind": "interval", "size": 3}
+    data["models"]["A"]["variables"]["g"] = {
+        **data["models"]["A"]["variables"]["x"],
+        "shape": ["col"],
+    }
+    data["models"]["B"]["operators"]["pick"] = {"params": ["a", "b"], "body": "b"}
+    data["coupling"][1]["transform"].update(name="pick", bindings={"a": "A.g", "b": "A.x"})
+    invalid = load_string(json.dumps(data))
+    for doc in (invalid, load_string(to_json(invalid))):
+        with pytest.raises(ElementwiseLiftError, match="col"):
+            lift_elementwise_applications(flatten(doc))

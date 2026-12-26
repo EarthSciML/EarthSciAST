@@ -1,0 +1,465 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "bilin_2d_grid": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "gather_in_range": 19,
+            "share_subtrees": 43
+          },
+          "kernels": {
+            "box of rank 2: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_bilin_2d_grid.px",
+              "template_array_args_bilin_2d_grid.py"
+            ]
+          },
+          "passes": {
+            "interning": 2,
+            "taken_branch": 19
+          },
+          "rules": [
+            "equation D(template_array_args_bilin_2d_grid.B)[_mo0=2,_mo1=3]: affine",
+            "equation D(template_array_args_bilin_2d_grid.s_B)[_lp0=2,_lp1=3]: affine",
+            "observed template_array_args_bilin_2d_grid.B: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 6,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "template_array_args_bilin_2d_grid_t0"
+        ]
+      }
+    ],
+    "bilin_both_array": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "gather_in_range": 19,
+            "share_subtrees": 43
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_bilin_both_array.px",
+              "template_array_args_bilin_both_array.py"
+            ]
+          },
+          "passes": {
+            "interning": 4,
+            "taken_branch": 19
+          },
+          "rules": [
+            "equation D(template_array_args_bilin_both_array.B)[_mo0=5]: affine",
+            "equation D(template_array_args_bilin_both_array.s_B)[_lp0=5]: affine",
+            "observed template_array_args_bilin_both_array.B_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 5,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "template_array_args_bilin_both_array_t0"
+        ]
+      }
+    ],
+    "bilin_x_array": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "gather_in_range": 19,
+            "share_subtrees": 43
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_bilin_x_array.px"
+            ],
+            "numeric": [
+              "template_array_args_bilin_x_array.py"
+            ]
+          },
+          "passes": {
+            "interning": 4,
+            "taken_branch": 19
+          },
+          "rules": [
+            "equation D(template_array_args_bilin_x_array.B)[_mo0=5]: affine",
+            "equation D(template_array_args_bilin_x_array.s_B)[_lp0=5]: affine",
+            "observed template_array_args_bilin_x_array.B_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 5,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "template_array_args_bilin_x_array_t0"
+        ]
+      }
+    ],
+    "lin1d_composite": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "cg_call_fn": 1,
+            "cg_call_shared": 1,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 2,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 3,
+            "gather_in_range": 11,
+            "share_subtrees": 22
+          },
+          "kernels": {
+            "listed cells: state table x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_lin1d_composite.lev"
+            ],
+            "numeric": [
+              "template_array_args_lin1d_composite.a"
+            ]
+          },
+          "passes": {
+            "class_merge": 1,
+            "interning": 9,
+            "taken_branch": 7
+          },
+          "rules": [
+            "equation D(template_array_args_lin1d_composite.Dz)[_mo0=4]: affine",
+            "equation D(template_array_args_lin1d_composite.E)[_mo0=4]: affine",
+            "equation D(template_array_args_lin1d_composite.s_Dz)[_lp0=4]: affine",
+            "equation D(template_array_args_lin1d_composite.s_E)[_lp0=4]: affine",
+            "observed template_array_args_lin1d_composite.Dz_out: output_compiled",
+            "observed template_array_args_lin1d_composite.E_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 2,
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "template_array_args_lin1d_composite_t0"
+        ]
+      }
+    ],
+    "lin1d_shaped": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "gather_in_range": 11,
+            "share_subtrees": 22
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_lin1d_shaped.lev"
+            ]
+          },
+          "passes": {
+            "taken_branch": 7
+          },
+          "rules": [
+            "equation D(template_array_args_lin1d_shaped.Dz)[_mo0=3]: affine",
+            "equation D(template_array_args_lin1d_shaped.s_Dz)[_lp0=3]: affine",
+            "observed template_array_args_lin1d_shaped.Dz: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "template_array_args_lin1d_shaped_t0"
+        ]
+      }
+    ],
+    "lin1d_unshaped": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "gather_in_range": 11,
+            "share_subtrees": 22
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_lin1d_unshaped.lev"
+            ]
+          },
+          "passes": {
+            "interning": 2,
+            "taken_branch": 7
+          },
+          "rules": [
+            "equation D(template_array_args_lin1d_unshaped.Dz)[_mo0=3]: affine",
+            "equation D(template_array_args_lin1d_unshaped.s_Dz)[_lp0=3]: affine",
+            "observed template_array_args_lin1d_unshaped.Dz_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "template_array_args_lin1d_unshaped_t0"
+        ]
+      }
+    ],
+    "lin3d": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "gather_in_range": 11,
+            "share_subtrees": 22
+          },
+          "kernels": {
+            "box of rank 3: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_lin3d.q"
+            ]
+          },
+          "passes": {
+            "interning": 2,
+            "taken_branch": 7
+          },
+          "rules": [
+            "equation D(template_array_args_lin3d.Dz)[_mo0=2,_mo1=3,_mo2=4]: affine",
+            "equation D(template_array_args_lin3d.s_Dz)[_lp0=2,_lp1=3,_lp2=4]: affine",
+            "observed template_array_args_lin3d.Dz_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 24,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "template_array_args_lin3d_t0"
+        ]
+      }
+    ],
+    "lin3d_levcol": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "cg_call_fn": 1,
+            "cg_call_shared": 1,
+            "cg_shared_nest": 4,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 4,
+            "gather_in_range": 11,
+            "share_subtrees": 22
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1,
+            "box of rank 3: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_lin3d_levcol.lev",
+              "template_array_args_lin3d_levcol.w"
+            ]
+          },
+          "passes": {
+            "interning": 7,
+            "taken_branch": 7
+          },
+          "rules": [
+            "equation D(template_array_args_lin3d_levcol.Dz)[_mo0=4]: affine",
+            "equation D(template_array_args_lin3d_levcol.F)[_mo0=2,_mo1=3,_mo2=4]: affine",
+            "equation D(template_array_args_lin3d_levcol.s_Dz)[_lp0=4]: affine",
+            "equation D(template_array_args_lin3d_levcol.s_F)[_lp0=2,_lp1=3,_lp2=4]: affine",
+            "observed template_array_args_lin3d_levcol.Dz_out: output_compiled",
+            "observed template_array_args_lin3d_levcol.F_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2,
+            "n_mat_array_cells": 28,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "template_array_args_lin3d_levcol_t0"
+        ]
+      }
+    ],
+    "searchsorted_array": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "gather_in_range": 5
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_searchsorted_array.q"
+            ]
+          },
+          "passes": {
+            "interning": 2,
+            "taken_branch": 5
+          },
+          "rules": [
+            "equation D(template_array_args_searchsorted_array.S)[_mo0=4]: affine",
+            "equation D(template_array_args_searchsorted_array.s_S)[_lp0=4]: affine",
+            "observed template_array_args_searchsorted_array.S_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "template_array_args_searchsorted_array_t0"
+        ]
+      }
+    ],
+    "unread_param": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "cg_call_fn": 1,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "classmerge_round2_merge": 1,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "listed cells: state table x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "template_array_args_unread_param.u",
+              "template_array_args_unread_param.ua",
+              "template_array_args_unread_param.v",
+              "template_array_args_unread_param.va"
+            ]
+          },
+          "passes": {
+            "class_merge": 2
+          },
+          "rules": [
+            "equation D(template_array_args_unread_param.Dw)[_mo0=1]: affine",
+            "equation D(template_array_args_unread_param.Dz)[_mo0=3]: affine",
+            "equation D(template_array_args_unread_param.s_Dw)[_lp0=1]: affine",
+            "equation D(template_array_args_unread_param.s_Dz)[_lp0=3]: affine",
+            "observed template_array_args_unread_param.Dw: output_compiled",
+            "observed template_array_args_unread_param.Dz: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 2,
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "template_array_args_unread_param_t0"
+        ]
+      }
+    ]
+  }
+}

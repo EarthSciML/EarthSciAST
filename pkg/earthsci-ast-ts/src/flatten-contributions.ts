@@ -8,7 +8,7 @@
  */
 
 import type { Expression, ExpressionNode } from './types.js'
-import { carryTemplateOrigin } from './template-origin.js'
+import { bareApplication, markBareApplication, type TemplateOrigin } from './template-origin.js'
 import { numericValue } from './numeric-literal.js'
 
 /**
@@ -64,9 +64,47 @@ export function addExprs(left: Expression, right: Expression): Expression {
  * recorded.
  */
 export function foldContributions(contributions: readonly Contribution[]): Expression {
-  let rhs = contributions[0].expr
-  for (const c of contributions.slice(1)) rhs = addExprs(rhs, c.expr)
-  return rhs
+  return foldApplied(contributions).expr
+}
+
+/**
+ * {@link foldContributions}, and the origin of the sum when it is one bare name
+ * an application expanded to. Such a name inside the sum is marked on its `+`.
+ */
+function foldApplied(contributions: readonly Contribution[]): {
+  expr: Expression
+  origin: TemplateOrigin | undefined
+} {
+  let { expr } = contributions[0]
+  let origin = bareApplication(contributions[0], 'expr')
+  for (const c of contributions.slice(1)) {
+    const next = bareApplication(c, 'expr')
+    const sum = addExprs(expr, c.expr)
+    if (sum === c.expr) origin = next
+    else if (sum !== expr) {
+      markBareApplication(markBareApplication(sum as ExpressionNode, 0, origin), 1, next)
+      origin = undefined
+    }
+    expr = sum
+  }
+  return { expr, origin }
+}
+
+/** `c` with its expression rewritten to `expr`. */
+export function withExpr(c: Contribution, expr: Expression): Contribution {
+  return markBareApplication({ ...c, expr }, 'expr', bareApplication(c, 'expr'))
+}
+
+/** `factor * (b1 + b2 + …)`: `contributions` scaled as one indivisible term. */
+export function scaleContributions(
+  factor: number,
+  contributions: readonly Contribution[],
+): Contribution {
+  const { expr, origin } = foldApplied(contributions)
+  return {
+    expr: markBareApplication({ op: '*', args: [factor, expr] }, 1, origin),
+    origins: unionOrigins(contributions),
+  }
 }
 
 function originKey(o: TermOrigin): string {
@@ -102,7 +140,10 @@ export function equationBody(eq: ContributedEquation): Expression {
  */
 export function contributionsOf(eq: ContributedEquation): Contribution[] {
   const list = eq.contributions as Contribution[] | undefined
-  if (list === undefined || list.length === 0) return [{ expr: equationBody(eq), origins: [] }]
+  if (list === undefined || list.length === 0) {
+    const body: Contribution = { expr: equationBody(eq), origins: [] }
+    return [markBareApplication(body, 'expr', bareApplication(eq, 'rhs'))]
+  }
   return list
 }
 
@@ -118,10 +159,11 @@ export function equationFrom<E extends ContributedEquation>(
   lhs: Expression = eq.lhs,
 ): E {
   if (contributions.length === 0) contributions = contributionsOf(eq)
-  const body = foldContributions(contributions)
+  const { expr: body, origin } = foldApplied(contributions)
   const rhs =
     eq.lifted === true ? ({ ...(eq.rhs as ExpressionNode), expr: body } as Expression) : body
-  return carryTemplateOrigin(eq, { ...eq, lhs, rhs, contributions })
+  const out = markBareApplication({ ...eq, lhs, rhs, contributions }, 'rhs', origin)
+  return markBareApplication(out, 'lhs', bareApplication(eq, 'lhs'))
 }
 
 /** `eq` with `fn` applied inside every contribution, origins unchanged. */
@@ -132,7 +174,7 @@ export function mapContributions<E extends ContributedEquation>(
 ): E {
   return equationFrom(
     eq,
-    contributionsOf(eq).map((c) => ({ expr: fn(c.expr), origins: c.origins })),
+    contributionsOf(eq).map((c) => withExpr(c, fn(c.expr))),
     lhs,
   )
 }

@@ -23,13 +23,12 @@
 #     fixed point). Synthesis only adds equations for observeds lacking one,
 #     so an equation-defined model is unchanged by it.
 #     Indexed observed definitions have already been normalized at build entry.
-#  2. ELEMENTWISE ARRAY-OBSERVED FOLD (WS4): fold every array-shaped observed
-#     whose lowered defining RHS is elementwise (a level-set's `U_n`, `S_n`, …)
-#     into its readers, so a discretization-agnostic PDE leaf can be authored
-#     with readable intermediate array fields rather than one inlined `D(ψ,t)`
-#     RHS. Producer-defined array observeds (`psi_x`, `grad_mag`) survive for
-#     `_array_inline_vars`. Must run BEFORE the whole-array lift so the state
-#     equation carries the folded RHS.
+#  2. ELEMENTWISE ARRAY DEFINITIONS: write every array-shaped observed whose
+#     lowered defining RHS is elementwise (a level-set's `U_n`, `S_n`, …) as
+#     the `faq` over its declared shape it denotes, and replace the bare
+#     aliases of live arrays by their source. Producer-defined array observeds
+#     (`psi_x`, `grad_mag`) stand as they are. Must run BEFORE the whole-array
+#     lift, which needs the aliases' declared axes.
 #  3. WHOLE-ARRAY DECLARED-SHAPE DERIVATIVE LIFT: a whole-array
 #     `D(state) = <array rhs>` over a declared shape is lifted into the
 #     per-cell `faq` form the derivative partition consumes (see
@@ -43,14 +42,16 @@
 function _prepare_model_equations(
         model::Model; index_sets = nothing, live_array_names = (),
         initial_conditions = Dict{String, Float64}(),
-        derived_extents = _EMPTY_DERIVED_EXTENTS, derived_set_extents = _EMPTY_DERIVED_EXTENTS
+        derived_extents = _EMPTY_DERIVED_EXTENTS, derived_set_extents = _EMPTY_DERIVED_EXTENTS,
+        supplied = Dict{String, Vector{Int}}()
     )
     # esm 1.0.0: an observed unknown's defining right-hand side IS an equation
     # (esm-spec §6.3), so there is no variable-level `expression` left to
     # synthesize an equation from — the list is already complete.
     equations = model.equations
     equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
-        equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents
+        equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents,
+        supplied
     )
     let var_shapes = Dict{String, Vector{String}}()
         for (n, v) in model.variables

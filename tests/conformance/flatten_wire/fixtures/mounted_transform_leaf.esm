@@ -1,0 +1,103 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "mounted_transform_leaf",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "The component mounted_transform_application.esm mounts: the parameters its transforms feed, and the definitions they apply."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Leaf": {
+      "operators": {
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "pick": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": "b"
+        }
+      },
+      "variables": {
+        "same": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "picked": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "c": {
+          "type": "unknown",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "same",
+                    "k"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "picked",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

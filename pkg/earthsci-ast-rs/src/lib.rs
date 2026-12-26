@@ -110,8 +110,8 @@ mod lift_record;
 pub(crate) mod old_spellings;
 // The tier-2 EXTENSION SEAM (API_SPEC.md §3): the one deliberately-named place
 // where a Rust-only internal is handed to a caller. Everything reachable from
-// outside this crate is either a root `pub use` above/below (the stable tier,
-// pinned symbol-by-symbol by api-surface.json) or a member of this module.
+// outside this crate is either a root `pub use` above/below (listed in
+// the API manifest, API_SPEC.md §9) or a member of this module.
 mod data_binding;
 pub(crate) mod expression;
 pub mod extension;

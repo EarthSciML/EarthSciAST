@@ -74,12 +74,14 @@ partial def cell (system : Shapes.System) (grid : Grid) (operator : Bool) (bound
   | .obj fields =>
     let some op := get tree "op" >>= string? | return tree
     let args := match get tree "args" with | some (.arr args) => args | _ => []
-    let bare := Json.obj (fields.filter (·.1 != Rewrite.valueArgumentsField))
+    let bare := Json.obj (fields.filter (·.1 != Rewrite.applicationField))
+    if system.unread then
+      -- The expansion dropped these, but they have to be readable there.
+      for argument in Rewrite.applicationArguments tree "unread" do
+        let _ ← cell system grid operator bound argument
     let inner := Esm.Rewrite.loopNames fields ++ bound
-    -- An argument the body reads nowhere leaves no trace in the expansion, and must
-    -- still be readable at the cell.
-    for argument in (Rewrite.applicationArguments tree).2 do
-      let _ ← cell system grid operator bound argument
+    if op == Rewrite.appliedNameOp then
+      if let [name] := args then return ← cell system grid operator bound name
     match op, args with
     | "makearray", _ =>
       unless operator do throw (unsupported "lift of a makearray operand")
@@ -147,7 +149,7 @@ private partial def makearrays : Json → List Json
   | tree@(.obj fields) =>
     if (get tree "op" >>= string?) == some "makearray" then [tree]
     else fields.flatMap fun (key, value) =>
-      if key == Rewrite.valueArgumentsField then [] else makearrays value
+      if key == Rewrite.applicationField then [] else makearrays value
   | _ => []
 
 /-- Every `index` of a named array, at any depth: the name and its subscripts. -/
@@ -158,7 +160,7 @@ private partial def gathers : Json → List (String × List Json)
       | some "index", some (.arr (.str name :: subscripts)) => [(name, subscripts)]
       | _, _ => []
     own ++ fields.flatMap fun (key, value) =>
-      if key == Rewrite.valueArgumentsField then [] else gathers value
+      if key == Rewrite.applicationField then [] else gathers value
   | _ => []
 
 private partial def firstName : Json → Option String

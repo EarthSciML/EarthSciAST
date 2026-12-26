@@ -1,0 +1,53 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "indexed_filter_two_outputs": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 12
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 7,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed indexed_filter_two_outputs.a_val: const, taped",
+            "observed indexed_filter_two_outputs.c_val: const, taped",
+            "observed indexed_filter_two_outputs.two_outputs: const, taped",
+            "observed indexed_filter_two_outputs.two_outputs_swapped: const, taped"
+          ]
+        },
+        "tests": [
+          "indexed_filter_two_outputs_t1"
+        ]
+      }
+    ],
+    "pointwise_filter": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 8
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 3,
+            "value_numbering": 3
+          },
+          "rules": [
+            "observed pointwise_filter.w: const, taped",
+            "state derivative D(pointwise_filter.a): continuous, taped",
+            "state derivative D(pointwise_filter.b): continuous, taped"
+          ]
+        },
+        "tests": [
+          "pointwise_filter_t1"
+        ]
+      }
+    ]
+  }
+}

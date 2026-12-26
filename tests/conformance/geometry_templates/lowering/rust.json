@@ -1,0 +1,82 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "nested_overlap_regrid": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 16,
+            "fuse": 34,
+            "kept_reach": 14,
+            "shared_constants": 36,
+            "value_numbering": 90
+          },
+          "rules": [
+            "observed NestedOverlapRegrid.A_dense: const, taped",
+            "observed NestedOverlapRegrid.A_ij: const, taped",
+            "observed NestedOverlapRegrid.A_j: const, taped",
+            "observed Rings.F_src: const, taped",
+            "observed Rings.src_poly: const, taped",
+            "observed Rings.tgt_poly: const, taped",
+            "state derivative D(NestedOverlapRegrid.E): continuous, taped"
+          ]
+        },
+        "tests": [
+          "nested_overlap_regrid"
+        ]
+      }
+    ],
+    "planar_overlap": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 16,
+            "fuse": 34,
+            "kept_reach": 9,
+            "shared_constants": 34,
+            "value_numbering": 90
+          },
+          "rules": [
+            "observed GeometryPlanarOverlapTemplate.A_gated: const, taped",
+            "observed GeometryPlanarOverlapTemplate.A_leaf: const, taped",
+            "observed GeometryPlanarOverlapTemplate.A_template: const, taped",
+            "observed GeometryPlanarOverlapTemplate.src_poly: const, taped",
+            "observed GeometryPlanarOverlapTemplate.tgt_poly: const, taped",
+            "state derivative D(GeometryPlanarOverlapTemplate.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "planar_overlap_t0"
+        ]
+      }
+    ],
+    "spherical_fan": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "fuse": 44,
+            "kept_reach": 13,
+            "shared_constants": 270,
+            "value_numbering": 70
+          },
+          "rules": [
+            "observed GeometrySphericalFanTemplate.A_j: const, taped",
+            "observed GeometrySphericalFanTemplate.A_template: const, taped",
+            "observed GeometrySphericalFanTemplate.src_poly: const, taped",
+            "observed GeometrySphericalFanTemplate.src_xyz: const, taped",
+            "observed GeometrySphericalFanTemplate.tgt_poly: const, taped",
+            "observed GeometrySphericalFanTemplate.tgt_xyz: const, taped",
+            "state derivative D(GeometrySphericalFanTemplate.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "spherical_fan_t0"
+        ]
+      }
+    ]
+  }
+}

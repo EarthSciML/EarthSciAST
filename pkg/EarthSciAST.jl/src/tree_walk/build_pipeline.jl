@@ -29,11 +29,15 @@ function _build_lower_and_classify(
     )
     # ---- Observed synthesis + equation pre-lowering ----
     # (see `_prepare_model_equations`: expression-defined observed synthesis,
-    # WS4 elementwise array-observed fold, whole-array derivative lift)
+    # elementwise array definitions, whole-array derivative lift)
     live_arrays = Set{String}(_key_names(param_arrays))
     equations, folded_array_obs = _prepare_model_equations(
         model; index_sets, live_array_names = live_arrays,
-        initial_conditions, derived_extents, derived_set_extents
+        initial_conditions, derived_extents, derived_set_extents,
+        supplied = Dict{String, Vector{Int}}(
+            String(n) => collect(Int, size(a)) for arrays in (const_arrays, param_arrays)
+                for (n, a) in arrays if a isa AbstractArray
+        )
     )
     # Every reachability question phase 1 asks about the observed definitions.
     graph = _DefGraph(equations)
@@ -1549,7 +1553,7 @@ function _build_evaluator_impl_inner(
         _pass_fired!("interning", ictx.merged[])
     end
     # ---- Nested reductions lifted to internal observeds (hoist.jl) ----
-    # Keep nested reductions in their authored bodies under the interpreter.
+    # The interpreter evaluates every definition as it is written.
     _array_obs_inline_forced() ||
         ((model, index_sets, _) = _hoist_nested_reductions(model, index_sets))
     # ---- Caller-key canonicalization (esm-spec §6.6) ----

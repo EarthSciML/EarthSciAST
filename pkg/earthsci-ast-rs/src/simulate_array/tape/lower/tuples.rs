@@ -576,7 +576,10 @@ impl TapeBuilder<'_> {
         };
 
         let table = tape_index(self.tables.seg_tables.len(), "segmented reductions")?;
-        self.tables.seg_tables.push(SegTable { rows: list.rows });
+        self.tables.seg_tables.push(SegTable {
+            rows: list.rows,
+            lanes: 1,
+        });
         let mut want = self.tables.slots[src as usize].cadence;
         if let Some(mk) = mask {
             want = want.max(self.tables.slots[mk as usize].cadence);
@@ -725,6 +728,7 @@ impl TapeBuilder<'_> {
         self.tables.gather_tables.push(GatherTable {
             src_shape: DimU::from_elem(m_t, 1),
             pos,
+            run: 1,
         });
         let sec = self.placement(self.lv_cadence(&base));
         let out = self.new_slot(&[m], &[1], false, sec);
@@ -2014,9 +2018,11 @@ impl TapeBuilder<'_> {
             )?));
         }
         let table = tape_index(self.tables.gather_tables.len(), "gather tables")?;
-        self.tables
-            .gather_tables
-            .push(GatherTable { src_shape, pos });
+        self.tables.gather_tables.push(GatherTable {
+            src_shape,
+            pos,
+            run: 1,
+        });
         let sec = self.placement(self.lv_cadence(&base));
         let out = self.new_slot(&[m], &[1], false, sec);
         let instr = Instr::TableGather {

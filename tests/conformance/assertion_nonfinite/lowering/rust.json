@@ -1,0 +1,34 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "nonfinite_actual": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 11,
+            "simplification": 2,
+            "value_numbering": 4
+          },
+          "rules": [
+            "observed M.base: const, taped",
+            "observed M.drive: const, taped",
+            "observed M.fin: const, taped",
+            "observed M.nanv: const, taped",
+            "observed M.neg: const, taped",
+            "observed M.pos: const, taped",
+            "state derivative D(M.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "nonfinite_actual"
+        ]
+      }
+    ]
+  }
+}

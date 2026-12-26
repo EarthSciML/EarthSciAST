@@ -1,0 +1,726 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "captured_argument": [
+      {
+        "lowering": {
+          "counts": {
+            "cg_call_fn": 1,
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed CapturedArgument.cells: output_compiled_once",
+            "observed CapturedArgument.clash: output_compiled",
+            "observed CapturedArgument.computed: output_compiled",
+            "observed CapturedArgument.element: output_compiled",
+            "observed CapturedArgument.forwarded: output_compiled",
+            "observed CapturedArgument.gathered: output_compiled",
+            "observed CapturedArgument.in_body: output_compiled",
+            "observed CapturedArgument.mixed: output_compiled",
+            "observed CapturedArgument.plain: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 9
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "conditional_gather_control": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed ConditionalGatherControl.last: output_compiled",
+            "observed ConditionalGatherControl.selected: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "const_subscript_maps_static": [
+      {
+        "lowering": {
+          "counts": {
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ConstSubscriptMaps.p"
+            ],
+            "structural": [
+              "ConstSubscriptMaps.o"
+            ]
+          },
+          "passes": {
+            "interning": 4,
+            "simplification": 2
+          },
+          "rules": [
+            "observed ConstSubscriptMaps.clamp_inline: output_compiled",
+            "observed ConstSubscriptMaps.clamp_low: output_compiled",
+            "observed ConstSubscriptMaps.off_inline: output_compiled_once",
+            "observed ConstSubscriptMaps.off_param: output_compiled_once",
+            "observed ConstSubscriptMaps.rev_inline: output_compiled",
+            "observed ConstSubscriptMaps.rev_named: output_compiled",
+            "observed ConstSubscriptMaps.rev_param: output_compiled",
+            "setup_array ConstSubscriptMaps.off_inline: setup_codegen"
+          ],
+          "structure": {
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "data_dependent_gather_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "DataDependentGather.b",
+              "DataDependentGather.fld",
+              "DataDependentGather.hit",
+              "DataDependentGather.ix",
+              "DataDependentGather.jp",
+              "DataDependentGather.layer",
+              "DataDependentGather.xs",
+              "DataDependentGather.ys"
+            ]
+          },
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed DataDependentGather.out_ix: output_compiled",
+            "observed DataDependentGather.out_layer: output_compiled",
+            "observed DataDependentGather.out_xy: output_compiled",
+            "observed DataDependentGather.sel: output_compiled",
+            "observed DataDependentGather.y_inline: output_compiled",
+            "observed DataDependentGather.y_named: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "elementwise_observed_gather": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed StaticElementwiseObservedGather.explicit: output_compiled",
+            "observed StaticElementwiseObservedGather.gathered: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "gathers"
+        ]
+      }
+    ],
+    "join_on_computed_key_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "JoinOnComputedKey.tbl_month",
+              "JoinOnComputedKey.val"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed JoinOnComputedKey.count7: output_compiled",
+            "observed JoinOnComputedKey.total7: output_compiled",
+            "observed JoinOnComputedKey.total: output_compiled",
+            "observed JoinOnComputedKey.wsum: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_parameter_key_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "JoinOnParameterKey.tbl_year",
+              "JoinOnParameterKey.val"
+            ],
+            "structural": [
+              "JoinOnParameterKey.run_year"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "observed JoinOnParameterKey.total: output_compiled",
+            "observed JoinOnParameterKey.wsum: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "default_year",
+          "overridden_year"
+        ]
+      }
+    ],
+    "makearray_prefix_scan_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 7
+          },
+          "rules": [
+            "observed MakearrayPrefixScan.F_bottom: output_compiled",
+            "observed MakearrayPrefixScan.F_top: output_compiled",
+            "observed MakearrayPrefixScan.G_top: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "member_factor_join_key": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "Probe.src_cell_of_ppl"
+            ]
+          },
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed Probe.filtered: output_compiled",
+            "observed Probe.matched: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "mod_floor_unflatten_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ModFloorUnflatten.q"
+            ]
+          },
+          "passes": {
+            "interning": 26,
+            "simplification": 2
+          },
+          "rules": [
+            "observed ModFloorUnflatten.y_const: output_compiled",
+            "observed ModFloorUnflatten.y_obs: output_compiled",
+            "observed ModFloorUnflatten.y_param: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_scalar_reduction_static": [
+      {
+        "lowering": {
+          "counts": {
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "NestedScalarReduction.p",
+              "NestedScalarReduction.q2"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed NestedScalarReduction.below: output_compiled_once",
+            "observed NestedScalarReduction.frac: output_compiled",
+            "observed NestedScalarReduction.y: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_window_reduction_static": [
+      {
+        "lowering": {
+          "counts": {
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed NestedWindowReduction.W: output_compiled_once",
+            "observed NestedWindowReduction.Wc: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "one_cell_elementwise_operands": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed OneCell.flat: output_compiled",
+            "observed OneCell.picked: output_compiled",
+            "observed OneCell.turned: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "one_cell_results"
+        ]
+      }
+    ],
+    "overlap_distinct_point_rect": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "Probe.src_cell_of_ppl"
+            ]
+          },
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed Probe.count: output_compiled",
+            "observed Probe.member_1: output_compiled",
+            "observed Probe.member_2: output_compiled",
+            "observed Probe.member_3: output_compiled",
+            "observed Probe.member_4: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_column_join_key": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed Probe.filtered: output_compiled",
+            "observed Probe.weighted: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_contraction_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 12
+          },
+          "rules": [
+            "observed RaggedContraction.div: output_compiled",
+            "observed RaggedContraction.rowsum: output_compiled",
+            "observed RaggedContraction.tend: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_distinct_extent": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed RaggedDistinctStatic.num_found: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "ragged_distinct"
+        ]
+      }
+    ],
+    "shaped_parameter_defaults": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ShapedParameterDefaults.ramp",
+              "ShapedParameterDefaults.scale"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "observed ShapedParameterDefaults.copied: output_compiled_once",
+            "observed ShapedParameterDefaults.weighted: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "scalar_default",
+          "array_override"
+        ]
+      },
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ShapedParameterDefaults.ramp",
+              "ShapedParameterDefaults.scale"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "observed ShapedParameterDefaults.weighted: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "scalar_override",
+          "override_array_default"
+        ]
+      }
+    ],
+    "static_empty_output_axis": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed StaticEmptyOutputAxis.plane_total: output_compiled",
+            "observed StaticEmptyOutputAxis.rows: output_compiled",
+            "observed StaticEmptyOutputAxis.total: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "static_join_categorical": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed CategoricalJoin.matched: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_composite": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed CompositeJoin.filtered: output_compiled",
+            "observed CompositeJoin.matched: output_compiled",
+            "observed CompositeJoin.ordered: output_compiled",
+            "observed CompositeJoin.reordered: output_compiled",
+            "observed CompositeJoin.split: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_extra_range": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed ExtraJoinRange.count: output_compiled",
+            "observed ExtraJoinRange.ordered: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_self": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed StaticSelfJoin.default_sum: output_compiled",
+            "observed StaticSelfJoin.predecessor: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_single_axis": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed SingleAxisJoin.selected: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_overlap_points_and_rectangles": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 5
+          },
+          "rules": [
+            "observed Probe.diagonal_map: output_compiled",
+            "observed Probe.diagonal_total: output_compiled",
+            "observed Probe.point_by_source: output_compiled",
+            "observed Probe.point_exact: output_compiled",
+            "observed Probe.point_inflated: output_compiled",
+            "observed Probe.point_pairs: output_compiled",
+            "observed Probe.point_total: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_overlap_ring_stacks": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "observed Probe.ring_by_source: output_compiled",
+            "observed Probe.ring_by_target: output_compiled",
+            "observed Probe.ring_total: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_rank2_elementwise_gather": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed RankTwoElementwiseGather.direct: output_compiled",
+            "observed RankTwoElementwiseGather.explicit: output_compiled",
+            "observed RankTwoElementwiseGather.gathered: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_rank2_indexed_lhs": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed RankTwoIndexedLhs.bare: output_compiled",
+            "observed RankTwoIndexedLhs.shelled: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ]
+  }
+}

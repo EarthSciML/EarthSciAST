@@ -109,6 +109,16 @@ class DeclaredCases(unittest.TestCase):
         self.fx.update(golden=None, authored_oracle="NaN fails against a finite expectation")
         self.case.update(actual="NaN", passed=False)
         self.write_fixture()
+        for binding in runner.PROPERTIES["lowering_snapshot"]:
+            snapshot = runner.lowering_path(self.path, binding)
+            snapshot.parent.mkdir(exist_ok=True)
+            header = {"binding": binding, "compiler": runner.LOWERING_COMPILER}
+            entry = [{"tests": [self.case["test_id"]], "lowering": {"rules": []}}]
+            snapshot.write_text(json.dumps({**header, "fixtures": {self.fx["id"]: entry}}))
+        self.assertEqual(runner.self_test(self.path), 0)
+        snapshot.write_text(json.dumps({**header, "fixtures": {self.fx["id"]: []}}))
+        self.assertEqual(runner.self_test(self.path), 1)
+        snapshot.unlink()
         self.assertEqual(runner.self_test(self.path), 0)
 
     def test_document_requires_finite_numbers(self):

@@ -13,8 +13,8 @@
 #
 # Standalone, `threaded_checks` runs the file again in a child process with
 # `THREADED_CHECK_THREADS` threads. Under runtests.jl it defers: the runner runs
-# every deferred file in ONE such child at the end, because a child compiles
-# everything it touches from scratch.
+# every deferred file in ONE such child, because a child compiles everything it
+# touches from scratch: at the end, or beside the workers (worker_pool.jl).
 using Test
 
 const THREADED_CHECK_THREADS = 4
@@ -45,16 +45,26 @@ function threaded_checks(path::String)
     return nothing
 end
 
+# A child process running `script` with this one's compiler flags and project.
+function child_cmd(script::String, args::Vector{String}; threads, env = ENV)
+    env = merge(Dict(env), Dict("JULIA_PROJECT" => Base.active_project()))
+    return setenv(`$(Base.julia_cmd()) --startup-file=no -t $threads $script $args`, env)
+end
+
 # The child starts from the caller's environment without its `ESS_*` tuning, so
 # each file sets the tuning its checks need.
-function run_threaded_child(paths::Vector{String})
+function threaded_child_cmd(paths::Vector{String})
     env = filter(kv -> !startswith(first(kv), "ESS_"), Dict(ENV))
     env["ESM_THREADED_CHILD"] = "1"
-    env["JULIA_PROJECT"] = Base.active_project()
     script = joinpath(@__DIR__, "threaded_checks.jl")
-    cmd = `$(Base.julia_cmd()) --startup-file=no -t $THREADED_CHECK_THREADS $script $paths`
-    proc = run(pipeline(ignorestatus(setenv(cmd, env)); stdout = stdout, stderr = stderr))
-    @test success(proc)
+    return child_cmd(script, paths; threads = THREADED_CHECK_THREADS, env)
+end
+
+threaded_title(paths) = "threaded checks: $(join(basename.(paths), ", "))"
+
+function run_threaded_child(paths::Vector{String})
+    cmd = ignorestatus(threaded_child_cmd(paths))
+    @test success(run(pipeline(cmd; stdout = stdout, stderr = stderr)))
     return nothing
 end
 

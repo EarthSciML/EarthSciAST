@@ -42,6 +42,14 @@
 # per level. A subscript that reads only parameters or build-time data is left
 # where it is: the tiers below resolve those at build.
 #
+# THE DEFINITION OF AN ARRAY written as a scalar, `a = Σ_l u[l]` or
+# `a = 2·Σ_l u[l]` over [x], gets its loop over the cells later, in equation
+# preparation, and would then fold the reduction at every cell. Its scalar
+# reductions read none of that loop's indices, so they are lifted over the
+# one-cell set by the same rule: through elementwise operators, never from a
+# lazily evaluated operand, which stays as written and is folded at the cells
+# that select it.
+#
 # The lifted definition is the reduction itself with S added as its output
 # indices (for a gather, a `faq` over S whose body is the gather), so its
 # terms and fold order are the original's, cell for cell.
@@ -194,7 +202,8 @@ function _hoist_try(
     free = _hoist_free_names!(Set{String}(), g, Set{String}())
     any(n -> n in contracted, free) && return nothing
     S = String[s for s in out_idx if s in free]
-    length(S) == length(out_idx) && !(!gather && _hoist_pins_outer(g, S)) && return nothing
+    !isempty(out_idx) && length(S) == length(out_idx) &&
+        !(!gather && _hoist_pins_outer(g, S)) && return nothing
     # A scalar reduction whose filter bounds its index from below by an outer
     # output index would become a reverse scan once lifted over it, folding
     # descending (`_reverse_window`); in place it folds ascending, as the
@@ -420,13 +429,18 @@ end
 # Memoized on node identity: this runs over every plain equation, and a body
 # that shares a subexpression (a doubling DAG of `n + n`) must be walked once
 # per distinct node, not once per path. `split`, when given, is the set of
-# region-split operands to lift and the left-hand side's shape.
+# region-split operands to lift and the left-hand side's shape. `shaped` is set
+# for the definition of an array: its scalar reductions are then lifted (see the
+# header), and never those in a lazy operand.
 function _hoist_operand_walk(
         e::ASTExpr, owner::String, hc::_HoistCtx,
-        memo::IdDict{OpExpr, ASTExpr}, split = nothing, od = nothing
+        memo::IdDict{OpExpr, ASTExpr}, split = nothing, od = nothing, shaped = false
     )
     e isa OpExpr || return e
     o = e::OpExpr
+    if shaped && _hoist_scalar_reduction(o)
+        return something(_hoist_try(o, String[], nothing, Set{String}(), owner, hc), o)
+    end
     _hoist_plain(o) || return o
     hit = get(memo, o, nothing)
     hit === nothing || return hit
@@ -440,7 +454,7 @@ function _hoist_operand_walk(
         elseif a isa OpExpr && _hoist_filtered_producer_on(a::OpExpr, od)
             _hoist_lift_producer(a::OpExpr, owner, hc; shape = od[1])
         else
-            _hoist_operand_walk(a, owner, hc, memo, split, od)
+            _hoist_operand_walk(a, owner, hc, memo, split, od, shaped)
         end
         if b !== a
             new === o.args && (new = copy(o.args))
@@ -503,7 +517,10 @@ function _hoist_nested_reductions(model::Model, index_sets::AbstractDict)
     eqs = model.equations
     for (i, eq) in enumerate(model.equations)
         rhs = eq.rhs
-        if rhs isa OpExpr && _hoist_plain(rhs::OpExpr) &&
+        v = eq.lhs isa VarExpr ? get(model.variables, (eq.lhs::VarExpr).name, nothing) : nothing
+        shaped = v !== nothing && _is_array_shape(v.shape)
+        if rhs isa OpExpr &&
+                (_hoist_plain(rhs::OpExpr) || (shaped && _hoist_scalar_reduction(rhs::OpExpr))) &&
                 (eq.lhs isa VarExpr || (eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "D"))
             owner = _hoist_owner(eq.lhs)
             split = nothing
@@ -513,7 +530,7 @@ function _hoist_nested_reductions(model::Model, index_sets::AbstractDict)
                 length(ops) >= 2 &&
                     (split = (IdDict{OpExpr, Nothing}(o => nothing for o in ops), od[1]))
             end
-            new_rhs = _hoist_operand_walk(rhs, owner, hc, IdDict{OpExpr, ASTExpr}(), split, od)
+            new_rhs = _hoist_operand_walk(rhs, owner, hc, IdDict{OpExpr, ASTExpr}(), split, od, shaped)
             new_rhs === rhs && continue
             eqs === model.equations && (eqs = copy(model.equations))
             eqs[i] = Equation(eq.lhs, new_rhs; _comment = eq._comment)

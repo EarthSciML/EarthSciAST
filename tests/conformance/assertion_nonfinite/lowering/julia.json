@@ -1,0 +1,41 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "nonfinite_actual": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: const box x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 8,
+            "simplification": 2
+          },
+          "rules": [
+            "equation D(M.u)[_lp0=2]: affine",
+            "observed M.fin: output_compiled",
+            "observed M.nanv: output_compiled",
+            "observed M.neg: output_compiled",
+            "observed M.pos: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "nonfinite_actual"
+        ]
+      }
+    ]
+  }
+}

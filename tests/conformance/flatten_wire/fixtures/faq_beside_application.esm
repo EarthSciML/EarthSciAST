@@ -1,0 +1,303 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "faq_beside_application",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "An array-valued faq as an operand beside an elementwise application (esm-spec §9.6.11). The lift reads it at the cell, as it does the bare array x: y = id(x) + faq{i}(2*v[i]), z = weighted(x) * -(faq{i}(v[i])) and, over [col, lev], field = id(x) + faq{i}(c[i]), whose faq is over the first axis only. plain has no application and stays as written."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "weighted": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "v": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            4.0,
+            5.0,
+            6.0
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "shape": [
+            "col"
+          ],
+          "default": [
+            10.0,
+            20.0
+          ]
+        },
+        "y": {
+          "type": "unknown"
+        },
+        "z": {
+          "type": "unknown"
+        },
+        "s": {
+          "type": "unknown",
+          "default": 1.0
+        },
+        "field": {
+          "type": "unknown",
+          "shape": [
+            "col",
+            "lev"
+          ]
+        },
+        "plain": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "v",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "z",
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "weighted",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "-",
+                "args": [
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "i"
+                    ],
+                    "ranges": {
+                      "i": {
+                        "from": "lev"
+                      }
+                    },
+                    "expr": {
+                      "op": "index",
+                      "args": [
+                        "v",
+                        "i"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "field",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "col"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "plain",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "y",
+                    "k"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "z",
+                    "k"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "field",
+                    2,
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

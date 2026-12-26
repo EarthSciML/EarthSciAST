@@ -1,0 +1,193 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "transform_application",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "Applications in variable_map expression transforms (esm-spec §9.6.11, §10.4), over A.x on [lev]: a reduction (B.total), a bare-name expansion (B.same) and one as an operand (B.sum). Each becomes the defining equation of its target and is lifted like an authored one; B.copied applies nothing and stays as written."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        }
+      },
+      "equations": []
+    },
+    "B": {
+      "operators": {
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "weighted": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "total": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "same": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "sum": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "copied": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "s"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "A.x",
+      "to": "B.total",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "weighted",
+        "bindings": {
+          "p": "A.x"
+        }
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "A.x",
+      "to": "B.same",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "id",
+        "bindings": {
+          "p": "A.x"
+        }
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "A.x",
+      "to": "B.sum",
+      "transform": {
+        "op": "+",
+        "args": [
+          {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": "A.x"
+            }
+          },
+          "A.x"
+        ]
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "A.x",
+      "to": "B.copied",
+      "transform": {
+        "op": "+",
+        "args": [
+          "A.x",
+          "A.x"
+        ]
+      }
+    }
+  ]
+}

@@ -2054,7 +2054,11 @@ TypeScript `camelCase`, others verbatim).
   step 4 attributes to a component other than `systems[0]` moves to the end of that
   component's equations, after the last equation of that component and of every component
   declared before it; several such equations keep their order relative to each other, and each
-  trails those an earlier entry moved. Ordering is observable — a binding's parameter vector
+  trails those an earlier entry moved. The equation that a `variable_map` expression transform
+  writes (esm-spec §10.4) is the last equation of the top-level component that contains its
+  target, after those of that component's subsystems, and is attributed to that top-level
+  component; several such equations keep the order of their entries (pinned by the flatten
+  case `transform_into_subsystem`). Ordering is observable — a binding's parameter vector
   is positional — so lexicographic sorting, insertion-hash order, or any order that varies
   with the host language's map implementation is non-conforming.
 - **Full metadata, not names.** Each `name → variable` map carries the complete declared
@@ -2624,8 +2628,8 @@ the day the bindings converge further.
 > **Superseded for API surface.** [`API_SPEC.md`](API_SPEC.md) is now the
 > authority on what each binding exports: it names every public operation once
 > in canonical `snake_case`, gives the rule for deriving each binding's
-> spelling, assigns every symbol to a tier, and is enforced by a per-binding
-> surface test against [`api-surface.json`](api-surface.json). The prose below
+> spelling, assigns every symbol to a tier, and says how CI checks
+> changes to it. The prose below
 > stays as narrative introduction to each binding's character and integration
 > story; where it disagrees with `API_SPEC.md` about a name, a signature, or a
 > capability, `API_SPEC.md` wins.
@@ -3295,8 +3299,7 @@ The v1 acceptance harness includes the Robertson stiff problem (verified against
 
 Go is useful for server-side tooling, CI/CD validation, and API backends.
 
-Go exports the largest surface of the five bindings (`api-surface.json`,
-`counts.by_binding`), most of it diagnostic-code constants.
+Go exports the largest surface of the five bindings, most of it diagnostic-code constants.
 
 #### 5.5.1 Scope
 
