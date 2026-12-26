@@ -1597,9 +1597,11 @@ def write_golden_mode(args: Any) -> int | None:
         return 2
     try:
         manifest = load_manifest(args.manifest)
-        for fx in manifest["fixtures"]:
-            if fx.get("cases"):
-                authored_assertions(args.manifest, fx)
+        authored = {
+            fx["id"]: authored_assertions(args.manifest, fx)
+            for fx in manifest["fixtures"]
+            if has_golden(fx) or fx.get("cases")
+        }
     except ManifestError as e:
         _eprint(f"manifest error: {e}")
         return 2
@@ -1639,6 +1641,7 @@ def write_golden_mode(args: Any) -> int | None:
         golden, why = mint_golden(
             fx,
             payload.get("fixtures", {}).get(fx["id"]),
+            authored[fx["id"]],
             float(tol["golden_rtol"]),
             float(tol["golden_atol"]),
         )
@@ -1653,7 +1656,8 @@ def write_golden_mode(args: Any) -> int | None:
             f"error: refusing to write any golden — {len(problems)} problem(s) above. A "
             f"golden is the number every other compiler is held to, so it is minted only "
             f"from an assertion the reference itself PASSED with a finite value, or from the "
-            f"exact answer the fixture's `cases` declares."
+            f"exact answer the fixture's `cases` declares, and only where the document's own "
+            f"predicate gives the verdict the reference reported."
         )
         return 1
     for fx, golden in minted:
@@ -1667,7 +1671,9 @@ def write_golden_mode(args: Any) -> int | None:
     return 0
 
 
-def mint_golden(fx: dict, entry: Any, rtol: float, atol: float) -> tuple[dict | None, list[str]]:
+def mint_golden(
+    fx: dict, entry: Any, authored: list[dict], rtol: float, atol: float
+) -> tuple[dict | None, list[str]]:
     """The golden for one fixture from the reference's adapter entry, or `None`
     and every reason it cannot be minted.
 
@@ -1675,9 +1681,15 @@ def mint_golden(fx: dict, entry: Any, rtol: float, atol: float) -> tuple[dict | 
     failed one would commit a number the document itself says is wrong, and a
     `null` or a non-finite one is not a value any band can be drawn around. The
     exception is an assertion the fixture's `cases` declares, which mints only
-    if the reference gave the declared value and verdict."""
+    if the reference gave the declared value and verdict.
+
+    The reference's verdict is also the one `authored`, the document's own
+    assertions, gives its `actual`: `compare_fixture` holds every answer to
+    that, the reference's included, so a golden minted without it would be
+    refused the first time it was compared."""
     fid = fx["id"]
     cases = declared_cases(fx)
+    documented = {_key(a): a for a in authored}
     if not isinstance(entry, dict) or not isinstance(entry.get("assertions"), list):
         return None, [f"{fid}: the reference produced no assertions: {entry!r}"]
     problems: list[str] = []
@@ -1703,6 +1715,17 @@ def mint_golden(fx: dict, entry: Any, rtol: float, atol: float) -> tuple[dict | 
         fault = _golden_fault(actual, case, rtol, atol)
         if fault is not None:
             problems.append(f"{where}: `actual` is {e.get('actual')!r}, {fault}")
+            continue
+        want = documented.get(_key(e))
+        if want is not None and (
+            within(actual, want["expected"], want["rtol"], want["atol"]) is not e["passed"]
+        ):
+            problems.append(
+                f"{where}: the reference reported passed={e['passed']} for actual "
+                f"{e.get('actual')!r} vs the document's expected {want['expected']!r} "
+                f"(rel {want['rtol']!r}, abs {want['atol']!r}), which esm-spec §6.6.3 does "
+                f"not give"
+            )
             continue
         rows.append(
             {
@@ -2201,7 +2224,7 @@ def _golden_controls(
         check(ok, f"control/malformed-golden-{label}-is-a-failure", detail)
 
     reference = copy.deepcopy(good)
-    minted, why = mint_golden(fx, reference, rtol, atol)
+    minted, why = mint_golden(fx, reference, authored, rtol, atol)
     check(
         minted is not None
         and {_key(g) for g in minted["assertions"]} == {_key(a) for a in authored},
@@ -2217,14 +2240,15 @@ def _golden_controls(
         bad = copy.deepcopy(good)
         bad["assertions"][0].update(patch)
         first = bad["assertions"][0]
-        minted, why = mint_golden(fx, bad, rtol, atol)
+        minted, why = mint_golden(fx, bad, authored, rtol, atol)
         named = f"{first['test_id']}#{first['assertion_idx']}"
         check(
             minted is None and any(fx["id"] in w and named in w for w in why),
             f"control/mint/{label}-assertion-refused",
             f"minting from a {label} assertion was not refused by name: {minted!r} {why}",
         )
-    minted, why = mint_golden(fx, {"status": "refused", "code": "x", "reason": "y"}, rtol, atol)
+    refusal = {"status": "refused", "code": "x", "reason": "y"}
+    minted, why = mint_golden(fx, refusal, authored, rtol, atol)
     check(minted is None and why, "control/mint/refusal-refused", "a refusal minted a golden")
 
 
@@ -2253,7 +2277,7 @@ def _declared_case_controls(check: Any, fx: dict, a: dict, rtol: float, atol: fl
             return g["status"] if ref is not declared else f"{g['status']}/{n['status']}"
 
         good = answer(declared, zero)
-        minted, why = mint_golden(cfx, good, rtol, atol)
+        minted, why = mint_golden(cfx, good, [row], rtol, atol)
         text = json.dumps(minted, allow_nan=False)
         check(
             grade(good) == "ok/ok"
@@ -2272,7 +2296,7 @@ def _declared_case_controls(check: Any, fx: dict, a: dict, rtol: float, atol: fl
             dressed = answer(other, zero)
             check(
                 grade(bad) == grade(dressed) == "fail/fail"
-                and mint_golden(cfx, dressed, rtol, atol)[0] is None
+                and mint_golden(cfx, dressed, [row], rtol, atol)[0] is None
                 and grade(good, other) == "fail",
                 f"control/declared/{name}/rejects-{other}",
                 f"{other!r} was accepted where {declared!r} is declared",
@@ -2280,8 +2304,8 @@ def _declared_case_controls(check: Any, fx: dict, a: dict, rtol: float, atol: fl
         check(
             grade(answer(declared, not zero)) == "fail/fail"
             and grade(answer(None, zero)) == "fail/fail"
-            and mint_golden(cfx, answer(declared, not zero), rtol, atol)[0] is None
-            and mint_golden(cfx, {"assertions": []}, rtol, atol)[0] is None,
+            and mint_golden(cfx, answer(declared, not zero), [row], rtol, atol)[0] is None
+            and mint_golden(cfx, {"assertions": []}, [row], rtol, atol)[0] is None,
             f"control/declared/{name}/verdict-and-value-are-both-required",
             "the opposite verdict, a null `actual` or no row at all was accepted",
         )

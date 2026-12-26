@@ -43,6 +43,28 @@ class DeclaredCases(unittest.TestCase):
         self.assertEqual(runner.compare_fixture(self.fx, entry, *args)["status"], "ok")
         entry["assertions"][0]["actual"] = 1.0
         self.assertEqual(runner.compare_fixture(self.fx, entry, *args)["status"], "fail")
+        # The same reference answer mints nothing, in the function and from the
+        # command line.
+        minted, why = runner.mint_golden(self.fx, entry, authored, 1e-9, 0)
+        self.assertIsNone(minted)
+        self.assertRegex(why[0], "6.6.3 does not give")
+        self.manifest["tolerances"].update(golden_rtol=1e-9, golden_atol=0)
+        self.write_fixture()
+        payload = {"adapter_status": "ok", "fixtures": {self.fx["id"]: entry}}
+        golden = runner.golden_path(self.path, self.fx)
+        with patch.object(runner, "InlineTestsHarness") as harness:
+            harness.return_value.run.return_value = payload
+            args = ["--write-golden", "--manifest", str(self.path)]
+            rc = runner.main(args + ["--bindings", "julia", "--compiler", "interpreter"])
+        self.assertEqual(rc, 1)
+        self.assertFalse(golden.exists())
+        # The declared answer does mint.
+        payload["fixtures"][self.fx["id"]] = runner._oracle_entry(authored)
+        with patch.object(runner, "InlineTestsHarness") as harness:
+            harness.return_value.run.return_value = payload
+            rc = runner.main(args + ["--bindings", "julia", "--compiler", "interpreter"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(golden.exists())
 
     def test_write_rejects_wrong_variable_before_adapter(self):
         self.case["variable"] = "missing"
