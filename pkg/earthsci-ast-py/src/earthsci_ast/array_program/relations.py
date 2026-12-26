@@ -379,6 +379,14 @@ class _Conditions:
             return kept[0] if kept else None
         return ExprNode(op="and", args=kept)
 
+    def _index_key(self, term: Expr, symbol: str) -> tuple[_Columns, np.ndarray]:
+        values = self.values(symbol)
+        columns = {symbol: values}
+        if term == symbol:
+            return columns, values
+        keys = evaluate_rows(self.lowering, [term], columns, values.size)[0]
+        return columns, np.broadcast_to(keys, values.shape)
+
     def _key_sides(self, part: Expr) -> list[tuple[_Columns, np.ndarray]] | None:
         """The two sides of an equality that no run can change and that says which
         values of a contracted symbol to take."""
@@ -412,21 +420,27 @@ class _Conditions:
                     and len(pair.args) == len(sides[k]) == 2
                 ):
                     a, b = pair.args
-                    if not isinstance(a, str) or not isinstance(b, str):
+                    left, right = sides[k]
+                    if right in iter_free_names(a, seen=set()) or left in iter_free_names(
+                        b, seen=set()
+                    ):
                         continue
                     target = evaluate_rows(self.lowering, [part.args[1 - k]], {}, 1)[0]
                     if target.size != 1:
                         continue
                     total = float(target.item())
-                    x, y = self.values(a), self.values(b)
+                    first, x = self._index_key(a, left)
+                    second, y = self._index_key(b, right)
                     if (
                         total.is_integer()
                         and abs(total) < 2**52
-                        and np.all(np.abs(x) < 2**52)
-                        and np.all(np.abs(y) < 2**52)
+                        and all(
+                            np.all(np.abs(key) < 2**52) and np.all(key == np.trunc(key))
+                            for key in (x, y)
+                        )
                     ):
                         wanted = int(total) - y if pair.op == "+" else int(total) + y
-                        return [({a: x}, x), ({b: y}, wanted)]
+                        return [(first, x), (second, wanted)]
             found = []
             for side, symbols in zip(part.args, sides):
                 columns = self.grid(symbols)

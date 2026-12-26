@@ -275,22 +275,28 @@ def test_a_filter_keeps_the_conditions_that_are_not_equalities(jax) -> None:
     np.testing.assert_array_equal(observed(source, "s"), [0.0, 7.0, 11.0])
 
 
-def test_guarded_skewed_groups_use_scatter(jax) -> None:
+@pytest.mark.parametrize("reverse", [False, True])
+def test_guarded_skewed_groups_use_scatter(jax, reverse: bool) -> None:
     bins = np.full(TERMS, 7.0)
     bins[0] = 1
     source = _grouped(bins, "+", "filter")
     equation = next(e for e in source["models"]["M"]["equations"] if e["lhs"] == "s")
     grouped = equation["rhs"]
     grouped["expr"] = index("c", op("-", "j", 1))
+    group = op("-", GROUPS + 1, "h") if reverse else "h"
     equation["rhs"] = faq(
-        op("ifelse", op(">", "h", "u"), index(grouped, "h"), -1.0),
+        op("ifelse", op(">", group, "u"), index(grouped, group), -1.0),
         "h",
         {"h": {"from": "x"}},
     )
-    assert ScatterFold in {type(node) for node in _program_nodes(source, "s")}
+    program = program_of(build_of(source), ["M.s"])
+    assert ScatterFold in {type(node) for node in program.body.nodes}
+    assert max(np.prod(t.shape) for t in program.body.types) <= TERMS
     expected = np.zeros(GROUPS)
     expected[:2] = -1.0
     expected[6] = _values()[:-1].sum()
+    if reverse:
+        expected = expected[::-1]
     assert_field(observed(source, "s"), expected, 1e-13)
 
 
@@ -315,12 +321,17 @@ def test_joined_reverse_scan_folds_from_the_high_end(jax) -> None:
     assert observed(source, "s")[0] == 0.0
 
 
-@pytest.mark.parametrize("anti", [True, False], ids=["anti_diagonal", "one_to_one"])
-def test_linear_equality_construction(jax, monkeypatch, anti) -> None:
+@pytest.mark.parametrize("scale", [1, 2, None], ids=["anti_diagonal", "scaled", "one_to_one"])
+def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
     from earthsci_ast.array_program import relations
 
     n = 10000
-    condition = op("==", op("+", "i", "j"), op("+", n, 1)) if anti else op("==", "i", "j")
+    condition = op("==", "i", "j")
+    positions = np.arange(1, n + 1)
+    if scale:
+        term = "i" if scale == 1 else op("*", scale, "i")
+        condition = op("==", op("+", term, "j"), op("+", n, 1))
+        positions = np.maximum(n + 1 - scale * positions, 0)
     source = document(
         {"x": n},
         {"s": ["x"]},
@@ -358,5 +369,4 @@ def test_linear_equality_construction(jax, monkeypatch, anti) -> None:
     program = program_of(build_of(source), ["M.s"])
     assert 0 < construction.rows <= 4 * n
     assert max(np.prod(t.shape) for t in program.body.types) <= n
-    expected = 2.0 * np.arange(1, n + 1)
-    np.testing.assert_array_equal(observed(source, "s"), expected[::-1] if anti else expected)
+    np.testing.assert_array_equal(observed(source, "s"), 2.0 * positions)

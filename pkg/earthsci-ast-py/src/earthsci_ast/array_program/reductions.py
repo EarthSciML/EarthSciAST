@@ -290,21 +290,32 @@ def _scatter(
     axes: list[int] = []
     for symbol, (low, extent) in relation.groups.items():
         form = scope.symbols[symbol]
-        along = [k for k in range(len(scope.box)) if form == axis_form(k, low)]
-        if not along or scope.box[along[0]] != extent or along[0] in axes:
+        if len(form.terms) != 1:
             return None
-        axes.append(along[0])
+        term, step = form.terms[0]
+        if not isinstance(term, AxisPosition) or term.axis in axes:
+            return None
+        if scope.box[term.axis] != extent or (step, form.constant) not in (
+            (1, low),
+            (-1, low + extent - 1),
+        ):
+            return None
+        axes.append(term.axis)
     rest = [axis for axis in range(len(scope.box)) if axis not in axes]
     box = (relation.count, *(scope.box[axis] for axis in rest))
     symbols = {}
     for symbol, values in relation.entries.items():
         held = _spread(lowering, values, box, (0,))
         symbols[symbol] = Affine.of(0, [(IntegerValue(held), 1)])
-    # Map the original box axes to entry positions for both outer symbols
-    # and the guard of each contributing cell.
     at = [Affine(0)] * len(scope.box)
-    for axis, (symbol, (low, _)) in zip(axes, relation.groups.items()):
-        at[axis] = shift_affine(symbols[symbol], -low)
+    # Invert each full-axis mapping for both guard reads and scatter destinations.
+    destinations = np.zeros(relation.count, dtype=np.int64)
+    for axis, (symbol, (_, extent)) in zip(axes, relation.groups.items()):
+        form = scope.symbols[symbol]
+        step = form.terms[0][1]
+        at[axis] = scale_affine(shift_affine(symbols[symbol], -form.constant), step)
+        positions = (relation.entries[symbol] - form.constant) * step
+        destinations = destinations * extent + positions
     for k, axis in enumerate(rest, 1):
         at[axis] = axis_form(k, 0)
     for symbol, form in scope.symbols.items():
@@ -332,7 +343,7 @@ def _scatter(
         ScatterFold(
             reducer.op,
             prod(relation.group_shape),
-            builder.constant(relation.group_of_entries(), "int64"),
+            builder.constant(destinations, "int64"),
             builder.broadcast(terms, box),
             builder.constant(np.ones(relation.count, dtype=bool), "bool"),
             identity,
