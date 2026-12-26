@@ -13,8 +13,9 @@
 # over exactly the cell sets is one element per lane, a state over more a
 # column per lane; a state that does not carry every cell set is left out when
 # the program neither reads it nor writes it anything but zero, and a call
-# does not write it. A call gathers the cells from the whole-domain inputs into
-# the lane layout, evaluates them, and scatters the lanes back.
+# does not write it. A call copies the cells from the whole-domain inputs into
+# the lane program's workspace, evaluates them, and copies the written states
+# back.
 
 # Where a lane block's values sit in the whole-domain layout: per element of
 # its column (in the lane layout's element order) the whole-domain slot at the
@@ -62,6 +63,58 @@ end
     return o
 end
 
+# A lane block's values between the whole-domain layout and the lane program's
+# workspace: `slot1` and `lstride` are the internal slots of the elements of
+# `at.column` (`_LaneCopy`).
+struct _CellMove
+    at::_CellCopy
+    slot1::Vector{Int}
+    lstride::Int
+end
+function _CellMove(c::_CellCopy, pl::_LaneCopy)
+    (c.offset == pl.offset && length(c.column) == length(pl.slot1)) ||
+        error("internal error: cell_program: a block and its lane copy plan differ")
+    return _CellMove(c, pl.slot1, pl.lstride)
+end
+
+# A whole-domain buffer at a list of cells, as a lane program's input or
+# output: lane `l` is the cell in column `l` of `cells`.
+struct _CellBuffer{B <: AbstractVector, C <: AbstractMatrix}
+    values::B
+    moves::Vector{_CellMove}
+    cells::C
+end
+
+function _lane_load!(U, ::Vector{_LaneCopy}, b::_CellBuffer, L::Int, s0::Int, m::Int, w::Int)
+    vals = b.values
+    for mv in b.moves
+        column, slot1 = mv.at.column, mv.slot1
+        for c in 1:w
+            off = _cell_offset(mv.at, b.cells, s0 + (c <= m ? c : 1))
+            to = (c - 1) * mv.lstride
+            @inbounds for e in eachindex(column, slot1)
+                U[slot1[e] + to] = vals[column[e] + off]
+            end
+        end
+    end
+    return nothing
+end
+
+function _lane_store!(b::_CellBuffer, ::Vector{_LaneCopy}, D, L::Int, s0::Int, m::Int)
+    vals = b.values
+    for mv in b.moves
+        column, slot1 = mv.at.column, mv.slot1
+        for c in 1:m
+            off = _cell_offset(mv.at, b.cells, s0 + c)
+            from = (c - 1) * mv.lstride
+            @inbounds for e in eachindex(column, slot1)
+                vals[column[e] + off] = D[slot1[e] + from]
+            end
+        end
+    end
+    return nothing
+end
+
 """
     CellProgram
 
@@ -74,9 +127,9 @@ struct CellProgram{P}
     lanes::P
     sets::Vector{String}
     exts::Vector{Int}
-    u::Vector{_CellCopy}
-    aux::Vector{_CellCopy}
-    du::Vector{_CellCopy}
+    u::Vector{_CellMove}
+    aux::Vector{_CellMove}
+    du::Vector{_CellMove}
     n_u::Int
     n_aux::Int
 end
@@ -84,14 +137,10 @@ end
 """
     CellWorkspace
 
-Buffers for one [`CellProgram`](@ref) call: the lane program's workspace and
-the lane buffers of a batch.
+The buffers of one [`CellProgram`](@ref) call: the lane program's workspace.
 """
-mutable struct CellWorkspace{W}
+struct CellWorkspace{W}
     ws::W
-    u::Vector{Float64}
-    aux::Vector{Float64}
-    du::Vector{Float64}
 end
 
 """
@@ -118,17 +167,17 @@ Base.@nospecializeinfer function cell_program(@nospecialize(op::RhsProgram), set
         )
         vcat(whole.u, whole.aux)[k]
     end
-    u = _CellCopy[_CellCopy(find(b.name), b.offset, S, "state") for b in lay.u]
-    aux = _CellCopy[_CellCopy(find(b.name), b.offset, S, "auxiliary") for b in lay.aux]
+    # The lane program holds one copy plan per block, in the layout's order.
+    u = _CellMove[_CellMove(_CellCopy(find(b.name), b.offset, S, "state"), pl) for (b, pl) in zip(lay.u, lp.ucopy)]
+    aux = _CellMove[_CellMove(_CellCopy(find(b.name), b.offset, S, "auxiliary"), pl) for (b, pl) in zip(lay.aux, lp.acopy)]
     writes = Set{String}(op.writes)
-    du = _CellCopy[c for (b, c) in zip(lay.u, u) if b.name in writes]
+    du = _CellMove[c for (b, c) in zip(lay.u, u) if b.name in writes]
     return CellProgram(lp, S, copy(lp.exts), u, aux, du, whole.n_u, whole.n_aux)
 end
 
 pass_records(cp::CellProgram) = pass_records(cp.lanes)
 
-rhs_workspace(cp::CellProgram) =
-    CellWorkspace(rhs_workspace(cp.lanes), Float64[], Float64[], Float64[])
+rhs_workspace(cp::CellProgram) = CellWorkspace(rhs_workspace(cp.lanes))
 
 """
     rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs, cells) -> du
@@ -167,32 +216,11 @@ function rhs!(
     aux = Base.mightalias(du, aux) ? copy(aux) : aux
     p = p isa AbstractArray && Base.mightalias(du, p) ? copy(p) : p
     cells = Base.mightalias(du, cells) ? copy(cells) : cells
-    lay = lane_layout(cp.lanes)
-    chunk = min(cp.lanes.C, n)
-    resize!(cw.u, lay.n_u * chunk)
-    resize!(cw.aux, lay.n_aux * chunk)
-    resize!(cw.du, lay.n_u * chunk)
-    for first in 1:chunk:n
-        batch = @view cells[:, first:min(first + chunk - 1, n)]
-        m = size(batch, 2)
-        for (copies, src, dst) in ((cp.u, u, cw.u), (cp.aux, aux, cw.aux))
-            for c in copies, l in 1:m
-                off = _cell_offset(c, batch, l)
-                @inbounds for (e, slot) in enumerate(c.column)
-                    dst[(c.offset + e - 1) * m + l] = src[slot + off]
-                end
-            end
-        end
-        bu = @view cw.u[1:(lay.n_u * m)]
-        baux = @view cw.aux[1:(lay.n_aux * m)]
-        bdu = @view cw.du[1:(lay.n_u * m)]
-        rhs!(bdu, cp.lanes, cw.ws, bu, baux, p, t, fs, batch, m)
-        for c in cp.du, l in 1:m
-            off = _cell_offset(c, batch, l)
-            @inbounds for (e, slot) in enumerate(c.column)
-                du[slot + off] = cw.du[(c.offset + e - 1) * m + l]
-            end
-        end
-    end
+    _check_workspace(cp.lanes.shared, cw.ws)
+    _check_parameters(cp.lanes.shared, p, "rhs!")
+    _lane_rhs!(
+        _CellBuffer(du, cp.du, cells), cp.lanes, cw.ws, _CellBuffer(u, cp.u, cells),
+        _CellBuffer(aux, cp.aux, cells), p, _ -> Float64(t), fs, cells, n, n
+    )
     return du
 end

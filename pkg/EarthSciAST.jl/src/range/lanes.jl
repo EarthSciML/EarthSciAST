@@ -2832,25 +2832,35 @@ function _lane_chunk!(
         du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, t, L::Int,
         s0::Int, m::Int, w::Int
     )
-    U = ws.u
-    for (plans, buf) in ((lp.ucopy, u), (lp.acopy, aux))
-        for pl in plans
-            @inbounds for e in eachindex(pl.slot1)
-                base = (pl.offset + e - 1) * L + s0
-                s1 = pl.slot1[e]
-                for c in 1:w
-                    U[s1 + (c - 1) * pl.lstride] = buf[base + (c <= m ? c : 1)]
-                end
+    _lane_load!(ws.u, lp.ucopy, u, L, s0, m, w)
+    _lane_load!(ws.u, lp.acopy, aux, L, s0, m, w)
+    # The lane buffers are per-call inputs: no memoized value reads one
+    # (`_range_lane_inputs`), so a chunk leaves every cadence stamp standing.
+    _lane_geometry!(lp, ws, w)
+    _ws_eval!(ws, p, t)
+    _lane_store!(du, lp.ucopy, ws.du, L, s0, m)
+    return nothing
+end
+
+# Lanes `s0+1 … s0+m` of the batch buffer `buf` into the workspace's state `U`,
+# whose first `w` lanes are filled: a padding lane copies the chunk's first.
+function _lane_load!(U, plans::Vector{_LaneCopy}, buf, L::Int, s0::Int, m::Int, w::Int)
+    for pl in plans
+        @inbounds for e in eachindex(pl.slot1)
+            base = (pl.offset + e - 1) * L + s0
+            s1 = pl.slot1[e]
+            for c in 1:w
+                U[s1 + (c - 1) * pl.lstride] = buf[base + (c <= m ? c : 1)]
             end
         end
     end
-    # The lane buffers are per-call inputs: no memoized value reads one
-    # (`_range_lane_inputs`), so a chunk leaves every cadence stamp standing.
-    D = ws.du
-    _lane_geometry!(lp, ws, w)
-    _ws_eval!(ws, p, t)
-    @inbounds for pl in lp.ucopy
-        for e in eachindex(pl.slot1)
+    return nothing
+end
+
+# The workspace's output `D` into lanes `s0+1 … s0+m` of the batch buffer `du`.
+function _lane_store!(du, plans::Vector{_LaneCopy}, D, L::Int, s0::Int, m::Int)
+    for pl in plans
+        @inbounds for e in eachindex(pl.slot1)
             base = (pl.offset + e - 1) * L + s0
             s1 = pl.slot1[e]
             for c in 1:m
