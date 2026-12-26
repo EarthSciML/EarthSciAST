@@ -445,6 +445,12 @@ load) runs for real. `test-conformance.sh` therefore gates the julia compiled
 stage on `ESM_TEST_REACTANT=1`. If you run `./scripts/test-conformance.sh`
 locally and want that stage, export it.
 
+In the main workflow, each binding's own job runs that binding's stages of
+`test-conformance.sh` after its suite (`--binding-only`), and
+`standard-conformance-testing` compares what those jobs upload
+(`--compare-only`). See
+[CONFORMANCE_SPEC.md §6](CONFORMANCE_SPEC.md#6-ci-integration).
+
 Running the same commands locally:
 
 ```bash

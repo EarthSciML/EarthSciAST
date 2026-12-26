@@ -436,8 +436,8 @@ been no "at least two succeeded, carry on" clause since the harness audit.
 
 By default this re-runs each binding's own test suite before generating that
 binding's conformance outputs, which is what you want on a laptop: one command,
-everything checked. Where the suites have ALREADY been run and passed — CI holds
-this job behind all five per-language jobs via `needs:` — skip the duplicate:
+everything checked. Where the suites are run anyway — in CI, each binding's job
+runs its suite before its fixtures — skip the duplicate:
 
 ```bash
 ./scripts/test-conformance.sh --skip-binding-suites
@@ -445,7 +445,7 @@ this job behind all five per-language jobs via `needs:` — skip the duplicate:
 
 That skips only the suite invocation. Every conformance producer still runs, and
 a producer that fails still fails the run. Do not pass it anywhere the suites
-have not actually been run: it removes a duplicate of the gate, not the gate.
+are not also run: it removes a duplicate of the gate, not the gate.
 
 The run is the harness self-tests, then each binding's stages, then the
 comparison of what the bindings wrote. The parts can be run separately, on
@@ -463,6 +463,8 @@ verdict on that binding by itself. `--compare-only` runs the harness self-tests
 and the two gates that compare bindings. The bindings it names MUST have
 outputs; any other binding without them is reported as not run, in the analysis
 (`not_run`) and in the HTML report, and does not fail the run.
+
+CI is divided this way: §6.1.
 
 `--jobs <n>` runs up to `<n>` of a binding's stages at once. It changes neither
 which stages run nor how they are graded.
@@ -6923,7 +6925,7 @@ first. Today:
 
 | Compiler | Where it is gated |
 |---|---|
-| `interpreter`, `native` | the default run of `scripts/test-conformance.sh` (`.github/workflows/conformance-testing.yml`) |
+| `interpreter`, `native` | the default run of `scripts/test-conformance.sh`, which `.github/workflows/conformance-testing.yml` divides among the bindings' jobs (§6.1) |
 | `mtk` | `.github/workflows/mtk-compiler.yml`, same triggers as the conformance workflow, with its own Julia depot cache keyed on `pkg/EarthSciAST.jl/scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, after it fetches the `xla_extension` release and exports `XLA_EXTENSION_DIR`. Julia is `bindings_optional` there; its producer needs `pkg/EarthSciAST.jl/scripts/compiler_agreement_reactant_env`, and runs meanwhile as `python3 scripts/run-compiler-agreement-conformance.py --bindings julia --compiler xla` |
 | `sympy` | not yet wired |
@@ -8406,11 +8408,26 @@ emit-idempotency property of §9.6.7.
 
 The `.github/workflows/conformance-testing.yml` workflow:
 
-1. **Individual Tests**: Runs each language's test suite independently
-2. **Conformance Tests**: Cross-language comparison (only if individual tests pass)
-3. **Results Upload**: Stores conformance results as artifacts
-4. **PR Comments**: Posts conformance status on pull requests
-5. **Failure Detection**: Fails if critical divergences detected
+1. **Individual Tests**: Each binding's job runs that binding's own test suite
+2. **Shared Fixtures**: The same job then runs every shared fixture once
+   (`--binding-only`, §4.5), grades it against its golden or pin, and uploads the
+   outputs as the artifact `binding-conformance-<binding>`
+3. **Comparison**: `standard-conformance-testing` downloads those artifacts, runs
+   the harness self-tests, and compares the bindings (`--compare-only`)
+4. **PR Comments**: Posts conformance status on pull requests, naming any binding
+   that was not run
+5. **Failure Detection**: Fails if critical divergences are detected, or if any
+   binding's own job failed or was cancelled
+
+The shared fixtures run on one version per binding:
+
+| Binding | Job | Version |
+|---|---|---|
+| Julia | `julia-checks` | the current release |
+| TypeScript | `typescript-tests` | the newest long-term-support Node |
+| Python | `python-tests` | the newest Python 3 |
+| Rust | `rust-tests` | `stable` |
+| Go | `go-tests` | `stable` |
 
 ### 6.2 Triggering
 
@@ -8422,11 +8439,15 @@ Conformance tests run automatically on:
 ### 6.3 Workflow Dependencies
 
 ```yaml
-conformance-testing:
-  needs: [julia-tests, typescript-tests, python-tests, rust-tests]
+standard-conformance-testing:
+  needs: [changes, julia-checks, typescript-tests, python-tests, rust-tests, go-tests]
+  if: ${{ always() && needs.changes.result == 'success' }}
 ```
 
-Only runs cross-language tests if individual language tests pass.
+A pull request that changes files of only some bindings runs only their jobs. The
+comparison still runs, over the bindings that ran, and reports the others as not
+run. It fails when any of the binding jobs it needs failed or was cancelled,
+whatever the outputs say: the numerical tiers are graded only in those jobs.
 
 ## 7. Error Handling and Reporting
 
