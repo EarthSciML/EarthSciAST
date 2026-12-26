@@ -138,6 +138,40 @@
         ]
       }
     ],
+    "empty_reduction_identities": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "cadence_tiers": 9,
+            "interning": 3
+          },
+          "rules": [
+            "equation Empty.count: scalar_codegen",
+            "observed Empty.empty_max_product: output_compiled",
+            "observed Empty.empty_max_sum: output_compiled",
+            "observed Empty.empty_min_sum: output_compiled",
+            "observed Empty.empty_sum_product: output_compiled",
+            "observed Empty.unmatched_max_product: output_compiled",
+            "observed Empty.unmatched_max_sum: output_compiled",
+            "observed Empty.unmatched_min_sum: output_compiled",
+            "observed Empty.unmatched_sum_product: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 9,
+            "n_obs_slots": 9,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "erf_erfc": [
       {
         "lowering": {
@@ -225,6 +259,58 @@
         },
         "tests": [
           "gamma_loggamma_values"
+        ]
+      }
+    ],
+    "ieee_special_values": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Special.big",
+              "Special.h",
+              "Special.m",
+              "Special.nz",
+              "Special.z"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 18,
+            "interning": 4,
+            "power_lowering": 5
+          },
+          "rules": [
+            "equation Special.count: scalar_codegen",
+            "observed Special.cos_inf: output_compiled",
+            "observed Special.log10_neg: output_compiled",
+            "observed Special.log_neg: output_compiled",
+            "observed Special.log_zero: output_compiled",
+            "observed Special.pow_neg_half: output_compiled",
+            "observed Special.pow_neg_half_lit: output_compiled",
+            "observed Special.pow_neg_inf: output_compiled",
+            "observed Special.pow_neg_odd: output_compiled",
+            "observed Special.pow_negzero_negodd: output_compiled",
+            "observed Special.pow_negzero_odd: output_compiled",
+            "observed Special.pow_zero_lit: output_compiled",
+            "observed Special.pow_zero_neg: output_compiled",
+            "observed Special.sin_inf: output_compiled",
+            "observed Special.sqrt_neg: output_compiled",
+            "observed Special.tan_inf: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 18,
+            "n_cse_occurrences": 9,
+            "n_cse_slots": 3,
+            "n_obs_slots": 16,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
         ]
       }
     ],
@@ -643,6 +729,41 @@
         },
         "tests": [
           "operator_values_under_overrides"
+        ]
+      }
+    ],
+    "signed_zero_literals": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Zeros.one",
+              "Zeros.p"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 6
+          },
+          "rules": [
+            "equation Zeros.count: scalar_codegen",
+            "observed Zeros.element_times_one: output_compiled",
+            "observed Zeros.from_neg_element: output_compiled",
+            "observed Zeros.from_neg_zero: output_compiled",
+            "observed Zeros.from_pos_element: output_compiled",
+            "observed Zeros.from_pos_zero: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 6,
+            "n_obs_slots": 6,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
         ]
       }
     ]

@@ -123,8 +123,9 @@
             "instructions": 55
           },
           "passes": {
-            "fuse": 79,
+            "fuse": 75,
             "kept_reach": 39,
+            "narrow": 48,
             "shared_constants": 84,
             "value_numbering": 71
           },

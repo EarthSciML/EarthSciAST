@@ -79,6 +79,35 @@
         ]
       }
     ],
+    "initial_condition_operand_repeats": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionOperandRepeats.u_assembled: const, taped",
+            "initial condition InitialConditionOperandRepeats.u_boxes: const, taped",
+            "initial condition InitialConditionOperandRepeats.u_column: const, taped",
+            "initial condition InitialConditionOperandRepeats.u_interval: const, taped",
+            "initial condition InitialConditionOperandRepeats.u_literal: const, vectorized",
+            "initial condition InitialConditionOperandRepeats.u_one: const, taped",
+            "initial condition InitialConditionOperandRepeats.u_row: const, taped",
+            "state derivative D(InitialConditionOperandRepeats.u_assembled): continuous, taped",
+            "state derivative D(InitialConditionOperandRepeats.u_boxes): continuous, taped",
+            "state derivative D(InitialConditionOperandRepeats.u_column): continuous, taped",
+            "state derivative D(InitialConditionOperandRepeats.u_interval): continuous, taped",
+            "state derivative D(InitialConditionOperandRepeats.u_literal): continuous, taped",
+            "state derivative D(InitialConditionOperandRepeats.u_one): continuous, taped",
+            "state derivative D(InitialConditionOperandRepeats.u_row): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
     "initial_condition_solved": [
       {
         "lowering": {
@@ -103,6 +132,37 @@
             "state derivative D(InitialConditionSolved.u_times_exchanged): continuous, taped",
             "state derivative D(InitialConditionSolved.u_times_lat): continuous, taped",
             "state derivative D(InitialConditionSolved.u_times_reference): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_solved_operand_repeats": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionSolvedOperandRepeats.s: const, vectorized",
+            "initialization equation init(InitialConditionSolvedOperandRepeats.u_assembled): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandRepeats.u_boxes): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandRepeats.u_column): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandRepeats.u_interval): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandRepeats.u_literal): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandRepeats.u_one): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandRepeats.u_row): const, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.s): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.u_assembled): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.u_boxes): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.u_column): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.u_interval): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.u_literal): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.u_one): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandRepeats.u_row): continuous, taped"
           ]
         },
         "tests": [
@@ -166,6 +226,35 @@
             "state derivative D(TendencyCovers.q_one_lev): continuous, taped",
             "state derivative D(TendencyCovers.q_reference): continuous, taped",
             "state derivative D(TendencyCovers.q_stepped): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "tendency_operand_repeats": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 10,
+            "instructions": 29
+          },
+          "passes": {
+            "fuse": 10,
+            "kept_reach": 24,
+            "shared_constants": 7,
+            "state_layout": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "state derivative D(TendencyOperandRepeats.u_assembled): continuous, taped",
+            "state derivative D(TendencyOperandRepeats.u_boxes): continuous, taped",
+            "state derivative D(TendencyOperandRepeats.u_column): continuous, taped",
+            "state derivative D(TendencyOperandRepeats.u_interval): continuous, taped",
+            "state derivative D(TendencyOperandRepeats.u_literal): continuous, taped",
+            "state derivative D(TendencyOperandRepeats.u_one): continuous, taped",
+            "state derivative D(TendencyOperandRepeats.u_row): continuous, taped"
           ]
         },
         "tests": [

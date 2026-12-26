@@ -90,6 +90,33 @@
         ]
       }
     ],
+    "empty_reduction_identities": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 6,
+            "kept_reach": 15
+          },
+          "rules": [
+            "observed Empty.agree: const, taped",
+            "observed Empty.empty_max_product: const, taped",
+            "observed Empty.empty_max_sum: const, taped",
+            "observed Empty.empty_min_sum: const, taped",
+            "observed Empty.empty_sum_product: const, taped",
+            "observed Empty.table: const, taped",
+            "observed Empty.unmatched_max_product: const, taped",
+            "observed Empty.unmatched_max_sum: const, taped",
+            "observed Empty.unmatched_min_sum: const, taped",
+            "observed Empty.unmatched_sum_product: const, taped",
+            "state derivative D(Empty.count): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "erf_erfc": [
       {
         "lowering": {
@@ -139,6 +166,42 @@
         },
         "tests": [
           "gamma_loggamma_values"
+        ]
+      }
+    ],
+    "ieee_special_values": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 4,
+            "kept_reach": 37,
+            "power_lowering": 5,
+            "reroll": 1,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed Special.agree: const, taped",
+            "observed Special.cos_inf: const, taped",
+            "observed Special.log10_neg: const, taped",
+            "observed Special.log_neg: const, taped",
+            "observed Special.log_zero: const, taped",
+            "observed Special.pow_neg_half: const, taped",
+            "observed Special.pow_neg_half_lit: const, taped",
+            "observed Special.pow_neg_inf: const, taped",
+            "observed Special.pow_neg_odd: const, taped",
+            "observed Special.pow_negzero_negodd: const, taped",
+            "observed Special.pow_negzero_odd: const, taped",
+            "observed Special.pow_zero_lit: const, taped",
+            "observed Special.pow_zero_neg: const, taped",
+            "observed Special.sin_inf: const, taped",
+            "observed Special.sqrt_neg: const, taped",
+            "observed Special.tan_inf: const, taped",
+            "state derivative D(Special.count): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
         ]
       }
     ],
@@ -340,6 +403,30 @@
         "tests": [
           "operator_values",
           "operator_values_under_overrides"
+        ]
+      }
+    ],
+    "signed_zero_literals": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 19,
+            "reroll": 1,
+            "shared_constants": 3
+          },
+          "rules": [
+            "observed Zeros.agree: const, taped",
+            "observed Zeros.element_times_one: const, taped",
+            "observed Zeros.from_neg_element: const, taped",
+            "observed Zeros.from_neg_zero: const, taped",
+            "observed Zeros.from_pos_element: const, taped",
+            "observed Zeros.from_pos_zero: const, taped",
+            "state derivative D(Zeros.count): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
         ]
       }
     ]
