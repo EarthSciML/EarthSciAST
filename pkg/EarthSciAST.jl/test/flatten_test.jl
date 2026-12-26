@@ -1604,7 +1604,7 @@ end
         err = build_refusal(file(n - 1))
         @test err isa EarthSciAST.TreeWalkError && err.code == "array_shape_mismatch"
         # Measure the extra work of the balance error path after flattening.
-        unchecked(f) = flatten(f; _check_balance = false)
+        unchecked(f) = EarthSciAST._flatten_unbalanced(f)
         unchecked(balanced_field)
         @test (@allocated build_refusal(balanced_field)) < (@allocated unchecked(balanced_field)) + 2^20
     end
