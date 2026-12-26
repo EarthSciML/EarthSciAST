@@ -884,6 +884,7 @@ impl<'m> TapeBuilder<'m> {
             "`fault_order` is parallel to `faults`"
         );
         TapeProgram {
+            baked_params: self.baked_params,
             instrs,
             precision,
             n_const,

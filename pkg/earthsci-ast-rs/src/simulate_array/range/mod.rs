@@ -1083,6 +1083,7 @@ impl RhsProgram {
         }
         let param_rule = ParamRule::new(
             &compiled,
+            tape.as_deref(),
             match &forcing {
                 ForcingSource::Parent(p) => Some(&p.param_rule),
                 ForcingSource::Problem(_) => None,
@@ -2145,14 +2146,29 @@ struct ParamRule {
 impl ParamRule {
     /// The rule of the program built from `compiled`; a selection also keeps
     /// what its `parent` holds fixed, since it may drop the rule that read it.
-    fn new(compiled: &ArrayCompiled, parent: Option<&ParamRule>) -> ParamRule {
-        let joined = super::tape::baked_join_key_params(compiled);
+    fn new(
+        compiled: &ArrayCompiled,
+        tape: Option<&TapeProgram>,
+        parent: Option<&ParamRule>,
+    ) -> ParamRule {
+        let analyzed;
+        let joined = match tape {
+            Some(tape) => &tape.baked_params,
+            None => {
+                analyzed = super::tape::baked_join_key_params(compiled);
+                &analyzed
+            }
+        };
+        let inherited: HashSet<&str> = parent
+            .into_iter()
+            .flat_map(|p| p.fixed.iter().map(|(_, name, _)| name.as_str()))
+            .collect();
         let fixed = (compiled.param_names.iter().zip(&compiled.param_defaults))
             .enumerate()
             .filter(|(_, (name, _))| {
                 joined.contains_key(*name)
-                    || compiled.invention_params.contains(name)
-                    || parent.is_some_and(|p| p.fixed.iter().any(|(_, n, _)| n == *name))
+                    || compiled.invention_params.binary_search(name).is_ok()
+                    || inherited.contains(name.as_str())
             })
             .filter_map(|(i, (name, value))| value.map(|v| (i, name.clone(), v)))
             .collect();

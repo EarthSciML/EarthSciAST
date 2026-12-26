@@ -4,8 +4,8 @@
 //! old value.
 
 use earthsci_ast::{
-    Compiler, EsmProblem, LaneKind, ProblemOptions, Rhs, RhsError, RhsProgram, esm_problem,
-    rhs_program,
+    Compiler, EsmProblem, LaneKind, ProblemOptions, Rhs, RhsError, RhsProgram, RhsSelection,
+    esm_problem, rhs_program,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -187,4 +187,47 @@ fn a_changed_parameter_of_an_invented_index_set_is_refused() {
     let prog = program(&build(&[("dx", 2.0)]));
     assert_eq!(whole(&prog, &with(&prog, "dx", 2.0)).unwrap(), [9.0]);
     refused(whole(&prog, &with(&prog, "dx", 1.0)), "dx", (2.0, 1.0));
+}
+
+#[test]
+fn selection_keeps_a_dropped_joins_fixed_parameter() {
+    let mut doc = joined();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["other"] = json!({"type": "unknown", "units": "1", "default": 0});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["other"], "wrt": "t"}, "rhs": "scale"
+    }));
+    let prob = esm_problem(&doc, (0.0, 1.0), options(Compiler::Native, &[])).unwrap();
+    let selected = program(&prob)
+        .select(&RhsSelection {
+            writes: Some(vec!["M.other".into()]),
+            terms: None,
+        })
+        .unwrap();
+    refused(
+        whole(&selected, &with(&selected, "offset", 0.0)),
+        "offset",
+        (1.0, 0.0),
+    );
+    assert_eq!(
+        whole(&selected, &with(&selected, "scale", 3.0)).unwrap(),
+        [3.0]
+    );
+}
+
+#[test]
+fn an_unused_invention_binding_remains_mutable() {
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/value_invention_geometry/fixtures/bin_skolem_count_ode.esm"
+    ))
+    .unwrap();
+    let model = &mut doc["models"]["BinSkolemCountODE"];
+    model["variables"]["scale"] = json!({"type": "parameter", "default": 1});
+    model["operators"] = json!({"first": {"params": ["x", "unused"], "body": "x"}});
+    let key = &mut model["equations"][8]["rhs"]["key"];
+    *key = json!({"op": "apply_operator", "name": "first", "args": [],
+                  "bindings": {"x": key.take(), "unused": "scale"}});
+    let prob = esm_problem(&doc, (0.0, 1.0), options(Compiler::Native, &[])).unwrap();
+    let prog = program(&prob);
+    assert_eq!(whole(&prog, &with(&prog, "scale", 3.0)).unwrap(), [5.0]);
 }

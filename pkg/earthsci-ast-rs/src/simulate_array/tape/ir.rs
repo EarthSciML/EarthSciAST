@@ -3929,6 +3929,8 @@ impl ProgramTables {
 
 /// The compiled tape program.
 pub(crate) struct TapeProgram {
+    /// Scalar parameters used to build join matches, retained for RHS validation.
+    pub baked_params: rustc_hash::FxHashMap<String, f64>,
     /// All instructions: CONST section, then SEGMENT, then CONTINUOUS.
     pub instrs: Vec<Instr>,
     /// Per instruction, the precision its kernels run at (esm-spec §11.3.1):

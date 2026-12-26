@@ -343,16 +343,11 @@ pub(crate) fn invention_parameters(
     let definitions = crate::classification::observed_definitions(model);
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(expr) = frontier.pop() {
-        // A reference reads what its instance's body reads. One that names no
-        // instance was refused when the set was invented.
-        let instances = ops.reachable([&expr]).unwrap_or_default();
-        for body in std::iter::once(&expr).chain(instances.iter().map(|i| &i.body)) {
-            for name in crate::dependency::Reads::of(body).all() {
-                if seen.insert(name.clone())
-                    && let Some(definition) = definitions.get(name)
-                {
-                    frontier.push(definition.clone());
-                }
+        for name in crate::dependency::Reads::of_resolved(&expr, ops).all() {
+            if seen.insert(name.clone())
+                && let Some(definition) = definitions.get(name)
+            {
+                frontier.push(definition.clone());
             }
         }
     }
