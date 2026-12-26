@@ -71,8 +71,8 @@ CORPUS_MANIFEST="$OUTPUT_DIR/corpus_manifest.json"
 # binding's conformance outputs. On by default, which is what a developer
 # running this script on a laptop wants: one command, everything checked.
 #
-# CI uses `--skip-binding-suites` because the binding matrices handle their
-# suites in parallel with the conformance job.
+# CI uses `--skip-binding-suites` because each binding's job runs its suite
+# first, then its shared fixtures with `--binding-only`.
 #
 # It was not a cheap duplicate, either: it is why this harness had never once
 # finished. Every execution died at the 45-minute wall, and the log of the last
