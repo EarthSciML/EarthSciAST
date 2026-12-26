@@ -184,3 +184,24 @@ def test_a_short_operand_of_an_elementwise_application_is_refused(
         except StructuralValidationError as e:  # loading refuses what it can see
             message = str([code for code, _ in e.findings])
         assert "array_shape_mismatch" in message
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+@pytest.mark.parametrize("lifted", [False, True])
+def test_reshape_repeats_by_position(compiler: str, lifted: bool) -> None:
+    column = _op("reshape", _literal([10, 20, 30, 40]), shape=[4])
+    value = _apply("offset", x="w") if lifted else _op("+", "w", column)
+    doc = _document("tendency", value, lambda i, k: 20 * i + k)
+    doc["models"]["M"]["operators"] = {"offset": {"params": ["x"], "body": _op("+", "x", column)}}
+    results = _results(doc, compiler)
+    assert results and all(r.passed for r in results), results[:2]
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_mixed_ranges_repeat_on_named_singleton(compiler: str) -> None:
+    row = _op("faq", output_idx=["j", "k"], ranges={"j": {"from": "one"}, "k": [1, 3]}, expr="k")
+    value = _op("+", _apply("twice", x="w"), row)
+    doc = _document("tendency", value, lambda i, k: 2 * (10 * i + k) + k)
+    doc["index_sets"]["one"] = {"kind": "interval", "size": 1}
+    results = _results(doc, compiler)
+    assert results and all(r.passed for r in results), results[:2]

@@ -274,18 +274,21 @@ class ForeignSetError(ValueError):
         self.foreign = foreign
 
 
-def positional_extents(node: Any) -> list[int | None] | None:
+def positional_extents(node: Any, sizes: dict[str, int]) -> list[int | None] | None:
     """The extents of an array without named axes, ``None`` where one is not a
-    count: an array written out in place (:func:`assembled_extents`), or an
+    count: an array written out in place (:func:`assembled_extents`), a concrete reshape, or an
     aggregation with an output index over an inline interval. ``None`` for any
     other node."""
+    if _op(node) == "reshape":
+        shape = _slot(node, "shape", "shape")
+        return list(shape) if shape and all(type(n) is int and n >= 0 for n in shape) else None
     found = assembled_extents(node)
     if found is not None:
         return list(found)
     if _op(node) != "faq" or not _outputs(node) or _named_sets(node) is not None:
         return None
     ranges = _slot(node, "ranges", "ranges") or {}
-    spans = [_span(sym, ranges, {}, False) for sym in _outputs(node)]
+    spans = [_span(sym, ranges, sizes, False) for sym in _outputs(node)]
     if not any(isinstance(ranges.get(sym), (list, tuple)) for sym in _outputs(node)):
         return None
     return [
@@ -298,7 +301,7 @@ def _with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
     """An operand without named axes that leaves out trailing axes of a result
     of ``rank`` axes, with one element on each of them, along which it repeats
     (esm-spec §4.3.4 rule 2)."""
-    own = positional_extents(node)
+    own = positional_extents(node, {})
     if own is None or len(own) >= rank:
         return node
     missing = rank - len(own)
