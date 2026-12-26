@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from .esm_types import EXPR_CHILD_SPEC, Expr, ExprNode
 from .json_walk import iter_child_values
+from .sharing import sharing_is_on
 
 __all__ = [
     "any_child",
@@ -38,6 +39,7 @@ __all__ = [
     "loop_symbols",
     "map_children",
     "walk",
+    "walk_once",
 ]
 
 # The child-bearing ExprNode fields and their codec kinds, in canonical visit
@@ -206,13 +208,34 @@ def map_children(node: ExprNode, fn: Callable[[Expr], Expr]) -> ExprNode:
     return replace(node, **updates)
 
 
-def walk(expr: Any) -> Iterator[Any]:
-    """Pre-order walk over an expression tree, yielding every node —
-    the root first, including ``str`` leaves and numeric literals."""
+def walk(expr: Any, *, all_occurrences: bool = False) -> Iterator[Any]:
+    """Visit nodes and leaves in pre-order. During a sharing build, visit
+    shared nodes once unless the caller needs to count all occurrences.
+    Outside that context always visit every occurrence."""
+    if not all_occurrences and sharing_is_on():
+        yield from walk_once(expr)
+        return
     yield expr
     if isinstance(expr, ExprNode):
         for child in iter_children(expr):
-            yield from walk(child)
+            yield from walk(child, all_occurrences=True)
+
+
+def walk_once(expr: Any, seen: set[int] | None = None) -> Iterator[Any]:
+    """:func:`walk` with a node object that occurs again yielded, with
+    everything under it, only the first time; leaves are yielded wherever a
+    yielded node holds them. For a question whose answer an equal second
+    occurrence cannot change. ``seen`` carries the nodes met across calls."""
+    seen = set() if seen is None else seen
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ExprNode):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(reversed(list(iter_children(node))))
+        yield node
 
 
 def fresh_loops(exprs: list[Expr], n: int) -> list[str]:

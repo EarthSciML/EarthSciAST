@@ -430,15 +430,14 @@ Outputs land in `conformance-results/`:
 All five bindings are REQUIRED, and the comparison step is never skipped for want
 of them. A binding named on `--languages` that produced no `results.json` is
 recorded as a coverage FAILURE against that binding, so the run goes red rather
-than quietly comparing whatever is left; with fewer than two results to compare
-at all the comparator errors out (`need at least 2 language implementations to
-compare`) and writes no analysis, which is likewise red. There has been no
-"at least two succeeded, carry on" clause since the harness audit.
+than quietly comparing whatever is left; with no result to check at all the
+comparator errors out and writes no analysis, which is likewise red. There has
+been no "at least two succeeded, carry on" clause since the harness audit.
 
 By default this re-runs each binding's own test suite before generating that
 binding's conformance outputs, which is what you want on a laptop: one command,
-everything checked. Where the suites have ALREADY been run and passed — CI holds
-this job behind all five per-language jobs via `needs:` — skip the duplicate:
+everything checked. Where the suites are run anyway — in CI, each binding's job
+runs its suite before its fixtures — skip the duplicate:
 
 ```bash
 ./scripts/test-conformance.sh --skip-binding-suites
@@ -446,7 +445,29 @@ this job behind all five per-language jobs via `needs:` — skip the duplicate:
 
 That skips only the suite invocation. Every conformance producer still runs, and
 a producer that fails still fails the run. Do not pass it anywhere the suites
-have not actually been run: it removes a duplicate of the gate, not the gate.
+are not also run: it removes a duplicate of the gate, not the gate.
+
+The run is the harness self-tests, then each binding's stages, then the
+comparison of what the bindings wrote. The parts can be run separately, on
+different machines if need be, by collecting the `conformance-results/`
+directories into one before the last step:
+
+```bash
+./scripts/test-conformance.sh --binding-only julia    # one binding's stages, graded
+./scripts/test-conformance.sh --binding-only rust
+./scripts/test-conformance.sh --compare-only julia,rust
+```
+
+`--binding-only` grades every output against its golden or pin, so it is a
+verdict on that binding by itself. `--compare-only` runs the harness self-tests
+and the two gates that compare bindings. The bindings it names MUST have
+outputs; any other binding without them is reported as not run, in the analysis
+(`not_run`) and in the HTML report, and does not fail the run.
+
+CI is divided this way: §6.1.
+
+`--jobs <n>` runs up to `<n>` of a binding's stages at once. It changes neither
+which stages run nor how they are graded.
 
 Each stage's wall-clock is printed as it finishes, and again as a slowest-first
 table at the end of the run.
@@ -463,10 +484,11 @@ Re-run only the comparison against existing per-language results:
 python3 scripts/compare-conformance-outputs.py \
   --output-dir conformance-results \
   --languages julia typescript python \
+  --manifest conformance-results/corpus_manifest.json \
   --comparison-output analysis.json
 ```
 
-The pass/warn/fail thresholds used by the comparison are defined in `scripts/compare-conformance-outputs.py` — adjust them there if the overall consistency policy changes.
+Any divergence fails. There is no threshold (`scripts/compare-conformance-outputs.py`).
 
 ## 5. Cross-Language Comparison
 
@@ -819,13 +841,17 @@ arrays** — including adversarial inputs designed to break order-dependence:
 order**. All such variants MUST collapse to the identical canonical output.
 
 This is implemented by `scripts/run-determinism-conformance.py` against the
-golden example in `tests/conformance/determinism/manifest.json`, in two layers:
+golden example in `tests/conformance/determinism/manifest.json`, in three layers:
 
-- **The reference layer** (`--self-test`, always on): asserts the contract
-  against an embedded reference implementation of the primitives — byte-identity
-  to the committed golden, adversarial-variant collapse, rank base-pin
-  round-trip, and negative controls (it must *reject* unsorted output and float
-  keys). Wired into `scripts/test-conformance.sh`.
+- **The reference** is the executable Lean model of this specification
+  (`formal/Esm/Determinism.lean`, whose ordering, ranks and variant-independence
+  are proven). It computes every `expected` block (`--write-golden --bindings
+  lean`), and `scripts/formal-audit.py fixtures` fails when a committed block, or
+  its answer for any adversarial variant, differs.
+- **The self-test** (`--self-test`, always on, no producer needed): each golden
+  is coherent, the rank base-pin round-trips, and the negative controls hold (it
+  must *reject* unsorted output and float keys). Wired into
+  `scripts/test-conformance.sh`.
 - **The per-binding producer layer** (live — the M2 value-equality joins and the
   M3 relational engine have landed): each binding ships a thin adapter
   (discovered via `$EARTHSCI_DETERMINISM_ADAPTER_<BINDING>` or as
@@ -892,7 +918,7 @@ drop it for a cell that did. The motivating shape is a staggered-grid average
 whose boundary cells are switched off by the guard,
 `ifelse(i <= 1, 0, ifelse(i > N, 0, 0.5 (c[i] + c[i-1])))`.
 
-The guard is the one in the read's own expression. An arrayed observed is evaluated over its whole range (esm-spec §4.3.3), so a read in its definition is performed for every element, and a guard in a consumer of that observed does not mask it: the run raises `E_TREEWALK_CONSTARRAY_OOB` for an out-of-range read in the observed's definition even when no consumer reads the element (`guard_in_consumer_data`, `guard_in_consumer_shifted`; `guard_in_definition_data` is the same document with the guard in the definition, which does not fault).
+The guard is the one in the read's own expression. An arrayed observed is evaluated over its whole range (esm-spec §4.3.3), so a read in its definition is performed for every element, and a guard in a consumer of that observed does not mask it: the run raises `E_TREEWALK_CONSTARRAY_OOB` for an out-of-range read in the observed's definition even when no consumer reads the element (`guard_in_consumer_data`, `guard_in_consumer_shifted`, and `guard_in_consumer_elementwise` and its siblings for a definition written elementwise; `guard_in_definition_data` is the same document with the guard in the definition, which does not fault).
 
 Cross-binding conformance: the `guarded_*` fixtures of
 `tests/conformance/const_array_gather_bounds/` (an `ifelse` branch and a `faq`
@@ -3718,22 +3744,19 @@ because every other fixture's actuals are finite.
 
 #### 5.20.2 What is compared
 
-Each in-scope binding runs the fixture's inline test through its official
-inline-test runner (`run_inline_tests`) with the pinned integrator, and for each
-`(test_id, assertion_idx)` the manifest's `cases` entry declares:
+The category is an inline-test tier (§5.45): each in-scope binding runs the
+fixture's inline test through its official inline-test runner
+(`run_inline_tests`) with the pinned integrator, under every compiler the
+fixture's `required` map names. Every assertion but one is meant to fail, and
+the manifest's `cases` (§5.45.7) declare each of those:
 
 | Field | Contract |
 |---|---|
-| `actual_class` | `+inf` \| `-inf` \| `nan` \| `finite` — the class of the computed value. Pins that all three bindings' arithmetic produces the SAME non-finite value, not merely that they agree on a verdict. |
+| `actual` | The computed value: `"Infinity"`, `"-Infinity"`, `"NaN"`, or a finite number compared at `rtol 1e-9`. Pins that all three bindings' arithmetic produces the SAME non-finite value, not merely that they agree on a verdict. |
 | `passed` | The §6.6.3 verdict. **This is the contract.** |
-| `actual` | Present only for a `finite` case, compared at `rtol 1e-9`. |
 
-**Verdicts, not actuals, because `±Inf` and `NaN` are not
-JSON-representable.** A numeric golden of the shape §5.9/§5.14 use cannot state
-this category's expectations at all; encoding them as strings and re-parsing
-would make the golden's format the thing under test. The manifest's `cases`
-list is therefore the golden, in the shape §5.15 already uses for a category
-whose contract is a classification.
+The one assertion that passes is an ordinary one, held to the document's
+`expected` and to the golden.
 
 #### 5.20.3 Non-vacuity
 
@@ -3750,15 +3773,13 @@ that "fixed" the category by failing everything fails it.
 
 #### 5.20.4 Gate
 
-Per-binding runners drive the fixture and gate every case: **Julia** —
-`pkg/EarthSciAST.jl/test/conformance_assertion_nonfinite_test.jl`; **Python** —
-`pkg/earthsci-ast-py/tests/test_assertion_nonfinite_conformance.py`; **Rust** —
-`pkg/earthsci-ast-rs/tests/assertion_nonfinite_conformance.rs`. Each runner
-additionally pins the predicate directly at the boundary a document cannot
-spell — `expected = ±Inf`, reachable only through the API — where the same
-infinity matches and an opposite one does not. `bindings_required` is
-`["julia", "python", "rust"]`; Go and TypeScript are rewrite-only ports with no
-simulator and no assertion comparison, and are `scope_excluded` in the manifest.
+The stages of §5.45.5 run the tier for Julia, Python and Rust, whose grading of
+it is §5.45.7's. A document cannot spell the other boundary, `expected = ±Inf`,
+where the same infinity matches and an opposite one does not: §5.37 feeds it to
+each binding's predicate, and each binding's own predicate tests pin it too.
+`bindings_required` is `["julia", "python", "rust"]`; Go and TypeScript are
+rewrite-only ports with no simulator and no assertion comparison, and are
+`scope_excluded` in the manifest.
 
 **What this category does not cover.** It compares *verdicts* on a non-finite
 actual, so it is blind to a divergence in the tolerance arithmetic itself: two
@@ -3795,7 +3816,8 @@ exclusion — that their binding is named in `scope_excluded` with a reason and 
 absent from `bindings_required` — that the fixture still LOADS in their parser (a
 category whose document one binding cannot parse would be a format divergence
 hiding behind a scope exclusion), and that the case list stays non-vacuous (at
-least one must-fail non-finite case and one must-pass finite one). This is
+least one must-fail non-finite case, and at least one assertion no case
+declares, which must pass). This is
 deliberate, and it is the lesson of the shared rejection corpus that was being
 consumed by two of five bindings while reading as though it covered all five: an
 exclusion is invisible by construction, so it has to be asserted somewhere that
@@ -6903,7 +6925,7 @@ first. Today:
 
 | Compiler | Where it is gated |
 |---|---|
-| `interpreter`, `native` | the default run of `scripts/test-conformance.sh` (`.github/workflows/conformance-testing.yml`) |
+| `interpreter`, `native` | the default run of `scripts/test-conformance.sh`, which `.github/workflows/conformance-testing.yml` divides among the bindings' jobs (§6.1) |
 | `mtk` | `.github/workflows/mtk-compiler.yml`, same triggers as the conformance workflow, with its own Julia depot cache keyed on `pkg/EarthSciAST.jl/scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, after it fetches the `xla_extension` release and exports `XLA_EXTENSION_DIR`. Julia is `bindings_optional` there; its producer needs `pkg/EarthSciAST.jl/scripts/compiler_agreement_reactant_env`, and runs meanwhile as `python3 scripts/run-compiler-agreement-conformance.py --bindings julia --compiler xla` |
 | `sympy` | not yet wired |
@@ -7041,8 +7063,16 @@ Nothing here inspects an emitted program. Agreement is numerical, exactly as
 
 #### 5.45.2 The reference
 
-The reference is the **Julia `interpreter`**, and `--write-golden` refuses to
-mint from any other binding or any other compiler. It is the same reference
+The reference is an **`interpreter`**: Julia's, or that of the executable Lean
+model of this specification (`formal/`) where the manifest's
+`reference_binding` is `lean`. A fixture may name its own `reference_binding`,
+so a tier can have both. `--write-golden` mints only the goldens of the
+fixtures whose reference is the binding it is given, and refuses any other
+compiler. Lean is the reference where it computes the value exactly or with the
+document's own once-rounded operations; a document that integrates in time, or
+whose values come from a platform's math library, keeps the Julia interpreter.
+Lean is held to its own goldens bit for bit (`scripts/formal-audit.py
+fixtures`). The Julia interpreter is the same reference
 §5.38 and §5.44 use and for the same reason: the interpreter is complete over
 the evaluable core (`esm-libraries-spec.md` §2.5.10) and shares no code with the
 compiled or vectorized tiers it gates, so a compiled path that reproduces it has
@@ -7054,11 +7084,13 @@ key set does not match the document's, which is what keeps a golden from
 silently surviving an edit to the fixture it is about.
 
 `--write-golden` mints only from an assertion the reference itself PASSED with a
-finite `actual`. If any assertion of any fixture failed, or carries a `null` or
-non-finite `actual`, it names each one and writes NO golden at all, so a broken
-reference run cannot half-replace the committed set. A committed golden whose
-`actual` is not a finite number is a gated failure of the fixture that reads it,
-never a crash of the runner.
+finite `actual`, or from one the manifest declares (§5.45.7) whose declared
+value and verdict the reference gave. If any other assertion of any fixture
+failed, or carries a `null` or non-finite `actual`, it names each one and writes
+NO golden at all, so a broken reference run cannot half-replace the committed
+set. A committed golden whose `actual` is neither a finite number nor the
+declared value is a gated failure of the fixture that reads it, never a crash of
+the runner.
 
 **When the reference itself refuses a fixture** there is no reference actual to
 mint, and the fixture's `golden` is `null`. That is a statement, not an
@@ -7097,7 +7129,8 @@ named exclusion.
 
 The gate:
 
-* a **failed assertion** is RED, for every compiler and every binding — on the
+* a **failed assertion** is RED, for every compiler and every binding, unless
+  the manifest declares that it fails and on which value (§5.45.7) — on the
   BINDING's own verdict, and on the runner's own §6.6.3 verdict over the
   reported `actual`. A binding that reports `passed` on a value outside the
   document's band is RED, and so is a `passed` that is not a JSON boolean or an
@@ -7138,6 +7171,16 @@ a coverage gap indistinguishable from a missing runtime. A fixture
 that both REQUIRES and EXCLUDES the same `(binding, compiler)` is a manifest
 error the self-test rejects, because it says two things at once.
 
+**A fault fixture** carries `expected_fault` (a `code`, and `binding_codes` for
+a binding that spells it otherwise) and no golden: its conforming outcome is the
+refusal. A compiler its `required` map names passes only by declining with that
+code, and an answer to its assertions, the authored one included, is RED. A
+named exclusion there records a compiler that does NOT give the fault, and what
+it does instead: the `code` it declines with or, where there is none, an
+`outcome` that is `evaluated` (an assertion has a value) or `uncoded_failure`
+(every assertion failed with neither a value nor a code). Anything but the
+recorded one is RED. An exclusion whose compiler gives the fault is stale.
+
 An exclusion that no longer excludes anything — the binding ran the fixture
 cleanly — is reported as a **stale-exclusion note**, not a failure. Failing the
 binding that got better is the one way a ratchet can run backwards.
@@ -7155,7 +7198,8 @@ runs through the ordinary binding adapters with the same golden.
 |---|---|
 | `broadcast_alignment` | esm-spec §4.3.4 name-based operand alignment in an array-level equation, its ANONYMOUS-shape boundary, and the one-operand `broadcast` node |
 | `declared_shape_cover` | esm-spec §6.3 and §11.4.3: a right-hand side covers its unknown's declared shape, aligned by index-set name or repeated along a singleton, or is refused; an initial condition sets cells of it; and §4.3.1's distinct output symbols |
-| `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES |
+| `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES, its NaN, infinite and signed-zero results included |
+| `assertion_nonfinite` | esm-spec §6.6.3's verdict on an `actual` that is NaN or an infinity (§5.20) |
 | `analytic_trajectories` | Scalar trajectory samples, conservation expressions and endpoint inequalities for first-order decay, reversible kinetics, autocatalysis and the stiff Robertson benchmark through `t = 4e4` (esm-spec §6.6.3). |
 | `analytic_trajectory_endpoints` | The conserved mass and near-equilibrium state of the stiff Robertson benchmark at `t = 4e10`, in Julia and Python. |
 | `faq_pointwise_filter` | a `faq` `filter` on a node with no contracted index: each output cell is one combination, and a false predicate makes it the semiring's 0̄ (esm-schema `filter`) |
@@ -7171,6 +7215,7 @@ runs through the ordinary binding adapters with the same golden.
 | `datetime_templates` | the nine pure-AST calendar definitions of `lib/calendar.esm` (esm-spec §9.7.1), each applied to the scenarios of `tests/closed_functions/datetime/<fn>/expected.json` inside the definitions' domain `|t| < 2^52` s: the expanded definition reproduces the scenario's pinned `binary64` result at tolerance 0, under every compiler |
 | `relational_templates` | the pure-AST `argmin` / `argmax` definitions of `lib/relational.esm` (esm-spec §4.2, §9.7.1): on ties, signed zeros, infinities and NaN candidates the expanded definition returns the smallest index attaining the extremum, or the first NaN index, at tolerance 0, and the nearest-generator document integrates to its golden, under every compiler; `rewrites/` holds the `pair_key` / `edge_key` / `rank_of` / `rank_of_set` / `argmin_where` documents, which Python, Julia and Rust check against `rewrites/golden/<id>.json` |
 | `geometry_templates` | the pure-AST convex overlap-area definitions of `lib/geometry.esm` (esm-spec §8.6.1, §9.7.1): `overlap_area_planar` applied inside a `faq` over cell pairs, and behind the overlap join gate, gives the exact planar areas of identical, adjacent, corner-touching, nested, partially overlapping, clockwise and repeated-vertex-padded cells at tolerance 0; `overlap_area_spherical` over unit-vector stacks built with `lonlat_to_unit` gives Girard's-theorem areas of a meridian fan within the §5.8.2 band, under every compiler |
+| `build_refusals` | documents a simulating binding declines, each with the coded diagnostic the manifest's `expected_fault` names (§5.45.3): an unlowered operator nothing reads, an observed cycle, an array-valued `bool_and_or` reduction, a gather or a scalar operator with the wrong number of operands, a state with no starting value, a join key that selects nothing, a declaration its equation contradicts |
 
 Each tier's `README.md` is its contract and records what did NOT move into it.
 The `interp_templates` and `datetime_templates` documents hold only the
@@ -7199,11 +7244,14 @@ refusal as a named exclusion. It also asserts the runner's own §6.6.3 verdict
 the document's band, a non-boolean `passed`, a boolean, `null` or non-finite
 `actual`, and an exact `{rel: 0, abs: 0}` band) with and without a golden; that a
 malformed golden is a failure rather than a crash; that `--write-golden` refuses
-a failed, `null` or non-finite reference assertion by name; and that
+a failed, `null` or non-finite reference assertion by name; that each value a
+manifest can declare (§5.45.7) is accepted where it is declared and every other
+one rejected, by the gate and by `--write-golden`; and that
 `unavailable` is RED only where required while a per-fixture
 `compiler_unavailable` is rejected. For the build properties (§5.45.6) it asserts
 that each one's failure, and each way of not reporting it, is RED unless the
-manifest excludes that property by name.
+manifest excludes that property by name, and that every committed lowering
+snapshot covers exactly the fixtures it should.
 
 The producer stages in `scripts/test-conformance.sh` are one per tier per
 binding per compiler, named `inline-tests <tier> <compiler> producer
@@ -7268,6 +7316,7 @@ equation derives is not visible from outside it.
 | `whole_model_rhs` | the build succeeds and its right-hand side evaluates, for every test the document declares |
 | `rhs_agreement` | that right-hand side has the same state elements as the same binding's `interpreter`'s, and every element agrees within the tier's class of §5.38.2 |
 | `rhs_zero_allocation` | a call of the in-place right-hand side allocates no heap memory once warm: the least of five calls after three |
+| `lowering_snapshot` | the compiled form the build chose is the one the binding's reviewed snapshot records |
 
 `rhs_agreement` is §5.44's question, whether two compilers of one binding agree,
 asked of every inline fixture at the one state where no integrator stands
@@ -7287,6 +7336,7 @@ the map leaves out is reported as `not_required`:
 | `whole_model_rhs` | every required one | Julia, Rust, Python |
 | `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia, Rust, Python |
 | `rhs_zero_allocation` | `native` | Julia, Rust |
+| `lowering_snapshot` | `native` | Julia, Rust |
 
 A binding is gated from the day its adapter reports `builds`; the runner's
 `PROPERTIES` table holds the same list, and the report names each property a
@@ -7298,10 +7348,45 @@ every call, so the property cannot hold there and is not measured.
 
 **What an adapter reports.** Beside `assertions`, a fixture's entry carries
 `builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element
-name to number (a non-finite one as the string `"NaN"`, `"Infinity"` or
-`"-Infinity"`), and `allocated_bytes` where the adapter measures it. A build it
+name to number (a non-finite one in §5.45.7's spelling), `allocated_bytes` where
+the adapter measures it, and `lowering` where the binding has a snapshot. A build it
 could not evaluate is the row `{test_id, error}`. The adapter grades nothing and
 reads no exclusion.
+
+**The lowering snapshot.** The other properties say a compiled right-hand side is
+right; this one says which compiled form it took: the tier each rule landed on
+and the tiers that declined it, how many kernels of which shape the build made,
+which rewrites fired, what was folded. A change that sends a fused contraction
+back to an unrolled one leaves every value alone and is visible here. The
+summary is each binding's own, in the vocabulary of its public compiler report,
+and is never compared between bindings. It also holds the form of an observed
+that is compiled when an assertion reads it, so an adapter whose binding does
+that (Julia's) takes the summary once the fixture's assertions have been read:
+
+| Binding | Summary |
+|---|---|
+| Julia | `Internal.lowering_summary`: `rules`, `counts`, `structure`, `kernels`, `passes`, `parameters` |
+| Rust | `EsmProblem::compiler_report`: `rules`, `fusion`, `passes` |
+
+A summary MUST be a function of the document and the compiler alone: the same on
+every platform, at every thread count and on every supported release of the
+language. It holds names, counts and closed vocabularies, and no address, time,
+byte size, hash order or free text.
+
+The snapshot is `lowering/<binding>.json` beside the tier's manifest. Per
+fixture it lists the distinct summaries, each with the tests whose build has it.
+It holds exactly the fixtures the property gates that conform by building, which
+the self-test checks; a build with no reviewed entry fails. A fixture whose
+conforming outcome is a fault or a named refusal has no entry (its report record
+is `refused`), and a tier of only such fixtures has no snapshot file.
+
+A snapshot is not an oracle. It says that the compiled form did not change
+unnoticed, not that the form is the right one. A difference fails with a diff of
+the fixture's entry. A deliberate change is accepted by regenerating the
+binding's snapshots, `./scripts/test-conformance.sh --write-lowering <binding>`,
+and committing the result with the change that caused it, so that the pull
+request shows the new form beside its cause and a reviewer accepts both. The
+command writes nothing for a tier where a build could not be described.
 
 **Never a silent skip.** A missing `builds`, a missing test, a missing or
 malformed value, and an `error` row are each a FAILURE of every property that
@@ -7322,6 +7407,50 @@ makes it fail. An exclusion covers the one property it names, is printed with
 its reason on every run, never changes what the assertions are held to, and is a
 manifest error where that property does not gate that binding and compiler. One
 whose property now holds is a stale-exclusion note, as in §5.45.3.
+
+#### 5.45.7 NaN, infinities and signed zeros (normative)
+
+An assertion whose answer is NaN, an infinity, or a zero of one particular sign
+is stated in the manifest, because neither the document nor an ordinary golden
+can state it: a document writes a finite `expected`, no band can be drawn around
+a non-finite value, and §6.6.3 holds `-0.0` equal to `0.0`.
+
+**The spelling.** In an adapter's report, a golden and a manifest alike, a
+non-finite value is one of the strings `"NaN"`, `"Infinity"` and `"-Infinity"`;
+no other string is a number, and the bare tokens `NaN` and `Infinity` are not
+JSON. A zero is the JSON number `0.0` or `-0.0`. An adapter MUST report every
+`actual`, and every right-hand-side value of §5.45.6, in this spelling, with a
+zero's sign as computed.
+
+**The declaration.** A fixture's optional `cases` array holds one entry per such
+assertion, `{test_id, assertion_idx, variable, actual, passed}` with an optional
+`note`:
+
+| Field | Meaning |
+|---|---|
+| `actual` | the value every binding computes. A `"NaN"` is matched by any NaN, an infinity by the same infinity, a zero by a zero of the same sign, and a finite non-zero value within the tier's golden band |
+| `passed` | the verdict esm-spec §6.6.3 gives that value against the document's `expected`, which every binding must report. It is `false` for every non-finite value |
+
+The value is therefore the author's statement, outside every binding, as the
+document's `expected` is for an ordinary assertion. A reference run never
+introduces one: an undeclared non-finite `actual` still fails the gate and still
+stops `--write-golden` (§5.45.2), and a declared one is minted only when the
+reference gave exactly the declared value and verdict. The golden then holds the
+declared value, and the self-test holds the golden to the declaration.
+
+A case is a manifest error when it names no assertion of the document or the
+wrong variable, when its `passed` is not the verdict §6.6.3 gives, when a zero
+is written without its sign (`0`), or when it declares a passing assertion on a
+finite non-zero value, which an ordinary golden already carries. A finite value
+that the document's `expected` must fail on is declared the same way
+(`assertion_nonfinite` has one). An assertion with no case is graded as §5.45.1
+states, and a zero's sign is then free.
+
+**Writing such a fixture.** The document's `expected` for a non-finite value is a
+placeholder, conventionally `0.0`, and the assertion fails in every binding's own
+report. Where the value should also be read by the right-hand side, a state
+whose tendency counts the values that are as declared turns the same facts into
+one ordinary assertion.
 
 ### 5.46 A Data-Fed Parameter Nothing Bound: Its Default, or Missing Data (normative)
 
@@ -8386,11 +8515,26 @@ emit-idempotency property of §9.6.7.
 
 The `.github/workflows/conformance-testing.yml` workflow:
 
-1. **Individual Tests**: Runs each language's test suite independently
-2. **Conformance Tests**: Cross-language comparison (only if individual tests pass)
-3. **Results Upload**: Stores conformance results as artifacts
-4. **PR Comments**: Posts conformance status on pull requests
-5. **Failure Detection**: Fails if critical divergences detected
+1. **Individual Tests**: Each binding's job runs that binding's own test suite
+2. **Shared Fixtures**: The same job then runs every shared fixture once
+   (`--binding-only`, §4.5), grades it against its golden or pin, and uploads the
+   outputs as the artifact `binding-conformance-<binding>`
+3. **Comparison**: `standard-conformance-testing` downloads those artifacts, runs
+   the harness self-tests, and compares the bindings (`--compare-only`)
+4. **PR Comments**: Posts conformance status on pull requests, naming any binding
+   that was not run
+5. **Failure Detection**: Fails if critical divergences are detected, or if any
+   binding's own job failed or was cancelled
+
+The shared fixtures run on one version per binding:
+
+| Binding | Job | Version |
+|---|---|---|
+| Julia | `julia-checks` | the current release |
+| TypeScript | `typescript-tests` | the newest long-term-support Node |
+| Python | `python-tests` | the newest Python 3 |
+| Rust | `rust-tests` | `stable` |
+| Go | `go-tests` | `stable` |
 
 ### 6.2 Triggering
 
@@ -8402,11 +8546,15 @@ Conformance tests run automatically on:
 ### 6.3 Workflow Dependencies
 
 ```yaml
-conformance-testing:
-  needs: [julia-tests, typescript-tests, python-tests, rust-tests]
+standard-conformance-testing:
+  needs: [changes, julia-checks, julia-tests, typescript-tests, python-tests, rust-tests, go-tests]
+  if: ${{ always() && needs.changes.result == 'success' }}
 ```
 
-Only runs cross-language tests if individual language tests pass.
+A pull request that changes files of only some bindings runs only their jobs. The
+comparison still runs, over the bindings that ran, and reports the others as not
+run. It fails when any of the binding jobs it needs failed or was cancelled,
+whatever the outputs say: the numerical tiers are graded only in those jobs.
 
 ## 7. Error Handling and Reporting
 

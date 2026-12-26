@@ -92,7 +92,7 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
-import { bareApplications, carryTemplateOrigin } from './template-origin.js'
+import { bareApplication, carryTemplateOrigin, markBareApplication } from './template-origin.js'
 import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 import {
@@ -169,6 +169,8 @@ import {
 } from './validate/coupling-checks.js'
 import {
   contributionsOf,
+  scaleContributions,
+  withExpr,
   equationFrom,
   foldContributions,
   mapContributions,
@@ -1039,7 +1041,7 @@ function renameNames(expr: Expression, renames: Record<string, string>): Express
 
 // A bare expansion is still an expression, even though its value is a string.
 function isNamedTransform(entry: CouplingEntry, transform: unknown): boolean {
-  return typeof transform === 'string' && !bareApplications(entry)?.has('rhs')
+  return typeof transform === 'string' && !bareApplication(entry, 'transform')
 }
 
 // ---------------------------------------------------------------------------
@@ -1352,17 +1354,21 @@ function namespaceEquations(
     // so that a later step may move it to another equation.
     const lhs = namespaceLhs(eq.lhs, eq.rhs, namespace)
     const rhs = inLeftHandFrame(lhs, namespace(eq.rhs, new Set(leftHandLoopSymbols(eq.lhs))))
-    component.equations.push(
-      carryTemplateOrigin(eq, {
-        lhs,
-        rhs,
-        sourceSystem: prefix,
-        // §4.7.5 steps 1-2: one contribution, authored by this component (a
-        // reaction system's derived ODEs included). `prefix` is the full dotted
-        // path, so it is both the slot owner and the origin.
-        contributions: [{ expr: rhs, origins: [{ component: prefix }] }],
-      }),
-    )
+    // In its own loops a bare name is no longer the whole right-hand side.
+    const applied = typeof rhs === 'string' ? bareApplication(eq, 'rhs') : undefined
+    const equation = {
+      lhs,
+      rhs,
+      sourceSystem: prefix,
+      // §4.7.5 steps 1-2: one contribution, authored by this component (a
+      // reaction system's derived ODEs included). `prefix` is the full dotted
+      // path, so it is both the slot owner and the origin.
+      contributions: [
+        markBareApplication({ expr: rhs, origins: [{ component: prefix }] }, 'expr', applied),
+      ],
+    }
+    markBareApplication(equation, 'lhs', bareApplication(eq, 'lhs'))
+    component.equations.push(markBareApplication(equation, 'rhs', applied))
   }
 }
 
@@ -2149,18 +2155,10 @@ function applyOperatorCompose(
       // contribution; when B already carries several, they collapse into ONE
       // `factor * (b1 + b2 + ...)` whose origins are the union: indivisible,
       // because distributing the factor would change the arithmetic.
-      let bContribs: Contribution[] = contributionsOf(bEq).map((c) => ({
-        expr: substitute(c.expr, { [bDep]: targetDep }) as Expression,
-        origins: c.origins,
-      }))
-      if (factor !== 1) {
-        bContribs = [
-          {
-            expr: { op: '*', args: [factor, foldContributions(bContribs)] },
-            origins: unionOrigins(bContribs),
-          },
-        ]
-      }
+      let bContribs = contributionsOf(bEq).map((c) =>
+        withExpr(c, substitute(c.expr, { [bDep]: targetDep }) as Expression),
+      )
+      if (factor !== 1) bContribs = [scaleContributions(factor, bContribs)]
       a.equations[i] = equationFrom(
         aEq,
         [...contributionsOf(aEq), ...bContribs],
@@ -2435,7 +2433,12 @@ function reattributeMergedEquations(
     let owner: string | undefined
     if (mergedPositions.has(i)) {
       const dep = lhsDependentVar(eq.lhs)
-      if (dep !== undefined) owner = dep.includes('.') ? dep.slice(0, dep.indexOf('.')) : dep
+      if (dep !== undefined) {
+        owner = dep.includes('.') ? dep.slice(0, dep.indexOf('.')) : dep
+        if (derivativeNode(eq.lhs) !== undefined && Object.hasOwn(components, owner)) {
+          makeState(components[owner], dep)
+        }
+      }
     }
     if (
       owner === undefined ||
@@ -2450,6 +2453,27 @@ function reattributeMergedEquations(
   if (moved.length === 0) return
   a.equations = kept
   for (const [owner, eq] of moved) components[owner].equations.push(eq)
+}
+
+/** `table`, a component's states or observeds, in the order they are declared. */
+function inDeclaredOrder(comp: ComponentSystem, table: FlattenedVariableMap): FlattenedVariableMap {
+  return Object.fromEntries(
+    comp.declaredUnknowns
+      .filter((name) => Object.hasOwn(table, name))
+      .map((name) => [name, table[name]]),
+  )
+}
+
+/**
+ * File an observed as a state, at its declared place (esm-libraries-spec §4.7.5
+ * step 4): a merge gave its definition a derivative.
+ */
+function makeState(comp: ComponentSystem, name: string): void {
+  if (!Object.hasOwn(comp.observed, name)) return
+  const isNew = !Object.hasOwn(comp.stateVars, name)
+  comp.stateVars[name] = { ...comp.observed[name], type: 'state' }
+  delete comp.observed[name]
+  if (isNew) comp.stateVars = inDeclaredOrder(comp, comp.stateVars)
 }
 
 /**
@@ -2662,13 +2686,7 @@ function applyCouple(
   }
 
   // Document order (§4.7.5 step 4): a new observed takes its declared place.
-  for (const comp of promoted) {
-    comp.observed = Object.fromEntries(
-      comp.declaredUnknowns
-        .filter((name) => Object.hasOwn(comp.observed, name))
-        .map((name) => [name, comp.observed[name]]),
-    )
-  }
+  for (const comp of promoted) comp.observed = inDeclaredOrder(comp, comp.observed)
 }
 
 /**
@@ -2773,14 +2791,15 @@ function applyVariableMapExpression(
   if (removed?.ub !== undefined) observed.ub = removed.ub
   targetComp.observed[e.to] = observed
   // The coupling entry authored this definition (§4.7.5 provenance table).
-  targetComp.equations.push(
-    carryTemplateOrigin(entry, {
-      lhs: e.to,
-      rhs: e.transform,
-      sourceSystem: targetComp.name,
-      contributions: [{ expr: e.transform, origins: [{ coupling: index }] }],
-    }),
-  )
+  const origin = bareApplication(entry, 'transform')
+  const authored: Contribution = { expr: e.transform, origins: [{ coupling: index }] }
+  const definition: FlattenedEquation = {
+    lhs: e.to,
+    rhs: e.transform,
+    sourceSystem: targetComp.name,
+    contributions: [markBareApplication(authored, 'expr', origin)],
+  }
+  targetComp.equations.push(markBareApplication(definition, 'rhs', origin))
 }
 
 type VariableMapBinding = { source: string; value: Expression }
@@ -3488,8 +3507,10 @@ function collectFieldIcs(flat: FlattenedSystem, extents: ReadonlyMap<string, num
     const explicit = explicitInitialCondition(eq.lhs, eq.rhs)
     if (explicit !== null) {
       const { target, value } = explicit
-      const expr = placeInitialValue(flat, extents, target, value)
-      ics.push(carryTemplateOrigin(eq, { state: target, expr }))
+      // The value is the side that is not `ic(x)`.
+      const side = value === eq.rhs ? 'rhs' : 'lhs'
+      const ic = { state: target, expr: placeInitialValue(flat, extents, target, value) }
+      ics.push(markBareApplication(ic, 'expr', bareApplication(eq, side)))
     } else {
       system.push(placeSolvedForm(flat, extents, eq))
     }

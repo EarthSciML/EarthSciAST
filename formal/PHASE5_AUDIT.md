@@ -77,8 +77,8 @@ are refused, `unsupported_construct` or `unlowered_operator`, never written.
 
 `.github/workflows/formal.yml` scores the model, through `esm-lean`, on:
 
-- `scripts/run-lean-flatten-conformance.py`: 127 of the 147 shared cases of
-  `tests/conformance/flatten/cases.json` and its 39 refusals, 9 of the 10
+- `scripts/run-lean-flatten-conformance.py`: 132 of the 152 shared cases of
+  `tests/conformance/flatten/cases.json` and its 39 refusals, 14 of the 15
   `tests/conformance/flatten_wire` goldens, the mount, data-source and
   observed-cycle checks, 53 documents of `tests/invalid` whose expected code
   the flattener reaches, and focused checks for coupling, region covers, join
@@ -101,10 +101,10 @@ are refused, `unsupported_construct` or `unlowered_operator`, never written.
 
 Not scored against Lean: `mount_element_type` (Lean matches all 15 `loads` and
 3 `load_errors` by probe, but no script compares them), `term_provenance`
-beyond the shared cases the flatten runner scores, and the 19 shared flatten
+beyond the shared cases the flatten runner scores, and the 20 shared flatten
 cases it lists: eleven keep an operator no definition lowers (`grad`, `integral`),
-five carry events, one carries `guesses`, one a registered update handler and one
-a `couple` equation written element by element.
+five carry events, one carries `guesses`, one a registered update handler, one a
+`couple` equation written element by element and one a mount with `lift_over`.
 
 ## Status groups
 
@@ -285,7 +285,7 @@ variables in the flattener, the cadence partition, the build-time initialization
 | `spec.8.5.1.unmounted-ref-undecidable` | A validator running before mounts treats what a ref hides as undecidable. | 4 | Validation-before-mount timing; the model always resolves mounts first. Move to `out_of_scope`. |
 | `spec.8.5.1.written-records-agree` | A deprecated `records_per_sample` differing from the record shape's count is `records_per_sample_invalid`. | 2 | `Flatten.loaderFields` (the rule's own, else the source's `temporal`; compared with the record axis the shape names, 1 without one). Not scored. |
 | `spec.8.5.update-source-defined` | A data update naming no `data_sources` key is `data_source_undefined`. | 1 | `Flatten.loaderFields` against the merged source registry. Scored: `check_invalid_documents` in `scripts/run-lean-flatten-conformance.py` (`data_source_undefined_reference.esm`). |
-| `spec.9.6.11.flatten-writes-elementwise-lift` | Flatten writes each elementwise template application, in a definition, a derivative or a field initial condition, as its per-cell faq. | 1 | `Flatten.elementwiseGrid` and `Lift.cell`; the loop symbols are `Lift.Grid.fresh`. No theorem says the lifted equation has the value of the application. Lean expands references, so it writes no cellwise variant. Scored: 9 of the 10 `tests/conformance/flatten_wire` goldens, compared after expansion (`scripts/run-lean-flatten-conformance.py`). An application whose array argument sits inside another array node is refused as `unsupported_construct`. |
+| `spec.9.6.11.flatten-writes-elementwise-lift` | Flatten writes each elementwise template application, in a definition, a derivative or a field initial condition, as its per-cell faq. | 1 | `Flatten.elementwiseGrid` and `Lift.cell`; the loop symbols are `Lift.Grid.fresh`. No theorem says the lifted equation has the value of the application. Lean expands references, so it writes no cellwise variant. Scored: 14 of the 15 `tests/conformance/flatten_wire` goldens, compared after expansion (`scripts/run-lean-flatten-conformance.py`). An application whose array argument sits inside another array node is refused as `unsupported_construct`. |
 | `spec.9.6.6.ic-invalid-argument-names` | `ic_invalid_argument` names the malformed ic node's location. | 3 | Flatten refuses a non-variable `ic` with `unsupported_construct` "ic requires a scalar variable"; no code, no location. |
 | `spec.9.6.6.ic-system-unbalanced-names` | `ic_system_unbalanced` names direction and leftovers. | 3 | Initialization systems not modelled (flatten refuses `initialization_equations` and `guesses`). |
 | `spec.9.6.6.ic-system-unsolved-names` | `ic_system_unsolved` names the residual equations and the guesses. | 4 | Depends on a nonlinear solve's convergence; move to `out_of_scope` (what a solver produces). |

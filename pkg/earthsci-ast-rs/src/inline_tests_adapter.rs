@@ -28,8 +28,9 @@
 //!
 //! Beside its assertions a fixture reports its `builds` (§5.45.6): for each
 //! test, the right-hand side of the very Problem the assertions ran on, at its
-//! initial state, and under `native` the bytes a repeated call allocates. The
-//! adapter grades none of it: a right-hand side it could not evaluate is
+//! initial state, and under `native` the bytes a repeated call allocates and
+//! the compiled form the build chose (`lowering_summary`). The adapter grades
+//! none of it: a right-hand side it could not evaluate is
 //! reported with its error, and the runner decides.
 //!
 //! The logic lives in the library rather than in `src/bin/` so that a test can
@@ -58,8 +59,9 @@ use crate::types::ModelTest;
 /// a wrong answer and never a silent skip. Anything else is an ordinary
 /// assertion failure. `array_shape_mismatch` is the build declining a document
 /// whose operand has no axis to align to (esm-spec §4.3.4) or does not cover its
-/// declared shape (§6.3).
-const REFUSAL_CODES: [&str; 8] = [
+/// declared shape (§6.3). The last four name errors of the document itself,
+/// which `validate` reports too.
+const REFUSAL_CODES: [&str; 12] = [
     "array_shape_mismatch",
     "compiler_refused_rule",
     "compiler_unavailable",
@@ -68,6 +70,10 @@ const REFUSAL_CODES: [&str; 8] = [
     "unevaluable_operator",
     "unlowered_operator",
     "unsupported_construct",
+    "equation_defines_parameter",
+    "invalid_operator_arity",
+    "observed_cycle",
+    "undefined_variable",
 ];
 
 /// The adapter's parsed command line: `--manifest <m> --output <o>
@@ -153,6 +159,36 @@ fn initial_rhs(
     Ok((values, bytes))
 }
 
+/// Which compiled form the build of `prob` chose, from its compiler report, as
+/// plain data that is the same on every platform and at every thread count
+/// (§5.45.6): every rule with the cadence it runs at and the tier it landed on,
+/// sorted; what the tape's fusion absorbed; and how often each optimization
+/// pass fired. Counts of zero and the free text of a decline are left out.
+fn lowering_summary(prob: &EsmProblem) -> Value {
+    fn nonzero(counts: impl IntoIterator<Item = (&'static str, u64)>) -> Map<String, Value> {
+        counts
+            .into_iter()
+            .filter(|&(_, n)| n != 0)
+            .map(|(name, n)| (name.to_string(), n.into()))
+            .collect()
+    }
+    let report = prob.compiler_report();
+    let mut rules: Vec<String> = report
+        .rules()
+        .iter()
+        .map(|r| format!("{} {}: {}, {}", r.kind, r.rule, r.cadence, r.tier))
+        .collect();
+    rules.sort();
+    json!({
+        "rules": rules,
+        "fusion": nonzero([
+            ("groups", report.fused_groups() as u64),
+            ("instructions", report.fused_instructions() as u64),
+        ]),
+        "passes": nonzero(report.passes().iter().map(|p| (p.name, p.fired))),
+    })
+}
+
 /// One test's `builds` row (§5.45.6).
 fn build_properties(test: &ModelTest, prob: &EsmProblem, count_bytes: Option<CountBytes>) -> Value {
     let native = prob.compiler() == Compiler::Native;
@@ -162,6 +198,9 @@ fn build_properties(test: &ModelTest, prob: &EsmProblem, count_bytes: Option<Cou
             row["rhs"] = Value::Object(rhs);
             if let Some(bytes) = bytes {
                 row["allocated_bytes"] = bytes.into();
+            }
+            if native {
+                row["lowering"] = lowering_summary(prob);
             }
             row
         }
@@ -237,7 +276,7 @@ fn run_fixture(fx: &Value, manifest: &Manifest, tier: &InlineTests) -> Result<An
                 "assertion_idx": r.assertion_idx,
                 "variable": r.variable,
                 "passed": r.passed,
-                "actual": r.actual,
+                "actual": r.actual.map(number),
                 "message": r.message,
             })
         })
@@ -395,6 +434,14 @@ mod tests {
                 });
                 if native {
                     row["allocated_bytes"] = json!(minimum);
+                    row["lowering"] = json!({
+                        "rules": [
+                            "state derivative D(Decay.A): continuous, taped",
+                            "state derivative D(Decay.B): continuous, taped",
+                        ],
+                        "fusion": {},
+                        "passes": { "reroll": 2 },
+                    });
                 }
                 want.push(row);
             }

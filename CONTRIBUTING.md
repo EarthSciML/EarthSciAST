@@ -85,6 +85,9 @@ Ensure you have the following installed:
 
    # Cross-language conformance tests
    ./scripts/test-conformance.sh
+   # ...or one binding against the shared fixtures, without the other four
+   # toolchains (--help lists every option)
+   ./scripts/test-conformance.sh --binding-only julia --skip-binding-suites
    ```
 
 ### Environment Configuration
@@ -277,6 +280,7 @@ there. To run part of the suite, or to see what each file costs:
 ESM_TEST_GROUPS=analysis,templates julia --project=. -e 'using Pkg; Pkg.test()'  # these groups only
 ESM_TEST_SCOPE=fixtures julia --project=. -e 'using Pkg; Pkg.test()'            # contract group and fixture-driven files
 ESM_TEST_TIMES=$PWD/times.tsv julia --project=. -e 'using Pkg; Pkg.test()'  # one row per file: wall, compile and GC seconds
+ESM_TEST_WORKERS=3 julia --project=. -e 'using Pkg; Pkg.test()'  # three processes; each needs a few GB of memory
 ```
 
 `scripts/ci-failure-history.py` lists which test files failed in recent CI runs.
@@ -441,6 +445,12 @@ succeeds, and the adapter (which reserves `unavailable` for Reactant failing to
 load) runs for real. `test-conformance.sh` therefore gates the julia compiled
 stage on `ESM_TEST_REACTANT=1`. If you run `./scripts/test-conformance.sh`
 locally and want that stage, export it.
+
+In the main workflow, each binding's own job runs that binding's stages of
+`test-conformance.sh` after its suite (`--binding-only`), and
+`standard-conformance-testing` compares what those jobs upload
+(`--compare-only`). See
+[CONFORMANCE_SPEC.md §6](CONFORMANCE_SPEC.md#6-ci-integration).
 
 Running the same commands locally:
 

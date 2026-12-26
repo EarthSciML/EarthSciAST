@@ -304,6 +304,12 @@ function _apply_operator_compose!(
     is_state(name) = haskey(states, name) && !haskey(observeds, name)
     renames_made, inverted = _compose_renames(matches, is_state, entry, a_name)
     merged = _merge_matches(expanded, matches, inverted, a_name, components, shape_of)
+    # A merge that gives a definition a derivative makes its observed a state.
+    for m in matches
+        haskey(observeds, m.target) || continue
+        _derivative_node(m.a_lhs) === nothing && _derivative_node(m.b_lhs) === nothing && continue
+        states[m.target] = pop!(observeds, m.target)
+    end
     if !isempty(renames_made)
         for (i, fe) in enumerate(merged)
             renamed = _rewrite_flat_eq(e -> _rename_variables(e, renames_made), fe, false)

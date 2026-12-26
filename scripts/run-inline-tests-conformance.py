@@ -13,11 +13,12 @@ then gates two things that are not the same thing:
     oracle here, and it is outside every binding; checking it here rather than
     taking `passed` on trust is what keeps a binding with a broken predicate
     from vouching for its own number.
-  * **the reference actual** — `actual` against `golden/<id>.json`, the Julia
-    `interpreter`'s number for the same assertion. The interpreter shares no
-    code with the compiled or vectorized tiers it gates, so a compiled path that
-    reproduces it has been checked against something it does not share code
-    with.
+  * **the reference actual** — `actual` against `golden/<id>.json`, the
+    reference `interpreter`'s number for the same assertion: Julia's, or the
+    Lean model's where the manifest (or the fixture) names `lean`. Neither
+    shares code with the compiled or vectorized tiers it gates, so a compiled
+    path that reproduces it has been checked against something it does not share
+    code with.
 
 Gating both is the point. An assertion whose band is loose enough to admit two
 different answers passes for both bindings and still reports the disagreement,
@@ -31,14 +32,21 @@ not a state element, and those are most of what a semantics fixture asserts.
 Delegating the assertion to each binding's own inline-test runner is also what
 makes the comparison meaningful: that runner IS the thing under test.
 
+An assertion whose answer is NaN, an infinity or a zero of a particular sign is
+one the manifest DECLARES, in the fixture's ``cases`` (CONFORMANCE_SPEC
+§5.45.7). The declaration, not a reference run, says what the value is, and it
+says whether the document's own assertion passes on it.
+
 A third gate is about the BUILD the assertions ran on (CONFORMANCE_SPEC
 §5.45.6): the adapter evaluates the right-hand side of each test's whole-model
 problem at its initial state, and the runner requires that it could
 (``whole_model_rhs``), that every compiler's agrees with the same binding's
-interpreter's (``rhs_agreement``), and that a repeated call of a compiled one
-allocates nothing (``rhs_zero_allocation``).
+interpreter's (``rhs_agreement``), that a repeated call of a compiled one
+allocates nothing (``rhs_zero_allocation``), and that the compiled form each
+``native`` build chose is the reviewed one in ``lowering/<binding>.json``
+(``lowering_snapshot``).
 
-Three modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
+Four modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
 
   * ``--self-test`` — no live bindings. Validates the manifest and both ledgers,
     and checks every COMMITTED golden against the DOCUMENT's own `expected`
@@ -47,11 +55,13 @@ Three modes, one harness (mirrors `run-compiler-agreement-conformance.py`):
     harness REJECTS a value moved off its band, a missing assertion, an error,
     and a refusal from a binding the fixture's `required` map names — while
     REPORTING an unrequired refusal as a named exclusion. The always-on guard.
-  * ``--write-golden --bindings julia --compiler interpreter`` — mint
-    ``golden/<id>.json``. It refuses to mint from any other binding or compiler:
-    the reference is a decision of record, not a flag. It also refuses — and
-    writes nothing — if any reference assertion failed or has a ``null`` or
-    non-finite ``actual``.
+  * ``--write-golden --bindings julia|lean --compiler interpreter`` — mint
+    ``golden/<id>.json`` only for fixtures the manifest assigns to that binding.
+    A null value blocks all writes. A failed assertion or non-finite value
+    is accepted only when it matches the value and verdict declared in ``cases``.
+  * ``--write-lowering --bindings <one> --compiler native`` — rewrite
+    ``lowering/<binding>.json`` from that binding's own builds and print what
+    changed. The diff is reviewed in the pull request that makes the change.
   * producers (``--bindings julia,rust,python --compiler native``) — dispatch
     each binding's adapter once and gate every fixture.
 
@@ -63,7 +73,8 @@ the run; configured, it is gated exactly like a REQUIRED binding (an adapter
 that crashes, times out or answers ``unavailable`` fails the run), and its
 per-fixture refusals are ledgered under ``named_exclusions`` like any other. A
 manifest cannot list it in ``bindings_required`` or in a fixture's ``required``
-ledger, and it never mints a golden. The Lean interpreter can cover part of a
+ledger. Where it is the reference, it is held to its own golden bit for bit
+(``scripts/formal-audit.py fixtures`` runs that check). The Lean interpreter can cover part of a
 fixture via ``lean_assertion_exclusions``, a variable-to-reason map in which a
 bare array name covers all its elements. The report
 names the excluded assertions and every other assertion must have a result.
@@ -91,6 +102,7 @@ Exit codes:
 from __future__ import annotations
 
 import copy
+import difflib
 import heapq
 import json
 import math
@@ -125,11 +137,12 @@ from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap abo
 DEFAULT_MANIFEST = REPO_ROOT / "tests" / "conformance" / "broadcast_alignment" / "manifest.json"
 DEFAULT_OUTPUT = REPO_ROOT / "conformance-results" / "inline_tests" / "report.json"
 
-# The reference this tier family mints its goldens from. A decision of record
-# (the plan's ruling, CONFORMANCE_SPEC §5.45.2), not a runtime choice: the
-# `interpreter` is complete over the evaluable core (esm-libraries-spec §2.5.10)
-# and shares no code with the compiled or vectorized tiers it gates.
-REFERENCE_BINDING = "julia"
+# The references a tier may mint its goldens from (CONFORMANCE_SPEC §5.45.2): the
+# manifest names one in `reference_binding`, and a fixture may name the other for
+# itself. The `interpreter` is complete over the evaluable core
+# (esm-libraries-spec §2.5.10) and shares no code with the compiled or vectorized
+# tiers it gates.
+REFERENCE_BINDINGS = ("julia", "lean")
 REFERENCE_COMPILER = "interpreter"
 
 # API_SPEC §5.8's closed compiler vocabulary. A value outside it is a typo, and
@@ -162,7 +175,14 @@ PROPERTIES: dict[str, dict[str, tuple[str, ...] | None]] = {
     "whole_model_rhs": {"julia": None, "rust": None, "python": None},
     "rhs_agreement": {"julia": None, "rust": None, "python": None},
     "rhs_zero_allocation": {"julia": ("native",), "rust": ("native",)},
+    "lowering_snapshot": {"julia": ("native",), "rust": ("native",)},
 }
+
+# The compiler `lowering_snapshot` describes, the command that rewrites every
+# tier's snapshot of one binding, and how much of one fixture's diff is printed.
+LOWERING_COMPILER = "native"
+LOWERING_COMMAND = "./scripts/test-conformance.sh --write-lowering {binding}"
+LOWERING_DIFF_LINES = 60
 
 # How a report counts each property's records; `ok_no_state` is the part of `ok`
 # whose right-hand side has no elements.
@@ -177,6 +197,11 @@ DEFAULT_ASSERTION_REL = 1e-6
 DEFAULT_ASSERTION_ABS = 0.0
 
 
+# How a value JSON has no number for is written, by an adapter, a golden and a
+# manifest alike (CONFORMANCE_SPEC §5.45.7). A signed zero needs no name: `0.0`
+# and `-0.0` are JSON numbers.
+NON_FINITE = {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}
+
 # === Manifest =============================================================
 
 
@@ -190,11 +215,21 @@ def tests_root(manifest_path: Path) -> Path:
     return REPO_ROOT / "tests"
 
 
+def _reject_constant(token: str) -> None:
+    raise ValueError(f"the bare token {token} is not JSON; write it as the string {token!r}")
+
+
+def read_json(path: Path) -> Any:
+    """`path` as JSON, without the bare `NaN` / `Infinity` tokens Python's
+    parser accepts and no other binding's does."""
+    with path.open() as f:
+        return json.load(f, parse_constant=_reject_constant)
+
+
 def load_manifest(path: Path) -> dict:
     try:
-        with path.open() as f:
-            manifest = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
+        manifest = read_json(path)
+    except (OSError, ValueError) as e:
         raise ManifestError(f"failed to load manifest {path}: {e}") from e
     if not isinstance(manifest, dict):
         raise ManifestError(f"{path}: top-level must be a JSON object")
@@ -206,9 +241,10 @@ def load_manifest(path: Path) -> dict:
     for key in ("category", "version", "description"):
         if not isinstance(manifest.get(key), str):
             raise ManifestError(f"{path}: {key} must be a string")
-    if manifest.get("reference_binding") != REFERENCE_BINDING:
+    if manifest.get("reference_binding") not in REFERENCE_BINDINGS:
         raise ManifestError(
-            f"{path}: reference_binding must be {REFERENCE_BINDING!r} (CONFORMANCE_SPEC §5.45.2)"
+            f"{path}: reference_binding must be one of {REFERENCE_BINDINGS} "
+            f"(CONFORMANCE_SPEC §5.45.2)"
         )
     if manifest.get("reference_compiler") != REFERENCE_COMPILER:
         raise ManifestError(
@@ -248,7 +284,14 @@ def load_manifest(path: Path) -> dict:
         for key in ("path", "model"):
             if not isinstance(fx.get(key), str) or not fx[key]:
                 raise ManifestError(f"{path}: fixtures[{fid}].{key} must be a non-empty string")
+        if fx.setdefault("reference_binding", manifest["reference_binding"]) not in (
+            REFERENCE_BINDINGS
+        ):
+            raise ManifestError(
+                f"{path}: fixtures[{fid}].reference_binding must be one of {REFERENCE_BINDINGS}"
+            )
         _validate_golden_field(path, fid, fx)
+        _validate_cases(path, fid, fx)
         _validate_ledgers(path, fid, fx, required)
         _validate_property_exclusions(path, fid, fx)
         scope = fx.get("lean_assertion_exclusions", {})
@@ -264,8 +307,8 @@ def load_manifest(path: Path) -> dict:
 
 def _validate_golden_field(path: Path, fid: str, fx: dict) -> None:
     """`golden` names the committed reference file, or is `null` for the ONE
-    case the reference cannot produce: a fixture the Julia `interpreter` itself
-    REFUSES.
+    case the reference cannot produce: a fixture the reference `interpreter`
+    itself REFUSES.
 
     Such a fixture is not ungated — its assertions are still gated against the
     DOCUMENT's own `expected`, which is an oracle outside every binding — but it
@@ -308,12 +351,6 @@ def _validate_golden_field(path: Path, fid: str, fx: dict) -> None:
                 f"{path}: fixtures[{fid}] declares expected_fault and a golden. A fixture whose "
                 f"conforming outcome is a fault has no reference number."
             )
-        if fx.get("named_exclusions"):
-            raise ManifestError(
-                f"{path}: fixtures[{fid}] declares expected_fault and named exclusions. The fault "
-                f"is required of every compiler `required` names; a refusal on any other code "
-                f"is a failure, not an exclusion."
-            )
         return
     if isinstance(g, str) and g:
         return
@@ -324,12 +361,62 @@ def _validate_golden_field(path: Path, fid: str, fx: dict) -> None:
             f"{path}: fixtures[{fid}] has no golden and no golden_absent_reason. "
             f"A missing reference is a statement, and it has to be written down."
         )
-    if not any(ex.get("binding") == REFERENCE_BINDING for ex in (fx.get("named_exclusions") or [])):
+    if not any(
+        ex.get("binding") == fx["reference_binding"] for ex in (fx.get("named_exclusions") or [])
+    ):
         raise ManifestError(
             f"{path}: fixtures[{fid}] has no golden, but nothing records the "
-            f"{REFERENCE_BINDING} reference refusing it. The only reason a fixture may "
+            f"{fx['reference_binding']} reference refusing it. The only reason a fixture may "
             f"carry no golden is that the reference cannot produce one."
         )
+
+
+def _validate_cases(path: Path, fid: str, fx: dict) -> None:
+    """`cases` declares the assertions whose answer an ordinary golden cannot
+    carry (CONFORMANCE_SPEC §5.45.7), one `{test_id, assertion_idx, variable,
+    actual, passed}` each. What a case says about the document is checked
+    against it by `authored_assertions`."""
+    entries = fx.get("cases", [])
+    where = f"{path}: fixtures[{fid}].cases"
+    if not isinstance(entries, list):
+        raise ManifestError(f"{where} must be an array")
+    if entries and fx.get("expected_fault") is not None:
+        raise ManifestError(f"{where} declares values for a fixture whose outcome is a fault")
+    seen: set[tuple] = set()
+    for case in entries:
+        if not isinstance(case, dict):
+            raise ManifestError(f"{where} holds a non-object")
+        idx = case.get("assertion_idx")
+        if (
+            not isinstance(case.get("test_id"), str)
+            or not isinstance(case.get("variable"), str)
+            or isinstance(idx, bool)
+            or not isinstance(idx, int)
+        ):
+            raise ManifestError(f"{where}: {case!r} needs test_id, assertion_idx and variable")
+        name = f"{where}: {case['test_id']}#{idx}"
+        if _key(case) in seen:
+            raise ManifestError(f"{name} is declared twice")
+        seen.add(_key(case))
+        try:
+            actual = _num(case.get("actual"))
+        except (TypeError, ValueError) as e:
+            raise ManifestError(
+                f"{name}: `actual` must be a number or one of {tuple(NON_FINITE)}: {e}"
+            ) from e
+        if actual == 0 and not isinstance(case["actual"], float):
+            raise ManifestError(f"{name}: a zero is declared with its sign, as 0.0 or -0.0")
+        if not isinstance(case.get("passed"), bool):
+            raise ManifestError(f"{name}: `passed` must be a JSON boolean")
+        if case["passed"] and math.isfinite(actual) and actual != 0:
+            raise ManifestError(
+                f"{name}: a passing assertion on a finite non-zero value is an ordinary one; "
+                f"its golden carries it"
+            )
+
+
+def declared_cases(fx: dict) -> dict[tuple[str, int], dict]:
+    return {_key(case): case for case in fx.get("cases") or []}
 
 
 def has_golden(fx: dict) -> bool:
@@ -339,7 +426,7 @@ def has_golden(fx: dict) -> bool:
 def expected_fault_code(fx: dict, binding: str | None = None) -> str | None:
     """The run-time fault a fixture REQUIRES, or None.
 
-    A fault fixture (CONFORMANCE_SPEC §5.19.4) passes only when the binding
+    A fault fixture (CONFORMANCE_SPEC §5.45.3) passes only when the binding
     declines to answer with exactly this code: its authored `expected` values are
     the LAUNDERED answer a non-conforming binding would give, so a binding that
     answers its assertions, even correctly by its own predicate, is red.
@@ -354,6 +441,48 @@ def expected_fault_code(fx: dict, binding: str | None = None) -> str | None:
     return (fault.get("binding_codes") or {}).get(binding, fault["code"])
 
 
+# What a compiler that gives a fault fixture no code reported: a value for at
+# least one assertion, or a failure of every assertion with no value. The first
+# is the worse, so a named exclusion from the fault records which.
+CODELESS_FAULT_OUTCOMES = {
+    "evaluated": "answered its assertions",
+    "uncoded_failure": "failed its assertions without a value or a coded diagnostic",
+}
+
+
+def codeless_fault_outcome(produced: dict, authored: list[dict]) -> str | None:
+    """Classify only complete, well-formed assertion reports."""
+    rows = produced.get("assertions")
+    if produced.get("status") == "refused" or "error" in produced:
+        return None
+    if not isinstance(rows, list) or not rows:
+        return None
+    remaining = {_key(a): a for a in authored}
+    outcome = "uncoded_failure"
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("test_id"), str)
+            or type(row.get("assertion_idx")) is not int
+            or not isinstance(row.get("passed"), bool)
+            or "actual" not in row
+        ):
+            return None
+        want = remaining.pop(_key(row), None)
+        if want is None or row.get("variable") != want["variable"]:
+            return None
+        if row["actual"] is None:
+            if row["passed"]:
+                return None
+        else:
+            try:
+                _num(row["actual"])
+            except (TypeError, ValueError, OverflowError):
+                return None
+            outcome = "evaluated"
+    return None if remaining else outcome
+
+
 def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -> None:
     """The two ledgers a fixture carries, and the one contradiction between
     them that must be a manifest error rather than a run-time surprise.
@@ -363,7 +492,13 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
     with its code) answer opposite questions, so a fixture that both REQUIRES
     and EXCLUDES the same pair says two things at once. Catching it here means
     the contradiction is reported once, by the always-on self-test, rather than
-    as a confusing red in whichever stage happens to run first."""
+    as a confusing red in whichever stage happens to run first.
+
+    On a fault fixture a named exclusion says the opposite: the pair does NOT
+    decline the document with the fault. Its ``code`` is what the pair declines
+    with instead; without one, ``outcome`` says which of
+    ``CODELESS_FAULT_OUTCOMES`` it reports."""
+    is_fault = fx.get("expected_fault") is not None
     req = fx.get("required")
     if not isinstance(req, dict):
         raise ManifestError(f"{path}: fixtures[{fid}].required must be an object")
@@ -400,12 +535,20 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
             raise ManifestError(
                 f"{path}: fixtures[{fid}] named exclusion for {b!r} must list compilers"
             )
-        for key in ("code", "reason"):
+        codeless = is_fault and "code" not in ex
+        if codeless != ("outcome" in ex) or (
+            codeless and ex["outcome"] not in CODELESS_FAULT_OUTCOMES
+        ):
+            raise ManifestError(
+                f"{path}: fixtures[{fid}] named exclusion for {b!r} needs a code or, on a "
+                f"fault fixture only, an outcome of {tuple(CODELESS_FAULT_OUTCOMES)}, never both"
+            )
+        for key in ("reason",) if codeless else ("code", "reason"):
             if not isinstance(ex.get(key), str) or not ex[key]:
                 raise ManifestError(
                     f"{path}: fixtures[{fid}] named exclusion for {b!r} needs a {key}"
                 )
-        if ex["code"] == UNAVAILABLE_CODE:
+        if ex.get("code") == UNAVAILABLE_CODE:
             raise ManifestError(
                 f"{path}: fixtures[{fid}] named exclusion for {b!r} records "
                 f"{UNAVAILABLE_CODE!r}. That is a fact about the BINDING, answered as the "
@@ -424,8 +567,14 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
                     f"`required` says that compiler must run this document; a named "
                     f"exclusion says it refuses it. One of the two is stale."
                 )
+        if is_fault and ex.get("code") == expected_fault_code(fx, b):
+            raise ManifestError(
+                f"{path}: fixtures[{fid}] excludes {b!r} from the fault with the fault's own code "
+                f"{ex['code']!r}. A compiler that declines with it belongs in `required`."
+            )
         if (
-            b in NATIVE_STRICT_BINDINGS
+            not is_fault
+            and b in NATIVE_STRICT_BINDINGS
             and "native" in compilers
             and "interpreter" not in compilers
             and ex["code"] not in NATIVE_OUT_OF_SCOPE_CODES
@@ -447,7 +596,7 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
                     f", and for {b}, one with an out-of-scope code {NATIVE_OUT_OF_SCOPE_CODES} "
                     f"(or one that excludes the interpreter too): native is required for "
                     f"every fixture of every compiler-driven tier"
-                    if b in NATIVE_STRICT_BINDINGS
+                    if b in NATIVE_STRICT_BINDINGS and not is_fault
                     else ""
                 )
             )
@@ -539,20 +688,38 @@ def golden_path(manifest_path: Path, fx: dict) -> Path:
 
 def _num(v: Any) -> float:
     """A number the way an adapter may have written it. A non-finite travels as
-    the string `float()` parses, so a regression fails its own assertion by name
-    instead of arriving as a silent `null`.
+    its `NON_FINITE` string, so a regression fails its own assertion by name
+    instead of arriving as a silent `null`. No other string is a number.
 
     A JSON `null` and a JSON boolean are NOT numbers and raise `TypeError`:
     Python would read `true` as `1.0`, and a value that is the wrong KIND must
     not be graded as though it were the right number."""
     if v is None or isinstance(v, bool):
         raise TypeError(f"{v!r} is not a number")
+    if isinstance(v, str):
+        if v not in NON_FINITE:
+            raise ValueError(f"{v!r} is neither a number nor one of {tuple(NON_FINITE)}")
+        return NON_FINITE[v]
+    return float(v)
+
+
+def json_number(x: float) -> float | str:
+    """The inverse of `_num`: a finite value itself, or its `NON_FINITE` name."""
+    if math.isfinite(x):
+        return x
+    return "NaN" if math.isnan(x) else "Infinity" if x > 0 else "-Infinity"
+
+
+def _document_number(v: Any) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ValueError(f"{v!r} is not a finite number")
     return float(v)
 
 
 def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
     """Every assertion the DOCUMENT declares for the fixture's model, flattened
-    to `{test_id, assertion_idx, variable, expected, rtol, atol}`.
+    to `{test_id, assertion_idx, variable, expected, rtol, atol, declared}`,
+    `declared` being the manifest's `cases` entry for it or `None`.
 
     `assertion_idx` is 1-based within its test, which is the numbering every
     binding's §6.6 runner reports. Tolerance resolves per FIELD through
@@ -560,15 +727,15 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
     only `abs` still inherits the model's `rel` (CONFORMANCE_SPEC §5.21)."""
     path = fixture_path(manifest_path, fx)
     try:
-        with path.open() as f:
-            doc = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
+        doc = read_json(path)
+    except (OSError, ValueError) as e:
         raise ManifestError(f"fixture {fx['id']}: cannot read {path}: {e}") from e
     models = doc.get("models") or {}
     model = models.get(fx["model"])
     if not isinstance(model, dict):
         raise ManifestError(f"fixture {fx['id']}: {path} has no model {fx['model']!r}")
     model_tol = model.get("tolerance") or {}
+    cases = declared_cases(fx)
     out: list[dict] = []
     for test in model.get("tests") or []:
         test_tol = test.get("tolerance") or {}
@@ -576,10 +743,10 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
             a_tol = a.get("tolerance") or {}
             where = f"fixture {fx['id']}: {test.get('id')}#{i}"
             try:
-                expected = _num(a.get("expected"))
-                rtol = _num(_resolve_bound("rel", a_tol, test_tol, model_tol))
-                atol = _num(_resolve_bound("abs", a_tol, test_tol, model_tol))
-            except (TypeError, ValueError) as e:
+                expected = _document_number(a.get("expected"))
+                rtol = _document_number(_resolve_bound("rel", a_tol, test_tol, model_tol))
+                atol = _document_number(_resolve_bound("abs", a_tol, test_tol, model_tol))
+            except (ValueError, OverflowError) as e:
                 raise ManifestError(
                     f"{where}: `expected` and every tolerance bound must be numbers "
                     f"(esm-schema `Assertion`): {e}"
@@ -592,8 +759,14 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
                     "expected": expected,
                     "rtol": rtol,
                     "atol": atol,
+                    "declared": cases.pop((str(test.get("id")), i), None),
                 }
             )
+            _check_case_against_document(where, out[-1])
+    if cases:
+        raise ManifestError(
+            f"fixture {fx['id']}: `cases` declares {sorted(cases)}, which the document does not"
+        )
     if not out:
         raise ManifestError(
             f"fixture {fx['id']}: model {fx['model']!r} in {path} declares no inline "
@@ -609,6 +782,21 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
             f"or names unknown variables {sorted(unknown)}"
         )
     return out
+
+
+def _check_case_against_document(where: str, a: dict) -> None:
+    case = a["declared"]
+    if case is None:
+        return
+    if case["variable"] != a["variable"]:
+        raise ManifestError(
+            f"{where}: `cases` names {case['variable']!r}, the document {a['variable']!r}"
+        )
+    if within(_num(case["actual"]), a["expected"], a["rtol"], a["atol"]) is not case["passed"]:
+        raise ManifestError(
+            f"{where}: `cases` declares passed={case['passed']} for {case['actual']!r}, which "
+            f"esm-spec §6.6.3 does not give against expected {a['expected']!r}"
+        )
 
 
 def exclusion_key(scope: dict[str, str], variable: str) -> str | None:
@@ -656,6 +844,17 @@ def within(got: float, want: float, rtol: float, atol: float) -> bool:
     return abs(got - want) <= max(atol, rtol * max(abs(got), abs(want)))
 
 
+def is_declared_value(got: float, want: float, rtol: float, atol: float) -> bool:
+    """Whether `got` is the value a `cases` entry declares: a NaN for a NaN
+    (whose sign and payload the wire does not carry), a zero of the same sign
+    for a zero, and otherwise the same infinity or a finite value in the band."""
+    if math.isnan(want):
+        return math.isnan(got)
+    if want == 0:
+        return got == 0 and math.copysign(1.0, got) == math.copysign(1.0, want)
+    return within(got, want, rtol, atol)
+
+
 # === Gating ===============================================================
 
 
@@ -672,7 +871,7 @@ def compare_fixture(
     """Gate one fixture's answer from one binding under one compiler.
 
     `golden` is `None` for the one case the reference cannot produce — a
-    fixture the Julia `interpreter` itself refuses. The authored expectation is
+    fixture the reference `interpreter` itself refuses. The authored expectation is
     then the whole gate, which is still an oracle outside every binding; what is
     missing is the cross-compiler drift check, and the manifest says so in
     `golden_absent_reason`."""
@@ -683,19 +882,54 @@ def compare_fixture(
     fault = expected_fault_code(fx, binding)
     if fault is not None:
         code = str(produced.get("code") or "")
+        outcome = codeless_fault_outcome(produced, authored)
         if status == "refused" and code == fault:
-            return {"status": "ok", "outcome": "expected_fault", "code": code}
+            record = {"status": "ok", "outcome": "expected_fault", "code": code}
+            if excluded_reason(fx, binding, compiler) is not None:
+                record["stale_exclusion"] = (
+                    f"{binding}/{compiler} is excluded from the fault {fault!r} but declines with "
+                    f"it; the ledger entry is stale and should be trimmed"
+                )
+            return record
         if status == "refused":
             what = f"refused with {code!r}"
         elif "error" in produced:
             what = f"errored ({produced['error']})"
         else:
-            what = "answered its assertions"
-        if compiler not in ((fx.get("required") or {}).get(binding) or []):
+            what = CODELESS_FAULT_OUTCOMES.get(outcome, "reported no assertions")
+        ex = excluded_reason(fx, binding, compiler)
+        if ex is not None and "error" not in produced:
+            # The pair is known not to give the fault. What it does instead, a
+            # code or an outcome without one, is part of what the ledger
+            # records. An adapter error says nothing about the document, so it
+            # stays red.
+            if not (
+                status == "refused"
+                and code == ex.get("code")
+                or not code
+                and outcome is not None
+                and outcome == ex.get("outcome")
+            ):
+                return {
+                    "status": "fail",
+                    "problems": [
+                        f"{binding}/{compiler} {what}; its named exclusion from the fault "
+                        f"{fault!r} records "
+                        + (f"the code {ex['code']!r}" if "code" in ex else f"{ex['outcome']!r}")
+                        + ". The outcome moved; the ledger did not."
+                    ],
+                    "code": code,
+                }
+            return {
+                "status": "ok",
+                "outcome": "named_exclusion",
+                "code": code or outcome,
+                "reason": f"{ex['reason']} It {what}.",
+            }
+        if ex is None and compiler not in ((fx.get("required") or {}).get(binding) or []):
             # Only the compilers the fixture's `required` ledger names are held
-            # to the fault; a fault fixture carries no named exclusions to
-            # excuse anyone else. What an unrequired participant did is
-            # reported, and gates nothing.
+            # to the fault. What an unrequired participant without a named
+            # exclusion did is reported, and gates nothing.
             return {
                 "status": "ok",
                 "outcome": "fault_not_required",
@@ -709,7 +943,7 @@ def compare_fixture(
             "status": "fail",
             "problems": [
                 f"{binding}/{compiler} {what}; this fixture requires the fault {fault!r} "
-                f"(CONFORMANCE_SPEC §5.19.4). A finite answer to it is a laundered read."
+                f"(CONFORMANCE_SPEC §5.45.3). A finite answer to it is a laundered read."
             ],
             "code": code,
         }
@@ -806,14 +1040,22 @@ def compare_fixture(
             problems.append(f"{label}: `passed` is {passed!r}, not a JSON boolean")
             continue
         raw = got.get("actual")
-        if not passed:
+        case = want["declared"]
+        if case is not None and passed is not case["passed"]:
+            problems.append(
+                f"{label}: the binding reported passed={passed} on actual {raw!r}; the manifest "
+                f"declares {case['actual']!r}, on which the assertion is "
+                f"passed={case['passed']}: {got.get('message', '')}"
+            )
+            continue
+        if case is None and not passed:
             problems.append(
                 f"{label}: the binding's own §6.6.3 predicate FAILED — actual {raw!r} vs "
                 f"the document's expected {want['expected']!r}: {got.get('message', '')}"
             )
             continue
         if raw is None:
-            problems.append(f"{label}: passed with no `actual` recorded")
+            problems.append(f"{label}: no `actual` recorded: {got.get('message', '')}")
             continue
         try:
             actual = _num(raw)
@@ -823,12 +1065,18 @@ def compare_fixture(
         # The runner's OWN verdict on the authored expectation. `passed` is the
         # binding's word for it, and a binding whose predicate is broken would
         # otherwise be trusted by the one gate a no-golden fixture has.
-        if not within(actual, want["expected"], want["rtol"], want["atol"]):
+        if within(actual, want["expected"], want["rtol"], want["atol"]) is not passed:
             problems.append(
-                f"{label}: the binding reported PASSED, but actual {actual!r} is outside "
-                f"the document's band around expected {want['expected']!r} "
+                f"{label}: the binding reported passed={passed} for actual {actual!r} vs "
+                f"the document's expected {want['expected']!r} "
                 f"(rel {want['rtol']!r}, abs {want['atol']!r}); the binding's §6.6.3 "
                 f"predicate disagrees with the spec's"
+            )
+            continue
+        if case is not None and not is_declared_value(actual, _num(case["actual"]), rtol, atol):
+            problems.append(
+                f"{label}: actual {json_number(actual)!r} is not the {case['actual']!r} the "
+                f"manifest's `cases` declares"
             )
             continue
         if golden is None:
@@ -844,16 +1092,26 @@ def compare_fixture(
             reference = _num(g.get("actual"))
         except (TypeError, ValueError):
             reference = None
-        if reference is None or not math.isfinite(reference):
+        fault = _golden_fault(reference, case, rtol, atol)
+        if fault is not None:
             problems.append(
                 f"{label}: the committed golden's `actual` is {g.get('actual')!r}, which is "
-                f"not a finite number — the golden is malformed; re-mint it"
+                f"{fault} — the golden is malformed; re-mint it"
             )
             continue
-        if not within(actual, reference, rtol, atol):
+        agrees = within if case is None else is_declared_value
+        # The Lean model computes its own goldens in exact or once-rounded
+        # arithmetic, so it reproduces them bit for bit, the sign of a zero too.
+        owner = fx["reference_binding"]
+        same = (
+            actual.hex() == reference.hex()
+            if binding == owner == "lean"
+            else agrees(actual, reference, rtol, atol)
+        )
+        if not same:
             problems.append(
                 f"{label}: actual {actual!r} is outside the band around the "
-                f"{REFERENCE_BINDING} {REFERENCE_COMPILER} golden {reference!r}"
+                f"{owner} {REFERENCE_COMPILER} golden {reference!r}"
             )
             continue
         checked += 1
@@ -882,6 +1140,20 @@ def compare_fixture(
             f"cleanly; the ledger entry is stale and should be trimmed"
         )
     return record
+
+
+def _golden_fault(
+    reference: float | None, case: dict | None, rtol: float, atol: float
+) -> str | None:
+    """Why this is not the number a golden may hold for an assertion, or None:
+    a finite one, or the one the fixture's `cases` declares."""
+    if reference is None:
+        return "not a number"
+    if case is not None:
+        if is_declared_value(reference, _num(case["actual"]), rtol, atol):
+            return None
+        return f"not the {case['actual']!r} the manifest's `cases` declares"
+    return None if math.isfinite(reference) else "not finite, and no `cases` entry declares it"
 
 
 # === Build properties (CONFORMANCE_SPEC §5.45.6) ==========================
@@ -982,6 +1254,85 @@ def _rhs_zero_allocation(rhs: _RhsByTest, rows: dict[str, dict]) -> tuple[int, l
     return elements, problems
 
 
+def lowering_path(manifest_path: Path, binding: str) -> Path:
+    return manifest_path.parent / "lowering" / f"{binding}.json"
+
+
+def load_lowering(manifest_path: Path, binding: str) -> dict:
+    """The reviewed snapshot of one binding, fixture id to entry; empty when
+    there is none, which then fails every fixture the property gates."""
+    path = lowering_path(manifest_path, binding)
+    if not path.is_file():
+        return {}
+    try:
+        snapshot = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise ManifestError(f"failed to load lowering snapshot {path}: {e}") from e
+    header = (binding, LOWERING_COMPILER)
+    if (
+        not isinstance(snapshot, dict)
+        or (snapshot.get("binding"), snapshot.get("compiler")) != header
+        or not isinstance(snapshot.get("fixtures"), dict)
+    ):
+        raise ManifestError(f"{path}: not a lowering snapshot of {'/'.join(header)}")
+    return snapshot["fixtures"]
+
+
+def lowering_entry(tests: list[str], rows: dict[str, dict]) -> tuple[list[dict], list[str]]:
+    """One fixture's snapshot entry from its `builds` rows: the distinct
+    lowerings, each with the tests whose build has it, in document order. A
+    build that reported none is a problem, never an absence."""
+    entry: list[dict] = []
+    problems: list[str] = []
+    for t in tests:
+        row = rows.get(t) or {}
+        lowering = row.get("lowering")
+        if "error" in row:
+            problems.append(f"{t}: the build could not be described: {row['error']}")
+        elif not isinstance(lowering, dict) or not lowering:
+            problems.append(f"{t}: the adapter reported no `lowering`")
+        else:
+            group = next((g for g in entry if g["lowering"] == lowering), None)
+            if group is None:
+                entry.append({"tests": [t], "lowering": lowering})
+            else:
+                group["tests"].append(t)
+    return entry, problems
+
+
+def _lowering_text(value: Any) -> str:
+    return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False)
+
+
+def lowering_diff(old: Any, new: Any) -> list[str]:
+    """A unified diff of two snapshot entries, or `[]` when they are equal."""
+    if old == new:
+        return []
+    lines = list(
+        difflib.unified_diff(
+            [] if old is None else _lowering_text(old).splitlines(),
+            [] if new is None else _lowering_text(new).splitlines(),
+            "reviewed snapshot",
+            "this build",
+            lineterm="",
+        )
+    )
+    more = len(lines) - LOWERING_DIFF_LINES
+    return lines if more <= 0 else [*lines[:LOWERING_DIFF_LINES], f"... {more} more line(s)"]
+
+
+def _lowering_snapshot(
+    tests: list[str], rows: dict[str, dict], reviewed: Any
+) -> tuple[int, list[str]]:
+    entry, problems = lowering_entry(tests, rows)
+    if not problems and reviewed is None:
+        problems.append("no reviewed lowering snapshot covers this fixture")
+    elif not problems and entry != reviewed:
+        diff = "\n".join(f"          {line}" for line in lowering_diff(reviewed, entry))
+        problems.append(f"the compiled form is not the reviewed one:\n{diff}")
+    return len(tests), problems
+
+
 def check_properties(
     fx: dict,
     produced: Any,
@@ -990,13 +1341,16 @@ def check_properties(
     binding: str,
     compiler: str,
     rhs_class: str = DEFAULT_RHS_CLASS,
+    lowering: Any = None,
 ) -> dict[str, dict]:
     """Grade every build property that gates this fixture, one record each:
-    `ok` / `fail` / `excluded`, with the number of state elements it covered;
+    `ok` / `fail` / `excluded`, with the number of state elements (for
+    `lowering_snapshot`, of builds) it covered;
     `refused`, a fixture this compiler declines, which has no build and which
     `compare_fixture` has already gated; or `not_required`, a compiler the
     fixture's `required` map leaves out. `reference` is the same binding's
-    interpreter entry."""
+    interpreter entry, `lowering` the fixture's entry in the binding's reviewed
+    snapshot."""
     out: dict[str, dict] = {}
     tests = list(dict.fromkeys(a["test_id"] for a in authored))
     rows, malformed = _builds_by_test(produced)
@@ -1016,6 +1370,8 @@ def check_properties(
             elements, problems = _whole_model_rhs(rhs)
         elif prop == "rhs_agreement":
             elements, problems = _rhs_agreement(rhs, reference, rhs_class)
+        elif prop == "lowering_snapshot":
+            elements, problems = _lowering_snapshot(tests, rows, lowering)
         else:
             elements, problems = _rhs_zero_allocation(rhs, rows)
         problems = malformed + problems
@@ -1098,9 +1454,8 @@ class InlineTestsHarness(AdapterHarness):
                 stderr=stderr_tail,
             )
         try:
-            with out_path.open() as f:
-                payload = json.load(f)
-        except json.JSONDecodeError as e:
+            payload = read_json(out_path)
+        except ValueError as e:
             return self._broken(
                 binding,
                 "invalid_output",
@@ -1178,11 +1533,13 @@ def run_suite(
         if not gp.is_file():
             _eprint(
                 f"error: fixture {fx['id']} has no committed golden at {gp}. Mint it with "
-                f"--write-golden --bindings {REFERENCE_BINDING} --compiler {REFERENCE_COMPILER}."
+                f"--write-golden --bindings {fx['reference_binding']} --compiler {REFERENCE_COMPILER}."
             )
             return 2
-        with gp.open() as f:
-            goldens[fx["id"]] = json.load(f)
+        try:
+            goldens[fx["id"]] = read_json(gp)
+        except ValueError as e:
+            raise ManifestError(f"golden {gp}: {e}") from e
         authored[fx["id"]] = authored_assertions(manifest_path, fx)
 
     harness = InlineTestsHarness(compiler)
@@ -1245,6 +1602,9 @@ def run_suite(
             gated_as_required(b, required, adapters[b]),
         )
         if adapters[b].get("adapter_status") == "ok":
+            snapshot = {}
+            if property_covers("lowering_snapshot", b, compiler):
+                snapshot = load_lowering(manifest_path, b)
             report["property_exclusions"].extend(
                 gate_properties(
                     b,
@@ -1255,6 +1615,7 @@ def run_suite(
                     authored,
                     compiler,
                     manifest["tolerances"].get("rhs_class", DEFAULT_RHS_CLASS),
+                    snapshot,
                 )
             )
         report["bindings"][b] = b_report
@@ -1341,6 +1702,7 @@ def gate_properties(
     authored: dict[str, list[dict]],
     compiler: str,
     rhs_class: str,
+    lowerings: dict,
 ) -> list[dict]:
     """Add each fixture's property records to `b_report`, failing it where one
     fails, and return the property exclusions the run used."""
@@ -1356,6 +1718,7 @@ def gate_properties(
             binding,
             compiler,
             rhs_class,
+            lowerings.get(fid),
         )
         if records:
             b_report["fixtures"][fid]["properties"] = records
@@ -1423,6 +1786,11 @@ def print_report(report: dict) -> None:
                 f"evaluate), {t['fail']} fail, {t['excluded']} excluded, {t['refused']} refused, "
                 f"{t['not_required']} not required"
             )
+        if br.get("properties", {}).get("lowering_snapshot", {}).get("fail"):
+            print(
+                f"      the compiled form differs from the reviewed snapshot. If that is meant, "
+                f"run `{LOWERING_COMMAND.format(binding=b)}` and review the diff it writes"
+            )
         if br.get("properties_not_gated"):
             print(f"      properties not gated for {b}: {', '.join(br['properties_not_gated'])}")
     if report.get("named_exclusions"):
@@ -1437,28 +1805,36 @@ def print_report(report: dict) -> None:
 def write_golden_mode(args: Any) -> int | None:
     if not args.write_golden:
         return None
-    bindings = [b.strip() for b in args.bindings.split(",") if b.strip()]
-    if bindings != [REFERENCE_BINDING] or args.compiler != REFERENCE_COMPILER:
-        _eprint(
-            f"error: goldens are minted from the {REFERENCE_BINDING} {REFERENCE_COMPILER} "
-            f"and from nothing else (CONFORMANCE_SPEC §5.45.2). "
-            f"Pass --bindings {REFERENCE_BINDING} --compiler {REFERENCE_COMPILER}."
-        )
-        return 2
     try:
         manifest = load_manifest(args.manifest)
+        authored = {
+            fx["id"]: authored_assertions(args.manifest, fx)
+            for fx in manifest["fixtures"]
+            if has_golden(fx) or fx.get("cases")
+        }
     except ManifestError as e:
         _eprint(f"manifest error: {e}")
         return 2
-    harness = InlineTestsHarness(REFERENCE_COMPILER)
-    argv = harness.discover(REFERENCE_BINDING)
-    if argv is None:
+    bindings = [b.strip() for b in args.bindings.split(",") if b.strip()]
+    owned = [fx for fx in manifest["fixtures"] if bindings == [fx["reference_binding"]]]
+    if not owned or args.compiler != REFERENCE_COMPILER:
+        owners = sorted({fx["reference_binding"] for fx in manifest["fixtures"]})
         _eprint(
-            f"error: no {REFERENCE_BINDING} adapter registered; set "
-            f"$EARTHSCI_INLINE_TESTS_ADAPTER_{REFERENCE_BINDING.upper()}"
+            f"error: these goldens are minted from the {' or '.join(owners)} "
+            f"{REFERENCE_COMPILER} and from nothing else (CONFORMANCE_SPEC §5.45.2). "
+            f"Pass --bindings {owners[0]} --compiler {REFERENCE_COMPILER}."
         )
         return 2
-    payload = harness.run(REFERENCE_BINDING, argv, args.manifest, args.timeout)
+    [reference] = bindings
+    harness = InlineTestsHarness(REFERENCE_COMPILER)
+    argv = harness.discover(reference)
+    if argv is None:
+        _eprint(
+            f"error: no {reference} adapter registered; set "
+            f"$EARTHSCI_INLINE_TESTS_ADAPTER_{reference.upper()}"
+        )
+        return 2
+    payload = harness.run(reference, argv, args.manifest, args.timeout)
     if payload.get("adapter_status") != "ok":
         _eprint(f"error: reference adapter did not run: {payload.get('error')}")
         if payload.get("stderr"):
@@ -1469,7 +1845,7 @@ def write_golden_mode(args: Any) -> int | None:
     # were rather than half-replaced.
     minted: list[tuple[dict, dict]] = []
     problems: list[str] = []
-    for fx in manifest["fixtures"]:
+    for fx in owned:
         if not has_golden(fx):
             # The manifest already says the reference cannot produce this one,
             # and the self-test checked that a named exclusion backs the claim
@@ -1482,7 +1858,14 @@ def write_golden_mode(args: Any) -> int | None:
             )
             print(f"skipped {fx['id']}: {why}")
             continue
-        golden, why = mint_golden(fx, payload.get("fixtures", {}).get(fx["id"]))
+        tol = manifest["tolerances"]
+        golden, why = mint_golden(
+            fx,
+            payload.get("fixtures", {}).get(fx["id"]),
+            authored[fx["id"]],
+            float(tol["golden_rtol"]),
+            float(tol["golden_atol"]),
+        )
         if golden is None:
             problems.extend(why)
         else:
@@ -1493,28 +1876,40 @@ def write_golden_mode(args: Any) -> int | None:
         _eprint(
             f"error: refusing to write any golden — {len(problems)} problem(s) above. A "
             f"golden is the number every other compiler is held to, so it is minted only "
-            f"from an assertion the reference itself PASSED with a finite value."
+            f"from an assertion the reference itself PASSED with a finite value, or from the "
+            f"exact answer the fixture's `cases` declares, and only where the document's own "
+            f"predicate gives the verdict the reference reported."
         )
         return 1
     for fx, golden in minted:
         gp = golden_path(args.manifest, fx)
         gp.parent.mkdir(parents=True, exist_ok=True)
         with gp.open("w") as f:
-            json.dump(golden, f, indent=2)
+            json.dump(golden, f, indent=2, allow_nan=False)
             f.write("\n")
         print(f"minted {gp}")
-    print(f"{len(minted)} golden(s) written from {REFERENCE_BINDING} {REFERENCE_COMPILER}")
+    print(f"{len(minted)} golden(s) written from {reference} {REFERENCE_COMPILER}")
     return 0
 
 
-def mint_golden(fx: dict, entry: Any) -> tuple[dict | None, list[str]]:
+def mint_golden(
+    fx: dict, entry: Any, authored: list[dict], rtol: float, atol: float
+) -> tuple[dict | None, list[str]]:
     """The golden for one fixture from the reference's adapter entry, or `None`
     and every reason it cannot be minted.
 
     Only an assertion the reference PASSED, with a FINITE `actual`, is minted: a
     failed one would commit a number the document itself says is wrong, and a
-    `null` or a non-finite one is not a value any band can be drawn around."""
+    `null` or a non-finite one is not a value any band can be drawn around. The
+    exception is an assertion the fixture's `cases` declares, which mints only
+    if the reference gave the declared value and verdict.
+
+    The reference's verdict is also the one `authored`, the document's own
+    assertions, gives its `actual`: `compare_fixture` holds every answer to
+    that, the reference's included, so a golden minted without it would be
+    refused the first time it was compared."""
     fid = fx["id"]
+    documented = {_key(a): a for a in authored}
     if not isinstance(entry, dict) or not isinstance(entry.get("assertions"), list):
         return None, [f"{fid}: the reference produced no assertions: {entry!r}"]
     problems: list[str] = []
@@ -1524,9 +1919,15 @@ def mint_golden(fx: dict, entry: Any) -> tuple[dict | None, list[str]]:
             problems.append(f"{fid}: malformed assertion entry {e!r}")
             continue
         where = f"{fid} {e['test_id']}#{e['assertion_idx']} ({e.get('variable')})"
-        if e.get("passed") is not True:
+        want = documented.pop(_key(e), None)
+        if want is None:
+            problems.append(f"{where}: unknown or duplicate reference assertion")
+            continue
+        case = want["declared"]
+        if e.get("passed") is not (True if case is None else case["passed"]):
             problems.append(
-                f"{where}: the reference did not pass this assertion "
+                f"{where}: the reference did not "
+                f"{'pass this assertion' if case is None else 'give the declared verdict'} "
                 f"(passed={e.get('passed')!r}, actual={e.get('actual')!r}: "
                 f"{e.get('message', '')})"
             )
@@ -1535,45 +1936,153 @@ def mint_golden(fx: dict, entry: Any) -> tuple[dict | None, list[str]]:
             actual = _num(e.get("actual"))
         except (TypeError, ValueError):
             actual = None
-        if actual is None or not math.isfinite(actual):
-            problems.append(f"{where}: `actual` is {e.get('actual')!r}, not a finite number")
+        fault = _golden_fault(actual, case, rtol, atol)
+        if fault is not None:
+            problems.append(f"{where}: `actual` is {e.get('actual')!r}, {fault}")
+            continue
+        if within(actual, want["expected"], want["rtol"], want["atol"]) is not e["passed"]:
+            problems.append(
+                f"{where}: the reference reported passed={e['passed']} for actual "
+                f"{e.get('actual')!r} vs the document's expected {want['expected']!r} "
+                f"(rel {want['rtol']!r}, abs {want['atol']!r}), which esm-spec §6.6.3 does "
+                f"not give"
+            )
             continue
         rows.append(
             {
                 "test_id": e["test_id"],
                 "assertion_idx": e["assertion_idx"],
                 "variable": e.get("variable"),
-                "actual": actual,
+                "actual": json_number(actual),
             }
         )
+    problems.extend(
+        f"{fid} {t}#{i}: authored assertion not reported" for t, i in sorted(documented)
+    )
     if problems:
         return None, problems
     return {
         "fixture": fid,
-        "reference_binding": REFERENCE_BINDING,
+        "reference_binding": fx["reference_binding"],
         "reference_compiler": REFERENCE_COMPILER,
         "assertions": sorted(rows, key=_key),
     }, []
 
 
+# === Lowering snapshots (CONFORMANCE_SPEC §5.45.6) ========================
+
+
+def snapshot_covers(fx: dict, binding: str) -> bool:
+    """Whether a binding's snapshot holds this fixture: the property gates it,
+    and its conforming outcome is a build rather than a fault."""
+    return (
+        property_applies("lowering_snapshot", fx, binding, LOWERING_COMPILER)
+        and expected_fault_code(fx, binding) is None
+        and property_exclusion(fx, "lowering_snapshot", binding, LOWERING_COMPILER) is None
+    )
+
+
+def write_lowering_mode(args: Any) -> int | None:
+    """Rewrite one binding's snapshot from its own builds and print what
+    changed. Nothing is written unless every fixture's builds were described."""
+    if not args.write_lowering:
+        return None
+    binding = args.bindings.strip()
+    if binding not in PROPERTIES["lowering_snapshot"] or args.compiler != LOWERING_COMPILER:
+        _eprint(
+            f"error: --write-lowering takes --compiler {LOWERING_COMPILER} and one of "
+            f"--bindings {', '.join(PROPERTIES['lowering_snapshot'])}"
+        )
+        return 2
+    try:
+        manifest = load_manifest(args.manifest)
+        old = load_lowering(args.manifest, binding)
+        authored = {
+            fx["id"]: authored_assertions(args.manifest, fx)
+            for fx in manifest["fixtures"]
+            if snapshot_covers(fx, binding)
+        }
+    except ManifestError as e:
+        _eprint(f"manifest error: {e}")
+        return 2
+    harness = InlineTestsHarness(LOWERING_COMPILER)
+    if args.adapter_output is not None:
+        payload = harness.read_output(binding, args.adapter_output, None, None)
+    else:
+        payload = harness.collect([binding], args.manifest, args.timeout)[binding]
+    if payload.get("adapter_status") != "ok":
+        _eprint(f"error: the {binding} adapter did not run: {payload.get('error')}")
+        if payload.get("stderr"):
+            _eprint(payload["stderr"])
+        return 1
+    new: dict[str, list[dict]] = {}
+    problems: list[str] = []
+    for fid, assertions in authored.items():
+        rows, malformed = _builds_by_test(payload["fixtures"].get(fid))
+        tests = list(dict.fromkeys(a["test_id"] for a in assertions))
+        new[fid], why = lowering_entry(tests, rows)
+        problems.extend(f"{fid}: {p}" for p in malformed + why)
+    if problems:
+        for p in problems:
+            _eprint(f"error: {p}")
+        _eprint(f"error: refusing to write the snapshot; {len(problems)} problem(s) above")
+        return 1
+    path = lowering_path(args.manifest, binding)
+    changed = 0
+    for fid in sorted(old.keys() | new.keys()):
+        if diff := lowering_diff(old.get(fid), new.get(fid)):
+            changed += 1
+            print(f"{manifest['category']}/{fid}:")
+            print("\n".join(f"  {line}" for line in diff))
+    if not new:
+        path.unlink(missing_ok=True)
+        print(f"{path}: no fixture of this tier has a {binding} build to describe")
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot = {"binding": binding, "compiler": LOWERING_COMPILER, "fixtures": new}
+    path.write_text(_lowering_text(snapshot) + "\n")
+    print(f"{path}: {len(new)} fixture(s), {changed} changed")
+    return 0
+
+
 # === Self-test ============================================================
+
+
+def _stub_row(a: dict, actual: Any) -> dict:
+    """A conforming adapter's row for one authored assertion."""
+    return {
+        "test_id": a["test_id"],
+        "assertion_idx": a["assertion_idx"],
+        "variable": a["variable"],
+        "passed": a["declared"] is None or a["declared"]["passed"],
+        "actual": actual,
+        "message": "",
+    }
 
 
 def _stub_entry(authored: list[dict], golden: dict) -> dict:
     by_key = {_key(g): g for g in golden["assertions"]}
+    return {"assertions": [_stub_row(a, by_key[_key(a)]["actual"]) for a in authored]}
+
+
+def _oracle_entry(authored: list[dict]) -> dict:
+    """The answer of a binding that computes exactly what the document and the
+    manifest's `cases` say."""
     return {
         "assertions": [
-            {
-                "test_id": a["test_id"],
-                "assertion_idx": a["assertion_idx"],
-                "variable": a["variable"],
-                "passed": True,
-                "actual": by_key[_key(a)]["actual"],
-                "message": "",
-            }
+            _stub_row(a, a["expected"] if a["declared"] is None else a["declared"]["actual"])
             for a in authored
         ]
     }
+
+
+def _undeclared(authored: list[dict], golden: dict) -> tuple[list[dict], dict]:
+    """The assertions no `cases` entry declares, with their golden rows: what
+    the controls on ordinary assertions run on."""
+    kept = [a for a in authored if a["declared"] is None]
+    keys = {_key(a) for a in kept}
+    rows = [g for g in golden["assertions"] if _key(g) in keys]
+    return kept, {**golden, "assertions": rows}
 
 
 def self_test(manifest_path: Path) -> int:
@@ -1618,24 +2127,24 @@ def self_test(manifest_path: Path) -> int:
                 )
                 continue
             if "authored_oracle" in fx:
-                good = {
-                    "assertions": [{**a, "passed": True, "actual": a["expected"]} for a in authored]
-                }
+                good = _oracle_entry(authored)
                 args = (None, authored, rtol, atol, "julia", "native")
                 check(
                     compare_fixture(fx, good, *args)["status"] == "ok",
                     f"{fid}/authored-oracle",
                     "an exact answer did not pass the authored oracle",
                 )
-                good["assertions"][0]["actual"] = "NaN"
+                index = next((i for i, a in enumerate(authored) if a["declared"] is None), 0)
+                row = good["assertions"][index]
+                row["actual"] = "Infinity" if row["actual"] == "NaN" else "NaN"
                 check(
                     compare_fixture(fx, good, *args)["status"] == "fail",
-                    f"{fid}/authored-oracle-refuses-nan",
-                    "a non-finite answer passed the authored oracle",
+                    f"{fid}/authored-oracle-refuses-wrong-value",
+                    "an incorrect answer passed the authored oracle",
                 )
                 continue
             print(
-                f"self-test OK   [{fid}/no-golden]: the {REFERENCE_BINDING} "
+                f"self-test OK   [{fid}/no-golden]: the {fx['reference_binding']} "
                 f"{REFERENCE_COMPILER} refuses this fixture, so the document's own "
                 f"expectation is the whole gate — {fx['golden_absent_reason']}"
             )
@@ -1645,16 +2154,15 @@ def self_test(manifest_path: Path) -> int:
         if not gp.is_file():
             continue
         try:
-            with gp.open() as f:
-                golden = json.load(f)
-        except (OSError, json.JSONDecodeError) as e:
+            golden = read_json(gp)
+        except (OSError, ValueError) as e:
             check(False, f"{fid}/golden-shape", str(e))
             continue
         check(
-            golden.get("reference_binding") == REFERENCE_BINDING
+            golden.get("reference_binding") == fx["reference_binding"]
             and golden.get("reference_compiler") == REFERENCE_COMPILER,
             f"{fid}/golden-provenance",
-            f"golden was not minted from the {REFERENCE_BINDING} {REFERENCE_COMPILER}",
+            f"golden was not minted from the {fx['reference_binding']} {REFERENCE_COMPILER}",
         )
         try:
             authored = authored_assertions(manifest_path, fx)
@@ -1687,9 +2195,10 @@ def self_test(manifest_path: Path) -> int:
             except (TypeError, ValueError):
                 off.append(f"{where}: golden `actual` {raw!r} is not a number")
                 continue
-            if not math.isfinite(value):
-                off.append(f"{where}: golden `actual` {raw!r} is not finite")
-            elif not within(value, a["expected"], a["rtol"], a["atol"]):
+            fault = _golden_fault(value, a["declared"], rtol, atol)
+            if fault is not None:
+                off.append(f"{where}: golden `actual` {raw!r} is {fault}")
+            elif a["declared"] is None and not within(value, a["expected"], a["rtol"], a["atol"]):
                 off.append(f"{where}: golden {value!r} vs document expected {a['expected']!r}")
         check(
             not off,
@@ -1724,18 +2233,54 @@ def self_test(manifest_path: Path) -> int:
                 "a missing retained array element passed comparison",
             )
 
+    for binding in PROPERTIES["lowering_snapshot"]:
+        want = {fx["id"] for fx in manifest["fixtures"] if snapshot_covers(fx, binding)}
+        try:
+            held = set(load_lowering(manifest_path, binding))
+        except ManifestError as e:
+            check(False, f"lowering/{binding}/shape", str(e))
+            continue
+        if not want:
+            check(
+                not lowering_path(manifest_path, binding).exists(),
+                f"lowering/{binding}/absent",
+                f"unexpected snapshot; run `{LOWERING_COMMAND.format(binding=binding)}`",
+            )
+            continue
+        check(
+            held == want,
+            f"lowering/{binding}/covers-the-manifest",
+            f"no snapshot of {sorted(want - held)[:4]}, snapshot of no gated fixture "
+            f"{sorted(held - want)[:4]}; run `{LOWERING_COMMAND.format(binding=binding)}`",
+        )
+
     if failures:
         print(f"\nself-test: {len(failures)} FAILURE(S)")
         return 1
 
     # --- Negative controls: the harness must REJECT each of these -----------
-    fx = next((f for f in manifest["fixtures"] if has_golden(f)), None)
+    # They run on the ordinary assertions of the first fixture that has a golden
+    # and any; `_declared_case_controls` covers the declared ones.
+    fx = next(
+        (
+            f
+            for f in manifest["fixtures"]
+            if has_golden(f)
+            and any(a["declared"] is None for a in authored_assertions(manifest_path, f))
+        ),
+        None,
+    )
     if fx is None:
-        print("\nself-test: OK (no fixture carries a golden, so the controls do not apply)")
+        _no_golden_controls(check, manifest_path, manifest, rtol, atol)
+        if failures:
+            print(f"\nself-test: {len(failures)} FAILURE(S)")
+            return 1
+        print("\nself-test: OK (no fixture carries a golden, so the golden controls do not apply)")
         return 0
-    authored = authored_assertions(manifest_path, fx)
-    with golden_path(manifest_path, fx).open() as f:
-        golden = json.load(f)
+    authored, golden = _undeclared(
+        authored_assertions(manifest_path, fx), read_json(golden_path(manifest_path, fx))
+    )
+    fx = {k: v for k, v in fx.items() if k != "cases"}
     good = _stub_entry(authored, golden)
     args = (golden, authored, rtol, atol, "julia", "native")
 
@@ -1811,10 +2356,37 @@ def self_test(manifest_path: Path) -> int:
         "a refusal whose code moved away from the ledger was accepted",
     )
 
+    # The last covered fixture now refuses native compilation.
+    import argparse
+
+    with tempfile.TemporaryDirectory() as directory:
+        mp = Path(directory) / "manifest.json"
+        named.pop("property_exclusions", None)
+        named["named_exclusions"][0]["code"] = "unsupported_construct"
+        refusal = {**refusal, "code": "unsupported_construct"}
+        mp.write_text(json.dumps({**manifest, "bindings_required": ["julia"], "fixtures": [named]}))
+        snapshot = lowering_path(mp, "julia")
+        snapshot.parent.mkdir()
+        header = {"binding": "julia", "compiler": "native"}
+        snapshot.write_text(json.dumps({**header, "fixtures": {fx["id"]: []}}))
+        output = Path(directory) / "output.json"
+        output.write_text(json.dumps({**header, "fixtures": {fx["id"]: refusal}}))
+        rc = write_lowering_mode(
+            argparse.Namespace(
+                write_lowering=True,
+                manifest=mp,
+                bindings="julia",
+                compiler="native",
+                adapter_output=output,
+            )
+        )
+        check(rc == 0 and not snapshot.exists(), "control/remove-last-lowering-snapshot")
+
     _authored_verdict_controls(check, manifest, manifest_path, fx, authored, good, rtol, atol)
     _golden_controls(check, fx, authored, golden, good, rtol, atol)
+    _declared_case_controls(check, fx, authored[0], rtol, atol)
     _availability_controls(check, manifest, fx, golden, authored, good, rtol, atol)
-    _optional_participant_controls(check, manifest, fx, golden, authored, rtol, atol)
+    _optional_participant_controls(check, manifest_path, manifest, fx, golden, authored, rtol, atol)
     _output_identity_controls(check)
     for binding in dict.fromkeys(b for gated in PROPERTIES.values() for b in gated):
         _property_controls(check, fx, authored, binding)
@@ -1877,7 +2449,8 @@ def _authored_verdict_controls(
     for label, patch in (
         ("non-boolean-passed-rejected", {"passed": "true"}),
         ("boolean-actual-rejected", {"actual": True}),
-        ("non-finite-actual-rejected", {"actual": "inf"}),
+        ("non-finite-actual-rejected", {"actual": "Infinity"}),
+        ("misspelled-non-finite-rejected", {"actual": "inf"}),
         ("null-actual-rejected", {"actual": None}),
     ):
         bad = copy.deepcopy(good)
@@ -1901,23 +2474,17 @@ def _authored_verdict_controls(
         "a `{rel: 0, abs: 0}` band did not admit exactly the expected value and nothing else",
     )
 
-    # The fixtures that really carry no golden: the authored expectation is
-    # their whole gate, so the same lie must fail there too.
+    _no_golden_controls(check, manifest_path, manifest, rtol, atol)
+
+
+def _no_golden_controls(
+    check: Any, manifest_path: Path, manifest: dict, rtol: float, atol: float
+) -> None:
+    """The fixtures that carry no golden: the authored expectation, or the
+    expected fault, is their whole gate, so a wrong answer must fail there too."""
     for nfx in (f for f in manifest["fixtures"] if not has_golden(f)):
         n_authored = authored_assertions(manifest_path, nfx)
-        honest = {
-            "assertions": [
-                {
-                    "test_id": a["test_id"],
-                    "assertion_idx": a["assertion_idx"],
-                    "variable": a["variable"],
-                    "passed": True,
-                    "actual": a["expected"],
-                    "message": "",
-                }
-                for a in n_authored
-            ]
-        }
+        honest = _oracle_entry(n_authored)
         n_args = (None, n_authored, rtol, atol, "python", "native")
         if expected_fault_code(nfx) is not None:
             # A fault fixture inverts the gate: answering the assertions, even
@@ -1948,7 +2515,11 @@ def _authored_verdict_controls(
             )
             # ... and ONLY of the compilers `required` names: a participant the
             # ledger leaves out is reported, never failed, whatever it answers.
-            u_bind = next(b for b in ALL_BINDINGS if "native" not in (nreq.get(b) or []))
+            u_bind = next(
+                b
+                for b in ALL_BINDINGS
+                if "native" not in (nreq.get(b) or []) and excluded_reason(nfx, b, "native") is None
+            )
             u_args = (None, n_authored, rtol, atol, u_bind, "native")
             check(
                 all(
@@ -1978,6 +2549,7 @@ def _authored_verdict_controls(
                     f"control/{nfx['id']}/expected-fault-binding-spelling",
                     f"{b} was not held to its own spelling {spelled!r} of the fault",
                 )
+            _fault_exclusion_controls(check, nfx, n_authored, honest, rtol, atol)
             continue
         dishonest = copy.deepcopy(honest)
         dishonest["assertions"][0]["actual"] = (abs(n_authored[0]["expected"]) + 1.0) * 1e3 + 7.0
@@ -1986,6 +2558,93 @@ def _authored_verdict_controls(
             and compare_fixture(nfx, dishonest, *n_args)["status"] == "fail",
             f"control/{nfx['id']}/no-golden-fixture-holds-to-the-document",
             "the document's own expectation did not gate a fixture that carries no golden",
+        )
+
+
+def _fault_exclusion_controls(
+    check: Any, fx: dict, authored: list[dict], honest: dict, rtol: float, atol: float
+) -> None:
+    """A compiler excluded from a fault is held to the outcome its entry records:
+    another outcome fails, and the fault itself makes the entry stale."""
+    binding = "python"
+    fault = {"status": "refused", "code": expected_fault_code(fx, binding), "reason": "fault"}
+    other = {"status": "refused", "code": "another_code", "reason": "no"}
+    error = {"error": "boom"}
+    rows = honest["assertions"]
+    uncoded = {"assertions": [{**a, "passed": False, "actual": None} for a in rows]}
+    wrong = {"assertions": [{**a, "passed": False, "actual": a["actual"] + 1.0} for a in rows]}
+    malformed = [
+        {"assertions": bad}
+        for bad in (
+            [],
+            [{}],
+            [None],
+            rows[:-1],
+            rows + rows[:1],
+            [{**rows[0], "assertion_idx": -1}, *rows[1:]],
+            [{**rows[0], "passed": True, "actual": None}, *rows[1:]],
+            [{**rows[0], "passed": 0, "actual": None}, *rows[1:]],
+            [{**rows[0], "actual": "invalid"}, *rows[1:]],
+        )
+    ]
+    entry = {"binding": binding, "compilers": ["native"], "reason": "a synthetic entry"}
+    for label, extra, admitted, rejected in (
+        (
+            "evaluated",
+            {"outcome": "evaluated"},
+            (honest, wrong),
+            (uncoded, other, error, *malformed),
+        ),
+        (
+            "uncoded-failure",
+            {"outcome": "uncoded_failure"},
+            (uncoded,),
+            (honest, wrong, other, error, *malformed),
+        ),
+        (
+            "with-a-code",
+            {"code": "another_code"},
+            (other,),
+            (honest, wrong, uncoded, error, *malformed),
+        ),
+    ):
+        excluded = {**fx, "named_exclusions": [{**entry, **extra}]}
+        excluded["required"] = {**(fx.get("required") or {}), binding: []}
+
+        def grade(out: dict, f: dict = excluded) -> dict:
+            return compare_fixture(f, out, None, authored, rtol, atol, binding, "native")
+
+        try:
+            _validate_ledgers(Path("<self-test>"), fx["id"], excluded, [binding])
+            valid = True
+        except ManifestError:
+            valid = False
+        check(
+            valid
+            and all(grade(o).get("outcome") == "named_exclusion" for o in admitted)
+            and all(grade(o)["status"] == "fail" for o in rejected)
+            and grade(fault)["status"] == "ok"
+            and "stale_exclusion" in grade(fault),
+            f"control/{fx['id']}/fault-exclusion-{label}",
+            "an exclusion from a fault did not hold the compiler to the outcome it records",
+        )
+    for label, extra in (
+        ("with-the-fault", {"code": fault["code"]}),
+        ("without-an-outcome", {}),
+        ("with-an-unknown-outcome", {"outcome": "refused"}),
+        ("with-a-code-and-an-outcome", {"code": "another_code", "outcome": "evaluated"}),
+    ):
+        bad = {**fx, "required": {**(fx.get("required") or {}), binding: []}}
+        bad["named_exclusions"] = [{**entry, **extra}]
+        try:
+            _validate_ledgers(Path("<self-test>"), fx["id"], bad, [binding])
+            accepted = True
+        except ManifestError:
+            accepted = False
+        check(
+            not accepted,
+            f"control/{fx['id']}/fault-exclusion-{label}-is-a-manifest-error",
+            f"an exclusion from the fault recording {extra} was accepted",
         )
 
 
@@ -2001,7 +2660,7 @@ def _golden_controls(
     """A malformed committed golden is a gated failure, never a crash; and
     `--write-golden` mints only from an assertion the reference passed with a
     finite value."""
-    for label, bad_value in (("null", None), ("string", "abc"), ("non-finite", "nan")):
+    for label, bad_value in (("null", None), ("string", "abc"), ("non-finite", "NaN")):
         broken = copy.deepcopy(golden)
         broken["assertions"][0]["actual"] = bad_value
         try:
@@ -2013,7 +2672,7 @@ def _golden_controls(
         check(ok, f"control/malformed-golden-{label}-is-a-failure", detail)
 
     reference = copy.deepcopy(good)
-    minted, why = mint_golden(fx, reference)
+    minted, why = mint_golden(fx, reference, authored, rtol, atol)
     check(
         minted is not None
         and {_key(g) for g in minted["assertions"]} == {_key(a) for a in authored},
@@ -2023,27 +2682,128 @@ def _golden_controls(
     for label, patch in (
         ("failed", {"passed": False, "message": "synthetic"}),
         ("null", {"actual": None}),
-        ("non-finite", {"actual": "inf"}),
+        ("non-finite", {"actual": "Infinity"}),
         ("non-boolean-passed", {"passed": 1}),
     ):
         bad = copy.deepcopy(good)
         bad["assertions"][0].update(patch)
         first = bad["assertions"][0]
-        minted, why = mint_golden(fx, bad)
+        minted, why = mint_golden(fx, bad, authored, rtol, atol)
         named = f"{first['test_id']}#{first['assertion_idx']}"
         check(
             minted is None and any(fx["id"] in w and named in w for w in why),
             f"control/mint/{label}-assertion-refused",
             f"minting from a {label} assertion was not refused by name: {minted!r} {why}",
         )
-    minted, why = mint_golden(fx, {"status": "refused", "code": "x", "reason": "y"})
+    refusal = {"status": "refused", "code": "x", "reason": "y"}
+    minted, why = mint_golden(fx, refusal, authored, rtol, atol)
     check(minted is None and why, "control/mint/refusal-refused", "a refusal minted a golden")
 
 
+def _declared_case_controls(check: Any, fx: dict, a: dict, rtol: float, atol: float) -> None:
+    """The `cases` of §5.45.7, on one synthetic assertion per declared value:
+    the declared value passes and mints, and every other one, the opposite sign
+    and the finite one among them, is rejected by the gate and by the mint."""
+    values: list[Any] = ["NaN", "Infinity", "-Infinity", -0.0, 0.0, 1.5]
+    # A document writes a finite `expected`, so each non-finite value fails it
+    # and each zero passes it; 1.5 is a finite value declared to fail.
+    for declared in values:
+        zero = declared in (0.0, -0.0)
+        case = {k: a[k] for k in ("test_id", "assertion_idx", "variable")}
+        case.update(actual=declared, passed=zero)
+        row = {**a, "expected": 0.0, "rtol": 0.0, "atol": 0.0, "declared": case}
+        cfx = {**fx, "cases": [case]}
+        name = repr(declared).strip("'")
+
+        def answer(value: Any, passed: bool) -> dict:
+            return {"assertions": [{**_stub_row(row, value), "passed": passed}]}
+
+        def grade(entry: dict, ref: Any = declared) -> str:
+            golden = {"assertions": [{**case, "actual": ref}]}
+            g = compare_fixture(cfx, entry, golden, [row], rtol, atol, "julia", "native")
+            n = compare_fixture(cfx, entry, None, [row], rtol, atol, "julia", "native")
+            return g["status"] if ref is not declared else f"{g['status']}/{n['status']}"
+
+        good = answer(declared, zero)
+        minted, why = mint_golden(cfx, good, [row], rtol, atol)
+        text = json.dumps(minted, allow_nan=False)
+        check(
+            grade(good) == "ok/ok"
+            and minted is not None
+            and is_declared_value(
+                _num(json.loads(text)["assertions"][0]["actual"]), _num(declared), 0.0, 0.0
+            ),
+            f"control/declared/{name}/passes-and-mints",
+            f"graded {grade(good)}, minted {text}: {why}",
+        )
+        for other in values:
+            if other is declared:
+                continue
+            # A binding that computed `other` would pass or fail it by its own predicate.
+            bad = answer(other, other in (0.0, -0.0))
+            dressed = answer(other, zero)
+            check(
+                grade(bad) == grade(dressed) == "fail/fail"
+                and mint_golden(cfx, dressed, [row], rtol, atol)[0] is None
+                and grade(good, other) == "fail",
+                f"control/declared/{name}/rejects-{other}",
+                f"{other!r} was accepted where {declared!r} is declared",
+            )
+        check(
+            grade(answer(declared, not zero)) == "fail/fail"
+            and grade(answer(None, zero)) == "fail/fail"
+            and mint_golden(cfx, answer(declared, not zero), [row], rtol, atol)[0] is None
+            and mint_golden(cfx, {"assertions": []}, [row], rtol, atol)[0] is None,
+            f"control/declared/{name}/verdict-and-value-are-both-required",
+            "the opposite verdict, a null `actual` or no row at all was accepted",
+        )
+        # The same answer with nothing declared: only a zero, whose sign is then free.
+        plain = {**row, "declared": None}
+        got = compare_fixture(fx, good, None, [plain], rtol, atol, "julia", "native")["status"]
+        check(
+            got == ("ok" if zero else "fail"),
+            f"control/declared/{name}/undeclared",
+            f"the answer graded {got} with no declaration",
+        )
+
+        def rejected(**patch: Any) -> bool:
+            try:
+                bad_case = {**case, **patch}
+                _validate_cases(Path("<self-test>"), fx["id"], {**cfx, "cases": [bad_case]})
+                _check_case_against_document("<self-test>", {**row, "declared": bad_case})
+            except ManifestError:
+                return True
+            return False
+
+        patches = [
+            {"actual": "inf"},
+            {"actual": None},
+            {"actual": 0},
+            {"actual": 1.5, "passed": True},
+            {"passed": not zero},
+            {"passed": None},
+            {"variable": f"not {a['variable']}"},
+        ]
+        accepted = [p for p in patches if not rejected(**p)]
+        check(
+            not accepted and not rejected(),
+            f"control/declared/{name}/malformed-case-is-a-manifest-error",
+            f"accepted {accepted}; the well-formed case rejected: {rejected()}",
+        )
+
+
 def _output_identity_controls(check: Any) -> None:
-    """An output is graded only as the binding and compiler it names."""
+    """An output is graded only as the binding and compiler it names, and only
+    if it is JSON: a bare `NaN` token is not."""
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "native.json"
+        path.write_text('{"binding": "julia", "compiler": "native", "fixtures": {"f": NaN}}')
+        report = InlineTestsHarness("native").read_output("julia", path, None, None)
+        check(
+            report["adapter_status"] == "invalid_output",
+            "control/reject-bare-nan-token",
+            str(report),
+        )
         path.write_text(json.dumps({"binding": "julia", "compiler": "native", "fixtures": {}}))
         for binding, compiler in (("julia", "interpreter"), ("rust", "native")):
             report = InlineTestsHarness(compiler).read_output(binding, path, None, None)
@@ -2068,14 +2828,25 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
                 "test_id": t,
                 "rhs": {"M.a": 1.0, "M.b": "Infinity", "M.c": "NaN"},
                 "allocated_bytes": 0,
+                "lowering": {"rules": ["equation D(M.a): affine"], "kernels": {"box": 2}},
             }
             for t in tests
         ]
         rows[0].update(patch)
         return {"builds": rows}
 
-    def grade(got: Any, ref: Any = None, f: dict = fx, compiler: str = "native") -> dict:
-        records = check_properties(f, got, ref or entry(), authored, binding, compiler)
+    reviewed, _ = lowering_entry(tests, _builds_by_test(entry())[0])
+
+    def grade(
+        got: Any,
+        ref: Any = None,
+        f: dict = fx,
+        compiler: str = "native",
+        lowering: Any = reviewed,
+    ) -> dict:
+        records = check_properties(
+            f, got, ref or entry(), authored, binding, compiler, lowering=lowering
+        )
         return {p: r["status"] for p, r in records.items()}
 
     def rhs(value: Any) -> dict:
@@ -2085,6 +2856,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
     ok = dict.fromkeys(gating, "ok")
     failed = dict.fromkeys(gating, "fail")
     allocation_failed = {p: "fail" if p == "rhs_zero_allocation" else "ok" for p in gating}
+    lowering_failed = {p: "fail" if p == "lowering_snapshot" else "ok" for p in gating}
 
     class CountedRhs(dict):
         reads = 0
@@ -2119,7 +2891,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
         ),
         (
             "infinity-off-the-interpreter",
-            grade(entry(**rhs("inf"))),
+            grade(entry(**rhs("Infinity"))),
             {**ok, "rhs_agreement": "fail"},
         ),
         ("missing-element", grade(entry(rhs={"M.a": 1.0})), {**ok, "rhs_agreement": "fail"}),
@@ -2139,7 +2911,23 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
             grade(entry(allocated_bytes=None)),
             allocation_failed,
         ),
-        ("non-number", grade(entry(**rhs(None))), failed),
+        (
+            "another-tier",
+            grade(entry(lowering={"rules": ["equation D(M.a): scan"], "kernels": {"box": 2}})),
+            lowering_failed,
+        ),
+        (
+            "another-kernel-count",
+            grade(entry(lowering={"rules": ["equation D(M.a): affine"], "kernels": {"box": 3}})),
+            lowering_failed,
+        ),
+        ("unreported-lowering", grade(entry(lowering=None)), lowering_failed),
+        ("unreviewed-lowering", grade(entry(), lowering=None), lowering_failed),
+        (
+            "non-number",
+            grade(entry(**rhs(None))),
+            {p: "ok" if p == "lowering_snapshot" else "fail" for p in gating},
+        ),
         ("errored-build", grade(errored), failed),
         ("missing-test", grade(missing), failed),
         ("repeated-test", grade({"builds": entry()["builds"] * 2}), failed),
@@ -2169,12 +2957,31 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
     for label, got, want in cases:
         check(got == want, f"control/property/{binding}/{label}", f"graded {got}; want {want}")
 
+    if "lowering_snapshot" in gating:
+        seeded = entry()
+        for row in seeded["builds"]:
+            row["lowering"] = {"rules": ["equation D(M.a): scan"], "kernels": {"box": 2}}
+        record = check_properties(
+            fx, seeded, entry(), authored, binding, "native", lowering=reviewed
+        )["lowering_snapshot"]
+        text = "\n".join(record.get("problems", []))
+        check(
+            all(
+                any(line.lstrip().startswith(sign) and form in line for line in text.splitlines())
+                for sign, form in (("-", "D(M.a): affine"), ("+", "D(M.a): scan"))
+            ),
+            f"control/property/{binding}/lowering-diff-names-both-forms",
+            text,
+        )
+
     entries = [
         {"property": p, "binding": binding, "compilers": ["native"], "reason": "synthetic"}
         for p in gating
     ]
     excused = {**fx, "property_exclusions": entries}
-    clean = check_properties(excused, entry(), entry(), authored, binding, "native")
+    clean = check_properties(
+        excused, entry(), entry(), authored, binding, "native", lowering=reviewed
+    )
     check(
         grade(errored, f=excused) == dict.fromkeys(gating, "excluded")
         and all(r["status"] == "ok" and "stale_exclusion" in r for r in clean.values()),
@@ -2226,6 +3033,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
             {fx["id"]: authored},
             "native",
             DEFAULT_RHS_CLASS,
+            {fx["id"]: reviewed},
         )
         gates[label] = (b_report["status"], len(used))
     check(
@@ -2237,6 +3045,7 @@ def _property_controls(check: Any, fx: dict, authored: list[dict], binding: str)
 
 def _optional_participant_controls(
     check: Any,
+    manifest_path: Path,
     manifest: dict,
     fx: dict,
     golden: dict,
@@ -2245,8 +3054,9 @@ def _optional_participant_controls(
     atol: float,
 ) -> None:
     """The optional `lean` participant: unconfigured it is a green, named
-    exclusion; configured and wrong it fails like any binding; and it can
-    neither be required by a manifest nor mint a golden."""
+    exclusion; configured and wrong it fails like any binding; it cannot be
+    required by a manifest, and it mints only the goldens it is the reference
+    for."""
     for ok, label, detail in optional_participant_controls("inline-tests"):
         check(ok, label, detail)
     fixtures = [fx]
@@ -2322,15 +3132,55 @@ def _optional_participant_controls(
             "Lean omitted an assertion in its coverage",
         )
 
+    # A golden is minted only from the binding its fixture names as reference,
+    # and Lean is held to its own golden exactly.
     import argparse
     import contextlib
     import io
 
-    with contextlib.redirect_stderr(io.StringIO()):
-        rc = write_golden_mode(
-            argparse.Namespace(write_golden=True, bindings="lean", compiler=REFERENCE_COMPILER)
+    for owner, other in (("julia", "lean"), ("lean", "julia")):
+        # Fixtures without goldens can have owner-specific refusal ledgers.
+        fixtures = [
+            {**f, "path": str(fixture_path(manifest_path, f)), "reference_binding": owner}
+            for f in manifest["fixtures"]
+            if has_golden(f)
+        ]
+        variant = {**manifest, "fixtures": fixtures}
+        with tempfile.TemporaryDirectory(prefix="inline-tests-mint-") as d:
+            mp = Path(d) / "manifest.json"
+            mp.write_text(json.dumps(variant))
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                rc = write_golden_mode(
+                    argparse.Namespace(
+                        write_golden=True, manifest=mp, bindings=other, compiler=REFERENCE_COMPILER
+                    )
+                )
+        check(
+            rc == 2
+            and f"these goldens are minted from the {owner} {REFERENCE_COMPILER}"
+            in stderr.getvalue(),
+            f"control/mint/{other}-refused-where-{owner}-owns",
+            f"--write-golden from {other} exited {rc}: {stderr.getvalue()}",
         )
-    check(rc == 2, "optional/lean-cannot-mint-goldens", f"--write-golden from lean exited {rc}")
+    lean_owned = {**fx, "reference_binding": "lean", "lean_assertion_exclusions": {}}
+    moved = _stub_entry(authored, golden)
+    first = moved["assertions"][0]
+    first["actual"] = math.nextafter(_num(first["actual"]), math.inf)
+    r = compare_fixture(
+        lean_owned,
+        moved,
+        golden,
+        [{**a, "atol": math.inf} for a in authored],
+        1.0,
+        1.0,
+        "lean",
+        "interpreter",
+    )
+    check(
+        r["status"] == "fail",
+        "control/lean-reproduces-its-golden-exactly",
+        f"Lean's answer one unit in the last place off its own golden was accepted: {r}",
+    )
 
     def rejected(variant: dict) -> bool:
         with tempfile.TemporaryDirectory(prefix="inline-tests-optional-") as d:
@@ -2527,8 +3377,17 @@ def parse_args(argv: list[str]) -> Any:
         "--write-golden",
         action="store_true",
         help=(
-            f"Mint golden/<id>.json from the {REFERENCE_BINDING} {REFERENCE_COMPILER}. "
-            f"Refused from any other binding or compiler."
+            f"Mint golden/<id>.json of the fixtures whose reference is the named binding "
+            f"({' or '.join(REFERENCE_BINDINGS)}), from its {REFERENCE_COMPILER}."
+        ),
+    )
+    p.add_argument(
+        "--write-lowering",
+        action="store_true",
+        help=(
+            f"Rewrite lowering/<binding>.json from one binding's own {LOWERING_COMPILER} builds "
+            f"and print what changed (CONFORMANCE_SPEC §5.45.6). With --adapter-output it reads "
+            f"an already-written output."
         ),
     )
     return p.parse_args(argv)
@@ -2554,9 +3413,10 @@ def main(argv: list[str] | None = None) -> int:
             f"{COMPILERS}. A typo is not a missing runtime."
         )
         return 2
-    rc = write_golden_mode(args)
-    if rc is not None:
-        return rc
+    for mode in (write_golden_mode, write_lowering_mode):
+        rc = mode(args)
+        if rc is not None:
+            return rc
     bindings = [b.strip() for b in args.bindings.split(",") if b.strip()]
     try:
         return run_suite(

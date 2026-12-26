@@ -291,13 +291,15 @@ _rs_jacobian(prob, u) = rhs_jacobian(prob.f!, u, prob.p, 0.0)
             for c in (:native, :interpreter)
                 prob = esm_problem(path, (0.0, 1.0); compiler = c)
                 fields[c] = [observed_field(prob, k) for k in shaped]
-                want = c === :native ? :recurrence_sweep : :interpreter
+                # The native tiers are in the recurrence tier's lowering snapshot
+                # (CONFORMANCE_SPEC §5.45.6).
+                c === :native && continue
                 # A recurrence group (esm-spec §4.3.1.2) is swept as ONE stacked
                 # recurrence; its members are slices of it.
                 grouped = reduce(union, _RS.recurrence_groups(model); init = Set{String}())
                 for k in shaped
                     k in grouped && continue
-                    @test _rs_tier(prob, "$name.$k") === want
+                    @test _rs_tier(prob, "$name.$k") === :interpreter
                 end
                 if !isempty(grouped)
                     stacked = [
@@ -305,7 +307,7 @@ _rs_jacobian(prob, u) = rhs_jacobian(prob.f!, u, prob.p, 0.0)
                             if startswith(r.rule, "__esm_recurrence_group__") &&
                             r.kind === :observed && !(r.tier in _RS._OUTPUT_TIERS)
                     ]
-                    @test !isempty(stacked) && all(==(want), stacked)
+                    @test !isempty(stacked) && all(==(:interpreter), stacked)
                 end
             end
             @test map(_rs_bits, fields[:native]) == map(_rs_bits, fields[:interpreter])

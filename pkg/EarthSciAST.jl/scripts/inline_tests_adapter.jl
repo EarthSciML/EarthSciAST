@@ -47,8 +47,10 @@
 # whole-model problem per test through `esm_problem`, and hands each one here
 # before it integrates it. The adapter evaluates that problem's right-hand side
 # at the run's initial state and reports the values, and under `native` the bytes
-# a repeated call allocates. It grades nothing: a problem it could not evaluate
-# is reported with its error, and the runner decides.
+# a repeated call allocates. After each test it adds the compiled
+# form of each `native` problem (`Internal.lowering_summary`), which by then
+# includes how every asserted observed was compiled. It grades nothing: a problem it could not
+# evaluate is reported with its error, and the runner decides.
 #
 # A refusal is never a fallback: nothing here retries a refused fixture under
 # another compiler, and nothing here weakens an assertion to make one pass.
@@ -168,7 +170,8 @@ struct CompilerUnavailable <: Exception
     reason::String
 end
 
-# A value as JSON carries it: a finite number, or the name `float()` reads.
+# A value as JSON carries it: a finite number (a `-0.0` keeps its sign), or one
+# of the three names of CONFORMANCE_SPEC §5.45.7.
 json_number(x::Float64) = isfinite(x) ? x : isnan(x) ? "NaN" : x > 0 ? "Infinity" : "-Infinity"
 
 # The bytes one call of `f!` allocates once it is warm: the least of five calls
@@ -213,6 +216,13 @@ function run_fixture(manifest, fx, manifest_path, compiler)
     file = load_path(path)
     integ = manifest.integrators.julia
     builds = Dict{String, Any}[]
+    pending = Ref{Union{Nothing, EsmProblem}}(nothing)
+    function finish_build!()
+        prob = pending[]
+        prob === nothing && return
+        last(builds)["lowering"] = EarthSciAST.Internal.lowering_summary(prob)
+        pending[] = nothing
+    end
     results = run_inline_tests(
         file;
         model_name = String(fx.model),
@@ -221,12 +231,21 @@ function run_fixture(manifest, fx, manifest_path, compiler)
         abstol = Float64(integ.abstol),
         base_dir = dirname(path),
         compiler = Symbol(compiler),
-        on_problem = (test, prob) -> push!(builds, build_properties(test, prob, compiler))
+        on_problem = (test, prob) -> begin
+            finish_build!()
+            row = build_properties(test, prob, compiler)
+            push!(builds, row)
+            if compiler == "native" && !haskey(row, "error")
+                pending[] = prob
+            end
+        end
     )
     isempty(results) && error(
         "the document declares no inline assertions for model " *
             String(fx.model)
     )
+
+    finish_build!()
 
     entries = [
         Dict{String, Any}(
@@ -234,7 +253,7 @@ function run_fixture(manifest, fx, manifest_path, compiler)
             "assertion_idx" => r.assertion_idx,
             "variable" => r.variable,
             "passed" => r.passed,
-            "actual" => r.actual === nothing ? nothing : Float64(r.actual),
+            "actual" => r.actual === nothing ? nothing : json_number(Float64(r.actual)),
             "message" => r.message,
         ) for r in results
     ]

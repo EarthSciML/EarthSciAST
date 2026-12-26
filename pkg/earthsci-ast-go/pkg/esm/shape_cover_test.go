@@ -104,3 +104,24 @@ func BenchmarkDeclaredShapeCoverScalars(b *testing.B) {
 		})
 	}
 }
+
+// An output range is reported as its author wrote it, an empty one included,
+// as every other binding reports it. Only a range with another step is
+// renumbered `1..n` (esm-spec §4.3.1).
+func TestProducerSpansReportRangesAsWritten(t *testing.T) {
+	for _, c := range []struct {
+		rng  []any
+		want [2]int64
+	}{
+		{[]any{int64(1), int64(3)}, [2]int64{1, 3}},
+		{[]any{int64(5), int64(1)}, [2]int64{5, 1}},
+		{[]any{int64(5), int64(1), int64(1)}, [2]int64{5, 1}},
+		{[]any{int64(1), int64(2), int64(5)}, [2]int64{1, 3}},
+	} {
+		node := ExprNode{Op: opAggregate, OutputIdx: []any{"k"}, Ranges: map[string]any{"k": c.rng}, Expr: "k"}
+		spans, ok := producerSpans(node, []string{"lev"}, map[string]int64{"lev": 3}, false)
+		if !ok || len(spans) != 1 || !spans[0].known || [2]int64{spans[0].lo, spans[0].hi} != c.want {
+			t.Errorf("range %v: spans %+v, want %v", c.rng, spans, c.want)
+		}
+	}
+}

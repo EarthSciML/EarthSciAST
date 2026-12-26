@@ -354,7 +354,8 @@ pub(super) fn finish_program(
         counts.note(Pass::Reroll, super::super::reroll::reroll_program(prog));
     }
     if passes.on(Pass::Narrow) {
-        let n = super::super::narrow::narrow_const_broadcasts(prog);
+        let n = super::super::narrow::narrow_const_broadcasts(prog)
+            + super::super::narrow::narrow_call_subscripts(prog);
         counts.note(Pass::Narrow, n);
     }
     if passes.on(Pass::SharedConstants) {
@@ -652,7 +653,7 @@ impl<'m> TapeBuilder<'m> {
                     // An empty array has no slot form: compiled into the
                     // instance, as a literal is.
                     Value::Array(a) if a.is_empty() => {
-                        let text = serde_json::to_string(c.as_ref()).unwrap_or_default();
+                        let text = inline_text(c.as_ref());
                         params.push((p.clone(), ArgKind::Inline(text)));
                     }
                     Value::Array(a) => {
@@ -754,7 +755,7 @@ impl<'m> TapeBuilder<'m> {
                     &mut seen_ragged_instances,
                     &mut metadata_names,
                 );
-                let text = serde_json::to_string(&renamed).unwrap_or_default();
+                let text = inline_text(&renamed);
                 params.push((p.clone(), ArgKind::Inline(text)));
                 continue;
             }
@@ -1317,6 +1318,19 @@ impl<'m> TapeBuilder<'m> {
     }
 }
 
+/// The text of [`ArgKind::Inline`]: the wire JSON with its object keys sorted.
+/// An expression holds its call bindings and ranges in hash maps, and two
+/// equal bindings must have one [`FuncKey`].
+fn inline_text(binding: &impl serde::Serialize) -> String {
+    serde_json::to_value(binding).map_or_else(
+        |_| String::new(),
+        |mut value| {
+            value.sort_all_objects();
+            value.to_string()
+        },
+    )
+}
+
 /// Every name a `join` clause in `e` spells (key columns, overlap envelope
 /// factors).
 fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
@@ -1381,4 +1395,22 @@ enum Passthrough {
     Array(usize),
     /// The k-th scalar argument.
     Scalar(usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each read of the document hashes its bindings with other keys.
+    #[test]
+    fn equal_inline_bindings_have_one_text() {
+        let doc = r#"{"op":"apply_operator","args":[],"name":"cross","bindings":
+            {"a":"i","b":{"op":"+","args":["j",1]},"c":2.5,"d":"p","e":"q","f":"r"}}"#;
+        let texts: HashSet<String> = (0..16)
+            .map(|_| inline_text(&serde_json::from_str::<Expr>(doc).unwrap()))
+            .collect();
+        assert_eq!(texts.len(), 1);
+        let read: Expr = serde_json::from_str(texts.iter().next().unwrap()).unwrap();
+        assert_eq!(read, serde_json::from_str::<Expr>(doc).unwrap());
+    }
 }

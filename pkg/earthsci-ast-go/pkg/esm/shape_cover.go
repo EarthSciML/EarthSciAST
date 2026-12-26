@@ -123,32 +123,39 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 			continue
 		}
 		sym, _ := raw.(string)
-		if span, inline := steppedSpan(node.Ranges[sym], cells); inline {
-			spans = append(spans, axisSpan{lo: span[0], hi: span[1], known: true})
-			continue
-		}
-		r, known := faqRange(node.Ranges[sym], extents)
-		spans = append(spans, axisSpan{lo: r.lo, hi: r.hi, known: known})
+		span, known := outputSpan(node.Ranges[sym], extents, cells)
+		spans = append(spans, axisSpan{lo: span[0], hi: span[1], known: known})
 	}
 	return spans, true
 }
 
-// steppedSpan is the positions an output axis over `[start, step, stop]`
-// covers: one element per value, numbered `1..n` (esm-spec §4.3.1). With cells,
-// the whole right-hand side of an initial condition, it sets the cells its
-// values name.
-func steppedSpan(raw any, cells bool) (span [2]int64, ok bool) {
-	v, ok := inlineValues(raw)
+// outputSpan is the positions an output axis over raw covers. `[start, stop]`
+// and `[start, 1, stop]` cover the indices they name, as written; any other
+// step is a steppedSpan; and an index set of known extent covers `1..extent`.
+func outputSpan(raw any, extents map[string]int64, cells bool) (span [2]int64, ok bool) {
+	list, isList := raw.([]any)
+	if !isList {
+		r, known := faqRange(raw, extents)
+		return [2]int64{r.lo, r.hi}, known
+	}
+	v, ok := inlineValues(list)
 	if !ok {
 		return span, false
 	}
 	if v.step == 1 {
-		return [2]int64{v.start, v.start + v.count - 1}, true
+		stop, _ := integerLiteral(list[len(list)-1])
+		return [2]int64{v.start, stop}, true
 	}
+	return steppedSpan(v, cells), true
+}
+
+// steppedSpan numbers non-unit steps by position unless an initial condition
+// sets the cells named by the values themselves.
+func steppedSpan(v rangeValues, cells bool) [2]int64 {
 	if last := v.start + (v.count-1)*v.step; cells && v.count > 0 {
-		return [2]int64{min(v.start, last), max(v.start, last)}, true
+		return [2]int64{min(v.start, last), max(v.start, last)}
 	}
-	return [2]int64{1, v.count}, true
+	return [2]int64{1, v.count}
 }
 
 // rangeValues is the count values from start by step an inline range takes.
@@ -331,9 +338,11 @@ func cellsSet(value Expression, axes []string, extents map[string]int64) Express
 
 // indexSetExtents gives the extent of each index set that has one.
 func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
-	extents := intervalSizes(flat.indexSetsByName())
+	extents := make(map[string]int64, len(flat.IndexSets))
 	for _, s := range flat.IndexSets {
-		if s.Set.Kind == "categorical" {
+		if s.Set.Kind == "interval" && s.Set.Size != nil {
+			extents[s.Name] = int64(*s.Set.Size)
+		} else if s.Set.Kind == "categorical" {
 			extents[s.Name] = int64(len(s.Set.Members))
 		}
 	}
