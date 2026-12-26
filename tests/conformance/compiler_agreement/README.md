@@ -637,7 +637,7 @@ workflow that provisions it, at the same frequency as the main conformance run:
 
 | Compiler | Where it is gated |
 |---|---|
-| `interpreter`, `native` | the default run (`.github/workflows/conformance-testing.yml`) |
+| `interpreter`, `native` | the default run (each binding's own job in `.github/workflows/conformance-testing.yml`) |
 | `mtk` | `.github/workflows/mtk-compiler.yml` — Julia only, same triggers as the conformance workflow, its own depot cache keyed on `scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, which fetches the 144 MB `xla_extension` and exports `XLA_EXTENSION_DIR` first |
 | `sympy` | not yet wired |

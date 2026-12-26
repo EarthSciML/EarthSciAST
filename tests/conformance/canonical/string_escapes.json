@@ -1,0 +1,7 @@
+{
+  "id": "string_escapes",
+  "description": "A string is written with the short escapes, and a backslash stays a backslash.",
+  "input": {"op":"max","args":["a\u0009\u0008\u000cb\\u0009","x"]},
+  "expected": "{\"args\":[\"a\\t\\b\\fb\\\\u0009\",\"x\"],\"op\":\"max\"}",
+  "tags": ["string"]
+}

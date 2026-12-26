@@ -136,11 +136,10 @@ EarthSciAST/
 3. **Test-Driven Development**: Write tests before implementation
 4. **Documentation**: All public APIs must be documented
 5. **Error Handling**: Provide clear, actionable error messages
-6. **Surface Discipline**: The public API of every binding is pinned by
-   [`API_SPEC.md`](API_SPEC.md) and [`api-surface.json`](api-surface.json).
+6. **Surface Discipline**: [`API_SPEC.md`](API_SPEC.md) governs the public API of every binding.
    Naming a new export follows the transliteration rule in `API_SPEC.md` §2,
-   and the manifest must be regenerated in the same commit:
-   `python3 scripts/gen-api-surface.py`
+   and `python3 scripts/check-api-surface.py --base origin/main` lists what a
+   branch changes
 
 ### Comment Style
 
@@ -217,10 +216,9 @@ See [CONFORMANCE_SPEC.md](CONFORMANCE_SPEC.md) for the fixture format, execution
 - **New features** require corresponding conformance tests
 - **Bug fixes** must include regression tests
 - **Breaking changes** require migration guides and deprecation notices
-- **Public API changes** must regenerate `api-surface.json`. Each binding has a
-  surface test that fails when its exports and the manifest disagree in either
-  direction; `python3 scripts/extract-api-surface.py --check` runs the same
-  comparison for all six at once. See [`API_SPEC.md`](API_SPEC.md) §9.
+- **Public API changes** are listed by CI in the run summary. Removing or
+  changing a `stable` name fails unless `MIGRATION.md` says what replaces it. See
+  [`API_SPEC.md`](API_SPEC.md) §9.
 
 ## Contribution Workflow
 
@@ -280,6 +278,7 @@ there. To run part of the suite, or to see what each file costs:
 ESM_TEST_GROUPS=analysis,templates julia --project=. -e 'using Pkg; Pkg.test()'  # these groups only
 ESM_TEST_SCOPE=fixtures julia --project=. -e 'using Pkg; Pkg.test()'            # contract group and fixture-driven files
 ESM_TEST_TIMES=$PWD/times.tsv julia --project=. -e 'using Pkg; Pkg.test()'  # one row per file: wall, compile and GC seconds
+ESM_TEST_WORKERS=3 julia --project=. -e 'using Pkg; Pkg.test()'  # three processes; each needs a few GB of memory
 ```
 
 `scripts/ci-failure-history.py` lists which test files failed in recent CI runs.
@@ -444,6 +443,12 @@ succeeds, and the adapter (which reserves `unavailable` for Reactant failing to
 load) runs for real. `test-conformance.sh` therefore gates the julia compiled
 stage on `ESM_TEST_REACTANT=1`. If you run `./scripts/test-conformance.sh`
 locally and want that stage, export it.
+
+In the main workflow, each binding's own job runs that binding's stages of
+`test-conformance.sh` after its suite (`--binding-only`), and
+`standard-conformance-testing` compares what those jobs upload
+(`--compare-only`). See
+[CONFORMANCE_SPEC.md §6](CONFORMANCE_SPEC.md#6-ci-integration).
 
 Running the same commands locally:
 

@@ -418,7 +418,7 @@ end
     vars = _tc_d(u, "K" => _tc_arr("xn"), "c" => _tc_d("type" => "parameter", "default" => 0.5))
     out, folded = _tc_edge_case(vars, Any[_tc_d("lhs" => "K", "rhs" => "c"), D], T, fill(0.5, N + 1))
     @test !("K" in folded)
-    # An alias of an observed that folds: K reads the folded body, not `ze`.
+    # An alias of a stored elementwise observed reads it.
     vars = _tc_d(u, "K" => _tc_arr("xn"), "ze" => _tc_arr("xn"), "zz" => _tc_arr("xn"))
     eqs = Any[
         _tc_d("lhs" => "zz", "rhs" => _tc_ref("edges")),
@@ -426,13 +426,12 @@ end
         _tc_d("lhs" => "K", "rhs" => "ze"), D,
     ]
     out, folded = _tc_edge_case(vars, eqs, T, [1.0 + (k - 1) / N for k in 1:(N + 1)])
-    @test "ze" in folded && !("K" in folded)
-    @test !("ze" in _TC.free_variables(_tc_def(out, "K")))
+    @test isempty(folded)
+    @test "ze" in _TC.free_variables(_tc_def(out, "K"))
 end
 
-@testset "a bound array observed whose definition reads one that folds" begin
-    # K is lifted to the producer it denotes; `ze` folds. The lift reads `ze`
-    # through its folded body, so it never reads a removed name.
+@testset "a bound array observed whose definition reads another elementwise one" begin
+    # K and `ze` are both lifted to the producers they denote, and K reads `ze`.
     N = 7
     T = _tc_d("edges" => _tc_edges(N), "edge_mean" => _tc_edge_mean(["u", "K"]))
     vars = _tc_d(
@@ -446,10 +445,10 @@ end
         _tc_d("lhs" => _tc_D("u"), "rhs" => _tc_ref("edge_mean"; u = "u", K = "K")),
     ]
     out, folded = _tc_edge_case(vars, eqs, T, [1.0 + 2 * (k - 1) / N for k in 1:(N + 1)])
-    @test "ze" in folded && !("K" in folded)
+    @test isempty(folded)
     kd = _tc_def(out, "K")
     @test kd isa _TC.OpExpr && kd.op == "faq"
-    @test [a.name for a in kd.args] == ["zz"]
+    @test [a.name for a in kd.args] == ["ze"]
 end
 
 @testset "makearray region values bound to nested region-value references" begin

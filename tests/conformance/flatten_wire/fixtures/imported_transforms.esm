@@ -1,0 +1,46 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "imported_transforms",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "The coupling library imported_transform_application.esm imports. Its transforms apply definitions of the component bound to Receiver."
+  },
+  "coupling_roles": {
+    "Source": {
+      "description": "Holds the profile x."
+    },
+    "Receiver": {
+      "description": "Declares id and weighted, and the fed parameters total and same."
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Source.x",
+      "to": "Receiver.total",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "weighted",
+        "bindings": {
+          "p": "Source.x"
+        }
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "Source.x",
+      "to": "Receiver.same",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "id",
+        "bindings": {
+          "p": "Source.x"
+        }
+      }
+    }
+  ]
+}

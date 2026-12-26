@@ -22,6 +22,7 @@ class DeclaredCases(unittest.TestCase):
         self.manifest = runner.read_json(source)
         self.fx = self.manifest["fixtures"][0]
         self.fx["path"] = "case.esm"
+        self.fx["reference_binding"] = "julia"
         self.case = self.fx["cases"][0]
         self.fx["cases"] = [self.case]
         self.assertion = {"variable": self.case["variable"], "expected": 1.0}
@@ -73,8 +74,15 @@ class DeclaredCases(unittest.TestCase):
         golden = runner.golden_path(self.path, self.fx)
         golden.parent.mkdir(parents=True, exist_ok=True)
         golden.write_text("original")
-        args = ["--write-golden", "--manifest", str(self.path),
-                "--bindings", "julia", "--compiler", "interpreter"]
+        args = [
+            "--write-golden",
+            "--manifest",
+            str(self.path),
+            "--bindings",
+            "julia",
+            "--compiler",
+            "interpreter",
+        ]
         for label, rows in (
             ("missing", [declared]),
             ("extra", [declared, ordinary, dict(ordinary, assertion_idx=99)]),
@@ -101,6 +109,16 @@ class DeclaredCases(unittest.TestCase):
         self.fx.update(golden=None, authored_oracle="NaN fails against a finite expectation")
         self.case.update(actual="NaN", passed=False)
         self.write_fixture()
+        for binding in runner.PROPERTIES["lowering_snapshot"]:
+            snapshot = runner.lowering_path(self.path, binding)
+            snapshot.parent.mkdir(exist_ok=True)
+            header = {"binding": binding, "compiler": runner.LOWERING_COMPILER}
+            entry = [{"tests": [self.case["test_id"]], "lowering": {"rules": []}}]
+            snapshot.write_text(json.dumps({**header, "fixtures": {self.fx["id"]: entry}}))
+        self.assertEqual(runner.self_test(self.path), 0)
+        snapshot.write_text(json.dumps({**header, "fixtures": {self.fx["id"]: []}}))
+        self.assertEqual(runner.self_test(self.path), 1)
+        snapshot.unlink()
         self.assertEqual(runner.self_test(self.path), 0)
 
     def test_document_requires_finite_numbers(self):

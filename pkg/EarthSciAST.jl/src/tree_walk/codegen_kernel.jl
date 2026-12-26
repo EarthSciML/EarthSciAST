@@ -2891,6 +2891,13 @@ struct _CGBuilt{F, TB}
     # interchange into a read-modify-write of each `du` slot per reduced term
     # (`_cg_areduce_interchanged`); see `_THREAD_MIN_RMW_CELLS`.
     rmw::Bool
+
+    # Compiled once, not once per type of `f` and `tabs`.
+    Base.@nospecializeinfer _CGBuilt(
+        @nospecialize(f), @nospecialize(tabs), covered, reasons, ncells, outs_disjoint,
+        work, rmw
+    ) =
+        new{typeof(f), typeof(tabs)}(f, tabs, covered, reasons, ncells, outs_disjoint, work, rmw)
 end
 
 # Build-time SECTION-chunking safety check: are the emitted kernels' output
@@ -4182,18 +4189,19 @@ struct _KernelSection{F, TB, W}
     # to back (1 = one pass per kernel). See `_section_tiles`.
     ntiles::Int
     walk::W
-    function _KernelSection(
-            cgf::F, cgtabs::TB, n_emitted::Int, kernels::Vector{_AccKernel},
-            tcache::_SecTCache, ntiles::Int, walk::W
-        ) where {F, TB, W <: Union{Nothing, _PerCellLicense}}
-        isempty(kernels) == (W === Nothing) ||
+    # Compiled once, not once per generated function.
+    Base.@nospecializeinfer function _KernelSection(
+            @nospecialize(cgf), @nospecialize(cgtabs), n_emitted::Int, kernels::Vector{_AccKernel},
+            tcache::_SecTCache, ntiles::Int, walk::Union{Nothing, _PerCellLicense}
+        )
+        isempty(kernels) == (walk === nothing) ||
             throw(
             ArgumentError(
                 "a kernel section holds a per-cell license exactly " *
                     "when it runs a kernel on the per-cell runner"
             )
         )
-        return new{F, TB, W}(cgf, cgtabs, n_emitted, kernels, tcache, ntiles, walk)
+        return new{typeof(cgf), typeof(cgtabs), typeof(walk)}(cgf, cgtabs, n_emitted, kernels, tcache, ntiles, walk)
     end
 end
 

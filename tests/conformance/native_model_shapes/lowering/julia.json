@@ -1,0 +1,1694 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "computed_scalar_index_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1,
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ComputedScalarIndex.p",
+              "ComputedScalarIndex.z"
+            ],
+            "numeric": [
+              "ComputedScalarIndex.hpbl",
+              "ComputedScalarIndex.kp"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1
+          },
+          "rules": [
+            "equation ComputedScalarIndex.acc: scalar_codegen",
+            "equation ComputedScalarIndex.w: scalar_codegen",
+            "equation D(ComputedScalarIndex.x)[_mo0=5]: affine",
+            "observed ComputedScalarIndex.kpbl: output_compiled",
+            "observed ComputedScalarIndex.s_below: output_compiled",
+            "observed ComputedScalarIndex.s_const: output_compiled",
+            "observed ComputedScalarIndex.s_param: output_compiled",
+            "observed ComputedScalarIndex.s_search: output_compiled",
+            "observed ComputedScalarIndex.s_state: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_mat_array_cells": 5,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 6,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "computed_scalar_index_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ComputedScalarIndex.p",
+              "ComputedScalarIndex.z"
+            ],
+            "numeric": [
+              "ComputedScalarIndex.hpbl",
+              "ComputedScalarIndex.kp"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "observed ComputedScalarIndex.kpbl: output_compiled",
+            "observed ComputedScalarIndex.s_below: output_compiled",
+            "observed ComputedScalarIndex.s_const: output_compiled",
+            "observed ComputedScalarIndex.s_param: output_compiled",
+            "observed ComputedScalarIndex.s_search: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "const_subscript_maps_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 2,
+            "classmerge_round2_merge": 1,
+            "codegen_kernel": 2,
+            "geo_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x2": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "ConstSubscriptMaps.p"
+            ],
+            "structural": [
+              "ConstSubscriptMaps.o"
+            ]
+          },
+          "passes": {
+            "class_merge": 3,
+            "interning": 4,
+            "simplification": 2
+          },
+          "rules": [
+            "equation D(ConstSubscriptMaps.acc)[i=5]: affine",
+            "equation D(ConstSubscriptMaps.clamp_inline)[_mo0=5]: affine",
+            "equation D(ConstSubscriptMaps.rev_inline)[_mo0=5]: affine",
+            "observed ConstSubscriptMaps.clamp_inline: output_compiled",
+            "observed ConstSubscriptMaps.clamp_low: output_compiled",
+            "observed ConstSubscriptMaps.off_inline: output_compiled_once",
+            "observed ConstSubscriptMaps.off_param: output_compiled_once",
+            "observed ConstSubscriptMaps.rev_inline: output_compiled",
+            "observed ConstSubscriptMaps.rev_named: output_compiled",
+            "observed ConstSubscriptMaps.rev_param: output_compiled",
+            "setup_array ConstSubscriptMaps.off_inline: setup_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 10,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "const_subscript_maps_static": [
+      {
+        "lowering": {
+          "counts": {
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ConstSubscriptMaps.p"
+            ],
+            "structural": [
+              "ConstSubscriptMaps.o"
+            ]
+          },
+          "passes": {
+            "interning": 4,
+            "simplification": 2
+          },
+          "rules": [
+            "observed ConstSubscriptMaps.clamp_inline: output_compiled",
+            "observed ConstSubscriptMaps.clamp_low: output_compiled",
+            "observed ConstSubscriptMaps.off_inline: output_compiled_once",
+            "observed ConstSubscriptMaps.off_param: output_compiled_once",
+            "observed ConstSubscriptMaps.rev_inline: output_compiled",
+            "observed ConstSubscriptMaps.rev_named: output_compiled",
+            "observed ConstSubscriptMaps.rev_param: output_compiled",
+            "setup_array ConstSubscriptMaps.off_inline: setup_codegen"
+          ],
+          "structure": {
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "data_dependent_gather_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "affine_subtree_tbl": 1,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 3,
+            "codegen_kernel": 3
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "DataDependentGather.b",
+              "DataDependentGather.fld",
+              "DataDependentGather.hit",
+              "DataDependentGather.ix",
+              "DataDependentGather.jp",
+              "DataDependentGather.layer",
+              "DataDependentGather.xs",
+              "DataDependentGather.ys"
+            ]
+          },
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "equation D(DataDependentGather.acc)[i=4]: affine",
+            "equation D(DataDependentGather.j)[_mo0=4]: affine",
+            "equation D(DataDependentGather.y_inline)[_mo0=4]: affine",
+            "observed DataDependentGather.out_ix: output_compiled",
+            "observed DataDependentGather.out_layer: output_compiled",
+            "observed DataDependentGather.out_xy: output_compiled",
+            "observed DataDependentGather.sel: output_compiled",
+            "observed DataDependentGather.y_inline: output_compiled",
+            "observed DataDependentGather.y_named: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_fill_only_array_obs": 1,
+            "n_mat_array_cells": 8,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 2,
+            "n_mat_levels": 2,
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "data_dependent_gather_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "DataDependentGather.b",
+              "DataDependentGather.fld",
+              "DataDependentGather.hit",
+              "DataDependentGather.ix",
+              "DataDependentGather.jp",
+              "DataDependentGather.layer",
+              "DataDependentGather.xs",
+              "DataDependentGather.ys"
+            ]
+          },
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed DataDependentGather.out_ix: output_compiled",
+            "observed DataDependentGather.out_layer: output_compiled",
+            "observed DataDependentGather.out_xy: output_compiled",
+            "observed DataDependentGather.sel: output_compiled",
+            "observed DataDependentGather.y_inline: output_compiled",
+            "observed DataDependentGather.y_named: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "guarded_out_of_range_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "GuardedOutOfRange.p"
+            ]
+          },
+          "passes": {
+            "interning": 9,
+            "taken_branch": 2
+          },
+          "rules": [
+            "equation D(GuardedOutOfRange.acc)[i=5]: affine",
+            "equation D(GuardedOutOfRange.y_const)[_mo0=5]: affine",
+            "observed GuardedOutOfRange.y_const: output_compiled",
+            "observed GuardedOutOfRange.y_filt: output_compiled",
+            "observed GuardedOutOfRange.y_named: output_compiled",
+            "observed GuardedOutOfRange.y_param: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 5,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "guarded_out_of_range_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "GuardedOutOfRange.p"
+            ]
+          },
+          "passes": {
+            "interning": 9
+          },
+          "rules": [
+            "observed GuardedOutOfRange.y_const: output_compiled",
+            "observed GuardedOutOfRange.y_filt: output_compiled",
+            "observed GuardedOutOfRange.y_named: output_compiled",
+            "observed GuardedOutOfRange.y_param: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ic_const_gather": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 2": 1,
+            "listed cells": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 1,
+            "interning": 2
+          },
+          "rules": [
+            "equation D(IcConstGather.u)[i=2,j=3]: affine",
+            "equation D(IcConstGather.v)[j=3]: affine",
+            "equation D(IcConstGather.w)[j=3]: affine",
+            "equation ic(IcConstGather.u): setup_codegen",
+            "equation ic(IcConstGather.v): setup_codegen",
+            "equation ic(IcConstGather.w): setup_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_blocked": 1,
+            "n_classmerge_in": 3
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_calendar_scalar_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_call_fn": 7,
+            "cg_call_shared": 2,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 3,
+            "codegen_kernel": 3,
+            "scalar_codegen": 1,
+            "share_subtrees": 3
+          },
+          "kernels": {
+            "box of rank 1: state affine x2": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "IfelseCalendarScalar.F"
+            ],
+            "numeric": [
+              "IfelseCalendarScalar.lev_off",
+              "IfelseCalendarScalar.lev_on",
+              "IfelseCalendarScalar.t_inst"
+            ]
+          },
+          "passes": {
+            "interning": 22,
+            "taken_branch": 4
+          },
+          "rules": [
+            "equation D(IfelseCalendarScalar.X_const_on)[_mo0=3]: affine",
+            "equation D(IfelseCalendarScalar.X_t_rev_on)[_mo0=3]: affine",
+            "equation D(IfelseCalendarScalar.acc)[i=3]: affine",
+            "equation IfelseCalendarScalar.w: scalar_codegen",
+            "observed IfelseCalendarScalar.R_const_off: output_compiled",
+            "observed IfelseCalendarScalar.R_const_on: output_compiled",
+            "observed IfelseCalendarScalar.R_flip: output_compiled",
+            "observed IfelseCalendarScalar.R_off: output_compiled",
+            "observed IfelseCalendarScalar.R_on: output_compiled",
+            "observed IfelseCalendarScalar.R_rev_off: output_compiled",
+            "observed IfelseCalendarScalar.R_rev_on: output_compiled",
+            "observed IfelseCalendarScalar.R_t_off: output_compiled",
+            "observed IfelseCalendarScalar.R_t_on: output_compiled",
+            "observed IfelseCalendarScalar.R_t_rev_on: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 6,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 2,
+            "n_mat_time_levels": 1,
+            "n_obs_inlined": 22,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_calendar_scalar_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "IfelseCalendarScalar.F"
+            ],
+            "numeric": [
+              "IfelseCalendarScalar.lev_off",
+              "IfelseCalendarScalar.lev_on",
+              "IfelseCalendarScalar.t_inst"
+            ]
+          },
+          "passes": {
+            "interning": 11
+          },
+          "rules": [
+            "observed IfelseCalendarScalar.R_const_off: output_compiled",
+            "observed IfelseCalendarScalar.R_const_on: output_compiled",
+            "observed IfelseCalendarScalar.R_off: output_compiled",
+            "observed IfelseCalendarScalar.R_on: output_compiled",
+            "observed IfelseCalendarScalar.R_rev_off: output_compiled",
+            "observed IfelseCalendarScalar.R_rev_on: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 14
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_gathered_scalar_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "array_contraction_codegen": 3,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 3,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x3": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "IfelseGatheredScalar.F"
+            ],
+            "numeric": [
+              "IfelseGatheredScalar.lev_off",
+              "IfelseGatheredScalar.lev_on",
+              "IfelseGatheredScalar.m",
+              "IfelseGatheredScalar.xq"
+            ]
+          },
+          "passes": {
+            "interning": 11,
+            "taken_branch": 6
+          },
+          "rules": [
+            "equation D(IfelseGatheredScalar.X_off)[_mo0=3]: array_contraction_codegen (declined: affine:unknown_kind)",
+            "equation D(IfelseGatheredScalar.X_on)[_mo0=3]: array_contraction_codegen (declined: affine:unknown_kind)",
+            "equation D(IfelseGatheredScalar.X_rev_on)[_mo0=3]: array_contraction_codegen (declined: affine:unknown_kind)",
+            "equation D(IfelseGatheredScalar.acc)[i=3]: affine",
+            "equation IfelseGatheredScalar.w: scalar_codegen",
+            "observed IfelseGatheredScalar.R_flip: output_compiled",
+            "observed IfelseGatheredScalar.R_off: output_compiled",
+            "observed IfelseGatheredScalar.R_on: output_compiled",
+            "observed IfelseGatheredScalar.R_rev_off: output_compiled",
+            "observed IfelseGatheredScalar.R_rev_on: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 3,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 9,
+            "n_mat_array_obs": 3,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 9,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_gathered_scalar_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "IfelseGatheredScalar.F"
+            ],
+            "numeric": [
+              "IfelseGatheredScalar.lev_off",
+              "IfelseGatheredScalar.lev_on",
+              "IfelseGatheredScalar.m",
+              "IfelseGatheredScalar.xq"
+            ]
+          },
+          "passes": {
+            "interning": 6
+          },
+          "rules": [
+            "observed IfelseGatheredScalar.R_off: output_compiled",
+            "observed IfelseGatheredScalar.R_on: output_compiled",
+            "observed IfelseGatheredScalar.R_rev_off: output_compiled",
+            "observed IfelseGatheredScalar.R_rev_on: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_boxes_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "IfelseMixedBoxes.p",
+              "IfelseMixedBoxes.sig"
+            ],
+            "numeric": [
+              "IfelseMixedBoxes.excl",
+              "IfelseMixedBoxes.flag",
+              "IfelseMixedBoxes.flag_on",
+              "IfelseMixedBoxes.ks",
+              "IfelseMixedBoxes.marg",
+              "IfelseMixedBoxes.rho"
+            ]
+          },
+          "passes": {
+            "interning": 5,
+            "taken_branch": 2
+          },
+          "rules": [
+            "equation D(IfelseMixedBoxes.acc)[i=4]: affine",
+            "equation D(IfelseMixedBoxes.strain)[_mo0=4]: affine",
+            "equation IfelseMixedBoxes.w: scalar_codegen",
+            "observed IfelseMixedBoxes.strain: output_compiled",
+            "observed IfelseMixedBoxes.y_off: output_compiled",
+            "observed IfelseMixedBoxes.y_on: output_compiled",
+            "observed IfelseMixedBoxes.y_scalar_branch: output_compiled",
+            "observed IfelseMixedBoxes.y_state: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 6,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_boxes_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "IfelseMixedBoxes.p",
+              "IfelseMixedBoxes.sig"
+            ],
+            "numeric": [
+              "IfelseMixedBoxes.excl",
+              "IfelseMixedBoxes.flag",
+              "IfelseMixedBoxes.flag_on",
+              "IfelseMixedBoxes.ks",
+              "IfelseMixedBoxes.marg",
+              "IfelseMixedBoxes.rho"
+            ]
+          },
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "observed IfelseMixedBoxes.strain: output_compiled",
+            "observed IfelseMixedBoxes.y_off: output_compiled",
+            "observed IfelseMixedBoxes.y_on: output_compiled",
+            "observed IfelseMixedBoxes.y_scalar_branch: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_whole_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "cg_shared_nest": 4,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 4,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x3": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "IfelseMixedWhole.F"
+            ],
+            "numeric": [
+              "IfelseMixedWhole.lev_off",
+              "IfelseMixedWhole.lev_on"
+            ]
+          },
+          "passes": {
+            "interning": 11,
+            "taken_branch": 3
+          },
+          "rules": [
+            "equation D(IfelseMixedWhole.X_off)[_mo0=3]: affine",
+            "equation D(IfelseMixedWhole.X_on)[_mo0=3]: affine",
+            "equation D(IfelseMixedWhole.X_wrapped)[_mo0=3]: affine",
+            "equation D(IfelseMixedWhole.acc)[i=3]: affine",
+            "equation IfelseMixedWhole.w: scalar_codegen",
+            "observed IfelseMixedWhole.R_flip: output_compiled",
+            "observed IfelseMixedWhole.R_off: output_compiled",
+            "observed IfelseMixedWhole.R_on: output_compiled",
+            "observed IfelseMixedWhole.R_scalar_first: output_compiled",
+            "observed IfelseMixedWhole.R_wrapped: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 9,
+            "n_mat_array_obs": 3,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 7,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_whole_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "IfelseMixedWhole.F"
+            ],
+            "numeric": [
+              "IfelseMixedWhole.lev_off",
+              "IfelseMixedWhole.lev_on"
+            ]
+          },
+          "passes": {
+            "interning": 6
+          },
+          "rules": [
+            "observed IfelseMixedWhole.R_off: output_compiled",
+            "observed IfelseMixedWhole.R_on: output_compiled",
+            "observed IfelseMixedWhole.R_scalar_first: output_compiled",
+            "observed IfelseMixedWhole.R_wrapped: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 8
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_computed_key_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "array_contraction_codegen": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "JoinOnComputedKey.tbl_month",
+              "JoinOnComputedKey.val"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "equation D(JoinOnComputedKey.acc)[k=3]: affine",
+            "equation D(JoinOnComputedKey.total7)[_mo0=3]: array_contraction_codegen",
+            "observed JoinOnComputedKey.count7: output_compiled",
+            "observed JoinOnComputedKey.total7: output_compiled",
+            "observed JoinOnComputedKey.total: output_compiled",
+            "observed JoinOnComputedKey.wsum: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_computed_key_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "JoinOnComputedKey.tbl_month",
+              "JoinOnComputedKey.val"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed JoinOnComputedKey.count7: output_compiled",
+            "observed JoinOnComputedKey.total7: output_compiled",
+            "observed JoinOnComputedKey.total: output_compiled",
+            "observed JoinOnComputedKey.wsum: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_parameter_key_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "array_contraction_codegen": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "JoinOnParameterKey.tbl_year",
+              "JoinOnParameterKey.val"
+            ],
+            "structural": [
+              "JoinOnParameterKey.run_year"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation D(JoinOnParameterKey.acc)[k=2]: affine",
+            "equation D(JoinOnParameterKey.wsum)[_mo0=2]: array_contraction_codegen",
+            "observed JoinOnParameterKey.total: output_compiled",
+            "observed JoinOnParameterKey.wsum: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 2,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "default_year",
+          "overridden_year"
+        ]
+      }
+    ],
+    "join_on_parameter_key_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "JoinOnParameterKey.tbl_year",
+              "JoinOnParameterKey.val"
+            ],
+            "structural": [
+              "JoinOnParameterKey.run_year"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "observed JoinOnParameterKey.total: output_compiled",
+            "observed JoinOnParameterKey.wsum: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "default_year",
+          "overridden_year"
+        ]
+      }
+    ],
+    "makearray_nested_reduction_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "affine_subtree_tbl": 1,
+            "array_contraction_codegen": 1,
+            "classmerge_round2_merge": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 2
+          },
+          "kernels": {
+            "listed cells: const box x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "MakearrayNestedReduction.a",
+              "MakearrayNestedReduction.b"
+            ]
+          },
+          "passes": {
+            "class_merge": 1,
+            "interning": 24
+          },
+          "rules": [
+            "equation D(MakearrayNestedReduction.s)[k=9]: affine",
+            "equation D(MakearrayNestedReduction.v)[_lp0=9]: affine",
+            "equation D(MakearrayNestedReduction.w)[_lp0=9], makearray region 1 (_lp0=1..9): array_contraction_codegen (declined: affine:unsupported_op, affine:unsupported_op)",
+            "observed MakearrayNestedReduction.J1: output_compiled",
+            "observed MakearrayNestedReduction.J2: output_compiled",
+            "observed MakearrayNestedReduction.J3: output_compiled",
+            "observed MakearrayNestedReduction.J4: output_compiled",
+            "observed MakearrayNestedReduction.M: output_compiled",
+            "observed MakearrayNestedReduction.Z: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 1,
+            "n_classmerge_in": 2,
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "makearray_nested_reduction_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "MakearrayNestedReduction.a",
+              "MakearrayNestedReduction.b"
+            ]
+          },
+          "passes": {
+            "interning": 16
+          },
+          "rules": [
+            "observed MakearrayNestedReduction.J1: output_compiled",
+            "observed MakearrayNestedReduction.J2: output_compiled",
+            "observed MakearrayNestedReduction.J3: output_compiled",
+            "observed MakearrayNestedReduction.J4: output_compiled",
+            "observed MakearrayNestedReduction.M: output_compiled",
+            "observed MakearrayNestedReduction.Z: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "makearray_prefix_scan_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 6,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 3,
+            "classmerge_round1_merge": 3,
+            "codegen_kernel": 5,
+            "scan": 2
+          },
+          "kernels": {
+            "listed cells": 1,
+            "listed cells: state table x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 3,
+            "interning": 8
+          },
+          "rules": [
+            "equation D(MakearrayPrefixScan.F_bottom)[_mo0=5]: scan",
+            "equation D(MakearrayPrefixScan.F_top)[_mo0=1]: affine",
+            "equation D(MakearrayPrefixScan.F_top)[_mo0=4]: scan",
+            "equation D(MakearrayPrefixScan.dz)[_mo0=4]: affine",
+            "equation D(MakearrayPrefixScan.u)[k=4]: affine",
+            "equation D(MakearrayPrefixScan.v)[k=4]: affine",
+            "equation D(MakearrayPrefixScan.w_bottom)[_lp0=5]: affine",
+            "equation D(MakearrayPrefixScan.w_top)[_lp0=5]: affine",
+            "observed MakearrayPrefixScan.F_bottom: output_compiled",
+            "observed MakearrayPrefixScan.F_top: output_compiled",
+            "observed MakearrayPrefixScan.G_top: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 4,
+            "n_mat_array_cells": 14,
+            "n_mat_array_obs": 3,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 2,
+            "n_obs_inlined": 1,
+            "n_scan_folds": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "makearray_prefix_scan_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 7
+          },
+          "rules": [
+            "observed MakearrayPrefixScan.F_bottom: output_compiled",
+            "observed MakearrayPrefixScan.F_top: output_compiled",
+            "observed MakearrayPrefixScan.G_top: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "mod_floor_unflatten_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "classmerge_round1_merge": 2,
+            "classmerge_round2_merge": 1,
+            "codegen_kernel": 3
+          },
+          "kernels": {
+            "box of rank 1: state affine x2": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "ModFloorUnflatten.q"
+            ]
+          },
+          "passes": {
+            "class_merge": 11,
+            "interning": 26,
+            "simplification": 2
+          },
+          "rules": [
+            "equation D(ModFloorUnflatten.X)[_mo0=2,_mo1=3]: affine",
+            "equation D(ModFloorUnflatten.acc)[i=6]: affine",
+            "equation D(ModFloorUnflatten.y_const)[_mo0=6]: affine",
+            "equation D(ModFloorUnflatten.y_obs)[_mo0=6]: affine",
+            "observed ModFloorUnflatten.y_const: output_compiled",
+            "observed ModFloorUnflatten.y_obs: output_compiled",
+            "observed ModFloorUnflatten.y_param: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 18,
+            "n_mat_array_obs": 3,
+            "n_mat_const_levels": 2,
+            "n_mat_levels": 2,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "mod_floor_unflatten_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "ModFloorUnflatten.q"
+            ]
+          },
+          "passes": {
+            "interning": 26,
+            "simplification": 2
+          },
+          "rules": [
+            "observed ModFloorUnflatten.y_const: output_compiled",
+            "observed ModFloorUnflatten.y_obs: output_compiled",
+            "observed ModFloorUnflatten.y_param: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_scalar_reduction_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "affine_reduce": 1,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 3,
+            "codegen_kernel": 3,
+            "geo_kernel": 1
+          },
+          "kernels": {
+            "box of rank 2: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "NestedScalarReduction.p",
+              "NestedScalarReduction.q2"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "equation D(NestedScalarReduction.colsum) (hoisted reduction)[_mo0=3]: affine",
+            "equation D(NestedScalarReduction.colsum)[_mo0=3,_mo1=4]: affine",
+            "equation D(NestedScalarReduction.u)[c=3,l=4]: affine",
+            "observed NestedScalarReduction.below: output_compiled_once",
+            "observed NestedScalarReduction.colsum: output_compiled",
+            "observed NestedScalarReduction.frac: output_compiled",
+            "observed NestedScalarReduction.y: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 15,
+            "n_mat_array_obs": 2,
+            "n_mat_levels": 2,
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_scalar_reduction_static": [
+      {
+        "lowering": {
+          "counts": {
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "NestedScalarReduction.p",
+              "NestedScalarReduction.q2"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed NestedScalarReduction.below: output_compiled_once",
+            "observed NestedScalarReduction.frac: output_compiled",
+            "observed NestedScalarReduction.y: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_window_reduction_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "array_contraction_codegen": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 5,
+            "taken_branch": 4
+          },
+          "rules": [
+            "equation D(NestedWindowReduction.v)[k=4]: affine",
+            "equation D(NestedWindowReduction.w)[i=4]: array_contraction_codegen (declined: affine:unsupported_op)",
+            "observed NestedWindowReduction.W: output_compiled",
+            "observed NestedWindowReduction.Wc: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_window_reduction_static": [
+      {
+        "lowering": {
+          "counts": {
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed NestedWindowReduction.W: output_compiled_once",
+            "observed NestedWindowReduction.Wc: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_binning_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "array_contraction_codegen": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1,
+            "share_subtrees": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "OverlapJoinBinning.E",
+              "OverlapJoinBinning.N",
+              "OverlapJoinBinning.S",
+              "OverlapJoinBinning.W",
+              "OverlapJoinBinning.X",
+              "OverlapJoinBinning.Y",
+              "OverlapJoinBinning.cval"
+            ]
+          },
+          "passes": {
+            "interning": 18,
+            "taken_branch": 1
+          },
+          "rules": [
+            "equation D(OverlapJoinBinning.acc)[r=3]: affine",
+            "equation D(OverlapJoinBinning.out)[_mo0=3]: array_contraction_codegen",
+            "observed OverlapJoinBinning.out: output_compiled",
+            "observed OverlapJoinBinning.out_nojoin: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_binning_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "OverlapJoinBinning.E",
+              "OverlapJoinBinning.N",
+              "OverlapJoinBinning.S",
+              "OverlapJoinBinning.W",
+              "OverlapJoinBinning.X",
+              "OverlapJoinBinning.Y",
+              "OverlapJoinBinning.cval"
+            ]
+          },
+          "passes": {
+            "interning": 18
+          },
+          "rules": [
+            "observed OverlapJoinBinning.out: output_compiled",
+            "observed OverlapJoinBinning.out_nojoin: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_scatter_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "array_contraction_codegen": 1,
+            "array_contraction_consumer": 1,
+            "codegen_kernel": 1,
+            "equality_scatter_table": 1,
+            "share_subtrees": 2
+          },
+          "kernels": {
+            "box of rank 1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "OverlapJoinScatter.E",
+              "OverlapJoinScatter.N",
+              "OverlapJoinScatter.S",
+              "OverlapJoinScatter.W",
+              "OverlapJoinScatter.X",
+              "OverlapJoinScatter.Y"
+            ]
+          },
+          "passes": {
+            "interning": 23,
+            "taken_branch": 2
+          },
+          "rules": [
+            "equation D(OverlapJoinScatter.acc)[r=3]: affine",
+            "equation D(OverlapJoinScatter.lam)[c=4]: affine",
+            "equation D(OverlapJoinScatter.out)[_mo0=3]: array_contraction_codegen",
+            "observed OverlapJoinScatter.out: output_compiled",
+            "observed OverlapJoinScatter.out_nojoin: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_scatter_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "OverlapJoinScatter.E",
+              "OverlapJoinScatter.N",
+              "OverlapJoinScatter.S",
+              "OverlapJoinScatter.W",
+              "OverlapJoinScatter.X",
+              "OverlapJoinScatter.Y",
+              "OverlapJoinScatter.cval"
+            ]
+          },
+          "passes": {
+            "interning": 22
+          },
+          "rules": [
+            "observed OverlapJoinScatter.out: output_compiled",
+            "observed OverlapJoinScatter.out_nojoin: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "polygon_area_in_faq_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_call_fn": 42,
+            "cg_call_shared": 642,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 360,
+            "geo_kernel": 2,
+            "share_subtrees": 504
+          },
+          "kernels": {
+            "box of rank 1: const box x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "PolygonAreaInFaq.cring",
+              "PolygonAreaInFaq.pring"
+            ]
+          },
+          "passes": {
+            "interning": 1,
+            "taken_branch": 165
+          },
+          "rules": [
+            "equation D(PolygonAreaInFaq.acc)[c=3]: affine",
+            "observed PolygonAreaInFaq.out: output_compiled_once",
+            "observed PolygonAreaInFaq.out_gated: output_compiled_once"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "polygon_area_in_faq_static": [
+      {
+        "lowering": {
+          "counts": {
+            "cg_call_fn": 42,
+            "cg_call_shared": 642,
+            "gather_in_range": 360,
+            "geo_kernel": 2,
+            "share_subtrees": 504
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "PolygonAreaInFaq.cring",
+              "PolygonAreaInFaq.pring"
+            ]
+          },
+          "passes": {
+            "interning": 1,
+            "taken_branch": 165
+          },
+          "rules": [
+            "observed PolygonAreaInFaq.out: output_compiled_once",
+            "observed PolygonAreaInFaq.out_gated: output_compiled_once"
+          ],
+          "structure": {}
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_contraction_dynamic": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "array_contraction_codegen": 2,
+            "array_contraction_consumer": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 1,
+            "share_subtrees": 1
+          },
+          "kernels": {
+            "box of rank 1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 12
+          },
+          "rules": [
+            "equation D(RaggedContraction.F)[e=6]: affine",
+            "equation D(RaggedContraction.q)[_lp0=4]: array_contraction_codegen (declined: affine:ragged_contraction)",
+            "equation D(RaggedContraction.r)[_lp0=4]: affine",
+            "equation D(RaggedContraction.rowsum)[_mo0=4]: array_contraction_codegen",
+            "observed RaggedContraction.div: output_compiled",
+            "observed RaggedContraction.rowsum: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 2,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_contraction_static": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 12
+          },
+          "rules": [
+            "observed RaggedContraction.div: output_compiled",
+            "observed RaggedContraction.rowsum: output_compiled",
+            "observed RaggedContraction.tend: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "setup_reads_dynamic_observed": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 3,
+            "codegen_kernel": 3,
+            "geo_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x2": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "SetupReadsDynamic.P"
+            ]
+          },
+          "passes": {
+            "interning": 3
+          },
+          "rules": [
+            "equation D(SetupReadsDynamic.A)[_mo0=3]: affine",
+            "equation D(SetupReadsDynamic.W)[_mo0=3]: affine",
+            "equation D(SetupReadsDynamic.s)[i=3]: affine",
+            "observed SetupReadsDynamic.A: output_compiled",
+            "observed SetupReadsDynamic.C: output_compiled_once",
+            "observed SetupReadsDynamic.T: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 6,
+            "n_mat_array_obs": 2,
+            "n_mat_levels": 2,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "setup_reads_scalar_observed": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "affine_subtree_tbl": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 1: state affine x2": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "SetupReadsScalar.P"
+            ],
+            "numeric": [
+              "SetupReadsScalar.k"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "equation D(SetupReadsScalar.C)[_mo0=3]: affine",
+            "equation D(SetupReadsScalar.s)[i=3]: affine",
+            "observed SetupReadsScalar.C: output_compiled",
+            "observed SetupReadsScalar.w: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "setup_shapeless_param_observed": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 2,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "M.a"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation D(M.c)[_mo0=2]: affine",
+            "equation D(M.y)[_lp0=2]: affine",
+            "equation M.x: scalar_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 2,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ]
+  }
+}

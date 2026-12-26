@@ -274,6 +274,59 @@ class ForeignSetError(ValueError):
         self.foreign = foreign
 
 
+def positional_extents(node: Any, sizes: dict[str, int]) -> list[int | None] | None:
+    """The extents of an array without named axes, ``None`` where one is not a
+    count: an array written out in place (:func:`assembled_extents`), a concrete reshape, or an
+    aggregation with an output index over an inline interval. ``None`` for any
+    other node."""
+    if _op(node) == "reshape":
+        shape = _slot(node, "shape", "shape")
+        return list(shape) if shape and all(type(n) is int and n >= 0 for n in shape) else None
+    found = assembled_extents(node)
+    if found is not None:
+        return list(found)
+    if _op(node) != "faq" or not _outputs(node) or _named_sets(node) is not None:
+        return None
+    ranges = _slot(node, "ranges", "ranges") or {}
+    spans = [_span(sym, ranges, sizes, False) for sym in _outputs(node)]
+    if not any(isinstance(ranges.get(sym), (list, tuple)) for sym in _outputs(node)):
+        return None
+    return [
+        1 if isinstance(span, str) else None if span is None else max(span[1] - span[0] + 1, 0)
+        for span in spans
+    ]
+
+
+def _with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
+    """An operand without named axes that leaves out trailing axes of a result
+    of ``rank`` axes, with one element on each of them, along which it repeats
+    (esm-spec §4.3.4 rule 2)."""
+    own = positional_extents(node, {})
+    if own is None or len(own) >= rank:
+        return node
+    missing = rank - len(own)
+    if node.op == "faq":
+        return replace(node, output_idx=[*_outputs(node), *[1] * missing])
+    if node.op == "const":
+
+        def nested(value: Any, depth: int) -> Any:
+            if depth:
+                return [nested(item, depth - 1) for item in value]
+            for _ in range(missing):
+                value = [value]
+            return value
+
+        return replace(node, value=nested(node.value, len(own)))
+    syms = [f"_{d}" for d in range(1, len(own) + 1)]
+    return ExprNode(
+        op="faq",
+        args=[],
+        output_idx=[*syms, *[1] * missing],
+        ranges={sym: [1, n] for sym, n in zip(syms, own, strict=True)},
+        expr=ExprNode(op="index", args=[node, *syms]),
+    )
+
+
 def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
     """``expr`` with each aggregation on its value path put in the frame of a
     target over ``axes``.
@@ -286,14 +339,22 @@ def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
 
     One with as many output indices as the target has axes gets a fresh index
     over the target's axis for each singleton ``1``, along which it repeats
-    (§4.3.1)."""
+    (§4.3.1). An operand without named axes that leaves out trailing axes of the
+    target repeats along them (§4.3.4 rule 2)."""
     if not isinstance(expr, ExprNode):
         return expr
     if expr.op == "faq":
         return _in_frame(expr, axes, by_name)
     if expr.op not in ELEMENTWISE_OPS or not expr.args:
         return expr
-    args = [place_in_frame(arg, axes, by_name=by_name) for arg in expr.args]
+    args = [
+        place_in_frame(
+            _with_trailing_axes(arg, len(axes)) if isinstance(arg, ExprNode) else arg,
+            axes,
+            by_name=by_name,
+        )
+        for arg in expr.args
+    ]
     if all(new is old for new, old in zip(args, expr.args, strict=True)):
         return expr
     return replace(expr, args=args)

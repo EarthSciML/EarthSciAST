@@ -2421,7 +2421,10 @@ fn ab_nested_contraction_folds_trailing_axes() {
             ]
         }}
     });
-    let prog = ab_check(doc, -2.0, 2.0);
+    // Stored as lowered, where the contracted axes are the box's last ones.
+    let mut compiled = compile(doc);
+    compiled.passes = compiled.passes.with_state_layout_min_row(u32::MAX);
+    let prog = ab_check_compiled(&compiled, -2.0, 2.0, &[0.0, 0.37, 2.5]);
     let group = prog
         .fused
         .iter()
@@ -3979,13 +3982,12 @@ fn ab_index_gather_unstructured() {
     assert_eq!(&spec.shape[..], &[3, n as usize], "the promoted (k, i) box");
 }
 
-#[test]
-fn index_gather_keeps_broadcast_subscripts_materialized() {
+fn broadcast_subscript_doc(cells: usize) -> serde_json::Value {
     // This box makes row[c] a chunk gather with strides [1, 0]:
     // the per-cell indices are broadcast across levels.
-    let (cells, levels, rows) = (10, 12, 3);
+    let (levels, rows) = (12, 3);
     let row = ix("row", vec![json!("c")]);
-    let doc = json!({
+    json!({
         "esm": "2.0.0",
         "metadata": {"name": "tape_broadcast_subscript"},
         "models": {"M": {
@@ -4004,7 +4006,21 @@ fn index_gather_keeps_broadcast_subscripts_materialized() {
                     ]))
             ]
         }}
-    });
+    })
+}
+
+#[test]
+fn wide_broadcast_subscript_spans_partial_blocks() {
+    let mut compiled = compile(broadcast_subscript_doc(257));
+    compiled.passes = compiled.passes.with_state_layout_min_row(1);
+    let prog = ab_check_compiled(&compiled, 1.0, 3.0, &[0.0]);
+    assert!(prog.col_major);
+    assert_eq!(opcount(&prog, "IndexGather"), 1);
+}
+
+#[test]
+fn index_gather_keeps_broadcast_subscripts_materialized() {
+    let doc = broadcast_subscript_doc(10);
     let compiled = compile(doc.clone());
     let (prog, _) = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), false));
     // Check before execution: folding a gather onto the short row input
@@ -4105,6 +4121,16 @@ fn a_subscript_constant_along_a_run_is_resolved_once() {
             // Both tb reads span all five a elements in one strided row per cell.
             assert_eq!(FULL_STRIDED_RUNS.get(), 2);
         }
+
+        // As many with the cells innermost, where a row of them is read at a
+        // time; a position past the ends is resolved again for each read.
+        let prog = taped(compiled.build_tape(&HashSet::new())).0;
+        assert!(prog.col_major);
+        let mut scratch = scratch_with(&compiled, prog);
+        let state: Vec<f64> = state.iter().map(|x| x.clamp(1.0, rows as f64)).collect();
+        SUBSCRIPT_RESOLUTIONS.set(0);
+        fast_dy(&compiled, &mut scratch, &state, 0.0, &[]);
+        assert_eq!(SUBSCRIPT_RESOLUTIONS.get(), 3 * cells);
         ab_check(doc(also, ne), -1.0, 6.0);
     }
 }
