@@ -215,14 +215,6 @@ theorem ne_of_alpha {c : Char} (h : isAlphaC c = true) (d : Char) (hd : isAlphaC
     c ≠ d := by
   rintro rfl; rw [h] at hd; exact Bool.noConfusion hd
 
-theorem isSpace_of_alpha {c : Char} (h : isAlphaC c = true) : isSpace c = false := by
-  unfold isSpace
-  have h1 := ne_of_alpha h ' ' (by decide)
-  have h2 := ne_of_alpha h '\t' (by decide)
-  have h3 := ne_of_alpha h '\n' (by decide)
-  have h4 := ne_of_alpha h '\r' (by decide)
-  simp [h1, h2, h3, h4]
-
 theorem span_append (p : Char → Bool) (a rest : List Char) (ha : ∀ x ∈ a, p x = true)
     (hr : ∀ c r, rest = c :: r → p c = false) : (a ++ rest).span p = (a, rest) := by
   rw [List.span_eq_takeWhile_dropWhile]
@@ -241,23 +233,56 @@ theorem span_append (p : Char → Bool) (a rest : List Char) (ha : ∀ x ∈ a, 
 character. -/
 def RunEnds (rest : List Char) : Prop := ∀ c r, rest = c :: r → isIdent c = false
 
-theorem lexAux_run (a rest : List Char) (ha : IdentRun a) (hr : RunEnds rest) (k : ℕ) :
-    lexAux (k + 1) (a ++ rest) = (Tok.sym (String.ofList a) :: ·) <$> lexAux k rest := by
+/-- Any maximal run of identifier characters that is not a number: at least one
+of its characters is no digit. It may start with a digit or `_`. -/
+def SymbolRun (a : List Char) : Prop :=
+  (∀ x ∈ a, isIdent x = true) ∧ ∃ x ∈ a, isDigitC x = false
+
+theorem symbolRun_of_identRun {a : List Char} (ha : IdentRun a) : SymbolRun a := by
   obtain ⟨c, t, rfl, hc, ht⟩ := ha
-  have hspan : (c :: (t ++ rest)).span isIdent = (c :: t, rest) := by
-    have := span_append isIdent (c :: t) rest
-      (by intro x hx; simp at hx; rcases hx with rfl | hx; exact isIdent_of_alpha hc; exact ht x hx)
-      hr
-    simpa using this
-  have hall : (c :: t).all isDigitC = false := by simp [not_digit_of_alpha hc]
-  rw [List.cons_append, lexAux.eq_def]
-  dsimp only
-  rw [ite_eq_right (by simp [isSpace_of_alpha hc]), ite_eq_right (ne_of_alpha hc '*' (by decide)),
-    ite_eq_right (ne_of_alpha hc '/' (by decide)), ite_eq_right (ne_of_alpha hc '^' (by decide)),
-    ite_eq_right (ne_of_alpha hc '(' (by decide)), ite_eq_right (ne_of_alpha hc ')' (by decide)),
-    ite_eq_right (ne_of_alpha hc '-' (by decide)), ite_eq_right (ne_of_alpha hc '%' (by decide)),
-    ite_eq_left (isIdent_of_alpha hc)]
-  simp only [hspan, hall, Bool.false_eq_true, ite_false]
+  refine ⟨?_, c, by simp, not_digit_of_alpha hc⟩
+  intro x hx
+  simp at hx
+  rcases hx with rfl | hx
+  · exact isIdent_of_alpha hc
+  · exact ht x hx
+
+theorem ident_ne {c : Char} (h : isIdent c = true) (d : Char) (hd : isIdent d = false) :
+    c ≠ d := by
+  rintro rfl; rw [h] at hd; exact Bool.noConfusion hd
+
+theorem isSpace_of_ident {c : Char} (h : isIdent c = true) : isSpace c = false := by
+  unfold isSpace
+  simp [ident_ne h ' ' (by decide), ident_ne h '\t' (by decide),
+    ident_ne h '\n' (by decide), ident_ne h '\r' (by decide)]
+
+/-- MAXIMAL MUNCH BY CHARACTER CLASS (ruling Q-25): wherever a symbol run stands,
+the lexer reads the whole of it as one token and goes on after it. It never
+splits a run into a table key and a remainder, so `s1`, `kgm`, `cm3` and `1s`
+are each one symbol. -/
+theorem lexAux_symbolRun : ∀ (a rest : List Char), SymbolRun a → RunEnds rest → ∀ k : ℕ,
+    lexAux (k + 1) (a ++ rest) = (Tok.sym (String.ofList a) :: ·) <$> lexAux k rest := by
+  rintro a rest ⟨ha, x, hx, hd⟩ hr k
+  cases a with
+  | nil => simp at hx
+  | cons c t =>
+    have hc := ha c (by simp)
+    have hspan : (c :: (t ++ rest)).span isIdent = (c :: t, rest) := by
+      simpa using span_append isIdent (c :: t) rest ha hr
+    have hall : (c :: t).all isDigitC = false := by
+      rw [List.all_eq_false]; exact ⟨x, hx, by simp [hd]⟩
+    rw [List.cons_append, lexAux.eq_def]
+    dsimp only
+    rw [ite_eq_right (by simp [isSpace_of_ident hc]), ite_eq_right (ident_ne hc '*' (by decide)),
+      ite_eq_right (ident_ne hc '/' (by decide)), ite_eq_right (ident_ne hc '^' (by decide)),
+      ite_eq_right (ident_ne hc '(' (by decide)), ite_eq_right (ident_ne hc ')' (by decide)),
+      ite_eq_right (ident_ne hc '-' (by decide)), ite_eq_right (ident_ne hc '%' (by decide)),
+      ite_eq_left hc]
+    simp only [hspan, hall, Bool.false_eq_true, ite_false]
+
+theorem lexAux_run (a rest : List Char) (ha : IdentRun a) (hr : RunEnds rest) (k : ℕ) :
+    lexAux (k + 1) (a ++ rest) = (Tok.sym (String.ofList a) :: ·) <$> lexAux k rest :=
+  lexAux_symbolRun a rest (symbolRun_of_identRun ha) hr k
 
 theorem lexAux_nil (k : ℕ) : lexAux (k + 1) [] = .ok [] := by simp [lexAux]
 
@@ -290,38 +315,44 @@ theorem normalizeAux_ascii : ∀ (n : ℕ) (cs : List Char), (∀ x ∈ cs, x.to
 theorem normalize_ascii (cs : List Char) (h : ∀ x ∈ cs, x.toNat < 128) : normalize cs = cs :=
   normalizeAux_ascii _ cs h
 
-theorem identRun_ascii {a : List Char} (ha : IdentRun a) : ∀ x ∈ a, x.toNat < 128 := by
-  obtain ⟨c, t, rfl, hc, ht⟩ := ha
-  intro x hx
-  simp at hx
-  rcases hx with rfl | hx
-  · exact ascii_of_ident (isIdent_of_alpha hc)
-  · exact ascii_of_ident (ht x hx)
+theorem symbolRun_ascii {a : List Char} (ha : SymbolRun a) : ∀ x ∈ a, x.toNat < 128 :=
+  fun x hx => ascii_of_ident (ha.1 x hx)
 
-theorem identRun_ne_nil {a : List Char} (ha : IdentRun a) : a ≠ [] := by
-  obtain ⟨c, t, rfl, -, -⟩ := ha; simp
+theorem identRun_ascii {a : List Char} (ha : IdentRun a) : ∀ x ∈ a, x.toNat < 128 :=
+  symbolRun_ascii (symbolRun_of_identRun ha)
 
-theorem lex_run (a : List Char) (ha : IdentRun a) : lex a = .ok [.sym (String.ofList a)] := by
-  have := lexAux_run a [] ha (by intro c r h; cases h) a.length
+theorem symbolRun_ne_nil {a : List Char} (ha : SymbolRun a) : a ≠ [] := by
+  obtain ⟨-, x, hx, -⟩ := ha
+  rintro rfl; simp at hx
+
+theorem lex_run (a : List Char) (ha : SymbolRun a) : lex a = .ok [.sym (String.ofList a)] := by
+  have := lexAux_symbolRun a [] ha (by intro c r h; cases h) a.length
   simp only [List.append_nil] at this
-  obtain ⟨c, t, rfl, -, -⟩ := ha
   rw [lex, this]
-  simp only [List.length_cons, lexAux_nil]; rfl
+  obtain ⟨n, hn⟩ := Nat.exists_eq_succ_of_ne_zero
+    (List.length_pos_iff.mpr (symbolRun_ne_nil ha)).ne'
+  rw [hn, lexAux_nil]; rfl
 
 /-- The table is FLAT, and there is NO SI-prefix mechanism: a run of identifier
 characters resolves iff it is a §4.8.1 key exactly as spelled. So `mm` resolves
 because it is a key, and `kmolec`, `nppb`, `Tm`, `cm3` do not, because they are
-not — nothing composes a prefix with a symbol, or splits a run. -/
-theorem resolve_ident_run :
-    ∀ a : List Char, IdentRun a → ((∃ u, resolveChars a = .ok u) ↔ String.ofList a ∈ keys) := by
+not — nothing composes a prefix with a symbol, or splits a run. A run that starts
+with a digit is the same: `1s` is one symbol and no key (ruling Q-25). -/
+theorem resolve_symbol_run :
+    ∀ a : List Char, SymbolRun a → ((∃ u, resolveChars a = .ok u) ↔ String.ofList a ∈ keys) := by
   intro a ha
   have hp : parse [.sym (String.ofList a)] = .ok (.sym (String.ofList a)) := by
     simpa [opToks, foldOps] using parse_fold (String.ofList a) []
   unfold resolveChars
-  rw [ite_eq_right (identRun_ne_nil ha), normalize_ascii a (identRun_ascii ha), lex_run a ha]
+  rw [ite_eq_right (symbolRun_ne_nil ha), normalize_ascii a (symbolRun_ascii ha), lex_run a ha]
   simp only [bind, Except.bind, hp, UExpr.eval]
   rw [← lookup_isSome_iff]
   cases lookup (String.ofList a) <;> simp
+
+/-- The same for a run that starts with a letter. -/
+theorem resolve_ident_run :
+    ∀ a : List Char, IdentRun a → ((∃ u, resolveChars a = .ok u) ↔ String.ofList a ∈ keys) :=
+  fun a ha => resolve_symbol_run a (symbolRun_of_identRun ha)
 
 /-- The same, for strings. -/
 theorem resolves_ident_run :
