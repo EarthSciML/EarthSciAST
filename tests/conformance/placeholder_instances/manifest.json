@@ -2270,6 +2270,60 @@
         "Adv.twice"
       ],
       "merged_variable_renames": {}
+    },
+    {
+      "id": "intermediate_named_like_the_state",
+      "path": "fixtures/intermediate_named_like_the_state.esm",
+      "note": "The bare-name fallback added the definition of `Loss.q` to the tendency of `Box.q`, with no error: dq/dt was 2 q - k q instead of -2 k q.",
+      "state_variables": [
+        "Box.q"
+      ],
+      "observed_variables": [
+        "Loss.Box.q.q"
+      ],
+      "warning": null,
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Box.q"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              0,
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Loss.k"
+                    ]
+                  },
+                  "Loss.Box.q.q"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Loss.Box.q.q",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Box.q"
+            ]
+          }
+        }
+      ],
+      "merged_variable_renames": {
+        "Loss.q": "Loss.Box.q.q"
+      }
     }
   ],
   "refusals": [
