@@ -337,11 +337,11 @@ end
 
     # ---- A fill that reads its own buffer through an inlined observed ----
     # g[i] = u[i] + s with s = g[3]: g's fill reads g's buffer through the
-    # scalar observed s. `validate()` calls this an observed cycle, and so does
-    # the inlining build; a `Model` built without validating must not reach
-    # the level's kernel section, whose alias scope asserts no store to g
-    # aliases a load.
-    @testset "a self-read through an inlined observed is an observed cycle" begin
+    # scalar observed s. `validate()` calls this an observed cycle. The build
+    # refuses it too, before the level's kernel section, whose alias scope
+    # asserts no store to g aliases a load: that is the fixture
+    # `array_observed_cycle_through_scalar` of tests/conformance/build_refusals.
+    @testset "validate() calls a self-read through an observed a cycle" begin
         vars3 = Dict(
             "u" => ESM_AOM.ModelVariable(ESM_AOM.UnknownVariable; shape = ["x"]),
             "g" => ESM_AOM.ModelVariable(ESM_AOM.UnknownVariable; shape = ["x"]),
@@ -353,19 +353,6 @@ end
             ESM_AOM.Equation(_agg(_Didx("u", _v("i"))), _agg(_idx("g", _v("i")))),
         ]
         m3 = ESM_AOM.Model(vars3, eqs3)
-        for compiler in (:native, :interpreter)
-            err = try
-                _aom_build(
-                    m3; compiler = compiler, index_sets = isets,
-                    initial_conditions = ics
-                )
-                nothing
-            catch e
-                e
-            end
-            @test err isa ESM_AOM.TreeWalkError
-            @test err isa ESM_AOM.TreeWalkError && err.code == "E_TREEWALK_OBSERVED_CYCLE"
-        end
         file = ESM_AOM.EsmFile(
             "1.0.0", ESM_AOM.Metadata("selfread");
             models = Dict("M" => m3), index_sets = isets

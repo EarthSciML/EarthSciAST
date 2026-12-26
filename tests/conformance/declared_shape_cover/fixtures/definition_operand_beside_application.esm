@@ -1,0 +1,992 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "DefinitionOperandBesideApplication",
+    "description": "A definition with operands placed by position: an operand beside or inside an elementwise application of a definition is read at the cell (esm-spec §4.3.4 rule 2).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "DefinitionOperandBesideApplication": {
+      "operators": {
+        "one": {
+          "params": [],
+          "body": {
+            "op": "const",
+            "args": [],
+            "value": [
+              [
+                7
+              ]
+            ]
+          }
+        },
+        "profile": {
+          "params": [],
+          "body": {
+            "op": "const",
+            "args": [],
+            "value": [
+              10,
+              20,
+              30,
+              40
+            ]
+          }
+        },
+        "interval": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "i"
+              ]
+            }
+          }
+        },
+        "scaled": {
+          "params": [
+            "factor"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "factor",
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  10,
+                  20,
+                  30,
+                  40
+                ]
+              }
+            ]
+          }
+        },
+        "sum": {
+          "params": [],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  [
+                    1,
+                    2,
+                    3
+                  ]
+                ]
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "profile",
+                "bindings": {}
+              }
+            ]
+          }
+        },
+        "twice": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        },
+        "scaled_plus": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "scaled",
+                "bindings": {
+                  "factor": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "profile",
+                "bindings": {}
+              }
+            ]
+          }
+        },
+        "with_interval": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "x",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    4
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "with_named": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  "x",
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "i",
+                      "k"
+                    ],
+                    "ranges": {
+                      "i": {
+                        "from": "lat"
+                      },
+                      "k": {
+                        "from": "lev"
+                      }
+                    },
+                    "expr": "i"
+                  }
+                ]
+              },
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  10,
+                  20,
+                  30,
+                  40
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_one": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_column": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_literal": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_defined": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_in_body": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_in_nested_body": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_interval": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_with_named": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "k"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              },
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "h_one",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "twice",
+                "bindings": {
+                  "x": "w"
+                }
+              },
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  [
+                    7
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "h_column",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "twice",
+                "bindings": {
+                  "x": "w"
+                }
+              },
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  10,
+                  20,
+                  30,
+                  40
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "h_literal",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "twice",
+                "bindings": {
+                  "x": "w"
+                }
+              },
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  [
+                    1,
+                    2,
+                    3
+                  ],
+                  [
+                    1,
+                    2,
+                    3
+                  ],
+                  [
+                    1,
+                    2,
+                    3
+                  ],
+                  [
+                    1,
+                    2,
+                    3
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "h_defined",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "twice",
+                "bindings": {
+                  "x": "w"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "profile",
+                "bindings": {}
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "h_in_body",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "scaled",
+            "bindings": {
+              "factor": "w"
+            }
+          }
+        },
+        {
+          "lhs": "h_in_nested_body",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "scaled_plus",
+            "bindings": {
+              "x": "w"
+            }
+          }
+        },
+        {
+          "lhs": "h_interval",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "with_interval",
+            "bindings": {
+              "x": "w"
+            }
+          }
+        },
+        {
+          "lhs": "h_with_named",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "with_named",
+            "bindings": {
+              "x": "w"
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "h_one[1,1]",
+              "time": 0.0,
+              "expected": 29.0
+            },
+            {
+              "variable": "h_one[1,2]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "h_one[1,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "h_one[2,1]",
+              "time": 0.0,
+              "expected": 49.0
+            },
+            {
+              "variable": "h_one[2,2]",
+              "time": 0.0,
+              "expected": 51.0
+            },
+            {
+              "variable": "h_one[2,3]",
+              "time": 0.0,
+              "expected": 53.0
+            },
+            {
+              "variable": "h_one[3,1]",
+              "time": 0.0,
+              "expected": 69.0
+            },
+            {
+              "variable": "h_one[3,2]",
+              "time": 0.0,
+              "expected": 71.0
+            },
+            {
+              "variable": "h_one[3,3]",
+              "time": 0.0,
+              "expected": 73.0
+            },
+            {
+              "variable": "h_one[4,1]",
+              "time": 0.0,
+              "expected": 89.0
+            },
+            {
+              "variable": "h_one[4,2]",
+              "time": 0.0,
+              "expected": 91.0
+            },
+            {
+              "variable": "h_one[4,3]",
+              "time": 0.0,
+              "expected": 93.0
+            },
+            {
+              "variable": "h_column[1,1]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "h_column[1,2]",
+              "time": 0.0,
+              "expected": 34.0
+            },
+            {
+              "variable": "h_column[1,3]",
+              "time": 0.0,
+              "expected": 36.0
+            },
+            {
+              "variable": "h_column[2,1]",
+              "time": 0.0,
+              "expected": 62.0
+            },
+            {
+              "variable": "h_column[2,2]",
+              "time": 0.0,
+              "expected": 64.0
+            },
+            {
+              "variable": "h_column[2,3]",
+              "time": 0.0,
+              "expected": 66.0
+            },
+            {
+              "variable": "h_column[3,1]",
+              "time": 0.0,
+              "expected": 92.0
+            },
+            {
+              "variable": "h_column[3,2]",
+              "time": 0.0,
+              "expected": 94.0
+            },
+            {
+              "variable": "h_column[3,3]",
+              "time": 0.0,
+              "expected": 96.0
+            },
+            {
+              "variable": "h_column[4,1]",
+              "time": 0.0,
+              "expected": 122.0
+            },
+            {
+              "variable": "h_column[4,2]",
+              "time": 0.0,
+              "expected": 124.0
+            },
+            {
+              "variable": "h_column[4,3]",
+              "time": 0.0,
+              "expected": 126.0
+            },
+            {
+              "variable": "h_literal[1,1]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "h_literal[1,2]",
+              "time": 0.0,
+              "expected": 26.0
+            },
+            {
+              "variable": "h_literal[1,3]",
+              "time": 0.0,
+              "expected": 29.0
+            },
+            {
+              "variable": "h_literal[2,1]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "h_literal[2,2]",
+              "time": 0.0,
+              "expected": 46.0
+            },
+            {
+              "variable": "h_literal[2,3]",
+              "time": 0.0,
+              "expected": 49.0
+            },
+            {
+              "variable": "h_literal[3,1]",
+              "time": 0.0,
+              "expected": 63.0
+            },
+            {
+              "variable": "h_literal[3,2]",
+              "time": 0.0,
+              "expected": 66.0
+            },
+            {
+              "variable": "h_literal[3,3]",
+              "time": 0.0,
+              "expected": 69.0
+            },
+            {
+              "variable": "h_literal[4,1]",
+              "time": 0.0,
+              "expected": 83.0
+            },
+            {
+              "variable": "h_literal[4,2]",
+              "time": 0.0,
+              "expected": 86.0
+            },
+            {
+              "variable": "h_literal[4,3]",
+              "time": 0.0,
+              "expected": 89.0
+            },
+            {
+              "variable": "h_defined[1,1]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "h_defined[1,2]",
+              "time": 0.0,
+              "expected": 34.0
+            },
+            {
+              "variable": "h_defined[1,3]",
+              "time": 0.0,
+              "expected": 36.0
+            },
+            {
+              "variable": "h_defined[2,1]",
+              "time": 0.0,
+              "expected": 62.0
+            },
+            {
+              "variable": "h_defined[2,2]",
+              "time": 0.0,
+              "expected": 64.0
+            },
+            {
+              "variable": "h_defined[2,3]",
+              "time": 0.0,
+              "expected": 66.0
+            },
+            {
+              "variable": "h_defined[3,1]",
+              "time": 0.0,
+              "expected": 92.0
+            },
+            {
+              "variable": "h_defined[3,2]",
+              "time": 0.0,
+              "expected": 94.0
+            },
+            {
+              "variable": "h_defined[3,3]",
+              "time": 0.0,
+              "expected": 96.0
+            },
+            {
+              "variable": "h_defined[4,1]",
+              "time": 0.0,
+              "expected": 122.0
+            },
+            {
+              "variable": "h_defined[4,2]",
+              "time": 0.0,
+              "expected": 124.0
+            },
+            {
+              "variable": "h_defined[4,3]",
+              "time": 0.0,
+              "expected": 126.0
+            },
+            {
+              "variable": "h_in_body[1,1]",
+              "time": 0.0,
+              "expected": 110.0
+            },
+            {
+              "variable": "h_in_body[1,2]",
+              "time": 0.0,
+              "expected": 120.0
+            },
+            {
+              "variable": "h_in_body[1,3]",
+              "time": 0.0,
+              "expected": 130.0
+            },
+            {
+              "variable": "h_in_body[2,1]",
+              "time": 0.0,
+              "expected": 420.0
+            },
+            {
+              "variable": "h_in_body[2,2]",
+              "time": 0.0,
+              "expected": 440.0
+            },
+            {
+              "variable": "h_in_body[2,3]",
+              "time": 0.0,
+              "expected": 460.0
+            },
+            {
+              "variable": "h_in_body[3,1]",
+              "time": 0.0,
+              "expected": 930.0
+            },
+            {
+              "variable": "h_in_body[3,2]",
+              "time": 0.0,
+              "expected": 960.0
+            },
+            {
+              "variable": "h_in_body[3,3]",
+              "time": 0.0,
+              "expected": 990.0
+            },
+            {
+              "variable": "h_in_body[4,1]",
+              "time": 0.0,
+              "expected": 1640.0
+            },
+            {
+              "variable": "h_in_body[4,2]",
+              "time": 0.0,
+              "expected": 1680.0
+            },
+            {
+              "variable": "h_in_body[4,3]",
+              "time": 0.0,
+              "expected": 1720.0
+            },
+            {
+              "variable": "h_in_nested_body[1,1]",
+              "time": 0.0,
+              "expected": 120.0
+            },
+            {
+              "variable": "h_in_nested_body[1,2]",
+              "time": 0.0,
+              "expected": 130.0
+            },
+            {
+              "variable": "h_in_nested_body[1,3]",
+              "time": 0.0,
+              "expected": 140.0
+            },
+            {
+              "variable": "h_in_nested_body[2,1]",
+              "time": 0.0,
+              "expected": 440.0
+            },
+            {
+              "variable": "h_in_nested_body[2,2]",
+              "time": 0.0,
+              "expected": 460.0
+            },
+            {
+              "variable": "h_in_nested_body[2,3]",
+              "time": 0.0,
+              "expected": 480.0
+            },
+            {
+              "variable": "h_in_nested_body[3,1]",
+              "time": 0.0,
+              "expected": 960.0
+            },
+            {
+              "variable": "h_in_nested_body[3,2]",
+              "time": 0.0,
+              "expected": 990.0
+            },
+            {
+              "variable": "h_in_nested_body[3,3]",
+              "time": 0.0,
+              "expected": 1020.0
+            },
+            {
+              "variable": "h_in_nested_body[4,1]",
+              "time": 0.0,
+              "expected": 1680.0
+            },
+            {
+              "variable": "h_in_nested_body[4,2]",
+              "time": 0.0,
+              "expected": 1720.0
+            },
+            {
+              "variable": "h_in_nested_body[4,3]",
+              "time": 0.0,
+              "expected": 1760.0
+            },
+            {
+              "variable": "h_interval[1,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "h_interval[1,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "h_interval[1,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "h_interval[2,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "h_interval[2,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "h_interval[2,3]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "h_interval[3,1]",
+              "time": 0.0,
+              "expected": 61.0
+            },
+            {
+              "variable": "h_interval[3,2]",
+              "time": 0.0,
+              "expected": 62.0
+            },
+            {
+              "variable": "h_interval[3,3]",
+              "time": 0.0,
+              "expected": 63.0
+            },
+            {
+              "variable": "h_interval[4,1]",
+              "time": 0.0,
+              "expected": 81.0
+            },
+            {
+              "variable": "h_interval[4,2]",
+              "time": 0.0,
+              "expected": 82.0
+            },
+            {
+              "variable": "h_interval[4,3]",
+              "time": 0.0,
+              "expected": 83.0
+            },
+            {
+              "variable": "h_with_named[1,1]",
+              "time": 0.0,
+              "expected": 120.0
+            },
+            {
+              "variable": "h_with_named[1,2]",
+              "time": 0.0,
+              "expected": 130.0
+            },
+            {
+              "variable": "h_with_named[1,3]",
+              "time": 0.0,
+              "expected": 140.0
+            },
+            {
+              "variable": "h_with_named[2,1]",
+              "time": 0.0,
+              "expected": 460.0
+            },
+            {
+              "variable": "h_with_named[2,2]",
+              "time": 0.0,
+              "expected": 480.0
+            },
+            {
+              "variable": "h_with_named[2,3]",
+              "time": 0.0,
+              "expected": 500.0
+            },
+            {
+              "variable": "h_with_named[3,1]",
+              "time": 0.0,
+              "expected": 1020.0
+            },
+            {
+              "variable": "h_with_named[3,2]",
+              "time": 0.0,
+              "expected": 1050.0
+            },
+            {
+              "variable": "h_with_named[3,3]",
+              "time": 0.0,
+              "expected": 1080.0
+            },
+            {
+              "variable": "h_with_named[4,1]",
+              "time": 0.0,
+              "expected": 1800.0
+            },
+            {
+              "variable": "h_with_named[4,2]",
+              "time": 0.0,
+              "expected": 1840.0
+            },
+            {
+              "variable": "h_with_named[4,3]",
+              "time": 0.0,
+              "expected": 1880.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

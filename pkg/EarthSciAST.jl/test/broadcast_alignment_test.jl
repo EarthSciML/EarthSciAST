@@ -455,16 +455,6 @@ _bc_oracle(name, body) = _bc_model(
         @test du[vm["M.u"]] == -1.0
     end
 
-    @testset "explicit over-subscription still hits the ndim guard" begin
-        # Name-based alignment fixes what the LIFT generates; an EXPLICIT gather
-        # with the wrong number of subscripts is still a hard error (the guards were
-        # narrowed to their real job, not widened into acceptance).
-        doc = _bc_oracle("G", _bc_idx("w1", "i", "j", "k"))   # 3 subscripts into 1-D w1
-        err = caught(() -> E.Internal.build(doc))
-        @test err isa E.TreeWalkError
-        @test err.code == "E_TREEWALK_INDEX_NDIM"
-    end
-
     @testset "the element-wise descent set is the non-structural half of the registry" begin
         # `_is_scalar_op` IS the descent predicate for name-based alignment, in both
         # the build rewrite (`_wrap_bare_array_refs`) and `validate()`

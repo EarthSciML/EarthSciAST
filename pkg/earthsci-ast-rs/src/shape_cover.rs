@@ -490,7 +490,16 @@ pub(crate) struct ForeignSet {
 /// * One with as many output indices as the target has axes gets a fresh index
 ///   over the target's axis for each singleton `1`, along which it repeats
 ///   (§4.3.1).
-pub(crate) fn place_in_frame(rhs: &Expr, axes: &[String]) -> Result<Option<Expr>, ForeignSet> {
+/// * An operand of an elementwise operator that names no axes repeats along an
+///   axis it has one element on and along the trailing ones it leaves out
+///   (§4.3.4 rule 2). One whose extents do not fit those `set_size` knows is
+///   left for the check to refuse.
+pub(crate) fn place_in_frame(
+    rhs: &Expr,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    literals: Literals,
+) -> Result<Option<Expr>, ForeignSet> {
     let Expr::Operator(node) = rhs else {
         return Ok(None);
     };
@@ -502,7 +511,11 @@ pub(crate) fn place_in_frame(rhs: &Expr, axes: &[String]) -> Result<Option<Expr>
     }
     let mut args: Option<Vec<Expr>> = None;
     for (k, arg) in node.args.iter().enumerate() {
-        if let Some(placed) = place_in_frame(arg, axes)? {
+        let placed = match repeated_operand(arg, axes, set_size, literals) {
+            Some(repeated) => Some(repeated),
+            None => place_in_frame(arg, axes, set_size, literals)?,
+        };
+        if let Some(placed) = placed {
             args.get_or_insert_with(|| node.args.clone())[k] = placed;
         }
     }
@@ -512,6 +525,359 @@ pub(crate) fn place_in_frame(rhs: &Expr, axes: &[String]) -> Result<Option<Expr>
     let mut out = ExpressionNode::clone(node);
     out.args = args;
     Ok(Some(Expr::operator(out)))
+}
+
+/// How the position a right-hand side stands in evaluates a literal array of
+/// the full extents that is an operand of an elementwise operator.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Literals {
+    /// As it stands: a definition, which may be build-time data because of it,
+    /// and an explicit initial condition, evaluated once as one array.
+    AsWritten,
+    /// Only through an `index`: a derivative, or an equation of the
+    /// initialization system.
+    ThroughIndex,
+}
+
+/// `operand`, an operand of an elementwise operator that names no axes, as an
+/// aggregation over `axes` that reads it by position and repeats it along each
+/// axis it has one element on or leaves out (esm-spec §4.3.4 rule 2). `None`
+/// for an operand of the full extents, except a literal array where `literals`
+/// says so.
+fn repeated_operand(
+    operand: &Expr,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    literals: Literals,
+) -> Option<Expr> {
+    let Expr::Operator(node) = operand else {
+        return None;
+    };
+    let extents = unnamed_extents(node, axes, set_size)?;
+    let fits = |(n, axis): (&Option<i64>, &String)| {
+        n.is_none_or(|n| n == 1 || set_size(axis).is_none_or(|m| m == n))
+    };
+    if extents.len() > axes.len() || !extents.iter().zip(axes).all(fits) {
+        return None;
+    }
+    let through_index = node.op == "const" && matches!(literals, Literals::ThroughIndex);
+    let full = extents.len() == axes.len() && !extents.contains(&Some(1));
+    (through_index || !full).then(|| repeated(operand, &extents, axes))
+}
+
+/// The extents of an array that names no axes and is computed by `node` itself:
+/// a literal, a `reshape` or `makearray` result, or an aggregation placed by
+/// position ([`interval_extents`]). `None` for anything else.
+pub(crate) fn unnamed_extents(
+    node: &ExpressionNode,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<Vec<Option<i64>>> {
+    if crate::faq::is_faq_op(&node.op) {
+        return interval_extents(node, axes, set_size);
+    }
+    if node.op == "reshape" {
+        let shape = node.shape.as_ref().filter(|s| !s.is_empty())?;
+        return Some(shape.iter().copied().map(Some).collect());
+    }
+    Some(assembled_extents(node)?.into_iter().map(Some).collect())
+}
+
+/// `array`, of the extents `extents`, read by position at `at`, the positions
+/// along the leading axes: at element 1 on an axis it has one element on, and
+/// without a subscript for a trailing axis it leaves out (esm-spec §4.3.4 rule
+/// 2).
+pub(crate) fn read_by_position(array: &Expr, extents: &[Option<i64>], at: &[String]) -> Expr {
+    let mut args = vec![array.clone()];
+    args.extend(extents.iter().zip(at).map(|(n, sym)| match n {
+        Some(1) => Expr::Integer(1),
+        _ => Expr::Variable(sym.clone()),
+    }));
+    Expr::operator(ExpressionNode {
+        op: "index".into(),
+        args,
+        ..Default::default()
+    })
+}
+
+/// `array`, of the extents `extents`, as an aggregation over `axes` that reads
+/// it by position ([`read_by_position`]).
+fn repeated(array: &Expr, extents: &[Option<i64>], axes: &[String]) -> Expr {
+    let syms: Vec<String> = (axes.iter().enumerate())
+        .map(|(d, axis)| format!("_{}_{axis}", d + 1))
+        .collect();
+    let read = read_by_position(array, extents, &syms);
+    let sets = axes.iter().map(|axis| RangeSpec::IndexSetRef {
+        from: axis.clone(),
+        of: None,
+    });
+    Expr::operator(ExpressionNode {
+        op: "faq".into(),
+        ranges: Some(syms.iter().cloned().zip(sets).collect()),
+        output_idx: Some(syms),
+        expr: Some(Box::new(read)),
+        ..Default::default()
+    })
+}
+
+/// `rhs`, a right-hand side over `axes`, with each reference on its value path
+/// that computes an array without named axes read by position and repeated, as
+/// [`place_in_frame`] does with such an operand written in place. `None` when
+/// it holds no such reference. One with the extents of `axes` stays as it is,
+/// unless `literals` asks for a literal to be read through `index` and the
+/// definition holds one. The definition computes its array whole, its own
+/// operands aligned by position (§4.3.4 rule 2). `scalar` says whether a
+/// variable is one. Extents that do not fit are refused by [`mismatch`].
+pub(crate) fn place_unnamed_references(
+    rhs: &Expr,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    scalar: &dyn Fn(&str) -> bool,
+    literals: Literals,
+    operators: &Instances,
+) -> Option<Expr> {
+    if !crate::operator_refs::has_reference(rhs) {
+        return None;
+    }
+    let unnamed = Unnamed {
+        axes,
+        set_size,
+        scalar,
+        operators,
+        read: RefCell::default(),
+    };
+    fn place(e: &Expr, unnamed: &Unnamed<'_>, literals: Literals) -> Option<Expr> {
+        let Expr::Operator(node) = e else { return None };
+        if reference(e).is_some() {
+            let extents = unnamed.extents(e, &BTreeMap::new())?;
+            let axes = unnamed.axes;
+            let full = extents.len() == axes.len() && !extents.contains(&Some(1));
+            let through_index = matches!(literals, Literals::ThroughIndex)
+                && has_array_literal(e, unnamed.operators);
+            let placed =
+                !extents.is_empty() && extents.len() <= axes.len() && (!full || through_index);
+            return placed.then(|| repeated(e, &extents, axes));
+        }
+        if !crate::op_registry::is_elementwise_node(node) {
+            return None;
+        }
+        let mut args: Option<Vec<Expr>> = None;
+        for (k, arg) in node.args.iter().enumerate() {
+            if let Some(placed) = place(arg, unnamed, literals) {
+                args.get_or_insert_with(|| node.args.clone())[k] = placed;
+            }
+        }
+        let mut out = ExpressionNode::clone(node);
+        out.args = args?;
+        Some(Expr::operator(out))
+    }
+    place(rhs, &unnamed, literals)
+}
+
+/// Whether an array literal is on the value path of `e`, in place or in a
+/// definition it references. Each definition is read once.
+pub(crate) fn has_array_literal(e: &Expr, operators: &Instances) -> bool {
+    fn find(e: &Expr, operators: &Instances, seen: &mut HashMap<usize, Arc<CallInstance>>) -> bool {
+        let Expr::Operator(node) = e else {
+            return false;
+        };
+        if let Some(of) = reference(e) {
+            let Ok(instance) = operators.instance(&of) else {
+                return false;
+            };
+            let first = seen
+                .insert(Arc::as_ptr(&instance) as usize, Arc::clone(&instance))
+                .is_none();
+            return first && find(&instance.body, operators, seen);
+        }
+        if node.op == "const" {
+            return assembled_extents(node).is_some();
+        }
+        crate::op_registry::is_elementwise_node(node)
+            && node.args.iter().any(|a| find(a, operators, seen))
+    }
+    find(e, operators, &mut HashMap::new())
+}
+
+/// The extents of an array without named axes, as [`interval_extents`] gives
+/// them; none for a scalar.
+type Extents = Vec<Option<i64>>;
+
+/// The extents of what a definition computes.
+struct Unnamed<'a> {
+    axes: &'a [String],
+    set_size: &'a dyn Fn(&str) -> Option<i64>,
+    scalar: &'a dyn Fn(&str) -> bool,
+    operators: &'a Instances,
+    /// The bodies already read, by instance and the extents of its parameters
+    /// (see [`Read`]).
+    read: RefCell<HashMap<(usize, Params), InstanceExtents>>,
+}
+
+type Params = BTreeMap<String, Option<Extents>>;
+
+/// The instance is held so that its address, the key, is not reused.
+type InstanceExtents = (Arc<CallInstance>, Option<Extents>);
+
+impl Unnamed<'_> {
+    /// The extents of `e`, `None` for an array with named axes and for one
+    /// whose extents are not known here.
+    fn extents(&self, e: &Expr, params: &Params) -> Option<Extents> {
+        let node = match e {
+            Expr::Operator(node) => node,
+            Expr::Variable(name) => {
+                return match params.get(name) {
+                    Some(bound) => bound.clone(),
+                    None => (self.scalar)(name).then(Vec::new),
+                };
+            }
+            _ => return Some(Vec::new()),
+        };
+        if let Some(of) = reference(e) {
+            let instance = self.operators.instance(&of).ok()?;
+            let bind = |(p, value): (&String, &Expr)| (p.clone(), self.extents(value, params));
+            let inner: Params = of.bindings.iter().map(bind).collect();
+            let key = (Arc::as_ptr(&instance) as usize, inner);
+            if let Some((_, known)) = self.read.borrow().get(&key) {
+                return known.clone();
+            }
+            let extents = self.extents(&instance.body, &key.1);
+            self.read
+                .borrow_mut()
+                .insert(key, (instance, extents.clone()));
+            return extents;
+        }
+        if crate::faq::is_faq_op(&node.op) {
+            return match &node.output_idx {
+                Some(outputs) if !outputs.is_empty() => {
+                    interval_extents(node, self.axes, self.set_size)
+                }
+                _ => Some(Vec::new()),
+            };
+        }
+        if let Some(extents) = assembled_extents(node) {
+            return Some(extents.into_iter().map(Some).collect());
+        }
+        if matches!(node.op.as_str(), "index" | "const") {
+            return Some(Vec::new());
+        }
+        if !crate::op_registry::is_elementwise_node(node) {
+            return None;
+        }
+        let args: Vec<Extents> = (node.args.iter())
+            .map(|arg| self.extents(arg, params))
+            .collect::<Option<_>>()?;
+        // The arms of a conditional have one shape: see [`arms_of_one_shape`].
+        Some(common_extents(args))
+    }
+}
+
+/// The extents operands aligned by position have together: a missing trailing
+/// axis and an axis of extent 1 repeat (esm-spec §4.3.4 rule 2).
+fn common_extents(operands: impl IntoIterator<Item = Extents>) -> Extents {
+    let mut out = Extents::new();
+    for extents in operands {
+        for (d, n) in extents.into_iter().enumerate() {
+            match out.get(d) {
+                None => out.push(n),
+                Some(Some(1)) => out[d] = n,
+                Some(_) => {}
+            }
+        }
+    }
+    out
+}
+
+/// `body`, what a definition or an initial condition computes, with the arms of each `ifelse` on its
+/// value path given one shape, `None` when they have one already. A conditional
+/// over a scalar condition is evaluated as the arm it chooses, whose shape would
+/// otherwise depend on the condition; its operands align by position like any
+/// other operator's (esm-spec §4.3.4 rule 2). An arm that is short of the common
+/// extents is multiplied by ones over them, which changes no value. A parameter
+/// counts as a scalar here: one bound to an array over index sets keeps its own
+/// extents under that product.
+pub(crate) fn arms_of_one_shape(body: &Expr, operators: &Instances) -> Option<Expr> {
+    fn even(e: &Expr, unnamed: &Unnamed<'_>) -> Option<Expr> {
+        let Expr::Operator(node) = e else { return None };
+        if reference(e).is_some() || !crate::op_registry::is_elementwise_node(node) {
+            return None;
+        }
+        let mut args: Option<Vec<Expr>> = None;
+        for (k, arg) in node.args.iter().enumerate() {
+            if let Some(arm) = even(arg, unnamed) {
+                args.get_or_insert_with(|| node.args.clone())[k] = arm;
+            }
+        }
+        if node.op == "ifelse" && node.args.len() == 3 {
+            let of = |arm: &Expr| unnamed.extents(arm, &BTreeMap::new());
+            if let (Some(a), Some(b)) = (of(&node.args[1]), of(&node.args[2]))
+                && a != b
+                && let common = common_extents([a.clone(), b.clone()])
+                && let Some(known) = common.iter().copied().collect::<Option<Vec<i64>>>()
+            {
+                let args = args.get_or_insert_with(|| node.args.clone());
+                for (k, extents) in [(1, a), (2, b)] {
+                    if extents != common {
+                        args[k] = Expr::operator(ExpressionNode {
+                            op: "*".into(),
+                            args: vec![args[k].clone(), ones(&known)],
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+        let mut out = ExpressionNode::clone(node);
+        out.args = args?;
+        Some(Expr::operator(out))
+    }
+    let unnamed = Unnamed {
+        axes: &[],
+        set_size: &|_| None,
+        scalar: &|_| true,
+        operators,
+        read: RefCell::default(),
+    };
+    even(body, &unnamed)
+}
+
+/// An array of ones of the extents `extents`.
+fn ones(extents: &[i64]) -> Expr {
+    let syms: Vec<String> = (1..=extents.len()).map(|d| format!("_{d}")).collect();
+    let ranges = (syms.iter().cloned())
+        .zip(extents.iter().map(|n| RangeSpec::Interval([1, *n])))
+        .collect();
+    Expr::operator(ExpressionNode {
+        op: "faq".into(),
+        ranges: Some(ranges),
+        output_idx: Some(syms),
+        expr: Some(Box::new(Expr::Integer(1))),
+        ..Default::default()
+    })
+}
+
+/// The extents of an aggregation placed by position because an output index
+/// ranges over an inline interval (esm-spec §4.3.4), `None` for any other. An
+/// axis over the index set of `axes` at its position has the extent `None`:
+/// that of the target, known or not.
+fn interval_extents(
+    node: &ExpressionNode,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<Vec<Option<i64>>> {
+    let outputs = node.output_idx.as_ref()?;
+    let ranges = node.ranges.as_ref()?;
+    let inline = |s: &String| ranges.get(s).is_some_and(|r| r.count().is_some());
+    if !outputs.iter().any(inline) {
+        return None;
+    }
+    let extent = |(d, s): (usize, &String)| match ranges.get(s) {
+        None if s == "1" => Some(Some(1)),
+        Some(RangeSpec::IndexSetRef { from, of: None }) if axes.get(d) == Some(from) => Some(None),
+        Some(RangeSpec::IndexSetRef { from, of: None }) => set_size(from).map(Some),
+        range => range?.count().map(Some),
+    };
+    outputs.iter().enumerate().map(extent).collect()
 }
 
 fn aggregation_in_frame(

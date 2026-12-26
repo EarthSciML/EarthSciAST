@@ -165,7 +165,8 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
       let body ← parse (← j.getObjVal? "expr")
       let filter ← (j.getObjVal? "filter").toOption.mapM parse
       if (j.getObjVal? "join").isOk then
-        let some resolve := resolveJoin | throw "faq node field join is outside the modelled slice"
+        let some resolve := resolveJoin
+          | throw "unsupported_construct: faq node field join is outside the modelled slice"
         let gates ← resolve j
         if !gates.isEmpty then
           return .faqJoin out red ranges gates (filter.getD (.node "true" [])) body args
@@ -175,6 +176,31 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
     else
       return .node op args
   | _ => throw s!"not an Expression: {j.compress}"
+
+/-- The libraries a component imports (`operator_imports`, or its old name
+`expression_template_imports`, §9.6.12): each file's document, and the names
+`only` admits for direct use (none when every name is). An import that renames
+or rebinds is refused. -/
+def importedLibraries (dir : System.FilePath) (component : Json) :
+    ExceptT String IO (List (Json × Option (List String))) := do
+  let imports := ((component.getObjVal? "operator_imports").toOption.getD
+    (component.getObjValD "expression_template_imports")).getArr?.toOption.getD #[]
+  imports.toList.mapM fun entry => do
+    for (field, _) in (← liftExcept entry.getObj?).toArray do
+      unless field == "ref" || field == "only" do
+        throw s!"unsupported_construct: import field {field}"
+    let ref ← liftExcept (entry.getObjValAs? String "ref")
+    let library ← liftExcept (Json.parse (← IO.FS.readFile (← libPath dir ref)))
+    let only ← liftExcept ((entry.getObjVal? "only").toOption.mapM fun names => do
+      (← names.getArr?).toList.mapM (·.getStr?))
+    return (library, only)
+
+/-- A library's or component's definitions (`operators`, or the old name
+`expression_templates`, §9.6.12). -/
+def definitionEntries (owner : Json) : Except String (List (String × Json)) := do
+  let blocks ← ["operators", "expression_templates"].filterMapM fun field =>
+    (owner.getObjVal? field).toOption.mapM (·.getObj?)
+  return blocks.flatMap (·.toArray.toList)
 
 def templateOf (j : Json) : Except String Template := do
   let params ← (← j.getObjVal? "params").getArr?
@@ -466,17 +492,8 @@ def main (args : List String) : IO UInt32 := do
       -- every template of an imported library: the scope its bodies' references
       -- resolve in (§9.7.3), whatever `only` admits for direct use
       let mut scope : List (String × Template) := []
-      -- `operator_imports`, or its old name `expression_template_imports` (§9.6.12)
-      let imports := ((m.getObjVal? "operator_imports").toOption.getD
-        (m.getObjValD "expression_template_imports")).getArr?.toOption.getD #[]
-      for imp in imports do
-        let ref ← liftExcept (imp.getObjValAs? String "ref")
-        let lib ← liftExcept (Json.parse (← IO.FS.readFile (← libPath dir ref)))
-        -- `operators`, or its old name `expression_templates` (§9.6.12)
-        let tsj := (lib.getObjVal? "operators").toOption.getD (lib.getObjValD "expression_templates")
-        let ts ← liftExcept tsj.getObj?
-        let only := (imp.getObjValD "only").getArr?.toOption.map (·.toList.filterMap (·.getStr?.toOption))
-        for (name, tj) in ts.toArray.toList do
+      for (lib, only) in ← importedLibraries dir m do
+        for (name, tj) in ← liftExcept (definitionEntries lib) do
           let t ← liftExcept (templateOf tj)
           scope := (name, t) :: scope
           if only.all (·.contains name) then

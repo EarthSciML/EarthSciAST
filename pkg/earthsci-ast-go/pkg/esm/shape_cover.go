@@ -122,17 +122,55 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 			continue
 		}
 		sym, _ := raw.(string)
-		rawRange := node.Ranges[sym]
-		r, known := faqRange(rawRange, extents)
-		// A stepped output has positions 1..n. An initial condition
-		// instead addresses the cells named by the range.
-		if bounds, ok := rawRange.([]any); known && ok && len(bounds) == 3 && (!cells || r.hi < r.lo) {
-			r.hi = (r.hi-r.lo)/r.step + 1
-			r.lo = 1
-		}
-		spans = append(spans, axisSpan{lo: r.lo, hi: r.hi, known: known})
+		span, known := outputSpan(node.Ranges[sym], extents, cells)
+		spans = append(spans, axisSpan{lo: span[0], hi: span[1], known: known})
 	}
 	return spans, true
+}
+
+// outputSpan is the positions an output axis over raw covers. `[start, stop]`
+// and `[start, 1, stop]` cover the indices they name, as written; any other
+// step is a steppedSpan; and an index set of known extent covers `1..extent`.
+func outputSpan(raw any, extents map[string]int64, cells bool) (span [2]int64, ok bool) {
+	list, isList := raw.([]any)
+	if !isList {
+		r, known := faqRange(raw, extents)
+		return [2]int64{r.lo, r.hi}, known
+	}
+	if len(list) != 2 && len(list) != 3 {
+		return span, false
+	}
+	var ints [3]int64
+	for i, x := range list {
+		if ints[i], ok = integerLiteral(x); !ok {
+			return span, false
+		}
+	}
+	if len(list) == 2 {
+		return [2]int64{ints[0], ints[1]}, true
+	}
+	if ints[1] == 1 {
+		return [2]int64{ints[0], ints[2]}, true
+	}
+	return steppedSpan(ints[0], ints[1], ints[2], cells)
+}
+
+// steppedSpan is the positions an output axis over `[start, step, stop]`
+// covers: one element per value, numbered `1..n` (esm-spec §4.3.1). With cells,
+// the whole right-hand side of an initial condition, it sets the cells its
+// values name.
+func steppedSpan(start, step, stop int64, cells bool) (span [2]int64, ok bool) {
+	if step == 0 {
+		return span, false
+	}
+	var n int64
+	if start == stop || (stop > start) == (step > 0) {
+		n = (stop-start)/step + 1
+	}
+	if last := start + (n-1)*step; cells && n > 0 {
+		return [2]int64{min(start, last), max(start, last)}, true
+	}
+	return [2]int64{1, n}, true
 }
 
 // literalExtents returns the extents of a literal array's nested lists; ok is
@@ -212,11 +250,9 @@ func cellsSet(value Expression, axes []string, extents map[string]int64) Express
 
 // indexSetExtents gives the extent of each index set that has one.
 func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
-	extents := make(map[string]int64, len(flat.IndexSets))
+	extents := intervalSizes(flat.indexSetsByName())
 	for _, s := range flat.IndexSets {
-		if s.Set.Kind == "interval" && s.Set.Size != nil {
-			extents[s.Name] = int64(*s.Set.Size)
-		} else if s.Set.Kind == "categorical" {
+		if s.Set.Kind == "categorical" {
 			extents[s.Name] = int64(len(s.Set.Members))
 		}
 	}

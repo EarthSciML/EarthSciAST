@@ -1,0 +1,55 @@
+{
+  "fixture": "nonfinite_actual",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 1,
+      "variable": "pos",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 2,
+      "variable": "pos",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 3,
+      "variable": "pos",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 4,
+      "variable": "pos",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 5,
+      "variable": "neg",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 6,
+      "variable": "nanv",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 7,
+      "variable": "fin",
+      "actual": 1e+200
+    },
+    {
+      "test_id": "nonfinite_actual",
+      "assertion_idx": 8,
+      "variable": "fin",
+      "actual": 1e+200
+    }
+  ]
+}
