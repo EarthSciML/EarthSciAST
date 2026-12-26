@@ -3841,7 +3841,8 @@ fn ab_fused_box_past_u16_splits_into_groups() {
             "equations": [d_eq("u", n, json!({"op": "+", "args": terms}))]
         }}
     });
-    let prog = ab_check(doc, -1.0, 1.0);
+    // Every term depends only on the seeded state, never on time.
+    let prog = ab_check_at_times(doc, -1.0, 1.0, &[0.37]);
     assert!(
         prog.fused.len() > 1,
         "the box must be split across groups, got {}",

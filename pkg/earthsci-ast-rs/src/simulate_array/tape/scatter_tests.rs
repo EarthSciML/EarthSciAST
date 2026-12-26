@@ -1,7 +1,7 @@
 //! The one-pass equality scatter (`lower/scatter.rs`): which lowering each
 //! shape takes, bit-identical to the interpreter in both executors.
 
-use super::test_support::{ab_check, opcount};
+use super::test_support::{ab_check, ab_check_at_times, opcount};
 use serde_json::{Value, json};
 
 fn fixture(rel: &str) -> Value {
@@ -35,11 +35,12 @@ fn scatter_doc(n: i64, filter: Value, body: Value) -> Value {
 /// contracted box.
 #[test]
 fn a_unit_shift_scatter_lowers_without_a_tuple_list_or_a_box() {
-    let prog = ab_check(
-        fixture("tests/conformance/scaling/fixtures/band_transpose/band_transpose_N1000.esm"),
-        -2.0,
-        2.0,
-    );
+    let mut doc =
+        fixture("tests/conformance/scaling/fixtures/band_transpose/band_transpose_N1000.esm");
+    // The oracle scans all input/output pairs. Keep both boundaries and
+    // interior cells for the time-independent shifts on a small grid.
+    doc["index_sets"]["x"]["size"] = json!(17);
+    let prog = ab_check_at_times(doc, -2.0, 2.0, &[0.37]);
     assert_eq!(opcount(&prog, "SegReduce"), 0);
     assert_eq!(opcount(&prog, "Reduce"), 0);
     assert_eq!(opcount(&prog, "Select"), 0);

@@ -785,7 +785,8 @@ fn mesh_rank_template_doc(nx: usize, ny: usize) -> Value {
 fn counted_bracket_rank_of_set_over_a_derived_set() {
     // A 5 × 8 mesh has 133 distinct edges, enough to exercise the runtime
     // bisection, and the stride-seven permutation still reorders its faces.
-    let prog = oracle_ab(mesh_rank_template_doc(5, 8)).0;
+    // The ranks and state reads are independent of time.
+    let prog = oracle_ab_at_times(mesh_rank_template_doc(5, 8), &[0.37]).0;
     assert_eq!(counts(&prog), vec![(CountRel::Ge, true)]);
 }
 
