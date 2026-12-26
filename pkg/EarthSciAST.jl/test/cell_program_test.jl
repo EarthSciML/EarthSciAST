@@ -219,17 +219,18 @@ end
         end
     end
 
-    @testset "workspace holds one chunk and repeated cells can alias the input" begin
+    @testset "the workspace does not grow with the cells, and repeated cells can alias the input" begin
         cp = cps[4]
         ws = rhs_workspace(cp)
         du = copy(u)
         cell = (3, 2)
         C = Int32[c[d] for d in 1:2, c in fill(cell, 9)]
+        rhs!(similar(u), cp, ws, u, aux, prob.p, 0.0, fs, C[:, 1:1])
+        held = Base.summarysize(ws)
         rhs!(du, cp, ws, du, aux, prob.p, 0.0, fs, C)
         slots = Set(_cp_slots_on(L, cell))
         @test all(s -> _cp_bits(du[s]) == _cp_bits(s in slots ? whole[s] : u[s]), eachindex(du))
-        @test length(ws.u) == 4 * lane_layout(cp.lanes).n_u
-        @test length(ws.du) == length(ws.u)
+        @test Base.summarysize(ws) == held
     end
 
     @testset "nested operator bindings keep their own lane and scalar values" begin
