@@ -464,13 +464,36 @@
       "theorem": "Esm.Units.scaling_factor_message"
     },
     {
+      "id": "P-units-symbol-run-one-token",
+      "clauses": [
+        "spec.4.8.2.percent-symbol-token"
+      ],
+      "statement": "A symbol is a maximal run delimited by character class: wherever a run of identifier characters (letters, digits, `_`) with at least one non-digit stands before a non-identifier character or the end, the lexer reads the whole run as one symbol token and goes on after it. So `s1`, `kgm`, `cm3` and `1s` are each one token, never a table key and a remainder.",
+      "lean_statement": "∀ (a rest : List Char), Esm.Units.SymbolRun a → Esm.Units.RunEnds rest → ∀ k : ℕ, Esm.Units.lexAux (k + 1) (a ++ rest) = (Esm.Units.Tok.sym (String.ofList a) :: ·) <$> Esm.Units.lexAux k rest",
+      "status": "proven",
+      "theorem": "Esm.Units.lexAux_symbolRun"
+    },
+    {
+      "id": "P-units-symbol-run-resolves-iff-key",
+      "clauses": [
+        "spec.4.8.2.percent-symbol-token"
+      ],
+      "statement": "A unit string that is one such run, starting with a digit or not, resolves exactly when the whole run is a table key.",
+      "lean_statement": "∀ a : List Char, Esm.Units.SymbolRun a → ((∃ u, Esm.Units.resolveChars a = .ok u) ↔ String.ofList a ∈ Esm.Units.keys)",
+      "status": "proven",
+      "theorem": "Esm.Units.resolve_symbol_run"
+    }
+  ],
+  "superseded_properties": [
+    {
       "id": "P-units-grammar-run-lexing",
       "clauses": [
         "spec.4.8.2.percent-symbol-token"
       ],
       "statement": "A symbol is a maximal run delimited by character class, so a digit run joined to a symbol (s1, kgm, cm3) is one token; the alternative reading (longest table-key prefix, so s1 = s·1 and kgm = kg·m) is pending.",
-      "status": "question",
-      "question": "Q-25"
+      "previous_status": "question",
+      "superseded_by": ["P-units-symbol-run-one-token", "P-units-symbol-run-resolves-iff-key"],
+      "reason": "Q-25 was ruled on 2026-10-26 for the character-class reading, so nothing is pending; the replacements state that reading for every run and are proven."
     }
   ]
 }
