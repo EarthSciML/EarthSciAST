@@ -601,6 +601,7 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 		return nil, err
 	}
 	esmFile.takeTemplateOrigins()
+	esmFile.rememberTransforms()
 	// Keyed by the live sites as loaded, after every load-time rewrite of them.
 	esmFile.loweredUnitEqs = indexLoweredUnitSites(&esmFile, loweredUnits)
 

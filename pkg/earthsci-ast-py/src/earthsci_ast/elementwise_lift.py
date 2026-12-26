@@ -11,7 +11,8 @@ needs one value. §9.6.11 gives the application its elementwise meaning: it is
 evaluated once per element of the array argument.
 
 This binding expands every template reference at load and marks the root of
-each expansion with its template's name (``ExprNode.template_origin``). The
+each expansion with its template's name (``ExprNode.template_origin``, or an
+``AppliedName`` where the expansion is a bare name). The
 rule applies to those marked applications only: an equation ``x = rhs`` whose
 right-hand side holds, in elementwise position, an application whose expansion
 reads an array in a value position (an operand of an elementwise operator, the
@@ -35,7 +36,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Iterable
 
-from .esm_types import Expr, ExprNode
+from .esm_types import AppliedName, Expr, ExprNode
 from .expr_walk import fresh_loops
 from .flatten import (
     Contribution,
@@ -102,8 +103,8 @@ def _visit(
 ) -> None:
     """Visit every value position of ``expr`` (esm-spec §9.6.11). Outside a
     template application those are the operands of elementwise operators, the
-    positions the per-cell reading commutes with. Inside one (a node carrying
-    ``template_origin``, and everything below it) they are also the body and
+    positions the per-cell reading commutes with. Inside one (an ``AppliedName``,
+    or a node carrying ``template_origin`` and everything below it) they are also the body and
     filter of a reduction ``faq`` and the subscripts of an ``index``, where the
     template reads its scalar-role parameters. ``depth`` is 0 outside, 1 inside,
     and 2 below such a reduction or subscript, where only one value fits.
@@ -122,7 +123,7 @@ def _visit(
     would be exponential in the template depth."""
     if isinstance(expr, str):
         if expr not in bound:
-            on_read(expr, depth > 0)
+            on_read(expr, depth > 0 or isinstance(expr, AppliedName))
         return
     if not isinstance(expr, ExprNode):
         return
@@ -252,6 +253,8 @@ class _Cell:
         loops its index sets name. A subtree an expansion shares is rewritten
         once, and shared by the rewrite too."""
         if isinstance(expr, str):
+            if isinstance(expr, AppliedName):
+                self._check_dead_shapes(expr)
             shape = self.shapes.get(expr)
             if expr in bound or not shape:
                 return expr
@@ -263,17 +266,19 @@ class _Cell:
             self.memo[key] = self._read_node(expr, bound, inside)
         return self.memo[key]
 
-    def _read_node(self, expr: ExprNode, bound: frozenset[str], inside: bool) -> Expr:
-        inside = inside or expr.template_origin is not None
-        # An unread parameter's binding, which the expansion dropped, is read at
-        # the cell like every scalar-role binding, so its index sets must be among
-        # the result's (esm-spec §9.6.11).
-        for name, shape in expr.template_dead_shapes or ():
+    def _check_dead_shapes(self, root: ExprNode | AppliedName) -> None:
+        """An unread parameter's binding, which the expansion ``root`` dropped, is
+        read at the cell like every scalar-role binding, so its index sets must be
+        among the result's (esm-spec §9.6.11)."""
+        for name, shape in root.template_dead_shapes or ():
             self._loops_of(
                 shape,
-                f"'{name}', bound to a parameter that '{expr.template_origin}' never reads,",
+                f"'{name}', bound to a parameter that '{root.template_origin}' never reads,",
             )
 
+    def _read_node(self, expr: ExprNode, bound: frozenset[str], inside: bool) -> Expr:
+        inside = inside or expr.template_origin is not None
+        self._check_dead_shapes(expr)
         op = expr.op
         produced = _producer_axes(expr)
         if produced is not None:
@@ -323,6 +328,8 @@ def _lifted_rhs(
 def _holds_application(expr: Expr, seen: set[int]) -> bool:
     """Whether a template application sits in a position :func:`_visit`
     descends through from the root of ``expr``."""
+    if isinstance(expr, AppliedName):
+        return True
     if not isinstance(expr, ExprNode) or id(expr) in seen:
         return False
     seen.add(id(expr))

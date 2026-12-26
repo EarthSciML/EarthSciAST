@@ -383,28 +383,37 @@ function _region_cover_refusal(
         "exactly once (esm-spec §4.9.4)"
 end
 
-# Project an exact strip partition to its only varying axis and chain its
-# intervals by start. Leave gaps and overlaps to the diagnostic sweep.
+# Project an exact strip partition to its only varying axis and chain its ranges
+# by start, one chain per residue class of their common step. Leave gaps and
+# overlaps to the diagnostic sweep.
 function _strips_cover(boxes, space)
     length(boxes) >= 2 || return false
     axis = findfirst(d -> boxes[1][d] != space[d], eachindex(space))
     axis === nothing && return false
+    stride = 0
     ends = Dict{Int, Int}()
     for box in boxes
-        _box_dense(box) || return false
         all(d -> d == axis || box[d] == space[d], eachindex(space)) || return false
         lo, hi = first(box[axis]), last(box[axis])
+        # A single index has no spacing and joins any chain.
+        if lo != hi
+            stride in (0, step(box[axis])) || return false
+            stride = step(box[axis])
+        end
         haskey(ends, lo) && return false
         ends[lo] = hi
     end
-    next, stop = first(space[axis]), last(space[axis])
-    for i in eachindex(boxes)
-        hi = get(ends, next, nothing)
-        hi === nothing && return false
-        hi == stop && return i == length(boxes)
-        next = hi + 1
+    stride = max(stride, 1)
+    start, stop = first(space[axis]), last(space[axis])
+    # A missing start fails at once, so a large step still costs O(boxes).
+    for class in start:min(start + stride - 1, stop)
+        while class <= stop
+            hi = pop!(ends, class, nothing)
+            hi === nothing && return false
+            class = hi + stride
+        end
     end
-    return false
+    return isempty(ends)
 end
 
 _box_dense(box) = all(r -> step(r) == 1, box)
