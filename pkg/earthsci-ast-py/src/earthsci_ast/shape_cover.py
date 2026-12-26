@@ -20,7 +20,7 @@ from typing import Any
 
 from .classification import _args, _op, _slot
 from .esm_types import ExprNode
-from .expr_walk import walk
+from .expr_walk import walk_once
 from .index_alignment import ELEMENTWISE_OPS
 from .index_ranges import makearray_extents
 
@@ -170,10 +170,14 @@ def _arrays(
 ) -> Iterator[tuple[list[Span], bool]]:
     """Each array placed by position on the value path of ``rhs`` (itself, or
     the operands of its elementwise operators), as its spans and whether it is
-    an operand."""
+    an operand. A node object that occurs again is met once."""
     stack = [(rhs, False)]
+    seen: set[int] = set()
     while stack:
         node, operand = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
         op = _op(node)
         if op == "faq":
             cells = target != WHOLE and not operand
@@ -249,7 +253,7 @@ def first_repeated(outputs: list) -> str | None:
 def repeated_output_index(expr: Any) -> tuple[list, str] | None:
     """The first ``output_idx`` in ``expr`` that names a symbol twice, with the
     symbol."""
-    for node in walk(expr):
+    for node in walk_once(expr):
         outputs = _outputs(node) if _op(node) == "faq" else []
         sym = first_repeated(outputs)
         if sym is not None:
@@ -341,23 +345,26 @@ def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
     over the target's axis for each singleton ``1``, along which it repeats
     (§4.3.1). An operand without named axes that leaves out trailing axes of the
     target repeats along them (§4.3.4 rule 2)."""
-    if not isinstance(expr, ExprNode):
-        return expr
-    if expr.op == "faq":
-        return _in_frame(expr, axes, by_name)
-    if expr.op not in ELEMENTWISE_OPS or not expr.args:
-        return expr
-    args = [
-        place_in_frame(
-            _with_trailing_axes(arg, len(axes)) if isinstance(arg, ExprNode) else arg,
-            axes,
-            by_name=by_name,
-        )
-        for arg in expr.args
-    ]
-    if all(new is old for new, old in zip(args, expr.args, strict=True)):
-        return expr
-    return replace(expr, args=args)
+    placed: dict[int, Any] = {}  # by node object, so a shared operand stays shared
+
+    def in_frame(node: ExprNode) -> ExprNode:
+        if node.op == "faq":
+            return _in_frame(node, axes, by_name)
+        if node.op not in ELEMENTWISE_OPS or not node.args:
+            return node
+        args = []
+        for arg in node.args:
+            if isinstance(arg, ExprNode):
+                key = id(arg)
+                if key not in placed:
+                    placed[key] = in_frame(_with_trailing_axes(arg, len(axes)))
+                arg = placed[key]
+            args.append(arg)
+        if all(new is old for new, old in zip(args, node.args, strict=True)):
+            return node
+        return replace(node, args=args)
+
+    return in_frame(expr) if isinstance(expr, ExprNode) else expr
 
 
 def _in_frame(node: ExprNode, axes: list[str], by_name: bool) -> ExprNode:
@@ -376,7 +383,7 @@ def _in_frame(node: ExprNode, axes: list[str], by_name: bool) -> ExprNode:
     else:
         return node
     used: set[str] = set()
-    for n in walk(node):
+    for n in walk_once(node):
         if isinstance(n, str):
             used.add(n)
         else:

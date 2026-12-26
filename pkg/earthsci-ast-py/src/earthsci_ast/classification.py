@@ -714,23 +714,27 @@ def anonymous_extent_mismatch(
     is, or reads through the ops of ``elementwise``, an anonymous array
     (:func:`anonymous_extents`) with more axes, or with an extent that is neither
     the cells' nor 1. ``None`` when it has none."""
-    produced = anonymous_extents(value, index_sets)
-    if produced is not None:
-        if set(produced) <= {1} or (
+    # An expression may hold one object many times; it is asked about once.
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        produced = anonymous_extents(node, index_sets)
+        if produced is None:
+            if _op(node) in elementwise:
+                stack.extend(reversed(_args(node)))
+        elif not set(produced) <= {1} and not (
             len(produced) <= len(extents)
             and all(n in (1, want) for n, want in zip(produced, extents))
         ):
-            return None
-        return (
-            f"array_shape_mismatch: an equation for '{name}' writes cells over extents "
-            f"{list(extents)}, but its right-hand side reads an array of extents {produced} "
-            f"(esm-spec §4.3.4)"
-        )
-    if _op(value) in elementwise:
-        for arg in _args(value):
-            found = anonymous_extent_mismatch(name, extents, arg, index_sets, elementwise)
-            if found is not None:
-                return found
+            return (
+                f"array_shape_mismatch: an equation for '{name}' writes cells over extents "
+                f"{list(extents)}, but its right-hand side reads an array of extents {produced} "
+                f"(esm-spec §4.3.4)"
+            )
     return None
 
 
