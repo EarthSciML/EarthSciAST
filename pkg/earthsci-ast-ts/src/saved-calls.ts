@@ -18,6 +18,7 @@ import {
   materializeComponentBlock,
 } from './lower-expression-templates.js'
 import { isObject, setHidden, setOwn } from './object-utils.js'
+import { isOperandField } from './operator-definitions.js'
 import {
   type Application,
   applicationOf,
@@ -85,7 +86,8 @@ class CallRestorer {
     let changed = false
     const copied = new Set<unknown>()
     for (const [k, v] of Object.entries(value)) {
-      const r = this.restore(v)
+      // No reference may stand in another field: a range bound, a `reshape` extent.
+      const r = value.op === undefined || isOperandField(value, k) ? this.restore(v) : v
       changed ||= r !== v
       setOwn(out, k, r)
     }

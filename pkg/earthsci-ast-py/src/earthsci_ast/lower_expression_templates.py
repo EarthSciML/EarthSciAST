@@ -47,6 +47,7 @@ import contextlib
 import contextvars
 import copy
 import json
+import operator
 import re
 from collections.abc import Collection, Iterable, Iterator
 from typing import Any
@@ -94,9 +95,36 @@ from .serialize import (
 )
 from .template_imports import _collect_apply_names, _compose_template_bodies
 
+#: The fields of an operator node that take expressions, so that a reference may
+#: stand there.
 _EXPR_SLOTS = frozenset(
     wire for _, wire, kind, _ in EXPR_WIRE_SPEC if kind in ("expr", "expr_list")
 )
+#: Its other fields that can hold a reference's expansion. (A `const` holds data.)
+_STRUCTURAL_SLOTS = frozenset(
+    wire for _, wire, kind, _ in EXPR_WIRE_SPEC if kind != "internal" and wire != "value"
+).difference(_EXPR_SLOTS)
+
+
+def _unmarked(value: Any) -> Any:
+    """``value`` without the marks of the expansions in it; ``value`` itself when
+    it has none. A shared object is read once."""
+    known: dict[int, Any] = {}
+
+    def strip(v: Any) -> Any:
+        if not (_is_array(v) or _is_object(v)):
+            return str(v) if isinstance(v, AppliedName) else v
+        if id(v) not in known:
+            if _is_array(v):
+                out: Any = [strip(item) for item in v]
+                same = all(map(operator.is_, out, v))
+            else:
+                out = {k: strip(item) for k, item in v.items() if not k.startswith("__esm_")}
+                same = len(out) == len(v) and all(out[k] is v[k] for k in out)
+            known[id(v)] = v if same else out
+        return known[id(v)]
+
+    return strip(value)
 
 
 def _assert_no_nested_apply(body: Any, template_name: str, path: str) -> None:
@@ -1221,8 +1249,7 @@ def _expand(
         one, that expanded to a literal, by its position."""
         found = {}
         for k, v in holder.items():
-            # Structural fields such as reshape dimensions must stay literal.
-            if isinstance(holder.get("op"), str) and k not in _EXPR_SLOTS:
+            if "op" in holder and k not in _EXPR_SLOTS:
                 continue
             if id(v) in literals:
                 found[pointer_token(k)] = literals[id(v)][1]
@@ -1257,8 +1284,7 @@ def _expand(
                 application = newnode
                 if mark and literals and _is_object(b):
                     bindings = {
-                        k: v if id(v) in literals else newnode["bindings"][k]
-                        for k, v in b.items()
+                        k: v if id(v) in literals else newnode["bindings"][k] for k, v in b.items()
                     }
                     application = {**newnode, "bindings": bindings}
                 body = _expand_apply(application, templates, scope)
@@ -1295,7 +1321,11 @@ def _expand(
         changed = False
         out = {}
         for k, v in node.items():
-            rv = recurse(v)
+            # A mark holds references as they were written.
+            rv = v if k.startswith("__esm_") else recurse(v)
+            if mark and "op" in node and k in _STRUCTURAL_SLOTS:
+                # A range bound, a `reshape` extent: written as it stands.
+                rv = _unmarked(rv)
             if rv is not v:
                 changed = True
             out[k] = rv

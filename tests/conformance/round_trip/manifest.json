@@ -259,6 +259,11 @@
       "load_transforms": [
         { "transform": "subsystem_ref_resolution", "spec": "esm-spec 4.7, 'Resolution timing'", "detail": "the {ref} mounts are inlined with their calls. The definitions a mounted subsystem uses join the mounting component's `operators`." }
       ] },
+    { "id": "conformance/expression_templates/inline_subsystem_imports/own_equations", "path": "conformance/expression_templates/inline_subsystem_imports/own_equations.esm", "tags": ["operators", "saved-calls", "subsystems", "template-imports", "metaparameters", "transforming"],
+      "saves_as": "conformance/round_trip/fixtures/saved_calls/subsystem_imports_saved.esm",
+      "load_transforms": [
+        { "transform": "template_import_consumption", "spec": "esm-spec 9.6.4 rule 5", "detail": "the `operator_imports` of the inline subsystems are consumed, with their metaparameters folded; the definitions used join the component's `operators`." }
+      ] },
     { "id": "conformance/round_trip/saved_calls/rewrites", "path": "conformance/round_trip/fixtures/saved_calls/rewrites.esm", "tags": ["operators", "saved-calls", "template-imports", "transforming"],
       "saves_as": "conformance/round_trip/fixtures/saved_calls/rewrites_saved.esm",
       "load_transforms": [

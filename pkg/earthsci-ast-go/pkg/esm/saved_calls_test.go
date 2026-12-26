@@ -15,8 +15,14 @@ const savedCallsOperators = `{
 	"half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}},
 	"ident": {"defines": "ident", "params": ["a"], "body": "a"},
 	"twice": {"defines": "twice", "params": ["a"], "body": {"op": "+", "args": ["a", "a"]}},
-	"transposed": {"defines": "transposed", "params": ["a"], "body": {"op": "transpose", "args": ["a"], "perm": [1, 0]}}
+	"transposed": {"defines": "transposed", "params": ["a"], "body": {"op": "transpose", "args": ["a"], "perm": [1, 0]}},
+	"sized": {"defines": "sized", "params": ["a"], "body": {"op": "*", "args": [2, ` + sizedCallsBounds + `]}}
 }`
+
+// The parameter a as a range bound and as a reshape extent, where no call may
+// stand.
+const sizedCallsBounds = `{"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, "a"]}, "expr": "i"},
+	{"op": "reshape", "args": ["y"], "shape": ["a"]}`
 
 func savedCall(name, a string) string {
 	return fmt.Sprintf(`{"op": "apply_operator", "args": [], "name": %q, "bindings": {"a": %s}}`, name, a)
@@ -133,4 +139,21 @@ func TestSavedCallsDeepSharedExpansion(t *testing.T) {
 	vm.Transform, _ = build("N.o")
 	file.Coupling[0] = vm
 	requireSaved(t, file, nested)
+}
+
+func TestSavedCallsWhereNoCallMayStand(t *testing.T) {
+	for size, expanded := range map[string]string{
+		savedCall("ident", "3"): "3",
+		savedCall("twice", "3"): `{"op": "+", "args": [3, 3]}`,
+	} {
+		file := loadSavedCalls(t, savedCall("sized", size))
+		for _, root := range []Expression{
+			file.Models["M"].Equations[0].RHS,
+			file.Coupling[0].(VariableMapCoupling).Transform,
+		} {
+			root.(ExprNode).Args[0] = 4.0
+		}
+		bounds := strings.ReplaceAll(sizedCallsBounds, `"a"`, expanded)
+		requireSaved(t, file, `{"op": "*", "args": [4, `+bounds+`]}`)
+	}
 }

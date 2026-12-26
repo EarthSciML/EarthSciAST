@@ -801,7 +801,10 @@ function snapshot<T extends Json>(value: T): T {
   return out as T
 }
 
-/** The applications directly in `node` that are a name or a number in its expansion `out`. */
+/**
+ * The applications directly in `node` that are a name or a number in its
+ * expansion `out`, where an application may stand.
+ */
 function expandedLiterals(
   node: Record<string, unknown>,
   out: Record<string, unknown>,
@@ -816,7 +819,9 @@ function expandedLiterals(
       found.push({ path, application: { call: snapshot(from), registry } })
     }
   }
-  for (const k of Object.keys(node)) visit(node[k], out[k], [k])
+  for (const k of Object.keys(node)) {
+    if (node.op === undefined || isOperandField(node, k)) visit(node[k], out[k], [k])
+  }
   return found
 }
 

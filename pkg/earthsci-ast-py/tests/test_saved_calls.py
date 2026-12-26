@@ -31,6 +31,16 @@ OPERATORS = {
     "half": {"defines": "half", "params": ["a"], "body": _product(0.5, "a")},
     "ident": {"defines": "ident", "params": ["a"], "body": "a"},
     "twice": {"defines": "twice", "params": ["a"], "body": _sum("a", "a")},
+    # `a` as a range bound and as a `reshape` extent, where no call may stand.
+    "sized": {
+        "defines": "sized",
+        "params": ["a"],
+        "body": _product(
+            2,
+            {"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, "a"]}, "expr": "i"},
+            {"op": "reshape", "args": ["k"], "shape": ["a"]},
+        ),
+    },
 }
 
 
@@ -111,18 +121,12 @@ def test_deeply_shared_calls_are_saved_without_walking_their_expansion():
     assert _saved(_load(nested)) == (nested, _scoped(nested), OPERATORS)
 
 
-def test_edited_reshape_keeps_literal_dimension(monkeypatch):
-    monkeypatch.setitem(
-        OPERATORS,
-        "resize",
-        {
-            "defines": "resize",
-            "params": ["a", "n"],
-            "body": {"op": "reshape", "args": ["a"], "shape": ["n"]},
-        },
-    )
-    call = _call("resize", "k")
-    call["bindings"]["n"] = _call("ident", 3)
-    file = _load(call)
-    file.models["M"].equations[0].rhs.args[0] = "y"
-    assert _saved(file)[0] == {"op": "reshape", "args": ["y"], "shape": [3]}
+@pytest.mark.parametrize(
+    ("size", "expanded"), [(_call("ident", 3), 3), (_call("twice", 3), _sum(3, 3))]
+)
+def test_no_call_is_written_where_the_format_takes_none(size, expanded):
+    file = _load(_call("sized", size))
+    file.models["M"].equations[0].rhs.args[0] = 4
+    _, faq, reshape = OPERATORS["sized"]["body"]["args"]
+    want = _product(4, {**faq, "ranges": {"i": [1, expanded]}}, {**reshape, "shape": [expanded]})
+    assert _saved(file)[0] == want

@@ -18,6 +18,19 @@ const call = (name: string, a: unknown) => ({
 const operators = {
   half: { defines: 'half', params: ['a'], body: { op: '*', args: [0.5, 'a'] } },
   ident: { defines: 'ident', params: ['a'], body: 'a' },
+  // `a` as a range bound and as a `reshape` extent, where no call may stand.
+  sized: {
+    defines: 'sized',
+    params: ['a'],
+    body: {
+      op: '*',
+      args: [
+        2,
+        { op: 'faq', args: [], output_idx: [], ranges: { i: [1, 'a'] }, expr: 'i' },
+        { op: 'reshape', args: ['k'], shape: ['a'] },
+      ],
+    },
+  },
   twice: { defines: 'twice', params: ['a'], body: { op: '+', args: ['a', 'a'] } },
 }
 const sum = (...args: unknown[]) => ({ op: '+', args })
@@ -101,6 +114,18 @@ describe('saving an edited document', () => {
       transform: product(0.5, 'N.o'),
       operators: { ...operators, half },
     })
+  })
+
+  it.each([
+    [call('ident', 3), 3],
+    [call('twice', 3), sum(3, 3)],
+  ])('writes no call where the format takes none', (size, expanded) => {
+    const file = documentWith(call('sized', size))
+    ;(equation(file).rhs as ExpressionNode).args![0] = 4
+    const [, faq, reshape] = operators.sized.body.args as ExpressionNode[]
+    expect(saved(file).rhs).toEqual(
+      product(4, { ...faq, ranges: { i: [1, expanded] } }, { ...reshape, shape: [expanded] }),
+    )
   })
 
   it('saves deeply shared calls without walking their expansion', () => {

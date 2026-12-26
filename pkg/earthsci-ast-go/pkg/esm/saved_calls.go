@@ -38,9 +38,8 @@ func callText(node map[string]any) string {
 }
 
 // leafCallsOf is the leafCalls of `holder`, whose references are all expanded.
-// The holder of a leaf is the operator node around it, across the lists and
-// plain objects between them (`ranges`), or outside any operator node the
-// object it is a member of.
+// The holder of a leaf is the operator node with it in a field that takes
+// expressions, or outside any operator node the object it is a member of.
 func (e *expander) leafCallsOf(holder map[string]any) leafCalls {
 	if e.shapeEnv == nil || (e.inOperator > 0 && !isOperatorMap(holder)) {
 		return nil
@@ -59,17 +58,36 @@ func (e *expander) leafCallsOf(holder map[string]any) leafCalls {
 					out = leafCalls{}
 				}
 				out[at] = hit.leafCall
-			} else if isOperatorMap(holder) && !isOperatorMap(x) {
-				for k, item := range x {
-					visit(at+"/"+escapeJSONPointerSegment(k), item)
-				}
 			}
 		}
 	}
 	for k, v := range holder {
-		visit(escapeJSONPointerSegment(k), v)
+		if !isOperatorMap(holder) || slices.Contains(liftExpressionFields, k) {
+			visit(escapeJSONPointerSegment(k), v)
+		}
 	}
 	return out
+}
+
+// withoutMarks is a copy of the marked tree v without marks.
+func withoutMarks(v any) any {
+	switch x := v.(type) {
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = withoutMarks(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			if k != templateOriginKey && k != leafCallsKey {
+				out[k] = withoutMarks(item)
+			}
+		}
+		return out
+	}
+	return v
 }
 
 // expansionHolder is a typed value with load provenance of its own: the origin
@@ -251,6 +269,11 @@ func (r *callRestorer) restore(node any, raw, shared bool) any {
 		delete(x, templateOriginKey)
 		delete(x, leafCallsKey)
 		for k, item := range x {
+			if isOperatorMap(x) && !slices.Contains(liftExpressionFields, k) {
+				// No call may stand there: a range bound, a `reshape` extent.
+				x[k] = withoutMarks(item)
+				continue
+			}
 			x[k] = r.restore(item, raw || k == "subsystems", shared)
 		}
 		for _, position := range slices.Sorted(maps.Keys(leaves)) {
@@ -383,6 +406,13 @@ func (r *callRestorer) markedImage(v any, raw bool, seen map[uintptr]any) (any, 
 			return canonicalizeForJSON(f)
 		}
 		return canonicalizeForJSON(normalizeJSONNumber(x))
+	case int, int64, float64:
+		// A number a metaparameter or an edit gave is read as one written.
+		text, err := json.Marshal(x)
+		if err != nil {
+			return nil, err
+		}
+		return r.markedImage(json.Number(text), raw, seen)
 	default:
 		return canonicalizeForJSON(v)
 	}
