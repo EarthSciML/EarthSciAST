@@ -27,5 +27,42 @@
     "u0": {},
     "strip": [],
     "error_code": "unsupported_construct"
+  },
+  {
+    "id": "solved_partial_diagonal",
+    "fixture": "fixtures/solved_partial_diagonal.esm",
+    "tspan": [
+      0.0,
+      1.0
+    ],
+    "p": {},
+    "u0": {},
+    "strip": [],
+    "expected": {
+      "M.u[1]": 2,
+      "M.u[2]": 2,
+      "M.v[1,1]": 2,
+      "M.v[1,2]": 2,
+      "M.v[2,1]": 4,
+      "M.v[2,2]": 2
+    }
+  },
+  {
+    "id": "solved_partial_contraction",
+    "fixture": "fixtures/solved_partial_contraction.esm",
+    "tspan": [
+      0.0,
+      1.0
+    ],
+    "p": {},
+    "u0": {},
+    "strip": [],
+    "expected": {
+      "M.u[1]": 4,
+      "M.u[2]": 0.5,
+      "M.v[1]": 2,
+      "M.v[2]": 2,
+      "M.v[3]": 8
+    }
   }
 ]
