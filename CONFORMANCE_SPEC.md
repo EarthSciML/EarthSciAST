@@ -7883,13 +7883,12 @@ follows and names each binding's test file.
    `RhsProgram`, `TileProgram` and `LaneProgram` after warm-up, including calls
    that alternate two forcing sets and two parameter vectors. Julia ≥ 1.12:
    `@allocated rhs!(…)` is zero after warm-up under the same alternation.
-8. **Surface.** `api-surface.json` carries the new names (Julia `forcing_set`,
+8. **Surface.** The API manifest carries the new names (Julia `forcing_set`,
    `default_forcing_set`, `replace_forcing`, `forcing_epoch`, `forcing_slots`,
    `parameter_vector`, `n_states`, `state_layout`, `ForcingSet`, `ForcingSlot`,
    `ParamSlot`, `StateBlock`; Rust `ForcingSet`, `ForcingSlot`, `SlotKind`,
    `ParamSlot`, `StateBlock`, `RhsError`; Python `forcing_set`,
-   `default_forcing_set`), and each binding's surface test checks both
-   directions.
+   `default_forcing_set`).
 
 Beside these, each binding tests what no document pins:
 

@@ -1,0 +1,46 @@
+# Lists the public names a pull request adds, removes or changes in its run
+# summary, and fails when a stable one breaks without a word in MIGRATION.md
+# (API_SPEC.md §9).
+name: API Surface
+
+on:
+  pull_request:
+    paths:
+      - pkg/EarthSciAST.jl/src/EarthSciAST.jl
+      - pkg/earthsci-ast-ts/src/index.ts
+      - pkg/earthsci-ast-py/src/earthsci_ast/__init__.py
+      - pkg/earthsci-ast-rs/src/lib.rs
+      - pkg/earthsci-ast-go/pkg/esm/*.go
+      - scripts/*-api-surface.py
+      - .github/workflows/api-surface.yml
+      - MIGRATION.md
+
+permissions:
+  contents: read
+
+jobs:
+  # Holds a pull request's CI until a reviewer of the `pr-ci` environment
+  # (normally codebot, once it has reviewed the commit) approves the run.
+  # On other events it passes at once. Don't skip it there instead: a skipped job
+  # also skips all jobs after it that don't override `if`, so CI on main and
+  # releases would silently shrink.
+  approve:
+    name: CI approval (API Surface)
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'pr-ci' || '' }}   # only pull requests wait
+      deployment: false
+    steps:
+      - run: echo "CI approved"
+
+  compare:
+    needs: approve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The merge of the pull request into its base, and that base (its first parent).
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - run: python3 scripts/check-api-surface.py --base HEAD^1
