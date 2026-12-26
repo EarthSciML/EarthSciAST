@@ -707,6 +707,7 @@ unsafe fn run_op(op: Op, lo: usize, len: usize) {
                 dst.add(lo),
                 &v,
                 std::slice::from_raw_parts(pos.add(lo), len),
+                1,
             );
         },
         Op::Bin { op, dst, a, b } => {

@@ -1,7 +1,8 @@
 # EarthSciAST API Surface Contract
 
 **Status:** phase 1 of API harmonization — the contract and its enforcement.
-**Companion manifest:** [`api-surface.json`](api-surface.json) (machine-readable).
+**Companion manifest:** `api-surface.json` (machine-readable), written by
+[`scripts/gen-api-surface.py`](scripts/gen-api-surface.py) and not committed (§9).
 **Format spec:** [`esm-spec.md`](esm-spec.md) / [`esm-schema.json`](esm-schema.json).
 
 `esm-schema.json` is language-neutral: it says what an ESM *document* is, once,
@@ -14,8 +15,8 @@ and neither could fail a test.
 
 This document is the API's `esm-schema.json`. It names every public operation
 **once**, in canonical `snake_case`, and gives a mechanical rule for deriving
-each binding's spelling from that one name. `api-surface.json` carries the same
-content for machines, and five surface tests hold every binding to it.
+each binding's spelling from that one name. The manifest lists what each binding
+exports under those names, and CI reports every change to it (§9).
 
 ---
 
@@ -38,11 +39,9 @@ two bindings must agree on to be talking about the same thing. It is also why
 `system_kind` appears twice below: TypeScript's `systemKind` function and its
 `SystemKind` type are genuinely two symbols.
 
-`api-surface.json` is **bootstrapped from what the bindings export today**, not
-from where this document wants them to end up. Every assertion in it is true of
-the current tree, so the surface tests are green on `main`. Everything this
-document wants changed is in §8, *Planned reconciliations*, which nothing
-asserts. A red suite on `main` would be worse than an incomplete manifest.
+The manifest is **generated from what the bindings export today**, not from where
+this document wants them to end up. Everything this document wants changed is in
+§8, *Planned reconciliations*, which nothing asserts.
 
 ---
 
@@ -111,7 +110,7 @@ Every exported symbol belongs to exactly one tier.
 
 ### stable API
 
-Harmonized across bindings, surface-tested, **breaks only at a major version**.
+Harmonized across bindings, **breaks only at a major version**.
 A `stable` symbol may not be renamed, removed, or have its kind changed in a
 minor release. Adding one is a minor.
 
@@ -120,8 +119,7 @@ Today's rule for membership, applied mechanically by
 bindings is `stable`. Two independent implementations agreeing on a name is the
 best available evidence that the name is load-bearing rather than incidental.
 
-`api-surface.json` carries the current count (`counts.by_tier`), and §6 lists
-every member, grouped by how many bindings export it.
+The API reference lists every member, with the bindings that export it (§6).
 
 ### extension seam
 
@@ -131,7 +129,7 @@ Rust counterpart, a Rust performance knob that has no reason to exist in
 TypeScript. Being in this tier is not a demerit — it is a promise that the
 symbol is *reachable and documented*, and a warning that it is not portable.
 
-Counted in `api-surface.json` (`counts.by_tier`). Known members, called out by
+Known members, called out by
 name:
 
 - **Julia's build/inspection seam** — `BuildInspection` (and the
@@ -206,15 +204,14 @@ name:
   names are this crate's.
 
 Rust's `pub mod` list is pinned at module granularity only: a module's interior
-is an extension seam, and `api-surface.json` records the module list rather than
+is an extension seam, and the manifest records the module list rather than
 each module's members.
 
 ### private
 
-Everything else — and genuinely unreachable. **A symbol absent from
-`api-surface.json` must not be exported.** That is not a convention; it is what
-the five surface tests assert. There is no private section of the manifest,
-because privacy is expressed by absence.
+Everything else — and genuinely unreachable: a private symbol is not exported.
+There is no private section of the manifest, because privacy is expressed by
+absence.
 
 ### Capability profiles
 
@@ -2378,8 +2375,10 @@ keep their global 1-based values.
   evaluation on buffers so filled is bitwise the evaluation with its own column's
   parameters and forcing set. `LaneInputs::values` is a table of fixed shape, the
   lanes by the values of one lane. What is not named is shared by the lanes of a
-  call: the parameters are those the evaluation is given, and a copy from a
-  forcing set in which a shared array that the program reads differs is refused.
+  call: the parameters are those the evaluation is given, and a copy is refused
+  from a forcing set that does not hold the same buffer of a shared array that the
+  program reads, even where the values are equal. A caller makes the columns' sets
+  from one with `ForcingSet::replace`.
   The build is refused where a rule reads a named array along a lane set at a cell
   the gather cannot find (one a state picks, or another cell inside an operator's
   body), where an observed of `t` with no lane form reads one, and for a name that
@@ -2935,386 +2934,19 @@ one; it is recorded here because this corpus is what found it.
 
 ## 6. The full stable surface
 
-Generated from `api-surface.json` by `scripts/gen-api-surface.py`; **do not
-hand-edit between the markers** — the generator rewrites the block, and
-`scripts/extract-api-surface.py --check` fails when it is stale. `–` means the
-binding does not export the symbol; check §3's capability profiles before
-reading that as a gap.
-
-<!-- BEGIN GENERATED: stable-surface -->
-
-#### Exported by all five format bindings
-
-| Canonical | Kind | Julia | TS | Python | Rust | Go |
-|---|---|---|---|---|---|---|
-| `add_coupling` | function | `add_coupling` | `addCoupling` | `add_coupling` / `add_coupling_to_file` | `add_coupling` | `AddCoupling` |
-| `add_equation` | function | `add_equation` | `addEquation` | `add_equation` / `add_equation_to_model` | `add_equation` | `AddEquation` |
-| `add_reaction` | function | `add_reaction` | `addReaction` | `add_reaction` / `add_reaction_to_system` | `add_reaction` | `AddReaction` |
-| `add_species` | function | `add_species` | `addSpecies` | `add_species` / `add_species_to_system` | `add_species` | `AddSpecies` |
-| `add_variable` | function | `add_variable` | `addVariable` | `add_variable` / `add_variable_to_model` | `add_variable` | `AddVariable` |
-| `algebraic_unknowns` | function | `algebraic_unknowns` | `algebraicUnknowns` | `algebraic_unknowns` | `algebraic_unknowns` | `AlgebraicUnknowns` |
-| `brownian_parameters` | function | `brownian_parameters` | `brownianParameters` | `brownian_parameters` | `brownian_parameters` | `BrownianParameters` |
-| `build_reference_graph` | function | `build_reference_graph` | `buildReferenceGraph` | `build_reference_graph` | `build_reference_graph` / `build_reference_graph_with_index_sets` | `BuildReferenceGraph` |
-| `can_migrate` | function | `can_migrate` | `canMigrate` | `can_migrate` | `can_migrate` | `CanMigrate` |
-| `canonicalize_document` | function | `canonicalize_document` | `canonicalizeDocument` | `canonicalize_document` | `canonicalize_document` | `CanonicalizeDocument` |
-| `component_node` | type | `ComponentNode` | `ComponentNode` | `ComponentNode` | `ComponentNode` | `ComponentNode` |
-| `constant_parameters` | function | `constant_parameters` | `constantParameters` | `constant_parameters` | `constant_parameters` | `ConstantParameters` |
-| `contribution` | type | `Contribution` | `Contribution` | `Contribution` | `Contribution` | `Contribution` |
-| `coupling_edge` | type | `CouplingEdge` | `CouplingEdge` | `CouplingEdge` | `CouplingEdge` | `CouplingEdge` |
-| `declared_system_kind` | function | `declared_system_kind` | `declaredSystemKind` | `declared_system_kind` | `declared_system_kind` | `DeclaredSystemKind` |
-| `dependency_edge` | type | `DependencyEdge` | `DependencyEdge` | `DependencyEdge` | `DependencyEdge` | `DependencyEdge` |
-| `deprecated_records_per_sample_sites` | function | `deprecated_records_per_sample_sites` | `deprecatedRecordsPerSampleSites` | `deprecated_records_per_sample_sites` | `deprecated_records_per_sample_sites` | `DeprecatedRecordsPerSampleSites` |
-| `derive_odes` | function | `derive_odes` | `deriveODEs` / `deriveOdes` | `derive_odes` | `derive_odes` | `DeriveODEs` |
-| `discrete_parameters` | function | `discrete_parameters` | `discreteParameters` | `discrete_parameters` | `discrete_parameters` | `DiscreteParameters` |
-| `effective_system_kind` | function | `effective_system_kind` | `effectiveSystemKind` | `effective_system_kind` | `effective_system_kind` | `EffectiveSystemKind` |
-| `enum_lowering_error` | error | `EnumLoweringError` | `EnumLoweringError` | `EnumLoweringError` | `EnumLoweringError` | `EnumLoweringError` |
-| `expression_names` | function | `expression_names` | `expressionNames` | `expression_names` | `expression_names` | `ExpressionNames` |
-| `flatten` | function | `flatten` | `flatten` | `flatten` | `flatten` | `Flatten` |
-| `flatten_metadata` | type | `FlattenMetadata` | `FlattenMetadata` | `FlattenMetadata` | `FlattenMetadata` | `FlattenMetadata` |
-| `flattened_system` | type | `FlattenedSystem` | `FlattenedSystem` | `FlattenedSystem` | `FlattenedSystem` | `FlattenedSystem` |
-| `free_variables` | function | `free_variables` | `freeVariables` | `free_variables` | `free_variables` | `FreeVariables` |
-| `graph` | type | `Graph` | `Graph` | `Graph` | `Graph` | `Graph` |
-| `is_ode_state` | function | `is_ode_state` | `isOdeState` | `is_ode_state` | `is_ode_state` | `IsODEState` |
-| `library_version` | constant | `LIBRARY_VERSION` | `LIBRARY_VERSION` | `LIBRARY_VERSION` | `LIBRARY_VERSION` | `LibraryVersion` |
-| `load_document` | function | `load_document` | `loadDocument` | `load_document` | `load_document` | `LoadDocument` |
-| `load_path` | function | `load_path` | `loadPath` | `load_path` | `load_path` | `LoadPath` |
-| `load_string` | function | `load_string` | `loadString` | `load_string` | `load_string` | `LoadString` |
-| `lower_enums` | function | `lower_enums` / `lower_enums!` | `lowerEnums` | `lower_enums` | `lower_enums` | `LowerEnums` |
-| `migrate` | function | `migrate` | `migrate` | `migrate` | `migrate` | `Migrate` |
-| `migration_error` | error | `MigrationError` | `MigrationError` | `MigrationError` | `MigrationError` | `MigrationError` |
-| `observed_unknowns` | function | `observed_unknowns` | `observedUnknowns` | `observed_unknowns` | `observed_unknowns` | `ObservedUnknowns` |
-| `ode_states` | function | `ode_states` | `odeStates` | `ode_states` | `ode_states` | `ODEStates` |
-| `parse_document` | function | `parse_document` | `parseDocument` | `parse_document` | `parse_document` | `ParseDocument` |
-| `parse_markdown` | function | `parse_markdown` | `parseMarkdown` | `parse_markdown` | `parse_markdown` | `ParseMarkdown` |
-| `parse_math` | function | `parse_math` | `parseMath` | `parse_math` | `parse_math` | `ParseMath` |
-| `parse_typst` | function | `parse_typst` | `parseTypst` | `parse_typst` | `parse_typst` | `ParseTypst` |
-| `precision_source` | function | `precision_source` | `precisionSource` | `precision_source` | `precision_source` | `PrecisionSource` |
-| `print_document` | function | `print_document` | `printDocument` | `print_document` | `print_document` | `PrintDocument` |
-| `print_markdown` | function | `print_markdown` | `printMarkdown` | `print_markdown` | `print_markdown` | `PrintMarkdown` |
-| `print_math` | function | `print_math` | `printMath` | `print_math` | `print_math` | `PrintMath` |
-| `print_typst` | function | `print_typst` | `printTypst` | `print_typst` | `print_typst` | `PrintTypst` |
-| `reference_edge` | type | `ReferenceEdge` | `ReferenceEdge` | `ReferenceEdge` | `ReferenceEdge` | `ReferenceEdge` |
-| `reference_graph` | type | `ReferenceGraph` | `ReferenceGraph` | `ReferenceGraph` | `ReferenceGraph` | `ReferenceGraph` |
-| `reference_resolution_error` | error | `ReferenceResolutionError` | `ReferenceResolutionError` | `ReferenceResolutionError` | `ReferenceError` / `ReferenceResolutionError` | `ReferenceResolutionError` |
-| `reference_vertex` | type | `ReferenceVertex` | `ReferenceVertex` | `ReferenceVertex` | `ReferenceVertex` | `ReferenceVertex` |
-| `reject_solver_external_pre_v13` | function | `reject_solver_external_pre_v13` | `rejectSolverExternalPreV13` | `reject_solver_external_pre_v13` | `reject_solver_external_pre_v13` | `RejectSolverExternalPreV13` |
-| `reject_solver_pre_v11` | function | `reject_solver_pre_v11` | `rejectSolverPreV11` | `reject_solver_pre_v11` | `reject_solver_pre_v11` | `RejectSolverPreV11` |
-| `reject_solver_time_span_pre_v13` | function | `reject_solver_time_span_pre_v13` | `rejectSolverTimeSpanPreV13` | `reject_solver_time_span_pre_v13` | `reject_solver_time_span_pre_v13` | `RejectSolverTimeSpanPreV13` |
-| `reject_template_imports_pre_v08` | function | `reject_template_imports_pre_v08` | `rejectTemplateImportsPreV08` | `reject_template_imports_pre_v08` | `reject_template_imports_pre_v08` | `RejectTemplateImportsPreV08` |
-| `remove_coupling` | function | `remove_coupling` | `removeCoupling` | `remove_coupling` / `remove_coupling_from_file` | `remove_coupling` | `RemoveCoupling` |
-| `remove_reaction` | function | `remove_reaction` | `removeReaction` | `remove_reaction` / `remove_reaction_from_system` | `remove_reaction` | `RemoveReaction` |
-| `remove_species` | function | `remove_species` | `removeSpecies` | `remove_species` / `remove_species_from_system` | `remove_species` | `RemoveSpecies` |
-| `remove_variable` | function | `remove_variable` | `removeVariable` | `remove_variable` / `remove_variable_from_model` | `remove_variable` | `RemoveVariable` |
-| `resolve_references` | function | `resolve_references` | `resolveReferences` | `resolve_references` | `resolve_references` | `ResolveReferences` |
-| `resolve_subsystem_refs` | function | `resolve_subsystem_refs!` | `resolveSubsystemRefs` | `resolve_subsystem_refs` | `resolve_subsystem_refs` | `ResolveSubsystemRefs` |
-| `resolve_time_span` | function | `resolve_time_span` | `resolveTimeSpan` | `resolve_time_span` | `resolve_time_span` | `ResolveTimeSpan` |
-| `sampled_parameters` | function | `sampled_parameters` | `sampledParameters` | `sampled_parameters` | `sampled_parameters` | `SampledParameters` |
-| `schema_version` | constant | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SchemaVersion` |
-| `simplify` | function | `simplify` | `simplify` | `simplify` | `simplify` | `Simplify` |
-| `solver_external_location` | function | `solver_external_location` | `solverExternalLocation` | `solver_external_location` | `solver_external_location` | `SolverExternalLocation` |
-| `stoichiometric_matrix` | function | `stoichiometric_matrix` | `stoichiometricMatrix` | `stoichiometric_matrix` | `stoichiometric_matrix` | `StoichiometricMatrix` |
-| `substitute` | function | `substitute` | `substitute` | `substitute` | `substitute` | `Substitute` |
-| `supported_migration_targets` | function | `supported_migration_targets` | `getSupportedMigrationTargets` / `supportedMigrationTargets` | `supported_migration_targets` | `get_supported_migration_targets` / `supported_migration_targets` | `SupportedMigrationTargets` |
-| `system_kind` | function | `system_kind` | `systemKind` | `system_kind` | `system_kind` | `SystemKind` |
-| `term_origin` | type | `TermOrigin` | `TermOrigin` | `TermOrigin` | `TermOrigin` | `TermOrigin` |
-| `to_dot` | function | `to_dot` | `toDot` | `to_dot` | `to_dot` | `ToDOT` |
-| `to_json` | function | `to_json` | `toJson` | `to_json` | `to_json` | `ToJSON` |
-| `to_json_compact` | function | `to_json_compact` | `toJsonCompact` | `to_json_compact` | `to_json_compact` | `ToJSONCompact` |
-| `to_json_graph` | function | `to_json_graph` | `toJsonGraph` | `to_json_graph` | `to_json_graph` | `ToJSONGraph` |
-| `to_mermaid` | function | `to_mermaid` | `toMermaid` | `to_mermaid` | `to_mermaid` | `ToMermaid` |
-| `unit_warning` | type | `UnitWarning` | `UnitWarning` | `UnitWarning` | `UnitWarning` | `UnitWarning` |
-| `validate` | function | `validate` | `validate` | `validate` | `validate` | `Validate` |
-| `validate_text` | function | `validate_text` | `validateText` | `validate_text` | `validate_complete` / `validate_text` | `ValidateText` |
-| `validation_result` | type | `ValidationResult` | `ValidationResult` | `ValidationResult` | `ValidationResult` | `ValidationResult` |
-| `validation_warning` | type | `ValidationWarning` | `ValidationWarning` | `ValidationWarning` | `ValidationWarning` | `ValidationWarning` |
-| `variable_node` | type | `VariableNode` | `VariableNode` | `VariableNode` | `VariableNode` | `VariableNode` |
-| `write_path` | function | `write_path` | `writePath` | `write_path` | `write_path` | `WritePath` |
-
-#### Exported by four of the five
-
-| Canonical | Kind | Julia | TS | Python | Rust | Go |
-|---|---|---|---|---|---|---|
-| `add_continuous_event` | function | `add_continuous_event` | `addContinuousEvent` | `add_continuous_event` / `add_continuous_event_to_model` | – | `AddContinuousEvent` |
-| `add_discrete_event` | function | `add_discrete_event` | `addDiscreteEvent` | `add_discrete_event` / `add_discrete_event_to_model` | – | `AddDiscreteEvent` |
-| `affect_equation` | type | `AffectEquation` | – | `AffectEquation` | `AffectEquation` | `AffectEquation` |
-| `canonical_json` | function | `canonical_json` | `canonicalJson` | – | `canonical_json` | `CanonicalJSON` |
-| `canonicalize` | function | `canonicalize` | `canonicalize` | – | `canonicalize` | `Canonicalize` |
-| `component_graph` | function | `component_graph` | `componentGraph` | `component_graph` | `component_graph` | – |
-| `compose` | function | `compose` | `compose` | – | `compose` | `Compose` |
-| `conflicting_derivative_error` | error | `ConflictingDerivativeError` | `ConflictingDerivativeError` | `ConflictingDerivativeError` | – | `ConflictingDerivativeError` |
-| `contains` | function | – | `contains` | `contains` | `contains` | `Contains` |
-| `continuous_event` | type | `ContinuousEvent` | – | `ContinuousEvent` | `ContinuousEvent` | `ContinuousEvent` |
-| `couple_additive_no_tendency_error` | error | `CoupleAdditiveNoTendencyError` | `CoupleAdditiveNoTendencyError` | `CoupleAdditiveNoTendencyError` | – | `CoupleAdditiveNoTendencyError` |
-| `couple_multiplicative_no_tendency_error` | error | `CoupleMultiplicativeNoTendencyError` | `CoupleMultiplicativeNoTendencyError` | `CoupleMultiplicativeNoTendencyError` | – | `CoupleMultiplicativeNoTendencyError` |
-| `couple_replacement_not_algebraic_error` | error | `CoupleReplacementNotAlgebraicError` | `CoupleReplacementNotAlgebraicError` | `CoupleReplacementNotAlgebraicError` | – | `CoupleReplacementNotAlgebraicError` |
-| `coupling_entry` | type | `CouplingEntry` | – | `CouplingEntry` | `CouplingEntry` | `CouplingEntry` |
-| `data_source` | type | `DataSource` | – | `DataSource` | `DataSource` | `DataSource` |
-| `data_source_binding` | type | `DataSourceBinding` | – | `DataSourceBinding` | `DataSourceBinding` | `DataSourceBinding` |
-| `data_source_determinism` | type | `DataSourceDeterminism` | – | `DataSourceDeterminism` | `DataSourceDeterminism` | `DataSourceDeterminism` |
-| `data_source_location` | type | `DataSourceLocation` | – | `DataSourceLocation` | `DataSourceLocation` | `DataSourceLocation` |
-| `data_source_temporal` | type | `DataSourceTemporal` | – | `DataSourceTemporal` | `DataSourceTemporal` | `DataSourceTemporal` |
-| `dimension_promotion_error` | error | `DimensionPromotionError` | `DimensionPromotionError` | `DimensionPromotionError` | – | `DimensionPromotionError` |
-| `discrete_event` | type | `DiscreteEvent` | – | `DiscreteEvent` | `DiscreteEvent` | `DiscreteEvent` |
-| `discrete_event_trigger` | type | `DiscreteEventTrigger` | – | `DiscreteEventTrigger` | `DiscreteEventTrigger` | `DiscreteEventTrigger` |
-| `distribution` | type | `Distribution` | – | `Distribution` | `Distribution` | `Distribution` |
-| `document_format` | type | – | `DocumentFormat` | `DocumentFormat` | `DocumentFormat` | `DocumentFormat` |
-| `domain` | type | `Domain` | – | `Domain` | `Domain` | `Domain` |
-| `edge_kind` | type | – | `EdgeKind` | `EdgeKind` | `EdgeKind` | `EdgeKind` |
-| `equation` | type | `Equation` | – | `Equation` | `Equation` | `Equation` |
-| `error_codes` | constant | `ERROR_CODES` | `ERROR_CODES` | `ERROR_CODES` | `ERROR_CODES` | – |
-| `esm_file` | type | `EsmFile` | – | `EsmFile` | `EsmFile` | `ESMFile` |
-| `expand_coupling_imports` | function | `expand_coupling_imports` | `expandCouplingImports` | `expand_coupling_imports` | `expand_coupling_imports` | – |
-| `expression_graph` | function | `expression_graph` | `expressionGraph` | `expression_graph` | `expression_graph` | – |
-| `expression_template_error` | error | `ExpressionTemplateError` | `ExpressionTemplateError` | `ExpressionTemplateError` | – | `ExpressionTemplateError` |
-| `extract` | function | `extract` | `extract` | `extract` / `extract_component_from_file` | – | `Extract` |
-| `flatten_error` | error | `FlattenError` | `FlattenError` | `FlattenError` | `FlattenError` | – |
-| `functional_update` | type | `FunctionalUpdate` | – | `FunctionalUpdate` | `FunctionalUpdate` | `FunctionalUpdate` |
-| `loader_field` | type | – | `LoaderField` | `LoaderField` | `LoaderField` | `LoaderField` |
-| `lower_expression_templates` | function | `lower_expression_templates` | `lowerExpressionTemplates` | `lower_expression_templates` | – | `LowerExpressionTemplates` |
-| `metadata` | type | `Metadata` | – | `Metadata` | `Metadata` | `Metadata` |
-| `model` | type | `Model` | – | `Model` | `Model` | `Model` |
-| `model_variable` | type | `ModelVariable` | – | `ModelVariable` | `ModelVariable` | `ModelVariable` |
-| `observed_definitions` | function | `observed_definitions` | `observedDefinitions` | `observed_definitions` | `observed_definitions` | – |
-| `operator_compose_ambiguous_bare_name_error` | error | `OperatorComposeAmbiguousBareNameError` | `OperatorComposeAmbiguousBareNameError` | `OperatorComposeAmbiguousBareNameError` | – | `OperatorComposeAmbiguousBareNameError` |
-| `operator_compose_no_merge_error` | error | `OperatorComposeNoMergeError` | `OperatorComposeNoMergeError` | `OperatorComposeNoMergeError` | – | `OperatorComposeNoMergeError` |
-| `operator_compose_require_match_error` | error | `OperatorComposeRequireMatchError` | `OperatorComposeRequireMatchError` | `OperatorComposeRequireMatchError` | – | `OperatorComposeRequireMatchError` |
-| `parameter_update` | type | `ParameterUpdate` | – | `ParameterUpdate` | `ParameterUpdate` | `ParameterUpdate` |
-| `reaction` | type | `Reaction` | – | `Reaction` | `Reaction` | `Reaction` |
-| `reaction_system` | type | `ReactionSystem` | – | `ReactionSystem` | `ReactionSystem` | `ReactionSystem` |
-| `reject_expression_templates_pre_v04` | function | `reject_expression_templates_pre_v04` | `rejectExpressionTemplatesPreV04` | `reject_expression_templates_pre_v04` | – | `RejectExpressionTemplatesPreV04` |
-| `remove_equation` | function | `remove_equation` | `removeEquation` | `remove_equation` / `remove_equation_from_model` | `remove_equation` | – |
-| `remove_event` | function | `remove_event` | `removeEvent` | `remove_event` / `remove_event_from_model` | – | `RemoveEvent` |
-| `rename_variable` | function | `rename_variable` | `renameVariable` | `rename_variable` / `rename_variable_in_model` | – | `RenameVariable` |
-| `resolve_template_machinery` | function | `resolve_template_machinery` | `resolveTemplateMachinery` | `resolve_template_machinery` | `resolve_template_machinery` | – |
-| `resolve_tolerances` | function | `resolve_tolerances` | `resolveTolerances` | `resolve_tolerances` | `resolve_tolerances` | – |
-| `solver` | type | `Solver` | – | `Solver` | `Solver` | `Solver` |
-| `solver_time_span` | type | `SolverTimeSpan` | – | `SolverTimeSpan` | `SolverTimeSpan` | `SolverTimeSpan` |
-| `species` | type | `Species` | – | `Species` | `Species` | `Species` |
-| `substitute_in_model` | function | – | `substituteInModel` | `substitute_in_model` | `substitute_in_model` | `SubstituteInModel` |
-| `substitute_in_reaction_system` | function | – | `substituteInReactionSystem` | `substitute_in_reaction_system` | `substitute_in_reaction_system` | `SubstituteInReactionSystem` |
-| `unit_finding_dimensionless_literal` | constant | `UNIT_FINDING_DIMENSIONLESS_LITERAL` | – | `UNIT_FINDING_DIMENSIONLESS_LITERAL` | `UNIT_FINDING_DIMENSIONLESS_LITERAL` | `UnitFindingDimensionlessLiteral` |
-| `vertex_kind` | type | – | `VertexKind` | `VertexKind` | `VertexKind` | `VertexKind` |
-
-#### Exported by three of the five
-
-| Canonical | Kind | Julia | TS | Python | Rust | Go |
-|---|---|---|---|---|---|---|
-| `axis_read` | type | `AxisRead` | – | `AxisRead` | `AxisRead` | – |
-| `cadence_error` | error | – | – | `CadenceError` | `CadenceError` | `CadenceError` |
-| `callbacks` | function | `callbacks` | – | `callbacks` | `callbacks` | – |
-| `canonicalize_error` | error | `CanonicalizeError` | `CanonicalizeError` | – | `CanonicalizeError` | – |
-| `cell_elements` | type | `CellElements` | – | `CellElements` | `CellElements` | – |
-| `compile_kernels` | function | `compile_kernels` | – | `compile_kernels` | `compile_kernels` | – |
-| `compiler_report` | type | `CompilerReport` | – | `CompilerReport` | `CompilerReport` | – |
-| `component_exists` | function | – | `componentExists` | `component_exists` | `component_exists` | – |
-| `component_graph` | type | – | `ComponentGraph` | – | `ComponentGraph` | `ComponentGraph` |
-| `convert_units` | function | – | `convertUnits` | `convert_units` | `convert_units` | – |
-| `coupling_import` | type | `CouplingImport` | – | `CouplingImport` | – | `CouplingImport` |
-| `coupling_import_options` | type | – | `CouplingImportOptions` | – | `CouplingImportOptions` | `CouplingImportOptions` |
-| `decomposition` | type | `Decomposition` | – | `Decomposition` | `Decomposition` | – |
-| `domain_unit_mismatch_error` | error | `DomainUnitMismatchError` | `DomainUnitMismatchError` | `DomainUnitMismatchError` | – | – |
-| `edit_error` | error | `EditError` | – | – | `EditError` | `EditError` |
-| `element_read` | type | `ElementRead` | – | `ElementRead` | `ElementRead` | – |
-| `element_reads` | type | `ElementReads` | – | `ElementReads` | `ElementReads` | – |
-| `esm_problem` | function | `esm_problem` | – | `esm_problem` | `esm_problem` | – |
-| `esm_problem` | type | `EsmProblem` | – | `EsmProblem` | `EsmProblem` | – |
-| `evaluate` | function | – | – | `evaluate` | `evaluate` | `Evaluate` |
-| `flattened_equation` | type | – | `FlattenedEquation` | `FlattenedEquation` | – | `FlattenedEquation` |
-| `flattened_variable` | type | – | `FlattenedVariable` | `FlattenedVariable` | – | `FlattenedVariable` |
-| `forcing_from_sample` | function | `forcing_from_sample` | – | `forcing_from_sample` | `forcing_from_sample` | – |
-| `forcing_set` | type | `ForcingSet` | – | `ForcingSet` | `ForcingSet` | – |
-| `forcing_slot` | type | `ForcingSlot` | – | `ForcingSlot` | `ForcingSlot` | – |
-| `format_canonical_float` | function | `format_canonical_float` | `formatCanonicalFloat` | – | `format_canonical_float` | – |
-| `free_parameters` | function | – | `freeParameters` | `free_parameters` | `free_parameters` | – |
-| `is_coupling_library_doc` | function | – | `isCouplingLibraryDoc` | `is_coupling_library_doc` | `is_coupling_library_doc` | – |
-| `kernel` | type | `Kernel` | – | `Kernel` | `Kernel` | – |
-| `kernel_block` | type | `KernelBlock` | – | `KernelBlock` | `KernelBlock` | – |
-| `kernel_set` | type | `KernelSet` | – | `KernelSet` | `KernelSet` | – |
-| `lower_enums_mut` | function | – | – | `lower_enums_mut` | `lower_enums_mut` | `LowerEnumsMut` |
-| `lower_powers` | function | `lower_powers` | – | `lower_powers` | `lower_powers` | – |
-| `lowers_exponent` | function | `lowers_exponent` | – | `lowers_exponent` | `lowers_exponent` | – |
-| `map_variable` | function | `map_variable` | `mapVariable` | – | – | `MapVariable` |
-| `max_template_expansion_depth` | constant | – | `MAX_TEMPLATE_EXPANSION_DEPTH` | `MAX_TEMPLATE_EXPANSION_DEPTH` | – | `MaxTemplateExpansionDepth` |
-| `merge` | function | – | `merge` | `merge` / `merge_esm_files` | – | `Merge` |
-| `observed_field` | function | `observed_field` | – | `observed_field` | `observed_field` | – |
-| `optimization_passes` | function | `optimization_passes` | – | `optimization_passes` | `optimization_passes` | – |
-| `param_slot` | type | `ParamSlot` | – | `ParamSlot` | `ParamSlot` | – |
-| `parameter` | type | `Parameter` | – | `Parameter` | – | `Parameter` |
-| `parse_unit` | function | – | `parseUnit` | – | `parse_unit` | `ParseUnit` |
-| `pass_info` | type | `PassInfo` | – | `PassInfo` | `PassInfo` | – |
-| `pass_record` | type | `PassRecord` | – | `PassRecord` | `PassRecord` | – |
-| `read_run` | type | `ReadRun` | – | `ReadRun` | `ReadRun` | – |
-| `reference` | type | `Reference` | – | `Reference` | – | `Reference` |
-| `rhs_program` | function | `rhs_program` | – | `rhs_program` | `rhs_program` | – |
-| `schema_validation_error` | error | `SchemaValidationError` | `SchemaValidationError` | `SchemaValidationError` | – | – |
-| `simplify_expressions` | function | `simplify_expressions` | – | `simplify_expressions` | `simplify_expressions` | – |
-| `state_block` | type | `StateBlock` | – | `StateBlock` | `StateBlock` | – |
-| `stripped` | function | `stripped` | – | `stripped` | `stripped` | – |
-| `stripped_constructs` | type | `StrippedConstructs` | – | `StrippedConstructs` | `StrippedConstructs` | – |
-| `substitute_in_equations` | function | `substitute_in_equations` | `substituteInEquations` | – | – | `SubstituteInEquations` |
-| `time_origin` | function | `time_origin` | – | `time_origin` | `time_origin` | – |
-| `timestamp_to_seconds` | function | `timestamp_to_seconds` | – | `timestamp_to_seconds` | `timestamp_to_seconds` | – |
-| `unit_conversion_error` | error | `UnitConversionError` | `UnitConversionError` | `UnitConversionError` | – | – |
-| `unit_finding` | type | `UnitFinding` | – | `UnitFinding` | `UnitFinding` | – |
-| `unit_finding_analysis` | constant | – | – | `UNIT_FINDING_ANALYSIS` | `UNIT_FINDING_ANALYSIS` | `UnitFindingAnalysis` |
-| `unit_finding_dimensional_mismatch` | constant | – | – | `UNIT_FINDING_DIMENSIONAL_MISMATCH` | `UNIT_FINDING_DIMENSIONAL_MISMATCH` | `UnitFindingDimensionalMismatch` |
-| `unit_finding_unparseable` | constant | – | – | `UNIT_FINDING_UNPARSEABLE` | `UNIT_FINDING_UNPARSEABLE` | `UnitFindingUnparseable` |
-| `unknowns` | function | `unknown_names` / `unknowns` | `unknowns` | `unknowns` | – | – |
-| `validate_equation_dimensions` | function | `validate_equation_dimensions` | – | – | `validate_equation_dimensions` | `ValidateEquationDimensions` |
-
-#### Exported by two of the five
-
-| Canonical | Kind | Julia | TS | Python | Rust | Go |
-|---|---|---|---|---|---|---|
-| `apply_dae_contract` | function | – | – | – | `apply_dae_contract` | `ApplyDAEContract` |
-| `apply_scope_injections` | function | – | `applyScopeInjections` | – | `apply_scope_injections` | – |
-| `apply_unit_conversion` | function | `apply_unit_conversion` / `apply_unit_conversion!` | – | `apply_unit_conversion` | – | – |
-| `assertion_result` | type | `AssertionResult` | – | – | `AssertionResult` | – |
-| `build_unit_env` | function | – | – | – | `build_unit_env` | `BuildUnitEnv` |
-| `cadence` | type | – | – | – | `Cadence` | `Cadence` |
-| `callback_set` | type | – | – | `CallbackSet` | `CallbackSet` | – |
-| `canonical_index_set_json` | function | – | – | `canonical_index_set_json` | `canonical_index_set_json` | – |
-| `cell_program` | function | `cell_program` | – | `cell_program` | – | – |
-| `cell_program` | type | – | – | `CellProgram` | `CellProgram` | – |
-| `circular_reference_error` | error | – | `CircularReferenceError` | `CircularReferenceError` | – | – |
-| `compiler` | type | – | – | `Compiler` | `Compiler` | – |
-| `coordinate` | type | – | – | – | `Coordinate` | `Coordinate` |
-| `coupling_couple` | type | `CouplingCouple` | – | – | – | `CouplingCouple` |
-| `coupling_role` | type | – | – | – | `CouplingRole` | `CouplingRole` |
-| `cyclic_promotion_error` | error | `CyclicPromotionError` | – | `CyclicPromotionError` | – | – |
-| `dae_info` | type | – | – | – | `DaeInfo` | `DAEInfo` |
-| `data_source_kind` | type | – | – | `DataSourceKind` | `DataSourceKind` | – |
-| `default_abstol` | constant | – | `DEFAULT_ABSTOL` | – | `DEFAULT_ABSTOL` | – |
-| `default_forcing_set` | function | `default_forcing_set` | – | `default_forcing_set` | – | – |
-| `default_reltol` | constant | – | `DEFAULT_RELTOL` | – | `DEFAULT_RELTOL` | – |
-| `derive_output_gridding` | function | `derive_output_gridding` | – | – | `derive_output_gridding` | – |
-| `derive_output_meta` | function | `derive_output_meta` | – | – | `derive_output_meta` | – |
-| `derive_output_plan` | function | `derive_output_plan` | – | – | `derive_output_plan` | – |
-| `desugar_pushdown` | function | – | – | `desugar_pushdown` | `desugar_pushdown` | – |
-| `dimension` | type | – | – | – | `Dimension` | `Dimension` |
-| `distinct` | function | – | – | `distinct` | `distinct` | – |
-| `domain_extent_mismatch_error` | error | `DomainExtentMismatchError` | – | `DomainExtentMismatchError` | – | – |
-| `earth_sci_ast_error` | error | `EarthSciASTError` | – | `EarthSciAstError` | – | – |
-| `element_reads` | function | `element_reads` | – | `element_reads` | – | – |
-| `emit_document` | function | – | `emitDocument` | `emit_document` | – | – |
-| `emit_esm_string` | function | – | `emitEsmString` | `emit_esm_string` | – | – |
-| `ensemble_problem` | type | – | – | `EnsembleProblem` | `EnsembleProblem` | – |
-| `entity_not_found_error` | error | – | `EntityNotFoundError` | – | – | `EntityNotFoundError` |
-| `ephemeral_injected_file` | function | – | `ephemeralInjectedFile` | – | `ephemeral_injected_file` | – |
-| `error_code_names` | function | `error_code_names` | – | – | `error_code_names` | – |
-| `evaluate_cellwise` | function | `evaluate_cellwise` | – | – | `evaluate_cellwise` | – |
-| `exact_scale` | type | – | – | – | `ExactScale` | `ExactScale` |
-| `expand` | function | – | – | `Expand` | – | `Expand` |
-| `expand_document` | function | – | `expandDocument` | `expand_document` | – | – |
-| `expr` | type | – | – | `Expr` | `Expr` | – |
-| `expr_node` | type | – | – | `ExprNode` | – | `ExprNode` |
-| `expression_graph` | type | – | – | – | `ExpressionGraph` | `ExpressionGraph` |
-| `expression_graph_options` | type | – | – | – | `ExpressionGraphOptions` | `ExpressionGraphOptions` |
-| `field_reduce` | function | `field_reduce` | – | – | `field_reduce` | – |
-| `flatten_template_registries` | function | – | `flattenTemplateRegistries` | `flatten_template_registries` | – | – |
-| `flatten_with_options` | function | – | – | – | `flatten_with_options` | `FlattenWithOptions` |
-| `float_key_error` | error | – | – | `FloatKeyError` | `FloatKeyError` | – |
-| `forcing_epoch` | function | `forcing_epoch` | – | `forcing_epoch` | – | – |
-| `forcing_set` | function | `forcing_set` | – | `forcing_set` | – | – |
-| `get_component_type` | function | – | `getComponentType` | – | `get_component_type` | – |
-| `graph_edge` | type | – | – | `GraphEdge` | – | `GraphEdge` |
-| `grid_plan` | type | `GridPlan` | – | – | `GridPlan` | – |
-| `group_aggregate` | function | – | – | `group_aggregate` | `group_aggregate` | – |
-| `group_gridding_by_grid` | function | `group_gridding_by_grid` | – | – | `group_gridding_by_grid` | – |
-| `halo` | function | `halo` | – | `halo` | – | – |
-| `init` | function | – | – | `init` | `init` | – |
-| `initial_state` | function | – | – | `initial_state` | `initial_state` | – |
-| `inline_test_options` | type | `InlineTestOptions` | – | – | `InlineTestOptions` | – |
-| `integrator` | type | – | – | `Integrator` | `Integrator` | – |
-| `is_stripped` | function | `is_stripped` | – | `is_stripped` | – | – |
-| `is_template_library_doc` | function | – | `isTemplateLibraryDoc` | – | `is_template_library_doc` | – |
-| `kernel_layout` | function | `kernel_layout` | – | `kernel_layout` | – | – |
-| `kernel_workspace` | type | `KernelWorkspace` | – | – | `KernelWorkspace` | – |
-| `lane_block` | type | – | – | `LaneBlock` | `LaneBlock` | – |
-| `lane_layout` | function | `lane_layout` | – | `lane_layout` | – | – |
-| `lane_layout` | type | – | – | `LaneLayout` | `LaneLayout` | – |
-| `lane_program` | type | – | – | `LaneProgram` | `LaneProgram` | – |
-| `lanes` | function | `lanes` | – | `lanes` | – | – |
-| `load_options` | type | – | `LoadOptions` | – | `LoadOptions` | – |
-| `lower_reactions_to_equations` | function | `lower_reactions_to_equations` | – | – | `lower_reactions_to_equations` | – |
-| `materialize_value_invention` | function | – | – | `materialize_value_invention` | `materialize_value_invention` | – |
-| `observed_definition` | function | `observed_definition` | – | – | – | `ObservedDefinition` |
-| `operator` | type | – | – | `Operator` | `Operator` | – |
-| `output_error` | error | `OutputError` | – | – | `OutputError` | – |
-| `output_meta` | type | `OutputMeta` | – | – | `OutputMeta` | – |
-| `output_plan` | type | `OutputPlan` | – | – | `OutputPlan` | – |
-| `parameter_sweep` | type | – | – | – | `ParameterSweep` | `ParameterSweep` |
-| `parameter_vector` | function | `parameter_vector` | – | `parameter_vector` | – | – |
-| `parameters` | function | `parameter_names` / `parameters` | `parameters` | – | – | – |
-| `parse_error` | error | `ParseError` | `ParseError` | – | – | – |
-| `parse_unit_conversion` | function | `parse_unit_conversion` | – | `parse_unit_conversion` | – | – |
-| `partition` | type | – | – | `Partition` | `Partition` | – |
-| `pass_switches` | function | `pass_switches` | – | `pass_switches` | – | – |
-| `plan_dimension_coordinates` | function | `plan_dimension_coordinates` | – | – | `plan_dimension_coordinates` | – |
-| `plot` | type | – | – | – | `Plot` | `Plot` |
-| `plot_axis` | type | – | – | – | `PlotAxis` | `PlotAxis` |
-| `plot_series` | type | – | – | – | `PlotSeries` | `PlotSeries` |
-| `plot_value` | type | – | – | – | `PlotValue` | `PlotValue` |
-| `product_matrix` | function | – | `productMatrix` | `product_matrix` | – | – |
-| `reads_at_cells` | function | `reads_at_cells` | – | `reads_at_cells` | – | – |
-| `remake` | function | – | – | `remake` | `remake` | – |
-| `replace_forcing` | function | `replace_forcing` | – | `replace_forcing` | – | – |
-| `restrict` | function | `restrict` | – | `restrict` | – | – |
-| `return_code` | type | – | – | `ReturnCode` | `ReturnCode` | – |
-| `rhs_program` | type | – | – | `RhsProgram` | `RhsProgram` | – |
-| `rhs_selection` | type | `RhsSelection` | – | – | `RhsSelection` | – |
-| `run_inline_tests` | function | `run_inline_tests` | – | – | `run_inline_tests` | – |
-| `schema_error` | error | – | – | – | `SchemaError` | `SchemaError` |
-| `schema_error` | type | `SchemaError` | `SchemaError` | – | – | – |
-| `select` | function | `select` | – | `select` | – | – |
-| `simulate_error` | error | `SimulateError` | – | – | `SimulateError` | – |
-| `slice_out_of_domain_error` | error | `SliceOutOfDomainError` | – | `SliceOutOfDomainError` | – | – |
-| `solution` | type | – | – | `Solution` | `Solution` | – |
-| `solve` | function | – | – | `solve` | `solve` | – |
-| `step` | function | – | – | `step` | `step` | – |
-| `structural_error` | error | – | – | – | `StructuralError` | `StructuralError` |
-| `substitute_in_model_with_context` | function | – | – | – | `substitute_in_model_with_context` | `SubstituteInModelWithContext` |
-| `substitute_in_reaction_system_with_context` | function | – | – | – | `substitute_in_reaction_system_with_context` | `SubstituteInReactionSystemWithContext` |
-| `substitute_with_context` | function | – | – | – | `substitute_with_context` | `SubstituteWithContext` |
-| `substrate_matrix` | function | – | `substrateMatrix` | `substrate_matrix` | – | – |
-| `subsystem_ref` | type | `SubsystemRef` | – | – | `SubsystemRef` | – |
-| `subsystem_ref_error` | error | `SubsystemRefError` | – | `SubsystemRefError` | – | – |
-| `sweep_dimension` | type | – | – | – | `SweepDimension` | `SweepDimension` |
-| `sweep_range` | type | – | – | – | `SweepRange` | `SweepRange` |
-| `system_kind` | type | – | `SystemKind` | – | `SystemKind` | – |
-| `temporal_domain` | type | – | – | `TemporalDomain` | – | `TemporalDomain` |
-| `tile_block` | type | – | – | `TileBlock` | `TileBlock` | – |
-| `tile_layout` | function | `tile_layout` | – | `tile_layout` | – | – |
-| `tile_layout` | type | – | – | `TileLayout` | `TileLayout` | – |
-| `tile_program` | type | – | – | `TileProgram` | `TileProgram` | – |
-| `time_point` | type | – | – | – | `TimePoint` | `TimePoint` |
-| `time_span` | type | – | – | – | `TimeSpan` | `TimeSpan` |
-| `to_julia_code` | function | `to_julia_code` | – | `to_julia_code` | – | – |
-| `tolerance` | type | – | – | – | `Tolerance` | `Tolerance` |
-| `unit` | type | – | – | – | `Unit` | `Unit` |
-| `unmapped_domain_error` | error | `UnmappedDomainError` | – | `UnmappedDomainError` | – | – |
-| `unsupported_mapping_error` | error | `UnsupportedMappingError` | – | `UnsupportedMappingError` | – | – |
-| `validate_path` | function | `validate_path` | – | `validate_path` | – | – |
-| `validate_schema` | function | `validate_schema` | `validateSchema` | – | – | – |
-| `validate_structural` | function | `validate_structural` | – | – | – | `ValidateStructural` |
-| `validate_units` | function | – | `validateUnits` | `validate_units` | – | – |
-| `validation_error` | type | – | `ValidationError` | `ValidationError` | – | – |
-| `value_invention_error` | error | – | – | `ValueInventionError` | `ValueInventionError` | – |
-| `value_invention_result` | type | – | – | `ValueInventionResult` | `ValueInventionResult` | – |
-| `var_gridding` | type | `VarGridding` | – | – | `VarGridding` | – |
-| `var_plan` | type | `VarPlan` | – | – | `VarPlan` | – |
-| `variable_bound` | type | – | – | – | `VariableBound` | `VariableBound` |
-| `variable_in_use_error` | error | – | `VariableInUseError` | – | – | `VariableInUseError` |
-| `variable_kind` | type | – | `VariableKind` | – | `VariableKind` | – |
-
-<!-- END GENERATED: stable-surface -->
+The tables are not kept here: they change with every export, so two branches that
+each added one often conflicted. The API reference on
+[earthsci.dev](https://earthsci.dev/) lists every `stable` symbol with each
+binding's spelling, built from the manifest. To see them locally, run
+`python3 scripts/gen-api-surface.py` and read the entries of `api-surface.json`
+with `"tier": "stable"`. A symbol a binding does not export is a gap only if §3's
+capability profiles include that binding.
 
 ---
 
 ## 7. Extension seams
 
-645 symbols. They are enumerated in `api-surface.json` with
-`"tier": "extension"`; this section says what the families are and why each is
+The manifest lists them with `"tier": "extension"`; this section says what the families are and why each is
 allowed to differ.
 
 | Family | Bindings | Why it is a seam |
@@ -3343,8 +2975,7 @@ constants.
 ## 8. Planned reconciliations
 
 **Nothing in this section is asserted by any test.** These are the intended
-changes, recorded so the manifest can stay bootstrapped and green. Each is also
-in `api-surface.json` under `planned`. Renames land with the old name kept as a
+changes. The manifest repeats them under `planned`. Renames land with the old name kept as a
 deprecated alias for one minor, then removed at the next major (§10).
 
 | # | Canonical | Problem | Resolution | Affects |
@@ -3381,26 +3012,28 @@ deprecated alias for one minor, then removed at the next major (§10).
 
 ## 9. How the surface is enforced
 
-Five tests, one per binding, each asserting in **both** directions that the
-binding's declared surface equals `api-surface.json`:
-
-| Binding | Test | Reads |
-|---|---|---|
-| Julia | `pkg/EarthSciAST.jl/test/api_surface_test.jl` | `names(EarthSciAST)` |
-| TypeScript | `pkg/earthsci-ast-ts/src/api-surface.test.ts` | the `index.ts` re-export list |
-| Python | `pkg/earthsci-ast-py/tests/test_api_surface.py` | `earthsci_ast.__all__` |
-| Rust | `pkg/earthsci-ast-rs/tests/api_surface.rs` | the crate root's `pub use` / `pub const` |
-| Go | `pkg/earthsci-ast-go/pkg/esm/api_surface_test.go` | a `go/ast` walk of package `esm` |
-
-Each also checks kinds — a manifest `error` must be a throwable, a manifest
-`type` must not be a function — and each guards against passing vacuously if its
-parser matches nothing.
-
-A cross-cutting check runs all five extractions at once:
+On a pull request, `scripts/check-api-surface.py` builds the manifest for the
+branch and for its base and lists, in the run summary, every name a binding adds,
+removes or changes. It fails when a `stable` name is removed, changes kind or
+leaves the `stable` tier, unless the lines the branch adds to
+[`MIGRATION.md`](MIGRATION.md) name it. To run it locally:
 
 ```bash
-python3 scripts/extract-api-surface.py --check
+python3 scripts/check-api-surface.py --base origin/main
 ```
+
+The manifest is generated from source text (`scripts/extract-api-surface.py`) and
+is not committed. The docs build writes it for the API reference. Three tests
+hold the extraction's assumptions against the real packages:
+
+| Binding | Test | Checks |
+|---|---|---|
+| Julia | `pkg/EarthSciAST.jl/test/api_surface_test.jl` | every exported name exists, is found by the extractor and is of the inferred kind |
+| Python | `pkg/earthsci-ast-py/tests/test_api_surface.py` | the same, for `__all__` |
+| Rust | `pkg/earthsci-ast-rs/tests/api_surface.rs` | a sample of the root's names resolve at compile time |
+
+TypeScript and Go need none: the compiler rejects a re-export of a name that does
+not exist, and the Go walk reads declarations.
 
 ### Notes on the mechanisms
 
@@ -3409,33 +3042,26 @@ python3 scripts/extract-api-surface.py --check
   `import * as api` would silently miss all of it. The wildcard
   `export * from './types.js'` cannot be enumerated without resolving the
   barrel, and its members are schema-derived and churn with `esm-schema.json`,
-  so the manifest pins the **barrel list** instead: adding or removing a
-  wildcard re-export is still a surface change that must be declared.
-- **Rust** would ideally use `cargo public-api`. It is not installed here
-  (`cargo public-api --version` → `no such command`) and requires a nightly
-  toolchain, since it drives `rustdoc`'s unstable JSON output. The test is the
-  vendored equivalent: it parses the crate root — the only source of
-  `earthsci_ast::<name>` paths — and additionally proves **at compile time**
-  that a representative sample of the manifest's names really resolve, which
-  catches a `pub use` naming something that no longer exists behind a `cfg`.
-  If `cargo public-api` becomes available, replace the textual half; keep the
-  compile-time half.
+  so the manifest records the **barrel list** instead: adding or removing a
+  wildcard re-export is still reported.
+- **Rust** would ideally use `cargo public-api`, but that requires a nightly
+  toolchain, since it drives `rustdoc`'s unstable JSON output. The extractor
+  parses the crate root instead, the only source of `earthsci_ast::<name>` paths.
 - **Go** covers package-level `func` / `type` / `const` / `var`. Methods on an
   exported type are covered by that type's entry rather than listed separately:
   the manifest records the symbols a caller can name as `esm.X`, and a method is
   reachable only through its receiver.
-- **Julia** reads `names(EarthSciAST)` rather than parsing the `export` block,
-  so what is asserted is what a caller can actually reach after
-  `using EarthSciAST`.
+- **Julia** and **Python** are read from the `export` block and the `__all__`
+  literals. Their tests compare that with `names(EarthSciAST)` and the imported
+  package, so what is listed is what a caller can actually reach.
 
 ### Changing the surface
 
 1. Make the change.
-2. `python3 scripts/gen-api-surface.py`
-3. Review the diff to `api-surface.json`. A new symbol lands in `extension`
-   unless two bindings export it.
-4. Record the tier decision in this document. A new `stable` symbol needs a row
-   in §6; a `stable` symbol that is being *removed* needs a major version.
+2. Run `python3 scripts/check-api-surface.py --base origin/main` and review what it
+   lists. A new symbol lands in `extension` unless two bindings export it.
+3. Describe a new extension family in §7. A `stable` symbol that is being *removed*
+   needs a major version and a row in `MIGRATION.md`.
 
 ---
 
@@ -3450,7 +3076,7 @@ python3 scripts/extract-api-surface.py --check
 A **deprecation alias** keeps the old name exported and in the manifest, in the
 same tier, for at least one minor release. The alias is a manifest entry with
 multiple spellings for that binding — the shape `apply_unit_conversion` and
-`derive_odes` already use — so the surface tests keep asserting both.
+`derive_odes` already use — so removing either is still reported.
 
 Promoting `extension` → `stable` is a minor. Demoting `stable` → `extension` is
 a major, because it removes a compatibility promise.

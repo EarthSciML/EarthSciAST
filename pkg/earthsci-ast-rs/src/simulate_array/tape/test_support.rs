@@ -408,7 +408,16 @@ pub(super) fn ab_check_at_times(
     hi: f64,
     times: &[f64],
 ) -> TapeProgram {
-    let compiled = compile(doc);
+    ab_check_compiled(&compile(doc), lo, hi, times)
+}
+
+/// [`ab_check_at_times`] of a document compiled with the caller's switches.
+pub(super) fn ab_check_compiled(
+    compiled: &ArrayCompiled,
+    lo: f64,
+    hi: f64,
+    times: &[f64],
+) -> TapeProgram {
     let opts = AbOptions {
         params: &no_params(),
         seeds: 4,
@@ -418,7 +427,7 @@ pub(super) fn ab_check_at_times(
         scratches: Scratches::Warm,
         row_major_and_split: true,
     };
-    ab_harness(&compiled, &opts).fused
+    ab_harness(compiled, &opts).fused
 }
 
 /// [`ab_harness`] under each parameter map, on a fresh scratch per
