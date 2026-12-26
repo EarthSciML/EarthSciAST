@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from math import prod
+from math import frexp, ldexp, prod
 from typing import Any, NoReturn
 
 import numpy as np
@@ -411,7 +411,7 @@ class _Conditions:
             return None
         try:
             # Split a sum or difference of two indices across the join. Only
-            # rearrange integer arithmetic that is exact in float64.
+            # rearrange arithmetic that is exact in float64.
             for k, pair in enumerate(part.args):
                 if (
                     not sides[1 - k]
@@ -431,15 +431,20 @@ class _Conditions:
                     total = float(target.item())
                     first, x = self._index_key(a, left)
                     second, y = self._index_key(b, right)
-                    if (
-                        total.is_integer()
-                        and abs(total) < 2**52
-                        and all(
-                            np.all(np.abs(key) < 2**52) and np.all(key == np.trunc(key))
-                            for key in (x, y)
-                        )
+                    # Use the largest common binary scale that leaves one
+                    # bit for the sum. If all scaled values are integers,
+                    # both the original sum and the rearrangement are exact.
+                    peaks = [np.max(np.abs(key), initial=0) for key in (x, y)]
+                    peak = np.max([abs(total), *peaks])
+                    if not peak < 2**52:
+                        continue
+                    shift = 52 - frexp(peak)[1]
+                    total = ldexp(total, shift)
+                    x, y = (np.ldexp(key, shift, dtype=np.float64) for key in (x, y))
+                    if total.is_integer() and all(
+                        np.all(key == np.trunc(key)) for key in (x, y)
                     ):
-                        wanted = int(total) - y if pair.op == "+" else int(total) + y
+                        wanted = total - y if pair.op == "+" else total + y
                         return [(first, x), (second, wanted)]
             found = []
             for side, symbols in zip(part.args, sides):

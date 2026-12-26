@@ -321,7 +321,9 @@ def test_joined_reverse_scan_folds_from_the_high_end(jax) -> None:
     assert observed(source, "s")[0] == 0.0
 
 
-@pytest.mark.parametrize("scale", [1, 2, None], ids=["anti_diagonal", "scaled", "one_to_one"])
+@pytest.mark.parametrize(
+    "scale", [1, 2, 0.5, None], ids=["anti_diagonal", "scaled", "half", "one_to_one"]
+)
 def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
     from earthsci_ast.array_program import relations
 
@@ -332,6 +334,8 @@ def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
         term = "i" if scale == 1 else op("*", scale, "i")
         condition = op("==", op("+", term, "j"), op("+", n, 1))
         positions = np.maximum(n + 1 - scale * positions, 0)
+        if scale == 0.5:
+            positions[::2] = 0  # Odd i requires a nonintegral j.
     source = document(
         {"x": n},
         {"s": ["x"]},
