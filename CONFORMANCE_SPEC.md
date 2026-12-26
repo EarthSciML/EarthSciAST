@@ -8529,16 +8529,24 @@ state (`Advection.Chemistry.O3.flux`).
 `manifest.json` has two lists. Every entry of `cases` flattens, and gives the
 names of its states and of its observeds, in order, and both sides of every
 equation, in order, with references expanded; `comparison` says how a binding
-reads each. `warning` is the code of the only warning flatten may report, and
+reads each. `merged_variable_renames` is that field of the flattened metadata:
+the authored name of an intermediate maps onto its instance while it has one,
+so a test or a caller that holds the authored name reads it (§5.35), and is
+absent when it has several. `warning` is the code of the only warning flatten may report, and
 `warning_names` the unmatched variables it names: no instance is ever among
-them. Every entry of `refusals` is refused by flatten with `code`, and the
-message contains each of `message_names`.
+them. `validate()` reports no error for a case. Every entry of `refusals` is
+refused by flatten with `code`, and the message contains each of
+`message_names`. Refusals are required of flatten only: what `validate()`
+reports for one is not compared, so a binding whose `validate()` defers a deep
+reference to flatten conforms.
 
 The expected systems are written by hand, not recorded from a binding. Pairs
 that differ in one thing keep a binding from passing by accident: one state and
 several give the same names; `require_match_satisfied` and
 `no_partial_merge_warning` hold only when instances are left out of the count;
-`authored_name_one_state` and `ambiguous_in_equation` read the same reference.
+`authored_name_one_state` and `ambiguous_in_equation` read the same reference;
+`state_merged_away_*` and `bare_name_other_entry_*` differ in the order of their
+entries only.
 
 **All five bindings** are in scope, because the expansion is a rewrite.
 

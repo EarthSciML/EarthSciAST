@@ -3,7 +3,7 @@
   "version": "1.0",
   "spec": "esm-spec §6.4 \"Intermediate equations\"; esm-libraries-spec §4.7.1 step 3",
   "issue": "EarthSciML/EarthSciIntegrator#378",
-  "description": "An intermediate equation of an operator model that reads `_var` exists once per matched state. Each case gives the flattened system of its fixture: the names of the states and of the observeds, in order, and every equation, in order. Each refusal gives the code flatten raises and names its message contains.",
+  "description": "An intermediate equation of an operator model that reads `_var` exists once per matched state. Each case gives the flattened system of its fixture: the names of the states and of the observeds, in order, and every equation, in order. Each refusal gives the code flatten raises and names its message contains. Refusals are required of flatten; `validate()` reports no error for a case, and what it reports for a refusal is not compared.",
   "bindings_required": [
     "julia",
     "python",
@@ -16,7 +16,8 @@
     "observed_variables": "the names of the observed unknowns, in order",
     "equations": "both sides of every equation, in order, with references expanded, each as `canonicalize_document` writes an expression (API_SPEC §5.4)",
     "warning": "the code of the only warning flatten reports, or null when it reports none",
-    "declarations": "when present, fields of the named flattened variables"
+    "declarations": "when present, fields of the named flattened variables",
+    "merged_variable_renames": "the flattened metadata's rename map (esm-libraries-spec §4.7.5), whole"
   },
   "cases": [
     {
@@ -98,7 +99,11 @@
       ],
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "merged_variable_renames": {
+        "Adv.flux": "Adv.Chem.a.flux",
+        "Adv.slope": "Adv.Chem.a.slope"
+      }
     },
     {
       "id": "several_states",
@@ -234,7 +239,8 @@
       ],
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "merged_variable_renames": {}
     },
     {
       "id": "require_match_satisfied",
@@ -356,7 +362,8 @@
             ]
           }
         }
-      ]
+      ],
+      "merged_variable_renames": {}
     },
     {
       "id": "no_partial_merge_warning",
@@ -478,7 +485,8 @@
             ]
           }
         }
-      ]
+      ],
+      "merged_variable_renames": {}
     },
     {
       "id": "arrayed",
@@ -670,7 +678,8 @@
           "units": "1/s",
           "description": "flux of the carried quantity"
         }
-      }
+      },
+      "merged_variable_renames": {}
     },
     {
       "id": "operator_subsystem",
@@ -770,7 +779,8 @@
             ]
           }
         }
-      ]
+      ],
+      "merged_variable_renames": {}
     },
     {
       "id": "state_in_subsystem",
@@ -851,7 +861,11 @@
       ],
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "merged_variable_renames": {
+        "Adv.flux": "Adv.Chem.gas.a.flux",
+        "Adv.slope": "Adv.Chem.gas.a.slope"
+      }
     },
     {
       "id": "read_by_full_name",
@@ -1009,7 +1023,8 @@
       ],
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "merged_variable_renames": {}
     },
     {
       "id": "authored_name_one_state",
@@ -1101,7 +1116,11 @@
       ],
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "merged_variable_renames": {
+        "Adv.flux": "Adv.Chem.a.flux",
+        "Adv.slope": "Adv.Chem.a.slope"
+      }
     },
     {
       "id": "translate_beside",
@@ -1237,7 +1256,8 @@
       ],
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "merged_variable_renames": {}
     },
     {
       "id": "bare_name_not_matched",
@@ -1384,7 +1404,8 @@
       ],
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "merged_variable_renames": {}
     },
     {
       "id": "own_state_one_state",
@@ -1494,7 +1515,12 @@
       "warning_names": [
         "Adv.twice",
         "Adv.mem"
-      ]
+      ],
+      "merged_variable_renames": {
+        "Adv.flux": "Adv.Chem.a.flux",
+        "Adv.slope": "Adv.Chem.a.slope",
+        "Adv.old": "Adv.Chem.a.old"
+      }
     },
     {
       "id": "through_reference",
@@ -1630,7 +1656,620 @@
       ],
       "warning_names": [
         "Adv.twice"
+      ],
+      "merged_variable_renames": {}
+    },
+    {
+      "id": "state_merged_away_after",
+      "path": "fixtures/state_merged_away_after.esm",
+      "note": "The scope is renamed with its state, and the merged-away spelling still resolves (CONFORMANCE_SPEC 5.35). The instances keep the order the states had when the entry was applied.",
+      "state_variables": [
+        "Chem.b",
+        "Other.y"
+      ],
+      "observed_variables": [
+        "Adv.twice",
+        "Adv.Other.y.flux",
+        "Adv.Chem.b.flux",
+        "Adv.Other.y.slope",
+        "Adv.Chem.b.slope",
+        "Diag.new",
+        "Diag.old"
+      ],
+      "warning": "operator_compose_partial_merge",
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Chem.k"
+                    ]
+                  },
+                  "Chem.b"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Chem.b.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.u"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Other.y.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Other.y.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Chem.b.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Other.y.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Other.y"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Chem.b"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Other.y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "-",
+                        "args": [
+                          "Other.ky"
+                        ]
+                      },
+                      "Other.y"
+                    ]
+                  },
+                  {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "-",
+                        "args": [
+                          "Chem.k"
+                        ]
+                      },
+                      "Other.y"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Other.y.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Diag.new",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.Other.y.flux"
+            ]
+          }
+        },
+        {
+          "lhs": "Diag.old",
+          "rhs": {
+            "op": "*",
+            "args": [
+              5,
+              "Adv.Other.y.flux"
+            ]
+          }
+        }
+      ],
+      "merged_variable_renames": {
+        "Chem.a": "Other.y",
+        "Adv.Chem.a.flux": "Adv.Other.y.flux",
+        "Adv.Chem.a.slope": "Adv.Other.y.slope"
+      },
+      "warning_names": [
+        "Adv.twice"
       ]
+    },
+    {
+      "id": "state_merged_away_before",
+      "path": "fixtures/state_merged_away_before.esm",
+      "note": "`Chem.a` is no state of `Chem` any more when the operator's entry is applied, so the operator is not composed onto it, with or without intermediates, and `flux` has one instance.",
+      "state_variables": [
+        "Chem.b",
+        "Other.y"
+      ],
+      "observed_variables": [
+        "Adv.twice",
+        "Adv.Chem.b.flux",
+        "Adv.Chem.b.slope",
+        "Diag.seen"
+      ],
+      "warning": "operator_compose_partial_merge",
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Chem.k"
+                    ]
+                  },
+                  "Chem.b"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Chem.b.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.u"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Chem.b.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Chem.b"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Other.y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Other.ky"
+                    ]
+                  },
+                  "Other.y"
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Chem.k"
+                    ]
+                  },
+                  "Other.y"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Diag.seen",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.Chem.b.flux"
+            ]
+          }
+        }
+      ],
+      "merged_variable_renames": {
+        "Chem.a": "Other.y",
+        "Adv.flux": "Adv.Chem.b.flux",
+        "Adv.slope": "Adv.Chem.b.slope"
+      },
+      "warning_names": [
+        "Adv.twice"
+      ]
+    },
+    {
+      "id": "bare_name_other_entry_after",
+      "path": "fixtures/bare_name_other_entry_after.esm",
+      "note": "Neither `Adv.flux` nor its instances are matched by a bare name, wherever the entry stands.",
+      "state_variables": [
+        "Chem.a",
+        "Chem.b"
+      ],
+      "observed_variables": [
+        "Adv.twice",
+        "Adv.Chem.a.flux",
+        "Adv.Chem.b.flux",
+        "Adv.Chem.a.slope",
+        "Adv.Chem.b.slope",
+        "Other.flux"
+      ],
+      "warning": "operator_compose_partial_merge",
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Chem.k"
+                    ]
+                  },
+                  "Chem.a"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Chem.a.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Chem.k"
+                    ]
+                  },
+                  "Chem.b"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Chem.b.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.u"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Chem.a.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Chem.b.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Chem.a"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Chem.b"
+            ]
+          }
+        },
+        {
+          "lhs": "Other.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              5,
+              "Other.c"
+            ]
+          }
+        }
+      ],
+      "warning_names": [
+        "Adv.twice"
+      ],
+      "merged_variable_renames": {}
+    },
+    {
+      "id": "bare_name_other_entry_before",
+      "path": "fixtures/bare_name_other_entry_before.esm",
+      "note": "Neither `Adv.flux` nor its instances are matched by a bare name, wherever the entry stands.",
+      "state_variables": [
+        "Chem.a",
+        "Chem.b"
+      ],
+      "observed_variables": [
+        "Adv.twice",
+        "Adv.Chem.a.flux",
+        "Adv.Chem.b.flux",
+        "Adv.Chem.a.slope",
+        "Adv.Chem.b.slope",
+        "Other.flux"
+      ],
+      "warning": "operator_compose_partial_merge",
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Chem.k"
+                    ]
+                  },
+                  "Chem.a"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Chem.a.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Chem.b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "Chem.k"
+                    ]
+                  },
+                  "Chem.b"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Chem.b.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.u"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Chem.a.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Chem.b.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Chem.a"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Chem.b"
+            ]
+          }
+        },
+        {
+          "lhs": "Other.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              5,
+              "Other.c"
+            ]
+          }
+        }
+      ],
+      "warning_names": [
+        "Adv.twice"
+      ],
+      "merged_variable_renames": {}
     }
   ],
   "refusals": [
@@ -1707,6 +2346,24 @@
         "Adv.flux"
       ],
       "note": "An instance is not matched, so the entry could have no effect."
+    },
+    {
+      "id": "translate_key_names_intermediate",
+      "path": "fixtures/translate_key_names_intermediate.esm",
+      "code": "unresolved_scoped_ref",
+      "message_names": [
+        "Adv.flux"
+      ],
+      "note": "The same for a key, in an entry that has the operator model as its first system."
+    },
+    {
+      "id": "unknown_instance",
+      "path": "fixtures/unknown_instance.esm",
+      "code": "unresolved_scoped_ref",
+      "message_names": [
+        "Adv.Chem.c.flux"
+      ],
+      "note": ""
     }
   ]
 }
