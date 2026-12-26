@@ -262,26 +262,33 @@ def _sum_matches(
     x: np.ndarray, y: np.ndarray, total: float, op: str
 ) -> tuple[np.ndarray, np.ndarray]:
     """Match finite keys without rearranging a rounded sum or difference."""
-    order = np.argsort(x)
+
+    def radix_order(keys: np.ndarray) -> np.ndarray:
+        # IEEE doubles sort as signed integers after reversing the magnitude
+        # bits of negative values. Stable integer argsort uses radix sort.
+        bits = keys.astype(np.float64, copy=False).view(np.int64)
+        return np.argsort(bits ^ ((bits >> 63) & 0x7FFFFFFFFFFFFFFF), kind="stable")
+
+    order = radix_order(x)
     ordered = x[order]
+    partners = radix_order(y)
     combine = np.add if op == "+" else np.subtract
+    if op == "+":
+        partners = partners[::-1]
 
-    def bound(inclusive: bool) -> np.ndarray:
-        # For each y, the original expression is monotone in sorted x.
-        # Find both ends of the interval that rounds to total.
-        low = np.zeros(y.size, dtype=np.int64)
-        high = np.full_like(low, x.size)
-        while np.any(low < high):
-            active = low < high
-            mid = (low[active] + high[active]) // 2
-            values = combine(ordered[mid], y[active], dtype=np.float64)
-            before = values <= total if inclusive else values < total
-            low[active] = np.where(before, mid + 1, low[active])
-            high[active] = np.where(before, high[active], mid)
-        return low
-
-    first = bound(False)
-    counts = bound(True) - first
+    # As y's contribution decreases, both ends of the interval of x
+    # values rounding to total move only forward.
+    first = np.empty(y.size, dtype=np.int64)
+    counts = np.empty_like(first)
+    low = high = 0
+    for j in partners:
+        while low < x.size and combine(ordered[low], y[j], dtype=np.float64) < total:
+            low += 1
+        high = max(low, high)
+        while high < x.size and combine(ordered[high], y[j], dtype=np.float64) <= total:
+            high += 1
+        first[j] = low
+        counts[j] = high - low
     rows = np.repeat(np.arange(y.size), counts)
     within = np.arange(rows.size) - np.repeat(np.cumsum(counts) - counts, counts)
     return order[first[rows] + within], rows

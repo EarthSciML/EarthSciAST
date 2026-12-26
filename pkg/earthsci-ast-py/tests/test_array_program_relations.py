@@ -362,6 +362,15 @@ def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
 
     class Construction:
         rows = 0
+        additions = 0
+
+        def argsort(self, keys, *, kind):
+            assert kind == "stable" and keys.dtype.kind in "iu"
+            return np.argsort(keys, kind=kind)
+
+        def add(self, x, y, **kwargs):
+            self.additions += np.broadcast(x, y).size
+            return np.add(x, y, **kwargs)
 
         def fromiter(self, keys, dtype, count):
             self.rows += count
@@ -375,5 +384,7 @@ def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
     monkeypatch.setattr(relations, "np", construction)
     program = program_of(build_of(source), ["M.s"])
     assert 0 < construction.rows <= 4 * n
+    # Each of two bounds advances at most n times and stops once per row.
+    assert construction.additions <= 4 * n
     assert max(np.prod(t.shape) for t in program.body.types) <= n
     np.testing.assert_array_equal(observed(source, "s"), 2.0 * positions)
