@@ -2512,6 +2512,12 @@ Base.@nospecializeinfer function _lane_input_slots(@nospecialize(op::RhsProgram)
         k === nothing && throw(
             ArgumentError("lanes: `inputs` names '$n', which is no scalar parameter of the program")
         )
+        any(==(k) ∘ first, op.shared.fixed) && throw(
+            ArgumentError(
+                "lanes: `inputs` names '$n', but the build read its value (it decides an index set, " *
+                    "the rows of a join or an array filled at setup), so lanes cannot have their own"
+            )
+        )
         k
     end
 end
