@@ -145,7 +145,8 @@ _CGShareKeys() = _CGShareKeys(
 # drop a range test that cannot fail.
 # `nest`, inside the whole-array nest, is its output geometry and the cell
 # ordinal's local, `(refs, los, steps, lens, cv)`: what a ragged loop in the term
-# needs to lay its rows out per cell (`_ac_ragged_entries`).
+# needs to lay its rows out per cell (`_ac_ragged_entries`). Its `percell` is
+# set while a fold is emitted by rows (`_cg_row_fold`).
 struct _CGScalarCtx
     loops::IdDict{Any, Symbol}
     entry::Any      # `nothing`, or the TABLE fold's `_ACEntries` while its term is emitted
@@ -898,6 +899,24 @@ function _cg_nest_contraction_loop(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node
     )
 end
 
+# The constant array `cg` and its flat buffer, as the emitted read of it names
+# them. A nest reads both into locals once ahead of its loops: an element of a
+# container is a reference the compiler checks at every read, and a read that
+# can throw inside the loop over the cells keeps that loop scalar. A unit whose
+# members have different arrays reads the member's own where it stands.
+_cg_const_array(ctx::_CGFunction, kc, cg) = nothing
+function _cg_const_array(ctx::_CGFunction, ::_CGScalarCtx, cg)
+    A = _cg_tabh!(ctx, cg)
+    key = (:flat, cg)
+    flat = get(ctx.nest.memo, key, nothing)
+    if flat === nothing
+        flat = _cg_name(ctx, "fl")
+        push!(ctx.nest.sink, :(local $flat = $A.flat))
+        ctx.nest.memo[key] = flat
+    end
+    return A, flat
+end
+
 # `_NK_CONST_GATHER`: evaluate the subscripts in dimension order, resolve each on
 # its own axis through the SAME `_const_gather_sub` the walker calls (so an
 # out-of-range subscript takes the array's declared boundary policy, including
@@ -921,8 +940,9 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
                 return :($(_ac_entry_local(ctx, pre, kc.entry))[$((kc.entry::_ACEntries).ev)])
         end
     end
-    cgv = _cg_name(ctx, "cga")
-    binds = Any[:($cgv = $(_cg_cga(ctx, kc, cg)))]
+    held = _cg_const_array(ctx, kc, cg)
+    cgv, flat = held === nothing ? (s = _cg_name(ctx, "cga"); (s, :($s.flat))) : held
+    binds = held === nothing ? Any[:($cgv = $(_cg_cga(ctx, kc, cg)))] : Any[]
     off = Any[1]
     for d in eachindex(children)
         sd = _cg_name(ctx, "cgs")
@@ -941,12 +961,13 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
         else
             cs[1]
         end
-        push!(binds, inside ? :($sd = $sub) : :($sd = _const_gather_sub($cgv, $d, $sub)))
+        inside || (sub = _cg_percell_sub!(ctx, kc, nd, children[d], :(_const_gather_sub($cgv, $d, $sub))))
+        push!(binds, :($sd = $sub))
         push!(off, :(($sd - 1) * $(_cg_geo!(ctx, cg.strides[d], (cg.strides, d), true))))
     end
     return Expr(
         :let, Expr(:block, binds...),
-        Expr(:block, :($cgv.flat[$(_cg_foldl(ctx, :+, off))]))
+        Expr(:block, :($flat[$(_cg_foldl(ctx, :+, off))]))
     )
 end
 
@@ -1205,8 +1226,12 @@ function _cg_state_gather(ctx::_CGFunction, kc, nd::_Node)
             )
         end
     end
-    sgv = _cg_name(ctx, "sga")
+    # Slots that are one ascending run are computed: the array is not read. In a
+    # nest the slot table is read ahead of the loops, as a constant array is.
+    held = sg.run_base != 0 || kc isa _CGScalarCtx
+    sgv = sg.run_base != 0 ? :nothing : held ? _cg_tabh!(ctx, sg) : _cg_name(ctx, "sga")
     inner = _cg_state_gather_dim(ctx, kc, nd, sg, sgv, 1, Any[0])
+    held && return inner
     return Expr(
         :let, Expr(:block, :($sgv = $(_cg_tab!(ctx, sg)))),
         Expr(:block, inner)
@@ -1244,15 +1269,16 @@ function _cg_state_gather_dim(
     # in range: a region of its own (`_cg_lazy_operand`).
     sx = cs !== nothing ? nothing : d == 1 ? _cg_emit(ctx, kc, children[d]) :
         _cg_emit_region(ctx, kc, children[d])
-    cs === nothing && return Expr(
-        :let,
-        Expr(:block, :($sd = _runtime_sub($sx))),
-        Expr(:block, :(($lo <= $sd <= $hi) ? $nxt : zero(eltype(u))))
-    )
-    span = cs[2]
+    # A subscript whose every value is an integer on the axis
+    # (`_cg_int_span`: a fixed index, a counter's shift) needs neither the
+    # rounding nor the test, which both pass it unchanged. Left in, each such
+    # read is a branch in the loop over the cells.
+    span = cs === nothing ? _cg_int_span(kc, children[d]) : cs[2]
     inside = span !== nothing && sg.lo[d] <= span[1] && span[2] <= sg.hi[d]
+    inside && cs === nothing && _tally_cascade!(:state_gather_in_range)
+    sub = cs !== nothing ? cs[1] : span !== nothing ? :(unsafe_trunc(Int, $sx)) : :(_runtime_sub($sx))
     return Expr(
-        :let, Expr(:block, :($sd = $(cs[1]))),
+        :let, Expr(:block, :($sd = $sub)),
         Expr(:block, inside ? nxt : :(($lo <= $sd <= $hi) ? $nxt : zero(eltype(u))))
     )
 end
@@ -1442,7 +1468,7 @@ function _try_codegen_array_contraction(
     cv = _cg_name(ctx, "c")
     kc = _CGScalarCtx(
         IdDict{Any, Symbol}(), entries, IdDict{Any, Tuple{Int, Int}}(),
-        (refs = refs, los = los, steps = steps, lens = lens, cv = cv)
+        (refs = refs, los = los, steps = steps, lens = lens, cv = cv, percell = Ref{Any}(nothing))
     )
     rv = _cg_name(ctx, "r")
     seek = Any[:(local $rv = $cv - 1)]
@@ -1494,7 +1520,7 @@ function _try_codegen_array_contraction(
     # loop stops at the call's active lanes; the odometer still steps whole
     # rows, so every cell keeps its ordinal.
     lanecap = nothing
-    function rowloop(store)
+    function rowloop(store, rowfold = nothing)
         isempty(stepper) && return quote
             $store
         end
@@ -1502,16 +1528,37 @@ function _try_codegen_array_contraction(
         nr = _cg_name(ctx, "nrow"); is = _cg_name(ctx, "ivs")
         cs = _cg_name(ctx, "cs"); kk = _cg_name(ctx, "kk")
         nrun = lanecap === nothing ? nr : :(min($nr, $lanecap - $q1))
+        # The row's cells `ks`, each with its counter and its ordinal bound.
+        cells(ks, stmt) = :(
+            for $kk in $ks
+                local $iv1 = $is + $kk * $st1
+                local $cv = $cs + $kk
+                $stmt
+            end
+        )
+        row = cells(:(0:($nrun - 1)), store)
+        if rowfold !== nothing
+            nv, k0, k1 = _cg_name(ctx, "nrun"), _cg_name(ctx, "k0"), _cg_name(ctx, "k1")
+            ks = :($k0:$k1)
+            row = quote
+                local $nv = $nrun
+                if eltype(du) === Float64 && $nv >= $_CG_ROW_FOLD_MIN
+                    for $k0 in 0:$_CG_ROW_FOLD_BLOCK:($nv - 1)
+                        local $k1 = min($k0 + $_CG_ROW_FOLD_BLOCK, $nv) - 1
+                        $(cells(ks, Expr(:block, rowfold.percell..., :(du[$outref] = $(rowfold.seed)))))
+                        $(rowfold.wrap(Expr(:block, rowfold.perrow..., cells(ks, :(du[$outref] = $(rowfold.fnsym)(du[$outref], $(rowfold.term)))))))
+                    end
+                else
+                    $row
+                end
+            end
+        end
         return quote
             while true
                 local $nr = min($len1 - $q1, $bv - $cv + 1)
                 local $is = $iv1
                 local $cs = $cv
-                for $kk in 0:($nrun - 1)
-                    local $iv1 = $is + $kk * $st1
-                    local $cv = $cs + $kk
-                    $store
-                end
+                $row
                 $cv = $cs + $nr - 1
                 $cv == $bv && break
                 $cv += 1
@@ -1579,6 +1626,8 @@ function _try_codegen_array_contraction(
     end
     # On a two-buffer slot space, `du` as the buffer every output cell is in.
     oside = isempty(outs) ? :x : _cg_slot_side(nst, extrema(outs)...)
+    rowfold = gated === nothing && cons === nothing && !isempty(stepper) && _cg_slot_run(outs) ?
+        _cg_row_fold(ctx, kc, body, fold, kvs, outs, oside) : nothing
     dstore = oside === :x ? :du : :(_cg_dview(du, Val($(QuoteNode(oside)))))
     loop = if cons === nothing
         quote
@@ -1591,7 +1640,7 @@ function _try_codegen_array_contraction(
                 if $av < $bv
                     local $cv = $av + 1
                     $(start...)
-                    $(rowloop(:(du[$outref] = $cell)))
+                    $(rowloop(:(du[$outref] = $cell), rowfold))
                 end
             end
         end
@@ -1813,21 +1862,196 @@ function _cg_fold(
             end
         end
     else
-        l = upd
-        for r in eachindex(kvs)
-            rg = fold.ranges[r]
-            lo = _cg_geo!(ctx, first(rg), (fold.ranges, r, :lo))
-            st = _cg_geo!(ctx, step(rg), (fold.ranges, r, :step), true)
-            hi = _cg_geo!(ctx, last(rg), (fold.ranges, r, :hi))
-            l = Expr(:for, :($(kvs[r]) = $lo:$st:$hi), Expr(:block, l))
-        end
-        l
+        _cg_fold_loops(ctx, fold, kvs, upd)
     end
     return quote
         local $acc = $(fold.zerobar)
         $loop
         $acc
     end
+end
+
+# A STATIC fold's loops over its contracted tuples around the statement `l`, the
+# first contracted index innermost.
+function _cg_fold_loops(ctx::_CGFunction, fold::_ACFold, kvs::Vector{Symbol}, l)
+    for r in eachindex(kvs)
+        rg = fold.ranges[r]
+        lo = _cg_geo!(ctx, first(rg), (fold.ranges, r, :lo))
+        st = _cg_geo!(ctx, step(rg), (fold.ranges, r, :step), true)
+        hi = _cg_geo!(ctx, last(rg), (fold.ranges, r, :hi))
+        l = Expr(:for, :($(kvs[r]) = $lo:$st:$hi), Expr(:block, l))
+    end
+    return l
+end
+
+# ---- A fold by rows ------------------------------------------------------------
+#
+# A fold over a static range, one cell at a time, is a loop over the contracted
+# index inside the loop over the cells. The inner one adds into one number, and
+# floating-point addition may not be reordered, so neither loop can become
+# vector code. The same fold with the cells of a row innermost,
+#
+#     du[c] = 0̄             for each cell of the row
+#     du[c] = du[c] ⊕ term   for each contracted tuple, for each cell of the row
+#
+# adds the same terms to each cell in the same order, so every value keeps its
+# bits, and the inner loop's cells are independent of each other. `du` holds
+# the accumulator, so the form needs `Float64` cells: the accumulator starts
+# from the `Float64` 0̄, whose sum with a `Dual`'s first term `du` could not
+# hold. It also needs a term that reads none of the cells the nest writes. Rows
+# shorter than `_CG_ROW_FOLD_MIN` keep the cell-by-cell fold, and long ones run
+# in blocks, so the cells a pass comes back to are still in cache.
+const _CG_ROW_FOLD_MIN = 4
+const _CG_ROW_FOLD_BLOCK = 256
+
+# The fold as its parts, or `nothing` where it stays cell by cell: `seed`,
+# `fnsym` and `term`, `wrap` (the loops over the contracted tuples around a
+# statement, in the fold's order), `percell`, the statements that work out
+# each cell's own subscripts ahead of the fold (`_cg_percell_sub!`), and
+# `perrow`, the sums within a term that are the same for every cell of the row
+# (`_ac_row_sums`), worked out once per term ahead of its cells.
+function _cg_row_fold(
+        ctx::_CGFunction, kc::_CGScalarCtx, body::_Node, fold, kvs::Vector{Symbol},
+        outs::Vector{Int}, oside::Symbol
+    )
+    if fold === nothing
+        body.kind === _NK_CONTRACTION_LOOP || return nothing
+        spec = body.payload::_ContractLoop
+        rg = spec.lo:spec.step:spec.hi
+        isempty(rg) && return nothing
+        term = body.children[1]
+        # Left to the count of a comparison (`_cg_count_loop`).
+        term.kind === _NK_OP && term.op === :ifelse && return nothing
+        inner, fnsym, seed = Any[spec.ref], _cg_oplus_fn(body.op), body.literal
+    else
+        (_acfold_is_table(fold) || isempty(fold.refs) || any(isempty, fold.ranges)) && return nothing
+        term = body
+        inner, fnsym, seed = collect(Any, fold.refs), _cg_oplus_fn(fold.op), fold.zerobar
+    end
+    seed isa Float64 || return nothing
+    always = _ac_row_term(ctx, term, outs, oside)
+    always === nothing && return nothing
+    percell, perrow, sums = Any[], Any[], _ac_row_sums(term, kc.nest.refs[1])
+    # The term as the cells read it, with the row's sums already held.
+    function rowterm()
+        for n in sums
+            sv = _cg_name(ctx, "rs")
+            push!(perrow, :(local $sv = $(_cg_emit_region(ctx, kc, n))))
+            kc.loops[n] = sv
+            _tally_cascade!(:row_fold_sum)
+        end
+        kc.nest.percell[] = (always = always, stmts = percell, n = length(outs))
+        return _cg_emit_region(ctx, kc, term)
+    end
+    tx, wrap = try
+        if fold === nothing
+            kv = _cg_name(ctx, "lk")
+            kc.loops[spec.ref] = kv
+            kc.spans[spec.ref] = extrema((first(rg), last(rg)))
+            lo = _cg_geo!(ctx, spec.lo, (spec, :lo))
+            st = _cg_geo!(ctx, spec.step, (spec, :step), true)
+            hi = _cg_geo!(ctx, spec.hi, (spec, :hi))
+            (rowterm(), stmt -> Expr(:for, :($kv = $lo:$st:$hi), Expr(:block, stmt)))
+        else
+            (rowterm(), stmt -> _cg_fold_loops(ctx, fold, kvs, stmt))
+        end
+    catch err
+        err isa _Decline || rethrow()
+        return nothing
+    finally
+        kc.nest.percell[] = nothing
+        foreach(n -> delete!(kc.loops, n), sums)
+        fold === nothing && (delete!(kc.loops, spec.ref); delete!(kc.spans, spec.ref))
+    end
+    _tally_cascade!(:row_fold)
+    return (seed = seed, fnsym = fnsym, term = tx, wrap = wrap, percell = percell, perrow = perrow)
+end
+
+# What a term folded by rows may be: arithmetic over literals, parameters,
+# counters, constant and live arrays and state reads outside the slots `outs`
+# when the reads and the writes share a buffer. Returns the constant gathers the
+# term evaluates at every cell whatever its values are, or `nothing` when the
+# term holds anything else.
+function _ac_row_term(ctx::_CGFunction, term::_Node, outs::Vector{Int}, oside::Symbol)
+    always, seen = _NodeIdMap{Nothing}(), _NodeIdMap{Bool}()
+    lo, hi = extrema(outs)
+    apart(a, b) = oside === :s || b < lo || a > hi
+    function ok(n::_Node, unconditional::Bool)
+        got = get(seen, n, nothing)
+        got !== nothing && (got || !unconditional) && return true
+        seen[n] = unconditional
+        k = n.kind
+        if k === _NK_STATE_GATHER
+            sg = n.payload::_StateGather
+            a, b = sg.run_base != 0 ? (sg.run_base, sg.run_base + sg.len - 1) :
+                _cg_table_extent(ctx, sg.slot_flat)
+            apart(a, b) || return false
+        elseif k === _NK_STATE
+            apart(n.idx, n.idx) || return false
+        elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
+            unconditional && (always[n] = nothing)
+        elseif k === _NK_CONTRACTION_LOOP
+            spec = n.payload::_ContractLoop
+            isempty(spec.lo:spec.step:spec.hi) && (unconditional = false)
+        elseif !(
+                k === _NK_LITERAL || k === _NK_PARAM || k === _NK_TIME || k === _NK_LOOPVAR ||
+                    k === _NK_OP || k === _NK_CONTRACTION || k === _NK_PARAM_GATHER
+            )
+            return false
+        end
+        # A state read's later subscripts are evaluated only where the earlier
+        # ones are on their axes.
+        for (j, c) in enumerate(n.children)
+            always_here = unconditional && !(k === _NK_OP && _op_arg_conditional(n.op, j)) &&
+                !(k === _NK_STATE_GATHER && j > 1)
+            ok(c, always_here) || return false
+        end
+        return true
+    end
+    return ok(term, true) ? always : nothing
+end
+
+# The outermost loops over a contracted index within `term` that the term runs at
+# every cell and that do not read `row`, the counter that runs along a row: each
+# gives one number for the whole row. Run inside the loop over the cells, such a
+# loop is repeated per cell and keeps that loop scalar.
+function _ac_row_sums(term::_Node, row)
+    out, seen, memo = _Node[], _NodeIdMap{Nothing}(), IdDict{_Node, Bool}()
+    function visit(n::_Node)
+        haskey(seen, n) && return nothing
+        seen[n] = nothing
+        n.kind === _NK_CONTRACTION_LOOP && return _reads_ref(n, row, memo) ? nothing : (push!(out, n); nothing)
+        for (j, c) in enumerate(n.children)
+            n.kind === _NK_OP && _op_arg_conditional(n.op, j) && continue
+            n.kind === _NK_STATE_GATHER && j > 1 && continue
+            visit(c)
+        end
+        return nothing
+    end
+    visit(term)
+    return out
+end
+
+# A constant gather's subscript `ex` that needs its range tested, inside a fold
+# by rows: when it is the same for every contracted tuple it is worked out once
+# per cell, ahead of the fold, and read from a column. The test can throw, and a
+# loop that can throw stays scalar. Only a gather the term evaluates at every
+# cell takes this, so no fault is raised that the fold would not raise.
+_cg_percell_sub!(ctx::_CGFunction, kc, nd::_Node, child::_Node, ex) = ex
+function _cg_percell_sub!(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node, child::_Node, ex)
+    pc = kc.nest === nothing ? nothing : kc.nest.percell[]
+    (pc === nothing || !haskey(pc.always, nd)) && return ex
+    _reads_only_counters(child, kc) || return ex
+    col = _cg_name(ctx, "sub")
+    push!(ctx.nest.sink, :(local $col = $(_cg_tab!(ctx, _ws_scratch!(zeros(Int, pc.n))))))
+    push!(pc.stmts, :($col[$(kc.nest.cv)] = $ex))
+    return :($col[$(kc.nest.cv)])
+end
+# A shared subtree can name a local bound only inside the fold term.
+function _reads_only_counters(n::_Node, kc)
+    haskey(kc.loops, n) && return false
+    n.kind === _NK_LOOPVAR && return any(r -> r === n.payload, kc.nest.refs)
+    return n.kind !== _NK_CONTRACTION_LOOP && _allof(c -> _reads_only_counters(c, kc), n.children)
 end
 
 @inline function _run_acgen!(g::_ArrayContraction, du, u, p, t, ::Type{T}) where {T}
