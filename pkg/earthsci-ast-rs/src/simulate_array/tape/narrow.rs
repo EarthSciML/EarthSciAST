@@ -224,11 +224,12 @@ fn gather_mask(p: &GatherPlan, srcm: u32) -> u32 {
 /// A subscript the call itself broadcasts ([`super::narrow`]'s second rule):
 /// where an [`Instr::IndexGather`] of the CONTINUOUS section reads its
 /// subscript from a broadcast [`Instr::Gather`] that does not vary along the
-/// box's innermost axis, it reads the gather's narrow form instead, extent 1
-/// along every axis the subscript does not vary along. The executor then
-/// resolves the subscript once per run and copies the run
-/// ([`super::exec`]'s `index_gather`). A broadcast nothing else reads is not
-/// written at all.
+/// box's innermost axis, or varies along that axis alone, it reads the gather's
+/// narrow form instead, extent 1 along every axis the subscript does not vary
+/// along. The executor then resolves the subscript once per run and copies the
+/// run, or once per position of the innermost axis and reads every row at those
+/// positions ([`super::exec`]'s `index_gather`). A broadcast nothing else reads
+/// is not written at all.
 ///
 /// Returns how many broadcasts it narrowed.
 pub(super) fn narrow_call_subscripts(prog: &mut TapeProgram) -> usize {
@@ -268,7 +269,8 @@ pub(super) fn narrow_call_subscripts(prog: &mut TapeProgram) -> usize {
         let narrow: DimU = (0..r)
             .map(|a| if m & (1 << a) != 0 { d.shape[a] } else { 1 })
             .collect();
-        if m & (1 << (r - 1)) != 0
+        let along = |a: usize| m & (1 << a) != 0 && d.shape[a] > 1;
+        if along(r - 1) && (0..r - 1).any(along)
             || d.elems() < super::sink::MIN_BROADCAST_RATIO * narrow.iter().product::<usize>()
         {
             continue;

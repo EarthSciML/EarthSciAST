@@ -406,6 +406,12 @@ const READ_AXES_SETTING: &str = "read_axes.min_saved";
 /// The default of [`PassSwitches::read_axes_min_saved`].
 const READ_AXES_MIN_SAVED: u32 = 4096;
 
+/// The text form's name of [`PassSwitches::state_layout_min_row`].
+const STATE_LAYOUT_SETTING: &str = "state_layout.min_row";
+
+/// The default of [`PassSwitches::state_layout_min_row`].
+const STATE_LAYOUT_MIN_ROW: u32 = 32;
+
 /// Which passes a build runs: each pass's default, except where a switch says
 /// otherwise.
 ///
@@ -420,6 +426,8 @@ pub struct PassSwitches {
     on: u32,
     /// [`Self::read_axes_min_saved`].
     read_axes_min_saved: u32,
+    /// [`Self::state_layout_min_row`].
+    state_layout_min_row: u32,
 }
 
 impl Default for PassSwitches {
@@ -434,6 +442,7 @@ impl PassSwitches {
         set: 0,
         on: 0,
         read_axes_min_saved: READ_AXES_MIN_SAVED,
+        state_layout_min_row: STATE_LAYOUT_MIN_ROW,
     };
 
     /// Every pass at its default.
@@ -515,15 +524,32 @@ impl PassSwitches {
         self
     }
 
-    /// A bit per pass that runs, and the passes' setting: two switch sets that run the same passes
+    /// The `state_layout` pass's one setting: the shortest row at which a
+    /// program with a sum over several axes, or over a list of terms, is stored
+    /// axis-reversed. The row is the lanes of a lane program; such a sum then
+    /// runs a row at a time, at a fixed cost per row, which a short row does not
+    /// earn back. A program without one is reversed at any length.
+    pub fn state_layout_min_row(&self) -> u32 {
+        self.state_layout_min_row
+    }
+
+    /// Set [`Self::state_layout_min_row`]; the text form is
+    /// `state_layout.min_row=<elements>`.
+    pub fn with_state_layout_min_row(mut self, elements: u32) -> Self {
+        self.state_layout_min_row = elements;
+        self
+    }
+
+    /// A bit per pass that runs, and both settings. Two switch sets that
+    /// run the same passes with the same settings
     /// (one naming a pass at its default, one leaving it unnamed) agree here,
     /// which is what a cache of built programs keys on.
-    pub(crate) fn effective(&self) -> (u32, u32) {
+    pub(crate) fn effective(&self) -> (u32, u32, u32) {
         let on = Pass::ALL
             .into_iter()
             .filter(|&p| self.on(p))
             .fold(0, |m, p| m | p.bit());
-        (on, self.read_axes_min_saved)
+        (on, self.read_axes_min_saved, self.state_layout_min_row)
     }
 
     pub(crate) fn explicitly_off(&self, p: Pass) -> bool {
@@ -531,16 +557,24 @@ impl PassSwitches {
     }
 
     /// Read the text form: comma-separated `name=on` / `name=off` (also
-    /// `true`/`false`, `1`/`0`), and `read_axes.min_saved=<elements>`; spaces around the parts are ignored and an
-    /// empty string sets nothing.
+    /// `true`/`false`, `1`/`0`), `read_axes.min_saved=<elements>` and
+    /// `state_layout.min_row=<elements>`. Spaces around the parts are ignored
+    /// and an empty string sets nothing.
     pub fn parse(text: &str) -> Result<Self, PassSwitchError> {
         let mut s = Self::DEFAULT;
         for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let (name, value) = part
                 .split_once('=')
                 .ok_or_else(|| PassSwitchError::Malformed(part.to_string()))?;
-            if name.trim() == READ_AXES_SETTING {
-                s.read_axes_min_saved = (value.trim().parse())
+            let setting = match name.trim() {
+                READ_AXES_SETTING => Some(&mut s.read_axes_min_saved),
+                STATE_LAYOUT_SETTING => Some(&mut s.state_layout_min_row),
+                _ => None,
+            };
+            if let Some(setting) = setting {
+                *setting = value
+                    .trim()
+                    .parse()
                     .map_err(|_| PassSwitchError::Malformed(part.to_string()))?;
                 continue;
             }
@@ -571,9 +605,23 @@ impl fmt::Display for PassSwitches {
             }
             write!(f, "{name}={}", if on { "on" } else { "off" })?;
         }
-        if self.read_axes_min_saved != READ_AXES_MIN_SAVED {
-            let comma = if self.set == 0 { "" } else { "," };
-            write!(f, "{comma}{READ_AXES_SETTING}={}", self.read_axes_min_saved)?;
+        let mut comma = if self.set == 0 { "" } else { "," };
+        for (name, value, default) in [
+            (
+                READ_AXES_SETTING,
+                self.read_axes_min_saved,
+                READ_AXES_MIN_SAVED,
+            ),
+            (
+                STATE_LAYOUT_SETTING,
+                self.state_layout_min_row,
+                STATE_LAYOUT_MIN_ROW,
+            ),
+        ] {
+            if value != default {
+                write!(f, "{comma}{name}={value}")?;
+                comma = ",";
+            }
         }
         Ok(())
     }

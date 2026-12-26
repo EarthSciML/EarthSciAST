@@ -1,0 +1,49 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "runtime_gather_rounding": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "codegen_kernel": 1,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1": 1
+          },
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "equation D(M.v)[i=4]: affine",
+            "equation M.rate_45: scalar_codegen",
+            "equation M.rate_nan: scalar_codegen",
+            "equation M.rate_neg_inf: scalar_codegen",
+            "equation M.rate_pos_inf: scalar_codegen",
+            "equation M.s05: scalar_codegen",
+            "equation M.s15: scalar_codegen",
+            "equation M.s25: scalar_codegen",
+            "equation M.s45: scalar_codegen",
+            "equation M.zero: scalar_codegen",
+            "observed M.c_25: output_compiled",
+            "observed M.g_05: output_compiled",
+            "observed M.g_15: output_compiled",
+            "observed M.g_25: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_dynamic_slots": 4,
+            "n_obs_inlined": 4,
+            "n_obs_slots": 4,
+            "n_scalar_entries": 9
+          }
+        },
+        "tests": [
+          "gathers"
+        ]
+      }
+    ]
+  }
+}

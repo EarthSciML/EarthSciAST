@@ -384,6 +384,7 @@ _CANONICAL_IGNORED_FIELDS: tuple[str, ...] = (
     "template_origin",
     "template_call",
     "template_dead_shapes",
+    "template_argument",
     "substituted_exponent",
     "share_operands",
     "shared_operand",

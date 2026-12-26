@@ -109,9 +109,13 @@ cache key; it parses and prints the text form `name=on,name=off`, which is also
 what the `esm` command line takes (`--passes`). Julia accepts a dictionary, a
 named tuple, a vector of pairs or the same text; Python a mapping or the text.
 An unknown name is always refused: a misspelled switch would otherwise measure
-nothing. One pass has a number beside its switch, in Rust alone:
-`read_axes.min_saved=<elements>` in the text form, the fewest elements a value the
-pass moves must save.
+nothing. Rust also accepts two numeric settings in the text form:
+
+- `read_axes.min_saved=<elements>` sets the fewest elements a value the
+  pass moves must save.
+- `state_layout.min_row=<elements>` sets the shortest row (the lanes
+  of a lane program) at which a program that sums over several axes or over a list
+  of terms is stored axis-reversed.
 
 Switches reach every program built from the Problem, however long after it:
 in Rust they are stored on the Problem and on every program (`RhsProgram`

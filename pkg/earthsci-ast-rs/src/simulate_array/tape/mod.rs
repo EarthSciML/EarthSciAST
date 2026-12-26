@@ -82,6 +82,9 @@ mod kept_reach;
 mod kept_reach_tests;
 #[cfg(test)]
 mod known_at_build_tests;
+mod lane_lists;
+#[cfg(test)]
+mod lane_lists_tests;
 mod layout;
 mod lower;
 #[cfg(test)]
@@ -539,7 +542,7 @@ struct TapeKey {
     unsized_forcing: HashSet<String>,
     precision: crate::precision::Precision,
     serves_passes: bool,
-    passes: (u32, u32),
+    passes: (u32, u32, u32),
 }
 
 impl TapeCache {

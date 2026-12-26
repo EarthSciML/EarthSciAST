@@ -878,3 +878,18 @@ def test_missing_translate_endpoints_deduplicate_without_pairwise_comparisons():
 
     assert unresolved_translate_endpoints(["A", "B"], translate, declared) == missing
     assert comparisons <= 2 * len(values)
+
+
+def test_imported_transforms_share_shape_lookup():
+    from unittest.mock import patch
+
+    from earthsci_ast import coupling_imports
+
+    f = _assembly(_import_entry({"Fuel": "FuelModelLookup", "Spread": "RothermelFireSpread"}))
+    edges = [{**e, "transform": {"op": "+", "args": [e["from"]]}} for e in LIB["coupling"]]
+    with patch.object(
+        coupling_imports, "_declared_shapes", wraps=coupling_imports._declared_shapes
+    ) as lookup:
+        expanded = expand_coupling_imports(f, load_ref=lambda *_: {**LIB, "coupling": edges})
+    assert len(expanded) == 2
+    lookup.assert_called_once_with(f)
