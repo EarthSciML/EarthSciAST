@@ -110,6 +110,18 @@ impl<'m> TapeBuilder<'m> {
         !in_place
     }
 
+    /// Whether `base`, read in `bx`, is the same array at every cell and
+    /// combines an array literal elementwise, itself or in the definition it
+    /// references: the oracle's gather evaluates the combination whole, its
+    /// operands aligned by position (esm-spec §4.3.4 rule 2). A literal has no
+    /// value over a box.
+    fn combines_array_literals(&self, base: &Expr, bx: &LBox) -> bool {
+        self.ops
+            .is_some_and(|ops| crate::shape_cover::has_array_literal(base, ops))
+            && self.same_array_at_every_cell(base, bx)
+            && !bx.cnames.iter().any(|s| mentions_unshadowed(base, s))
+    }
+
     /// Close an indexed FAQ over the dense box axes it reads. Keep those
     /// axes in the FAQ's output and select them at the caller's coordinates.
     /// The resulting gather can lower one array for the whole box, while the
@@ -271,6 +283,11 @@ impl<'m> TapeBuilder<'m> {
             // the box is the makearray's own box `1 ..= extent`.
             Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                 self.lower_call_wholesale(r)?
+            }
+            // Likewise an elementwise combination of array literals, in place
+            // or computed by a definition.
+            base @ Expr::Operator(_) if self.combines_array_literals(base, bx) => {
+                self.lower_wholesale(base)?
             }
             // Index reads materialized producer arrays by position, including
             // a FAQ reached through one or more operator references.

@@ -14,7 +14,6 @@
 # version is NOT yet registered, the resolver's refusal is a skip with a
 # warning. Once it is registered, the same refusal is a real failure: release
 # an EarthSciIntegrator for the new version and raise this environment's compat.
-# The Rust `esm` tool leaves its integrator feature out in that window instead.
 using Pkg
 
 const PKG_DIR = normpath(joinpath(@__DIR__, "..", ".."))

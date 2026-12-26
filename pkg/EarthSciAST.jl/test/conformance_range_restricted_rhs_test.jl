@@ -501,15 +501,27 @@ function _rrc_listed(r, x::_RRCInputs, sets, cell)
     )
 end
 
-function _rrc_element_reads(c)
+# Cases for different outputs share the same selected program and trial states.
+# Each perturbation below works on a deep copy, leaving the baselines intact.
+_rrc_reads_key(c) = Tuple(
+    JSON3.write(get(c, k, nothing)) for k in (:document, :metaparameters, :selection)
+)
+
+function _rrc_reads_baseline(c, seeds)
     op, p = _rrc_reads_op(c)
-    x = _RRCInputs(op, p)
+    inputs = _RRCInputs(op, p)
+    states = [_rrc_trial(inputs, seed) for seed in seeds]
+    return (inputs, RRC.element_reads(op), states, [_rrc_rhs(inputs, v) for v in states])
+end
+
+function _rrc_element_reads(c, baselines)
+    x, report, trials, base = get!(baselines, _rrc_reads_key(c)) do
+        _rrc_reads_baseline(c, 0:5)
+    end
     output = String(c.output)
-    report = _rrc_only_output(RRC.element_reads(op), output)
+    report = _rrc_only_output(report, output)
     sets = String[String(s) for s in c.sets]
-    b = only(b for b in RRC.tile_layout(op).u if b.name == output)
-    trials = [_rrc_trial(x, seed) for seed in 0:5]
-    base = [_rrc_rhs(x, v) for v in trials]
+    b = only(b for b in RRC.tile_layout(x.op).u if b.name == output)
     all_exact = true
     for want in c.cells
         cell = Int.(collect(want.cell))
@@ -544,10 +556,8 @@ end
 # Every element of every output: with every state element and every array
 # parameter element the report does not list set to NaN, the output keeps its
 # bits.
-function _rrc_unread_elements_do_not_matter(@nospecialize(op), @nospecialize(p), report)
-    x = _RRCInputs(op, p)
-    base = _rrc_trial(x, 0)
-    G = _rrc_rhs(x, base)
+function _rrc_unread_elements_do_not_matter(x::_RRCInputs, report, base, G)
+    op = x.op
     checked = 0
     for b in RRC.tile_layout(op).u
         own = _rrc_only_output(report, b.name)
@@ -605,21 +615,21 @@ end
 # Every program of the suite, whatever its cases are about: the element-read
 # report never refuses, an element it does not list never matters, and it
 # reaches as far as `halo` says wherever `halo` gives an answer.
-function _rrc_element_reads_of_every_case(cases)
+function _rrc_element_reads_of_every_case(cases, baselines)
     seen = Set{Any}()
     checked = halos = 0
     for c in cases
         String(c.kind) in ("selection_error", "element_reads_cost") && continue
-        key = Tuple(
-            JSON3.write(get(c, k, nothing))
-                for k in (:document, :metaparameters, :selection, :decomposition)
-        )
+        program = _rrc_reads_key(c)
+        key = (program, JSON3.write(get(c, :decomposition, nothing)))
         key in seen && continue
         push!(seen, key)
         @testset "$(c.id)" begin
-            op, p = _rrc_reads_op(c)
-            report = RRC.element_reads(op)
-            checked += _rrc_unread_elements_do_not_matter(op, p, report)
+            x, report, trials, base = get(baselines, program) do
+                _rrc_reads_baseline(c, 0:0)
+            end
+            op = x.op
+            checked += _rrc_unread_elements_do_not_matter(x, report, first(trials), first(base))
             if haskey(c, :decomposition) && String(c.kind) != "halo_error"
                 dec = _rrc_dec(c.decomposition)
                 h = try
@@ -658,11 +668,15 @@ end
     pick = isempty(only) ? nothing : Set(split(only, ","))
     problems = Dict{Tuple{String, Dict{String, Int}}, RRC.EsmProblem}()
     full_selections = IdDict{RRC.RhsProgram, RRC.RhsProgram}()
+    baselines = Dict{NTuple{3, String}, Tuple}()
     for c in manifest.cases
         pick === nothing || String(c.id) in pick || continue
         @testset "$(c.id)" begin
-            prob = _rrc_problem(c, problems)
             k = String(c.kind)
+            # Element-read cases build with runtime array parameters instead.
+            if k != "element_reads" && k != "element_reads_cost"
+                prob = _rrc_problem(c, problems)
+            end
             if k == "tile_partition"
                 _rrc_tile_partition(c, prob, full_selections)
             elseif k == "tile_ok"
@@ -700,7 +714,7 @@ end
             elseif k == "lanes"
                 _rrc_lanes(c, prob, full_selections)
             elseif k == "element_reads"
-                _rrc_element_reads(c)
+                _rrc_element_reads(c, baselines)
             elseif k == "element_reads_cost"
                 _rrc_element_reads_cost(c)
             elseif k == "lanes_error"
@@ -714,9 +728,11 @@ end
         end
     end
     @testset "element reads of every case" begin
-        _rrc_element_reads_of_every_case(
-            [c for c in manifest.cases if pick === nothing || String(c.id) in pick]
-        )
+        cases = [c for c in manifest.cases if pick === nothing || String(c.id) in pick]
+        if any(c -> c.kind == "element_reads", cases)
+            @test length(baselines) == 1
+        end
+        _rrc_element_reads_of_every_case(cases, baselines)
     end
     if pick === nothing || "observed_chain" in pick
         @testset "observed chain uses a cached full selection" begin

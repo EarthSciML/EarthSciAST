@@ -8,7 +8,9 @@
 # observed (one nothing reads) is not compiled, and an elementwise array observed
 # is folded into its readers and dropped. A rewrite-target op sitting in one of
 # those must still be refused, as Python and Rust refuse the same document.
-# These tests pin the gate at the document, ahead of any build pass.
+# These tests pin the gate at the document, ahead of any build pass, and that the
+# refusal names the operator. A dead array observed that is one bare unlowered op
+# is `unlowered_operator_in_dead_array` of tests/conformance/build_refusals.
 #
 # The gate is deliberately narrow: it refuses a rewrite-target OP no rule
 # lowered, not a dead observed. A dead observed whose body is fully lowered still
@@ -80,12 +82,6 @@ end
         err = _uw_error(() -> esm_problem(doc, (0.0, 1.0)))
         @test err isa _UW.TreeWalkError && err.code == "unlowered_operator"
         @test err isa _UW.TreeWalkError && occursin("div", err.detail)
-    end
-
-    @testset "a dead array observed reports unlowered_operator, not a shape error" begin
-        doc = _uw_box(jop("div", "c"); shaped = true)
-        err = _uw_error(() -> esm_problem(doc, (0.0, 1.0)))
-        @test err isa _UW.TreeWalkError && err.code == "unlowered_operator"
     end
 
     @testset "an unlowered op in an initial condition is refused" begin
