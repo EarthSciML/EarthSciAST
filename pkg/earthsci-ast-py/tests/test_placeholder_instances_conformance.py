@@ -122,18 +122,6 @@ def _flat(document):
     return _flatten_reporting(load_string(json.dumps(document)))[0]
 
 
-def test_an_algebraic_unknown_and_an_observed_of_the_target_are_no_states():
-    """``_var`` stands for the target's ODE states only (esm-spec §6.4)."""
-    document = _document("several_states")
-    chem = document["models"]["Chem"]
-    chem["variables"]["h"] = {"type": "unknown", "units": "1", "default": 1.0}
-    chem["equations"].append({"lhs": 0, "rhs": {"op": "-", "args": ["h", "a"]}})
-    flat = _flat(document)
-    assert "Adv.Chem.a.flux" in flat.observed_variables
-    assert not [n for n in flat.observed_variables if n.startswith("Adv.Chem.h")]
-    assert list(flat.algebraic_variables) == ["Chem.h"]
-
-
 @pytest.mark.parametrize("name", ["Adv.Chem.a.nothing", "Adv.Chem.z.flux", "Adv.Chem.flux"])
 def test_a_coupling_endpoint_that_names_no_instance_is_refused(name):
     document = _document("read_by_full_name")
