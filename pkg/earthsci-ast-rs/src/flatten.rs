@@ -1476,7 +1476,7 @@ fn check_region_cover<'e>(
     name: &str,
     equations: impl Iterator<Item = &'e Equation>,
 ) -> Result<(), FlattenError> {
-    use crate::region_cover::{CoverDefect, check_cover, element_label, lhs_region, region_label};
+    use crate::region_cover::{check_cover, lhs_region};
     let interval_size = |set: &str| interval_size(&flat.index_sets, set);
     let regions: Vec<_> = equations
         .map(|eq| lhs_region(&eq.lhs, &interval_size))
@@ -1491,47 +1491,12 @@ fn check_region_cover<'e>(
     let Some(defect) = check_cover(&regions, declared.as_deref()) else {
         return Ok(());
     };
-    let (kind, element, message) = match &defect {
-        CoverDefect::Gap { element } => (
-            "gap",
-            element,
-            format!(
-                "no equation writes {} (esm-spec §4.9.4)",
-                element_label(name, element)
-            ),
-        ),
-        CoverDefect::Overlap {
-            element,
-            first,
-            second,
-        } => (
-            "overlap",
-            element,
-            format!(
-                "{} is written twice, by the regions {} and {} (esm-spec §4.9.4)",
-                element_label(name, element),
-                region_label(&regions[*first]),
-                region_label(&regions[*second])
-            ),
-        ),
-        CoverDefect::Outside { element, equation } => (
-            "outside",
-            element,
-            format!(
-                "the region {} writes {}, outside its index space (esm-spec §4.9.4)",
-                region_label(&regions[*equation]),
-                element_label(name, element)
-            ),
-        ),
-    };
     Err(balance_refusal(
-        format!(
-            "the equations writing the arrayed unknown {name} do not cover it exactly once: {message}"
-        ),
+        defect.message(name, &regions),
         serde_json::json!({
             "unknown": name,
-            "element": element,
-            "defect": kind,
+            "element": defect.element(),
+            "defect": defect.kind(),
         }),
     ))
 }

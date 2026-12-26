@@ -5,7 +5,7 @@
 //! [`crate::region_cover`] reads the left-hand sides of the equations writing
 //! an unknown and counts a whole-variable one (`u`, `D(u)`) as covering
 //! everything. This module reads the right-hand side of such an equation: an
-//! array it builds has extents of its own, and they must be the declared ones.
+//! array it builds has extents of its own, and they must fit the declared ones.
 //! Called at flatten, which every evaluator goes through, and by `validate`.
 
 use crate::Expr;
@@ -46,7 +46,8 @@ impl Mismatch {
         let (what, rule) = match target {
             Target::Whole => (
                 "the right-hand side defining it",
-                "a right-hand side covers its declared shape exactly (esm-spec §6.3)",
+                "each axis of a right-hand side has the declared extent or one element \
+                 (esm-spec §4.3.4, §6.3)",
             ),
             Target::Initial => (
                 "its initial condition",
@@ -61,7 +62,7 @@ impl Mismatch {
     }
 }
 
-/// The first array on the value path of `rhs` whose extents are not those of
+/// The first array on the value path of `rhs` whose extents do not fit those of
 /// the declared `shape`, `None` when there is none or an extent is unknown.
 ///
 /// The value path is `rhs` itself, the operands of its elementwise operators,
@@ -72,10 +73,9 @@ impl Mismatch {
 ///   axes it leaves out, and one the shape lacks is refused where it is placed
 ///   ([`place_in_frame`]);
 /// * any other aggregation, a `makearray` and a literal array are placed by
-///   position. As the whole right-hand side one has the declared extents, or
-///   for an initial condition lies within them, a singleton output index
-///   repeating along its axis; as an operand it may also have one element on an
-///   axis or leave out trailing axes (§4.3.4 rule 2).
+///   position: on each axis one has the declared extent or one element, and it
+///   may leave out trailing axes (§4.3.4 rule 2). As the whole of an initial
+///   condition it lies within the declared extents instead (§11.4.3).
 pub(crate) fn mismatch(
     rhs: &Expr,
     shape: &[String],
@@ -400,19 +400,20 @@ impl Search<'_> {
 
     /// Compare an array placed by position with the declared extents.
     fn compare(&self, spans: &[Span], operand: bool) -> Option<Mismatch> {
+        let sets_cells = !operand && matches!(self.target, Target::Initial);
         let differs = |(span, want): (&Span, &Option<i64>)| {
             let (Span::Known(lo, hi), Some(n)) = (span, want) else {
                 return false;
             };
             let extent = (hi - lo + 1).max(0);
-            match self.target {
-                _ if operand => extent != *n && extent != 1,
-                Target::Whole => extent != *n,
-                Target::Initial => extent > 0 && (*lo < 1 || hi > n),
+            if sets_cells {
+                extent > 0 && (*lo < 1 || hi > n)
+            } else {
+                extent != *n && extent != 1
             }
         };
         let rank_fits =
-            spans.len() == self.shape.len() || (operand && spans.len() < self.shape.len());
+            spans.len() == self.shape.len() || (!sets_cells && spans.len() < self.shape.len());
         if rank_fits && !spans.iter().zip(self.declared).any(differs) {
             return None;
         }
@@ -527,6 +528,30 @@ pub(crate) fn place_in_frame(
     Ok(Some(Expr::operator(out)))
 }
 
+/// `rhs`, the whole right-hand side of a definition or a derivative over `axes`,
+/// with the arrays on its value path put in that frame ([`place_in_frame`]). It
+/// broadcasts as an operand does: `w ~ X` and `w ~ 1 * X` give the same values
+/// (esm-spec §4.3.4 rule 2).
+pub(crate) fn place_right_hand_side(
+    rhs: &Expr,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    literals: Literals,
+) -> Result<Option<Expr>, ForeignSet> {
+    let placed = place_in_frame(rhs, axes, set_size, literals)?;
+    let whole = placed.as_ref().unwrap_or(rhs);
+    let extents = match whole {
+        Expr::Operator(node) => unnamed_extents(node, axes, set_size),
+        _ => None,
+    };
+    let sizes = axes.iter().map(|axis| set_size(axis));
+    if extents.is_some_and(|n| n.into_iter().eq(sizes)) {
+        return Ok(placed);
+    }
+    let repeated = repeated_operand(whole, axes, set_size, Literals::AsWritten);
+    Ok(repeated.or(placed))
+}
+
 /// How the position a right-hand side stands in evaluates a literal array of
 /// the full extents that is an operand of an elementwise operator.
 #[derive(Debug, Clone, Copy)]
@@ -539,11 +564,11 @@ pub(crate) enum Literals {
     ThroughIndex,
 }
 
-/// `operand`, an operand of an elementwise operator that names no axes, as an
-/// aggregation over `axes` that reads it by position and repeats it along each
-/// axis it has one element on or leaves out (esm-spec §4.3.4 rule 2). `None`
-/// for an operand of the full extents, except a literal array where `literals`
-/// says so.
+/// `operand`, a right-hand side or an operand of an elementwise operator that
+/// names no axes, as an aggregation over `axes` that reads it by position and
+/// repeats it along each axis it has one element on or leaves out (esm-spec
+/// §4.3.4 rule 2). `None` for an operand of the full extents, except a literal
+/// array where `literals` says so.
 fn repeated_operand(
     operand: &Expr,
     axes: &[String],
