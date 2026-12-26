@@ -345,6 +345,29 @@
         ]
       }
     ],
+    "compose_translated_definition_with_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 2,
+            "value_numbering": 2
+          },
+          "rules": [
+            "state derivative D(A.v): continuous, taped",
+            "state derivative D(A.w): continuous, taped",
+            "state derivative D(A.z): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
     "computed_array_argument": [
       {
         "lowering": {

@@ -255,15 +255,15 @@
           },
           "rules": [
             "observed NestedProducerUnion.xr: output_compiled",
-            "observed NestedProducerUnion.zd: output_compiled_once",
+            "observed NestedProducerUnion.zd: output_compiled",
             "observed NestedProducerUnion.zi: output_compiled",
             "observed NestedProducerUnion.zr: output_compiled",
-            "observed NestedProducerUnion.zt: output_compiled_once",
+            "observed NestedProducerUnion.zt: output_compiled",
             "observed NestedProducerUnion.zv: output_compiled",
             "observed NestedProducerUnion.zw: output_compiled"
           ],
           "structure": {
-            "n_obs_inlined": 7
+            "n_obs_inlined": 9
           }
         },
         "tests": [
@@ -275,28 +275,29 @@
       {
         "lowering": {
           "counts": {
-            "affine": 3,
-            "cg_shared_nest": 2,
-            "cg_split_by_value": 2,
-            "codegen_kernel": 3
+            "affine": 4,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 3,
+            "codegen_kernel": 4
           },
           "kernels": {
-            "box of rank 3: state table x2": 1
+            "box of rank 3: state affine x1": 1
           },
           "parameters": {},
           "passes": {},
           "rules": [
             "equation D(observed_expression_aligned.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(observed_expression_aligned.q)[_mo0=3,_mo1=2,_mo2=2]: affine",
             "equation D(observed_expression_aligned.w2)[_mo0=3,_mo1=2]: affine",
             "equation D(observed_expression_aligned.z1)[_mo0=2]: affine"
           ],
           "structure": {
             "n_acc_kernels": 1,
             "n_classmerge_in": 1,
-            "n_mat_array_cells": 8,
-            "n_mat_array_obs": 2,
-            "n_mat_const_levels": 1,
-            "n_mat_levels": 1
+            "n_mat_array_cells": 20,
+            "n_mat_array_obs": 3,
+            "n_mat_const_levels": 2,
+            "n_mat_levels": 2
           }
         },
         "tests": [
@@ -395,10 +396,12 @@
           },
           "passes": {},
           "rules": [
-            "observed StaticNamedBroadcast.named: output_compiled_once",
-            "observed StaticNamedBroadcast.product: output_compiled_once"
+            "observed StaticNamedBroadcast.named: output_compiled",
+            "observed StaticNamedBroadcast.product: output_compiled"
           ],
-          "structure": {}
+          "structure": {
+            "n_obs_inlined": 2
+          }
         },
         "tests": [
           "named_axes"
@@ -409,10 +412,11 @@
       {
         "lowering": {
           "counts": {
-            "affine": 2,
-            "cg_shared_nest": 2,
-            "cg_split_by_value": 1,
-            "codegen_kernel": 2
+            "affine": 4,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 2,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 3
           },
           "kernels": {
             "box of rank 3: state affine x1": 2
@@ -422,14 +426,21 @@
               "unary_broadcast_fn.a"
             ]
           },
-          "passes": {},
+          "passes": {
+            "class_merge": 1
+          },
           "rules": [
             "equation D(unary_broadcast_fn.dp)[_lp0=3,_lp1=2,_lp2=2]: affine",
-            "equation D(unary_broadcast_fn.dq)[_lp0=3,_lp1=2,_lp2=2]: affine"
+            "equation D(unary_broadcast_fn.dq)[_lp0=3,_lp1=2,_lp2=2]: affine",
+            "equation D(unary_broadcast_fn.flux_p)[_mo0=3,_mo1=2,_mo2=2]: affine",
+            "equation D(unary_broadcast_fn.flux_q)[_mo0=3,_mo1=2,_mo2=2]: affine"
           ],
           "structure": {
             "n_acc_kernels": 2,
-            "n_classmerge_in": 2
+            "n_classmerge_in": 2,
+            "n_mat_array_cells": 24,
+            "n_mat_array_obs": 2,
+            "n_mat_levels": 1
           }
         },
         "tests": [
