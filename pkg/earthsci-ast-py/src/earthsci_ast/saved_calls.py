@@ -79,6 +79,9 @@ class SavedCalls:
         if id(source) not in self._images:
             self._images[id(source)] = (source, *self._expand(source))
         _, image, written = self._images[id(source)]
+        # A serialized literal holder may already have folded 3.0 to 3.
+        if isinstance(image, float) and type(current) is int:
+            image = self._canonical(image)
         if written is None or not _same_expansion(current, image):
             return None
         return self._canonical(written)

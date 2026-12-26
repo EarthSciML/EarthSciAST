@@ -91,6 +91,18 @@ describe('saving an edited document', () => {
     expect(saved(file).rhs).toEqual(product(0.5, 'k'))
   })
 
+  it('checks equations and transforms against explicit component overrides', () => {
+    const half = { ...operators.half, body: product(0.75, 'a') }
+    const ref = call('half', 'k')
+    const file = documentWith(ref, ref)
+    Object.assign(file.models!.M!, { operators: { half } })
+    expect(saved(file)).toEqual({
+      rhs: product(0.5, 'k'),
+      transform: product(0.5, 'N.o'),
+      operators: { ...operators, half },
+    })
+  })
+
   it('saves deeply shared calls without walking their expansion', () => {
     let nested: unknown = 'k'
     for (let i = 0; i < 36; i++) nested = call('twice', nested)

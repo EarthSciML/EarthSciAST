@@ -225,24 +225,33 @@ func (file *ESMFile) callRestorer(component string) *callRestorer {
 
 // restore is the marked tree `node` with each unchanged expansion replaced by
 // its call, and without marks. raw says the tree is of a subsystem, which a
-// load leaves undecoded. The tree is changed in place.
-func (r *callRestorer) restore(node any, raw bool) any {
+// load leaves undecoded. Below a marked node, copy before
+// editing so a shared operand remains intact for later comparisons.
+func (r *callRestorer) restore(node any, raw, shared bool) any {
 	switch x := node.(type) {
 	case []any:
-		for i, item := range x {
-			x[i] = r.restore(item, raw)
+		if shared {
+			x = slices.Clone(x)
 		}
+		for i, item := range x {
+			x[i] = r.restore(item, raw, shared)
+		}
+		return x
 	case map[string]any:
 		if call, ok := x[templateOriginKey].(string); ok {
 			if saved := r.callFor(call, x, raw); saved != nil {
 				return saved
 			}
+			shared = true
+		}
+		if shared {
+			x = maps.Clone(x)
 		}
 		leaves, _ := x[leafCallsKey].(leafCalls)
 		delete(x, templateOriginKey)
 		delete(x, leafCallsKey)
 		for k, item := range x {
-			x[k] = r.restore(item, raw || k == "subsystems")
+			x[k] = r.restore(item, raw || k == "subsystems", shared)
 		}
 		for _, position := range slices.Sorted(maps.Keys(leaves)) {
 			value, set, ok := valueAt(x, position)
@@ -253,6 +262,7 @@ func (r *callRestorer) restore(node any, raw bool) any {
 				set(saved)
 			}
 		}
+		return x
 	}
 	return node
 }
@@ -266,6 +276,7 @@ func (r *callRestorer) callFor(call string, current any, raw bool) any {
 		images = r.imageOf(call, raw)
 		r.images[key] = images
 	}
+	// DeepEqual remembers visited map and slice pairs on the two DAGs.
 	if images == nil || !reflect.DeepEqual(images.tree, current) {
 		return nil
 	}
@@ -286,31 +297,95 @@ func (r *callRestorer) imageOf(call string, raw bool) *callImage {
 	if err != nil {
 		return nil
 	}
-	text, err := json.Marshal(expanded)
-	if err != nil {
-		return nil
-	}
-	var value any
-	if raw {
-		err = json.Unmarshal(text, &value)
-	} else {
-		value, err = UnmarshalExpression(text)
-		if err == nil && len(r.enums) > 0 {
-			// The load lowers the enums of a typed expression (esm-spec §9.3),
-			// those in the bindings of a call included.
-			if value, err = lowerExprEnums(value, r.enums); err == nil {
-				ref, err = lowerRawEnumOps(ref, r.enums, nil)
-			}
+	if !raw && len(r.enums) > 0 {
+		ref, err = lowerRawEnumOps(ref, r.enums, nil)
+		if err != nil {
+			return nil
 		}
 	}
-	if err != nil {
-		return nil
-	}
-	tree, err := canonicalWalk{marks: true}.value(reflect.ValueOf(value))
+	tree, err := r.markedImage(expanded, raw, make(map[uintptr]any))
 	if err != nil {
 		return nil
 	}
 	return &callImage{tree: tree, call: canonicalNumbers(ref)}
+}
+
+// markedImage projects the expansion directly into the marked save tree.
+// Repeated operands share their map, just as they do in the expander.
+func (r *callRestorer) markedImage(v any, raw bool, seen map[uintptr]any) (any, error) {
+	switch x := v.(type) {
+	case map[string]any:
+		key := reflect.ValueOf(x).Pointer()
+		if known, ok := seen[key]; ok {
+			return known, nil
+		}
+		out := make(map[string]any, len(x))
+		seen[key] = out
+		if !raw && len(r.enums) > 0 && x["op"] == OpEnum {
+			args, _ := x["args"].([]any)
+			lowered, err := lowerExprNodeEnums(ExprNode{Op: OpEnum, Args: args}, r.enums)
+			if err != nil {
+				return nil, err
+			}
+			out["op"], out["args"], out["value"] = OpConst, []any{}, lowered.(ExprNode).Value
+		} else {
+			typed := !raw && isOperatorMap(x)
+			for k, child := range x {
+				switch k {
+				case templateOriginKey, appliedNamesKey, leafCallsKey:
+					continue
+				}
+				if typed {
+					// Match ExprNode's omitempty fields and the structural slots
+					// that normalizeExprNode leaves as json.Number tokens.
+					switch k {
+					case "attrs", "bindings", "regions", "values", "shape", "perm", "join":
+						if child == nil || isEmptyValue(reflect.ValueOf(child)) {
+							continue
+						}
+					}
+					switch k {
+					case "shape", "perm", "axis", "output_idx":
+						out[k] = child
+						continue
+					}
+				}
+				value, err := r.markedImage(child, raw, seen)
+				if err != nil {
+					return nil, err
+				}
+				out[k] = value
+			}
+			if leaves, ok := x[leafCallsKey].(leafCalls); ok && len(leaves) > 0 {
+				out[leafCallsKey] = leaves
+			}
+		}
+		if origin, ok := x[templateOriginKey].(templateOrigin); ok && origin.Call != "" {
+			out[templateOriginKey] = origin.Call
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(x))
+		for i, child := range x {
+			value, err := r.markedImage(child, raw, seen)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = value
+		}
+		return out, nil
+	case json.Number:
+		if raw {
+			f, err := x.Float64()
+			if err != nil {
+				return nil, err
+			}
+			return canonicalizeForJSON(f)
+		}
+		return canonicalizeForJSON(normalizeJSONNumber(x))
+	default:
+		return canonicalizeForJSON(v)
+	}
 }
 
 // canonicalNumbers is a copy of the raw JSON tree v with its number tokens as a
@@ -361,7 +436,7 @@ func restoreCalls(root map[string]any, file *ESMFile) {
 					}
 				}
 			}
-			r.restore(comp, false)
+			r.restore(comp, false, false)
 			if block := file.componentTemplates[key]; block != nil {
 				comp["operators"] = orderedJSON{block}
 			}
@@ -384,7 +459,7 @@ func restoreCalls(root map[string]any, file *ESMFile) {
 				}
 			}
 		}
-		r.restore(entry, false)
+		r.restore(entry, false, false)
 		if name, ok := entry["transform"].(string); ok && isMap && vm.applied != nil {
 			// A string there is a named transform.
 			entry["transform"] = map[string]any{"op": "+", "args": []any{name}}

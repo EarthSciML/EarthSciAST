@@ -65,6 +65,13 @@ type canonicalWalk struct {
 	marks bool
 	// raw is where the marks of the maps a load leaves undecoded are.
 	raw markedMaps
+	// Repeated operands of a marked expression share their argument slices.
+	args map[argsKey]any
+}
+
+type argsKey struct {
+	first  *any
+	length int
 }
 
 // jsonTree is v as the same walk yields it, except that a non-finite float,
@@ -116,6 +123,11 @@ func (w canonicalWalk) value(rv reflect.Value) (any, error) {
 		return w.value(rv.Elem())
 
 	case reflect.Struct:
+		if w.marks && w.args == nil {
+			if node, ok := rv.Interface().(ExprNode); ok && node.origin != nil {
+				w.args = make(map[argsKey]any)
+			}
+		}
 		return w.object(rv)
 
 	case reflect.Map:
@@ -146,6 +158,17 @@ func (w canonicalWalk) value(rv reflect.Value) (any, error) {
 	case reflect.Slice:
 		if rv.IsNil() {
 			return nil, nil
+		}
+		if w.args != nil {
+			if args, ok := rv.Interface().([]any); ok && len(args) > 0 {
+				key := argsKey{&args[0], len(args)}
+				if known, ok := w.args[key]; ok {
+					return known, nil
+				}
+				value, err := w.sequence(rv)
+				w.args[key] = value
+				return value, err
+			}
 		}
 		return w.sequence(rv)
 

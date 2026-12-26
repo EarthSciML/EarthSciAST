@@ -1245,7 +1245,16 @@ def _expand(
                 if changed:
                     newnode = {k: (nb if k == "bindings" else v) for k, v in node.items()}
             if should_expand(newnode):
-                body = _expand_apply(newnode, templates, scope)
+                # Splice literal calls by reference so literals_in sees their
+                # positions before recurse reuses the memoized expansions.
+                application = newnode
+                if mark and literals and _is_object(b):
+                    bindings = {
+                        k: v if id(v) in literals else newnode["bindings"][k]
+                        for k, v in b.items()
+                    }
+                    application = {**newnode, "bindings": bindings}
+                body = _expand_apply(application, templates, scope)
                 expanded = recurse(body)
                 if mark:
                     call = _template_call_mark(

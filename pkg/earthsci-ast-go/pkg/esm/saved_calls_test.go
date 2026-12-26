@@ -84,8 +84,10 @@ func requireSaved(t *testing.T, file *ESMFile, want string) {
 func TestSavedCallsBesideAndInsideAnEdit(t *testing.T) {
 	expression := `{"op": "+", "args": [%s, %s, ` + savedCall("ident", "3") + `, %s]}`
 	half := savedCall("half", `"k"`)
-	file := loadSavedCalls(t, fmt.Sprintf(expression, half,
-		savedCall("half", savedCall("ident", `"k"`)), savedCall("transposed", `"k"`)))
+	original := fmt.Sprintf(expression, half,
+		savedCall("half", savedCall("ident", `"k"`)), savedCall("transposed", `"k"`))
+	file := loadSavedCalls(t, original)
+	requireSaved(t, file, original)
 	for _, root := range []Expression{
 		file.Models["M"].Equations[0].RHS,
 		file.Coupling[0].(VariableMapCoupling).Transform,
@@ -106,4 +108,29 @@ func TestSavedCallsSharedExpansion(t *testing.T) {
 		nested = savedCall("twice", nested)
 	}
 	requireSaved(t, loadSavedCalls(t, nested), nested)
+}
+
+// Build the shared tree directly: LoadString itself decodes through JSON,
+// which would duplicate every repeated operand before the save is tested.
+func TestSavedCallsDeepSharedExpansion(t *testing.T) {
+	file := loadSavedCalls(t, savedCall("twice", `"k"`))
+	build := func(name string) (any, string) {
+		var expr, ref any = name, name
+		var call string
+		for range 36 {
+			node := map[string]any{
+				"op": "apply_operator", "args": []any{}, "name": "twice",
+				"bindings": map[string]any{"a": ref},
+			}
+			ref, call = node, callText(node)
+			expr = ExprNode{Op: "+", Args: []any{expr, expr}, origin: &templateOrigin{Call: call}}
+		}
+		return expr, call
+	}
+	rhs, nested := build("k")
+	file.Models["M"].Equations[0].RHS = rhs
+	vm := file.Coupling[0].(VariableMapCoupling)
+	vm.Transform, _ = build("N.o")
+	file.Coupling[0] = vm
+	requireSaved(t, file, nested)
 }

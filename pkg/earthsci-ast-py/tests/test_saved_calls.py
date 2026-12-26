@@ -9,6 +9,8 @@ import json
 from dataclasses import replace
 from typing import Any
 
+import pytest
+
 from earthsci_ast import load_document, to_json
 from earthsci_ast.esm_types import EsmFile
 
@@ -76,8 +78,15 @@ def _saved(file: EsmFile) -> tuple[Any, Any, Any]:
     return model["equations"][0]["rhs"], document["coupling"][0]["transform"], model["operators"]
 
 
-def test_calls_beside_and_inside_an_edited_expansion_are_kept():
-    file = _load(_sum(_call("half", "k"), _call("half", _call("ident", "k")), _call("ident", 3)))
+@pytest.mark.parametrize("value", [3, 3.0, 3.5])
+def test_literal_call_round_trip(value):
+    call = _call("ident", value)
+    assert _saved(_load(call)) == (call, call, OPERATORS)
+
+
+@pytest.mark.parametrize("inner", ["k", 3])
+def test_calls_beside_and_inside_an_edited_expansion_are_kept(inner):
+    file = _load(_sum(_call("half", "k"), _call("half", _call("ident", inner)), _call("ident", 3)))
     equation, entry = file.models["M"].equations[0], file.coupling[0]
     # In place, and by rebuilding the nodes around the edit.
     equation.rhs.args[1].args[0] = 0.25
@@ -85,7 +94,7 @@ def test_calls_beside_and_inside_an_edited_expansion_are_kept():
     second = replace(second, args=[0.25, *second.args[1:]])
     entry.transform = replace(entry.transform, args=[first, second, third])
 
-    want = _sum(_call("half", "k"), _product(0.25, _call("ident", "k")), _call("ident", 3))
+    want = _sum(_call("half", "k"), _product(0.25, _call("ident", inner)), _call("ident", 3))
     assert _saved(file) == (want, _scoped(want), OPERATORS)
 
 

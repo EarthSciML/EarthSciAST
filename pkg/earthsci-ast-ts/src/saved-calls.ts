@@ -43,8 +43,9 @@ class CallRestorer {
   constructor(
     private readonly block: Registry | undefined,
     private readonly enums: unknown,
+    private readonly overrides: Registry | undefined,
   ) {
-    this.registry = block
+    if (block) this.registry = { ...block, ...overrides }
   }
 
   /** `value` with each unchanged expansion in it as the reference it came from. */
@@ -63,9 +64,9 @@ class CallRestorer {
     }
     // A rule nothing applied is dropped, unless content yet to be mounted may
     // still match it.
-    if (awaitsMount(component)) return this.block
+    if (awaitsMount(component)) return this.registry!
     return Object.fromEntries(
-      Object.entries(this.block).filter(([, d]) => !isObject(d) || d.match === undefined),
+      Object.entries(this.registry!).filter(([, d]) => !isObject(d) || d.match === undefined),
     )
   }
 
@@ -100,7 +101,7 @@ class CallRestorer {
   /** The reference to write for `current`; `undefined` when it is no longer what it expands to. */
   private call(current: unknown, application: Application | undefined): unknown {
     if (application === undefined) return undefined
-    this.registry ??= application.registry
+    this.registry ??= { ...application.registry, ...this.overrides }
     const { call } = application
     if (!this.images.has(call)) this.images.set(call, this.expand(call))
     const known = this.images.get(call)
@@ -196,7 +197,10 @@ export function withSavedCalls(file: EsmFile): EsmFile {
   for (const section of COMP_KINDS) {
     for (const name of Object.keys(view[section] ?? {})) {
       const block = componentTemplates?.[`${section}.${name}`] as Registry | undefined
-      restorers.set(`${section}.${name}`, new CallRestorer(block, enums))
+      const component = view[section]![name]
+      const overrides =
+        isObject(component) && isObject(component.operators) ? component.operators : undefined
+      restorers.set(`${section}.${name}`, new CallRestorer(block, enums, overrides))
     }
   }
   // The names of the references in the transforms each component receives, whose
