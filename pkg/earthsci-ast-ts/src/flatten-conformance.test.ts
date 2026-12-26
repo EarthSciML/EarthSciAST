@@ -271,9 +271,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // transform into a component mounted inside another; plus the two `couple`
     // replacements of an arrayed target, whole and per element, and the loop of
     // a stencil read outside it, plus a cover by a falling range and one the
-    // check does not read, definitions composed region by region, and two mounts
-    // whose axis renames reach a component mounted inside them.
-    expect(corpus.cases.length).toBe(147)
+    // check does not read, definitions composed region by region, two mounts
+    // whose axis renames reach a component mounted inside them, and the calls
+    // that may be passed to a definition.
+    expect(corpus.cases.length).toBe(148)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

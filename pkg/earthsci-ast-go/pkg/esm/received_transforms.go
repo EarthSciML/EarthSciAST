@@ -245,7 +245,7 @@ func (file *ESMFile) expandTransformReferences(entry map[string]any, index int) 
 	}
 	scope := fmt.Sprintf("coupling[%d].transform", index)
 	beside := file.namesDeclaredBeside(entry["to"].(string))
-	if err := newCapturedNames(definitions).check(entry["transform"], beside, scope); err != nil {
+	if err := newCalledBodies(definitions, kind+"."+owner).check(entry["transform"], beside, scope); err != nil {
 		return err
 	}
 	expanded, err := expandAll(entry["transform"], definitions, scope)

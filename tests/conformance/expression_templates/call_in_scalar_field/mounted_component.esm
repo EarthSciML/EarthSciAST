@@ -1,0 +1,51 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_component",
+    "description": "M defines `total`. L, mounted in M from a file, calls it with a call for `S` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {},
+      "equations": [],
+      "operators": {
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "subsystems": {
+        "L": {
+          "ref": "./mounted_caller.esm"
+        }
+      }
+    }
+  }
+}

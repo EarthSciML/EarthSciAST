@@ -1,0 +1,27 @@
+{
+  "code": "operator_field_bound_to_call",
+  "load_refuses": [
+    "argument_by_operator.esm",
+    "by_name.esm",
+    "by_operator.esm",
+    "definition_body.esm",
+    "derivative_variable.esm",
+    "enum_argument.esm",
+    "mounted_component.esm",
+    "passed_on.esm",
+    "passed_on_by_operator.esm",
+    "rule_fires.esm",
+    "subsystem.esm",
+    "transform.esm",
+    "transform_mounted.esm",
+    "unused_definition.esm"
+  ],
+  "flatten_refuses": [
+    "transform_library.esm"
+  ],
+  "valid": [
+    "admitted.esm",
+    "mounted_caller.esm",
+    "receiver.esm"
+  ]
+}

@@ -442,7 +442,7 @@ def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any
     references, those of the component that owns its ``to`` (esm-spec §10.4), as
     an authored edge's are at load. In place; ``index`` is its position in the
     expanded coupling."""
-    from .captured_names import CapturedNames
+    from .called_bodies import CalledBodies
     from .lower_expression_templates import _expand_all, _variable_map_transforms
 
     registries = getattr(esm_file, "component_templates", None) or {}
@@ -451,7 +451,7 @@ def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any
         definitions = registries.get(f"{section}.{owner}") or {}
         scope = f"coupling[{index}].transform"
         declared = _names_declared_beside(getattr(esm_file, section), entry["to"])
-        CapturedNames(definitions).check(entry["transform"], declared, scope)
+        CalledBodies(definitions, f"{section}.{owner}").check(entry["transform"], declared, scope)
         entry["transform"] = _expand_all(entry["transform"], definitions, scope)
 
 

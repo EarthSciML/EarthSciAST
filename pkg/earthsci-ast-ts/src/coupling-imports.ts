@@ -29,7 +29,7 @@ import {
   subsystemAt,
   writtenSubsystem,
 } from './lower-expression-templates.js'
-import { CapturedNames, declaredNames } from './captured-names.js'
+import { CalledBodies, declaredNames } from './called-bodies.js'
 import { prepareDocumentOps } from './parse.js'
 
 /**
@@ -571,7 +571,7 @@ export function expandTransformReferences(
     (file[section]?.[owner] ?? {}) as Record<string, unknown>,
     writtenSubsystem(edge.to),
   )
-  new CapturedNames(operators as Record<string, unknown>).check(
+  new CalledBodies(operators as Record<string, unknown>, `${section}.${owner}`).check(
     edge.transform,
     declaredNames(receiver),
     scope,

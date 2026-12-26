@@ -172,11 +172,16 @@ fn load_errors_by_code() {
         .expect("a compound rule rooted at a core op defines no callable name");
 }
 
-/// A loop may not capture a variable that the body of a called definition reads
-/// (esm-spec §9.6.3 constraint 5, "Captured names").
+/// The calls refused for what the called body does with them (esm-spec §9.6.3
+/// constraint 5, "Captured names" and "Calls in scalar fields").
 #[test]
-fn a_loop_may_not_capture_a_variable_a_called_body_reads() {
-    let dir = oot("captured_free_name");
+fn calls_are_refused_for_what_the_called_body_does() {
+    check_called_bodies("captured_free_name");
+    check_called_bodies("call_in_scalar_field");
+}
+
+fn check_called_bodies(case: &str) {
+    let dir = oot(case);
     let want = read_json(&dir.join("expected.json"));
     let code = want["code"].as_str().expect("code");
     let names = |key: &str| -> Vec<String> {

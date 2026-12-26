@@ -599,6 +599,12 @@ CASES: list[tuple[str, str, str]] = [
         "captured_free_name_caller_loop",
         "conformance/expression_templates/captured_free_name/caller_loop.esm",
     ),
+    # Calls passed for operands and dense bounds (esm-spec §9.6.3 constraint 5).
+    (
+        "call_in_scalar_field",
+        "call_in_scalar_field_admitted",
+        "conformance/expression_templates/call_in_scalar_field/admitted.esm",
+    ),
     # --- a `couple` replacement that defines an array unknown -----------------
     (
         "coupled",

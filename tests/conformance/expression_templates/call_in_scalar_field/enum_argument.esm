@@ -1,0 +1,66 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "enum_argument",
+    "description": "`code(m)` reads the member `m` of an enum. The call passes `member()`, whose body is the name `north`, for `m` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "enums": {
+    "side": {
+      "north": 1,
+      "south": 2
+    }
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "code",
+            "bindings": {
+              "m": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "member",
+                "bindings": {}
+              }
+            }
+          }
+        }
+      ],
+      "operators": {
+        "code": {
+          "params": [
+            "m"
+          ],
+          "body": {
+            "op": "enum",
+            "args": [
+              "side",
+              "m"
+            ]
+          }
+        },
+        "member": {
+          "params": [],
+          "body": "north"
+        }
+      }
+    }
+  }
+}

@@ -165,6 +165,9 @@ diagnostic_code_registry! {
     /// A loop around a call binds the name of a declared variable that the
     /// definition's body spells (esm-spec §9.6.3 constraint 5).
     OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured";
+    /// A call is passed for a parameter that fills a scalar field of the
+    /// definition's body (esm-spec §9.6.3 constraint 5).
+    OPERATOR_FIELD_BOUND_TO_CALL = "operator_field_bound_to_call";
     /// esm 2.4.0 (esm-spec §9.6.12 "Core names are reserved"): a definition
     /// whose `defines`, written or inferred, is a core operator's name.
     OPERATOR_DEFINES_CORE_OP = "operator_defines_core_op";
@@ -1035,6 +1038,7 @@ mod error_code_tests {
             "operator_body_references_pushdown_rewritten_variable",
             "operator_constraint_unknown_index_set",
             "operator_defines_core_op",
+            "operator_field_bound_to_call",
             "operator_free_name_captured",
             "operator_import_cycle",
             "operator_import_index_set_conflict",

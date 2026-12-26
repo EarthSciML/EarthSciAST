@@ -1,12 +1,17 @@
-"""The free names of definition bodies that a loop around a call captures
-(esm-spec §9.6.3 constraint 5, "Captured names").
+"""What the body of a called definition does with the call (esm-spec §9.6.3
+constraint 5): the two uses that are refused.
 
-A name a body spells that is neither a parameter nor a loop symbol the body
-binds is read in the component where the call stands. When that component
-declares it, and a node around the call binds it as a loop symbol, the
+"Captured names". A name a body spells that is neither a parameter nor a loop
+symbol the body binds is read in the component where the call stands. When that
+component declares it, and a node around the call binds it as a loop symbol, the
 expansion would read the loop index where the body names the variable. Such a
 document is refused with ``operator_free_name_captured``. A free name that is
 not declared is the loop index of the caller, which a body may read.
+
+"Calls in scalar fields". A parameter fills a scalar field when the body spells
+it there, or passes it on to a parameter that does. A call bound to it is refused
+with ``operator_field_bound_to_call``: the field takes a literal, and a call is
+none, even one whose body is just a name.
 """
 
 from __future__ import annotations
@@ -14,13 +19,14 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from .error_handling import OPERATOR_FREE_NAME_CAPTURED
+from .error_handling import OPERATOR_FIELD_BOUND_TO_CALL, OPERATOR_FREE_NAME_CAPTURED
 from .json_walk import APPLY_OP, ExpressionTemplateError, _is_array, _is_object
 from .lower_expression_templates import (
     _bound_children,
     _BodyView,
     _tpl_free_leaves,
 )
+from .template_instances import _is_apply, _structural_params
 
 #: The loop and the name it captures. The loop is ``None`` when it has that
 #: name, else the parameter of the definition that gives the loop its name.
@@ -30,27 +36,37 @@ _Capture = tuple[str | None, str]
 class _Reads:
     """What the calls in a tree read: ``free`` — each name some body spells that
     no loop of the tree binds, with the definition whose body it is;
-    ``captured`` — each such name a loop of the tree does bind."""
+    ``captured`` — each such name a loop of the tree does bind; ``fields`` — the
+    parameters of the body the tree is that fill a scalar field."""
 
-    __slots__ = ("free", "captured")
+    __slots__ = ("free", "captured", "fields")
 
     def __init__(self) -> None:
         self.free: dict[str, str] = {}
         self.captured: dict[_Capture, str] = {}
+        self.fields: set[str] = set()
 
 
-class CapturedNames:
-    """Checks the calls that ``definitions``, one component's registry, resolve.
-    What a definition's body reads is computed once."""
+class CalledBodies:
+    """Checks the calls that ``definitions``, the registry of the component
+    ``owner``, resolve. What a definition's body reads is computed once."""
 
-    def __init__(self, definitions: dict[str, Any]) -> None:
+    def __init__(self, definitions: dict[str, Any], owner: str) -> None:
         self._definitions = definitions
+        self._owner = owner
         self._bodies: dict[str, _Reads] = {}
+
+    def check_definitions(self) -> None:
+        """Refuse a call in the body of any definition, called or not, that is
+        bound to a parameter which fills a scalar field."""
+        for name in self._definitions:
+            self._body(name)
 
     def check(self, tree: Any, declared: Collection[str], scope: str) -> None:
         """Refuse ``tree``, an expression or a field of a component that
-        declares ``declared``, when a loop captures a declared name."""
-        captured = self._scan(tree, frozenset()).captured
+        declares ``declared``, when a loop captures a declared name, or when a
+        call is bound to a parameter which fills a scalar field."""
+        captured = self._scan(tree, frozenset(), scope).captured
         hits = sorted((n, d) for (loop, n), d in captured.items() if loop is None and n in declared)
         if hits:
             name, definition = hits[0]
@@ -67,14 +83,15 @@ class CapturedNames:
         if reads is None:
             decl = self._definitions[name]
             params = frozenset(decl.get("params", ()))
-            reads = self._scan(decl.get("body"), params)
+            reads = self._scan(decl.get("body"), params, f"{self._owner}.operators.{name}")
+            reads.fields |= _structural_params(decl.get("body"), params, dense_bounds=False)
             for n in _tpl_free_leaves(decl.get("body")):
                 if n not in params and "." not in n:
                     reads.free[n] = name
             self._bodies[name] = reads
         return reads
 
-    def _scan(self, tree: Any, params: frozenset[str]) -> _Reads:
+    def _scan(self, tree: Any, params: frozenset[str], scope: str) -> _Reads:
         """What the references in ``tree``, a body with ``params`` or a
         component's field, read through the definitions they name."""
         out = _Reads()
@@ -85,6 +102,20 @@ class CapturedNames:
             if node.get("name") not in self._definitions:
                 return
             inner = self._body(node["name"])
+            bindings = node.get("bindings") or {}
+            for param, given in bindings.items():
+                if param not in inner.fields:
+                    continue
+                if _is_apply(given):
+                    raise ExpressionTemplateError(
+                        OPERATOR_FIELD_BOUND_TO_CALL,
+                        f"{scope}: a call of '{given.get('name')}' is bound to the parameter "
+                        f"'{param}' of definition '{node['name']}', which fills a scalar field, "
+                        "where only a literal may stand. Write the literal in place of the call "
+                        "(esm-spec §9.6.3 constraint 5)",
+                    )
+                if isinstance(given, str) and given in params:
+                    out.fields.add(given)
             for name, definition in inner.free.items():
                 if name not in bound or name in params:
                     out.free.setdefault(name, definition)
@@ -94,7 +125,7 @@ class CapturedNames:
                     out.captured.setdefault((loop, name), definition)
             for (loop, name), definition in inner.captured.items():
                 if loop is not None:
-                    loop = (node.get("bindings") or {}).get(loop)
+                    loop = bindings.get(loop)
                     if not isinstance(loop, str) or (loop not in params and loop != name):
                         continue
                     loop = loop if loop in params else None

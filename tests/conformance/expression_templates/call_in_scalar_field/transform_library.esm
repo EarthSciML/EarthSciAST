@@ -1,0 +1,42 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "transform_library",
+    "description": "The transform comes from a coupling library, so it is refused when the document is flattened (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "coupling": [
+    {
+      "type": "coupling_import",
+      "ref": "./library.esm",
+      "bind": {
+        "A": "Src",
+        "B": "Sink"
+      }
+    }
+  ],
+  "models": {
+    "Src": {
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 4.0,
+          "description": "The source"
+        }
+      },
+      "equations": []
+    },
+    "Sink": {
+      "ref": "./receiver.esm"
+    }
+  }
+}
