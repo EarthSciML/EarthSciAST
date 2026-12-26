@@ -42,9 +42,7 @@ import {
 import { variableBoundsVersionFloor } from './variable-bounds.js'
 import { needsConstUnitsVersionFloor } from './solver.js'
 import { needsSpecialFunctionVersionFloor } from './parse.js'
-import { collectApplyNames, refClosure } from './lower-expression-templates.js'
-import { setOwn } from './object-utils.js'
-import { bareApplication, transformSource } from './template-origin.js'
+import { withSavedCalls } from './saved-calls.js'
 
 /** Optional behavior controls for {@link toJson} / {@link writePath}. */
 export interface ToJsonOptions {
@@ -81,7 +79,7 @@ export interface ToJsonOptions {
  */
 export function toJson(file: EsmFile, options?: ToJsonOptions): string {
   const indent = options?.indent ?? 2
-  let view = withTransformCalls(withoutNonSchemaFields(file), file.componentTemplates)
+  let view = withSavedCalls(file)
   // The emitted `esm` covers every construct the document contains, so it
   // reads back; the caller's object keeps its declared version.
   const floor = emitVersionFloor(view)
@@ -91,73 +89,6 @@ export function toJson(file: EsmFile, options?: ToJsonOptions): string {
   }
   const stripped = stripNumericLiterals(view)
   return JSON.stringify(stripped, null, indent)
-}
-
-/**
- * The NON-SCHEMA, loader-populated fields an `EsmFile` may carry that must
- * never reach the wire. Currently just `componentTemplates` (see
- * `EsmFile.componentTemplates` in `types.ts`): it is a load-time snapshot of
- * the per-component `operators` blocks kept for flatten's merged
- * registry, not a document field, and emitting it would break the
- * load → `toJson` → load round trip against `esm-schema.json`.
- */
-const NON_SCHEMA_FIELDS = ['componentTemplates'] as const
-
-/**
- * A shallow view of `file` with every {@link NON_SCHEMA_FIELDS} key removed.
- * Returns `file` itself (no copy, so key order is untouched) when it carries
- * none of them — the overwhelmingly common case.
- */
-function withoutNonSchemaFields(file: EsmFile): EsmFile {
-  if (!NON_SCHEMA_FIELDS.some((k) => k in file)) return file
-  const out: Record<string, unknown> = { ...(file as Record<string, unknown>) }
-  for (const k of NON_SCHEMA_FIELDS) delete out[k]
-  return out as EsmFile
-}
-
-/**
- * `view` with each `variable_map` transform the load expanded written as the
- * call it was, and the definitions the call uses on the component that receives
- * it (esm-spec §10.4). The expansion alone would lose the application, which
- * `flatten` lifts per cell, and the bindings the definition does not read. A
- * changed transform is written as it stands, a bare name that is an expansion as
- * an operator node: a string there is a named transform.
- */
-function withTransformCalls(
-  view: EsmFile,
-  registries: Readonly<Record<string, unknown>> | undefined,
-): EsmFile {
-  if (!Array.isArray(view.coupling)) return view
-  const out = { ...view } as Record<string, unknown>
-  let changed = false
-  out.coupling = view.coupling.map((entry) => {
-    if (entry.type !== 'variable_map') return entry
-    const call = transformSource(entry)
-    const owner = entry.to.split('.', 1)[0]!
-    const section = view.models?.[owner] !== undefined ? 'models' : 'reaction_systems'
-    const registry = registries?.[`${section}.${owner}`]
-    let comps = out[section] as Record<string, Record<string, unknown>> | undefined
-    let transform: unknown
-    if (call !== undefined && registry && comps?.[owner]) {
-      const named = registry as Parameters<typeof refClosure>[1]
-      // Copy each section and receiver only on its first restored call.
-      if (comps === view[section]) out[section] = comps = { ...comps }
-      const component = comps[owner]!
-      if (component === view[section]?.[owner]) {
-        setOwn(comps, owner, { ...component, operators: { ...(component.operators as object) } })
-      }
-      const operators = comps[owner]!.operators as Record<string, unknown>
-      for (const n of refClosure(new Set(collectApplyNames(call, [])), named)) {
-        setOwn(operators, n, named[n])
-      }
-      transform = call
-    } else if (typeof entry.transform === 'string' && bareApplication(entry, 'transform')) {
-      transform = { op: '+', args: [entry.transform] }
-    } else return entry
-    changed = true
-    return { ...entry, transform }
-  })
-  return changed ? (out as unknown as EsmFile) : view
 }
 
 /**

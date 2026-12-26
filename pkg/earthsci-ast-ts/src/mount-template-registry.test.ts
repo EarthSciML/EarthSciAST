@@ -14,7 +14,11 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { emitEsmString, lowerExpressionTemplates } from './lower-expression-templates.js'
+import {
+  emitEsmString,
+  expandDocument,
+  lowerExpressionTemplates,
+} from './lower-expression-templates.js'
 import { emitDocument } from './template-imports.js'
 import { fixturesDir } from './test-helpers.js'
 import { loadPath, loadString } from './parse.js'
@@ -143,9 +147,8 @@ describe('mounted template registries (esm-spec §9.6.4 rule 1)', () => {
     expect(flatRegistry('mount_host_rule', 'fixture.esm')).toBe(
       golden('mount_host_rule', 'flattened_registry.esm'),
     )
-    expect(JSON.parse(toJson(load('mount_host_rule', 'fixture.esm')))).toEqual(
-      JSON.parse(golden('mount_host_rule', 'expanded.esm')),
-    )
+    const saved = JSON.parse(toJson(load('mount_host_rule', 'fixture.esm')))
+    expect(expandDocument(saved)).toEqual(JSON.parse(golden('mount_host_rule', 'expanded.esm')))
   })
 
   it('flatten_closes_join_names: join names are closed like variable leaves', () => {

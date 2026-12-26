@@ -1,0 +1,119 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "saved_calls_equations",
+    "description": "Operator calls in every place of an equation and in guesses: whole sides, operands, a derivative's operand, calls whose expansion is a name or a number, a definition that calls another. `unused` is a definition nothing calls. Saving writes the document back."
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {"type": "unknown", "default": 1.0},
+        "u": {"type": "unknown", "default": 1.0},
+        "y": {"type": "unknown"},
+        "leaf": {"type": "unknown"},
+        "literal": {"type": "unknown"},
+        "rate": {"type": "unknown"},
+        "implicit": {"type": "unknown"},
+        "k": {"type": "parameter", "default": 2.0}
+      },
+      "operators": {
+        "half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}},
+        "quarter": {
+          "defines": "quarter",
+          "params": ["a"],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {"a": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "a"}}}
+          }
+        },
+        "ident": {"defines": "ident", "params": ["a"], "body": "a"},
+        "drop": {"defines": "drop", "params": ["a", "b"], "body": {"op": "*", "args": ["a", 2]}},
+        "unused": {"defines": "unused", "params": ["a"], "body": {"op": "+", "args": ["a", 3]}}
+      },
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+          "rhs": {
+            "op": "+",
+            "args": [
+              {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "x"}},
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "quarter",
+                "bindings": {"a": {"op": "+", "args": ["x", "k"]}}
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [{"op": "apply_operator", "args": [], "name": "ident", "bindings": {"a": "u"}}],
+            "wrt": "t"
+          },
+          "rhs": {"op": "apply_operator", "args": [], "name": "ident", "bindings": {"a": "k"}}
+        },
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "quarter",
+            "bindings": {"a": {"op": "+", "args": ["x", "k"]}}
+          }
+        },
+        {
+          "lhs": "leaf",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {"op": "apply_operator", "args": [], "name": "ident", "bindings": {"a": "x"}},
+              {"op": "apply_operator", "args": [], "name": "drop", "bindings": {"a": "x", "b": "k"}}
+            ]
+          }
+        },
+        {
+          "lhs": "literal",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {"op": "apply_operator", "args": [], "name": "ident", "bindings": {"a": 3}},
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "half",
+                "bindings": {"a": {"op": "apply_operator", "args": [], "name": "ident", "bindings": {"a": 2.5}}}
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "rate",
+          "rhs": {
+            "op": "D",
+            "args": [{"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "x"}}],
+            "wrt": "t"
+          }
+        },
+        {
+          "lhs": {
+            "op": "-",
+            "args": [{"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "implicit"}}, "x"]
+          },
+          "rhs": {"op": "apply_operator", "args": [], "name": "ident", "bindings": {"a": 0}}
+        },
+        {
+          "lhs": {"op": "ic", "args": ["x"]},
+          "rhs": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "k"}}
+        }
+      ],
+      "guesses": {
+        "implicit": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "k"}},
+        "y": {"op": "apply_operator", "args": [], "name": "ident", "bindings": {"a": 1.5}}
+      }
+    }
+  }
+}

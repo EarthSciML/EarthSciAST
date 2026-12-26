@@ -15,9 +15,8 @@ sees the tree. Per document the order is innermost-first (esm-spec §9.7.6):
    invoked per component from ``lower_expression_templates``);
 5. the §9.6.3 fixpoint on fully-concrete trees.
 
-Round-trip is Option A: ``expression_template_imports``, ``metaparameters``,
-and top-level ``expression_templates`` do not survive ``parse → emit``; the
-emitted form is the expanded, folded document.
+``operator_imports`` does not survive ``parse → emit``: the imported definitions a
+component uses are saved in its own ``operators`` (esm-spec §9.6.4 rule 5).
 
 All diagnostics are raised as :class:`ExpressionTemplateError` with the stable
 §9.6.6 codes so they are machine-checkable across bindings. Mirrors the Julia

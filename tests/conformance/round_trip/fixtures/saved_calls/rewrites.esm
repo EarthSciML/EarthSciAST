@@ -1,0 +1,53 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "saved_calls_rewrites",
+    "description": "What a load must rewrite in calls: imported definitions (only those used are kept), a call spelled as an operator, a match rule that fired and one that did not, and enums bound by a call."
+  },
+  "enums": {"season": {"winter": 3, "summer": 7}},
+  "models": {
+    "M": {
+      "operator_imports": [{"ref": "./library.esm"}],
+      "operators": {
+        "rule": {
+          "defines": "grad2",
+          "params": ["f"],
+          "match": {"op": "grad2", "args": ["f"]},
+          "body": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "f"}}
+        },
+        "never": {"defines": "nv", "params": ["f"], "match": {"op": "nv", "args": ["f"]}, "body": "f"},
+        "ident": {"defines": "ident", "params": ["a"], "body": "a"}
+      },
+      "variables": {
+        "x": {"type": "unknown", "default": 1.0},
+        "y": {"type": "unknown"},
+        "z": {"type": "unknown"},
+        "k": {"type": "parameter", "default": 2.0}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {"op": "grad2", "args": ["k"]}},
+        {"lhs": "y", "rhs": {"op": "+", "args": [{"op": "half", "args": ["x"]}, 1]}},
+        {
+          "lhs": "z",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "ident",
+                "bindings": {"a": {"op": "enum", "args": ["season", "summer"]}}
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "half",
+                "bindings": {"a": {"op": "enum", "args": ["season", "winter"]}}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

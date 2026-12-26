@@ -36,13 +36,12 @@ import {
   atLeastEmitVersion,
   materializeComponentBlock,
   receivedTransformRefs,
-  rememberTransformSources,
   refClosure,
   rejectNegativeIndexSetSizes,
 } from './lower-expression-templates.js'
 import { ReceivedTransforms } from './received-transforms.js'
-import { bareApplication, markBareApplication } from './template-origin.js'
-import { deepClone } from './object-utils.js'
+import { moveTransform } from './template-origin.js'
+import { deepClone, setHidden } from './object-utils.js'
 import { applyMountLiftOver, liftedModels, refuseSiblingReads } from './lift-over.js'
 import {
   appendComponentImports,
@@ -1970,11 +1969,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       rememberTemplateApplications({ [section]: { [name]: out } }, lowered)
     }
     const transforms = expanded.coupling as { transform: unknown }[]
-    received.entries.forEach((entry, i) => {
-      entry.transform = transforms[i]!.transform
-      markBareApplication(entry, 'transform', bareApplication(transforms[i]!, 'transform'))
-    })
-    rememberTransformSources(received.entries, lowered.coupling)
+    received.entries.forEach((entry, i) => moveTransform(transforms[i]!, entry))
   }
 }
 
@@ -2036,12 +2031,7 @@ function setComponentTemplates(file: EsmFile, key: string, block: Record<string,
   const holder = file as { componentTemplates?: Record<string, unknown> }
   if (holder.componentTemplates === undefined) {
     if (Object.keys(block).length === 0) return
-    Object.defineProperty(file, 'componentTemplates', {
-      value: {},
-      enumerable: false,
-      writable: true,
-      configurable: true,
-    })
+    setHidden(file, 'componentTemplates', {})
   }
   if (Object.keys(block).length === 0) {
     delete holder.componentTemplates![key]

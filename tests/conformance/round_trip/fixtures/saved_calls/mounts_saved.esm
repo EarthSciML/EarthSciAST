@@ -1,0 +1,70 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "description": "The same leaf mounted as a component and as a subsystem. Its calls are saved with the definitions they name.",
+    "name": "saved_calls_mounts"
+  },
+  "models": {
+    "M": {
+      "equations": [{"lhs": "y", "rhs": {"args": [], "bindings": {"a": "S.x"}, "name": "half", "op": "apply_operator"}}],
+      "operators": {
+        "half": {"body": {"args": [0.5, "a"], "op": "*"}, "defines": "half", "params": ["a"]},
+        "quarter": {
+          "body": {
+            "args": [],
+            "bindings": {"a": {"args": [], "bindings": {"a": "a"}, "name": "half", "op": "apply_operator"}},
+            "name": "half",
+            "op": "apply_operator"
+          },
+          "defines": "quarter",
+          "params": ["a"],
+          "reference_only": true
+        }
+      },
+      "subsystems": {
+        "S": {
+          "equations": [
+            {
+              "lhs": {"args": ["x"], "op": "D", "wrt": "t"},
+              "rhs": {
+                "args": [],
+                "bindings": {"a": {"args": ["x", "k"], "op": "+"}},
+                "name": "quarter",
+                "op": "apply_operator"
+              }
+            }
+          ],
+          "variables": {"k": {"default": 2, "type": "parameter"}, "x": {"default": 1, "type": "unknown"}}
+        }
+      },
+      "variables": {"y": {"type": "unknown"}}
+    },
+    "Top": {
+      "equations": [
+        {
+          "lhs": {"args": ["x"], "op": "D", "wrt": "t"},
+          "rhs": {
+            "args": [],
+            "bindings": {"a": {"args": ["x", "k"], "op": "+"}},
+            "name": "quarter",
+            "op": "apply_operator"
+          }
+        }
+      ],
+      "operators": {
+        "half": {"body": {"args": [0.5, "a"], "op": "*"}, "defines": "half", "params": ["a"]},
+        "quarter": {
+          "body": {
+            "args": [],
+            "bindings": {"a": {"args": [], "bindings": {"a": "a"}, "name": "half", "op": "apply_operator"}},
+            "name": "half",
+            "op": "apply_operator"
+          },
+          "defines": "quarter",
+          "params": ["a"]
+        }
+      },
+      "variables": {"k": {"default": 2, "type": "parameter"}, "x": {"default": 1, "type": "unknown"}}
+    }
+  }
+}

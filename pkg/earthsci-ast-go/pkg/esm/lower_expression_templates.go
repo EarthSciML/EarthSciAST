@@ -2155,8 +2155,19 @@ func resolveAndLowerJSON(jsonStr, basePath string, metaparameters map[string]int
 // and the registry merge of a mounting component see declaration order.
 func resolveAndLowerJSONCapturing(jsonStr, basePath string, metaparameters map[string]int64,
 	authoredMountDeclared map[string]bool, authoredOrders map[string][]string) (string, map[string]*orderedMap, error) {
-	out, ct, _, err := resolveAndLowerJSONCapturingUnits(jsonStr, basePath, metaparameters, authoredMountDeclared, authoredOrders, false)
-	return out, ct, err
+	lowered, err := resolveAndLowerJSONCapturingUnits(jsonStr, basePath, metaparameters, authoredMountDeclared, authoredOrders, false)
+	return lowered.json, lowered.componentTemplates, err
+}
+
+// loweredJSON is a document after the load's passes, expanded, with what the
+// expansion takes out of it: each component's `operators` block, the
+// reference form of the equations whose units need one, and the calls of the
+// leaves a typed component has no place for (takeLeafCalls).
+type loweredJSON struct {
+	json               string
+	componentTemplates map[string]*orderedMap
+	loweredUnits       map[string]loweredUnitEquation
+	leafCalls          map[string]map[string]leafCalls
 }
 
 // resolveAndLowerJSONCapturingUnits is resolveAndLowerJSONCapturing that also
@@ -2166,18 +2177,18 @@ func resolveAndLowerJSONCapturing(jsonStr, basePath string, metaparameters map[s
 // its templateOrigin (expandLoadedDocument). A non-nil authoredOrders receives
 // the order of the index sets, the imported ones included.
 func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters map[string]int64,
-	authoredMountDeclared map[string]bool, authoredOrders map[string][]string, mark bool) (string, map[string]*orderedMap, map[string]loweredUnitEquation, error) {
+	authoredMountDeclared map[string]bool, authoredOrders map[string][]string, mark bool) (loweredJSON, error) {
 	// Old spellings (esm-spec §9.6.12) when the caller skipped the wire
 	// boundary; text a load already prepared passes through unchanged.
 	jsonStr, err := readOldSpellings(jsonStr)
 	if err != nil {
-		return "", nil, nil, err
+		return loweredJSON{}, err
 	}
 	var view map[string]any
 	dec := json.NewDecoder(strings.NewReader(jsonStr))
 	dec.UseNumber()
 	if err := dec.Decode(&view); err != nil {
-		return "", nil, nil, fmt.Errorf("template resolution pass: %w", err)
+		return loweredJSON{}, fmt.Errorf("template resolution pass: %w", err)
 	}
 	orders := extractTemplateOrders(jsonStr)
 	for p, keys := range authoredOrders {
@@ -2190,7 +2201,7 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	// assembler-chosen discretization. No-op when no coupling entry carries an
 	// injection map.
 	if err := applyCouplingInjections(view); err != nil {
-		return "", nil, nil, err
+		return loweredJSON{}, err
 	}
 	// The §4.7 mount context of a ROOT document. `LoadString` computed it on the
 	// AUTHORED text and hands it in, because the walk reads unresolved `{ref}`
@@ -2202,16 +2213,16 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	if mountDeclared == nil {
 		md, err := rootMountContext(view, basePath, metaparameters)
 		if err != nil {
-			return "", nil, nil, err
+			return loweredJSON{}, err
 		}
 		mountDeclared = md
 	}
 	if _, err := resolveTemplateMachinery(view, orders, basePath, metaparameters,
 		resolveOpts{mountDeclared: mountDeclared}); err != nil {
-		return "", nil, nil, err
+		return loweredJSON{}, err
 	}
 	if err := lowerExpressionTemplatesOrdered(view, orders); err != nil {
-		return "", nil, nil, err
+		return loweredJSON{}, err
 	}
 	if authoredOrders != nil {
 		authoredOrders["/index_sets"] = orders["/index_sets"]
@@ -2221,16 +2232,25 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	// Expand-at-build (§9.6.4 rule 2 / RFC §7.7): the raw §9.7 pipeline emits the
 	// Option-A image (references replaced by their expansion, registries
 	// stripped) so external conformance runners reproduce the expanded goldens.
+	leaves := map[string]map[string]leafCalls{}
 	if mark {
 		expandLoadedDocument(view)
+		for _, kind := range templateComponentKinds {
+			comps, _ := view[kind].(map[string]any)
+			for name, raw := range comps {
+				if comp, ok := raw.(map[string]any); ok {
+					leaves[kind+"."+name] = takeLeafCalls(comp)
+				}
+			}
+		}
 	} else {
 		expandDocument(view)
 	}
 	out, err := json.Marshal(view)
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("template resolution pass: re-marshal: %w", err)
+		return loweredJSON{}, fmt.Errorf("template resolution pass: re-marshal: %w", err)
 	}
-	return string(out), componentTemplates, loweredUnits, nil
+	return loweredJSON{string(out), componentTemplates, loweredUnits, leaves}, nil
 }
 
 // captureComponentTemplates snapshots every component's `operators`

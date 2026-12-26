@@ -159,6 +159,26 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_template_dead_shapes"},
     )
 
+    # Load provenance, never on the wire: at the root of an expansion, the
+    # reference it was expanded from (raw JSON), which a save writes while the
+    # node is still that expansion (``saved_calls.py``). Not part of node equality.
+    template_source: dict[str, Any] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_template_source"},
+    )
+
+    # Load provenance, never on the wire: the reference of each operand that is
+    # the literal one expanded to, by the operand's position (``args/0``,
+    # ``expr``), for a save as ``template_source`` is. Not part of node equality.
+    template_literals: dict[str, dict[str, Any]] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_template_literals"},
+    )
+
     # Load provenance, never on the wire: this ``const`` or ``reshape`` node came
     # into an expansion as (part of) the binding of a parameter. Read there as a
     # value it is refused, while an array the template's own body holds stands for
@@ -209,28 +229,40 @@ class AppliedName(str):
     """A bare name that a definition application expanded to (``id(x)`` with
     ``id(p) = p``). Equal to the plain name everywhere; the elementwise lift
     reads from it what an :class:`ExprNode` at the root of an expansion
-    carries (``template_origin`` and ``template_dead_shapes``)."""
+    carries (``template_origin`` and ``template_dead_shapes``), and a save its
+    ``template_source``."""
 
     template_origin: str
     template_dead_shapes: list[list[Any]] | None
+    template_source: dict[str, Any] | None
 
     @classmethod
-    def mark(cls, name: str, origin: str, dead: list[list[Any]] | None) -> AppliedName:
+    def mark(
+        cls,
+        name: str,
+        origin: str,
+        dead: list[list[Any]] | None,
+        source: dict[str, Any] | None = None,
+    ) -> AppliedName:
         marked = cls(name)
         marked.template_origin = origin
         marked.template_dead_shapes = dead
+        marked.template_source = source
         return marked
 
     def carry_to(self, value: Any) -> Any:
         """``value``, the expression this name was rewritten to, as the
         expansion of the same application."""
         if isinstance(value, str):
-            return self.mark(value, self.template_origin, self.template_dead_shapes)
+            return self.mark(
+                value, self.template_origin, self.template_dead_shapes, self.template_source
+            )
         if isinstance(value, ExprNode):
             return replace(
                 value,
                 template_origin=self.template_origin,
                 template_dead_shapes=self.template_dead_shapes,
+                template_source=self.template_source,
             )
         return value
 
@@ -306,6 +338,8 @@ _EXPR_WIRE_ORDER: tuple[str, ...] = (
     "template_origin",
     "template_call",
     "template_dead_shapes",
+    "template_source",
+    "template_literals",
     "template_argument",
     "substituted_exponent",
     "share_operands",
@@ -390,6 +424,10 @@ class Equation:
     lhs: Expr
     rhs: Expr
     _comment: str | None = None
+    # As ``ExprNode.template_literals``, for ``lhs`` and ``rhs``.
+    _template_literals: dict[str, dict[str, Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __str__(self) -> str:
         """The equation as Typst math (``print_math`` under its own names)."""
@@ -1221,10 +1259,6 @@ class VariableMapCoupling(BaseCouplingEntry):
     # takes no `factor`; every variable reference inside it is already a
     # fully-scoped reference into the flattened coupled system.
     transform: str | Expr | None = None
-    # The reference form and its expansion at load, for saving unedited calls.
-    _transform_source: tuple[str, dict[str, Any], Expr] | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
     factor: float | None = None
     # Spatial-lift strategy (esm-spec §10.5); see OperatorComposeCoupling. The
     # schema declares `lifting` on variable_map, couple AND operator_compose —
@@ -1451,9 +1485,8 @@ class EsmFile:
     # equations, no classification and no flattened system. ``None`` when the
     # document declares none; absence is NOT a synonym for any default value.
     solver: Solver | None = None
-    # Top-level DECLARATIONS (esm-spec §9.7.1), peers of `index_sets`. Option A
-    # expands `apply_expression_template` CALL SITES; it does NOT delete these
-    # declarations (§9.6.4 rule 5). They survive `parse -> emit` verbatim, which
+    # Top-level DECLARATIONS (esm-spec §9.7.1), peers of `index_sets`.
+    # They survive `parse -> emit` verbatim, which
     # is what makes a pure TEMPLATE-LIBRARY file — one carrying only these — a
     # representable document kind: dropping them emitted `{esm, metadata,
     # index_sets}`, which carries none of the five top-level payload keys and so
@@ -1480,13 +1513,16 @@ class EsmFile:
     # ``EsmFile.component_templates`` uses — each value the component's raw
     # ``expression_templates`` block.
     #
-    # Python's typed path is Expand-at-build, so nothing downstream RESOLVES
-    # against these: the equations reaching `flatten` carry no surviving
-    # ``apply_expression_template`` reference. They are captured anyway because
-    # esm-libraries-spec §4.7.5 step 4 makes the MERGED registry a normative
-    # field of the flattened representation, and a registry cannot be merged
-    # from a document that has already thrown its inputs away.
+    # A save writes each as its component's ``operators``, with the references
+    # its unedited expansions came from (``saved_calls.py``), and `flatten`
+    # merges them into the registry esm-libraries-spec §4.7.5 step 4 makes a
+    # field of the flattened representation.
     component_templates: dict[str, Any] = field(default_factory=dict)
+    # As ``ExprNode.template_literals``, for the literals outside any operator
+    # node or equation, by JSON pointer without the leading ``/``.
+    template_literals: dict[str, dict[str, Any]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     # The directory a relative ``coupling_import`` ``ref`` resolves against
     # (esm-spec §10.10 -> §4.7: "relative to the directory of the referencing
     # file"). ``coupling_import`` expands at ``flatten``, which never learns where

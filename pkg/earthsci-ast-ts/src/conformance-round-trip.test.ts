@@ -46,6 +46,7 @@ interface Fixture {
   path: string
   load_transforms?: unknown[]
   saved_esm?: string
+  saves_as?: string
 }
 interface Manifest {
   category: string
@@ -192,13 +193,21 @@ describe('Conformance: round-trip (manifest-driven)', () => {
       .map(([, where]) => where)
     expect(lost, `${fixture.id}: dropped preserved field(s)`).toEqual([])
 
-    // 2b. SAVED VERSION (esm-spec §4.7, "Save-time version floors"). This
+    // 2b. SAVED VERSION (esm-spec §4.7, "Save-time version floors"), and
+    // 2c. SAVED DOCUMENT, the whole of what a required rewrite saves. This
     //     binding's loadString leaves `{ref}` mounts as stubs, so the mounts
-    //     are resolved first: the floor is about the document they inline.
-    if (fixture.saved_esm !== undefined) {
+    //     are resolved first: both are about the document they inline.
+    if (fixture.saved_esm !== undefined || fixture.saves_as !== undefined) {
       const resolved = loadString(authoredText, { basePath })
       resolveSubsystemRefsSync(resolved, basePath)
-      expect(JSON.parse(toJson(resolved)).esm, `${fixture.id}: saved esm`).toBe(fixture.saved_esm)
+      const saved = JSON.parse(toJson(resolved))
+      if (fixture.saved_esm !== undefined) {
+        expect(saved.esm, `${fixture.id}: saved esm`).toBe(fixture.saved_esm)
+      }
+      if (fixture.saves_as !== undefined) {
+        const want = JSON.parse(readFileSync(join(testsDir, fixture.saves_as), 'utf-8'))
+        expect(diff(normalize(want), normalize(saved)), `${fixture.id}: saves_as`).toEqual([])
+      }
     }
 
     // 3. IDEMPOTENCE (esm-spec §9.6.4 rule 5) — still required, no longer alone.

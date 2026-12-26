@@ -358,6 +358,10 @@ Fields:
   construct inlined at load, so its saved version is raised to the construct's
   floor; one that already declares more keeps its version.
 
+- `saves_as` — optional; the path, relative to `tests/`, of the document that
+  `save(load(F))` MUST be. It states a mandated rewrite in full where
+  `load_transforms` only excuses it.
+
 ## Adapter contract (per binding)
 
 Each binding's test suite MUST provide an adapter that:
@@ -393,6 +397,9 @@ Each binding's test suite MUST provide an adapter that:
    `esm` of `save(load(F))` equals it. A binding whose plain load leaves
    `{ref}` mounts as stubs resolves them before this check, since the floor is
    about the document the mounts inline.
+10. **Asserts the saved document** — when a fixture carries `saves_as`,
+    `save(load(F))` equals that document under the same normalizations, with
+    mounts resolved first as in item 9.
 
 Reference implementation:
 `pkg/EarthSciAST.jl/test/conformance_round_trip_test.jl`. The adapters run

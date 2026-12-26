@@ -1058,7 +1058,7 @@ retired with the renderers they described. Math display is now `print_math` /
 | EXPR-09-B-002 | `bindings` MUST exactly match the template's `params` (no missing or extra keys) | esm-spec.md §9.6.2 | Yes | expression |
 | EXPR-09-B-003 | Loaders MUST expand `apply_expression_template` to a fully-substituted AST at load time | esm-spec.md §9.6.4 | Yes | expression |
 | EXPR-09-B-004 | After expansion the AST MUST be structurally identical to inline-authored equivalent | esm-spec.md §9.6.4 | Yes | expression |
-| EXPR-09-B-005 | Round-trip `parse → emit` MUST emit the expanded form (Option A always-expanded) | esm-spec.md §9.6.4 | Yes | expression |
+| EXPR-09-B-005 | Round-trip `parse → emit` MUST keep surviving `apply_operator` references and each component's `operators` (rule 5, "Load preservation") | esm-spec.md §9.6.4 | Yes | expression |
 
 ### EXPR-09-C: Diagnostics
 | ID | Requirement | Spec Reference | Testable | Test Category |
@@ -1517,7 +1517,7 @@ agreement for v0.4.0 features:
 | `tests/conformance/expression_templates/` | `expression_templates` + `apply_expression_template` (esm-spec §9.6) | Indexed by EXPR-09-D above |
 | `tests/conformance/determinism/` | Build-time relational engine determinism (distinct/join) | CONFORMANCE_SPEC §5.5 |
 | `tests/conformance/migration/` | Schema-version migration | Pairs with VERSION-08-A above |
-| `tests/conformance/round_trip/` | Round-trip equality (esm-spec §9.6.4 Option A) | Pairs with SERIAL-07-A above |
+| `tests/conformance/round_trip/` | Round-trip equality (esm-spec §9.6.4 rule 5) | Pairs with SERIAL-07-A above |
 | `tests/conformance/simulate_cycles/` | End-to-end simulation cycles via official ESS runners | Per CLAUDE.md "Simulation Pathway" rule |
 
 ## Usage

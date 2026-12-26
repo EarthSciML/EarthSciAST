@@ -46,6 +46,7 @@ type conformanceManifest struct {
 		Path           string            `json:"path"`
 		LoadTransforms []json.RawMessage `json:"load_transforms"`
 		SavedEsm       string            `json:"saved_esm"`
+		SavesAs        string            `json:"saves_as"`
 	} `json:"fixtures"`
 }
 
@@ -235,6 +236,19 @@ func TestConformanceRoundTripManifest(t *testing.T) {
 			if fixture.SavedEsm != "" {
 				if got, _ := emitted.(map[string]any)["esm"].(string); got != fixture.SavedEsm {
 					t.Errorf("saved esm %q, want %q", got, fixture.SavedEsm)
+				}
+			}
+
+			// 2c. SAVED DOCUMENT: the whole of what a required rewrite saves.
+			if fixture.SavesAs != "" {
+				text, err := os.ReadFile(filepath.Join(testsDir, fixture.SavesAs))
+				if err != nil {
+					t.Fatalf("read saves_as: %v", err)
+				}
+				var changed []string
+				jsonDiff("", conformanceNormalize(decodeJSONNumbers(t, "saves_as", text), ""), emitted, &changed)
+				if len(changed) > 0 {
+					t.Errorf("save(load(F)) is not `saves_as`:\n  %s", strings.Join(changed, "\n  "))
 				}
 			}
 

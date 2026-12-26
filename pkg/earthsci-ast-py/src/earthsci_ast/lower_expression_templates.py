@@ -47,6 +47,7 @@ import contextlib
 import contextvars
 import copy
 import json
+import operator
 import re
 from collections.abc import Collection, Iterable, Iterator
 from typing import Any
@@ -72,9 +73,10 @@ from .error_handling import (
 # is imported at module level (see :func:`_component_registry`): the former lazy
 # back-import is gone now that the shared primitives are in a common leaf, so
 # there is no longer a module cycle to dodge.
-from .esm_types import AppliedName
+from .esm_types import EXPR_WIRE_SPEC, AppliedName
 from .json_walk import (  # noqa: F401 — re-exported for the historical import path
     APPLY_OP,
+    TEMPLATE_LITERALS_KEY,
     ExpressionTemplateError,
     _is_array,
     _is_object,
@@ -92,6 +94,37 @@ from .serialize import (
     emit_esm_string,  # noqa: F401 — re-exported historical path
 )
 from .template_imports import _collect_apply_names, _compose_template_bodies
+
+#: The fields of an operator node that take expressions, so that a reference may
+#: stand there.
+_EXPR_SLOTS = frozenset(
+    wire for _, wire, kind, _ in EXPR_WIRE_SPEC if kind in ("expr", "expr_list")
+)
+#: Its other fields that can hold a reference's expansion. (A `const` holds data.)
+_STRUCTURAL_SLOTS = frozenset(
+    wire for _, wire, kind, _ in EXPR_WIRE_SPEC if kind != "internal" and wire != "value"
+).difference(_EXPR_SLOTS)
+
+
+def _unmarked(value: Any) -> Any:
+    """``value`` without the marks of the expansions in it; ``value`` itself when
+    it has none. A shared object is read once."""
+    known: dict[int, Any] = {}
+
+    def strip(v: Any) -> Any:
+        if not (_is_array(v) or _is_object(v)):
+            return str(v) if isinstance(v, AppliedName) else v
+        if id(v) not in known:
+            if _is_array(v):
+                out: Any = [strip(item) for item in v]
+                same = all(map(operator.is_, out, v))
+            else:
+                out = {k: strip(item) for k, item in v.items() if not k.startswith("__esm_")}
+                same = len(out) == len(v) and all(out[k] is v[k] for k in out)
+            known[id(v)] = v if same else out
+        return known[id(v)]
+
+    return strip(value)
 
 
 def _assert_no_nested_apply(body: Any, template_name: str, path: str) -> None:
@@ -936,6 +969,10 @@ TEMPLATE_CALL_KEY = "__esm_template_call"
 #: (``ExprNode.template_dead_shapes``, esm-spec §9.6.11).
 TEMPLATE_DEAD_SHAPES_KEY = "__esm_template_dead_shapes"
 
+#: The private key on which a load marks the root of an expansion with the
+#: reference it came from (``ExprNode.template_source``).
+TEMPLATE_SOURCE_KEY = "__esm_template_source"
+
 #: The private key on which a load marks an anonymous array that a binding puts
 #: into an expansion (``ExprNode.template_argument``, esm-spec §9.6.11).
 TEMPLATE_ARGUMENT_KEY = "__esm_template_argument"
@@ -1179,6 +1216,50 @@ def _expand(
     ``None``)."""
 
     mark = _MARK_TEMPLATE_ORIGINS.get() and should_expand is _expand_everything
+    # Each reference that expanded to a literal, by its id, with its source.
+    literals: dict[int, tuple[dict, dict]] = {}
+    sources: dict[int, tuple[Any, Any]] = {}
+
+    def source_of(value: Any) -> Any:
+        """``value`` with each marked expansion as the reference it came from:
+        a body is instantiated with expanded bindings."""
+        if isinstance(value, AppliedName):
+            return value.template_source
+        if not (_is_object(value) or _is_array(value)):
+            return value
+        if id(value) not in sources:
+            if _is_array(value):
+                source = [source_of(v) for v in value]
+            elif TEMPLATE_SOURCE_KEY in value:
+                source = value[TEMPLATE_SOURCE_KEY]
+            else:
+                known = value.get(TEMPLATE_LITERALS_KEY)
+                source = {k: source_of(v) for k, v in value.items() if not k.startswith("__esm_")}
+                for position, literal in (known or {}).items():
+                    key, _, index = position.partition("/")
+                    if index:
+                        source[key][int(index)] = literal
+                    else:
+                        source[key] = literal
+            sources[id(value)] = (value, source)
+        return sources[id(value)][1]
+
+    def literals_in(holder: dict) -> dict[str, dict]:
+        """The source of each member of ``holder``, or item of a list that is
+        one, that expanded to a literal, by its position."""
+        found = {}
+        for k, v in holder.items():
+            if isinstance(holder.get("op"), str) and k not in _EXPR_SLOTS:
+                continue
+            if id(v) in literals:
+                found[pointer_token(k)] = literals[id(v)][1]
+            elif _is_array(v):
+                found.update(
+                    (f"{pointer_token(k)}/{i}", literals[id(item)][1])
+                    for i, item in enumerate(v)
+                    if id(item) in literals
+                )
+        return found
 
     def _on_object(node: dict, recurse) -> Any:
         if node.get("op") == APPLY_OP:
@@ -1198,7 +1279,15 @@ def _expand(
                 if changed:
                     newnode = {k: (nb if k == "bindings" else v) for k, v in node.items()}
             if should_expand(newnode):
-                body = _expand_apply(newnode, templates, scope)
+                # Splice literal calls by reference so literals_in sees their
+                # positions before recurse reuses the memoized expansions.
+                application = newnode
+                if mark and literals and _is_object(b):
+                    bindings = {
+                        k: v if id(v) in literals else newnode["bindings"][k] for k, v in b.items()
+                    }
+                    application = {**newnode, "bindings": bindings}
+                body = _expand_apply(application, templates, scope)
                 expanded = recurse(body)
                 if mark:
                     call = _template_call_mark(
@@ -1212,29 +1301,39 @@ def _expand(
                         # writes the leaf back.
                         expanded = {"op": "+", "args": [expanded]}
                     dead = _dead_shapes(templates.get(newnode["name"]), newnode.get("bindings"))
+                    source = source_of(node)
                     if isinstance(expanded, str):
                         if isinstance(expanded, AppliedName):
                             dead = [*(expanded.template_dead_shapes or ()), *dead]
-                        expanded = AppliedName.mark(expanded, newnode["name"], dead or None)
+                        expanded = AppliedName.mark(expanded, newnode["name"], dead or None, source)
                     elif isinstance(expanded, dict):
-                        extra = {TEMPLATE_ORIGIN_KEY: newnode["name"]}
+                        extra = {TEMPLATE_ORIGIN_KEY: newnode["name"], TEMPLATE_SOURCE_KEY: source}
                         if call is not None:
                             extra[TEMPLATE_CALL_KEY] = call
                         if dead:
                             inner = expanded.get(TEMPLATE_DEAD_SHAPES_KEY) or ()
                             extra[TEMPLATE_DEAD_SHAPES_KEY] = [*inner, *dead]
                         expanded = {**expanded, **extra}
+                    else:
+                        literals[id(node)] = (node, source)
                 return expanded
             return newnode
         changed = False
         out = {}
         for k, v in node.items():
-            rv = recurse(v)
+            # A mark holds references as they were written.
+            rv = v if k.startswith("__esm_") else recurse(v)
+            if mark and isinstance(node.get("op"), str) and k in _STRUCTURAL_SLOTS:
+                # A range bound, a `reshape` extent: written as it stands.
+                rv = _unmarked(rv)
             if rv is not v:
                 changed = True
             out[k] = rv
         if changed and mark:
             _mark_substituted_exponent(node, out)
+            found = literals_in(node) if literals else None
+            if found:
+                out[TEMPLATE_LITERALS_KEY] = found
         return out if changed else node
 
     return _rewrite_json(node, on_object=_on_object, share=True)
@@ -2269,7 +2368,35 @@ def expand_document(loaded: Any) -> Any:
             comp.pop("operators", None)
 
     _expand_coupling_transforms(root, comp_named, qualified)
+    if _MARK_TEMPLATE_ORIGINS.get():
+        root[TEMPLATE_LITERALS_KEY] = _take_literals(root)
     return root
+
+
+#: The members of a component whose items are equations.
+_EQUATION_LISTS = frozenset({"equations", "initialization_equations", "constraint_equations"})
+
+
+def _take_literals(root: dict) -> dict[str, dict]:
+    """Take out of the expanded document ``root`` the :data:`TEMPLATE_LITERALS_KEY`
+    of each object whose typed form has no place for it: all but operator nodes
+    and equations. The sources are by JSON pointer, without the leading ``/``."""
+    out: dict[str, dict] = {}
+
+    def take(at: str, value: Any) -> None:
+        if _is_array(value):
+            for i, item in enumerate(value):
+                take(f"{at}{i}/", item)
+        elif _is_object(value) and not isinstance(value.get("op"), str):
+            found = value.pop(TEMPLATE_LITERALS_KEY, None) or {}
+            out.update((at + position, source) for position, source in found.items())
+            for k, v in value.items():
+                if k not in _EQUATION_LISTS:
+                    take(f"{at}{pointer_token(k)}/", v)
+
+    for section in ("models", "reaction_systems", "coupling"):
+        take(f"{section}/", root.get(section))
+    return out
 
 
 def _expand_component(comp: dict, fields: Iterable[str], named: dict, scope: str) -> None:
@@ -2299,15 +2426,15 @@ def _expand_coupling_transforms(root: dict, comp_named: dict, shapes: dict[str, 
         named = comp_named.get(("models", name)) or comp_named.get(("reaction_systems", name))
         if named is None or awaits_mount(components.get(name)):
             continue
-        entry["transform"] = expand_transform(
-            entry["transform"], named, f"coupling[{i}].transform", shapes
-        )
+        # The entry with it, which is where a literal's source is kept.
+        entry.update(expand_transform(entry, named, f"coupling[{i}].transform", shapes))
 
 
 def expand_transform(transform: Any, named: dict, scope: str, shapes: dict[str, list[Any]]) -> Any:
-    """``transform`` with every reference expanded against the registry ``named``
-    of the component that receives it. ``shapes`` holds the declared shape of each
-    shaped variable of the document by its scoped name."""
+    """``transform``, or the coupling entry that holds it, with every reference
+    expanded against the registry ``named`` of the component that receives it.
+    ``shapes`` holds the declared shape of each shaped variable of the document by
+    its scoped name."""
     token = _COMPONENT_SHAPES.set(shapes)
     try:
         return _expand_all(transform, named, scope)

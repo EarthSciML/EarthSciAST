@@ -6,7 +6,9 @@
  * a loaded document is plain data; a walk that rebuilds a node carries its mark
  * with {@link carryTemplateOrigin}. A bare name has no identity, so what holds
  * it (an operator node, an equation, a contribution, a coupling entry) records
- * the position instead ({@link markBareApplication}).
+ * the position instead ({@link markBareApplication}). Beside the origin the load
+ * keeps the reference itself, for a save ({@link applicationOf},
+ * {@link literalApplications}).
  */
 
 export interface TemplateOrigin {
@@ -55,73 +57,80 @@ export function templateOrigin(node: object): TemplateOrigin | undefined {
   return origins.get(node)
 }
 
+/** Whether two references name one definition and bind the same values. */
+function sameCall(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const [x, y] = [a.bindings ?? {}, b.bindings ?? {}] as Record<string, unknown>[]
+  const params = Object.keys(x!)
+  return (
+    a.name === b.name &&
+    params.length === Object.keys(y!).length &&
+    params.every((p) => x![p] === y![p])
+  )
+}
+
 /**
- * `root` marked with `origin`. The mark goes on a copy: `root` may be an argument
- * the definition returns, which the document can also hold outside the expansion.
+ * `root` marked with `origin` and `application`. The marks go on a copy: `root`
+ * may be an argument the definition returns, which the document can also hold
+ * outside the expansion.
  */
-export function markTemplateOrigin(root: object, origin: TemplateOrigin): object {
+export function markTemplateOrigin(
+  root: object,
+  origin: TemplateOrigin,
+  application: Application,
+): object {
   const known = copies.get(root)
-  if (known !== undefined && origin.dead.length === 0) return known
+  if (
+    known !== undefined &&
+    origin.dead.length === 0 &&
+    sameCall(applications.get(known)!.call, application.call)
+  )
+    return known
   const copy = carryTemplateOrigin(root, { ...root })
   const inner = origins.get(root)
   if (inner !== undefined) origin = { dead: [...inner.dead, ...origin.dead] }
   origins.set(copy, origin)
+  applications.set(copy, application)
   if (origin.dead.length === 0) copies.set(root, copy)
   return copy
 }
 
-/** The reference form of an expanded `variable_map` transform. */
-interface TransformSource {
-  to: unknown
-  call: unknown
-  /** {@link fingerprint} of the expansion as the load returned it. */
-  expanded: string
+/** The reference an expansion came from. */
+export interface Application {
+  readonly call: Record<string, unknown>
+  /** The definitions it was expanded against. */
+  readonly registry: Record<string, unknown>
 }
 
-const sources = new WeakMap<object, TransformSource>()
-
-/** Keep `call`, the reference form of the transform the loaded coupling `entry` holds expanded. */
-export function rememberTransformSource(
-  entry: { to?: unknown; transform?: unknown },
-  call: unknown,
-): void {
-  sources.set(entry, { to: entry.to, call, expanded: fingerprint(entry) })
+/** An application that expanded to a name or a number, by where its holder has it. */
+export interface LiteralApplication {
+  /** The member of the holder, then the indices of the lists down to the literal. */
+  readonly path: readonly (string | number)[]
+  readonly application: Application
 }
 
-/**
- * The transform the coupling `entry` was loaded with, in reference form;
- * `undefined` when it held no reference or was changed since.
- */
-export function transformSource(entry: { to?: unknown; transform?: unknown }): unknown {
-  const source = sources.get(entry)
-  if (source === undefined || source.to !== entry.to) return undefined
-  return source.expanded === fingerprint(entry) ? source.call : undefined
+const applications = new WeakMap<object, Application>()
+const literals = new WeakMap<object, readonly LiteralApplication[]>()
+
+/** The application `node` is the root of the expansion of, for a save (`saved-calls.ts`). */
+export function applicationOf(node: object): Application | undefined {
+  return applications.get(node)
 }
 
-/**
- * A text equal for two entries exactly when their transforms are equal in
- * structure and in the origin of every node. A subtree is read once, however
- * many places share it.
- */
-function fingerprint(entry: { transform?: unknown }): string {
-  const seen = new Map<object, number>()
-  const ids = new Map<string, number>()
-  const visit = (v: unknown): string => {
-    if (typeof v !== 'object' || v === null) return JSON.stringify(v) ?? 'undefined'
-    let id = seen.get(v)
-    if (id === undefined) {
-      const fields = Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}:${visit(x)}`)
-      const marks = [origins.get(v), [...(bare.get(v) ?? [])]]
-      const text = `${Array.isArray(v)}{${fields.join()}}${JSON.stringify(marks)}`
-      id = ids.get(text) ?? ids.size
-      ids.set(text, id)
-      seen.set(v, id)
-    }
-    return `#${id}`
-  }
-  const root = visit(entry.transform)
-  const mark = JSON.stringify(bare.get(entry)?.get('transform'))
-  return [...ids.keys(), root, mark].join('\n')
+/** The applications that expanded to a literal `owner` holds. */
+export function literalApplications(owner: object): readonly LiteralApplication[] {
+  return literals.get(owner) ?? []
+}
+
+/** `owner`, with the literals in it that applications expanded to. */
+export function markLiteralApplications(owner: object, found: readonly LiteralApplication[]): void {
+  if (found.length > 0) literals.set(owner, found)
+}
+
+/** Give the coupling entry `to` the transform of `from`, with its provenance. */
+export function moveTransform(from: { transform?: unknown }, to: { transform?: unknown }): void {
+  to.transform = from.transform
+  markBareApplication(to, 'transform', bareApplication(from, 'transform'))
+  literals.set(to, literalApplications(from))
 }
 
 /** Give `to`, a rebuilt copy of `from`, the origin `from` carries. */
@@ -133,7 +142,9 @@ export function carryTemplateOrigin<T extends object>(from: object, to: T): T {
   }
   const origin = origins.get(from)
   if (origin !== undefined) origins.set(to, origin)
-  const source = sources.get(from)
-  if (source !== undefined) sources.set(to, source)
+  const application = applications.get(from)
+  if (application !== undefined) applications.set(to, application)
+  const found = literals.get(from)
+  if (found !== undefined) literals.set(to, found)
   return to
 }
