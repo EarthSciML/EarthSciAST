@@ -557,10 +557,8 @@ end
 # for that state (`_ic_role`): then the default yields, and it moves to
 # `guesses`, the starting point of the solve. An explicit initial condition is
 # never overridden: an equation solved for its target is not explicit in it.
-function _mtk_init_defaults_to_guesses!(system, flat::FlattenedSystem, handles, op)
+function _mtk_init_defaults_to_guesses!(system, flat::FlattenedSystem, handles, op, var_map, u0)
     isempty(flat.initialization_equations) && return String[]
-    ics = getfield(system, :initial_conditions)
-    (ics isa AbstractDict && !isempty(ics)) || return String[]
     explicit = Set{String}(first(p) for p in flat.field_ics)
     names = Set{String}()
     covered = Dict{String, Set{CartesianIndex}}()
@@ -578,6 +576,27 @@ function _mtk_init_defaults_to_guesses!(system, flat::FlattenedSystem, handles, 
         end
         push!(names, t)
     end
+    # Supplied ODE values are constraints even when there is no default.
+    # Algebraic values only seed the solve.
+    if !isempty(covered) && u0 !== nothing
+        supplied = EarthSciAST._ic_supplied_slots(var_map, length(var_map), u0)
+        for eq in flat.equations
+            role, name = EarthSciAST._lhs_role(eq.lhs)
+            role === :derivative && haskey(covered, name) || continue
+            for I in covered[name]
+                key = EarthSciAST._cell_key(name, Tuple(I))
+                get(var_map, key, 0) in supplied || continue
+                throw(
+                    SimulateError(
+                        "the initialization system is over-determined: $key is both supplied and solved for",
+                        EarthSciAST.ERROR_CODES.IC_SYSTEM_UNBALANCED
+                    )
+                )
+            end
+        end
+    end
+    ics = getfield(system, :initial_conditions)
+    (ics isa AbstractDict && !isempty(ics)) || return String[]
     targets = Dict{Any, String}(
         Symbolics.unwrap(handles[n]) => n for n in names if haskey(handles, n)
     )
@@ -892,7 +911,8 @@ function _mtk_problem_impl(input, req::EarthSciAST._ProblemRequest)
     # is a starting point, never a constraint (esm-spec §11.4.3).
     op = Dict{Any, Any}()
     handles = _mtk_handles(system, rev)
-    _mtk_init_defaults_to_guesses!(system, flat, handles, op)
+    unknown_names, var_map = _mtk_unknown_names(system, rev)
+    _mtk_init_defaults_to_guesses!(system, flat, handles, op, var_map, u0)
 
     # The parameter overrides bind here: `op` is ModelingToolkit's merged
     # initial-value / parameter map, so a value named in `p` is what the
@@ -910,7 +930,6 @@ function _mtk_problem_impl(input, req::EarthSciAST._ProblemRequest)
     end
     prototype = ModelingToolkit.SciMLBase.ODEProblem(system, op, span)
 
-    unknown_names, var_map = _mtk_unknown_names(system, rev)
     observed_names = String[]
     for oe in ModelingToolkit.observed(system)
         nm = _mtk_esm_name(oe.lhs, rev)
