@@ -1780,6 +1780,7 @@ end
 
 function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
     e isa OpExpr || return nothing
+    e.op == "const" && e.value isa AbstractVector && return e
     if _is_faq_op(e.op) && e.output_idx !== nothing && !isempty(e.output_idx)
         # An output index is a name the view's loop binds, or an integer
         # literal (a singleton output position, `[1, "s"]`), which binds
@@ -1896,6 +1897,7 @@ _tpl_skel_glue(e::OpExpr) =
 # elementwise operator over one of those.
 function _tpl_skel_holds_array(tt::_TplTable, a)
     a isa OpExpr || return false
+    a.op == "const" && a.value isa AbstractVector && return true
     _is_faq_op(a.op) && return a.output_idx !== nothing && !isempty(a.output_idx)
     a.op == "makearray" && return true
     _tpl_is_call(a) && return !_tpl_is_elem(a) && !_tpl_scalar_call(tt, a)

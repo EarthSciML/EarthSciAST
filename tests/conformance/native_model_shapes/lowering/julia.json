@@ -909,7 +909,8 @@
             "array_contraction_codegen": 1,
             "classmerge_round2_merge": 1,
             "codegen_kernel": 1,
-            "gather_in_range": 2
+            "gather_in_range": 4,
+            "row_fold": 1
           },
           "kernels": {
             "listed cells: const box x1": 1
