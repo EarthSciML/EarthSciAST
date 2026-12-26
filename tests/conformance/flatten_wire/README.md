@@ -18,7 +18,10 @@ meant:
 
 ## The cases
 
-`cases.json` lists them. Each case is a fixture and its golden.
+`cases.json` lists them. Each case is a fixture and its golden. Under `reloads`
+the fixture, loaded, saved and loaded again, gives the same golden: a coupling
+transform is saved as the application it was, with the bindings its definition
+does not read.
 
 | Case | Fixture | What it pins |
 |---|---|---|

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -26,7 +25,10 @@ func TestFlattenWireConformance(t *testing.T) {
 		}
 	}
 	var corpus struct {
-		Cases []struct{ Name, Fixture, Golden string }
+		Cases []struct {
+			Name, Fixture, Golden string
+			Reloads               bool
+		}
 	}
 	readJSON("cases.json", &corpus)
 	if len(corpus.Cases) == 0 {
@@ -75,10 +77,9 @@ func TestFlattenWireConformance(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(t, file, c.Golden)
-			if !strings.Contains(c.Name, "transform_application") || c.Name == "imported_transform_application" {
+			if !c.Reloads {
 				return
 			}
-			// A saved transform is still an application.
 			saved, err := ToJSON(file)
 			if err != nil {
 				t.Fatal(err)

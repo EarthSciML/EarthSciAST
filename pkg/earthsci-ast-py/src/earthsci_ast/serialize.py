@@ -8,6 +8,7 @@ with optional file writing capability.
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 import math
 from decimal import Decimal
 from pathlib import Path
@@ -59,7 +60,6 @@ from .esm_types import (
     Tolerance,
     VariableMapCoupling,
 )
-from .expr_walk import walk
 from .json_walk import _is_array, _is_object
 
 
@@ -219,13 +219,27 @@ def _json_deepcopy(value: Any) -> Any:
 
 
 def _same_expansion(current: Expr | None, saved: Expr) -> bool:
-    # Structural equality ignores application metadata, even on bare names.
-    return current == saved and all(
-        getattr(a, "template_origin", None) == getattr(b, "template_origin", None)
-        and getattr(a, "template_dead_shapes", None) == getattr(b, "template_dead_shapes", None)
-        and getattr(a, "template_call", None) == getattr(b, "template_call", None)
-        for a, b in zip(walk(current), walk(saved), strict=True)
-    )
+    """Whether two transforms are equal in structure and in what equality leaves
+    out, the application each part came from. A pair of shared nodes is read once."""
+    seen: set[tuple[int, int]] = set()
+
+    def same(a: Any, b: Any) -> bool:
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, ExprNode):
+            if (id(a), id(b)) in seen:
+                return True
+            seen.add((id(a), id(b)))
+            return all(same(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+        if isinstance(a, (list, tuple)):
+            return len(a) == len(b) and all(map(same, a, b))
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
+        if isinstance(a, AppliedName):
+            return a == b and vars(a) == vars(b)
+        return a is b or bool(a == b)
+
+    return same(current, saved)
 
 
 def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:

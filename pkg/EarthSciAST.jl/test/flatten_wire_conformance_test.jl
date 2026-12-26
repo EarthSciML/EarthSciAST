@@ -174,6 +174,10 @@ _fw_bits((u, d)) = (reinterpret(UInt64, Float64(u)), reinterpret(UInt64, Float64
             end
             flat = EarthSciAST.expand_flattened_refs(kept)
             @test _fw_form(flat) == read(joinpath(_FW_DIR, case["golden"]), String)
+            if get(case, "reloads", false)
+                again = EarthSciAST.flatten(EarthSciAST.load_string(EarthSciAST.to_json(file)))
+                @test _fw_form(EarthSciAST.expand_flattened_refs(again)) == _fw_form(flat)
+            end
             back = EarthSciAST.load_string(JSON3.write(_fw_document(flat)))
             for compiler in (:interpreter, :native)
                 want = _fw_built(file, compiler)

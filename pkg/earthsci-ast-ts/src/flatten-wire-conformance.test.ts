@@ -12,7 +12,7 @@ import { loadMountedFixture, numberKinds, readFixture } from './test-helpers.js'
 
 const TIER = 'conformance/flatten_wire'
 const { cases } = JSON.parse(readFixture(`${TIER}/cases.json`)) as {
-  cases: Array<{ name: string; fixture: string; golden: string }>
+  cases: Array<{ name: string; fixture: string; golden: string; reloads?: boolean }>
 }
 
 function wireForm(flat: FlattenedSystem): unknown {
@@ -28,12 +28,11 @@ function wireForm(flat: FlattenedSystem): unknown {
 }
 
 describe('flatten_wire goldens', () => {
-  it.each(cases)('$name', ({ name, fixture, golden }) => {
+  it.each(cases)('$name', ({ fixture, golden, reloads }) => {
     const file = loadMountedFixture(`${TIER}/${fixture}`)
     const want = numberKinds(JSON.parse(readFixture(`${TIER}/${golden}`)))
     expect(numberKinds(wireForm(flatten(file)))).toEqual(want)
-    if (!/^(mounted_)?transform_application$/.test(name)) return
-    // A saved transform is still an application.
+    if (!reloads) return
     expect(numberKinds(wireForm(flatten(loadString(toJson(file)))))).toEqual(want)
   })
 })

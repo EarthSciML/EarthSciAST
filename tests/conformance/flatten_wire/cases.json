@@ -12,9 +12,9 @@
     {"name": "unread_parameter", "fixture": "fixtures/unread_parameter.esm", "golden": "golden/unread_parameter.json", "refs_golden": "golden/unread_parameter.refs.json", "builds": true},
     {"name": "derivative_application", "fixture": "fixtures/derivative_application.esm", "golden": "golden/derivative_application.json", "refs_golden": "golden/derivative_application.refs.json", "builds": true},
     {"name": "bare_name_application", "fixture": "fixtures/bare_name_application.esm", "golden": "golden/bare_name_application.json", "refs_golden": "golden/bare_name_application.refs.json", "builds": true},
-    {"name": "transform_application", "fixture": "fixtures/transform_application.esm", "golden": "golden/transform_application.json", "refs_golden": "golden/transform_application.refs.json", "builds": true},
+    {"name": "transform_application", "fixture": "fixtures/transform_application.esm", "golden": "golden/transform_application.json", "refs_golden": "golden/transform_application.refs.json", "builds": true, "reloads": true},
     {"name": "imported_transform_application", "fixture": "fixtures/imported_transform_application.esm", "golden": "golden/imported_transform_application.json", "refs_golden": "golden/imported_transform_application.refs.json", "builds": true},
-    {"name": "mounted_transform_application", "fixture": "fixtures/mounted_transform_application.esm", "golden": "golden/mounted_transform_application.json", "refs_golden": "golden/mounted_transform_application.refs.json", "builds": true},
+    {"name": "mounted_transform_application", "fixture": "fixtures/mounted_transform_application.esm", "golden": "golden/mounted_transform_application.json", "refs_golden": "golden/mounted_transform_application.refs.json", "builds": true, "reloads": true},
     {"name": "faq_beside_application", "fixture": "fixtures/faq_beside_application.esm", "golden": "golden/faq_beside_application.json", "refs_golden": "golden/faq_beside_application.refs.json", "builds": true}
   ]
 }
