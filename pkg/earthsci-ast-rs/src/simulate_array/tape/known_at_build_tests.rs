@@ -97,16 +97,6 @@ fn each_pass_fires_on_its_fixtures_and_keeps_the_oracle_bits() {
     });
 }
 
-/// At the tuned limit a contraction that keeps a third of its terms is
-/// folded over its whole box.
-#[test]
-fn a_contraction_keeping_more_than_the_limit_is_not_listed() {
-    let doc = fixture("sparse_zero_first");
-    assert_eq!(fired(&doc, "sparse_contraction"), 0);
-    let (prog, _) = oracle_ab(doc);
-    assert_eq!(opcount(&prog, "SegReduce"), 0);
-}
-
 #[test]
 fn a_select_uniform_over_its_box_is_decided_and_others_are_kept() {
     let (prog, _) = oracle_ab(fixture("select_uniform"));
@@ -243,17 +233,14 @@ fn sparse_guard_deduplicates_across_shadowed_indices() {
                     d_eq("u", N as i64, rhs),
                 ],
             );
-            let (prog, _) = compile(doc).build_tape(&HashSet::new());
+            let compiled = compile(doc);
+            let (prog, _) = compiled.build_tape(&HashSet::new());
             let prog = prog.expect("tape lowers the nested reductions");
-            // The guard has one run for the whole output box.
-            let guard_sizes: Vec<u32> = prog
-                .tables
-                .seg_tables
-                .iter()
-                .filter(|t| t.rows.len() == 2)
-                .map(|t| t.rows[1])
-                .collect();
-            assert_eq!(guard_sizes, [N as u32], "inner index {inner}");
+            // Every cell drops the same terms, so its own guard is added to its
+            // sum: no list, over the cells or over the shadowed index.
+            assert!(prog.tables.seg_tables.is_empty(), "inner index {inner}");
+            let state: Vec<f64> = (0..N).map(|q| (q % 3) as f64).collect();
+            compare_tape_at_up_to_nan_payload(&compiled, &state, 0.0);
         }
     });
 }

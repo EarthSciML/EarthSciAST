@@ -27,18 +27,32 @@
 //! would have been NaN is not dropped silently. Its guard is the term with
 //! its known zero kept (`(p * 0) * u ...`, `p` the product before the zero
 //! and `u` the factors after it the build does not know, known factors that
-//! cannot make it NaN left out): `+0`, or NaN when the term was NaN. At every
-//! call the guard is summed once over each distinct value of the indices it
-//! reads, across all cells; only when that sum is NaN (a jump, as a scalar
-//! `ifelse` takes) is the contraction folded over its whole box, as without
-//! the pass, and that is the result. A result that is NaN stays NaN; which
-//! NaN it is (its sign and payload) is not promised.
+//! cannot make it NaN left out): `+0`, or NaN when the term was NaN. With
+//! nothing unknown before the zero there is a guard per unknown factor, `0 * u`
+//! or `0 / u`, over the indices that factor reads: one of them is NaN exactly
+//! where the term is.
+//!
+//! - Where every output cell drops the same terms and has a guard per factor,
+//!   each cell's guards are summed and added to its result. Adding `+0` keeps
+//!   every bit (a sum that starts from `+0` is never `-0`). A cell whose dropped
+//!   term is NaN on purpose (`x / total` where `total` is zero and the result is
+//!   not used) then costs the others nothing.
+//! - Otherwise the guards are summed at every call, once over each distinct
+//!   value of the indices they read, across all cells, and only when that sum is
+//!   NaN (a jump, as a scalar `ifelse` takes) is the contraction folded over its
+//!   whole box, as without the pass, and that is the result. A factor that reads
+//!   an array at a position known only at run time is guarded this way by the
+//!   whole array.
+//!
+//! A result that is NaN stays NaN; which NaN it is (its sign and payload) is not
+//! promised.
 //!
 //! A minimum or maximum is not listed (a NaN term decides it), nor a fold
 //! from the top of its window, nor a box larger than the analysis evaluates
 //! (the box of one lane in a lane program).
 
 use super::known::{KNOWN_MAX_ELEMS, KnownBox};
+use super::short_pattern::{MAX_TERMS, Pattern};
 use super::tuples::{TupleList, TupleSpec};
 use super::*;
 use crate::simulate_array::tape::layout::rm_strides;
@@ -134,7 +148,7 @@ struct Factor<'e> {
 
 /// What becomes of one term of the contraction.
 #[derive(Clone, Copy, PartialEq)]
-enum Fate {
+pub(super) enum Fate {
     Keep,
     /// The reduction's identity, exactly.
     Drop,
@@ -145,13 +159,15 @@ enum Fate {
 
 /// The analysed contraction: the term to lower at the kept tuples, and each
 /// tuple's fate over the analysis box (output cells by tuples, row-major).
-struct Analysis<'e> {
+pub(super) struct Analysis<'e> {
     term: &'e Expr,
     /// The filter the kept tuples still test (one the build does not know).
-    filter: Option<&'e Expr>,
+    pub(super) filter: Option<&'e Expr>,
+    /// Whether a filter the build knows dropped tuples.
+    pub(super) filtered: bool,
     /// Output axes the known expressions do not read may have length one here.
-    shape: DimU,
-    fates: Vec<Fate>,
+    pub(super) shape: DimU,
+    pub(super) fates: Vec<Fate>,
     factors: Vec<Factor<'e>>,
     /// The loop symbols the known expressions that decided a fate read.
     reads: HashSet<String>,
@@ -216,7 +232,7 @@ impl TapeBuilder<'_> {
         filter: Option<&Expr>,
         reduce: ReduceKind,
         combine_op: BinCode,
-        dense: &mut dyn FnMut(&mut Self) -> LResult<LV>,
+        dense: &mut dyn FnMut(&mut Self, &ContractWindow, &Expr) -> LResult<LV>,
     ) -> Option<LV> {
         if !self.passes.on(Pass::SparseContraction)
             || !matches!(reduce, ReduceKind::Sum | ReduceKind::Product)
@@ -238,9 +254,7 @@ impl TapeBuilder<'_> {
         let lane_axis = out_names.iter().position(|s| self.lane.as_ref() == Some(s));
         let lanes = lane_axis.map_or(1, |d| shape[d].max(1));
         let cells = n_out / lanes;
-        if n_win == 0 || n_out.checked_mul(n_win)? / lanes > KNOWN_MAX_ELEMS {
-            return None;
-        }
+        n_out.checked_mul(n_win).filter(|&n| n > 0)?;
         let mut syms: Vec<String> = out_names.to_vec();
         syms.extend(window.names.iter().cloned());
         let mut blo: DimI = lo.clone();
@@ -251,7 +265,9 @@ impl TapeBuilder<'_> {
         // A first look at a few output cells: a sum whose sampled cells keep
         // well over the limit is not analysed over its whole box.
         if cells > 2 * SCREEN_CELLS {
-            let (mut kept, mut seen) = (0usize, 0usize);
+            let (mut kept, mut seen, mut longest) = (0usize, 0usize, 0usize);
+            // Whether every sampled cell keeps the same terms, and which.
+            let (mut same, mut first) = (true, None);
             for s in 0..SCREEN_CELLS {
                 let o = s * cells / SCREEN_CELLS + cells / (2 * SCREEN_CELLS);
                 let mut r = o;
@@ -267,12 +283,21 @@ impl TapeBuilder<'_> {
                 }
                 let sbx = LBox::new(&syms, slo, sshape);
                 seen += n_win;
-                kept += match self.analyse_terms(body, filter, reduce, &sbx) {
-                    Some(an) => an.fates.iter().filter(|f| **f == Fate::Keep).count(),
+                let row = match self.analyse_terms(body, filter, reduce, &sbx) {
+                    Some(an) => {
+                        let row = an.fates.iter().filter(|f| **f == Fate::Keep).count();
+                        same &= *first.get_or_insert_with(|| an.fates.clone()) == an.fates;
+                        row
+                    }
                     None => n_win,
                 };
+                kept += row;
+                longest = longest.max(row);
             }
-            if too_dense(kept, seen * SCREEN_MARGIN, limits.max_kept_permille) {
+            if longest > MAX_TERMS
+                && !(same && 2 * longest <= n_win)
+                && too_dense(kept, seen * SCREEN_MARGIN, limits.max_kept_permille)
+            {
                 return None;
             }
         }
@@ -281,7 +306,20 @@ impl TapeBuilder<'_> {
         let n = n_out * n_win;
         let broadcast = n / an.fates.len();
         let kept = an.fates.iter().filter(|f| **f == Fate::Keep).count() * broadcast;
-        if kept == n || too_dense(kept, n, limits.max_kept_permille) {
+        let pattern = Pattern::of(&an, shape.len(), n_win);
+        if kept == n || (pattern.is_none() && too_dense(kept, n, limits.max_kept_permille)) {
+            return None;
+        }
+        // A dropped call is not evaluated, so none of its bindings may fault.
+        if let Expr::Operator(t) = an.term
+            && reduce == ReduceKind::Product
+            && t.op == crate::operator_refs::APPLY_OP
+            && !t
+                .bindings
+                .iter()
+                .flat_map(|b| b.values())
+                .all(|b| self.cannot_fault(b, &ebx))
+        {
             return None;
         }
         // The guards: per first-zero position, the dropped terms' guard
@@ -302,15 +340,38 @@ impl TapeBuilder<'_> {
         // Each guard's once-per-call list (module docs).
         let mut exprs = Vec::with_capacity(positions.len());
         let mut reads_of = Vec::with_capacity(positions.len());
+        let mut guard_at = Vec::with_capacity(positions.len());
+        // Where every output cell drops the same terms, a guard per unknown
+        // factor is cheap enough to have one per cell, added to its sum.
+        let shared =
+            reduce == ReduceKind::Sum && pattern.as_ref().is_some_and(|p| p.axis.is_none());
+        let mut own: Vec<(Expr, Vec<usize>)> = Vec::new();
+        // Arrays a guard looks through whole.
+        let mut arrays: Vec<Expr> = Vec::new();
         for &p in &positions {
-            let guard = guard_expr(&an.factors, p as usize);
-            let reads = crate::binders::free_names(&guard, crate::binders::Binders::LOOP);
-            reads_of.push(
-                syms.iter()
-                    .map(|c| reads.contains(c))
-                    .collect::<Vec<bool>>(),
-            );
-            exprs.push(guard);
+            for guard in guard_exprs(&an.factors, p as usize) {
+                if let Some(array) = self.array_at_unknown_position(&guard, &ebx) {
+                    if !arrays.contains(&array) {
+                        arrays.push(array);
+                    }
+                    continue;
+                }
+                if shared {
+                    let at = (0..n_win)
+                        .filter(|&w| an.fates[w] == Fate::Guarded(p))
+                        .collect();
+                    own.push((guard, at));
+                    continue;
+                }
+                let reads = crate::binders::free_names(&guard, crate::binders::Binders::LOOP);
+                reads_of.push(
+                    syms.iter()
+                        .map(|c| reads.contains(c))
+                        .collect::<Vec<bool>>(),
+                );
+                exprs.push(guard);
+                guard_at.push(p);
+            }
         }
         // A guard that nearly repeats the whole fold is already too costly.
         // Allow one unit per output cell for the listed result's overhead.
@@ -319,35 +380,67 @@ impl TapeBuilder<'_> {
             &ebx,
             &an.shape,
             &an.fates,
-            &positions,
+            &guard_at,
             &reads_of,
             guard_budget,
         )?;
         let mut guards: Vec<(Expr, TupleList)> = exprs.into_iter().zip(lists).collect();
         let r = self.attempt(|b| {
-            let ranges: Vec<(i64, i64)> = lo
-                .iter()
-                .zip(shape)
-                .map(|(&l, &s)| (l, l + s as i64 - 1))
-                .collect();
-            let list = listed(&ebx, &an.shape, &an.fates, n_out, n_win, shape.len());
-            let spec = TupleSpec {
-                idx_names: out_names,
-                ranges: &ranges,
-                body: an.term,
-                contract_names: window.names,
-                bounds: &[],
-                gates: &[],
-                reduce,
-                filter: an.filter,
-                init: reduce.identity(),
+            let kept_v = if let Some(p) = pattern.as_ref().filter(|p| p.shortens) {
+                b.lower_short_window(p, window, an.term, dense)?
+            } else if let Some(p) = &pattern {
+                // A dropped term is the identity through the whole body, not
+                // through the term its known selects were peeled off.
+                let body = if p.filled { body } else { an.term };
+                b.lower_pattern(
+                    p,
+                    out_names,
+                    lo,
+                    shape,
+                    window,
+                    body,
+                    reduce.identity(),
+                    combine_op,
+                )?
+            } else {
+                let ranges: Vec<(i64, i64)> = lo
+                    .iter()
+                    .zip(shape)
+                    .map(|(&l, &s)| (l, l + s as i64 - 1))
+                    .collect();
+                let list = listed(&ebx, &an.shape, &an.fates, n_out, n_win, shape.len());
+                let spec = TupleSpec {
+                    idx_names: out_names,
+                    ranges: &ranges,
+                    body: an.term,
+                    contract_names: window.names,
+                    bounds: &[],
+                    gates: &[],
+                    reduce,
+                    filter: an.filter,
+                    init: reduce.identity(),
+                };
+                b.tuples_held = b.tuples_held.saturating_add(kept as u64);
+                b.lower_tuple_list(&spec, list, lo, shape, combine_op)?
             };
-            b.tuples_held = b.tuples_held.saturating_add(kept as u64);
-            let kept_v = b.lower_tuple_list(&spec, list, lo, shape, combine_op)?;
+            let kept_v = if own.is_empty() {
+                kept_v
+            } else {
+                let own = std::mem::take(&mut own);
+                let g = b.zero_or_nan_per_cell(own, out_names, lo, shape, window)?;
+                b.emit_bin(BinCode::Add, kept_v, g)?
+            };
             // Once per call, whether any dropped term is NaN: each guard
             // summed once over each distinct value of the indices it reads,
             // across every cell.
             let mut any_nan: Option<LV> = None;
+            for array in &arrays {
+                let g = b.zero_or_nan_of_array(array, guard_budget)?;
+                any_nan = Some(match any_nan {
+                    None => g,
+                    Some(a) => b.emit_bin(BinCode::Add, a, g)?,
+                });
+            }
             for (guard, any_list) in std::mem::take(&mut guards) {
                 b.tuples_held = b.tuples_held.saturating_add(any_list.cols[0].len() as u64);
                 let any_spec = TupleSpec {
@@ -375,7 +468,7 @@ impl TapeBuilder<'_> {
             // Only when one is, the whole box folded as without the pass.
             b.lower_branchy(any_nan, true, |s, some_nan| {
                 if some_nan {
-                    dense(s)
+                    dense(s, window, body)
                 } else {
                     Ok(kept_v.clone())
                 }
@@ -384,6 +477,72 @@ impl TapeBuilder<'_> {
         let v = r.ok()?;
         self.sparse_contractions += 1;
         Some(v)
+    }
+
+    /// The array whose element `guard`, a `0 * a[..]`, reads at a position the
+    /// build does not know: a term list cannot name it, so the guard looks
+    /// through the whole array ([`Self::zero_or_nan_of_array`]).
+    fn array_at_unknown_position(&self, guard: &Expr, ebx: &LBox) -> Option<Expr> {
+        let Expr::Operator(g) = guard else {
+            return None;
+        };
+        let [_, Expr::Operator(read)] = &g.args[..] else {
+            return None;
+        };
+        let (array @ Expr::Variable(_), subs) = read.args.split_first()? else {
+            return None;
+        };
+        (g.op == "*"
+            && read.op == "index"
+            && subs.iter().any(|s| self.known_over_box(s, ebx).is_none()))
+        .then(|| array.clone())
+    }
+
+    /// `+0`, or NaN when an element of `array` is infinite or NaN: more
+    /// elements than a guard's terms read, which costs a fold over the whole
+    /// box where none was needed and never a value. Refused for an array that
+    /// changes at every call and has more than `most` elements.
+    fn zero_or_nan_of_array(&mut self, array: &Expr, most: usize) -> LResult<LV> {
+        let v = self.lower_wholesale(array)?;
+        let Some((shape, origin)) = self.lv_box(&v) else {
+            return self.emit_bin(BinCode::Mul, LV::Lit(0.0), v);
+        };
+        let n: usize = shape.iter().product();
+        if origin.iter().any(|&o| o != 1)
+            || (self.lv_cadence(&v) == Cadence::Continuous && n > most)
+        {
+            bail_tape!("sparse contraction: a guard over a whole array");
+        }
+        let names: Vec<String> = (0..shape.len()).map(|d| format!("\u{1}g{d}")).collect();
+        let mut args = vec![array.clone()];
+        args.extend(names.iter().cloned().map(Expr::Variable));
+        let body = node("*", vec![Expr::Number(0.0), node("index", args)]);
+        let strides = rm_strides(&shape);
+        let cols = (0..shape.len())
+            .map(|d| {
+                (0..n)
+                    .map(|k| (k / strides[d] as usize % shape[d] + 1) as f64)
+                    .collect()
+            })
+            .collect();
+        let list = TupleList {
+            rows: vec![0, n as u32],
+            cols,
+        };
+        self.tuples_held = self.tuples_held.saturating_add(n as u64);
+        self.held_exprs.push(body.clone());
+        let spec = TupleSpec {
+            idx_names: &[],
+            ranges: &[],
+            body: &body,
+            contract_names: &names,
+            bounds: &[],
+            gates: &[],
+            reduce: ReduceKind::Sum,
+            filter: None,
+            init: 0.0,
+        };
+        self.lower_tuple_list(&spec, list, &DimI::new(), &DimU::new(), BinCode::Add)
     }
 
     /// [`Self::analyse_terms`] over `ebx`, done over the output axes the
@@ -410,8 +569,17 @@ impl TapeBuilder<'_> {
         // First every output axis cut, to learn which the known parts read;
         // then only those they do not read.
         let mut cut: Vec<bool> = (0..rank).map(|d| d < n_outax && ebx.shape[d] > 1).collect();
+        // Over the whole box only within the analysis's own bound.
+        let whole = || {
+            let lane = (0..n_outax).find(|&d| self.lane.as_ref() == Some(&ebx.syms[d]));
+            let lanes = lane.map_or(1, |d| ebx.shape[d].max(1));
+            let n: usize = ebx.shape.iter().product();
+            (n / lanes <= KNOWN_MAX_ELEMS)
+                .then(|| self.analyse_terms(body, filter, reduce, ebx))
+                .flatten()
+        };
         if !cut.contains(&true) {
-            return self.analyse_terms(body, filter, reduce, ebx);
+            return whole();
         }
         let mut found = self.analyse_box(
             body,
@@ -424,7 +592,7 @@ impl TapeBuilder<'_> {
                 cut[d] = cut[d] && !found.0.reads.contains(&ebx.syms[d]);
             }
             if !cut.contains(&true) {
-                return self.analyse_terms(body, filter, reduce, ebx);
+                return whole();
             }
             found = self.analyse_box(
                 body,
@@ -433,7 +601,7 @@ impl TapeBuilder<'_> {
                 &LBox::new(ebx.syms, ebx.lo.clone(), cut_box(&cut)),
             )?;
             if reads_cut(&found.0, &cut) {
-                return self.analyse_terms(body, filter, reduce, ebx);
+                return whole();
             }
         }
         let (an, any) = found;
@@ -468,6 +636,7 @@ impl TapeBuilder<'_> {
         let mut reads = HashSet::new();
         let mut read = |e: &Expr| reads.extend(free_loop_names(e));
         let mut filter = filter;
+        let mut filtered = false;
         if let Some(f) = filter
             && let Some(mask) = self.known_over_box(f, ebx)
         {
@@ -479,6 +648,7 @@ impl TapeBuilder<'_> {
                 }
             }
             filter = None;
+            filtered = true;
         }
         let identity = reduce.identity();
         // Selects whose other operand is the identity, peeled while their
@@ -538,6 +708,19 @@ impl TapeBuilder<'_> {
                     }
                 }
             }
+            ReduceKind::Product if self.reference_ones(term, ebx, &mut Vec::new()).is_some() => {
+                // That no binding can fault is checked over the whole box
+                // (`try_sparse_contraction`), so only the conditions decide.
+                let mut conds = Vec::new();
+                let ones = self.reference_ones(term, ebx, &mut conds).expect("checked");
+                conds.iter().for_each(&mut read);
+                for (fate, one) in fates.iter_mut().zip(ones) {
+                    if *fate == Fate::Keep && one {
+                        *fate = Fate::Drop;
+                        any = true;
+                    }
+                }
+            }
             ReduceKind::Product => {
                 if let Expr::Operator(op) = term
                     && matches!(op.op.as_str(), "^" | "pow")
@@ -563,6 +746,7 @@ impl TapeBuilder<'_> {
             Analysis {
                 term,
                 filter,
+                filtered,
                 shape: ebx.shape.clone(),
                 fates,
                 factors,
@@ -570,6 +754,107 @@ impl TapeBuilder<'_> {
             },
             any,
         ))
+    }
+
+    /// Where the operator reference `term` is exactly one whatever the values
+    /// the build does not know: its body, read at the bindings only to
+    /// decide (the call stays a call), selects the literal `1` on conditions
+    /// the build knows (`count_power(x, 0)`), which `conds` collects. `None`
+    /// when `term` is not such a reference.
+    fn reference_ones(&self, term: &Expr, bx: &LBox, conds: &mut Vec<Expr>) -> Option<Vec<bool>> {
+        let Expr::Operator(node) = term else {
+            return None;
+        };
+        if node.op != crate::operator_refs::APPLY_OP {
+            return None;
+        }
+        let inst = self.ops?.instance_of_node(node).ok()?;
+        let r = crate::operator_refs::reference_node(node)?;
+        let body = super::calls::specialize_reference(&inst, r);
+        let n: usize = bx.shape.iter().product();
+        let mut open = vec![true; n];
+        let mut ones = vec![false; n];
+        self.mark_ones(&body, bx, &mut open, &mut ones, conds)?;
+        ones.contains(&true).then_some(ones)
+    }
+
+    /// Marks in `ones` the elements of `open` where the select tree `e` gives
+    /// the literal `1`; `None` when its first condition is not known.
+    fn mark_ones(
+        &self,
+        e: &Expr,
+        bx: &LBox,
+        open: &mut [bool],
+        ones: &mut [bool],
+        conds: &mut Vec<Expr>,
+    ) -> Option<()> {
+        if is_literal(e, 1.0) {
+            for (one, o) in ones.iter_mut().zip(open.iter()) {
+                *one |= *o;
+            }
+            return Some(());
+        }
+        let Expr::Operator(op) = e else {
+            return Some(());
+        };
+        if op.op != "ifelse" || op.args.len() != 3 || op.expr.is_some() {
+            return Some(());
+        }
+        let c = self.known_over_box(&op.args[0], bx)?;
+        conds.push(op.args[0].clone());
+        for (arm, when) in [(&op.args[1], true), (&op.args[2], false)] {
+            let mut sub: Vec<bool> = (0..open.len())
+                .map(|k| open[k] && (c.at(k) != 0.0) == when)
+                .collect();
+            // A deeper condition the build does not know marks nothing.
+            let _ = self.mark_ones(arm, bx, &mut sub, ones, conds);
+        }
+        Some(())
+    }
+
+    /// Whether evaluating `e` over `bx` can raise no fault: literals, names
+    /// without axes, arithmetic on such, and reads of arrays inside their
+    /// box.
+    fn cannot_fault(&self, e: &Expr, bx: &LBox) -> bool {
+        match e {
+            Expr::Number(_) | Expr::Integer(_) => true,
+            Expr::Variable(v) => self.scalar_name(v, bx),
+            Expr::Operator(n) if n.expr.is_none() => match n.op.as_str() {
+                "+" | "-" | "*" | "/" => n.args.iter().all(|a| self.cannot_fault(a, bx)),
+                "index" => self.read_in_box(n, bx) || self.known_over_box(e, bx).is_some(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether the read `node` of an array the program holds stays inside it
+    /// at every element of `bx`.
+    fn read_in_box(&self, node: &ExpressionNode, bx: &LBox) -> bool {
+        let Some((Expr::Variable(name), subs)) = node.args.split_first() else {
+            return false;
+        };
+        let (shape, origin) = match self.state_read_ix(name) {
+            Some(i) => {
+                let sv = &self.state_vars[i];
+                (sv.shape.clone(), sv.origin.clone())
+            }
+            None => match self.obs_defined.get(name.as_str()) {
+                Some(ObsVal::Taped(lv)) => match self.lv_box(lv) {
+                    Some(b) => b,
+                    None => return false,
+                },
+                _ => return false,
+            },
+        };
+        subs.len() == shape.len()
+            && subs
+                .iter()
+                .zip(origin.iter().zip(&shape))
+                .all(|(sub, (&o, &n))| {
+                    self.known_range(sub, bx)
+                        .is_some_and(|(lo, hi)| lo >= o as f64 && hi <= (o + n as i64 - 1) as f64)
+                })
     }
 
     /// A known value or a direct state read at statically in-bounds indices.
@@ -690,6 +975,26 @@ fn guard_expr(factors: &[Factor<'_>], p: usize) -> Expr {
     g
 }
 
+/// The guards of the terms whose first known zero is the factor at `p`: each
+/// is `+0`, or NaN where a term is. With no unknown factor before the zero,
+/// `((0 * u) * v) / w` is NaN exactly where one of `0 * u`, `0 * v` and `0 / w`
+/// is, so every factor has a guard of its own, over the indices it reads.
+fn guard_exprs(factors: &[Factor<'_>], p: usize) -> Vec<Expr> {
+    if factors[..p].iter().any(|f| f.known.is_none()) {
+        return vec![guard_expr(factors, p)];
+    }
+    factors[p + 1..]
+        .iter()
+        .filter(|f| f.known.is_none())
+        .map(|f| {
+            node(
+                if f.step == Step::Div { "/" } else { "*" },
+                vec![Expr::Number(0.0), f.expr.clone()],
+            )
+        })
+        .collect()
+}
+
 /// Gather the kept window positions once per analysed output cell, then
 /// repeat those runs over the cut axes in the full box's order.
 fn listed(
@@ -784,13 +1089,14 @@ fn listed_once(
     let mut idx = vec![0usize; rank];
     for f in fates {
         if let Fate::Guarded(p) = f {
-            let g = positions.binary_search(p).expect("a listed position");
-            let mut key = 0usize;
-            for d in (0..rank).filter(|&d| reads[g][d]) {
-                key = key * shape[d] + idx[d];
-            }
-            if !std::mem::replace(&mut seen[g][key], true) {
-                bases[g].push((0..rank).map(|d| idx[d] * strides[d] as usize).sum());
+            for g in (0..positions.len()).filter(|&g| positions[g] == *p) {
+                let mut key = 0usize;
+                for d in (0..rank).filter(|&d| reads[g][d]) {
+                    key = key * shape[d] + idx[d];
+                }
+                if !std::mem::replace(&mut seen[g][key], true) {
+                    bases[g].push((0..rank).map(|d| idx[d] * strides[d] as usize).sum());
+                }
             }
         }
         // The next position of the analysis box, row-major.
