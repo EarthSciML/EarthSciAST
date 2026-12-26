@@ -623,6 +623,7 @@ func (v *VariableMapCoupling) UnmarshalJSON(data []byte) error {
 		To          string          `json:"to"`
 		Transform   json.RawMessage `json:"transform"`
 		Applied     appliedNames    `json:"__esm_applied_names"`
+		Source      json.RawMessage `json:"__esm_transform_source"`
 		Factor      *float64        `json:"factor,omitempty"`
 		Lifting     *string         `json:"lifting,omitempty"`
 		Description *string         `json:"description,omitempty"`
@@ -639,6 +640,10 @@ func (v *VariableMapCoupling) UnmarshalJSON(data []byte) error {
 	v.Description = temp.Description
 	v.Transform = nil
 	v.applied = temp.Applied["transform"]
+	v.source = nil
+	if temp.Source != nil {
+		v.source = &transformSource{to: temp.To, call: temp.Source}
+	}
 	if rawIsPresent(temp.Transform) {
 		raw := bytes.TrimSpace(temp.Transform)
 		switch {

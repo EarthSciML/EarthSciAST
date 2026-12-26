@@ -954,6 +954,8 @@ type VariableMapCoupling struct {
 	// expanded to a bare name, an Expression rather than a named kind. See
 	// template_origin.go.
 	applied *templateOrigin
+	// source is the transform as written, when the load expanded it.
+	source *transformSource
 }
 
 func (v VariableMapCoupling) CouplingType() string { return v.Type }

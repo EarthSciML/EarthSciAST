@@ -5,7 +5,8 @@
  * expands references at load, so it checks the `golden` form directly.
  */
 import { describe, expect, it } from 'vitest'
-import { loadDocument } from './parse.js'
+import { loadDocument, loadString } from './parse.js'
+import { toJson } from './serialize.js'
 import { flatten, type FlattenedSystem } from './flatten.js'
 import { loadMountedFixture, numberKinds, readFixture } from './test-helpers.js'
 
@@ -27,11 +28,13 @@ function wireForm(flat: FlattenedSystem): unknown {
 }
 
 describe('flatten_wire goldens', () => {
-  it.each(cases)('$name', ({ fixture, golden }) => {
-    const flat = flatten(loadMountedFixture(`${TIER}/${fixture}`))
-    expect(numberKinds(wireForm(flat))).toEqual(
-      numberKinds(JSON.parse(readFixture(`${TIER}/${golden}`))),
-    )
+  it.each(cases)('$name', ({ name, fixture, golden }) => {
+    const file = loadMountedFixture(`${TIER}/${fixture}`)
+    const want = numberKinds(JSON.parse(readFixture(`${TIER}/${golden}`)))
+    expect(numberKinds(wireForm(flatten(file)))).toEqual(want)
+    if (!/^(mounted_)?transform_application$/.test(name)) return
+    // A saved transform is still an application.
+    expect(numberKinds(wireForm(flatten(loadString(toJson(file)))))).toEqual(want)
   })
 })
 

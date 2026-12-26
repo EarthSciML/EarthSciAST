@@ -445,7 +445,7 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 			if named == nil || awaits {
 				continue
 			}
-			res, err := expandAllMarked(entry, named, fmt.Sprintf("coupling[%d].transform", idx), scopedShapes)
+			res, err := expandTransform(entry, named, fmt.Sprintf("coupling[%d].transform", idx), scopedShapes)
 			if err == nil {
 				coupling[idx] = res
 			}

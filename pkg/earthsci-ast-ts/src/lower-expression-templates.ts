@@ -90,6 +90,7 @@ import {
   markBareApplication,
   markTemplateOrigin,
   type TemplateOrigin,
+  rememberTransformSource,
 } from './template-origin.js'
 import { unreadParams } from './validate/operator-param-checks.js'
 import type { Expression } from './types.js'
@@ -2614,6 +2615,21 @@ export function expandTransform<T extends object>(
   shapes: ShapeEnv | undefined,
 ): T {
   return expandAllNode(entry, named as Templates, scope, shapes) as T
+}
+
+/**
+ * Keep, for a save, the reference form of each transform in `coupling` that the
+ * load expanded; `references` is the same coupling before the expansion.
+ */
+export function rememberTransformSources(coupling: unknown, references: unknown): void {
+  if (!Array.isArray(coupling) || !Array.isArray(references)) return
+  coupling.forEach((entry: Json, i) => {
+    const call = (references[i] as { transform?: Json } | undefined)?.transform
+    if (!isObject(entry) || entry.type !== 'variable_map' || !isObject(call)) return
+    if (collectApplyNames(call, []).length === 0) return
+    if (collectApplyNames(entry.transform as Json, []).length > 0) return // awaits a mount
+    rememberTransformSource(entry, call)
+  })
 }
 
 /** The declared shape of each shaped variable of `document`, by its scoped name. */

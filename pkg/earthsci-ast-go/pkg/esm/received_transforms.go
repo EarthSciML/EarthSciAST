@@ -234,6 +234,7 @@ func (file *ESMFile) receivedByMounts() (receivers, func() error, error) {
 				return err
 			}
 		}
+		file.rememberTransforms()
 		return nil
 	}
 	return receiversOf(view), finish, nil
@@ -262,11 +263,11 @@ func (file *ESMFile) expandTransformReferences(entry map[string]any, index int) 
 	if err := newCapturedNames(definitions).check(entry["transform"], beside, scope); err != nil {
 		return err
 	}
-	expanded, err := expandAllMarked(entry, definitions, scope, file.scopedShapes())
+	expanded, err := expandTransform(entry, definitions, scope, file.scopedShapes())
 	if err != nil {
 		return err
 	}
-	maps.Copy(entry, expanded.(map[string]any))
+	maps.Copy(entry, expanded)
 	return nil
 }
 

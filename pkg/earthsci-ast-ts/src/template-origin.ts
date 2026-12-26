@@ -70,6 +70,60 @@ export function markTemplateOrigin(root: object, origin: TemplateOrigin): object
   return copy
 }
 
+/** The reference form of an expanded `variable_map` transform. */
+interface TransformSource {
+  to: unknown
+  call: unknown
+  /** {@link fingerprint} of the expansion as the load returned it. */
+  expanded: string
+}
+
+const sources = new WeakMap<object, TransformSource>()
+
+/** Keep `call`, the reference form of the transform the loaded coupling `entry` holds expanded. */
+export function rememberTransformSource(
+  entry: { to?: unknown; transform?: unknown },
+  call: unknown,
+): void {
+  sources.set(entry, { to: entry.to, call, expanded: fingerprint(entry) })
+}
+
+/**
+ * The transform the coupling `entry` was loaded with, in reference form;
+ * `undefined` when it held no reference or was changed since.
+ */
+export function transformSource(entry: { to?: unknown; transform?: unknown }): unknown {
+  const source = sources.get(entry)
+  if (source === undefined || source.to !== entry.to) return undefined
+  return source.expanded === fingerprint(entry) ? source.call : undefined
+}
+
+/**
+ * A text equal for two entries exactly when their transforms are equal in
+ * structure and in the origin of every node. A subtree is read once, however
+ * many places share it.
+ */
+function fingerprint(entry: { transform?: unknown }): string {
+  const seen = new Map<object, number>()
+  const ids = new Map<string, number>()
+  const visit = (v: unknown): string => {
+    if (typeof v !== 'object' || v === null) return JSON.stringify(v) ?? 'undefined'
+    let id = seen.get(v)
+    if (id === undefined) {
+      const fields = Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}:${visit(x)}`)
+      const marks = [origins.get(v), [...(bare.get(v) ?? [])]]
+      const text = `${Array.isArray(v)}{${fields.join()}}${JSON.stringify(marks)}`
+      id = ids.get(text) ?? ids.size
+      ids.set(text, id)
+      seen.set(v, id)
+    }
+    return `#${id}`
+  }
+  const root = visit(entry.transform)
+  const mark = JSON.stringify(bare.get(entry)?.get('transform'))
+  return [...ids.keys(), root, mark].join('\n')
+}
+
 /** Give `to`, a rebuilt copy of `from`, the origin `from` carries. */
 export function carryTemplateOrigin<T extends object>(from: object, to: T): T {
   const positions = bare.get(from)
@@ -79,5 +133,7 @@ export function carryTemplateOrigin<T extends object>(from: object, to: T): T {
   }
   const origin = origins.get(from)
   if (origin !== undefined) origins.set(to, origin)
+  const source = sources.get(from)
+  if (source !== undefined) sources.set(to, source)
   return to
 }

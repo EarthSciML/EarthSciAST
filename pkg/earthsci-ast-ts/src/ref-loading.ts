@@ -36,6 +36,7 @@ import {
   atLeastEmitVersion,
   materializeComponentBlock,
   receivedTransformRefs,
+  rememberTransformSources,
   refClosure,
   rejectNegativeIndexSetSizes,
 } from './lower-expression-templates.js'
@@ -1973,6 +1974,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       entry.transform = transforms[i]!.transform
       markBareApplication(entry, 'transform', bareApplication(transforms[i]!, 'transform'))
     })
+    rememberTransformSources(received.entries, lowered.coupling)
   }
 }
 
