@@ -22,6 +22,26 @@ const _CP_NBIN = 3
 
 include("cell_program_models.jl")
 
+mutable struct _CellReadCounter <: AbstractVector{Float64}
+    reads::Int
+end
+Base.size(::_CellReadCounter) = (6,)
+function Base.getindex(v::_CellReadCounter, i::Int)
+    v.reads += 1
+    return Float64(i)
+end
+
+@testset "padding reuses the first active workspace lane" begin
+    at = EarthSciAST._CellCopy(0, [1, 4], [1], [1])
+    plan = EarthSciAST._LaneCopy(0, [1, 5], 1)
+    vals = _CellReadCounter(0)
+    buf = EarthSciAST._CellBuffer(vals, [EarthSciAST._CellMove(at, plan)], [3 2 1])
+    U = zeros(8)
+    EarthSciAST._lane_load!(U, [plan], buf, 3, 1, 2, 4)
+    @test vals.reads == 4
+    @test U == [2, 1, 2, 2, 5, 4, 5, 5]
+end
+
 function _cp_e_rate()
     return Dict(
         "op" => "-", "args" => Any[
@@ -219,17 +239,18 @@ end
         end
     end
 
-    @testset "workspace holds one chunk and repeated cells can alias the input" begin
+    @testset "the workspace does not grow with the cells, and repeated cells can alias the input" begin
         cp = cps[4]
         ws = rhs_workspace(cp)
         du = copy(u)
         cell = (3, 2)
         C = Int32[c[d] for d in 1:2, c in fill(cell, 9)]
+        rhs!(similar(u), cp, ws, u, aux, prob.p, 0.0, fs, C[:, 1:1])
+        held = Base.summarysize(ws)
         rhs!(du, cp, ws, du, aux, prob.p, 0.0, fs, C)
         slots = Set(_cp_slots_on(L, cell))
         @test all(s -> _cp_bits(du[s]) == _cp_bits(s in slots ? whole[s] : u[s]), eachindex(du))
-        @test length(ws.u) == 4 * lane_layout(cp.lanes).n_u
-        @test length(ws.du) == length(ws.u)
+        @test Base.summarysize(ws) == held
     end
 
     @testset "nested operator bindings keep their own lane and scalar values" begin
