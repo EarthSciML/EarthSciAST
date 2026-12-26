@@ -916,7 +916,7 @@ drop it for a cell that did. The motivating shape is a staggered-grid average
 whose boundary cells are switched off by the guard,
 `ifelse(i <= 1, 0, ifelse(i > N, 0, 0.5 (c[i] + c[i-1])))`.
 
-The guard is the one in the read's own expression. An arrayed observed is evaluated over its whole range (esm-spec §4.3.3), so a read in its definition is performed for every element, and a guard in a consumer of that observed does not mask it: the run raises `E_TREEWALK_CONSTARRAY_OOB` for an out-of-range read in the observed's definition even when no consumer reads the element (`guard_in_consumer_data`, `guard_in_consumer_shifted`; `guard_in_definition_data` is the same document with the guard in the definition, which does not fault).
+The guard is the one in the read's own expression. An arrayed observed is evaluated over its whole range (esm-spec §4.3.3), so a read in its definition is performed for every element, and a guard in a consumer of that observed does not mask it: the run raises `E_TREEWALK_CONSTARRAY_OOB` for an out-of-range read in the observed's definition even when no consumer reads the element (`guard_in_consumer_data`, `guard_in_consumer_shifted`, and `guard_in_consumer_elementwise` and its siblings for a definition written elementwise; `guard_in_definition_data` is the same document with the guard in the definition, which does not fault).
 
 Cross-binding conformance: the `guarded_*` fixtures of
 `tests/conformance/const_array_gather_bounds/` (an `ifelse` branch and a `faq`
