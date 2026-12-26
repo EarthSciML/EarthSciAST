@@ -1,0 +1,18 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_operator_application",
+    "description": "esm-spec §4.3.1, §9.6.4: `Host` mounts a model whose per-cell equations call operators inside a `faq`. A call is not a bare read of the arrays it is given, in a mounted component as in the document that declares it."
+  },
+  "models": {
+    "Host": {
+      "variables": {},
+      "equations": [],
+      "subsystems": {
+        "M": {
+          "ref": "../conformance/flatten/fixtures/definition_name_in_two_roles_per_cell.esm"
+        }
+      }
+    }
+  }
+}

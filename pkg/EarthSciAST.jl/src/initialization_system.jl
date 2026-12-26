@@ -186,6 +186,13 @@ _index_set_sizes(index_sets) = Dict{String, Int}(
         for (k, v) in index_sets if v isa IndexSet && (v.size !== nothing || v.members !== nothing)
 )
 
+# The index set a range names (`{from: set}`, raw or typed), or `nothing`.
+function _range_set_name(r)::Union{Nothing, String}
+    r isa IndexSetRef && return r.from
+    r isa AbstractDict && haskey(r, "from") && return String(r["from"])
+    return _has_property(r, :from) ? String(getproperty(r, :from)) : nothing
+end
+
 # The cells of a `faq` with output indices (one integer vector per cell, in
 # column-major order) from its ranges, each `{from: set}` (its size in `sizes`)
 # or a literal `[lo, hi]`; `nothing` for a `faq` without output indices or a
@@ -198,8 +205,7 @@ function _faq_cells(op::OpExpr, sizes::AbstractDict)
     for n in names
         r = get(rd, n, nothing)
         r === nothing && return nothing
-        from = r isa AbstractDict && haskey(r, "from") ? String(r["from"]) :
-            (hasproperty(r, :from) ? String(getproperty(r, :from)) : nothing)
+        from = _range_set_name(r)
         if from !== nothing
             sz = get(sizes, from, nothing)
             sz === nothing && return nothing
@@ -250,8 +256,7 @@ function _ic_value_axes(e::ASTExpr, sizes::AbstractDict, var_sets::AbstractDict,
         rd = _ranges_dict(op)
         for (d, n) in enumerate(_output_idx_strings(op))
             r = get(rd, n, nothing)
-            from = r isa AbstractDict && haskey(r, "from") ? String(r["from"]) :
-                (r !== nothing && hasproperty(r, :from) ? String(getproperty(r, :from)) : nothing)
+            from = _range_set_name(r)
             if from !== nothing
                 sz = get(sizes, from, nothing)
                 sz === nothing && return nothing

@@ -8,7 +8,7 @@ use super::*;
 /// reference names), following references inside materialized bodies, keeping
 /// only MATCH-LESS entries (match rules are never materialized). Mirrors the
 /// Julia reference `_ref_closure`.
-fn ref_closure(
+pub(super) fn ref_closure(
     refnames: &std::collections::BTreeSet<String>,
     named: &Named,
 ) -> std::collections::BTreeSet<String> {
@@ -67,38 +67,75 @@ pub(crate) fn authored_template_names(
     authored
 }
 
+/// Each `variable_map` entry of the document `root` whose `transform` is an
+/// expression, as `(index, receiving component, to, transform)`: the receiving
+/// component is the first segment of `to`, whose registry the transform's
+/// references resolve against (esm-spec §10.4). Mirrors the Julia reference
+/// `_variable_map_transforms`.
+pub(crate) fn variable_map_transforms(
+    root: &Map<String, Value>,
+) -> impl Iterator<Item = (usize, &str, &str, &Value)> {
+    let entries = root.get("coupling").and_then(Value::as_array);
+    entries
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            if entry.get("type").and_then(Value::as_str) != Some("variable_map") {
+                return None;
+            }
+            let transform = entry.get("transform").filter(|t| t.is_object())?;
+            let to = entry.get("to")?.as_str()?;
+            Some((i, to.split('.').next().unwrap_or(""), to, transform))
+        })
+}
+
+/// The top-level components a `coupling_import` entry of the document `root`
+/// binds a role to. The library's edges are expanded at flatten and their
+/// transforms resolve there (esm-spec §10.4), so each such component keeps
+/// every definition it can be asked for.
+pub(crate) fn library_bound_components(
+    root: &Map<String, Value>,
+) -> std::collections::BTreeSet<&str> {
+    root.get("coupling")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("coupling_import"))
+        .filter_map(|entry| entry.get("bind")?.as_object())
+        .flat_map(|bind| bind.values())
+        .filter_map(|actual| actual.as_str()?.split('.').next())
+        .collect()
+}
+
 /// The template names referenced by the `variable_map` transforms each
 /// component RECEIVES, keyed by component name (the first segment of `to`; the
 /// first component of that name, models before reaction systems, as the
 /// lowering pairs them). The transforms keep their references (esm-spec
 /// §10.4); the receiving component owns them, so its emitted block
-/// materializes their closure (§9.6.4 rule 5). Mirrors the Julia reference
-/// `_received_transform_refs`.
+/// materializes their closure (§9.6.4 rule 5). A component a `coupling_import`
+/// binds may be asked for any of its definitions at flatten
+/// ([`library_bound_components`]), so all of them count. Mirrors the Julia
+/// reference `_received_transform_refs`.
 pub(crate) fn received_transform_refs(
     root: &Map<String, Value>,
 ) -> std::collections::HashMap<String, Vec<String>> {
     let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    let Some(Value::Array(entries)) = root.get("coupling") else {
-        return out;
-    };
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        if obj.get("type").and_then(|v| v.as_str()) != Some("variable_map") {
-            continue;
-        }
-        let Some(transform) = obj.get("transform").filter(|t| t.is_object()) else {
-            continue;
-        };
-        let Some(comp_name) = obj
-            .get("to")
-            .and_then(|v| v.as_str())
-            .map(|t| t.split('.').next().unwrap_or(""))
-        else {
-            continue;
-        };
-        collect_apply_names(transform, out.entry(comp_name.to_string()).or_default());
+    for (_, name, _, transform) in variable_map_transforms(root) {
+        collect_apply_names(transform, out.entry(name.to_string()).or_default());
+    }
+    for name in library_bound_components(root) {
+        let block = ["models", "reaction_systems"]
+            .iter()
+            .find_map(|section| root.get(*section)?.get(name))
+            .and_then(|component| component.get("operators")?.as_object());
+        out.entry(name.to_string()).or_default().extend(
+            block
+                .into_iter()
+                .flatten()
+                .filter(|(_, definition)| definition.get("match").is_none())
+                .map(|(n, _)| n.clone()),
+        );
     }
     out
 }
@@ -472,7 +509,7 @@ pub(crate) type RegistryRenames =
 /// declares them); deep-equal same-name entries kept once, at first occurrence;
 /// for a colliding name ([`registry_collision_names`]: not deep-equal, or
 /// reaching one that is) the owners whose entries are deep-equal once their
-/// nested references are renamed to their own entries share ONE entry, named
+/// nested references are renamed share ONE entry, named
 /// `<first such owner's path>.<name>`. So a definition two owners carry
 /// identically (a leaf mounted twice) stays one definition, and each owner's
 /// references are renamed to its entry.
@@ -485,15 +522,18 @@ pub(crate) type RegistryRenames =
 pub(crate) fn merge_flat_registry(
     blocks: &[(String, Map<String, Value>)],
 ) -> (Map<String, Value>, RegistryRenames) {
-    merge_registry(blocks, &std::collections::HashSet::new())
+    merge_registry(blocks, &std::collections::HashSet::new(), None)
 }
 
 /// A mounting component's active rules keep their keys. Seed the collision
 /// closure with those keys, then settle their mounted entries alongside the
-/// ordinary collisions.
+/// ordinary collisions. A nested reference names the entry of the nearest owner
+/// that has one: the body's own, then the subsystems around it, then `around`,
+/// the owner of the component all the others are subsystems of.
 pub(crate) fn merge_registry(
     blocks: &[(String, Map<String, Value>)],
     rule_names: &std::collections::HashSet<String>,
+    around: Option<&str>,
 ) -> (Map<String, Value>, RegistryRenames) {
     let mut byname: Vec<(String, Vec<(String, Value)>)> = Vec::new();
     let mut slot: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -509,64 +549,88 @@ pub(crate) fn merge_registry(
     let collide = registry_collision_names(&byname, rule_names);
 
     /// A colliding name's entries, callees first: each owner's entry with its
-    /// nested references renamed to that owner's entries, grouped by deep
-    /// equality; a group is one entry, named after its first owner.
+    /// nested references renamed, grouped by deep equality; a group is one
+    /// entry, named after its first owner.
     struct Settle<'a> {
         byname: &'a [(String, Vec<(String, Value)>)],
         slot: &'a std::collections::HashMap<String, usize>,
         collide: &'a std::collections::HashSet<String>,
+        around: Option<&'a str>,
         groups: std::collections::HashMap<String, Vec<(String, Value)>>,
-        visiting: std::collections::HashSet<String>,
+        started: std::collections::HashSet<(&'a str, &'a str)>,
         rename: RegistryRenames,
         used_names: std::collections::HashSet<String>,
     }
-    impl Settle<'_> {
-        fn settle(&mut self, name: &str) {
-            if self.groups.contains_key(name) || !self.visiting.insert(name.to_string()) {
-                return;
+    impl<'a> Settle<'a> {
+        fn occurrences(&self, name: &str) -> &'a (String, Vec<(String, Value)>) {
+            &self.byname[self.slot[name]]
+        }
+
+        /// The owner of the entry a reference to `name` names in a body of
+        /// `path`.
+        fn owner_of(&self, path: &str, name: &str) -> Option<&'a str> {
+            let (_, occ) = self.occurrences(name);
+            let at = |at: &str| occ.iter().find(|o| o.0 == at).map(|o| o.0.as_str());
+            let enclosing =
+                std::iter::successors(Some(path), |p| p.rsplit_once('.').map(|(outer, _)| outer));
+            enclosing.chain(self.around).find_map(at)
+        }
+
+        /// Name the entries of `name`, in document order, up to that of the
+        /// owner `up_to`.
+        fn settle(&mut self, name: &str, up_to: Option<&str>) {
+            let (name, occ) = self.occurrences(name);
+            for (path, decl) in occ {
+                if self.started.insert((path, name)) {
+                    self.settle_entry(name, path, decl);
+                }
+                if up_to == Some(path) {
+                    return;
+                }
             }
-            let byname = self.byname;
-            let mut gs: Vec<(String, Value)> = Vec::new();
-            for (path, decl) in &byname[self.slot[name]].1 {
-                let mut callees = Vec::new();
-                collect_apply_names(decl, &mut callees);
-                callees.sort_unstable();
-                let mut rn: std::collections::HashMap<String, String> =
-                    std::collections::HashMap::new();
-                for c in callees {
-                    if c == name || !self.collide.contains(&c) {
-                        continue;
-                    }
-                    self.settle(&c);
-                    if let Some(new) = self.rename.get(path).and_then(|m| m.get(&c)) {
-                        rn.insert(c, new.clone());
-                    }
+        }
+
+        fn settle_entry(&mut self, name: &str, path: &str, decl: &Value) {
+            let mut callees = Vec::new();
+            collect_apply_names(decl, &mut callees);
+            callees.sort_unstable();
+            let mut rn: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for c in callees {
+                if !self.collide.contains(&c) {
+                    continue;
                 }
-                let mut d = decl.clone();
-                if !rn.is_empty() {
-                    rename_apply_refs(&mut d, &rn);
-                }
-                let i = match gs.iter().position(|g| g.1 == d) {
-                    Some(i) => i,
-                    None => {
-                        let owner = path.strip_prefix('\0').unwrap_or(path);
-                        let base = format!("{owner}.{name}");
-                        let mut key = base.clone();
-                        let mut suffix = 2;
-                        while !self.used_names.insert(key.clone()) {
-                            key = format!("{base}_{suffix}");
-                            suffix += 1;
-                        }
-                        gs.push((key, d));
-                        gs.len() - 1
-                    }
+                let Some(owner) = self.owner_of(path, &c) else {
+                    continue;
                 };
-                self.rename
-                    .entry(path.clone())
-                    .or_default()
-                    .insert(name.to_string(), gs[i].0.clone());
+                self.settle(&c, Some(owner));
+                // An entry still being settled is one this body recurses into;
+                // its first name keeps the cycle for the check of the merged
+                // block.
+                let new = self.rename.get(owner).and_then(|m| m.get(&c)).cloned();
+                let new = new.unwrap_or_else(|| format!("{}.{c}", shown_owner(owner)));
+                rn.insert(c, new);
             }
-            self.groups.insert(name.to_string(), gs);
+            let mut d = decl.clone();
+            if !rn.is_empty() {
+                rename_apply_refs(&mut d, &rn);
+            }
+            let gs = self.groups.entry(name.to_string()).or_default();
+            let i = gs.iter().position(|g| g.1 == d).unwrap_or_else(|| {
+                let base = format!("{}.{name}", shown_owner(path));
+                let mut key = base.clone();
+                let mut suffix = 2;
+                while !self.used_names.insert(key.clone()) {
+                    key = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+                gs.push((key, d));
+                gs.len() - 1
+            });
+            self.rename
+                .entry(path.to_string())
+                .or_default()
+                .insert(name.to_string(), gs[i].0.clone());
         }
     }
 
@@ -574,8 +638,9 @@ pub(crate) fn merge_registry(
         byname: &byname,
         slot: &slot,
         collide: &collide,
+        around,
         groups: std::collections::HashMap::new(),
-        visiting: std::collections::HashSet::new(),
+        started: std::collections::HashSet::new(),
         rename: RegistryRenames::new(),
         used_names: rule_names
             .iter()
@@ -590,7 +655,7 @@ pub(crate) fn merge_registry(
     };
     for (name, _) in &byname {
         if collide.contains(name) {
-            st.settle(name);
+            st.settle(name, None);
         }
     }
     let Settle {
@@ -607,6 +672,12 @@ pub(crate) fn merge_registry(
         }
     }
     (merged, rename)
+}
+
+/// An owner path as a name shows it ([`hoist_mounted_templates`] marks the
+/// component's own with a NUL).
+fn shown_owner(path: &str) -> &str {
+    path.strip_prefix('\0').unwrap_or(path)
 }
 
 /// The flatten-time template-registry merge (esm-spec §9.6.4 rule 7, §10.7;

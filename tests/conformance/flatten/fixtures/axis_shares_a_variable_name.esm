@@ -1,0 +1,113 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "axis_shares_a_variable_name",
+    "description": "`wrt` names an axis, not a variable, so flatten leaves it as written where a variable of the component has the same name (esm-spec §4.7, \"Transitivity\")."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "y": {
+          "type": "parameter",
+          "default": 1.5,
+          "units": "1",
+          "description": "A variable, and the name of an axis"
+        },
+        "z": {
+          "type": "parameter",
+          "default": 2.5,
+          "units": "1",
+          "description": "Another"
+        },
+        "written": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Along z"
+        },
+        "own": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Along y"
+        },
+        "called": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Along z, through a definition"
+        },
+        "both": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Along y, through a definition that also reads y"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "written",
+          "rhs": {
+            "op": "partial",
+            "args": [
+              "y"
+            ],
+            "wrt": "z"
+          }
+        },
+        {
+          "lhs": "own",
+          "rhs": {
+            "op": "partial",
+            "args": [
+              "y"
+            ],
+            "wrt": "y"
+          }
+        },
+        {
+          "lhs": "called",
+          "rhs": {
+            "op": "slope_along",
+            "args": [
+              "y",
+              "z"
+            ]
+          }
+        },
+        {
+          "lhs": "both",
+          "rhs": {
+            "op": "own_slope",
+            "args": [
+              "y"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "slope_along": {
+          "params": [
+            "f",
+            "d"
+          ],
+          "body": {
+            "op": "partial",
+            "args": [
+              "f"
+            ],
+            "wrt": "d"
+          }
+        },
+        "own_slope": {
+          "params": [
+            "f"
+          ],
+          "body": {
+            "op": "partial",
+            "args": [
+              "f"
+            ],
+            "wrt": "f"
+          }
+        }
+      }
+    }
+  }
+}

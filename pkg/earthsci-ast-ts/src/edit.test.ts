@@ -26,6 +26,7 @@ import {
   VariableInUseError,
   EntityNotFoundError,
 } from './edit.js'
+import { loadFixture } from './test-helpers.js'
 import type {
   Model,
   ReactionSystem,
@@ -153,6 +154,13 @@ describe('edit', () => {
 
     it('should throw error when removing variable that is in use', () => {
       expect(() => removeVariable(model, 'k')).toThrow(VariableInUseError)
+    })
+
+    it('takes a loop symbol of a left-hand `faq` for no use of a variable (esm-spec §4.3)', () => {
+      const m = loadFixture('valid', 'left_hand_loop_symbol_has_no_unit.esm').models!.M as Model
+      expect(() => removeVariable(m, 'k')).toThrow('still referenced in equation 1')
+      const looped = { ...m, equations: m.equations.slice(0, 1) }
+      expect(removeVariable(looped, 'k').variables.k).toBeUndefined()
     })
 
     it('should throw error when removing non-existent variable', () => {

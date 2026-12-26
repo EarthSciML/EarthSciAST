@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { ConflictingDerivativeError, FlattenError, flatten } from './flatten.js'
 import { loadString } from './parse.js'
 import { fixturesDir } from './test-helpers.js'
+import { validate } from './validate.js'
 
 const read = (path: string) =>
   readFileSync(fixturesDir('conformance', 'declared_shape_cover', path), 'utf-8')
@@ -50,4 +51,14 @@ describe('declared_shape_cover', () => {
       if (op === 'faq') expect(outputs).toHaveLength(2)
     }
   })
+})
+
+it('validates the shape of a solved initialization equation', () => {
+  const file = loadString(read('fixtures/initial_condition_solved_long.esm'))
+  expect(validate(file).structural_errors).toContainEqual(
+    expect.objectContaining({
+      code: 'array_shape_mismatch',
+      path: '/models/InitialConditionSolvedLong/equations/3/rhs',
+    }),
+  )
 })

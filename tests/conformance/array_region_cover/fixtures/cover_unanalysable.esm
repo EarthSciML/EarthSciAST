@@ -1,0 +1,80 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "array_region_cover_unanalysable",
+    "description": "esm-spec §4.9.4: the subscript `2*i` is not one of the forms whose elements are read, so the cover is not checked although nothing writes u[1]. The equations still define `u` once."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 10
+    }
+  },
+  "models": {
+    "Rod": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    {
+                      "op": "*",
+                      "args": [
+                        2,
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "wrt": "t"
+            },
+            "ranges": {
+              "i": [
+                1,
+                4
+              ]
+            }
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  10
+                ]
+              }
+            ],
+            "wrt": "t"
+          },
+          "rhs": 2
+        }
+      ]
+    }
+  }
+}

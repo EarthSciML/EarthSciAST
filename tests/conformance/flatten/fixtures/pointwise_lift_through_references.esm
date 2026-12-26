@@ -1,0 +1,590 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "pointwise_lift_through_references",
+    "description": "The pointwise lift reads a definition reference as its expansion when it decides which states are arrays (esm-libraries-spec §4.7.5). `sq(v) = v*v` is an array when `v` is bound to one, so the state is lifted: directly (`Direct`), declared `shape: []` (`DeclaredScalar`), through an observed (`Observed`), through a nested reference beside the state itself (`Nested`), and with an observed whose own definition is an array as the argument (`Argument`). `total(v)` sums over `v`'s index set, so it is a scalar and its state is not lifted (`Reduced`)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Direct": {
+      "operators": {
+        "sq": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "sq",
+                "bindings": {
+                  "v": "v"
+                }
+              },
+              1
+            ]
+          }
+        },
+        "total": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i"
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            }
+          }
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "sq",
+            "bindings": {
+              "v": "a"
+            }
+          }
+        }
+      ]
+    },
+    "DeclaredScalar": {
+      "operators": {
+        "sq": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "sq",
+                "bindings": {
+                  "v": "v"
+                }
+              },
+              1
+            ]
+          }
+        },
+        "total": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i"
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            }
+          }
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "sq",
+            "bindings": {
+              "v": "a"
+            }
+          }
+        }
+      ]
+    },
+    "Observed": {
+      "operators": {
+        "sq": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "sq",
+                "bindings": {
+                  "v": "v"
+                }
+              },
+              1
+            ]
+          }
+        },
+        "total": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i"
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            }
+          }
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "sq",
+            "bindings": {
+              "v": "a"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "y"
+        }
+      ]
+    },
+    "Nested": {
+      "operators": {
+        "sq": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "sq",
+                "bindings": {
+                  "v": "v"
+                }
+              },
+              1
+            ]
+          }
+        },
+        "total": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i"
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            }
+          }
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "shifted",
+                "bindings": {
+                  "v": "a"
+                }
+              },
+              "s"
+            ]
+          }
+        }
+      ]
+    },
+    "Argument": {
+      "operators": {
+        "sq": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "sq",
+                "bindings": {
+                  "v": "v"
+                }
+              },
+              1
+            ]
+          }
+        },
+        "total": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i"
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            }
+          }
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shifted",
+            "bindings": {
+              "v": "y"
+            }
+          }
+        }
+      ]
+    },
+    "Reduced": {
+      "operators": {
+        "sq": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "sq",
+                "bindings": {
+                  "v": "v"
+                }
+              },
+              1
+            ]
+          }
+        },
+        "total": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i"
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            }
+          }
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "a"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "fixture": "captured_argument",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "plain",
+      "actual": 56.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "computed",
+      "actual": 80.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "mixed",
+      "actual": 66.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "forwarded",
+      "actual": 56.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "in_body",
+      "actual": 112.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "clash",
+      "actual": 512.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "element",
+      "actual": 16.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "gathered",
+      "actual": 1284.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "cells[1]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "cells[2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "cells[3]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "cells[4]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "cells[5]",
+      "actual": 14.0
+    }
+  ]
+}

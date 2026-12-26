@@ -1,0 +1,25 @@
+{
+  "fixture": "compose_per_cell_ranges",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "tendency",
+      "assertion_idx": 1,
+      "variable": "w",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 2,
+      "variable": "w",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "tendency",
+      "assertion_idx": 3,
+      "variable": "w",
+      "actual": 14.999999999999993
+    }
+  ]
+}

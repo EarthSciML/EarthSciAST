@@ -16,8 +16,8 @@ rule applies to those marked applications only: an equation ``x = rhs`` whose
 right-hand side holds, in elementwise position, an application whose expansion
 reads an array in a value position (an operand of an elementwise operator, the
 body or filter of a reduction, an ``index`` subscript) is rewritten into a
-``faq`` over the result's index sets, and a field initial condition ``ic(x)``
-over the index sets ``x`` declares. The body is the right-hand side with each
+``faq`` over the result's index sets, and a differential equation ``D(x) = rhs``
+or a field initial condition ``ic(x)`` over the index sets ``x`` declares. The body is the right-hand side with each
 such read, and each array read outside the applications in elementwise
 position, gathered at that cell, aligned by index-set name (§4.3.4). An
 equation with no such application is left as it was: a shaped read an author
@@ -41,6 +41,7 @@ from .flatten import (
     Contribution,
     FlattenedEquation,
     FlattenedSystem,
+    _derivative_target,
     _index_set_extents,
     _union_origins,
 )
@@ -375,18 +376,17 @@ def _lift(
     equations: list[FlattenedEquation] = []
     lifted: Shapes = {}
     for eq, operands in zip(flat.equations, reads):
-        # `shape: []` declares a scalar (esm-spec §4.3.1): never lifted.
-        if (
-            not isinstance(eq.lhs, str)
-            or _declared_shape(variables, eq.lhs) == []
-            or not applied(operands)
-        ):
+        defined = isinstance(eq.lhs, str)
+        target = eq.lhs if defined else _derivative_target(eq.lhs)
+        axes = None if target is None else _declared_shape(variables, target)
+        # `shape: []` declares a scalar (esm-spec §4.3.1): never lifted. A state
+        # takes no shape from its derivative here: that is the pointwise lift's.
+        if axes == [] or (axes is None and not defined) or not applied(operands):
             equations.append(eq)
             continue
-        axes = _declared_shape(variables, eq.lhs)
         if axes is None:
-            axes = lifted[eq.lhs] = _union_axes(operands, shapes)
-        rhs = _lifted_rhs(eq.rhs, eq.lhs, axes, shapes, sizes)
+            axes = lifted[target] = _union_axes(operands, shapes)
+        rhs = _lifted_rhs(eq.rhs, target, axes, shapes, sizes)
         origins = _union_origins(eq.contributions)
         equations.append(
             dataclasses.replace(eq, rhs=rhs, contributions=[Contribution(rhs, origins)])

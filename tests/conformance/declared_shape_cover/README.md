@@ -36,6 +36,9 @@ outside the array.
   one in one respect, and `expected_fault` gives the code. Julia reports an index
   set the shape lacks as `E_TREEWALK_ARRAY_SHAPE_MISMATCH`. The foreign set is an
   interval in one initial condition and a derived set in another.
+  In the `*_applied_literal_short` fixtures the literal sits in the body of a
+  definition applied to an array, so the elementwise lift (§9.6.11) puts it
+  inside a `faq` over the declared shape; the refusal is decided before that.
 
 A literal array as the right-hand side of `D(u)` appears only among the refused
 fixtures: Rust and Julia do not evaluate one of the declared extents either.

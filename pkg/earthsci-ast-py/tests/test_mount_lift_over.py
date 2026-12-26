@@ -540,6 +540,7 @@ def test_public_resolvers_refuse_a_lifted_subsystem_reading_a_lifted_sibling():
     "document",
     [
         "per-cell-only",
+        "reactions",
         "const",
         "siblings",
         "siblings-refused-axes",

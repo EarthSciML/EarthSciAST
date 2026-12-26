@@ -14,6 +14,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::driver::fault_error;
+use super::eval::FaultScope;
 use super::tape::TapeBuildReport;
 use super::{ArrayCompiled, RhsScratch, RhsStats, RuntimeMode};
 use crate::simulate::SimulateError;
@@ -136,6 +138,18 @@ impl SolveRhs {
         let mut dy = vec![0.0; self.n_states()];
         self.eval_into(state, t, &mut dy);
         dy
+    }
+
+    /// [`Self::eval`], failing where a solve does on an evaluation that
+    /// latched a fault (an out-of-range gather, an unbound name) rather than
+    /// returning the NaN the fault left behind.
+    pub fn try_eval(&mut self, state: &[f64], t: f64) -> Result<Vec<f64>, SimulateError> {
+        let faults = FaultScope::enter();
+        let dy = self.eval(state, t);
+        match faults.finish() {
+            Some(fault) => Err(fault_error(fault)),
+            None => Ok(dy),
+        }
     }
 
     /// The report of the model's tape build: instruction counts by section,

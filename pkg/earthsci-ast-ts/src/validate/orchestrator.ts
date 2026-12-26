@@ -13,6 +13,7 @@ import {
   loadDocument,
   findRemovedConstruct,
   ParseError,
+  rememberedTemplateApplications,
   SchemaValidationError,
   ROOT_PATH,
   type SchemaError,
@@ -196,6 +197,12 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
   // reference integrity are relaxed for them.
   const coupledSystems = coupledTopLevelSystems(esmFile)
   const referenceScopes = referenceScopeIndex(esmFile)
+  // A document already loaded holds expansions where it was written with
+  // applications; `esmFile`, loaded again from it, no longer knows them.
+  const authoredRhs = {
+    ...rememberedTemplateApplications(esmFile),
+    ...rememberedTemplateApplications(authored),
+  }
 
   // The per-component checks of an inline subsystem, at any depth. Balance is
   // counted with the top-level model, and the reserved-name, array-default and
@@ -223,9 +230,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       errors.push(...validateArrayBroadcastShapes(subsystem, subsystemPath))
       errors.push(...validateDeclaredShapeCover(subsystem, subsystemPath, extents))
       errors.push(...validateOutputIndices(subsystem, subsystemPath))
-      errors.push(
-        ...validateFaqBareArrayOperands(subsystem, subsystemPath, esmFile.authoredTemplateRhs),
-      )
+      errors.push(...validateFaqBareArrayOperands(subsystem, subsystemPath, authoredRhs))
       errors.push(...validateRecurrenceEquations(subsystem, subsystemPath, esmFile))
       errors.push(...validateObservedCycles(subsystem, subsystemPath, esmFile))
       validateModelSubsystems(subsystem, subsystemPath, isCoupled)
@@ -313,7 +318,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       errors.push(...validateArrayBroadcastShapes(model, modelPath))
       errors.push(...validateDeclaredShapeCover(model, modelPath, extents))
       errors.push(...validateOutputIndices(model, modelPath))
-      errors.push(...validateFaqBareArrayOperands(model, modelPath, esmFile.authoredTemplateRhs))
+      errors.push(...validateFaqBareArrayOperands(model, modelPath, authoredRhs))
 
       // esm-spec §4.3.1.1. A causal self-reference (recurrence): an equation
       // defining an array-shaped unknown whose RHS `faq` body reads the

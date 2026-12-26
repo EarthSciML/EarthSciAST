@@ -1305,10 +1305,14 @@ end
         # `data_sources`) is refused -- there is nothing to flatten, and the
         # library/system distinction has to stay observable (esm-spec §9.7).
         # The Python oracle refuses exactly the same three fixtures, so this is
-        # the shared contract rather than a Julia quirk. Failures here are
+        # the shared contract rather than a Julia quirk. A document that is valid
+        # model by model and refused only once composed (esm-spec §4.9.4) is in
+        # the shared flatten corpus's `refusals`. Failures here are
         # genuine regressions and propagate with their full stack trace.
         valid_fixtures_dir = joinpath(TESTUTILS_REPO_ROOT, "tests", "valid")
         @test isdir(valid_fixtures_dir)
+        corpus = JSON3.read(read(joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "flatten", "cases.json"), String))
+        refused = Set(String(r.fixture) for r in corpus.refusals)
         for filename in filter(f -> endswith(f, ".esm"), readdir(valid_fixtures_dir))
             filepath = joinpath(valid_fixtures_dir, filename)
             @testset "Flatten fixture: $filename" begin
@@ -1320,6 +1324,8 @@ end
                 )
                 if n_components == 0
                     @test_throws "nothing to flatten" flatten(esm_data)
+                elseif "valid/$filename" in refused
+                    @test_throws EarthSciAST.FlattenError flatten(esm_data)
                 else
                     flat = flatten(esm_data)
                     @test flat isa FlattenedSystem
@@ -1534,7 +1540,7 @@ end
 @testset "region cover of an arrayed unknown (esm-spec §4.9.4, Q-149)" begin
     @testset "disjoint strips sharing their first-axis extent" begin
         size = 16_000
-        strips = [[1:2, j:j] for j in 1:size]
+        strips = [EarthSciAST._cover_axis.([1, j], [2, j]) for j in 1:size]
         index = EarthSciAST._cover_box_index(strips, collect(eachindex(strips)))
         @test all(j -> EarthSciAST._cover_first_before(index, strips[j], j) == j, eachindex(strips))
     end
@@ -1598,7 +1604,7 @@ end
         err = build_refusal(file(n - 1))
         @test err isa EarthSciAST.TreeWalkError && err.code == "array_shape_mismatch"
         # Measure the extra work of the balance error path after flattening.
-        unchecked(f) = flatten(f; _check_balance = false)
+        unchecked(f) = EarthSciAST._flatten_unbalanced(f)
         unchecked(balanced_field)
         @test (@allocated build_refusal(balanced_field)) < (@allocated unchecked(balanced_field)) + 2^20
     end
@@ -1644,13 +1650,6 @@ end
         overlap = [two([1, 4], [1, 3]), two([2, 3], [3, 5]), two([1, 1], [4, 5]), two([4, 4], [4, 5])]
         err = _cover_refusal(_cover_doc(overlap; shape = ["x", "y"], sets))
         @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[2, 3]", err.message)
-    end
-
-    @testset "an unanalysable region leaves the cover unchecked" begin
-        # A strided range: the cover is not checked, so the overlap of the two
-        # element equations with it is not refused, and `u` is still one unknown.
-        strided = _cover_doc([_cfaq(["i"], Dict("i" => [1, 2, 9])), _cd(_ci(1)), _cd(_ci(1))])
-        @test flatten(strided) isa FlattenedSystem
     end
 end
 

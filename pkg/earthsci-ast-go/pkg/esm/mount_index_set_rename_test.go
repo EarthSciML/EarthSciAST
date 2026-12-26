@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -977,5 +978,151 @@ func TestTopLevelRefEntriesReturnsTheBlockAndItsEdges(t *testing.T) {
 	}
 	if b, e := topLevelRefEntries(view, topLevelReactionSystemMount); b != nil || e != nil {
 		t.Errorf("no reaction_systems block: got %v, %v; want nil, nil", b, e)
+	}
+}
+
+// Issue #1230: a diagnostic about an axis only a nested mount contributes points
+// to that mount's edge, the one place a rename is accepted.
+
+// nestedAxisFixtures is a copy of the shared fixtures a test may edit.
+func nestedAxisFixtures(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(mrFixture(t, "fixtures", "mount_nested_axis_messages"))); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func nestedAxisRefusal(t *testing.T, path, code string) string {
+	t.Helper()
+	_, err := LoadPath(path)
+	if err == nil || !strings.Contains(err.Error(), "["+code+"]") {
+		t.Fatalf("LoadPath(%s) = %v; want %s", path, err, code)
+	}
+	return err.Error()
+}
+
+var nestedAxisAdvice = regexp.MustCompile(`nested mount's edge, in (.+), not at the outer edge: (\{.*?\}\})\.`)
+
+// followNestedAxisAdvice writes the edge message suggests into the file it
+// names, and returns the file and the axis's new name.
+func followNestedAxisAdvice(t *testing.T, message string) (file, to string) {
+	t.Helper()
+	found := nestedAxisAdvice.FindStringSubmatch(message)
+	if found == nil {
+		t.Fatalf("no advice in: %s", message)
+	}
+	file = found[1]
+	var edge struct {
+		Ref    string            `json:"ref"`
+		Rename map[string]string `json:"index_set_rename"`
+	}
+	if err := json.Unmarshal([]byte(found[2]), &edge); err != nil {
+		t.Fatalf("advice %s: %v", found[2], err)
+	}
+	if edge.Ref != "./leaf.esm" || len(edge.Rename) != 1 || edge.Rename["src_cells"] == "" {
+		t.Errorf("edge = %+v; want ./leaf.esm renaming src_cells", edge)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var put func(any)
+	put = func(node any) {
+		m, _ := node.(map[string]any)
+		if m["ref"] == edge.Ref {
+			m["index_set_rename"] = edge.Rename
+			return
+		}
+		for _, v := range m {
+			put(v)
+		}
+	}
+	put(doc)
+	if data, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file, edge.Rename["src_cells"]
+}
+
+func wantAxisSize77(t *testing.T, path, axis string) {
+	t.Helper()
+	f, err := LoadPath(path)
+	if err != nil {
+		t.Fatalf("after following the advice: %v", err)
+	}
+	if size := f.IndexSets[axis].Size; size == nil || *size != 77 {
+		t.Errorf("%s size = %v; want 77", axis, size)
+	}
+}
+
+func TestNestedAxisConflictPointsToTheEdgeThatCanRenameIt(t *testing.T) {
+	for _, c := range []struct{ root, through, holder, to string }{
+		{"conflict_nested.esm", "./sub.esm", "sub.esm", "src_cells_2"},
+		{"conflict_nested_subsystem.esm", "./sub.esm", "sub.esm", "src_cells_2"},
+		{"conflict_nested_twice.esm", "./mid.esm", "sub.esm", "src_cells_2"},
+		{"conflict_nested_renamed.esm", "./sub_cells.esm", "sub_cells.esm", "cells_2"},
+	} {
+		t.Run(c.root, func(t *testing.T) {
+			dir := nestedAxisFixtures(t)
+			root := filepath.Join(dir, c.root)
+			message := nestedAxisRefusal(t, root, CodeSubsystemIndexSetConflict)
+			if !strings.Contains(message, "from subsystem ref '"+c.through+"'") {
+				t.Errorf("the message must name ref %s: %s", c.through, message)
+			}
+			file, to := followNestedAxisAdvice(t, message)
+			if file != filepath.Join(dir, c.holder) || to != c.to {
+				t.Errorf("advice = %s, %s; want %s, %s", file, to, c.holder, c.to)
+			}
+			wantAxisSize77(t, root, to)
+		})
+	}
+}
+
+func TestOwnAxisConflictSuggestsThisEdge(t *testing.T) {
+	message := nestedAxisRefusal(t, filepath.Join(nestedAxisFixtures(t), "conflict_direct.esm"),
+		CodeSubsystemIndexSetConflict)
+	want := `, e.g. {"ref": "./leaf.esm", "index_set_rename": {"src_cells": "src_cells_2"}}.`
+	if !strings.HasSuffix(message, want) {
+		t.Errorf("message = %s; want suffix %s", message, want)
+	}
+}
+
+func TestRenamingANestedAxisOnTheOuterEdgePointsToTheNestedEdge(t *testing.T) {
+	dir := nestedAxisFixtures(t)
+	message := nestedAxisRefusal(t, filepath.Join(dir, "rename_nested.esm"),
+		CodeSubsystemIndexSetRenameUnknownName)
+	file, to := followNestedAxisAdvice(t, message)
+	if file != filepath.Join(dir, "sub.esm") || to != "src_cells_leaf" {
+		t.Errorf("advice = %s, %s; want sub.esm, src_cells_leaf", file, to)
+	}
+	// The same document without the outer rename.
+	wantAxisSize77(t, filepath.Join(dir, "conflict_nested.esm"), to)
+}
+
+func TestSharedNestedAxis(t *testing.T) {
+	root := filepath.Join(nestedAxisFixtures(t), "conflict_shared.esm")
+	message := nestedAxisRefusal(t, root, CodeSubsystemIndexSetConflict)
+	for _, line := range strings.Split(message, "\n") {
+		if strings.Contains(line, "nested mount's edge") {
+			followNestedAxisAdvice(t, line)
+		}
+	}
+	wantAxisSize77(t, root, "cells_2")
+}
+
+func TestRenameExampleEscapesRef(t *testing.T) {
+	ref := `..\mesh\a"leaf.esm`
+	var edge struct{ Ref string }
+	if err := json.Unmarshal([]byte(renameExample(ref, "cells", "cells_2")), &edge); err != nil || edge.Ref != ref {
+		t.Fatalf("ref=%q, err=%v", edge.Ref, err)
 	}
 }

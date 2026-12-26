@@ -3219,3 +3219,14 @@ fn a_subsystem_reads_its_references_in_its_own_scope() {
         }
     }
 }
+
+#[test]
+fn validates_solved_initial_shape() {
+    assert_fixture_structurally_rejected(
+        "initial_condition_solved_long",
+        include_str!(
+            "../../../tests/conformance/declared_shape_cover/fixtures/initial_condition_solved_long.esm"
+        ),
+        StructuralErrorCode::ArrayShapeMismatch,
+    );
+}

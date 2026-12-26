@@ -3,7 +3,7 @@
 //!
 //! The default load writes the lift into the mounted component's equations
 //! ([`crate::lift_over`]). [`crate::load_document_recording_lifts`] keeps a
-//! top-level model mounted with `lift_over` as its author wrote it instead,
+//! top-level component mounted with `lift_over` as its author wrote it instead,
 //! and records the axes it is lifted over
 //! ([`crate::EsmFile::lifted_mounts`]). Flattening such a document
 //! gives two kinds of system ([`crate::FlattenedSystem::lifted`]):
@@ -30,12 +30,12 @@ use serde_json::{Map, Value, json};
 
 use crate::diagnostic::{DiagnosticError, codes, err};
 use crate::flatten::{FlattenError, FlattenedSystem};
-use crate::types::{CouplingEntry, EsmFile, Expr, Model, ModelVariable, Subsystem};
+use crate::types::{CouplingEntry, EsmFile, Expr, Model, ModelVariable, ReactionSystem, Subsystem};
 
-/// One top-level model mounted with `lift_over` and kept as authored.
+/// One top-level component mounted with `lift_over` and kept as authored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiftedMount {
-    /// The component's key in `models`.
+    /// The component's key in `models` or `reaction_systems`.
     pub component: String,
     /// The edge's `lift_over`: the lift axes, in order.
     pub over: Vec<String>,
@@ -228,25 +228,54 @@ fn bare_reads(e: &Value, whole: bool, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Take `lift_over` off the document's top-level model edges, before the
+/// The blocks whose edges mount a component, with what a message calls one.
+const MOUNT_BLOCKS: [(&str, &str); 2] = [
+    ("models", "top-level model"),
+    ("reaction_systems", "top-level reaction system"),
+];
+
+/// The entry of [`MOUNT_BLOCKS`] that holds the component `name`.
+fn mount_block(document: &Value, name: &str) -> (&'static str, &'static str) {
+    MOUNT_BLOCKS
+        .into_iter()
+        .find(|(block, _)| document[*block].get(name).is_some())
+        .unwrap_or(MOUNT_BLOCKS[0])
+}
+
+/// Take `lift_over` off the document's top-level mount edges, before the
 /// mounts resolve, and return what they said.
 pub(crate) fn take_edges(document: &mut Value) -> Result<Vec<LiftedMount>, DiagnosticError> {
-    let mut out = Vec::new();
-    let Some(models) = document.get_mut("models").and_then(Value::as_object_mut) else {
-        return Ok(out);
-    };
-    for (name, model) in models {
-        let Some(edge) = model.as_object_mut().filter(|o| o.contains_key("ref")) else {
-            continue;
-        };
-        let noun = format!("top-level model '{name}'");
-        if let Some(over) = crate::lift_over::read_axes(edge, &noun)? {
-            edge.remove(crate::lift_over::LIFT_OVER_KEY);
-            out.push(LiftedMount {
-                component: name.clone(),
-                over,
-            });
+    let mut out: Vec<LiftedMount> = Vec::new();
+    for (block, what) in MOUNT_BLOCKS {
+        let components = document.get_mut(block).and_then(Value::as_object_mut);
+        for (name, component) in components.into_iter().flatten() {
+            let Some(edge) = component.as_object_mut().filter(|o| o.contains_key("ref")) else {
+                continue;
+            };
+            if let Some(over) = crate::lift_over::read_axes(edge, &format!("{what} '{name}'"))? {
+                edge.remove(crate::lift_over::LIFT_OVER_KEY);
+                out.push(LiftedMount {
+                    component: name.clone(),
+                    over,
+                });
+            }
         }
+    }
+    // A lift is recorded by the component's name alone.
+    let both = out.iter().find(|lift| {
+        MOUNT_BLOCKS
+            .iter()
+            .all(|(block, _)| document[*block].get(&lift.component).is_some())
+    });
+    if let Some(lift) = both {
+        return Err(err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!(
+                "'{}' names both a model and a reaction system, so its lift does not say which \
+                 of them it lifts",
+                lift.component
+            ),
+        ));
     }
     Ok(out)
 }
@@ -258,6 +287,8 @@ pub(crate) fn check_mounts(
     lifts: &[LiftedMount],
 ) -> Result<(), DiagnosticError> {
     for lift in lifts {
+        let (block, what) = mount_block(document, &lift.component);
+        let noun = format!("{what} '{}'", lift.component);
         for axis in &lift.over {
             if document
                 .get("index_sets")
@@ -266,20 +297,16 @@ pub(crate) fn check_mounts(
             {
                 return Err(err(
                     codes::UNDEFINED_INDEX_SET,
-                    format!(
-                        "top-level model '{}': lift_over names undeclared index set '{axis}'",
-                        lift.component
-                    ),
+                    format!("{noun}: lift_over names undeclared index set '{axis}'"),
                 ));
             }
         }
         let Some(component) = document
-            .get_mut("models")
+            .get_mut(block)
             .and_then(|m| m.get_mut(&lift.component))
         else {
             continue;
         };
-        let noun = format!("top-level model '{}'", lift.component);
         crate::lift_over::check_kept_component(component, &lift.over, &noun)?;
     }
     Ok(())
@@ -312,7 +339,8 @@ pub fn write_lifts(file: &EsmFile) -> Result<Option<EsmFile>, DiagnosticError> {
         whole.as_object().expect("serialized document"),
     );
     for lift in &file.lifted_mounts {
-        let mut component = whole["models"][&lift.component].clone();
+        let (block, what) = mount_block(&whole, &lift.component);
+        let mut component = whole[block][&lift.component].clone();
         let axes: Map<String, Value> = [(
             crate::lift_over::LIFT_OVER_KEY.to_string(),
             json!(lift.over),
@@ -333,21 +361,29 @@ pub fn write_lifts(file: &EsmFile) -> Result<Option<EsmFile>, DiagnosticError> {
                 index_sets: &index_sets,
                 env: &env,
             },
-            &format!("top-level model '{}'", lift.component),
+            &format!("{what} '{}'", lift.component),
             received.get(&lift.component).map_or(&[][..], Vec::as_slice),
         )?;
-        whole["models"][&lift.component] = component;
+        whole[block][&lift.component] = component;
     }
     refuse_bare_array_reads(&whole["models"], &file.lifted_mounts)?;
     for lift in &file.lifted_mounts {
-        let mut component = whole["models"][&lift.component].take();
+        let (block, _) = mount_block(&whole, &lift.component);
+        let mut component = whole[block][&lift.component].take();
         let operators = component.get_mut("operators").map(Value::take);
-        let model: Model = serde_json::from_value(component).map_err(render)?;
-        if let Some(models) = &mut plain.models {
-            models.insert(lift.component.clone(), model);
+        if block == "models" {
+            let model: Model = serde_json::from_value(component).map_err(render)?;
+            if let Some(models) = &mut plain.models {
+                models.insert(lift.component.clone(), model);
+            }
+        } else {
+            let system: ReactionSystem = serde_json::from_value(component).map_err(render)?;
+            if let Some(systems) = &mut plain.reaction_systems {
+                systems.insert(lift.component.clone(), system);
+            }
         }
         if let Some(blocks) = &mut plain.component_templates {
-            let key = format!("models.{}", lift.component);
+            let key = format!("{block}.{}", lift.component);
             if let Some(operators) = operators {
                 blocks.insert(key, operators);
             } else {
@@ -397,6 +433,22 @@ fn stand_in(var: &ModelVariable, shape: Vec<String>) -> ModelVariable {
         lb: None,
         ub: None,
         ..var.clone()
+    }
+}
+
+/// What the rest of a document sees of a reaction system: a model of its
+/// species and parameters, with no equation.
+fn reaction_interface(system: &ReactionSystem) -> Model {
+    let mut subsystems = IndexMap::new();
+    for (name, sub) in system.subsystems.iter().flatten() {
+        if let Subsystem::Inline(sub) = sub {
+            let sub = Box::new(reaction_interface(sub));
+            subsystems.insert(name.clone(), Subsystem::Inline(sub));
+        }
+    }
+    Model {
+        subsystems: (!subsystems.is_empty()).then_some(subsystems),
+        ..crate::reactions::reaction_declarations(system)
     }
 }
 
@@ -602,8 +654,18 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
         .collect();
     let mut plain = file.clone();
     plain.lifted_mounts.clear();
-    let whole = crate::serialize::document_value(&plain).map_err(render)?;
-    let models = file.models.clone().unwrap_or_default();
+    let mut whole = crate::serialize::document_value(&plain).map_err(render)?;
+    let mut models = file.models.clone().unwrap_or_default();
+    // A lifted reaction system stands among the models by what the others see
+    // of it; its cell holds it as authored.
+    for (name, system) in file.reaction_systems.iter().flatten() {
+        if over.contains_key(name.as_str()) {
+            let interface = reaction_interface(system);
+            whole["models"][name] = serde_json::to_value(&interface).map_err(render)?;
+            models.insert(name.clone(), interface);
+        }
+    }
+    let models = models;
 
     // Each variable's shape, by scoped name: a lifted component's as authored
     // (`own`), and every one as the host reads it (`seen`).
@@ -673,6 +735,18 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     // Route inbound maps through private parameters so ordinary map substitution
     // leaves the host's reads of the lifted fields intact.
     let mut host = plain.clone();
+    if let Some(systems) = &mut host.reaction_systems {
+        systems.retain(|name, _| !over.contains_key(name.as_str()));
+    }
+    if let Some(blocks) = &mut host.component_templates {
+        for lift in &file.lifted_mounts {
+            if let Some(block) =
+                blocks.shift_remove(&format!("reaction_systems.{}", lift.component))
+            {
+                blocks.insert(format!("models.{}", lift.component), block);
+            }
+        }
+    }
     let mut host_models = models.clone();
     let mut lifted_unknowns = std::collections::HashSet::new();
     for lift in &file.lifted_mounts {
@@ -864,7 +938,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
 
     for ((axes, members), coupling) in groups.iter().zip(cell_coupling) {
         flat.lifted.push(flatten_cell(
-            &plain, axes, members, coupling, &whole, &own, &seen, &over, &sources,
+            &plain, &models, axes, members, coupling, &whole, &own, &seen, &over, &sources,
         )?);
     }
     Ok(flat)
@@ -874,6 +948,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
 #[allow(clippy::too_many_arguments)]
 fn flatten_cell(
     plain: &EsmFile,
+    models: &IndexMap<String, Model>,
     axes: &[String],
     members: &[String],
     coupling: Vec<CouplingEntry>,
@@ -887,16 +962,27 @@ fn flatten_cell(
     // The other components the members read by name.
     let mut read = BTreeSet::new();
     for m in members {
-        read.extend(components_read(&whole["models"][m]));
+        let authored = match whole["reaction_systems"].get(m) {
+            Some(system) => system,
+            None => &whole["models"][m],
+        };
+        read.extend(components_read(authored));
     }
-    let models = plain.models.clone().unwrap_or_default();
+    let is_reactions = |name: &str| {
+        plain
+            .reaction_systems
+            .as_ref()
+            .is_some_and(|systems| systems.contains_key(name))
+    };
     let mut cell_models: IndexMap<String, Model> = IndexMap::new();
     let mut variables = IndexMap::new();
     let mut outside: Vec<String> = Vec::new();
     let mut stand_ins: Vec<(String, Vec<(String, ModelVariable)>)> = Vec::new();
-    for (name, model) in &models {
+    for (name, model) in models {
         if members.contains(name) {
-            cell_models.insert(name.clone(), model.clone());
+            if !is_reactions(name) {
+                cell_models.insert(name.clone(), model.clone());
+            }
             let mut vars = Vec::new();
             variables_of(model, "", &mut vars);
             for (path, mut var) in vars {
@@ -929,8 +1015,13 @@ fn flatten_cell(
         }
     }
     let mut reactions = IndexMap::new();
+    let mut lifted_reactions = IndexMap::new();
     for (name, system) in plain.reaction_systems.iter().flatten() {
-        if !read.contains(name) {
+        if members.contains(name) {
+            lifted_reactions.insert(name.clone(), system.clone());
+            continue;
+        }
+        if !read.contains(name) || over.contains_key(name.as_str()) {
             continue;
         }
         // Its species and parameters, read as scalars or over their shapes.
@@ -963,11 +1054,12 @@ fn flatten_cell(
     if let Some(blocks) = &mut document.component_templates {
         blocks.retain(|key, _| {
             key.strip_prefix("models.")
+                .or_else(|| key.strip_prefix("reaction_systems."))
                 .is_some_and(|name| members.iter().any(|m| m == name))
         });
     }
     document.models = Some(cell_models);
-    document.reaction_systems = None;
+    document.reaction_systems = (!lifted_reactions.is_empty()).then_some(lifted_reactions);
     document.coupling = (!coupling.is_empty()).then_some(coupling);
     let mut system = crate::flatten::flatten_impl(&document)?;
 

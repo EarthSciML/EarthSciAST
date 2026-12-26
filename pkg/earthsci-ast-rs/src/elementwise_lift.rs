@@ -29,6 +29,9 @@
 //! once every lift of a flatten is done ([`name_cellwise_variants`]). Nothing
 //! is expanded.
 //!
+//! Where flattening had to write a reference as its expansion, the expansion's
+//! root carries [`ExpressionNode::template_origin`] and is read the same way.
+//!
 //! An equation with no such reference is left exactly as it was: a shaped
 //! read an author wrote by hand in a reduction body or a subscript is never
 //! given this meaning.
@@ -886,7 +889,8 @@ type WalkSeen = HashSet<(usize, bool, Vec<String>)>;
 /// the per-cell reading commutes with. Inside one they are also the body and
 /// filter of a reduction `faq` and the subscripts of an `index`, where a
 /// definition reads its scalar-role parameters: a reference is read through
-/// its bindings, each where its parameter's role puts it, never expanded.
+/// its bindings, each where its parameter's role puts it, never expanded. The
+/// root of an expansion ([`ExpressionNode::template_origin`]) is inside too.
 /// A name a reduction binds as a loop symbol is not a read. An `index` base
 /// and every operand an op consumes whole are array positions, not visited.
 /// Each node is visited once per `(bound, inside)`.
@@ -911,6 +915,7 @@ fn walk(
     if !seen.insert((node_key(node), inside, bound.iter().cloned().collect())) {
         return;
     }
+    let inside = inside || node.template_origin.is_some();
     if let Some(axes) = ctx.faq_axes(node) {
         f(ValueOperand::NamedAxes(axes), inside);
         return;
@@ -958,6 +963,19 @@ fn walk(
             }
         }
         _ => {}
+    }
+}
+
+/// Whether `e` holds an application of a definition: a reference, or the root
+/// of an expansion.
+pub(crate) fn holds_application(e: &Expr) -> bool {
+    match e {
+        Expr::Operator(node) => {
+            node.op == APPLY_OP
+                || node.template_origin.is_some()
+                || node.any_child(&mut holds_application)
+        }
+        _ => false,
     }
 }
 
@@ -1075,11 +1093,7 @@ pub(crate) fn lift_elementwise_applications_with(
     set_size: SetSize<'_>,
     registry: &mut IndexMap<String, Value>,
 ) -> Result<HashMap<String, Vec<String>>, String> {
-    if !model
-        .equations
-        .iter()
-        .any(|e| crate::operator_refs::has_reference(&e.rhs))
-    {
+    if !model.equations.iter().any(|e| holds_application(&e.rhs)) {
         return Ok(HashMap::new());
     }
     let mut ctx = EwContext::new(registry);
@@ -1117,8 +1131,8 @@ pub(crate) struct LiftPlan {
     /// declared without a `shape` whose bare `x = …` definition is elementwise
     /// over shaped operands, lifted or not.
     pub(crate) shapes: HashMap<String, Vec<String>>,
-    /// Per equation, in `model.equations` order: the name it defines (an
-    /// initial condition's state) and the index sets its right-hand side is
+    /// Per equation, in `model.equations` order: the name it defines (a
+    /// derivative's or an initial condition's state) and the index sets its right-hand side is
     /// lifted over, or `None` when it is not lifted.
     pub(crate) lifts: Vec<Option<(String, Vec<String>)>>,
     /// The variables declared without a `shape` that a lift defines, with the
@@ -1164,7 +1178,9 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
         .iter()
         .map(|eq| match &eq.lhs {
             Expr::Variable(n) => Some((n.clone(), false)),
-            other => crate::flatten::extract_ic_target(other).map(|t| (t, true)),
+            other => crate::flatten::extract_ddt_dependent(other)
+                .or_else(|| crate::flatten::extract_ic_target(other))
+                .map(|t| (t, true)),
         })
         .collect();
     let reads: Vec<Vec<(ValueOperand, bool)>> = model
@@ -1206,7 +1222,9 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
     let mut lifts: Vec<Option<(String, Vec<String>)>> = vec![None; model.equations.len()];
     let mut lifted: HashMap<String, Vec<String>> = HashMap::new();
     for (k, target) in targets.iter().enumerate() {
-        let Some((lhs, is_ic)) = target else { continue };
+        let Some((lhs, is_state)) = target else {
+            continue;
+        };
         if !reads[k]
             .iter()
             .any(|(operand, inside)| *inside && operand.axes(&shapes).is_some())
@@ -1218,8 +1236,9 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
             // `shape: []` declares a scalar (esm-spec §4.3.1): never lifted.
             Some(s) if s.is_empty() => continue,
             Some(s) => s.clone(),
-            // An initial condition takes its state's declared shape only.
-            None if *is_ic => continue,
+            // A derivative or an initial condition takes its state's declared
+            // shape only.
+            None if *is_state => continue,
             None => {
                 let axes = union_axes(reads[k].iter().filter_map(|(o, _)| o.axes(&shapes)))
                     .ok_or_else(|| format!("array_shape_mismatch: '{lhs}': no array operand"))?;
@@ -1390,6 +1409,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         if node.op == APPLY_OP {
             return self.reference(expr, node, bound);
         }
+        let inside = inside || node.template_origin.is_some();
         let mut out = ExpressionNode::clone(node);
         match node.op.as_str() {
             "index" => {

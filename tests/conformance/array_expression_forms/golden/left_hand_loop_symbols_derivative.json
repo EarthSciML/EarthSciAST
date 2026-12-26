@@ -1,0 +1,61 @@
+{
+  "fixture": "left_hand_loop_symbols_derivative",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "w",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "w",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "w",
+      "actual": 89.99999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "v",
+      "actual": 1.9999999999999996
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "v",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "v",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "z",
+      "actual": 0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "z",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "z",
+      "actual": 39.99999999999999
+    }
+  ]
+}
