@@ -1,0 +1,61 @@
+{
+  "fixture": "empty_reduction_identities",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "empty_sum_product",
+      "actual": 0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "empty_min_sum",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "empty_max_product",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "empty_max_sum",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "unmatched_sum_product",
+      "actual": 0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "unmatched_min_sum",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "unmatched_max_product",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "unmatched_max_sum",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "count",
+      "actual": 7.999999999999998
+    }
+  ]
+}

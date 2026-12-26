@@ -36,6 +36,11 @@ tests/conformance/
 │   ├── manifest.json               #   `"runner": "inline_tests"`
 │   ├── fixtures/<id>.esm           #   one algebraic document, plus a fixture per contested operator
 │   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
+├── assertion_nonfinite/            # the verdict on a NaN or infinite actual (CONFORMANCE_SPEC §5.20, §5.45.7)
+│   ├── README.md                   #   the contract
+│   ├── manifest.json               #   `"runner": "inline_tests"`; `cases` declares the value and verdict of each failing assertion
+│   ├── fixtures/<id>.esm
+│   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 ├── faq_pointwise_filter/           # a `faq` filter with no contracted index (CONFORMANCE_SPEC §5.45.4)
 │   ├── README.md                   #   the contract, and the divergence it pins
 │   ├── manifest.json               #   `"runner": "inline_tests"`
@@ -79,6 +84,10 @@ tests/conformance/
 │   ├── fixtures/<id>.esm
 │   ├── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 │   └── pairs.json                  #   every fixture's clipped cell pairs + reference areas, for the per-binding leaf-agreement tests (scripts/gen-geometry-template-pairs.py)
+├── build_refusals/                # documents every simulating binding declines, by code (CONFORMANCE_SPEC §5.45.4)
+│   ├── README.md                   #   the contract, and the binding that misses each fault
+│   ├── manifest.json               #   `"runner": "inline_tests"`; every fixture carries `expected_fault`
+│   └── invalid/<id>.esm            #   one document per refusal; no golden
 ├── interp_templates/              # lib/interp.esm templates bit-for-bit against the interp.* scenarios (CONFORMANCE_SPEC §5.45.4)
 │   ├── README.md                   #   the contract
 │   ├── manifest.json               #   `"runner": "inline_tests"`; its three documents are REFERENCED from tests/closed_functions/interp/<fn>/template.esm
@@ -140,13 +149,20 @@ there is. Pick your shape deliberately:
 | **Cross-binding-agreeing** | All five bindings produce the same answer. | **A shared wrong answer.** Five bindings that all drop the same field agree perfectly. |
 | **Self-comparing** | One binding agrees with *itself* on a second pass (idempotence, fixed points). | **Anything lost on the first pass.** The second pass forgets exactly what the first forgot, so the equation holds over an already-damaged document. Weakest shape; never the only gate on a property. |
 
-Classification of every stage in `scripts/test-conformance.sh`:
+Classification of every stage in `scripts/test-conformance.sh`. The stages that
+name a binding are the ones `--binding-only <binding>` runs, followed by the
+comparison and property-corpus gates over that binding alone. The self-tests,
+the comparison, the report and the property-corpus gate are what `--compare-only
+<bindings>` runs over outputs that already exist. With `--jobs` above 1 the Julia
+inline-test producer is launched as one `inline-test <compiler> adapter (julia)`
+stage per compiler and graded once both have finished:
 
 | Stage | Shape |
 |---|---|
 | `binding:<lang>` (each binding's own test suite) | mixed — each suite decides; the per-binding round-trip *fidelity* tests are reference-comparing |
 | `cross-language comparison` (`compare_outputs`) | **reference-comparing** for declared outcomes and pinned error codes/paths; **cross-binding-agreeing** for `check_agreement` |
 | `conformance report` | neither — it renders, it does not assert |
+| `property-corpus producer (<binding>)` | neither — it saves what the binding's driver emitted, for the next stage to compare |
 | `property-corpus round-trip` | **reference-comparing** since the source fixture `F` became a participant (was cross-binding-agreeing only) |
 | `determinism self-test` | reference-comparing (embedded reference + static golden) |
 | `determinism producer (julia/rust/python)` | reference-comparing (byte-identity to the golden) |

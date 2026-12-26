@@ -1,0 +1,80 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "JoinKeyNamesNothing",
+    "description": "A join key names neither a range symbol nor a declared column nor an index set. CONFORMANCE_SPEC §5.5.8.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "county": {
+      "kind": "categorical",
+      "members": [
+        "A",
+        "B"
+      ]
+    }
+  },
+  "models": {
+    "JoinKeyNamesNothing": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "county"
+              },
+              "j": {
+                "from": "county"
+              }
+            },
+            "expr": 1,
+            "semiring": "sum_product",
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "nope"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "answers",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "total",
+              "time": 0,
+              "expected": 2
+            }
+          ],
+          "description": "Not an answer: the number of matching pairs, had the key been `j`. The build refuses the document."
+        }
+      ]
+    }
+  }
+}

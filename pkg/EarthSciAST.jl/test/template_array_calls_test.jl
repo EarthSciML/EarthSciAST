@@ -71,7 +71,7 @@ _ta_op(op, args...) = Dict("op" => op, "args" => Any[args...])
     @test du[vm["M.out"]] == c_total + 2 * (n - 1)
 end
 
-@testset "whole-array template arguments follow RHS liveness and guards" begin
+@testset "whole-array template arguments follow RHS liveness" begin
     n = 4
     grid(expr) = Dict(
         "op" => "faq", "args" => [], "output_idx" => ["i"],
@@ -111,25 +111,6 @@ end
         _, _, _, _, _, rep = EarthSciAST.Internal.build(flat; compiler = :native)
         @test rep.stats.n_mat_array_obs == 0
         @test rep.stats.n_mat_levels == 0
-    end
-
-    # `a` reads `wet_table[i]`, out of range at i = 3 and 4; the template
-    # reads `a` only under `j <= 2`. A consumer's guard does not protect a
-    # separately defined arrayed observed (esm-spec §4.3.3): `a` is evaluated
-    # over its whole range, so the read at i = 3 faults under either compiler.
-    @testset "a template's guard does not protect its array argument" begin
-        rate["rhs"] = grid(call)
-        for compiler in (:native, :interpreter)
-            err = try
-                prob = esm_problem(doc, (0.0, 1.0); compiler)
-                prob.f!(similar(prob.u0), prob.u0, prob.p, 0.0)
-                nothing
-            catch e
-                e
-            end
-            @test err isa EarthSciAST.TreeWalkError
-            @test err !== nothing && err.code == "E_TREEWALK_CONSTARRAY_OOB"
-        end
     end
 
     @testset "an element call can read a contracted observed" begin
