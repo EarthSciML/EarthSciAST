@@ -23,6 +23,69 @@ class FormalWorkflow(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertIn(MTIME_SCRIPT.as_posix(), triggers[event]["paths"])
 
+    def test_julia_image_publication(self):
+        jobs = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())["jobs"]
+        steps = jobs["standard-conformance-testing"]["steps"]
+        by_id = {step["id"]: step for step in steps if "id" in step}
+        restore = by_id["julia-images"]
+        install = by_id["julia-install"]
+        check = by_id["rebuilt-images"]
+        save = next(s for s in steps if s.get("name") == "Save Julia conformance package images")
+        self.assertEqual(
+            restore["if"],
+            "steps.julia-cache.outputs.cache-hit == 'true' && "
+            "steps.julia-manifest.outputs.cache-hit == 'true'",
+        )
+        self.assertEqual(
+            check["if"],
+            "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+            "steps.julia-images.outcome == 'success' && steps.julia-images.outputs.cache-hit != 'true'",
+        )
+        self.assertEqual(save["if"], "steps.rebuilt-images.outputs.rebuilt == 'true'")
+        self.assertEqual(save["with"]["key"], "${{ steps.julia-images.outputs.cache-primary-key }}")
+        self.assertEqual(save["with"]["path"], restore["with"]["path"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            images = root / ".julia/compiled/v1.11/EarthSciAST"
+            images.mkdir(parents=True)
+            manifest = root / "Manifest.toml"
+            output = root / "output"
+            marker = root / "julia-install-start"
+            env = dict(
+                os.environ,
+                HOME=directory,
+                RUNNER_TEMP=directory,
+                ESM_JULIA_CONFORMANCE_ENV=directory,
+                GITHUB_OUTPUT=str(output),
+                REFRESH_MANIFEST="false",
+            )
+            for newer, replaced, expected in (
+                (None, False, ""),
+                ("ji", False, ""),
+                ("so", False, "rebuilt=true"),
+                ("so", True, ""),
+            ):
+                with self.subTest(newer=newer, replaced=replaced):
+                    manifest.write_text("restored")
+                    output.write_text("")
+                    stub = (
+                        "julia() { echo resolved > Manifest.toml; }"
+                        if replaced
+                        else "julia() { :; }"
+                    )
+                    subprocess.run(
+                        ["bash", "-ec", stub + "\n" + install["run"]], cwd=root, env=env, check=True
+                    )
+                    start = marker.stat().st_mtime
+                    for suffix in ("ji", "so"):
+                        path = images / f"package.{suffix}"
+                        path.touch()
+                        stamp = start + (10 if newer == suffix else -10)
+                        os.utime(path, (stamp, stamp))
+                    subprocess.run(["bash", "-ec", check["run"]], cwd=root, env=env, check=True)
+                    self.assertEqual(output.read_text().strip(), expected)
+
     def test_julia_precompile_input_mtimes_follow_content(self):
         steps = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())["jobs"]["lean"]["steps"]
         set_mtimes = next(

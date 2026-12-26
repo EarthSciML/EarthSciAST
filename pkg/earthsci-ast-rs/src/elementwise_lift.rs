@@ -91,6 +91,10 @@ struct CellMap {
     /// ([`EwContext::body_axes`]), to the parameter that stands for the cell's
     /// position along it. Empty when the body computes none.
     axes: IndexMap<String, String>,
+    /// The parameters that stand for the cell's position along the leading axes,
+    /// where the arrays without named axes that the body computes are read
+    /// ([`EwContext::body_extents`]).
+    positions: Vec<String>,
 }
 
 impl CellMap {
@@ -100,11 +104,15 @@ impl CellMap {
         CellMap {
             names: self.names.clone(),
             axes: IndexMap::new(),
+            positions: Vec::new(),
         }
     }
 }
 
 type CellwiseMap = Rc<CellMap>;
+
+/// What identifies a cellwise variant: the arguments of [`EwContext::cellwise`].
+type Variant = (String, Vec<String>, bool, usize);
 
 /// The index sets of each array an expression computes, in the order the
 /// array has them.
@@ -117,12 +125,17 @@ type ParamsBody = Rc<(Vec<String>, Expr)>;
 /// and the registry the cellwise variants it makes are added to.
 pub(crate) struct EwContext<'r> {
     registry: &'r mut IndexMap<String, Value>,
+    set_size: SetSize<'r>,
     operators: Option<OperatorRegistry>,
     bodies: HashMap<String, Option<ParamsBody>>,
     roles: HashMap<String, Rc<EwRoles>>,
     names: HashMap<String, Rc<HashSet<String>>>,
-    cellwise: HashMap<(String, Vec<String>, bool), (String, CellwiseMap)>,
+    cellwise: HashMap<Variant, (String, CellwiseMap)>,
     body_axes: HashMap<(String, bool), Rc<Spans>>,
+    body_extents: HashMap<String, Rc<Extents>>,
+    /// The anonymous array each body binds to a parameter read as a value, and,
+    /// with `true`, any on its value path ([`anonymous_argument`]).
+    body_anonymous: HashMap<(String, bool), Option<String>>,
     /// Whether a lift also reads the arrays a definition's body computes at
     /// the cell ([`place_misaligned_references`]). The elementwise lift, whose
     /// equations a flattened system carries, leaves them to that step.
@@ -155,6 +168,32 @@ fn is_anonymous_array(node: &ExpressionNode) -> bool {
         || (node.op == "const" && node.value.as_ref().is_some_and(crate::ConstValue::is_array))
 }
 
+/// Per leading axis, the extents other than 1 that the arrays without named axes
+/// of an expression have there.
+type Extents = Vec<BTreeSet<i64>>;
+
+/// The one array of extents `extents` as [`Extents`].
+fn spread(extents: &[Option<i64>]) -> Extents {
+    let known = |n: &Option<i64>| n.filter(|n| *n != 1).into_iter().collect();
+    extents.iter().map(known).collect()
+}
+
+/// `extents` for a message: `[4, 1]`.
+fn written(extents: &Extents) -> String {
+    let axis = |seen: &BTreeSet<i64>| match seen.is_empty() {
+        true => "1".to_string(),
+        false => seen
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join("/"),
+    };
+    format!(
+        "[{}]",
+        extents.iter().map(axis).collect::<Vec<_>>().join(", ")
+    )
+}
+
 fn node_key(node: &std::sync::Arc<ExpressionNode>) -> usize {
     std::sync::Arc::as_ptr(node) as usize
 }
@@ -162,14 +201,24 @@ fn node_key(node: &std::sync::Arc<ExpressionNode>) -> usize {
 impl<'r> EwContext<'r> {
     /// A context over `registry` (a flattened registry, or a component's).
     pub(crate) fn new(registry: &'r mut IndexMap<String, Value>) -> Self {
+        Self::with_sizes(registry, &|_| None)
+    }
+
+    pub(crate) fn with_sizes(
+        registry: &'r mut IndexMap<String, Value>,
+        set_size: SetSize<'r>,
+    ) -> Self {
         EwContext {
             registry,
+            set_size,
             operators: None,
             bodies: HashMap::new(),
             roles: HashMap::new(),
             names: HashMap::new(),
             cellwise: HashMap::new(),
             body_axes: HashMap::new(),
+            body_extents: HashMap::new(),
+            body_anonymous: HashMap::new(),
             reads_computed: false,
         }
     }
@@ -272,6 +321,52 @@ impl<'r> EwContext<'r> {
             if matches!(role, Role::Value | Role::Mixed) || (include_unread && role == Role::Unread)
             {
                 self.computed_axes(v, out, include_unread);
+            }
+        }
+    }
+
+    /// The extents of the arrays without named axes that `name`'s body computes
+    /// in elementwise position, through the references it makes: a literal, a
+    /// `makearray`, or an aggregation over intervals.
+    fn body_extents(&mut self, name: &str) -> Rc<Extents> {
+        if let Some(known) = self.body_extents.get(name) {
+            return Rc::clone(known);
+        }
+        let mut out = Extents::new();
+        if let Some(t) = self.template(name) {
+            self.unnamed_within(&t.1, &mut out);
+        }
+        let out = Rc::new(out);
+        self.body_extents.insert(name.to_string(), Rc::clone(&out));
+        out
+    }
+
+    fn unnamed_within(&mut self, e: &Expr, out: &mut Extents) {
+        let mut add = |extents: &Extents| {
+            for (d, seen) in extents.iter().enumerate() {
+                if d == out.len() {
+                    out.push(BTreeSet::new());
+                }
+                out[d].extend(seen);
+            }
+        };
+        let Expr::Operator(node) = e else { return };
+        if let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size) {
+            add(&spread(&extents));
+        } else if node.op == APPLY_OP {
+            let name = node.name.as_deref().unwrap_or_default();
+            let Some(roles) = self.roles(Some(name)) else {
+                return;
+            };
+            add(&self.body_extents(name));
+            for (p, v) in node.bindings.iter().flatten() {
+                if matches!(roles.of(p), Role::Value | Role::Mixed | Role::Unread) {
+                    self.unnamed_within(v, out);
+                }
+            }
+        } else if crate::op_registry::is_elementwise_node(node) {
+            for a in &node.args {
+                self.unnamed_within(a, out);
             }
         }
     }
@@ -538,8 +633,18 @@ impl<'r> EwContext<'r> {
     /// each read at the cell too: a fresh `a_at` per axis `a` is the cell's
     /// position along it, and each array is gathered at the positions of its
     /// own axes, so arrays in different orders align by name (§4.3.4).
-    fn cellwise(&mut self, name: &str, split: &[String], at_axes: bool) -> (String, CellwiseMap) {
-        let key = (name.to_string(), split.to_vec(), at_axes);
+    ///
+    /// With `rank` above 0 it also gets the cell's position along that many
+    /// leading axes, and reads there the arrays without named axes that the body
+    /// computes ([`Self::body_extents`]; §4.3.4 rule 2).
+    fn cellwise(
+        &mut self,
+        name: &str,
+        split: &[String],
+        at_axes: bool,
+        rank: usize,
+    ) -> (String, CellwiseMap) {
+        let key = (name.to_string(), split.to_vec(), at_axes, rank);
         if let Some(hit) = self.cellwise.get(&key) {
             return hit.clone();
         }
@@ -568,6 +673,7 @@ impl<'r> EwContext<'r> {
                 }
             }
         }
+        m.positions = (1..=rank).map(|d| fresh(&format!("p{d}"), "_at")).collect();
         let nbody = self.cell_subst(body, true, &BTreeSet::new(), &m);
         let mut decl = self.registry[name].as_object().cloned().unwrap_or_default();
         for f in ["match", "where", "priority"] {
@@ -578,6 +684,7 @@ impl<'r> EwContext<'r> {
         let mut ps: Vec<Value> = params.iter().cloned().map(Value::String).collect();
         ps.extend(split.iter().map(|x| Value::String(m.names[x].clone())));
         ps.extend(m.axes.values().cloned().map(Value::String));
+        ps.extend(m.positions.iter().cloned().map(Value::String));
         decl.insert("params".to_string(), Value::Array(ps));
         decl.insert(
             "body".to_string(),
@@ -627,6 +734,11 @@ impl<'r> EwContext<'r> {
         {
             return index_at(e, axes.iter().map(|a| m.axes[a].clone()));
         }
+        if !m.positions.is_empty()
+            && let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size)
+        {
+            return crate::shape_cover::read_by_position(e, &extents, &m.positions);
+        }
         if node.op == APPLY_OP {
             let Some(r) = self.roles(node.name.as_deref()) else {
                 return e.clone();
@@ -669,7 +781,11 @@ impl<'r> EwContext<'r> {
             }
             let name = node.name.clone().unwrap_or_default();
             let at_axes = !m.axes.is_empty() && !self.body_axes(&name, false).is_empty();
-            if split.is_empty() && !at_axes {
+            let rank = match m.positions.len() {
+                0 => 0,
+                _ => self.body_extents(&name).len(),
+            };
+            if split.is_empty() && !at_axes && rank == 0 {
                 if nb == *b {
                     return e.clone();
                 }
@@ -678,7 +794,7 @@ impl<'r> EwContext<'r> {
                 return Expr::operator(out);
             }
             split.sort();
-            let (vn, im) = self.cellwise(&name, &split, at_axes);
+            let (vn, im) = self.cellwise(&name, &split, at_axes, rank);
             for x in &split {
                 nb.insert(
                     im.names[x].clone(),
@@ -688,6 +804,9 @@ impl<'r> EwContext<'r> {
             for (a, at) in &im.axes {
                 let here = m.axes[&axis_at_call(node, a)].clone();
                 nb.insert(at.clone(), Expr::Variable(here));
+            }
+            for (at, here) in im.positions.iter().zip(&m.positions) {
+                nb.insert(at.clone(), Expr::Variable(here.clone()));
             }
             let mut out = ExpressionNode::clone(node);
             out.name = Some(vn);
@@ -745,18 +864,6 @@ struct ClassifyAcc {
     free: BTreeSet<String>,
 }
 
-/// What [`walk`] reports.
-enum Seen<'a> {
-    /// A variable read by bare name in a value position; `inside` when the
-    /// read is inside a reference (a binding read in a value position of its
-    /// definition's body, or a name the body reads free there). Whether it is
-    /// an array argument is the caller's to decide.
-    Read { operand: ValueOperand, inside: bool },
-    /// An anonymous array (a `const` array literal, a `reshape` result) in a
-    /// value position inside a reference.
-    Anonymous { node: &'a ExpressionNode },
-}
-
 enum ValueOperand {
     Variable(String),
     /// A FAQ in a value position supplies its output axes as a whole.
@@ -772,9 +879,15 @@ impl ValueOperand {
     }
 }
 
+/// The extent of an index set, where it is known.
+type SetSize<'a> = &'a dyn Fn(&str) -> Option<i64>;
+
 type WalkSeen = HashSet<(usize, bool, Vec<String>)>;
 
-/// Visit every value position of `expr` (esm-spec §9.6.11). Outside a
+/// Give `f` every array read whole in a value position of `expr` (esm-spec
+/// §9.6.11), and whether the read is inside a reference: a binding read in a
+/// value position of its definition's body, or a name the body reads free there.
+/// Whether a variable is an array is the caller's to decide. Outside a
 /// reference those are the operands of elementwise operators, the positions
 /// the per-cell reading commutes with. Inside one they are also the body and
 /// filter of a reduction `faq` and the subscripts of an `index`, where a
@@ -784,21 +897,18 @@ type WalkSeen = HashSet<(usize, bool, Vec<String>)>;
 /// A name a reduction binds as a loop symbol is not a read. An `index` base
 /// and every operand an op consumes whole are array positions, not visited.
 /// Each node is visited once per `(bound, inside)`.
-fn walk<'a>(
+fn walk(
     ctx: &mut EwContext<'_>,
-    expr: &'a Expr,
+    expr: &Expr,
     bound: &BTreeSet<String>,
     inside: bool,
     seen: &mut WalkSeen,
-    f: &mut dyn FnMut(Seen<'a>),
+    f: &mut dyn FnMut(ValueOperand, bool),
 ) {
     let node = match expr {
         Expr::Variable(n) => {
             if !bound.contains(n) {
-                f(Seen::Read {
-                    operand: ValueOperand::Variable(n.clone()),
-                    inside,
-                });
+                f(ValueOperand::Variable(n.clone()), inside);
             }
             return;
         }
@@ -810,10 +920,7 @@ fn walk<'a>(
     }
     let inside = inside || node.template_origin.is_some();
     if let Some(axes) = ctx.faq_axes(node) {
-        f(Seen::Read {
-            operand: ValueOperand::NamedAxes(axes),
-            inside,
-        });
+        f(ValueOperand::NamedAxes(axes), inside);
         return;
     }
     if node.op == APPLY_OP {
@@ -831,10 +938,7 @@ fn walk<'a>(
         }
         for n in &r.free_value {
             if !bound.contains(n) {
-                f(Seen::Read {
-                    operand: ValueOperand::Variable(n.clone()),
-                    inside: true,
-                });
+                f(ValueOperand::Variable(n.clone()), true);
             }
         }
         return;
@@ -844,9 +948,6 @@ fn walk<'a>(
             for a in node.args.iter().skip(1) {
                 walk(ctx, a, bound, true, seen, f);
             }
-        }
-        "const" | "reshape" if inside && is_anonymous_array(node) => {
-            f(Seen::Anonymous { node });
         }
         "index" | "const" | "reshape" => {}
         _ if is_array_producer_op(node) && inside && is_reduction(node) => {
@@ -890,32 +991,72 @@ fn reads_of(ctx: &mut EwContext<'_>, expr: &Expr) -> Vec<(ValueOperand, bool)> {
         &BTreeSet::new(),
         false,
         &mut HashSet::new(),
-        &mut |seen| {
-            if let Seen::Read { operand, inside } = seen {
-                out.push((operand, inside));
-            }
-        },
+        &mut |operand, inside| out.push((operand, inside)),
     );
     out
 }
 
+/// The operator of an anonymous array (a `const` array literal, a `reshape`
+/// result) that `e` binds, itself or in a definition it references, to a
+/// parameter read as a value. With `argument`, `e` is such a binding, and an
+/// anonymous array on its value path counts too, also one a definition computes.
+/// `applied` where `e` is in a definition's body or a binding, whose value
+/// positions are those [`walk`] visits `inside`. Each body is read once.
+fn anonymous_argument(
+    ctx: &mut EwContext<'_>,
+    e: &Expr,
+    applied: bool,
+    argument: bool,
+    seen: &mut HashSet<(usize, bool, bool)>,
+) -> Option<String> {
+    let Expr::Operator(node) = e else { return None };
+    if !seen.insert((node_key(node), applied, argument)) || ctx.faq_axes(node).is_some() {
+        return None;
+    }
+    if node.op == APPLY_OP {
+        let name = node.name.as_deref()?;
+        let roles = ctx.roles(Some(name))?;
+        let mut bindings: Vec<_> = node.bindings.iter().flatten().collect();
+        bindings.sort_by_key(|(p, _)| *p);
+        for (p, v) in bindings {
+            if matches!(roles.of(p), Role::Value | Role::Mixed)
+                && let Some(op) = anonymous_argument(ctx, v, true, true, seen)
+            {
+                return Some(op);
+            }
+        }
+        let key = (name.to_string(), argument);
+        if let Some(known) = ctx.body_anonymous.get(&key) {
+            return known.clone();
+        }
+        let body = ctx.template(name)?;
+        let found = anonymous_argument(ctx, &body.1, true, argument, &mut HashSet::new());
+        ctx.body_anonymous.insert(key, found.clone());
+        return found;
+    }
+    if is_anonymous_array(node) {
+        return argument.then(|| node.op.clone());
+    }
+    let read: Vec<&Expr> = if node.op == "index" {
+        node.args.iter().skip(1).filter(|_| applied).collect()
+    } else if is_array_producer_op(node) {
+        let inner = [node.expr.as_deref(), node.filter.as_deref()];
+        let reduces = applied && is_reduction(node);
+        inner.into_iter().flatten().filter(|_| reduces).collect()
+    } else if crate::op_registry::is_elementwise_node(node) {
+        node.args.iter().collect()
+    } else {
+        Vec::new()
+    };
+    (read.into_iter()).find_map(|e| anonymous_argument(ctx, e, applied, argument, seen))
+}
+
 /// `array_shape_mismatch` when a reference in `rhs` reads an anonymous array
 /// in a value position: it has no index sets, so nothing says which element
-/// each cell reads (esm-spec §9.6.11).
+/// each cell reads (esm-spec §9.6.11). A literal of the definition's own body
+/// is not an argument.
 fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> Result<(), String> {
-    let mut found: Option<String> = None;
-    walk(
-        ctx,
-        rhs,
-        &BTreeSet::new(),
-        false,
-        &mut HashSet::new(),
-        &mut |seen| {
-            if let Seen::Anonymous { node } = seen {
-                found.get_or_insert_with(|| node.op.clone());
-            }
-        },
-    );
+    let found = anonymous_argument(ctx, rhs, false, false, &mut HashSet::new());
     let Some(op) = found else {
         return Ok(());
     };
@@ -938,6 +1079,7 @@ fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> R
 /// is never lifted. A field initial condition `ic(x) = rhs` is lifted over
 /// `x`'s declared shape. The cellwise variants the lift makes are added to
 /// `registry` under placeholder names; [`name_cellwise_variants`] names them.
+/// `set_size` is the extent of an index set, where it is known.
 ///
 /// The shapes come from [`plan_elementwise_lift`], which decides them all
 /// before anything is rewritten, so what a lifted body gathers does not
@@ -946,16 +1088,18 @@ fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> R
 /// # Errors
 ///
 /// As [`plan_elementwise_lift`], and `array_shape_mismatch` when an array
-/// read names an index set the lifted result is not shaped over. On an error
+/// read names an index set the lifted result is not shaped over, or one without
+/// named axes does not have the result's extents or one element. On an error
 /// no equation is changed (cellwise variants already registered stay).
 pub(crate) fn lift_elementwise_applications_with(
     model: &mut Model,
+    set_size: SetSize<'_>,
     registry: &mut IndexMap<String, Value>,
 ) -> Result<HashMap<String, Vec<String>>, String> {
     if !model.equations.iter().any(|e| holds_application(&e.rhs)) {
         return Ok(HashMap::new());
     }
-    let mut ctx = EwContext::new(registry);
+    let mut ctx = EwContext::with_sizes(registry, set_size);
     let LiftPlan {
         shapes,
         lifts,
@@ -1256,6 +1400,14 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         if let Some(axes) = self.ctx.faq_axes(node) {
             return self.gather(expr, &axes);
         }
+        if let Some(extents) =
+            crate::shape_cover::unnamed_extents(node, self.axes, self.ctx.set_size)
+        {
+            self.fits(expr, &spread(&extents))?;
+            return Ok(crate::shape_cover::read_by_position(
+                expr, &extents, self.loops,
+            ));
+        }
         if node.op == APPLY_OP {
             return self.reference(expr, node, bound);
         }
@@ -1297,13 +1449,16 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
     fn reads_shaped(&mut self, v: &Expr, bound: &BTreeSet<String>) -> bool {
         let mut found = false;
         let shapes = self.shapes;
-        walk(self.ctx, v, bound, true, &mut HashSet::new(), &mut |seen| {
-            if let Seen::Read { operand, .. } = seen
-                && operand.axes(shapes).is_some_and(|axes| !axes.is_empty())
-            {
-                found = true;
-            }
-        });
+        walk(
+            self.ctx,
+            v,
+            bound,
+            true,
+            &mut HashSet::new(),
+            &mut |operand, _| {
+                found |= operand.axes(shapes).is_some_and(|axes| !axes.is_empty());
+            },
+        );
         found
     }
 
@@ -1368,9 +1523,11 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         let mut out = ExpressionNode::clone(node);
         let name = node.name.clone().unwrap_or_default();
         let at_axes = self.ctx.reads_computed && !self.ctx.body_axes(&name, false).is_empty();
-        if !split.is_empty() || at_axes {
+        let extents = self.ctx.body_extents(&name);
+        if !split.is_empty() || at_axes || !extents.is_empty() {
+            self.fits(expr, &extents)?;
             split.sort();
-            let (vn, m) = self.ctx.cellwise(&name, &split, at_axes);
+            let (vn, m) = self.ctx.cellwise(&name, &split, at_axes, extents.len());
             for x in &split {
                 nb.insert(m.names[x].clone(), cellb.remove(x).expect("a cell binding"));
             }
@@ -1381,10 +1538,31 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
                     .ok_or_else(|| self.misaligned(expr, std::slice::from_ref(&axis), &axis))?;
                 nb.insert(at.clone(), Expr::Variable(l));
             }
+            for (at, l) in m.positions.iter().zip(self.loops) {
+                nb.insert(at.clone(), Expr::Variable(l.clone()));
+            }
             out.name = Some(vn);
         }
         out.bindings = Some(nb);
         Ok(Expr::operator(out))
+    }
+
+    /// `array_shape_mismatch` when an array without named axes that `expr`
+    /// computes, with `extents` other than 1, does not have the result's.
+    fn fits(&self, expr: &Expr, extents: &Extents) -> Result<(), String> {
+        let differs = |(axis, seen): (&String, &BTreeSet<i64>)| {
+            (self.ctx.set_size)(axis).is_some_and(|n| seen.iter().any(|m| *m != n))
+        };
+        if extents.len() <= self.axes.len() && !self.axes.iter().zip(extents).any(differs) {
+            return Ok(());
+        }
+        Err(format!(
+            "array_shape_mismatch: '{}': '{expr}' computes an array of extents {}, an operand of a \
+             result over {:?} (esm-spec §4.3.4)",
+            self.lhs,
+            written(extents),
+            self.axes
+        ))
     }
 
     /// `index(expr, …)` with each of `expr`'s index sets read at the loop over
@@ -1507,6 +1685,19 @@ pub(crate) fn place_misaligned_references(
     place_references_from(0, model, index_sets, registry)
 }
 
+/// `array_shape_mismatch` when `rhs`, the value of `ic(u)`, applies a
+/// definition to an anonymous array that its body reads as a value (esm-spec
+/// §9.6.11), as [`plan_elementwise_lift`] refuses it in the equations the
+/// build lifts. The build sees no initialization equation.
+pub(crate) fn refuse_anonymous_arrays_in_initial(
+    u: &str,
+    rhs: &Expr,
+    registry: &mut IndexMap<String, Value>,
+) -> Result<(), String> {
+    let mut ctx = EwContext::new(registry);
+    refuse_anonymous_arrays(&mut ctx, rhs, &Expr::Variable(format!("ic({u})")))
+}
+
 /// [`place_misaligned_references`] for the equations of `model` from the
 /// `first` on; the ones before it only give the variables their shapes.
 pub(crate) fn place_references_from(
@@ -1522,7 +1713,11 @@ pub(crate) fn place_references_from(
         return Ok(());
     }
     let shapes = crate::structural::promoted_var_shapes(model);
-    let mut ctx = EwContext::new(registry);
+    let size = |set: &str| {
+        let extent = crate::initialization::index_set_size(index_sets.get(set)?)?;
+        i64::try_from(extent).ok()
+    };
+    let mut ctx = EwContext::with_sizes(registry, &size);
     ctx.reads_computed = true;
     for eq in &mut model.equations[first..] {
         let target = match &eq.lhs {
@@ -1663,7 +1858,8 @@ impl Place<'_, '_, '_> {
 
     /// Whether the reference `e` has an array to place: every one over named
     /// index sets, each once, and, outside a `faq`'s body, one not over the
-    /// target's in order or one it computes and binds.
+    /// target's in order, one it computes and binds, or one without named axes
+    /// beside it, which is read by position.
     fn misaligned(&mut self, e: &Expr) -> bool {
         let mut spans = Spans::new();
         self.ctx.computed_axes(e, &mut spans, false);
@@ -1674,8 +1870,12 @@ impl Place<'_, '_, '_> {
             spans.extend(operand.axes(self.shapes).map(<[String]>::to_vec));
         }
         spans.retain(|s| !s.is_empty());
-        spans.iter().all(|s| self.named(s))
-            && (spans.iter().any(|s| s != self.axes) || self.binds_computed(e))
+        if spans.is_empty() || !spans.iter().all(|s| self.named(s)) {
+            return false;
+        }
+        let mut unnamed = Extents::new();
+        self.ctx.unnamed_within(e, &mut unnamed);
+        !unnamed.is_empty() || spans.iter().any(|s| s != self.axes) || self.binds_computed(e)
     }
 
     /// Whether the reference `e` binds an array it computes to a parameter its
@@ -2494,7 +2694,8 @@ mod tests {
         let file = crate::parse::load_string(&doc.to_string()).expect("loads");
         let mut model = file.models.as_ref().expect("models")["M"].clone();
         let mut reg = file.component_operators("models.M").to_json();
-        let lifted = lift_elementwise_applications_with(&mut model, &mut reg).expect("lift");
+        let lifted =
+            lift_elementwise_applications_with(&mut model, &|_| None, &mut reg).expect("lift");
         let rhs = model
             .equations
             .iter()

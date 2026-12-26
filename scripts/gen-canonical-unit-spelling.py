@@ -435,6 +435,7 @@ def write_document_fixture(formal: Path) -> None:
                 "the JSON document every binding's canonicalize_document(input) must equal, "
                 "compared as JSON values."
             ),
+            "reference_binding": "lean",
             "fixtures": [
                 {"id": "units", "path": "units.json"},
                 {"id": "ops_and_numbers", "path": "ops_and_numbers.json"},

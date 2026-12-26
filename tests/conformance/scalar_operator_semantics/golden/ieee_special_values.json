@@ -1,0 +1,103 @@
+{
+  "fixture": "ieee_special_values",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "log_neg",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "log_zero",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "log10_neg",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "sqrt_neg",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "sin_inf",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "cos_inf",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "tan_inf",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "pow_zero_neg",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "pow_neg_half",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 10,
+      "variable": "pow_neg_inf",
+      "actual": 1.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 11,
+      "variable": "pow_zero_lit",
+      "actual": "Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 12,
+      "variable": "pow_negzero_odd",
+      "actual": -0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 13,
+      "variable": "pow_negzero_negodd",
+      "actual": "-Infinity"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 14,
+      "variable": "pow_neg_odd",
+      "actual": -1.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 15,
+      "variable": "pow_neg_half_lit",
+      "actual": "NaN"
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 16,
+      "variable": "count",
+      "actual": 15.000000000000002
+    }
+  ]
+}

@@ -1,0 +1,259 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "InitialConditionOperandFewerAxes",
+    "description": "The right-hand side of `ic(u)` with operands placed by position: an operand that leaves out the trailing axis repeats along it (esm-spec §4.3.4 rule 2).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "InitialConditionOperandFewerAxes": {
+      "variables": {
+        "u_literal": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ],
+          "default": 0.5
+        },
+        "u_interval": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ],
+          "default": 0.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_literal"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_literal"
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  10,
+                  20,
+                  30,
+                  40
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_interval"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_interval"
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    4
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "u_literal[1,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_literal[1,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_literal[1,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_literal[2,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_literal[2,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_literal[2,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_literal[3,1]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "u_literal[3,2]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "u_literal[3,3]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "u_literal[4,1]",
+              "time": 0.0,
+              "expected": 80.0
+            },
+            {
+              "variable": "u_literal[4,2]",
+              "time": 0.0,
+              "expected": 80.0
+            },
+            {
+              "variable": "u_literal[4,3]",
+              "time": 0.0,
+              "expected": 80.0
+            },
+            {
+              "variable": "u_interval[1,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_interval[1,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_interval[1,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_interval[2,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_interval[2,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_interval[2,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_interval[3,1]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "u_interval[3,2]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "u_interval[3,3]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "u_interval[4,1]",
+              "time": 0.0,
+              "expected": 80.0
+            },
+            {
+              "variable": "u_interval[4,2]",
+              "time": 0.0,
+              "expected": 80.0
+            },
+            {
+              "variable": "u_interval[4,3]",
+              "time": 0.0,
+              "expected": 80.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
