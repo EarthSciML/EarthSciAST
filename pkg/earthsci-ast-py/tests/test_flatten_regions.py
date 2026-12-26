@@ -1,6 +1,5 @@
 """Regression tests for region matching and coverage at flatten."""
 
-from copy import deepcopy
 import importlib
 import json
 from unittest.mock import patch
@@ -11,7 +10,6 @@ from conftest import CONFORMANCE_DIR
 from earthsci_ast import flatten, load_string, region_cover
 from earthsci_ast.expression import UnsupportedConstructError
 from earthsci_ast.flatten import EquationCountMismatchError, normalize_indexed_definitions
-from earthsci_ast.inline_tests import run_inline_tests
 
 
 @pytest.mark.parametrize("bare", [False, True])
@@ -44,22 +42,6 @@ def test_individually_indexed_equations_match_in_linear_work(bare):
         flat = flatten(load_string(json.dumps(doc)))
     assert len(flat.equations) == n
     assert compare.call_count <= 2 * n
-
-
-def test_translated_definition_becomes_integrated_state():
-    doc = json.loads(
-        (
-            CONFORMANCE_DIR
-            / "array_expression_forms/fixtures/compose_definition_with_derivative.esm"
-        ).read_text()
-    )
-    a, b = doc["models"]["A"], doc["models"]["B"]
-    b["variables"]["u"] = a["variables"]["v"]
-    b["equations"][1]["lhs"] = deepcopy(a["equations"][0]["lhs"])
-    b["equations"][1]["lhs"]["expr"]["args"][0]["args"][0] = "u"
-    doc["coupling"][0]["translate"] = {"A.v": {"var": "B.u", "factor": 1.0}}
-    results = run_inline_tests(load_string(json.dumps(doc)), compiler="interpreter")
-    assert len(results) == 6 and all(result.passed for result in results), results
 
 
 @pytest.mark.parametrize("shortfall", [0, 1])

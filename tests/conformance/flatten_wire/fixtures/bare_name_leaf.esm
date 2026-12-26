@@ -1,0 +1,57 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "bare_name_leaf",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "The component bare_name_application.esm mounts: w = id(v) with v over [lev]."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Leaf": {
+      "operators": {
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        }
+      },
+      "variables": {
+        "v": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            4.0,
+            5.0,
+            6.0
+          ]
+        },
+        "w": {
+          "type": "unknown"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": "v"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

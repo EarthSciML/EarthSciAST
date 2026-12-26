@@ -1,0 +1,97 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "bilinear_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "count_fold": 4,
+            "kept_reach": 13,
+            "shared_constants": 6,
+            "value_numbering": 73
+          },
+          "rules": [
+            "observed interp_bilinear_template.r_above_both_clamps_to_corner: const, taped",
+            "observed interp_bilinear_template.r_above_y_only_blend_x: const, taped",
+            "observed interp_bilinear_template.r_below_both_clamps_to_corner: const, taped",
+            "observed interp_bilinear_template.r_below_x_only_blend_y: const, taped",
+            "observed interp_bilinear_template.r_blend_x_exact_y_knot: const, taped",
+            "observed interp_bilinear_template.r_exact_corner_max: const, taped",
+            "observed interp_bilinear_template.r_exact_interior_knot_both_axes: const, taped",
+            "observed interp_bilinear_template.r_exact_x_knot_blend_y: const, taped",
+            "observed interp_bilinear_template.r_minimal_2x2_grid_center: const, taped",
+            "observed interp_bilinear_template.r_non_uniform_axis_y_blend: const, taped",
+            "observed interp_bilinear_template.r_quarter_point_in_x_three_quarter_in_y: const, taped",
+            "state derivative D(interp_bilinear_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "interp_bilinear_template_t0"
+        ]
+      }
+    ],
+    "linear_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "count_fold": 4,
+            "kept_reach": 14,
+            "shared_constants": 8,
+            "value_numbering": 32
+          },
+          "rules": [
+            "observed interp_linear_template.r_above_maximum_clamps: const, taped",
+            "observed interp_linear_template.r_below_minimum_clamps: const, taped",
+            "observed interp_linear_template.r_exact_at_first_knot: const, taped",
+            "observed interp_linear_template.r_exact_at_interior_knot: const, taped",
+            "observed interp_linear_template.r_exact_at_last_knot: const, taped",
+            "observed interp_linear_template.r_midpoint_first_cell: const, taped",
+            "observed interp_linear_template.r_negative_axis_and_table_values: const, taped",
+            "observed interp_linear_template.r_non_uniform_axis_blend: const, taped",
+            "observed interp_linear_template.r_quarter_point_interior_cell: const, taped",
+            "observed interp_linear_template.r_two_point_table_midpoint: const, taped",
+            "state derivative D(interp_linear_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "interp_linear_template_t0"
+        ]
+      }
+    ],
+    "searchsorted_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "count_fold": 2,
+            "kept_reach": 13,
+            "shared_constants": 4,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed interp_searchsorted_template.r_above_maximum: const, taped",
+            "observed interp_searchsorted_template.r_below_minimum: const, taped",
+            "observed interp_searchsorted_template.r_between_entries: const, taped",
+            "observed interp_searchsorted_template.r_duplicates_below_run: const, taped",
+            "observed interp_searchsorted_template.r_duplicates_left_bias: const, taped",
+            "observed interp_searchsorted_template.r_empty_xs: const, taped",
+            "observed interp_searchsorted_template.r_exact_at_last: const, taped",
+            "observed interp_searchsorted_template.r_exact_on_boundary: const, taped",
+            "observed interp_searchsorted_template.r_non_decreasing_allowed: const, taped",
+            "observed interp_searchsorted_template.r_single_element_above: const, taped",
+            "state derivative D(interp_searchsorted_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "interp_searchsorted_template_t0"
+        ]
+      }
+    ]
+  }
+}

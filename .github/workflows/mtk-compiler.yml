@@ -91,8 +91,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The version conformance-testing.yml runs its harness job at, so this stage is
-  # gated at the same Julia as the `interpreter` and `native` ones it left.
+  # Julia's long-term-support release. The `interpreter` and `native` stages run
+  # at the current one, in conformance-testing.yml's `julia-checks`.
   JULIA_VERSION: 'lts'
   # Every Julia process here reads the CI preferences in .github/julia-ci: the
   # leading colon keeps the default load path in front of that directory.

@@ -16,7 +16,7 @@
 
 use earthsci_ast::{
     Compiler, EsmFile, FlattenedSystem, ProblemOptions, esm_problem, flatten,
-    format_canonical_float, initial_state, load_path, load_string, rhs_program,
+    format_canonical_float, initial_state, load_path, load_string, rhs_program, to_json,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -340,6 +340,15 @@ fn the_flattened_system_on_the_wire_matches_the_shared_golden() {
             got == want,
             "{name}: the flattened wire form differs from the golden\n got: {got}\nwant: {want}"
         );
+        if case["reloads"] == true {
+            let saved = to_json(&file).unwrap();
+            let again = load_string(&saved).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                wire_form(&expanded(&flatten(&again).unwrap())),
+                want,
+                "{name}: reloaded"
+            );
+        }
     }
 }
 
@@ -349,7 +358,7 @@ fn case_entries() -> serde_json::Map<String, Value> {
     let cases: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("cases.json")).unwrap()).unwrap();
     let cases = cases["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 10);
+    assert_eq!(cases.len(), 15);
     cases
         .iter()
         .map(|c| (c["name"].as_str().unwrap().to_string(), c.clone()))

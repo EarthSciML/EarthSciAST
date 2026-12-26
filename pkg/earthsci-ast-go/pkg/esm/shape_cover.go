@@ -250,9 +250,11 @@ func cellsSet(value Expression, axes []string, extents map[string]int64) Express
 
 // indexSetExtents gives the extent of each index set that has one.
 func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
-	extents := intervalSizes(flat.indexSetsByName())
+	extents := make(map[string]int64, len(flat.IndexSets))
 	for _, s := range flat.IndexSets {
-		if s.Set.Kind == "categorical" {
+		if s.Set.Kind == "interval" && s.Set.Size != nil {
+			extents[s.Name] = int64(*s.Set.Size)
+		} else if s.Set.Kind == "categorical" {
 			extents[s.Name] = int64(len(s.Set.Members))
 		}
 	}

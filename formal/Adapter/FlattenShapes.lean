@@ -19,10 +19,12 @@ structure System where
   /-- Read an elementwise application (§9.6.11) as the array it denotes. The
   pointwise lift, which runs first, reads its expansion (§4.7.5). -/
   applications : Bool := false
+  /-- Whether a lift reads an application's unread arguments at the cell too
+  (§9.6.11). The pointwise lift does not: its expansion holds none. -/
+  unread : Bool := false
 
 /-- The value-position arguments of a definition's expansion. -/
-def valueArguments (tree : Json) : List Json :=
-  (Rewrite.applicationArguments tree).1
+def valueArguments (tree : Json) : List Json := Rewrite.applicationArguments tree "read"
 
 /-- An ordered list of index sets, empty for a scalar; `none` is *undecided*. -/
 abbrev Axes := Option (List String)
@@ -99,7 +101,7 @@ end
 partial def hasMakearray : Json → Bool
   | .arr items => items.any hasMakearray
   | tree@(.obj fields) => (get tree "op" >>= string?) == some "makearray" ||
-      fields.any fun (key, value) => key != Rewrite.valueArgumentsField && hasMakearray value
+      fields.any fun (key, value) => key != Rewrite.applicationField && hasMakearray value
   | _ => false
 
 /-- Whether the value arguments of an application, read under `bound`, are arrays:
@@ -116,24 +118,26 @@ def isElementwise (system : System) (bound : List String) (tree : Json) :
     | none => throw ⟨"unsupported_construct", "definition applied to an argument whose shape is undecided"⟩
   return elementwise
 
-/-- `tree` without `Rewrite.valueArgumentsField`. -/
-partial def unmarked : Json → Json
+/-- `tree` without the marks of the applied view. -/
+partial def unmarked (tree : Json) : Json :=
+  match Rewrite.appliedName tree with
   | .arr items => .arr (items.map unmarked)
-  | .obj fields => .obj ((fields.filter (·.1 != Rewrite.valueArgumentsField)).map fun (key, value) =>
+  | .obj fields => .obj ((fields.filter (·.1 != Rewrite.applicationField)).map fun (key, value) =>
       (key, unmarked value))
   | leaf => leaf
 
 /-- `unmarked`, for an expression whose elementwise
-applications have been lifted; one left is refused. -/
+applications have been lifted; one left is refused, unless its expansion is a
+bare name, which stands as an authored one does. -/
 partial def settle (system : System) (bound : List String) (tree : Json) :
     StateT Known (Except Failure) Json := do
-  match tree with
+  match Rewrite.appliedName tree with
   | .arr items => return .arr (← items.mapM (settle system bound))
   | .obj fields =>
     if ← isElementwise system bound tree then
       throw ⟨"unsupported_construct", "elementwise application of a definition inside an array node"⟩
     let inner := Esm.Rewrite.loopNames fields ++ bound
-    let fields ← (fields.filter (·.1 != Rewrite.valueArgumentsField)).mapM fun (key, value) =>
+    let fields ← (fields.filter (·.1 != Rewrite.applicationField)).mapM fun (key, value) =>
       return (key, ← settle system inner value)
     return .obj fields
   | leaf => return leaf

@@ -14,12 +14,15 @@ build's own private functions. Callers outside this repository use
 * [`Internal.build`](@ref) — flatten, then build; returns a [`Internal.Build`](@ref).
 * [`Internal.counting`](@ref) — the engagement counts of any call, for a build
   step run on its own.
+* [`Internal.lowering_summary`](@ref) — the compiled form of a Problem's
+  right-hand side as plain sorted data, for a reviewed snapshot.
 """
 module Internal
 
 import ..EarthSciAST
 using ..EarthSciAST: Model, EsmFile, FlattenedSystem, IndexSet, CompilerPlan,
-    CompilerReport, BuildProducts, Metadata, SCHEMA_VERSION
+    CompilerReport, BuildProducts, EsmProblem, Metadata, SCHEMA_VERSION,
+    compiler_report
 using OrderedCollections: OrderedDict
 
 """
@@ -218,5 +221,88 @@ own (`materialize_value_invention`, a setup-geometry sweep, an `observed_field`
 read), or a build that throws.
 """
 counting(f) = EarthSciAST._with_counts(f)
+
+"""
+    Internal.lowering_summary(prob::EsmProblem) -> Dict{String,Any}
+
+Which compiled form `prob` has, as plain data that is the same on every
+platform, thread count and Julia release: names, counts and closed vocabularies
+only. CONFORMANCE_SPEC §5.45.6 snapshots it per fixture under `native`. Reading
+it builds nothing.
+
+* `rules` — one line per rule of [`compiler_report`](@ref), sorted: its kind,
+  its name, the tier it landed on, and the `tier:reason` of each tier that
+  declined it on the way, in the order they declined. The free text of a decline
+  is left out. An observed read at output time has a row from its first read on
+  (by [`observed_field`](@ref) or an assertion), so a Problem has all of them once its run and
+  its assertions are over.
+* `counts` — the report's cascade counters (`compiler_report(prob).tally`).
+* `structure` — the right-hand side's structural counts (`BuildProducts.stats`).
+* `kernels` — how many access kernels have each shape: the cell set (a `box` of
+  some rank, or `listed cells`), how it reads (`state affine`, `const box`,
+  `forcing table`, …, with the number of descriptors), and any reduction it
+  runs.
+* `passes` — how often each optimization pass fired.
+* `parameters` — the parameter partition (`parameter_classes`), class to names.
+
+A count of zero is left out of every map.
+"""
+function lowering_summary(prob::EsmProblem)
+    report = compiler_report(prob)
+    products = prob.build.products
+    rules = sort!(String[_rule_line(r) for r in report.rules])
+    kernels = Dict{String, Int}()
+    for K in products.kernels
+        shape = _kernel_shape(K)
+        kernels[shape] = get(kernels, shape, 0) + 1
+    end
+    parameters = Dict{String, Vector{String}}()
+    for (name, class) in prob.param_classes
+        push!(get!(Vector{String}, parameters, String(class)), name)
+    end
+    foreach(sort!, values(parameters))
+    return Dict{String, Any}(
+        "rules" => rules,
+        "counts" => _nonzero(report.tally),
+        "structure" => _nonzero(pairs(products.stats)),
+        "kernels" => kernels,
+        "passes" => _nonzero(p.name => p.fired for p in report.passes),
+        "parameters" => parameters
+    )
+end
+
+_nonzero(counts) = Dict{String, Int}(String(k) => n for (k, n) in counts if n != 0)
+
+function _rule_line(r)
+    line = "$(r.kind) $(r.rule): $(r.tier)"
+    isempty(r.declines) && return line
+    return line * " (declined: " * join(("$(d.tier):$(d.reason)" for d in r.declines), ", ") * ")"
+end
+
+function _kernel_shape(K)
+    cells = EarthSciAST._is_outs(K.cells) ? "listed cells" : "box of rank $(length(K.cells.ranges))"
+    reads = Dict{String, Int}()
+    for a in K.acc
+        how = "$(EarthSciAST._ak_source(a.kind)) $(EarthSciAST._ak_addr(a.kind))"
+        reads[how] = get(reads, how, 0) + 1
+    end
+    parts = String["$how x$(reads[how])" for how in sort!(collect(keys(reads)))]
+    recipes = Iterators.flatten((K.cse.recipes, K.cse.inv_recipes))
+    seen = EarthSciAST._NodeMap{Nothing}()
+    kinds = Set{UInt8}()
+    foreach(nd -> _node_kinds!(kinds, seen, nd), Iterators.flatten(((K.spine,), recipes)))
+    EarthSciAST._NK_AREDUCE in kinds && push!(parts, "run-time reduction")
+    EarthSciAST._NK_CONTRACTION in kinds && push!(parts, "unrolled reduction")
+    return isempty(parts) ? cells : cells * ": " * join(parts, ", ")
+end
+
+# The node kinds of an operator DAG, each node visited once.
+function _node_kinds!(kinds::Set{UInt8}, seen, nd)
+    haskey(seen, nd) && return nothing
+    seen[nd] = nothing
+    push!(kinds, nd.kind)
+    foreach(c -> _node_kinds!(kinds, seen, c), nd.children)
+    return nothing
+end
 
 end # module Internal

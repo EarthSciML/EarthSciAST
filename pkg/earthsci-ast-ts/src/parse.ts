@@ -29,6 +29,7 @@ import {
   needsEmitVersionFloor,
   receivedTransformRefs,
   rejectExpressionTemplatesPreV04,
+  rememberTransformSources,
 } from './lower-expression-templates.js'
 import {
   applyScopeInjections,
@@ -735,6 +736,7 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
   // codegen runner sees only `const` — `evaluateExpression()` rejects
   // any leftover `enum` op as an unlowered file.
   const loweredData = lowerEnums(typedData)
+  rememberTransformSources(loweredData.coupling, (loweredTemplates as EsmFile).coupling)
 
   // Attach the captured Option-B registries (NON-SCHEMA, loader-populated —
   // see `EsmFile.componentTemplates` in `types.ts`). Omitted entirely when the

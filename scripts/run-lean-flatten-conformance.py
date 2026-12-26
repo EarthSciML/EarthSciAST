@@ -911,10 +911,6 @@ def check_shared_case(adapter, expected):
     assert len(flat["equations"]) == expected["equation_count"], "equation_count"
     for got, want in zip(flat["equations"], normalize(expected["equations"]), strict=True):
         got = normalize(got)
-        # An equation a coupling entry writes for a subsystem's variable: the bindings
-        # file it under the top-level component, Lean under the variable's own.
-        if all("coupling" in origin for term in got["contributions"] for origin in term["origins"]):
-            got["source_system"] = got["source_system"].split(".")[0]
         for key in ("lhs", "rhs", "source_system"):
             assert got[key] == want[key], (
                 f"{want['lhs']} {key}: expected {want[key]}, got {got[key]}"
@@ -1137,43 +1133,6 @@ def check_expanded_transform_provenance(adapter):
     assert target["contributions"] == [{"expr": "Src.F", "origins": [{"coupling": 0}]}]
 
 
-def check_nested_transform_order(adapter):
-    document = {
-        "esm": "2.6.0",
-        "metadata": {"name": "NestedTransformOrder"},
-        "models": {
-            "Parent": {
-                "subsystems": {
-                    "Child": {
-                        "variables": {"q": {"type": "unknown"}, "gain": {"type": "parameter"}},
-                        "equations": [{"lhs": "q", "rhs": "gain"}],
-                    },
-                    "LaterSibling": {
-                        "variables": {"q": {"type": "unknown"}},
-                        "equations": [{"lhs": "q", "rhs": 0}],
-                    },
-                },
-            },
-            "Source": {"variables": {"x": {"type": "parameter", "default": 1}}},
-        },
-        "coupling": [
-            {
-                "type": "variable_map",
-                "from": "Source.x",
-                "to": "Parent.Child.gain",
-                "transform": {"op": "+", "args": ["Source.x", 1]},
-            }
-        ],
-    }
-    with tempfile.TemporaryDirectory() as directory:
-        flat = flatten(adapter, write_document(Path(directory) / "nested.esm", document))
-    assert [eq["lhs"] for eq in flat["equations"]] == [
-        "Parent.Child.q",
-        "Parent.Child.gain",
-        "Parent.LaterSibling.q",
-    ]
-
-
 def check_last_cell_transform_order(adapter):
     cells = {
         f"Cell{i:04}": {
@@ -1243,7 +1202,6 @@ def main():
     check_translate_endpoints(args.adapter)
     check_dotted_key_before_coupling(args.adapter)
     check_indexed_connectors(args.adapter)
-    check_nested_transform_order(args.adapter)
     check_last_cell_transform_order(args.adapter)
     check_operator_compose(args.adapter)
     check_initialization_coordinates(args.adapter)
