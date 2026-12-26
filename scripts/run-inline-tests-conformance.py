@@ -1688,7 +1688,6 @@ def mint_golden(
     that, the reference's included, so a golden minted without it would be
     refused the first time it was compared."""
     fid = fx["id"]
-    cases = declared_cases(fx)
     documented = {_key(a): a for a in authored}
     if not isinstance(entry, dict) or not isinstance(entry.get("assertions"), list):
         return None, [f"{fid}: the reference produced no assertions: {entry!r}"]
@@ -1699,7 +1698,11 @@ def mint_golden(
             problems.append(f"{fid}: malformed assertion entry {e!r}")
             continue
         where = f"{fid} {e['test_id']}#{e['assertion_idx']} ({e.get('variable')})"
-        case = cases.pop(_key(e), None)
+        want = documented.pop(_key(e), None)
+        if want is None:
+            problems.append(f"{where}: unknown or duplicate reference assertion")
+            continue
+        case = want["declared"]
         if e.get("passed") is not (True if case is None else case["passed"]):
             problems.append(
                 f"{where}: the reference did not "
@@ -1716,10 +1719,7 @@ def mint_golden(
         if fault is not None:
             problems.append(f"{where}: `actual` is {e.get('actual')!r}, {fault}")
             continue
-        want = documented.get(_key(e))
-        if want is not None and (
-            within(actual, want["expected"], want["rtol"], want["atol"]) is not e["passed"]
-        ):
+        if within(actual, want["expected"], want["rtol"], want["atol"]) is not e["passed"]:
             problems.append(
                 f"{where}: the reference reported passed={e['passed']} for actual "
                 f"{e.get('actual')!r} vs the document's expected {want['expected']!r} "
@@ -1735,7 +1735,9 @@ def mint_golden(
                 "actual": json_number(actual),
             }
         )
-    problems.extend(f"{fid} {t}#{i}: declared in `cases`, not reported" for t, i in sorted(cases))
+    problems.extend(
+        f"{fid} {t}#{i}: authored assertion not reported" for t, i in sorted(documented)
+    )
     if problems:
         return None, problems
     return {

@@ -26,8 +26,8 @@ class DeclaredCases(unittest.TestCase):
         self.fx["cases"] = [self.case]
         self.assertion = {"variable": self.case["variable"], "expected": 1.0}
 
-    def write_fixture(self):
-        test = {"id": self.case["test_id"], "assertions": [self.assertion]}
+    def write_fixture(self, *extra):
+        test = {"id": self.case["test_id"], "assertions": [self.assertion, *extra]}
         doc = {"models": {self.fx["model"]: {"tests": [test]}}}
         self.path.with_name("case.esm").write_text(json.dumps(doc))
         self.path.write_text(json.dumps(self.manifest))
@@ -65,6 +65,28 @@ class DeclaredCases(unittest.TestCase):
             rc = runner.main(args + ["--bindings", "julia", "--compiler", "interpreter"])
         self.assertEqual(rc, 0)
         self.assertTrue(golden.exists())
+
+    def test_write_requires_each_authored_assertion_once(self):
+        self.write_fixture({"variable": "ordinary", "expected": 2.0})
+        authored = runner.authored_assertions(self.path, self.fx)
+        declared, ordinary = runner._oracle_entry(authored)["assertions"]
+        golden = runner.golden_path(self.path, self.fx)
+        golden.parent.mkdir(parents=True, exist_ok=True)
+        golden.write_text("original")
+        args = ["--write-golden", "--manifest", str(self.path),
+                "--bindings", "julia", "--compiler", "interpreter"]
+        for label, rows in (
+            ("missing", [declared]),
+            ("extra", [declared, ordinary, dict(ordinary, assertion_idx=99)]),
+            ("duplicate", [declared, ordinary, ordinary]),
+        ):
+            with self.subTest(label=label), patch.object(runner, "InlineTestsHarness") as harness:
+                harness.return_value.run.return_value = {
+                    "adapter_status": "ok",
+                    "fixtures": {self.fx["id"]: {"assertions": rows}},
+                }
+                self.assertEqual(runner.main(args), 1)
+                self.assertEqual(golden.read_text(), "original")
 
     def test_write_rejects_wrong_variable_before_adapter(self):
         self.case["variable"] = "missing"
