@@ -887,12 +887,11 @@ function _assertion_observed(
     )
     backend = prob === nothing ? nothing : _compiler_backend(prob.f!)
     if backend === nothing
-        read() = _observed_field(
+        return _observed_field(
             insp, file, owner, loc;
-            ctx, u = state, t, var_map, data_problem = prob, current_forcing
+            ctx, u = state, t, var_map, data_problem = prob, current_forcing,
+            output_name = prob === nothing ? nothing : "$owner.$loc"
         )
-        return prob === nothing ? read() :
-            _filing_output_read(read, prob.build, "$owner.$loc")
     end
     # Any variable the compiled system does not integrate is one of its
     # observeds (its compilation may eliminate a state the document declares).

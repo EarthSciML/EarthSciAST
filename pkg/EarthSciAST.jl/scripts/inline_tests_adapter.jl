@@ -47,7 +47,7 @@
 # whole-model problem per test through `esm_problem`, and hands each one here
 # before it integrates it. The adapter evaluates that problem's right-hand side
 # at the run's initial state and reports the values, and under `native` the bytes
-# a repeated call allocates. Once the fixture's run is over it adds the compiled
+# a repeated call allocates. After each test it adds the compiled
 # form of each `native` problem (`Internal.lowering_summary`), which by then
 # includes how every asserted observed was compiled. It grades nothing: a problem it could not
 # evaluate is reported with its error, and the runner decides.
@@ -216,7 +216,13 @@ function run_fixture(manifest, fx, manifest_path, compiler)
     file = load_path(path)
     integ = manifest.integrators.julia
     builds = Dict{String, Any}[]
-    problems = EsmProblem[]
+    pending = Ref{Union{Nothing, EsmProblem}}(nothing)
+    function finish_build!()
+        prob = pending[]
+        prob === nothing && return
+        last(builds)["lowering"] = EarthSciAST.Internal.lowering_summary(prob)
+        pending[] = nothing
+    end
     results = run_inline_tests(
         file;
         model_name = String(fx.model),
@@ -226,8 +232,12 @@ function run_fixture(manifest, fx, manifest_path, compiler)
         base_dir = dirname(path),
         compiler = Symbol(compiler),
         on_problem = (test, prob) -> begin
-            push!(builds, build_properties(test, prob, compiler))
-            push!(problems, prob)
+            finish_build!()
+            row = build_properties(test, prob, compiler)
+            push!(builds, row)
+            if compiler == "native" && !haskey(row, "error")
+                pending[] = prob
+            end
         end
     )
     isempty(results) && error(
@@ -235,12 +245,7 @@ function run_fixture(manifest, fx, manifest_path, compiler)
             String(fx.model)
     )
 
-    if compiler == "native"
-        for (row, prob) in zip(builds, problems)
-            haskey(row, "error") ||
-                (row["lowering"] = EarthSciAST.Internal.lowering_summary(prob))
-        end
-    end
+    finish_build!()
 
     entries = [
         Dict{String, Any}(

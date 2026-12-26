@@ -2028,15 +2028,16 @@ def write_lowering_mode(args: Any) -> int | None:
         _eprint(f"error: refusing to write the snapshot; {len(problems)} problem(s) above")
         return 1
     path = lowering_path(args.manifest, binding)
-    if not new and not old:
-        print(f"{path}: no fixture of this tier has a {binding} build to describe")
-        return 0
     changed = 0
     for fid in sorted(old.keys() | new.keys()):
         if diff := lowering_diff(old.get(fid), new.get(fid)):
             changed += 1
             print(f"{manifest['category']}/{fid}:")
             print("\n".join(f"  {line}" for line in diff))
+    if not new:
+        path.unlink(missing_ok=True)
+        print(f"{path}: no fixture of this tier has a {binding} build to describe")
+        return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     snapshot = {"binding": binding, "compiler": LOWERING_COMPILER, "fixtures": new}
     path.write_text(_lowering_text(snapshot) + "\n")
@@ -2239,6 +2240,13 @@ def self_test(manifest_path: Path) -> int:
         except ManifestError as e:
             check(False, f"lowering/{binding}/shape", str(e))
             continue
+        if not want:
+            check(
+                not lowering_path(manifest_path, binding).exists(),
+                f"lowering/{binding}/absent",
+                f"unexpected snapshot; run `{LOWERING_COMMAND.format(binding=binding)}`",
+            )
+            continue
         check(
             held == want,
             f"lowering/{binding}/covers-the-manifest",
@@ -2347,6 +2355,32 @@ def self_test(manifest_path: Path) -> int:
         "control/refusal-code-drift-rejected",
         "a refusal whose code moved away from the ledger was accepted",
     )
+
+    # The last covered fixture now refuses native compilation.
+    import argparse
+
+    with tempfile.TemporaryDirectory() as directory:
+        mp = Path(directory) / "manifest.json"
+        named.pop("property_exclusions", None)
+        named["named_exclusions"][0]["code"] = "unsupported_construct"
+        refusal = {**refusal, "code": "unsupported_construct"}
+        mp.write_text(json.dumps({**manifest, "bindings_required": ["julia"], "fixtures": [named]}))
+        snapshot = lowering_path(mp, "julia")
+        snapshot.parent.mkdir()
+        header = {"binding": "julia", "compiler": "native"}
+        snapshot.write_text(json.dumps({**header, "fixtures": {fx["id"]: []}}))
+        output = Path(directory) / "output.json"
+        output.write_text(json.dumps({**header, "fixtures": {fx["id"]: refusal}}))
+        rc = write_lowering_mode(
+            argparse.Namespace(
+                write_lowering=True,
+                manifest=mp,
+                bindings="julia",
+                compiler="native",
+                adapter_output=output,
+            )
+        )
+        check(rc == 0 and not snapshot.exists(), "control/remove-last-lowering-snapshot")
 
     _authored_verdict_controls(check, manifest, manifest_path, fx, authored, good, rtol, atol)
     _golden_controls(check, fx, authored, golden, good, rtol, atol)

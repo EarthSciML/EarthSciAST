@@ -723,7 +723,7 @@ function _observed_field(
         t::Union{Nothing, Real} = nothing,
         var_map::Union{Nothing, AbstractDict} = nothing,
         p = nothing, with_extents::Bool = false, data_problem = nothing,
-        current_forcing::Bool = false
+        current_forcing::Bool = false, output_name = nothing
     )
     # `models === nothing` for a document of reaction systems only, whose
     # components declare species rather than variables: no observed here.
@@ -752,13 +752,16 @@ function _observed_field(
     r = _ObservedRead(
         insp, file, model, mname, variable, shape, exts, ctx, u, t, var_map, p, forcing_arrays
     )
-    return _with_build_calls(insp) do
+    read() = _with_build_calls(insp) do
         for route in _OBSERVED_ROUTES
             got = route(r)
             got === nothing || return with_extents ? (first(got), exts) : got
         end
         nothing
     end
+    # Only observed routes file assertion reads. Data parameters returned above.
+    return output_name === nothing ? read() :
+        _filing_output_read(read, data_problem.build, output_name)
 end
 
 # The index sets of variable `variable` (declared as `v`) of the component
