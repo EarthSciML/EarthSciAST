@@ -113,10 +113,13 @@ class DeclaredCases(unittest.TestCase):
             snapshot = runner.lowering_path(self.path, binding)
             snapshot.parent.mkdir(exist_ok=True)
             header = {"binding": binding, "compiler": runner.LOWERING_COMPILER}
-            snapshot.write_text(json.dumps({**header, "fixtures": {self.fx["id"]: []}}))
+            entry = [{"tests": [self.case["test_id"]], "lowering": {"rules": []}}]
+            snapshot.write_text(json.dumps({**header, "fixtures": {self.fx["id"]: entry}}))
         self.assertEqual(runner.self_test(self.path), 0)
-        snapshot.unlink()
+        snapshot.write_text(json.dumps({**header, "fixtures": {self.fx["id"]: []}}))
         self.assertEqual(runner.self_test(self.path), 1)
+        snapshot.unlink()
+        self.assertEqual(runner.self_test(self.path), 0)
 
     def test_document_requires_finite_numbers(self):
         for field in ("expected", "rel", "abs"):

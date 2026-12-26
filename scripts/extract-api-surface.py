@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Mechanically extract the declared public surface of every EarthSciAST binding.
 
-This is the provenance of `api-surface.json`: the manifest is DERIVED from what
-the bindings export today, never hand-transcribed. Run it two ways:
-
     python3 scripts/extract-api-surface.py            # print the raw surfaces
-    python3 scripts/extract-api-surface.py --check    # diff them against api-surface.json
 
-The per-binding surface tests (`*api_surface*` under each `pkg/`) assert the
-same equality in each language's own test runner; this script is the
-cross-cutting view and the regeneration aid for `scripts/gen-api-surface.py`.
+`scripts/gen-api-surface.py` builds the cross-binding manifest from this, and
+`scripts/check-api-surface.py` compares a branch's surface with its base's. It
+reads source text only, so it needs no binding installed (Go's walk needs the
+`go` command).
 
 Extraction points, one per binding, each the binding's single declaration of
 "this is public":
@@ -24,16 +21,19 @@ Extraction points, one per binding, each the binding's single declaration of
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter
 import json
 import os
 import re
 import subprocess
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 BINDINGS = ("julia", "typescript", "python", "rust", "go")
+
+# Every binding exports well over this many names.
+MIN_NAMES = 100
 
 
 def _strip_line_comments(text: str, marker: str) -> str:
@@ -49,8 +49,8 @@ def _strip_line_comments(text: str, marker: str) -> str:
 # --------------------------------------------------------------------------
 # Julia — the `export` block
 # --------------------------------------------------------------------------
-def extract_julia() -> list[str]:
-    src = open(os.path.join(ROOT, "pkg/EarthSciAST.jl/src/EarthSciAST.jl")).read()
+def extract_julia(root: str = ROOT) -> list[str]:
+    src = open(os.path.join(root, "pkg/EarthSciAST.jl/src/EarthSciAST.jl")).read()
     m = re.search(r"^export\b", src, re.M)
     if not m:
         raise SystemExit("EarthSciAST.jl: no `export` block found")
@@ -97,54 +97,31 @@ def _extract_ts_index(path: str) -> dict:
     return {"values": sorted(values), "types": sorted(types), "star_reexports": sorted(stars)}
 
 
-def extract_typescript() -> dict:
-    return _extract_ts_index(os.path.join(ROOT, "pkg/earthsci-ast-ts/src/index.ts"))
+def extract_typescript(root: str = ROOT) -> dict:
+    return _extract_ts_index(os.path.join(root, "pkg/earthsci-ast-ts/src/index.ts"))
 
 
 # --------------------------------------------------------------------------
 # Python — __all__
 # --------------------------------------------------------------------------
-_PY_INTROSPECT = r"""
-import inspect, json, sys
-sys.path.insert(0, __SRC__)
-import earthsci_ast as m
-
-def kind(name):
-    obj = getattr(m, name, None)
-    if inspect.isclass(obj):
-        return "error" if issubclass(obj, BaseException) else "type"
-    if obj is not None and (inspect.isfunction(obj) or inspect.isbuiltin(obj)
-                            or inspect.ismethod(obj)):
-        return "function"
-    if isinstance(obj, (str, int, float, bool, tuple, frozenset)) and name.isupper():
-        return "constant"
-    return None   # let the caller fall back to the spelling heuristic
-
-names = sorted(set(m.__all__))
-print(json.dumps({"names": names, "kinds": {n: kind(n) for n in names}}))
-"""
-
-
-def extract_python() -> dict:
-    pkg_src = os.path.join(ROOT, "pkg/earthsci-ast-py/src")
-    code = _PY_INTROSPECT.replace("__SRC__", repr(pkg_src))
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    if proc.returncode == 0:
-        out = json.loads(proc.stdout)
-        out["kinds"] = {k: v for k, v in out["kinds"].items() if v}
-        return out
-    # Fall back to a static parse when the package cannot be imported (no deps
-    # installed): the conditional `__all__.extend([...])` tiers are literal lists.
-    sys.stderr.write(
-        "earthsci_ast import failed; static __all__ parse "
-        "(kinds fall back to the spelling heuristic)\n"
-    )
-    src = open(os.path.join(pkg_src, "earthsci_ast/__init__.py")).read()
+def extract_python(root: str = ROOT) -> list[str]:
+    # The conditional `__all__.extend([...])` tiers are literal lists too.
+    src = open(os.path.join(root, "pkg/earthsci-ast-py/src/earthsci_ast/__init__.py")).read()
     names: set[str] = set()
-    for m in re.finditer(r"__all__(?:\s*=\s*|\.extend\()\s*\[(.*?)\]", src, re.S):
-        names.update(re.findall(r'"([^"]+)"', m.group(1)))
-        names.update(re.findall(r"'([^']+)'", m.group(1)))
-    return {"names": sorted(names), "kinds": {}}
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+        ):
+            names.update(ast.literal_eval(node.value))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "extend"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "__all__"
+        ):
+            names.update(ast.literal_eval(node.args[0]))
+    return sorted(names)
 
 
 # --------------------------------------------------------------------------
@@ -153,8 +130,8 @@ def extract_python() -> dict:
 # the crate root is the only place `earthsci_ast::<name>` can come from, so
 # parsing its `pub use` / `pub const` / `pub mod` is exact for the root path.
 # --------------------------------------------------------------------------
-def extract_rust() -> dict:
-    src = open(os.path.join(ROOT, "pkg/earthsci-ast-rs/src/lib.rs")).read()
+def extract_rust(root: str = ROOT) -> dict:
+    src = open(os.path.join(root, "pkg/earthsci-ast-rs/src/lib.rs")).read()
     src = re.sub(r"//[!/].*", "", src)
     src = _strip_line_comments(src, "//")
     reexports: dict[str, str] = {}
@@ -257,10 +234,10 @@ func main() {
 """
 
 
-def extract_go() -> list[dict]:
+def extract_go(root: str = ROOT) -> list[dict]:
     import tempfile
 
-    pkg = os.path.join(ROOT, "pkg/earthsci-ast-go/pkg/esm")
+    pkg = os.path.join(root, "pkg/earthsci-ast-go/pkg/esm")
     with tempfile.TemporaryDirectory() as tmp:
         open(os.path.join(tmp, "main.go"), "w").write(_GO_WALKER)
         open(os.path.join(tmp, "go.mod"), "w").write("module apiwalk\n\ngo 1.22\n")
@@ -270,29 +247,21 @@ def extract_go() -> list[dict]:
     return json.loads(proc.stdout)
 
 
-def extract_all() -> dict:
-    return {
-        "julia": extract_julia(),
-        "typescript": extract_typescript(),
-        "python": extract_python(),
-        "rust": extract_rust(),
-        "go": extract_go(),
+def extract_all(root: str = ROOT) -> dict:
+    surfaces = {
+        "julia": extract_julia(root),
+        "typescript": extract_typescript(root),
+        "python": extract_python(root),
+        "rust": extract_rust(root),
+        "go": extract_go(root),
     }
-
-
-# --------------------------------------------------------------------------
-# --check: compare the live surfaces against the manifest
-# --------------------------------------------------------------------------
-def manifest_names(manifest: dict) -> dict[str, set[str]]:
-    out: dict[str, set[str]] = {b: set() for b in BINDINGS}
-    for sym in manifest["symbols"]:
-        for binding, spelling in sym["bindings"].items():
-            # A binding entry is a string, or a list when it exports aliases.
-            if isinstance(spelling, str):
-                out[binding].add(spelling)
-            else:
-                out[binding].update(spelling)
-    return out
+    # An extractor that stops matching would make every later comparison pass.
+    for binding, names in live_names(surfaces).items():
+        if len(names) < MIN_NAMES:
+            raise SystemExit(
+                f"[{binding}] only {len(names)} exports found; is its extractor broken?"
+            )
+    return surfaces
 
 
 def manifest_counts(symbols: list[dict]) -> dict:
@@ -308,24 +277,13 @@ def manifest_counts(symbols: list[dict]) -> dict:
     }
 
 
-def check_manifest_counts(manifest: dict) -> bool:
-    expected = manifest_counts(manifest["symbols"])
-    actual = {key: manifest.get("counts", {}).get(key) for key in expected}
-    if actual != expected:
-        print(f"[api-surface.json] counts are stale: {actual} != {expected}")
-        print("Regenerate with `python3 scripts/gen-api-surface.py`")
-        return False
-    print("[api-surface.json] ok (counts match symbols)")
-    return True
-
-
 def live_names(surfaces: dict) -> dict[str, set[str]]:
     ts = surfaces["typescript"]
     rs = surfaces["rust"]
     return {
         "julia": set(surfaces["julia"]),
         "typescript": set(ts["values"]) | set(ts["types"]),
-        "python": set(surfaces["python"]["names"]),
+        "python": set(surfaces["python"]),
         "rust": set(rs["reexports"]) | set(rs["consts"]),
         "go": {s["name"] for s in surfaces["go"]},
     }
@@ -333,82 +291,13 @@ def live_names(surfaces: dict) -> dict[str, set[str]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    checks = ap.add_mutually_exclusive_group()
-    checks.add_argument(
-        "--check", action="store_true", help="diff live surfaces against api-surface.json"
-    )
-    checks.add_argument(
-        "--check-counts", action="store_true", help="verify the manifest counts without bindings"
-    )
-    ap.add_argument("--binding", choices=BINDINGS, help="restrict --check / output to one binding")
+    ap.add_argument("--binding", choices=BINDINGS, help="print one binding only")
     args = ap.parse_args()
-
-    if args.check_counts:
-        with open(os.path.join(ROOT, "api-surface.json")) as manifest_file:
-            return 0 if check_manifest_counts(json.load(manifest_file)) else 1
-
     surfaces = extract_all()
-    if not args.check:
-        if args.binding:
-            print(json.dumps(surfaces[args.binding], indent=1, sort_keys=True))
-        else:
-            print(json.dumps(surfaces, indent=1, sort_keys=True))
-        return 0
-
-    manifest = json.load(open(os.path.join(ROOT, "api-surface.json")))
-    declared = manifest_names(manifest)
-    live = live_names(surfaces)
-    failed = not check_manifest_counts(manifest)
-    for binding in BINDINGS:
-        if args.binding and binding != args.binding:
-            continue
-        missing = sorted(declared[binding] - live[binding])  # manifest says yes, code says no
-        extra = sorted(live[binding] - declared[binding])  # code says yes, manifest says no
-        if missing or extra:
-            failed = True
-            print(f"[{binding}] MISMATCH")
-            for n in missing:
-                print(f"  - in manifest, not exported: {n}")
-            for n in extra:
-                print(f"  + exported, not in manifest: {n}")
-        else:
-            print(f"[{binding}] ok ({len(live[binding])} symbols)")
-
-    # Structural extras the manifest pins beyond the flat name list.
-    ts_stars = manifest["binding_profiles"]["typescript"]["star_reexports"]
-    if sorted(ts_stars) != surfaces["typescript"]["star_reexports"]:
-        failed = True
-        print(
-            f"[typescript] star re-export list changed: "
-            f"{surfaces['typescript']['star_reexports']} != {sorted(ts_stars)}"
-        )
-    rs_mods = manifest["binding_profiles"]["rust"]["public_modules"]
-    if sorted(rs_mods) != surfaces["rust"]["modules"]:
-        failed = True
-        print(
-            f"[rust] pub mod list changed:\n"
-            f"  + {sorted(set(surfaces['rust']['modules']) - set(rs_mods))}\n"
-            f"  - {sorted(set(rs_mods) - set(surfaces['rust']['modules']))}"
-        )
-
-    # API_SPEC.md §6 is generated from the manifest; a stale block is a doc bug.
-    if not args.binding:
-        import importlib.util
-
-        gen_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen-api-surface.py")
-        gspec = importlib.util.spec_from_file_location("gen_api_surface", gen_path)
-        gen = importlib.util.module_from_spec(gspec)
-        gspec.loader.exec_module(gen)
-        spec_md = open(os.path.join(ROOT, "API_SPEC.md")).read()
-        if gen.render_spec_section(manifest) not in spec_md:
-            failed = True
-            print(
-                "[API_SPEC.md] \u00a76's generated block is stale; "
-                "run `python3 scripts/gen-api-surface.py`"
-            )
-        else:
-            print("[API_SPEC.md] ok (\u00a76 matches the manifest)")
-    return 1 if failed else 0
+    print(
+        json.dumps(surfaces[args.binding] if args.binding else surfaces, indent=1, sort_keys=True)
+    )
+    return 0
 
 
 if __name__ == "__main__":
