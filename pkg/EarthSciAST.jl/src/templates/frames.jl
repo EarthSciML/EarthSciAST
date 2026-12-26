@@ -1735,6 +1735,8 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
         # The body is evaluated once per term; a range may be empty.
         return _tpl_call_walk!(tt, e.expr_body, true, info)
     end
+    # An array literal is only scalar when read through the index branch above.
+    e.op == "const" && e.value isa AbstractVector && return false
     (e.op in _TPL_CALL_OPS && _tpl_structless(e)) || return false
     isempty(_bound_symbols(e)) || return false
     for (j, a) in enumerate(e.args)

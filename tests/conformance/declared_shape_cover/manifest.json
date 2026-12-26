@@ -1786,7 +1786,10 @@
       ],
       "note": "A definition with operands placed by position: an operand that a definition computes repeats as one written in place does (esm-spec §4.3.4 rule 2).",
       "required": {
-        "julia": [],
+        "julia": [
+          "interpreter",
+          "native"
+        ],
         "python": [
           "interpreter",
           "native"
@@ -1796,18 +1799,8 @@
           "native"
         ]
       },
-      "named_exclusions": [
-        {
-          "binding": "julia",
-          "compilers": [
-            "interpreter",
-            "native"
-          ],
-          "code": "E_TREEWALK_UNSUPPORTED_SHAPE",
-          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
-        }
-      ],
-      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+      "named_exclusions": [],
+      "authored_oracle": "The inline assertions give the expected value of each cell, computed by hand using §4.3.4 rule 2."
     },
     {
       "id": "definition_operand_chosen",
@@ -1821,7 +1814,10 @@
       ],
       "note": "A definition with operands placed by position: an operand that an `ifelse` chooses, in place or in a definition, repeats as it does alone (esm-spec §4.3.4 rule 2).",
       "required": {
-        "julia": [],
+        "julia": [
+          "interpreter",
+          "native"
+        ],
         "python": [
           "interpreter",
           "native"
@@ -1831,18 +1827,8 @@
           "native"
         ]
       },
-      "named_exclusions": [
-        {
-          "binding": "julia",
-          "compilers": [
-            "interpreter",
-            "native"
-          ],
-          "code": "unevaluable_operator",
-          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
-        }
-      ],
-      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+      "named_exclusions": [],
+      "authored_oracle": "The inline assertions give the expected value of each cell, computed by hand using §4.3.4 rule 2."
     },
     {
       "id": "tendency_operand_fewer_axes",
