@@ -106,12 +106,12 @@ jobs:
   # The shared lint and format gates run in lint.yml, through the workflow in
   # EarthSciML/.github, which pins the tool versions. What stays here are the
   # repository-specific consistency checks that used to ride along in that
-  # lint job; both are plain Python or shell.
+  # lint job, and the tests of the scripts CI itself runs.
   repo-checks:
     needs: approve
     name: Repository consistency checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -147,6 +147,25 @@ jobs:
         run: |
           python3 -m pip install --quiet mpmath
           python3 scripts/gen-geometry-template-pairs.py --check
+
+      # Every scripts/test_*.py: the workflows' own shape, the cache keys they
+      # compute, and the modes of the conformance harness, on stand-in outputs.
+      # They run no binding, but need git, jq and Cargo, which the runner has.
+      # All of them run, so one failure does not hide another.
+      - name: Test the CI scripts and workflows
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet pyyaml
+          failed=()
+          for test in scripts/test_*.py; do
+            echo "::group::$test"
+            python3 "$test" || failed+=("$test")
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::Failed: ${failed[*]}"
+            exit 1
+          fi
 
   # Run each language's individual tests first.
   # Matrices absorbed from the per-language CI workflows (gt-9ju):
