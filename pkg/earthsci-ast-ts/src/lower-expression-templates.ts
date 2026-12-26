@@ -820,7 +820,7 @@ function expandedLiterals(
     }
   }
   for (const k of Object.keys(node)) {
-    if (node.op === undefined || isOperandField(node, k)) visit(node[k], out[k], [k])
+    if (typeof node.op !== 'string' || isOperandField(node, k)) visit(node[k], out[k], [k])
   }
   return found
 }
@@ -883,6 +883,12 @@ function expandAllNode(
         const rv = expandAllNode(node[k], templates, scope, shapeEnv, memo)
         if (rv !== node[k]) changed = true
         out[k] = rv
+      }
+      if (node.op === 'reshape' && Array.isArray(out.shape) && out.shape.some(isObject)) {
+        throw new EsmMachineryError(
+          ERROR_CODES.OPERATOR_BINDINGS_MISMATCH,
+          `${scope}: reshape dimensions must be integers or strings`,
+        )
       }
       res = changed ? carryTemplateOrigin(node, out) : node
       if (changed && shapeEnv !== undefined) {

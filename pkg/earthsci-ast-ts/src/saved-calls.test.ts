@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { addCoupling } from './edit.js'
-import { loadDocument } from './parse.js'
+import { loadDocument, validateSchema } from './parse.js'
 import { toJson } from './serialize.js'
 import type { CouplingVariableMap, EsmFile, Equation, ExpressionNode, Model } from './types.js'
 
@@ -24,11 +24,15 @@ const operators = {
     params: ['a'],
     body: {
       op: '*',
-      args: [
-        2,
-        { op: 'faq', args: [], output_idx: [], ranges: { i: [1, 'a'] }, expr: 'i' },
-        { op: 'reshape', args: ['k'], shape: ['a'] },
-      ],
+      args: [2, { op: 'faq', args: [], output_idx: [], ranges: { i: [1, 'a'] }, expr: 'i' }],
+    },
+  },
+  reshaped: {
+    defines: 'reshaped',
+    params: ['a'],
+    body: {
+      op: '*',
+      args: [2, { op: 'reshape', args: ['k'], shape: ['a'] }],
     },
   },
   twice: { defines: 'twice', params: ['a'], body: { op: '+', args: ['a', 'a'] } },
@@ -116,16 +120,36 @@ describe('saving an edited document', () => {
     })
   })
 
+  it('restores calls in subsystems alongside a child named op', () => {
+    const child = {
+      variables: { y: { type: 'unknown' } },
+      equations: [{ lhs: 'y', rhs: call('half', 2) }],
+    }
+    const file = loadDocument({
+      esm: '2.7.0',
+      metadata: { name: 'mounted' },
+      models: {
+        M: { variables: {}, equations: [], operators, subsystems: { op: child, Sink: child } },
+      },
+    })
+    const children = JSON.parse(toJson(file)).models.M.subsystems
+    for (const name of ['op', 'Sink']) expect(children[name].equations).toEqual(child.equations)
+  })
+
   it.each([
-    [call('ident', 3), 3],
-    [call('twice', 3), sum(3, 3)],
-  ])('writes no call where the format takes none', (size, expanded) => {
-    const file = documentWith(call('sized', size))
+    { name: 'sized', size: call('ident', 3), fields: { ranges: { i: [1, 3] } } },
+    { name: 'sized', size: call('twice', 3), fields: { ranges: { i: [1, sum(3, 3)] } } },
+    { name: 'reshaped', size: call('ident', 3), fields: { shape: [3] } },
+  ] as const)('writes no call in structural fields of $name', ({ name, size, fields }) => {
+    const file = documentWith(call(name, size))
     ;(equation(file).rhs as ExpressionNode).args![0] = 4
-    const [, faq, reshape] = operators.sized.body.args as ExpressionNode[]
-    expect(saved(file).rhs).toEqual(
-      product(4, { ...faq, ranges: { i: [1, expanded] } }, { ...reshape, shape: [expanded] }),
-    )
+    const operand = operators[name].body.args[1] as ExpressionNode
+    expect(saved(file).rhs).toEqual(product(4, { ...operand, ...fields }))
+    expect(validateSchema(JSON.parse(toJson(file)))).toEqual([])
+  })
+
+  it('rejects an expression substituted for a reshape dimension', () => {
+    expect(() => documentWith(call('reshaped', call('twice', 3)))).toThrow(/reshape dimensions/)
   })
 
   it('saves deeply shared calls without walking their expansion', () => {

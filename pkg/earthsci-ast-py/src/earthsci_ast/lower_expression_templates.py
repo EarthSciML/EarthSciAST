@@ -1249,7 +1249,7 @@ def _expand(
         one, that expanded to a literal, by its position."""
         found = {}
         for k, v in holder.items():
-            if "op" in holder and k not in _EXPR_SLOTS:
+            if isinstance(holder.get("op"), str) and k not in _EXPR_SLOTS:
                 continue
             if id(v) in literals:
                 found[pointer_token(k)] = literals[id(v)][1]
@@ -1323,7 +1323,17 @@ def _expand(
         for k, v in node.items():
             # A mark holds references as they were written.
             rv = v if k.startswith("__esm_") else recurse(v)
-            if mark and "op" in node and k in _STRUCTURAL_SLOTS:
+            if (
+                k == "shape"
+                and node.get("op") == "reshape"
+                and _is_array(rv)
+                and any(map(_is_object, rv))
+            ):
+                raise ExpressionTemplateError(
+                    OPERATOR_BINDINGS_MISMATCH,
+                    f"{scope}: reshape dimensions must be integers or strings",
+                )
+            if mark and isinstance(node.get("op"), str) and k in _STRUCTURAL_SLOTS:
                 # A range bound, a `reshape` extent: written as it stands.
                 rv = _unmarked(rv)
             if rv is not v:

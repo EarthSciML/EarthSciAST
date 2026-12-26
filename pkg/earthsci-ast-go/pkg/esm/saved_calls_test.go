@@ -16,13 +16,14 @@ const savedCallsOperators = `{
 	"ident": {"defines": "ident", "params": ["a"], "body": "a"},
 	"twice": {"defines": "twice", "params": ["a"], "body": {"op": "+", "args": ["a", "a"]}},
 	"transposed": {"defines": "transposed", "params": ["a"], "body": {"op": "transpose", "args": ["a"], "perm": [1, 0]}},
-	"sized": {"defines": "sized", "params": ["a"], "body": {"op": "*", "args": [2, ` + sizedCallsBounds + `]}}
+	"sized": {"defines": "sized", "params": ["a"], "body": {"op": "*", "args": [2, ` + sizedCallsBounds + `]}},
+	"reshaped": {"defines": "reshaped", "params": ["a"], "body": {"op": "*", "args": [2, ` + savedCallsReshape + `]}}
 }`
 
 // The parameter a as a range bound and as a reshape extent, where no call may
 // stand.
-const sizedCallsBounds = `{"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, "a"]}, "expr": "i"},
-	{"op": "reshape", "args": ["y"], "shape": ["a"]}`
+const sizedCallsBounds = `{"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, "a"]}, "expr": "i"}`
+const savedCallsReshape = `{"op": "reshape", "args": ["y"], "shape": ["a"]}`
 
 func savedCall(name, a string) string {
 	return fmt.Sprintf(`{"op": "apply_operator", "args": [], "name": %q, "bindings": {"a": %s}}`, name, a)
@@ -60,6 +61,11 @@ func requireSaved(t *testing.T, file *ESMFile, want string) {
 	saved, err := ToJSON(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if result, err := validateJSONSchema(saved); err != nil {
+		t.Fatal(err)
+	} else if !result.IsValid {
+		t.Fatal(result.SchemaErrors)
 	}
 	var doc struct {
 		Models map[string]struct {
@@ -142,18 +148,28 @@ func TestSavedCallsDeepSharedExpansion(t *testing.T) {
 }
 
 func TestSavedCallsWhereNoCallMayStand(t *testing.T) {
-	for size, expanded := range map[string]string{
-		savedCall("ident", "3"): "3",
-		savedCall("twice", "3"): `{"op": "+", "args": [3, 3]}`,
+	for _, tc := range []struct{ name, operand, size, expanded string }{
+		{"sized", sizedCallsBounds, savedCall("ident", "3"), "3"},
+		{"sized", sizedCallsBounds, savedCall("twice", "3"), `{"op": "+", "args": [3, 3]}`},
+		{"reshaped", savedCallsReshape, savedCall("ident", "3"), "3"},
 	} {
-		file := loadSavedCalls(t, savedCall("sized", size))
+		file := loadSavedCalls(t, savedCall(tc.name, tc.size))
 		for _, root := range []Expression{
 			file.Models["M"].Equations[0].RHS,
 			file.Coupling[0].(VariableMapCoupling).Transform,
 		} {
 			root.(ExprNode).Args[0] = 4.0
 		}
-		bounds := strings.ReplaceAll(sizedCallsBounds, `"a"`, expanded)
+		bounds := strings.ReplaceAll(tc.operand, `"a"`, tc.expanded)
 		requireSaved(t, file, `{"op": "*", "args": [4, `+bounds+`]}`)
+	}
+}
+
+func TestSavedCallsRejectExpressionReshapeDimension(t *testing.T) {
+	file := loadSavedCalls(t, savedCall("reshaped", savedCall("twice", "3")))
+	file.Models["M"].Equations[0].RHS.(ExprNode).Args[0] = 4.0
+	_, err := ToJSON(file)
+	if err == nil || !strings.Contains(err.Error(), "reshape dimensions") {
+		t.Fatalf("expected invalid reshape dimension, got %v", err)
 	}
 }

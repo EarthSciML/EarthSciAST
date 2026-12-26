@@ -13,6 +13,7 @@ import pytest
 
 from earthsci_ast import load_document, to_json
 from earthsci_ast.esm_types import EsmFile
+from earthsci_ast.json_walk import ExpressionTemplateError
 
 
 def _call(name: str, a: Any) -> dict[str, Any]:
@@ -38,8 +39,12 @@ OPERATORS = {
         "body": _product(
             2,
             {"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, "a"]}, "expr": "i"},
-            {"op": "reshape", "args": ["k"], "shape": ["a"]},
         ),
+    },
+    "reshaped": {
+        "defines": "reshaped",
+        "params": ["a"],
+        "body": _product(2, {"op": "reshape", "args": ["k"], "shape": ["a"]}),
     },
 }
 
@@ -121,12 +126,33 @@ def test_deeply_shared_calls_are_saved_without_walking_their_expansion():
     assert _saved(_load(nested)) == (nested, _scoped(nested), OPERATORS)
 
 
+def test_bound_call_survives_variables_named_op_and_shape():
+    bound = _call("half", 2)
+    model = {
+        "variables": {"op": {"type": "unknown"}, "shape": {"type": "unknown", "lb": bound}},
+        "operators": copy.deepcopy(OPERATORS),
+        "equations": [],
+    }
+    file = load_document({"esm": "2.7.0", "metadata": {"name": "bounds"}, "models": {"M": model}})
+    assert json.loads(to_json(file))["models"]["M"]["variables"]["shape"]["lb"] == bound
+
+
 @pytest.mark.parametrize(
-    ("size", "expanded"), [(_call("ident", 3), 3), (_call("twice", 3), _sum(3, 3))]
+    ("name", "size", "fields"),
+    [
+        ("sized", _call("ident", 3), {"ranges": {"i": [1, 3]}}),
+        ("sized", _call("twice", 3), {"ranges": {"i": [1, _sum(3, 3)]}}),
+        ("reshaped", _call("ident", 3), {"shape": [3]}),
+    ],
 )
-def test_no_call_is_written_where_the_format_takes_none(size, expanded):
-    file = _load(_call("sized", size))
+def test_no_call_is_written_where_the_format_takes_none(name, size, fields):
+    file = _load(_call(name, size))
     file.models["M"].equations[0].rhs.args[0] = 4
-    _, faq, reshape = OPERATORS["sized"]["body"]["args"]
-    want = _product(4, {**faq, "ranges": {"i": [1, expanded]}}, {**reshape, "shape": [expanded]})
-    assert _saved(file)[0] == want
+    operand = OPERATORS[name]["body"]["args"][1]
+    assert _saved(file)[0] == _product(4, {**operand, **fields})
+    load_document(json.loads(to_json(file)))
+
+
+def test_expression_substituted_for_reshape_dimension_is_rejected():
+    with pytest.raises(ExpressionTemplateError, match="reshape dimensions"):
+        _load(_call("reshaped", _call("twice", 3)))
