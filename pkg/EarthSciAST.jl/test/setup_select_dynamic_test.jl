@@ -11,7 +11,9 @@
 #     observed (never in the setup environment) stays out of setup;
 #   * a sum over an observed of a scalar parameter, and an observed that reads a
 #     setup table and a scalar parameter, stay out of setup: a call may change
-#     the parameter after the build.
+#     the parameter after the build;
+#   * a `join` reduction reading a scalar parameter holds the build's value, and
+#     `rhs!` refuses another one.
 
 using Test
 include("testutils.jl")
@@ -166,6 +168,13 @@ end
     )
     each(e) = _sd_faq(e, ["i"], (:i => "x",))
     scaled(a) = each(_sd_op("*", "dt", _sd_ix(a, "i")))
+    # sums[i] = sum_m c[m] * sum_n (c[m] + c[i]) * e(n), nested two deep.
+    deep(e) = each(
+        _sd_faq(
+            _sd_op("*", _sd_ix("c", "m"), _sd_faq(_sd_op("*", _sd_op("+", _sd_ix("c", "m"), _sd_ix("c", "i")), e), [], (:n => "x",); reduce = "+")),
+            [], (:m => "x",); reduce = "+"
+        )
+    )
     dt = Dict{String, Any}("type" => "parameter", "units" => "1", "default" => 1.0)
     c = Dict{String, Any}("type" => "parameter", "units" => "1", "shape" => ["x"], "default" => [0.5, 1.25, 3.0])
     cases = (
@@ -181,6 +190,12 @@ end
             ["sums" => total("c"), "gain" => scaled("c"), "r" => each(_sd_op("*", _sd_ix("sums", "i"), _sd_ix("gain", "i")))],
             ["sums"],
         ),
+        ("nested two deep", ["sums" => deep(_sd_op("*", "dt", _sd_ix("c", "n"))), "r" => each(_sd_ix("sums", "i"))], String[]),
+        (
+            "nested two deep, through another observed",
+            ["gain" => scaled("c"), "sums" => deep(_sd_ix("gain", "n")), "r" => each(_sd_ix("sums", "i"))], String[],
+        ),
+        ("beside a table nested two deep", ["sums" => deep(_sd_ix("c", "n")), "r" => scaled("sums")], ["sums"]),
     )
     for (what, defs, tables) in cases
         @testset "$what" begin
@@ -226,5 +241,74 @@ end
             end
             @test !(du(interpreter, 1.0) ≈ du(interpreter, 2.5))
         end
+    end
+end
+
+# No right-hand-side tier takes a reduction gated by a `join`, so the build fills
+# it with its own value of every parameter it reads. Another value of one is
+# refused by name, in both compilers. A parameter only the initial state reads is
+# free: it moves the initial state, not the right-hand side.
+@testset "another value of a parameter the program holds is refused" begin
+    fixed(shape, v) = Dict{String, Any}("type" => "parameter", "units" => "1", "shape" => shape, "default" => v)
+    each(e, set) = _sd_faq(e, ["i"], (:i => set,))
+    scalar(v) = Dict{String, Any}("type" => "parameter", "units" => "1", "default" => v)
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "setup_join_parameter"),
+        "index_sets" => Dict(
+            "x" => Dict("kind" => "interval", "size" => 3), "y" => Dict("kind" => "interval", "size" => 2),
+            "recs" => Dict("kind" => "interval", "size" => 2)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict(
+                    "dt" => scalar(1.0), "k" => scalar(3.0), "start" => scalar(0.5),
+                    "c" => fixed(["x"], [0.5, 1.25, 3.0]), "Q" => fixed(["x", "y"], [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
+                    "X" => fixed(["recs"], [0.5, 2.5]), "Y" => fixed(["recs"], [0.5, 0.5]),
+                    "Wb" => fixed(["x"], [0.0, 1.0, 2.0]), "Eb" => fixed(["x"], [1.0, 2.0, 3.0]),
+                    "Sb" => fixed(["x"], [0.0, 0.0, 0.0]), "Nb" => fixed(["x"], [1.0, 1.0, 1.0]),
+                    "f" => _sd_arr("x"), "A" => _sd_arr("recs"), "r" => _sd_arr("recs"),
+                    "u" => Dict("type" => "unknown", "units" => "1", "shape" => ["recs"])
+                ),
+                "equations" => [
+                    Dict("lhs" => "f", "rhs" => each(_sd_op("*", "dt", _sd_ix("c", "i")), "x")),
+                    Dict("lhs" => "A", "rhs" => _sd_join("f")),
+                    Dict("lhs" => "r", "rhs" => each(_sd_op("*", "k", _sd_ix("A", "i")), "recs")),
+                    Dict("lhs" => _sd_op("ic", "u"), "rhs" => "start"),
+                    Dict(
+                        "lhs" => each(_sd_op("D", _sd_ix("u", "i"); wrt = "t"), "recs"),
+                        "rhs" => each(_sd_op("*", _sd_ix("r", "i"), _sd_ix("u", "i")), "recs")
+                    ),
+                ]
+            )
+        )
+    )
+    for compiler in (:native, :interpreter)
+        prob = esm_problem(doc, (0.0, 1.0); compiler)
+        classes = parameter_classes(prob)
+        @test classes["M.dt"] === :structural && classes["M.start"] === :structural && classes["M.k"] === :numeric
+        prog = rhs_program(prob)
+        at = Dict(s.name => i for (i, s) in enumerate(parameters(prog)))
+        fs = default_forcing_set(prog)
+        function du(; cells = false, kw...)
+            p = Float64[s.default for s in parameters(prog)]
+            for (n, v) in kw
+                p[at["M.$n"]] = v
+            end
+            out = zeros(2)
+            cells || return rhs!(out, prog, rhs_workspace(prog), [1.0, 1.0], Float64[], p, 0.0, fs)
+            cp = cell_program(prog, ["recs"]; chunk = 2)
+            return rhs!(out, cp, rhs_workspace(cp), [1.0, 1.0], Float64[], p, 0.0, fs, Int32[1 2])
+        end
+        @test du() == 3.0 .* [0.5 * 3.0, 3.0 * 11.0]
+        @test du(; k = 6.0, start = 2.0) == 2 .* du()
+        @test_throws r"'M.dt' the value 2.0, but this program was built with 1.0" du(; dt = 2.0)
+        @test_throws "'M.dt'" du(; dt = NaN)
+        if compiler === :native
+            @test du(; cells = true) == du()
+            @test_throws "'M.dt'" du(; cells = true, dt = 2.0)
+        end
+        again = rhs_program(esm_problem(doc, (0.0, 1.0); compiler, p = Dict("M.dt" => 2.0)))
+        p = Float64[s.name == "M.dt" ? 2.0 : s.default for s in parameters(again)]
+        @test rhs!(zeros(2), again, rhs_workspace(again), [1.0, 1.0], Float64[], p, 0.0, default_forcing_set(again)) == 2 .* du()
     end
 end

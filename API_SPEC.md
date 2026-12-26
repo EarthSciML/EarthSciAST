@@ -1523,7 +1523,12 @@ precision on the calling thread for the duration of the evaluation.
    `"aux"`, `"p"`, `"du"`); a forcing set built for another forcing signature
    is `RhsError::ForcingSignature`, and a workspace from another program
    `RhsError::ForeignProgram`. Julia throws `DimensionMismatch` for a length
-   and `ArgumentError` for a set or workspace that does not belong.
+   and `ArgumentError` for a set or workspace that does not belong. A `p` that
+   gives another value than the build's to a parameter whose value the program
+   holds (one that decides an index set, the rows of a join or an array filled
+   at setup) is refused by name, never answered with the build's value: in Julia
+   an `ArgumentError`. A parameter that only decides the initial state is not
+   among them.
 8. **No internal threads.** By default, an evaluation never spawns threads,
    joins threads, or runs on a global pool. In Julia this applies to `rhs!`
    (the Problem's own `f!`, used by `solve`, may use Polyester chunking).

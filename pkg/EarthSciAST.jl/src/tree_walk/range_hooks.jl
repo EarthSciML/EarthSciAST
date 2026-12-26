@@ -443,6 +443,13 @@ function _ws_note_pgather!(pgather)
     return nothing
 end
 
+# The build put `value`, scalar parameter `name`'s, into the program.
+function _range_note_fixed!(name, value)
+    c = _ws_capture_now()
+    c === nothing || (c.fixed[String(name)] = Float64(value))
+    return nothing
+end
+
 # Mark `x`, an array generated code writes at run time, as per-instance scratch.
 function _ws_scratch!(x)
     c = _ws_capture_now()
