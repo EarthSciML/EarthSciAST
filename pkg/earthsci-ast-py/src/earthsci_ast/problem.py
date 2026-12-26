@@ -957,7 +957,8 @@ def _esm_problem_under(
     balance_error = None
     if file is not None and not _strip.STRIP_TAKEN.get():
         try:
-            _check_flat_balance(flat)
+            with sharing_expressions():
+                _check_flat_balance(flat)
         except EquationCountMismatchError as e:
             balance_error = e
 

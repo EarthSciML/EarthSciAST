@@ -5726,7 +5726,7 @@ def _repeats_bound_symbol(expr: Expr, bounds: dict[str, tuple[int, int]]) -> boo
     the one case where the interval hull over-covers the true extremum
     (``i - i`` is pointwise 0 but hulls to ``[lo-hi, hi-lo]``)."""
     seen: set[str] = set()
-    for node in walk(expr):
+    for node in walk(expr, all_occurrences=True):
         if isinstance(node, str) and node in bounds:
             if node in seen:
                 return True

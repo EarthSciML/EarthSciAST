@@ -291,6 +291,9 @@ def test_walk_once_is_walk_without_the_repeats():
     once = list(expr_walk.walk_once(tree))
     assert [getattr(n, "op", n) for n in once] == ["+", "index", "u", "i", "*", "k"]
     assert len(everything) == len(once) + 3
+    with sharing.sharing_expressions():
+        assert list(expr_walk.walk(tree)) == once
+        assert list(expr_walk.walk(tree, all_occurrences=True)) == everything
 
 
 def test_classification_is_reused_only_inside_its_block(monkeypatch):
