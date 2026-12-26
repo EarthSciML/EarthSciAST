@@ -565,9 +565,7 @@ pub fn check_lanes_of_many_columns() {
                     .replace(slot("M.kz"), values(LEV, c + 20).into())
                     .expect("kz"))
                 .replace(slot("M.tab"), values(LEV * SP, c + 40).into())
-                .expect("tab")
-                .replace(slot("M.w"), vec![0.5; SP].into())
-                .expect("independently allocated shared w");
+                .expect("tab");
                 let u = values(LEV * SP, c);
                 let mut du = vec![f64::NAN; u.len()];
                 prog.eval_into(
@@ -672,27 +670,31 @@ pub fn check_lanes_of_many_columns() {
         ))
         .expect("the lanes of one column");
         assert_eq!(du, *want);
-        // An array that is shared and read may not differ between two columns.
+        // An array that is shared and read is one buffer for all columns: a
+        // copy of it with the same values is refused as well.
         let lanes = prog
             .lanes_with_inputs(kind.clone(), 2, &own)
             .expect("lanes");
-        let other = set.replace(slot("M.w"), vec![2.0; SP].into()).expect("w");
-        let mut theirs = table.lane_inputs();
-        table
-            .gather_lane_inputs(&mut theirs, p, 0.0, &other, &all, cells)
-            .expect("gathers");
-        let mut inputs = lanes.lane_inputs();
-        lanes
-            .copy_lane_inputs(&mut inputs, 0, &tables[0], 0)
-            .expect("copies");
-        match lanes.copy_lane_inputs(&mut inputs, 1, &theirs, 0) {
-            Ok(()) => assert!(!reads_w),
-            Err(e) => {
-                let e = e.to_string();
-                assert!(
-                    reads_w && e.contains("name `M.w` in `lanes_with_inputs`"),
-                    "{e}"
-                );
+        let w = slot("M.w");
+        for other in [vec![2.0; SP], set.buffer(w).to_vec()] {
+            let other = set.replace(w, other.into()).expect("w");
+            let mut theirs = table.lane_inputs();
+            table
+                .gather_lane_inputs(&mut theirs, p, 0.0, &other, &all, cells)
+                .expect("gathers");
+            let mut inputs = lanes.lane_inputs();
+            lanes
+                .copy_lane_inputs(&mut inputs, 0, &tables[0], 0)
+                .expect("copies");
+            match lanes.copy_lane_inputs(&mut inputs, 1, &theirs, 0) {
+                Ok(()) => assert!(!reads_w),
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(
+                        reads_w && e.contains("name `M.w` in `lanes_with_inputs`"),
+                        "{e}"
+                    );
+                }
             }
         }
         let less = prog.lanes_with_inputs(kind, 2, &own[..2]).expect("lanes");
