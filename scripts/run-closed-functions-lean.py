@@ -1,35 +1,31 @@
 #!/usr/bin/env python3
-"""Score the Lean reference model (`esm-lean`) on the standard-library template tiers.
+"""The Lean model owns the expected values of the closed functions.
 
-Runs `esm-lean templates` on every document of the standard-library template tiers
-in `TEMPLATE_TIERS` (`interp_templates`, `datetime_templates`,
-`relational_templates`, `geometry_templates`, each scored when its manifest
-exists), checking each test assertion of the manifest's model against the
-evaluated `apply_expression_template` equation (or array entry, matched by
-its `coords`) it names. A fixture the adapter cannot run (one that needs a
-simulation) is listed in its tier with the reason, and an assertion on an
-array equation outside the adapter's slice (a `join`-gated or contracting
-`faq`) is reported by the adapter; both count as skipped. The assertions and
-their tolerances are read the way the inline-test runner reads them (each bound
-resolved assertion -> test -> model, `authored_assertions` in
-scripts/run-inline-tests-conformance.py); a zero band is a bit-for-bit match.
+Two corpora, both computed by `esm-lean templates` and compared bit for bit:
 
-It also scores the template form of every relational rewrite that has a golden
-file (`tests/conformance/relational_templates/rewrites/manifest.json`): `esm-lean templates
-<rewrite> <model> <case.json>` on each caller-data case, checking each derived
-set's members (the template's integer keys decoded with the entry's `decode`)
-and extent, the `rank` and `rank_lookup` variables and the arg-witness
-`assignments`, bit for bit. The right-hand side and inline-test values need a
-simulation and count as skipped, as does a quantity the adapter reports outside
-its slice.
+* every scenario of `tests/closed_functions/<module>/<name>/expected.json`, by
+  applying the standard-library definition of that name (`esm:std/interp.esm`,
+  `esm:std/calendar.esm`) to the scenario's inputs. The interp `error_scenarios`
+  are misuses the definitions have no value for, so nothing computes them.
+* every relational rewrite with a golden file
+  (`tests/conformance/relational_templates/rewrites/manifest.json`): on each
+  caller-data case, each derived set's members (the template's integer keys
+  decoded with the entry's `decode`) and extent, the `rank` and `rank_lookup`
+  variables and the arg-witness `assignments`. The right-hand side and the inline
+  tests need a simulation, keep their Python reference, and count as skipped.
 
+The inline-test tiers of the same definitions (`interp_templates`,
+`datetime_templates`, `relational_templates`, `geometry_templates`) are scored by
+scripts/run-inline-tests-conformance.py. `scripts/formal-audit.py fixtures` runs
+all of them.
+
+    python3 scripts/run-closed-functions-lean.py [--no-build] [--write]
+
+`--write` puts Lean's value into every scenario, printing each value it changes.
 Prints one summary line; exits 1 on any mismatch or adapter failure.
-
-    python3 scripts/run-closed-functions-lean.py [--no-build] [-v]
 """
 
 import argparse
-import importlib.util
 import json
 import math
 import struct
@@ -38,49 +34,42 @@ import sys
 import tempfile
 from pathlib import Path
 
+from conformance_lib import set_json_value
+
 ROOT = Path(__file__).resolve().parent.parent
 FORMAL = ROOT / "formal"
 BINARY = FORMAL / ".lake" / "build" / "bin" / "esm-lean"
-CONFORMANCE = ROOT / "tests" / "conformance"
-REWRITES = CONFORMANCE / "relational_templates" / "rewrites"
-# Standard-library template tiers: manifest -> {fixture id: why the adapter skips it}.
-TEMPLATE_TIERS = [
-    (CONFORMANCE / "interp_templates" / "manifest.json", {}),
-    (CONFORMANCE / "datetime_templates" / "manifest.json", {}),
-    (
-        CONFORMANCE / "relational_templates" / "manifest.json",
-        {
-            "nearest_generator_template_ode": "asserts an ODE trajectory; esm-lean evaluates "
-            "expressions and does not simulate",
-            "edge_enumeration_ode_template": "asserts an ODE trajectory over invented index "
-            "sets; esm-lean does not simulate",
-            "bin_skolem_count_ode_template": "asserts an ODE trajectory over invented index "
-            "sets; esm-lean does not simulate",
-        },
-    ),
-    (
-        CONFORMANCE / "geometry_templates" / "manifest.json",
-        {
-            "nested_overlap_regrid": "applies locally declared definitions whose results are "
-            "whole arrays (a definition body applying another, with rings read from a second "
-            "component); esm-lean evaluates imported templates to scalars only",
-        },
-    ),
-]
+SCENARIOS = ROOT / "tests" / "closed_functions"
+REWRITES = ROOT / "tests" / "conformance" / "relational_templates" / "rewrites"
+
+LIBRARIES = {"datetime": "esm:std/calendar.esm", "interp": "esm:std/interp.esm"}
+# The parameter each scenario input binds, in input order.
+PARAMETERS = {
+    "interp.searchsorted": ("x", "xs"),
+    "interp.linear": ("table", "axis", "x"),
+    "interp.bilinear": ("table", "axis_x", "axis_y", "x", "y"),
+}
+# The metaparameters, each the length of the array it sizes.
+SIZES = {
+    "interp.searchsorted": {"n": "xs"},
+    "interp.linear": {"n": "axis"},
+    "interp.bilinear": {"nx": "axis_x", "ny": "axis_y"},
+}
+NONFINITE = {"NaN": math.nan, "Inf": math.inf, "-Inf": -math.inf}
 
 
-def _load_inline_runner():
-    """scripts/run-inline-tests-conformance.py, whose hyphenated name cannot be
-    imported with a plain `import`."""
-    spec = importlib.util.spec_from_file_location(
-        "run_inline_tests_conformance", ROOT / "scripts" / "run-inline-tests-conformance.py"
-    )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def encoded(x, old):
+    """`x` as a fixture writes it: a string when non-finite, and an integer when
+    integral unless the value it replaces was a float."""
+    if not math.isfinite(x):
+        return "NaN" if math.isnan(x) else "Inf" if x > 0 else "-Inf"
+    if x.is_integer() and not isinstance(old, float) and bits(x) != bits(-0.0):
+        return int(x)
+    return x
 
 
-INLINE = _load_inline_runner()
+def number(x):
+    return NONFINITE[x] if isinstance(x, str) else float(x)
 
 
 def bits(x):
@@ -90,94 +79,87 @@ def bits(x):
 def exact_value(r):
     """The adapter's value, read from its `bits` (the printed `value` may be
     rounded to a few digits)."""
-    if "bits" in r:
-        return struct.unpack("<d", struct.pack("<Q", int(r["bits"])))[0]
-    return float(r["value"])
+    return struct.unpack("<d", struct.pack("<Q", int(r["bits"])))[0]
 
 
-def _assertion_coords(path, model_name):
-    """`{(test_id, assertion_idx): coords}` for the assertions of the model that
-    pin an array entry (`coords`, esm-spec §6.6.5)."""
-    model = (json.loads(path.read_text(encoding="utf-8")).get("models") or {}).get(model_name) or {}
-    out = {}
-    for test in model.get("tests") or []:
-        for i, a in enumerate(test.get("assertions") or [], start=1):
-            if a.get("coords"):
-                out[(str(test.get("id")), i)] = tuple(sorted(a["coords"].items()))
-    return out
+def same(a, b):
+    return bits(a) == bits(b) or (math.isnan(a) and math.isnan(b))
 
 
-def check_template_doc(manifest_path, fx):
-    """`esm-lean templates` on the manifest fixture `fx`'s document, scored
-    against the assertions of the model it names. An assertion on an array
-    equation the adapter reports `skipped` (outside its slice: a `join`-gated
-    or contracting `faq`) is counted as skipped.
-    Returns (passed, failed, skipped, messages)."""
-    path = INLINE.fixture_path(manifest_path, fx)
-    rel = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
-    if "model" not in fx:
-        try:
-            models = list(json.loads(path.read_text(encoding="utf-8")).get("models") or {})
-        except (OSError, json.JSONDecodeError) as e:
-            return 0, 1, 0, [f"FAIL {rel}: cannot read: {e}"]
-        if len(models) != 1:
-            return (
-                0,
-                1,
-                0,
-                [
-                    f"FAIL {rel}: fixture {fx.get('id')!r} names no `model` and the document "
-                    f"has {len(models)} models"
+def _argument(value):
+    if isinstance(value, list):
+        return {"op": "const", "args": [], "value": value}
+    if isinstance(value, str):  # JSON has no non-finite literal; the quotient is one
+        return {"op": "/", "args": [{"NaN": 0, "Inf": 1, "-Inf": -1}[value], 0]}
+    return value
+
+
+def _application(function, inputs):
+    names = PARAMETERS.get(function, ("t",))
+    given = dict(zip(names, inputs, strict=True))
+    bindings = {k: _argument(v) for k, v in given.items()}
+    bindings |= {n: len(given[array]) for n, array in SIZES.get(function, {}).items()}
+    name = function.split(".")[1]
+    return {"op": "apply_operator", "args": [], "name": name, "bindings": bindings}
+
+
+def evaluate_scenarios(function, scenarios):
+    """Lean's value of `function` on each scenario's inputs."""
+    module, name = function.split(".")
+    doc = {
+        "esm": "2.0.0",
+        "models": {
+            "M": {
+                "operator_imports": [{"ref": LIBRARIES[module], "only": [name]}],
+                "variables": {},
+                "equations": [
+                    {"lhs": f"r{i}", "rhs": _application(function, s["inputs"])}
+                    for i, s in enumerate(scenarios)
                 ],
-            )
-        fx = {**fx, "model": models[0]}
-    try:
-        asserts = INLINE.authored_assertions(manifest_path, fx)
-    except INLINE.ManifestError as e:
-        return 0, 1, 0, [f"FAIL {rel}: {e}"]
-    coords = _assertion_coords(path, fx["model"])
-    proc = subprocess.run(
-        [str(BINARY), "templates", str(path), fx["model"]], capture_output=True, text=True
-    )
-    if proc.returncode != 0:
-        return (
-            0,
-            len(asserts),
-            0,
-            [f"FAIL {rel}: esm-lean exited {proc.returncode}: {proc.stderr.strip()}"],
+            }
+        },
+    }
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "scenarios.esm"
+        path.write_text(json.dumps(doc))
+        proc = subprocess.run(
+            [str(BINARY), "templates", str(path)], capture_output=True, text=True, check=False
         )
-    results = {}
-    skipped_names = set()
-    for r in json.loads(proc.stdout)["results"]:
-        if "skipped" in r:
-            skipped_names.add(r["name"])
-        key = (r["name"], tuple(sorted((r.get("coords") or {}).items())))
-        results[key] = r
-    passed = failed = skipped = 0
+    if proc.returncode:
+        raise RuntimeError(f"esm-lean exited {proc.returncode}: {proc.stderr.strip()}")
+    results = {r["name"]: r for r in json.loads(proc.stdout)["results"]}
+    return [
+        exact_value(r) if "bits" in (r := results.get(f"r{i}", {})) else r
+        for i in range(len(scenarios))
+    ]
+
+
+def check_scenarios(write):
+    """Every scenario against Lean. Returns (passed, failed, skipped, files, messages)."""
+    passed = failed = 0
     msgs = []
-    for a in asserts:
-        where = coords.get((a["test_id"], a["assertion_idx"]), ())
-        if a["variable"] in skipped_names:
-            skipped += 1
-            continue
-        r = results.get((a["variable"], where))
-        if r is None or "value" not in r:
-            ok, got = False, (r or {}).get("error", "no result")
-        elif a["rtol"] == 0 and a["atol"] == 0:
-            ok, got = r["bits"] == bits(a["expected"]), r["value"]
-        else:
-            got = exact_value(r)
-            ok = INLINE.within(got, a["expected"], a["rtol"], a["atol"])
-        if ok:
-            passed += 1
-        else:
-            failed += 1
-            at = f"{dict(where)}" if where else ""
-            msgs.append(
-                f"FAIL {rel} {a['test_id']}#{a['assertion_idx']} {a['variable']}{at}: "
-                f"expected {a['expected']!r}, got {got!r}"
-            )
-    return passed, failed, skipped, msgs
+    paths = sorted(SCENARIOS.glob("*/*/expected.json"))
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        spec = json.loads(text)
+        scenarios = spec["scenarios"]
+        values = evaluate_scenarios(spec["function"], scenarios)
+        for s, got in zip(scenarios, values, strict=True):
+            where = f"{path.relative_to(ROOT)} {s['name']}"
+            old = s["expected"]
+            if isinstance(got, float) and old is not None and same(got, number(old)):
+                passed += 1
+            elif isinstance(got, float) and write:
+                new = encoded(got, old)
+                text = set_json_value(text, "expected", new, text.index(f'"{s["name"]}"'))
+                msgs.append(f"wrote {where}: {old!r} -> {new!r}")
+                passed += 1
+            else:
+                failed += 1
+                msgs.append(f"FAIL {where}: committed {old!r}, Lean {got!r}")
+        if write:
+            path.write_text(text, encoding="utf-8")
+    return passed, failed, 0, len(paths), msgs
 
 
 def _rewrite_case(entry, gold, case):
@@ -286,41 +268,21 @@ def main():
     ap.add_argument(
         "--no-build", action="store_true", help="do not run `lake build esm-lean` first"
     )
-    ap.add_argument(
-        "-v", "--verbose", action="store_true", help="also show the adapter's diagnostics"
-    )
+    ap.add_argument("--write", action="store_true", help="write Lean's values into the scenarios")
     args = ap.parse_args()
     if not args.no_build:
-        b = subprocess.run(
-            ["lake", "build", "esm-lean"], cwd=FORMAL, capture_output=True, text=True
-        )
-        if b.returncode != 0:
-            print(b.stdout + b.stderr)
-            print("closed-functions (lean): build failed")
-            sys.exit(1)
-    tp = tf = ts = nf = 0
-    for manifest_path, skips in TEMPLATE_TIERS:
-        if not manifest_path.exists():
-            continue
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for fx in manifest.get("fixtures", []):
-            nf += 1
-            if fx.get("id") in skips:
-                ts += 1
-                if args.verbose:
-                    print(f"skip {manifest_path.parent.name}/{fx['id']}: {skips[fx['id']]}")
-                continue
-            passed, failed, skipped, msgs = check_template_doc(manifest_path, fx)
-            tp, tf, ts = tp + passed, tf + failed, ts + skipped
-            for m in msgs:
-                print(m)
-    if (REWRITES / "manifest.json").exists():
-        passed, failed, skipped, n, msgs = check_rewrites()
-        tp, tf, ts, nf = tp + passed, tf + failed, ts + skipped, nf + n
+        subprocess.run(["lake", "build", "esm-lean"], cwd=FORMAL, check=True)
+    totals = [0, 0, 0, 0]
+    for *counts, msgs in (check_scenarios(args.write), check_rewrites()):
+        totals = [a + b for a, b in zip(totals, counts, strict=True)]
         for m in msgs:
             print(m)
-    print(f"closed-functions (lean): {tp} passed, {tf} failed, {ts} skipped in {nf} fixtures")
-    sys.exit(1 if tf else 0)
+    passed, failed, skipped, files = totals
+    print(
+        f"closed functions (lean): {passed} passed, {failed} failed, {skipped} skipped "
+        f"in {files} files"
+    )
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
