@@ -26,6 +26,7 @@ import Esm.Expr.Recurrence.Grid
 import Esm.Expr.Recurrence.SweepSound
 import Esm.Expr.Recurrence.Reads
 import Esm.Expr.ExpansionProofs
+import Esm.Expr.ExpansionOrder
 import Esm.Rewrite.Engine
 import Esm.Rewrite.FluxConservation
 import Esm.Rewrite.Match

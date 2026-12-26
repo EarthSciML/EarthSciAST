@@ -47,6 +47,46 @@
       "lean_statement": "∀ (lib : List (String × Esm.Expr.Template)) (rank : String → Nat), Esm.Expr.RankedTemplateBodies lib rank → ∀ (fuel : Nat) (term : Esm.Expr.Ast), (∀ name ∈ Esm.Expr.referenceNames term, rank name < fuel) → Esm.Expr.expandRefs lib fuel term ≠ .error .tooDeep ∧ ∀ result, Esm.Expr.expandRefs lib fuel term = .ok result → Esm.Expr.referenceNames result = []",
       "status": "proven",
       "theorem": "Esm.Expr.expandRefs_ranked"
+    },
+    {
+      "id": "P-expansion-steps-terminate",
+      "clauses": ["spec.9.6.4.expand-deterministic"],
+      "statement": "When no definition reaches itself through body references, every sequence of steps, each replacing one reference anywhere in the document's own tree by its expansion, is finite.",
+      "lean_statement": "∀ (lib : List (String × Esm.Expr.Template)), Esm.Expr.AcyclicBodies lib → WellFounded (fun next term => Esm.Expr.ExpandStep lib term next)",
+      "status": "proven",
+      "theorem": "Esm.Expr.expandStep_terminates"
+    },
+    {
+      "id": "P-expansion-order-independent",
+      "clauses": ["spec.9.6.4.expand-deterministic", "spec.9.6.4.references-denote-expansion"],
+      "statement": "Expansion is order-independent. For a library with acyclic, well-formed body references and a tree with well-formed references (known names, exact bindings, no reference bound to a scalar-field parameter), there is one reference-free tree which `expandRefs` returns at every large enough fuel, in which every maximal sequence of steps ends, and which every partial expansion still reaches. A step replaces one reference of the document's own tree, never one inside a stored definition body.",
+      "lean_statement": "∀ (lib : List (String × Esm.Expr.Template)), Esm.Expr.ExpandableLibrary lib → ∀ (term : Esm.Expr.Ast), Esm.Expr.CallsFit lib term → ∃ result, Esm.Expr.referenceNames result = [] ∧ (∃ fuel, ∀ larger, fuel ≤ larger → Esm.Expr.expandRefs lib larger term = .ok result) ∧ (∀ final, Relation.ReflTransGen (Esm.Expr.ExpandStep lib) term final → (∀ next, ¬ Esm.Expr.ExpandStep lib final next) → final = result) ∧ ∀ middle, Relation.ReflTransGen (Esm.Expr.ExpandStep lib) term middle → Relation.ReflTransGen (Esm.Expr.ExpandStep lib) middle result",
+      "status": "proven",
+      "theorem": "Esm.Expr.expandRefs_order_independent"
+    },
+    {
+      "id": "P-expansion-steps-confluent",
+      "clauses": ["spec.9.6.4.expand-deterministic"],
+      "statement": "Under the hypotheses of P-expansion-order-independent, any two partial expansions of one tree can be continued to a common tree.",
+      "lean_statement": "∀ (lib : List (String × Esm.Expr.Template)), Esm.Expr.ExpandableLibrary lib → ∀ (term left right : Esm.Expr.Ast), Esm.Expr.CallsFit lib term → Relation.ReflTransGen (Esm.Expr.ExpandStep lib) term left → Relation.ReflTransGen (Esm.Expr.ExpandStep lib) term right → Relation.Join (Relation.ReflTransGen (Esm.Expr.ExpandStep lib)) left right",
+      "status": "proven",
+      "theorem": "Esm.Expr.expandStep_confluent"
+    },
+    {
+      "id": "P-expansion-scalar-field-reference-order-matters",
+      "defined_by": "formal/Esm/Expr/Template.lean",
+      "statement": "The literal requirement on scalar fields is needed for order independence: when a reference that expands to a bare name is bound to a parameter used as a range's `from`, two orders end in different reference-free trees.",
+      "lean_statement": "∀ (outer inner set : String), outer ≠ inner → set ≠ \"\" → let lib : List (String × Esm.Expr.Template) := [(outer, ⟨[\"S\"], .faq [] \"+\" (.fromSet \"k\" \"S\" .nil) (.num 1 0) []⟩), (inner, ⟨[], .var set⟩)]; let term := Esm.Expr.Ast.apply outer (.cons \"S\" (.apply inner .nil) .nil); Esm.Expr.AcyclicBodies lib ∧ ∃ left right, Relation.ReflTransGen (Esm.Expr.ExpandStep lib) term left ∧ Relation.ReflTransGen (Esm.Expr.ExpandStep lib) term right ∧ Esm.Expr.referenceNames left = [] ∧ Esm.Expr.referenceNames right = [] ∧ left ≠ right",
+      "status": "proven",
+      "theorem": "Esm.Expr.scalarField_reference_order_matters"
+    },
+    {
+      "id": "P-expansion-dropped-argument-order-matters",
+      "defined_by": "formal/Esm/Expr/Template.lean",
+      "statement": "A malformed reference in a binding the body never reads vanishes when the outer reference is expanded first, and is an error when bindings are expanded first, so well-formedness must cover unread bindings.",
+      "lean_statement": "∀ (outer missing : String), outer ≠ missing → let lib : List (String × Esm.Expr.Template) := [(outer, ⟨[\"p\"], .num 0 0⟩)]; let term := Esm.Expr.Ast.apply outer (.cons \"p\" (.apply missing .nil) .nil); Esm.Expr.ExpandStep lib term (.num 0 0) ∧ ∀ fuel, Esm.Expr.expandRefs lib (fuel + 1) term = .error (.unknownTemplate missing)",
+      "status": "proven",
+      "theorem": "Esm.Expr.dropped_argument_order_matters"
     }
   ]
 }

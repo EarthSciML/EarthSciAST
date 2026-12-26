@@ -54,7 +54,8 @@ def fieldSub (σ : Bindings) (s : String) : String :=
   | some _ => ""
   | none => s
 
-private def shapeSub (σ : Bindings) : Nat ⊕ String → Nat ⊕ String
+/-- `fieldSub` for a `reshape` extent, which may also take an integer literal. -/
+def shapeSub (σ : Bindings) : Nat ⊕ String → Nat ⊕ String
   | .inl n => .inl n
   | .inr name => match σ.lookup name with
     | some (.num n 0) => if n < 0 then .inr "" else .inl n.toNat
