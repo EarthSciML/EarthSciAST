@@ -248,6 +248,7 @@ CASES: list[tuple[str, str, str]] = [
             "compose_definitions_bare_name",
             "compose_definitions_whole",
             "compose_definition_with_derivative",
+            "compose_translated_definition_with_derivative",
             "compose_definition_placeholder",
             # The right-hand side of either definition may be a call.
             "compose_called_definition_first",
@@ -479,6 +480,12 @@ CASES: list[tuple[str, str, str]] = [
             ("reaction_system", "compose_exempts_explicit_derivative"),
             ("observed_unknowns", "dotted_own_name_definitions"),
             ("pointwise_lift", "pointwise_lift_through_references"),
+            ("elementwise_lift", "subsystem_bare_name_application"),
+            ("elementwise_lift", "dropped_binding_mismatch"),
+            ("elementwise_lift", "dropped_binding_nested"),
+            ("elementwise_lift", "dropped_binding_in_subsystem"),
+            ("elementwise_lift", "dropped_transform_binding"),
+            ("equation_order", "transform_into_subsystem"),
         )
     ],
     # A bare-index definition whose right-hand side is a call, directly and

@@ -437,13 +437,38 @@ def _names_declared_beside(components: Mapping[str, Any], target: str) -> set[st
     return {declared.name for declared in (*owner.species, *owner.parameters)}
 
 
-def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any) -> None:
+def _declared_shapes(esm_file: Any) -> dict[str, list[Any]]:
+    """The declared shape of each shaped variable of ``esm_file``, subsystems at
+    any depth included, by its scoped name."""
+    shapes: dict[str, list[Any]] = {}
+
+    def collect(components: Mapping[str, Any], prefix: str) -> None:
+        for name, comp in components.items():
+            declared = {**getattr(comp, "variables", {})}
+            declared.update((p.name, p) for p in getattr(comp, "parameters", None) or ())
+            shapes.update(
+                (f"{prefix}{name}.{n}", list(v.shape)) for n, v in declared.items() if v.shape
+            )
+            collect(comp.subsystems or {}, f"{prefix}{name}.")
+
+    collect(esm_file.models or {}, "")
+    collect(esm_file.reaction_systems or {}, "")
+    return shapes
+
+
+def _expand_transform_references(
+    edge: dict[str, Any], index: int, esm_file: Any, shapes: dict[str, list[Any]]
+) -> None:
     """Expand the definitions the transform of the bound library edge ``edge``
     references, those of the component that owns its ``to`` (esm-spec §10.4), as
     an authored edge's are at load. In place; ``index`` is its position in the
     expanded coupling."""
     from .called_bodies import CalledBodies
-    from .lower_expression_templates import _expand_all, _variable_map_transforms
+    from .lower_expression_templates import (
+        _variable_map_transforms,
+        expand_transform,
+        marking_template_origins,
+    )
 
     registries = getattr(esm_file, "component_templates", None) or {}
     for _idx, entry, owner in _variable_map_transforms({"coupling": [edge]}):
@@ -452,7 +477,8 @@ def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any
         scope = f"coupling[{index}].transform"
         declared = _names_declared_beside(getattr(esm_file, section), entry["to"])
         CalledBodies(definitions, f"{section}.{owner}").check(entry["transform"], declared, scope)
-        entry["transform"] = _expand_all(entry["transform"], definitions, scope)
+        with marking_template_origins():
+            entry["transform"] = expand_transform(entry["transform"], definitions, scope, shapes)
 
 
 def expand_coupling_imports(
@@ -483,6 +509,7 @@ def expand_coupling_imports(
     # for a document that carries none (built in memory, or loaded without one).
     doc_base = getattr(esm_file, "coupling_import_base", None)
     out: list[Any] = []
+    shapes = _declared_shapes(esm_file)
     for entry in coupling:
         if not isinstance(entry, CouplingImport):
             out.append(entry)
@@ -502,6 +529,6 @@ def expand_coupling_imports(
                 f"coupling_import ref '{ref}' failed to load: {e}",
             ) from e
         for raw_edge in _expand_one(lib, ref, bind, esm_file):
-            _expand_transform_references(raw_edge, len(out), esm_file)
+            _expand_transform_references(raw_edge, len(out), esm_file, shapes)
             out.append(_parse_coupling_entry(raw_edge))
     return out

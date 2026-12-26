@@ -2525,7 +2525,12 @@ def _graft_mounted_receiver_transforms(pre: dict[str, Any], lowered: Any, esm_fi
     ``lowered``, the fixpoint run with the mounts spliced in: the transform resolves
     against the receiving component's definitions (esm-spec §10.4), which the
     document's own fixpoint ran without."""
-    from .lower_expression_templates import _variable_map_transforms, awaits_mount, expand_document
+    from .lower_expression_templates import (
+        _variable_map_transforms,
+        awaits_mount,
+        expand_document,
+        marking_template_origins,
+    )
 
     receivers = {**(pre.get("reaction_systems") or {}), **(pre.get("models") or {})}
     mounted = [
@@ -2535,7 +2540,8 @@ def _graft_mounted_receiver_transforms(pre: dict[str, Any], lowered: Any, esm_fi
     ]
     if not mounted:
         return
-    expanded = expand_document(lowered)["coupling"]
+    with marking_template_origins():
+        expanded = expand_document(lowered)["coupling"]
     for idx in mounted:
         esm_file.coupling[idx].transform = _parse_expression(expanded[idx]["transform"])
 
@@ -4417,6 +4423,17 @@ def _load_data(
     from .enums import lower_enums_mut
 
     lower_enums_mut(esm_file)
+
+    if join_document is not None:
+        from .lower_expression_templates import _variable_map_transforms
+        from .template_imports import _collect_apply_names
+
+        for idx, entry, _ in _variable_map_transforms(join_document):
+            source = entry["transform"]
+            if _collect_apply_names([], source):
+                edge = esm_file.coupling[idx]
+                assert isinstance(edge, VariableMapCoupling) and edge.transform is not None
+                edge._transform_source = (entry["to"], source, copy.deepcopy(edge.transform))
 
     # Append top-level events that were stripped earlier
     if top_continuous_events:

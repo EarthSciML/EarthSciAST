@@ -72,6 +72,7 @@ from .error_handling import (
 # is imported at module level (see :func:`_component_registry`): the former lazy
 # back-import is gone now that the shared primitives are in a common leaf, so
 # there is no longer a module cycle to dodge.
+from .esm_types import AppliedName
 from .json_walk import (  # noqa: F401 — re-exported for the historical import path
     APPLY_OP,
     ExpressionTemplateError,
@@ -935,6 +936,10 @@ TEMPLATE_CALL_KEY = "__esm_template_call"
 #: (``ExprNode.template_dead_shapes``, esm-spec §9.6.11).
 TEMPLATE_DEAD_SHAPES_KEY = "__esm_template_dead_shapes"
 
+#: The private key on which a load marks an anonymous array that a binding puts
+#: into an expansion (``ExprNode.template_argument``, esm-spec §9.6.11).
+TEMPLATE_ARGUMENT_KEY = "__esm_template_argument"
+
 
 #: The private registry-entry key on which a materialized ``partial`` /
 #: ``integral`` rule keeps the fixed unit expression its stripped ``match``
@@ -1003,7 +1008,8 @@ _COMPONENT_SHAPES: contextvars.ContextVar[dict[str, list[Any]] | None] = context
 
 def _component_shapes(comp: dict) -> dict[str, list[Any]]:
     """Each variable of the raw component ``comp`` declared with a non-empty
-    ``shape``, mapped to it."""
+    ``shape``, mapped to it. One of a subsystem, at any depth, is under its name
+    from ``comp``, ``Inner.x``."""
     out: dict[str, list[Any]] = {}
     for section in ("variables", "species", "parameters"):
         reg = comp.get(section)
@@ -1013,6 +1019,9 @@ def _component_shapes(comp: dict) -> dict[str, list[Any]]:
             shape = v.get("shape") if _is_object(v) else None
             if _is_array(shape) and shape:
                 out[str(n)] = list(shape)
+    for name, sub in (comp.get("subsystems") or {}).items():
+        if _is_object(sub):
+            out.update((f"{name}.{n}", shape) for n, shape in _component_shapes(sub).items())
     return out
 
 
@@ -1087,6 +1096,35 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
     return out
 
 
+def _mark_argument(binding: Any) -> Any:
+    """``binding`` with each anonymous array on its value path (itself, or an
+    operand of its elementwise operators) marked as an argument's."""
+    from .op_registry import resolve_alias, scalar_fn_names
+
+    elementwise = scalar_fn_names() | {"ifelse"}
+    memo: dict[int, Any] = {}
+
+    def walk(e: Any) -> Any:
+        if not _is_object(e):
+            return e
+        if id(e) not in memo:
+            memo[id(e)] = marked(e)
+        return memo[id(e)]
+
+    def marked(e: dict) -> Any:
+        op = e.get("op")
+        if op == "reshape" or (op == "const" and _is_array(e.get("value"))):
+            return {**e, TEMPLATE_ARGUMENT_KEY: True}
+        fn = e.get("fn") if op == "broadcast" and e.get("fn") else op
+        if not isinstance(fn, str) or not (fn in elementwise or resolve_alias(fn) in elementwise):
+            return e
+        args = [walk(a) for a in e.get("args") or []]
+        changed = any(new is not old for new, old in zip(args, e.get("args") or [], strict=True))
+        return {**e, "args": args} if changed else e
+
+    return walk(binding)
+
+
 @contextlib.contextmanager
 def marking_template_origins() -> Iterator[None]:
     """While active, :func:`expand_document` marks the root of each expansion
@@ -1152,6 +1190,8 @@ def _expand(
                 changed = False
                 for k, v in b.items():
                     rv = recurse(v)
+                    if mark:
+                        rv = _mark_argument(rv)
                     if rv is not v:
                         changed = True
                     nb[k] = rv
@@ -1171,13 +1211,18 @@ def _expand(
                         # to the identity (esm-spec §4.2); the serializer
                         # writes the leaf back.
                         expanded = {"op": "+", "args": [expanded]}
-                    if isinstance(expanded, dict):
+                    dead = _dead_shapes(templates.get(newnode["name"]), newnode.get("bindings"))
+                    if isinstance(expanded, str):
+                        if isinstance(expanded, AppliedName):
+                            dead = [*(expanded.template_dead_shapes or ()), *dead]
+                        expanded = AppliedName.mark(expanded, newnode["name"], dead or None)
+                    elif isinstance(expanded, dict):
                         extra = {TEMPLATE_ORIGIN_KEY: newnode["name"]}
                         if call is not None:
                             extra[TEMPLATE_CALL_KEY] = call
-                        dead = _dead_shapes(templates.get(newnode["name"]), newnode.get("bindings"))
                         if dead:
-                            extra[TEMPLATE_DEAD_SHAPES_KEY] = dead
+                            inner = expanded.get(TEMPLATE_DEAD_SHAPES_KEY) or ()
+                            extra[TEMPLATE_DEAD_SHAPES_KEY] = [*inner, *dead]
                         expanded = {**expanded, **extra}
                 return expanded
             return newnode
@@ -2209,6 +2254,7 @@ def expand_document(loaded: Any) -> Any:
                     named[str(n)] = d
             comp_named[(compkind, cname)] = named
 
+    qualified: dict[str, list[Any]] = {}
     for compkind in ("models", "reaction_systems"):
         comps = root.get(compkind)
         if not _is_object(comps):
@@ -2218,51 +2264,56 @@ def expand_document(loaded: Any) -> Any:
                 continue
             named = comp_named[(compkind, cname)]
             scope = f"{compkind}.{cname}"
-            shapes = _COMPONENT_SHAPES.set(_component_shapes(comp))
-            try:
-                for k in list(comp.keys()):
-                    if k in ("operators", "operator_imports"):
-                        continue
-                    comp[k] = _expand_all(comp[k], named, f"{scope}.{k}")
-            finally:
-                _COMPONENT_SHAPES.reset(shapes)
+            qualified.update((f"{cname}.{n}", s) for n, s in _component_shapes(comp).items())
+            own = [k for k in comp if k not in ("operators", "operator_imports")]
+            _expand_component(comp, own, named, scope)
             comp.pop("operators", None)
 
-    # A coupling transform is not a component expression: its expansions are
-    # not marked (the Julia reference expands them at load the same way).
-    unmark = _MARK_TEMPLATE_ORIGINS.set(False)
-    try:
-        _expand_coupling_transforms(root, comp_named)
-    finally:
-        _MARK_TEMPLATE_ORIGINS.reset(unmark)
-
+    _expand_coupling_transforms(root, comp_named, qualified)
     return root
 
 
-def _expand_coupling_transforms(root: dict, comp_named: dict) -> None:
+def _expand_component(comp: dict, fields: Iterable[str], named: dict, scope: str) -> None:
+    """Expand every reference in ``fields`` of ``comp`` against ``named``, in
+    place, each subsystem's against its own declared shapes."""
+    token = _COMPONENT_SHAPES.set(_component_shapes(comp))
+    try:
+        for k in fields:
+            at = f"{scope}.{k}"
+            if k != "subsystems" or not _is_object(comp[k]):
+                comp[k] = _expand_all(comp[k], named, at)
+                continue
+            for name, sub in comp[k].items():
+                if _is_object(sub):
+                    _expand_component(sub, list(sub), named, f"{at}.{name}")
+    finally:
+        _COMPONENT_SHAPES.reset(token)
+
+
+def _expand_coupling_transforms(root: dict, comp_named: dict, shapes: dict[str, list[Any]]) -> None:
     """Expand every ``variable_map`` transform reference of ``root``'s coupling
     against the receiving component's registry, in place. A receiver that
     :func:`awaits_mount` has no complete registry yet: its transforms stay as
     written."""
-    coupling = root.get("coupling")
     components = {**(root.get("reaction_systems") or {}), **(root.get("models") or {})}
-    if _is_array(coupling):
-        for i, entry in enumerate(coupling):
-            if not _is_object(entry) or entry.get("type") != "variable_map":
-                continue
-            tr = entry.get("transform")
-            if not _is_object(tr):
-                continue
-            target = entry.get("to")
-            if not isinstance(target, str):
-                continue
-            comp_name = target.split(".", 1)[0]
-            named = comp_named.get(("models", comp_name)) or comp_named.get(
-                ("reaction_systems", comp_name)
-            )
-            if named is None or awaits_mount(components.get(comp_name)):
-                continue
-            entry["transform"] = _expand_all(tr, named, f"coupling[{i}].transform")
+    for i, entry, name in _variable_map_transforms(root):
+        named = comp_named.get(("models", name)) or comp_named.get(("reaction_systems", name))
+        if named is None or awaits_mount(components.get(name)):
+            continue
+        entry["transform"] = expand_transform(
+            entry["transform"], named, f"coupling[{i}].transform", shapes
+        )
+
+
+def expand_transform(transform: Any, named: dict, scope: str, shapes: dict[str, list[Any]]) -> Any:
+    """``transform`` with every reference expanded against the registry ``named``
+    of the component that receives it. ``shapes`` holds the declared shape of each
+    shaped variable of the document by its scoped name."""
+    token = _COMPONENT_SHAPES.set(shapes)
+    try:
+        return _expand_all(transform, named, scope)
+    finally:
+        _COMPONENT_SHAPES.reset(token)
 
 
 #: Public alias for :func:`expand_document` using the spec's spelling

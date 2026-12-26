@@ -85,10 +85,12 @@ import { wireOldSpellings } from './old-spellings.js'
 import { isCoreOp } from './op-registry.js'
 import { shapedReads } from './elementwise-lift.js'
 import {
+  bareApplication,
   carryTemplateOrigin,
-  markBareApplications,
+  markBareApplication,
   markTemplateOrigin,
   type TemplateOrigin,
+  rememberTransformSource,
 } from './template-origin.js'
 import { unreadParams } from './validate/operator-param-checks.js'
 import type { Expression } from './types.js'
@@ -539,14 +541,18 @@ export function validateTemplates(
 export const MAX_TEMPLATE_EXPANSION_DEPTH = 64
 
 /** Collect the `name`s of every `apply_operator` node in a tree. */
-export function collectApplyNames(x: Json, out: string[]): string[] {
+export function collectApplyNames(x: Json, out: string[], seen?: Set<object>): string[] {
+  if (seen && typeof x === 'object' && x !== null) {
+    if (seen.has(x)) return out
+    seen.add(x)
+  }
   if (Array.isArray(x)) {
-    for (const c of x) collectApplyNames(c, out)
+    for (const c of x) collectApplyNames(c, out, seen)
     return out
   }
   if (isObject(x)) {
     if (x.op === APPLY_OP && typeof x.name === 'string') out.push(x.name)
-    for (const k of Object.keys(x)) collectApplyNames(x[k], out)
+    for (const k of Object.keys(x)) collectApplyNames(x[k], out, seen)
   }
   return out
 }
@@ -813,10 +819,17 @@ function expandAllNode(
           for (const k of Object.keys(node)) newnode[k] = k === 'bindings' ? nb : node[k]
         }
       }
-      const body = expandApply(newnode, templates, scope)
+      // Splice the original references so each operand can record a bare
+      // application's origin. Their expansions are already in memo.
+      const body = expandApply(node, templates, scope)
       res = expandAllNode(body, templates, scope, shapeEnv, memo)
-      if (shapeEnv !== undefined && isObject(res)) {
-        res = markTemplateOrigin(res, originOf(newnode, templates, shapeEnv))
+      if (shapeEnv !== undefined) {
+        const origin = originOf(newnode, templates, shapeEnv)
+        if (isObject(res)) res = markTemplateOrigin(res, origin)
+        else if (typeof res === 'string') {
+          const inner = isObject(body) ? (bareApplication(body, 'expr')?.dead ?? []) : []
+          markBareApplication(node, 'expr', { dead: [...inner, ...origin.dead] })
+        }
       }
     } else {
       let changed = false
@@ -826,19 +839,18 @@ function expandAllNode(
         if (rv !== node[k]) changed = true
         out[k] = rv
       }
-      if (changed && shapeEnv !== undefined) {
-        const positions = new Set<number | 'rhs'>()
-        if (isObject(node.rhs) && node.rhs.op === APPLY_OP && typeof out.rhs === 'string')
-          positions.add('rhs')
-        const args = out.args
-        if (Array.isArray(node.args) && Array.isArray(args)) {
-          node.args.forEach((a, i) => {
-            if (isObject(a) && a.op === APPLY_OP && typeof args[i] === 'string') positions.add(i)
-          })
-        }
-        if (positions.size) markBareApplications(out, positions)
-      }
       res = changed ? carryTemplateOrigin(node, out) : node
+      if (changed && shapeEnv !== undefined) {
+        const mark = (position: number | 'lhs' | 'rhs' | 'transform', from: Json, to: Json) => {
+          if (typeof to === 'string' && isObject(from) && from.op === APPLY_OP)
+            markBareApplication(out, position, bareApplication(from, 'expr'))
+        }
+        for (const side of ['lhs', 'rhs', 'transform'] as const) mark(side, node[side], out[side])
+        if (Array.isArray(node.args) && Array.isArray(out.args)) {
+          const { args } = out
+          node.args.forEach((a, i) => mark(i, a, args[i]))
+        }
+      }
     }
     memo.set(node, res)
     return res
@@ -2550,19 +2562,20 @@ export function expandDocument<T extends object>(loaded: T): T {
 /**
  * {@link expandDocument} for the typed load, whose flatten needs to know what
  * came from an application (esm-spec §9.6.11): the root of each expansion is
- * marked with its {@link TemplateOrigin}. Coupling transforms use qualified names.
+ * marked with its {@link TemplateOrigin}. `shapes` holds the declared shapes
+ * ({@link scopedShapes}) a coupling transform reads in components `loaded` leaves
+ * out.
  */
-export function expandLoadedDocument<T extends object>(loaded: T): T {
-  return expandComponents(loaded, true)
+export function expandLoadedDocument<T extends object>(loaded: T, shapes: ShapeEnv = {}): T {
+  return expandComponents(loaded, true, shapes)
 }
 
-function expandComponents<T extends object>(loaded: T, mark: boolean): T {
+function expandComponents<T extends object>(loaded: T, mark: boolean, shapes: ShapeEnv = {}): T {
   if (!isObject(loaded)) return loaded
   const root = deepClone(loaded) as Record<string, unknown>
 
   // Capture each component's named registry BEFORE stripping the blocks.
   const compNamed = new Map<string, Templates>()
-  const qualified: ShapeEnv = {}
   for (const compKind of COMP_KINDS) {
     const comps = root[compKind]
     if (!isObject(comps)) continue
@@ -2579,46 +2592,101 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
       if (!isObject(comp)) continue
       const named = compNamed.get(`${compKind}\u0000${cname}`)!
       const scope = `${compKind}.${cname}`
-      const shapeEnv = mark ? componentShapeEnv(comp) : undefined
-      if (shapeEnv && Array.isArray(root.coupling)) {
-        for (const [name, shape] of Object.entries(shapeEnv)) qualified[`${cname}.${name}`] = shape
-      }
-      for (const k of Object.keys(comp)) {
-        if (k === 'operators' || k === 'operator_imports') continue
-        comp[k] = expandAllNode(comp[k], named, `${scope}.${k}`, shapeEnv)
-      }
+      const own = Object.keys(comp).filter((k) => k !== 'operators' && k !== 'operator_imports')
+      expandComponent(comp, own, named, scope, mark)
       delete comp.operators
     }
   }
 
-  const coupling = root.coupling
-  if (Array.isArray(coupling)) {
-    for (let i = 0; i < coupling.length; i++) {
-      const entry = coupling[i]
-      if (!isObject(entry) || entry.type !== 'variable_map') continue
-      if (!isObject(entry.transform)) continue
-      const to = entry.to
-      if (typeof to !== 'string') continue
-      const receiver = to.split('.')[0] ?? ''
+  if (Array.isArray(root.coupling)) {
+    const qualified = mark ? { ...shapes, ...scopedShapes(root) } : undefined
+    root.coupling = root.coupling.map((entry: Json, i) => {
+      if (!isObject(entry) || entry.type !== 'variable_map') return entry
+      if (!isObject(entry.transform) || typeof entry.to !== 'string') return entry
+      const receiver = entry.to.split('.', 1)[0]!
       const named =
         compNamed.get(`models\u0000${receiver}`) ??
         compNamed.get(`reaction_systems\u0000${receiver}`)
-      if (!named) continue
-      if (COMP_KINDS.some((k) => isObject(root[k]) && awaitsMount(root[k][receiver]))) continue
-      const applied = entry.transform.op === APPLY_OP
-      entry.transform = expandAllNode(
-        entry.transform,
-        named,
-        `coupling[${i}].transform`,
-        mark ? qualified : undefined,
-      )
-      // The transform becomes the RHS of the receiving variable's equation.
-      if (mark && applied && typeof entry.transform === 'string')
-        markBareApplications(entry, new Set(['rhs']))
-    }
+      if (!named) return entry
+      if (COMP_KINDS.some((k) => isObject(root[k]) && awaitsMount(root[k][receiver]))) return entry
+      return expandTransform(entry, named, `coupling[${i}].transform`, qualified)
+    })
   }
 
   return root as T
+}
+
+/**
+ * The `variable_map` coupling entry `entry` with the references in its transform
+ * expanded against the registry `named` of the component that receives it, each
+ * expansion marked when `shapes` ({@link scopedShapes}) is given.
+ */
+export function expandTransform<T extends object>(
+  entry: T,
+  named: Record<string, unknown>,
+  scope: string,
+  shapes: ShapeEnv | undefined,
+): T {
+  return expandAllNode(entry, named as Templates, scope, shapes) as T
+}
+
+/**
+ * Keep, for a save, the reference form of each transform in `coupling` that the
+ * load expanded; `references` is the same coupling before the expansion.
+ */
+export function rememberTransformSources(coupling: unknown, references: unknown): void {
+  if (!Array.isArray(coupling) || !Array.isArray(references)) return
+  coupling.forEach((entry: Json, i) => {
+    const call = (references[i] as { transform?: Json } | undefined)?.transform
+    if (!isObject(entry) || entry.type !== 'variable_map' || !isObject(call)) return
+    if (collectApplyNames(call, []).length === 0) return
+    if (collectApplyNames(entry.transform as Json, [], new Set()).length > 0) return // awaits a mount
+    rememberTransformSource(entry, call)
+  })
+}
+
+/** The declared shape of each shaped variable of `document`, by its scoped name. */
+export function scopedShapes(document: object): ShapeEnv {
+  const { models, reaction_systems } = document as Record<string, unknown>
+  return { ...shapesBelow(reaction_systems), ...shapesBelow(models) }
+}
+
+/** The declared shapes in `components`, subsystems at any depth included, as `<component>.<name>`. */
+function shapesBelow(components: unknown): ShapeEnv {
+  const out: ShapeEnv = {}
+  if (!isObject(components)) return out
+  for (const [name, comp] of Object.entries(components)) {
+    if (!isObject(comp)) continue
+    const shapes = { ...componentShapeEnv(comp), ...shapesBelow(comp.subsystems) }
+    for (const [v, shape] of Object.entries(shapes)) out[`${name}.${v}`] = shape
+  }
+  return out
+}
+
+/**
+ * Expand every reference in `fields` of `comp` against `named`, in place, each
+ * expansion marked under `mark`, a subsystem's with its own declared shapes.
+ */
+function expandComponent(
+  comp: Record<string, unknown>,
+  fields: readonly string[],
+  named: Templates,
+  scope: string,
+  mark: boolean,
+): void {
+  const shapes = mark ? { ...componentShapeEnv(comp), ...shapesBelow(comp.subsystems) } : undefined
+  for (const k of fields) {
+    const value = comp[k] as Json
+    if (k !== 'subsystems' || !isObject(value)) {
+      comp[k] = expandAllNode(value, named, `${scope}.${k}`, shapes)
+      continue
+    }
+    for (const [name, sub] of Object.entries(value)) {
+      if (isObject(sub)) {
+        expandComponent(sub, Object.keys(sub), named, `${scope}.${k}.${name}`, mark)
+      }
+    }
+  }
 }
 
 /** Public alias for {@link expandDocument} using the spec's spelling (§9.6.4 rule 2). */

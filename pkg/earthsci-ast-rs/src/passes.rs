@@ -389,23 +389,41 @@ impl fmt::Display for UnknownPass {
 
 impl std::error::Error for UnknownPass {}
 
+/// The text form's name of [`PassSwitches::state_layout_min_row`].
+const STATE_LAYOUT_SETTING: &str = "state_layout.min_row";
+
+/// The default of [`PassSwitches::state_layout_min_row`].
+const STATE_LAYOUT_MIN_ROW: u32 = 32;
+
 /// Which passes a build runs: each pass's default, except where a switch says
 /// otherwise.
 ///
 /// A small `Copy` value, so a host that builds many documents keeps one and
 /// sets it on every [`crate::ProblemOptions`]. Its text form, `fuse=off,
 /// narrow=off`, is what [`PassSwitches::parse`] reads and `Display` writes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PassSwitches {
     /// A bit per pass a switch names.
     set: u32,
     /// For a named pass: on (1) or off (0).
     on: u32,
+    /// [`Self::state_layout_min_row`].
+    state_layout_min_row: u32,
+}
+
+impl Default for PassSwitches {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl PassSwitches {
     /// Every pass at its default.
-    pub const DEFAULT: PassSwitches = PassSwitches { set: 0, on: 0 };
+    pub const DEFAULT: PassSwitches = PassSwitches {
+        set: 0,
+        on: 0,
+        state_layout_min_row: STATE_LAYOUT_MIN_ROW,
+    };
 
     /// Every pass at its default.
     pub fn new() -> Self {
@@ -472,14 +490,32 @@ impl PassSwitches {
         }
     }
 
-    /// A bit per pass that runs: two switch sets that run the same passes
+    /// The `state_layout` pass's one setting: the shortest row at which a
+    /// program with a sum over several axes, or over a list of terms, is stored
+    /// axis-reversed. The row is the lanes of a lane program; such a sum then
+    /// runs a row at a time, at a fixed cost per row, which a short row does not
+    /// earn back. A program without one is reversed at any length.
+    pub fn state_layout_min_row(&self) -> u32 {
+        self.state_layout_min_row
+    }
+
+    /// Set [`Self::state_layout_min_row`]; the text form is
+    /// `state_layout.min_row=<elements>`.
+    pub fn with_state_layout_min_row(mut self, elements: u32) -> Self {
+        self.state_layout_min_row = elements;
+        self
+    }
+
+    /// A bit per pass that runs, and the setting: two switch sets that run the
+    /// same passes
     /// (one naming a pass at its default, one leaving it unnamed) agree here,
     /// which is what a cache of built programs keys on.
-    pub(crate) fn effective(&self) -> u32 {
-        Pass::ALL
+    pub(crate) fn effective(&self) -> (u32, u32) {
+        let on = Pass::ALL
             .into_iter()
             .filter(|&p| self.on(p))
-            .fold(0, |m, p| m | p.bit())
+            .fold(0, |m, p| m | p.bit());
+        (on, self.state_layout_min_row)
     }
 
     pub(crate) fn explicitly_off(&self, p: Pass) -> bool {
@@ -487,14 +523,19 @@ impl PassSwitches {
     }
 
     /// Read the text form: comma-separated `name=on` / `name=off` (also
-    /// `true`/`false`, `1`/`0`); spaces around the parts are ignored and an
-    /// empty string sets nothing.
+    /// `true`/`false`, `1`/`0`), and the setting `state_layout.min_row=<elements>`;
+    /// spaces around the parts are ignored and an empty string sets nothing.
     pub fn parse(text: &str) -> Result<Self, PassSwitchError> {
         let mut s = Self::DEFAULT;
         for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let (name, value) = part
                 .split_once('=')
                 .ok_or_else(|| PassSwitchError::Malformed(part.to_string()))?;
+            if name.trim() == STATE_LAYOUT_SETTING {
+                s.state_layout_min_row = (value.trim().parse())
+                    .map_err(|_| PassSwitchError::Malformed(part.to_string()))?;
+                continue;
+            }
             let on = match value.trim() {
                 "on" | "true" | "1" => true,
                 "off" | "false" | "0" => false,
@@ -521,6 +562,14 @@ impl fmt::Display for PassSwitches {
                 f.write_str(",")?;
             }
             write!(f, "{name}={}", if on { "on" } else { "off" })?;
+        }
+        if self.state_layout_min_row != STATE_LAYOUT_MIN_ROW {
+            let comma = if self.set == 0 { "" } else { "," };
+            write!(
+                f,
+                "{comma}{STATE_LAYOUT_SETTING}={}",
+                self.state_layout_min_row
+            )?;
         }
         Ok(())
     }

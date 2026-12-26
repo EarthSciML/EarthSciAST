@@ -5627,6 +5627,149 @@
       "lifted_shapes": {}
     },
     {
+      "id": "compose_translated_definition_with_derivative",
+      "tier": "operator_compose",
+      "fixture": "conformance/array_expression_forms/fixtures/compose_translated_definition_with_derivative.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "A.v",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.z",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.w",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "D", "args": [{"op": "index", "args": ["A.v", "k"]}], "wrt": "t"}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}}, 1]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            },
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "B"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["A.z"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [3, "k"]}, "ranges": {"k": {"from": "x"}}}, 1]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [3, "k"]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            },
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "B"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "D", "args": [{"op": "index", "args": ["A.w", "k"]}], "wrt": "t"}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": "k", "ranges": {"k": {"from": "x"}}},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": "k", "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A",
+          "B"
+        ],
+        "coupling_rules": [
+          "operator_compose(A + B) [translate: A.v->B.u*1.0, A.z->B.q*1.0]"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "compose_definition_placeholder",
       "tier": "operator_compose",
       "fixture": "conformance/array_expression_forms/fixtures/compose_definition_placeholder.esm",
@@ -11839,6 +11982,981 @@
           3
         ]
       }
+    },
+    {
+      "id": "subsystem_bare_name_application",
+      "tier": "elementwise_lift",
+      "fixture": "conformance/flatten/fixtures/subsystem_bare_name_application.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Host.x",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host"
+        },
+        {
+          "name": "Host.inner.u",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.inner"
+        },
+        {
+          "name": "Host.leaf.v",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            4.0,
+            5.0,
+            6.0
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.leaf"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Host.y",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host"
+        },
+        {
+          "name": "Host.inner.a",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.inner"
+        },
+        {
+          "name": "Host.inner.b",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.inner"
+        },
+        {
+          "name": "Host.inner.plain",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.inner"
+        },
+        {
+          "name": "Host.leaf.w",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.leaf"
+        },
+        {
+          "name": "Sink.fed",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 6,
+      "equations": [
+        {
+          "lhs": "Host.y",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "+", "args": [{"op": "index", "args": ["Host.x", "_p0"]}, {"op": "index", "args": ["Host.x", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "Host",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "+", "args": [{"op": "index", "args": ["Host.x", "_p0"]}, {"op": "index", "args": ["Host.x", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "Host"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.inner.a",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Host.inner.u", "_p0"]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "Host.inner",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Host.inner.u", "_p0"]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "Host.inner"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.inner.b",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [2, {"op": "index", "args": ["Host.inner.u", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "Host.inner",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [2, {"op": "index", "args": ["Host.inner.u", "_p0"]}]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "Host.inner"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.inner.plain",
+          "rhs": "Host.inner.u",
+          "source_system": "Host.inner",
+          "contributions": [
+            {
+              "rhs": "Host.inner.u",
+              "origins": [
+                {
+                  "component": "Host.inner"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.leaf.w",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Host.leaf.v", "_p0"]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "Host.leaf",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Host.leaf.v", "_p0"]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "Host.leaf"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.fed",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Host.inner.u", "_p0"]}, "ranges": {"_p0": {"from": "lev"}}},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Host.inner.u", "_p0"]}, "ranges": {"_p0": {"from": "lev"}}},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Host",
+          "Sink"
+        ],
+        "coupling_rules": [
+          "variable_map(Host.inner.u -> Sink.fed, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev"
+      ],
+      "template_registry": [
+        "id"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "dropped_binding_mismatch",
+      "tier": "elementwise_lift",
+      "fixture": "conformance/flatten/fixtures/dropped_binding_mismatch.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "M.x",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.g",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.0,
+            2.0
+          ],
+          "shape": [
+            "col"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.y",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.z",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": "M.y",
+          "rhs": "M.x",
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": "M.x",
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.z",
+          "rhs": "M.x",
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": "M.x",
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev",
+        "col"
+      ],
+      "template_registry": [
+        "pick",
+        "id"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "dropped_binding_nested",
+      "tier": "elementwise_lift",
+      "fixture": "conformance/flatten/fixtures/dropped_binding_nested.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "M.x",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.g",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.0,
+            2.0
+          ],
+          "shape": [
+            "col"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.y",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.z",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": "M.y",
+          "rhs": {"op": "+", "args": ["M.x", "M.x"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": ["M.x", "M.x"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.z",
+          "rhs": "M.x",
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": "M.x",
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev",
+        "col"
+      ],
+      "template_registry": [
+        "pick",
+        "id",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "dropped_binding_in_subsystem",
+      "tier": "elementwise_lift",
+      "fixture": "conformance/flatten/fixtures/dropped_binding_in_subsystem.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Host.g",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host"
+        },
+        {
+          "name": "Host.Inner.x",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Inner"
+        },
+        {
+          "name": "Host.Inner.g",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.0,
+            2.0
+          ],
+          "shape": [
+            "col"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Inner"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Host.Inner.y",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Inner"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": "Host.Inner.y",
+          "rhs": "Host.Inner.x",
+          "source_system": "Host.Inner",
+          "contributions": [
+            {
+              "rhs": "Host.Inner.x",
+              "origins": [
+                {
+                  "component": "Host.Inner"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Host"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev",
+        "col"
+      ],
+      "template_registry": [
+        "pick"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "dropped_transform_binding",
+      "tier": "elementwise_lift",
+      "fixture": "conformance/flatten/fixtures/dropped_transform_binding.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Host.x",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host"
+        },
+        {
+          "name": "Host.Inner.g",
+          "role": "parameter",
+          "units": null,
+          "default": [
+            1.0,
+            2.0
+          ],
+          "shape": [
+            "col"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Inner"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Sink.fed",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": "Sink.fed",
+          "rhs": "Host.x",
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": "Host.x",
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Host",
+          "Sink"
+        ],
+        "coupling_rules": [
+          "variable_map(Host.x -> Sink.fed, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev",
+        "col"
+      ],
+      "template_registry": [
+        "pick"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "transform_into_subsystem",
+      "tier": "equation_order",
+      "fixture": "conformance/flatten/fixtures/transform_into_subsystem.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Parent.p",
+          "role": "state",
+          "units": null,
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Parent"
+        },
+        {
+          "name": "Parent.Child.q",
+          "role": "state",
+          "units": null,
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Parent.Child"
+        },
+        {
+          "name": "Parent.Later.r",
+          "role": "state",
+          "units": null,
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Parent.Later"
+        },
+        {
+          "name": "After.s",
+          "role": "state",
+          "units": null,
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "After"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Source.x",
+          "role": "parameter",
+          "units": null,
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Source"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Parent.offset",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Parent"
+        },
+        {
+          "name": "Parent.Child.gain",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Parent.Child"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 6,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Parent.p"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [2, "Parent.offset"]},
+          "source_system": "Parent",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Parent.offset"]},
+              "origins": [
+                {
+                  "component": "Parent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Parent.Child.q"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [3, "Parent.Child.gain"]},
+          "source_system": "Parent.Child",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Parent.Child.gain"]},
+              "origins": [
+                {
+                  "component": "Parent.Child"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Parent.Later.r"], "wrt": "t"},
+          "rhs": 4,
+          "source_system": "Parent.Later",
+          "contributions": [
+            {
+              "rhs": 4,
+              "origins": [
+                {
+                  "component": "Parent.Later"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Parent.offset",
+          "rhs": {"op": "-", "args": ["Source.x", 1]},
+          "source_system": "Parent",
+          "contributions": [
+            {
+              "rhs": {"op": "-", "args": ["Source.x", 1]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Parent.Child.gain",
+          "rhs": {"op": "+", "args": ["Source.x", 1]},
+          "source_system": "Parent",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": ["Source.x", 1]},
+              "origins": [
+                {
+                  "coupling": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["After.s"], "wrt": "t"},
+          "rhs": 5,
+          "source_system": "After",
+          "contributions": [
+            {
+              "rhs": 5,
+              "origins": [
+                {
+                  "component": "After"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Source",
+          "Parent",
+          "After"
+        ],
+        "coupling_rules": [
+          "variable_map(Source.x -> Parent.offset, transform=expression)",
+          "variable_map(Source.x -> Parent.Child.gain, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
     },
     {
       "id": "called_definition_loop_symbols",

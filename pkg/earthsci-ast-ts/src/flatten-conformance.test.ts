@@ -271,10 +271,13 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // transform into a component mounted inside another; plus the two `couple`
     // replacements of an arrayed target, whole and per element, and the loop of
     // a stencil read outside it, plus a cover by a falling range and one the
-    // check does not read, definitions composed region by region, two mounts
-    // whose axis renames reach a component mounted inside them, and the calls
-    // that may be passed to a definition.
-    expect(corpus.cases.length).toBe(148)
+    // check does not read, definitions composed region by region, a definition
+    // and a derivative that a `translate` joins, and two mounts
+    // whose axis renames reach a component mounted inside them, plus an
+    // application that expands to a bare name in a subsystem, three whose dropped
+    // argument has an axis the result does not, a transform into a subsystem, and
+    // the calls that may be passed to a definition.
+    expect(corpus.cases.length).toBe(155)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -1011,13 +1014,20 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(run).toThrow(/component 'Box' would be lifted onto two grids/)
   })
 
+  it.each(
+    corpus.refusals
+      .filter((r) => r.error === 'ConflictingDerivativeError' && r.code === undefined)
+      .map((r) => r.fixture),
+  )('refuses two equations or initial conditions for one state: %s', (fixture) => {
+    expect(() => flatten(loadMountedFixture(fixture))).toThrow(ConflictingDerivativeError)
+  })
+
   it('refuses a state with two initial conditions (authored + operator ic(_var))', () => {
     const entry = corpus.refusals.find((r) =>
       r.fixture.endsWith('lift_placeholder_ic_conflict.esm'),
     ) as Refusal
     expect(entry.error).toBe('ConflictingDerivativeError')
     // esm-libraries-spec §4.7.5 step 4: `field_ics` holds at most one entry per state.
-    expect(() => flatten(loadMountedFixture(entry.fixture))).toThrow(ConflictingDerivativeError)
     expect(() => flatten(loadMountedFixture(entry.fixture))).toThrow(
       /more than one initial condition.*Chem\.c/,
     )
