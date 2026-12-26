@@ -18,6 +18,7 @@ import numpy as np
 
 from .. import op_registry
 from ..compiler import CompilerRefusedRuleError
+from ..errors import SimulationError
 from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_children, iter_free_names
 from .builder import Builder
@@ -383,7 +384,12 @@ class Lowering:
         flat = self.prepared.flat
         variable = flat.observed_variables.get(name) or flat.state_variables.get(name)
         if variable is not None and variable.shape:
-            self.refuse(f"its value has the shape {found} and it is declared with {shape}")
+            why = f"its value has the shape {found} and it is declared with {shape}"
+            # As many elements in another number of axes is a form this compiler
+            # does not fill; any other difference is a fault of the document.
+            if len(found) != len(shape) and prod(found) == prod(shape):
+                self.refuse(why)
+            raise SimulationError(f"array_shape_mismatch: observed '{name}': {why}")
         return value
 
 

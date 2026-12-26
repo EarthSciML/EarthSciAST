@@ -159,7 +159,7 @@ class ArrayProblemBuild:
         while True:
             try:
                 return self._lower(LoweringOptions(derivatives=False, observeds=tuple(wanted)))
-            except (CompilerRefusedRuleError, NumpyInterpreterError) as error:
+            except (CompilerRefusedRuleError, NumpyInterpreterError, SimulationError) as error:
                 cause = self._observed_that_raised(error, wanted)
                 if cause not in wanted:
                     raise
@@ -181,7 +181,7 @@ class ArrayProblemBuild:
         for name in wanted:
             try:
                 self._lower(LoweringOptions(derivatives=False, observeds=(name,)))
-            except NumpyInterpreterError:
+            except (NumpyInterpreterError, SimulationError):
                 return name
         return None
 

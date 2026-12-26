@@ -33,7 +33,7 @@ from earthsci_ast.cli.compiler_agreement_adapter import (
     fixture_run,
     tests_dir_for,
 )
-from earthsci_ast.compiler import CompilerUnavailableError
+from earthsci_ast.compiler import CompilerRefusedRuleError, CompilerUnavailableError
 from earthsci_ast.elementwise_lift import ElementwiseLiftError
 from earthsci_ast.errors import EarthSciAstError, IcReadsStateError
 from earthsci_ast.jax_compiler import problem_build
@@ -315,6 +315,57 @@ def test_a_derivative_of_another_rank_fills_the_cells_in_order(jax) -> None:
         initial_rhs(_derivative_of_6_cells(flat, compiler)) for compiler in ("jax", "interpreter")
     )
     assert found == expected
+
+
+def _reshaped_observed(shape: list[int], reader: object, compiler: str):
+    """``o ~ reshape(A, shape)`` with ``o`` over two by three cells, and ``D(w) ~ reader``."""
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Reshaped"},
+        "index_sets": {
+            "x": {"kind": "interval", "size": 2},
+            "y": {"kind": "interval", "size": 3},
+        },
+        "models": {
+            "M": {
+                "variables": {
+                    "w": {"type": "unknown", "shape": ["x", "y"], "default": 0.0},
+                    "o": {"type": "unknown", "shape": ["x", "y"]},
+                },
+                "equations": [
+                    {
+                        "lhs": "o",
+                        "rhs": op(
+                            "reshape", op("const", value=[[1, 2, 3], [4, 5, 6]]), shape=shape
+                        ),
+                    },
+                    {"lhs": op("D", "w", wrt="t"), "rhs": reader},
+                ],
+            }
+        },
+    }
+    return esm_problem(load_string(json.dumps(document)), (0.0, 1.0), compiler=compiler)
+
+
+def test_an_observed_with_other_extents_is_a_fault_of_the_document(jax) -> None:
+    with pytest.raises(SimulationError, match=r"array_shape_mismatch: observed 'M\.o'"):
+        _reshaped_observed([3, 2], "o", "jax")
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
+        initial_rhs(_reshaped_observed([3, 2], "o", "interpreter"))
+
+
+def test_an_observed_of_another_rank_is_a_limit_of_the_compiler(jax) -> None:
+    """The interpreter fills the cells with the six elements."""
+    assert len(initial_rhs(_reshaped_observed([6], "o", "interpreter"))) == 6
+    with pytest.raises(CompilerRefusedRuleError, match=r"M\.o"):
+        _reshaped_observed([6], "o", "jax")
+
+
+def test_an_unread_observed_with_other_extents_leaves_the_rest(jax) -> None:
+    problem = _reshaped_observed([3, 2], 1.0, "jax")
+    assert set(initial_rhs(problem).values()) == {1.0}
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
+        problem.build.observed_values(["M.o"], 0.0, problem.build.y0)
 
 
 def _derivative_of_3_cells(count: int, compiler: str):
