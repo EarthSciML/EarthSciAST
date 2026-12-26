@@ -73,6 +73,8 @@ private structure Arguments where
   expanded : Values := []
   -- A reference stays opaque even when its explicit expansion is a bare variable.
   instanceArgs : InstanceEnv := []
+  -- The parameters bound to a call, by the use or by the uses around it.
+  calls : List String := []
   deriving Inhabited
 
 private structure Scope where
@@ -89,6 +91,8 @@ private structure Scope where
   /-- How many mounts lie between the component being lowered and the file the
   expression in hand was written in. -/
   mounts : Nat := 0
+  /-- Bodies are read as they are written, with no rule and no enum applied. -/
+  asWritten : Bool := false
   deriving Inhabited
 
 private def Scope.withRules (scope : Scope) (rules : List Rule) : Except Failure Scope := do
@@ -175,6 +179,43 @@ private def checkCapturedNames (scope : Scope) (loops : List String) (rule : Rul
   if let some name := (freeNames body).find? fun name => captured.contains name && !rule.params.contains name then
     throw ⟨"operator_free_name_captured",
       s!"the body of definition '{rule.name}' reads the variable '{name}', and a loop over '{name}' is around the call"⟩
+
+/-- The names in the scalar fields of a tree and the arguments of its enum nodes:
+every string but an operand, a bound of a dense range and an op. -/
+private partial def fieldNames : Json → List String
+  | .arr items => items.flatMap fieldNames
+  | .obj entries => entries.flatMap fun (key, value) =>
+      let isEnum := entries.lookup "op" matches some (.str "enum")
+      if key == "op" || referenceNameField entries key then [] else
+      match key, value with
+      | "ranges", .obj ranges => ranges.flatMap fun (_, range) =>
+          match range with
+          | .arr _ => fieldNames range
+          | _ => fieldNames range ++ texts range
+      | "bindings", .obj bindings => bindings.flatMap (fieldNames ·.2)
+      | _, _ => fieldNames value ++
+          if ["args", "values", "expr", "filter", "key", "lower", "upper"].contains key &&
+              !(key == "args" && isEnum) then [] else texts value
+  | _ => []
+where
+  /-- The strings of `value` that no object inside it holds. -/
+  texts : Json → List String
+    | .str name => [name]
+    | .arr items => items.flatMap texts
+    | _ => []
+
+private def isReference (tree : Json) : Bool :=
+  field tree "op" matches some (.str "apply_operator")
+
+/-- Refuse a use of `rule` that binds a call to a parameter which `body` spells
+in a scalar field (§9.6.3 constraint 5). A parameter that `body` passes on is
+bound to a call in that use too (`Arguments.calls`). -/
+private def checkFieldArguments (arguments : Arguments) (rule : Rule) (body : Json) :
+    Except Failure Unit := do
+  if arguments.calls.isEmpty then return
+  if let some param := (fieldNames body).find? arguments.calls.contains then
+    throw ⟨"operator_field_bound_to_call",
+      s!"a call is bound to the parameter '{param}' of definition '{rule.name}', which fills a scalar field"⟩
 
 /-- The symbols of `loops`, bound by nodes of a body, as they read where the body
 is used: a parameter names the loop its argument spells. -/
@@ -270,6 +311,8 @@ private structure VisitKey where
   remaining : Nat
   /-- The variables whose names loops around the use bind. -/
   loops : List String
+  /-- The parameters bound to a call. -/
+  calls : List String
   deriving BEq, Hashable
 
 private inductive Projection where
@@ -383,8 +426,10 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let views ← bindings.mapM fun (param, value) => do
         return (param, ← expandTree mode scope arguments origins depth remaining shadowed around
           (path ++ ["bindings", param]) value)
+      let calls := (bindings.filter fun (_, value) =>
+        isReference value || (Imports.string? value).any arguments.calls.contains).map Prod.fst
       let passed : Arguments := {
-        instanceArgs, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
+        instanceArgs, calls, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
       let depth := max depth ((origin.map (·.depth)).getD 0)
       let currentInstance := instanceKey name instanceArgs
       let targets := if track then (path, currentInstance) :: views.flatMap (·.2.targets) else []
@@ -394,16 +439,18 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let loops := (arguments.loops shadowed ++ around).filter scope.declared.contains
         |>.eraseDups.mergeSort fun a b => decide (a ≤ b)
       let key : Option VisitKey := if materialize then none else
-        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining, loops⟩
+        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining, loops, calls⟩
       if let some key := key then
         if (← get).completed.contains key then return ⟨tree, targets⟩
       let symbols := instanceArgs.filterMap fun (param, arg) =>
         match arg.literal with | some (.str symbol) => some (param, symbol) | _ => none
-      let body ← (LibraryEnums.lowerBody scope.enums rule.params symbols rule.body).mapError fun error =>
-        (⟨error.code, s!"{name}: {error.detail}"⟩ : Failure)
+      let body ← if scope.asWritten then pure rule.body else
+        (LibraryEnums.lowerBody scope.enums rule.params symbols rule.body).mapError fun error =>
+          (⟨error.code, s!"{name}: {error.detail}"⟩ : Failure)
       let within ← scope.within rule
       let lowered ← lowerTree within passed [] loops body depth name
       checkCapturedNames scope loops rule lowered.tree
+      checkFieldArguments passed rule lowered.tree
       let remaining + 1 := remaining
         | throw ⟨"operator_body_expansion_too_deep", name⟩
       modify fun state => { state with active := currentInstance :: active }
@@ -451,6 +498,15 @@ private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json)
     let _ ← validateReference scope scope.mounts ref
   let lowered ← lowerTree scope {} shadowed [] tree 0 "expression"
   expandTree mode scope {} lowered.origins 0 maxRewritePasses shadowed [] [] lowered.tree
+
+/-- Refuse a call bound to a parameter that fills a scalar field in the body of
+any definition, used or not (§9.6.3 constraint 5). -/
+private def checkDefinitionBodies (scope : Scope) : Except Failure Unit := do
+  let written := { scope with asWritten := true, rewriteMatches := false, declared := [] }
+  let _ ← (scope.rules.forM fun rule => do
+    let unbound : Arguments := { instanceArgs := rule.params.map (·, {}) }
+    let _ ← expandTree .roots { written with mounts := rule.mounts } unbound [] 0 maxRewritePasses [] [] []
+      rule.body).run {}
 
 /-- The loop symbols the `faq` on an equation's left-hand side binds over the
 right-hand side (§4.3). -/
@@ -694,6 +750,7 @@ private def projectScope (document component : Json) (authored : Option Json)
     enums := (field document "enums").getD .null } rules
   LibraryEnums.checkBlock (".".intercalate path) scope.enums
   validateRegistry scope
+  checkDefinitionBodies scope
   let collections := if reaction then [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
     else [("equations", ["lhs", "rhs"]), ("initialization_equations", ["lhs", "rhs"])]
   let action : Expansion (List (String × TreeView) × List TreeView) := do
