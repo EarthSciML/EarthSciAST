@@ -8496,7 +8496,7 @@ Conformance tests run automatically on:
 
 ```yaml
 standard-conformance-testing:
-  needs: [changes, julia-checks, typescript-tests, python-tests, rust-tests, go-tests]
+  needs: [changes, julia-checks, julia-tests, typescript-tests, python-tests, rust-tests, go-tests]
   if: ${{ always() && needs.changes.result == 'success' }}
 ```
 

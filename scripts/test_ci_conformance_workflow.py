@@ -1,12 +1,15 @@
 """Test how conformance-testing.yml divides the shared fixtures among its jobs.
 
-Needs PyYAML. python3 scripts/test_ci_conformance_workflow.py
+Needs PyYAML and Node.js. python3 scripts/test_ci_conformance_workflow.py
 """
 
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -33,6 +36,7 @@ def needs(selected=ALL, **results):
     for binding, job in bindings.JOBS.items():
         default = "success" if binding in selected else "skipped"
         context[job] = {"result": results.get(binding, default), "outputs": {}}
+    context["julia-tests"] = {"result": "success" if "julia" in selected else "skipped"}
     return context
 
 
@@ -50,6 +54,11 @@ class SelectBindings(unittest.TestCase):
                     bindings.classify(needs(["rust", "go"], rust=result)),
                     (["rust", "go"], ["rust"]),
                 )
+
+    def test_julia_suite_failure_counts_even_when_fixtures_pass(self):
+        context = needs()
+        context["julia-tests"]["result"] = "failure"
+        self.assertEqual(bindings.classify(context), (ALL, ["julia"]))
 
     def test_a_selected_binding_whose_job_was_skipped_fails(self):
         self.assertEqual(bindings.classify(needs(julia="skipped")), (ALL, ["julia"]))
@@ -87,9 +96,40 @@ class ConformanceWorkflow(unittest.TestCase):
         self.assertEqual(users, {*bindings.JOBS.values(), "standard-conformance-testing"})
 
     def test_comparison_needs_every_binding_and_survives_a_skipped_one(self):
-        self.assertEqual(set(self.compare["needs"]), {"changes", *bindings.JOBS.values()})
+        self.assertEqual(
+            set(self.compare["needs"]), {"changes", "julia-tests", *bindings.JOBS.values()}
+        )
         self.assertIn("always()", self.compare["if"])
         self.assertIn("needs.changes.result == 'success'", self.compare["if"])
+
+    def test_comment_reports_harness_failure_despite_passing_analysis(self):
+        (step,) = [
+            s
+            for s in self.jobs["conformance-results"]["steps"]
+            if "github-script" in s.get("uses", "")
+        ]
+        script = (
+            """
+            const context = {issue: {}, repo: {}};
+            const github = {rest: {issues: {createComment: ({body}) => console.log(body)}}};
+        """
+            + "(async () => {\n"
+            + step["with"]["script"]
+            + "})();"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            comparison = Path(directory) / "standard-results/comparison"
+            comparison.mkdir(parents=True)
+            (comparison / "analysis.json").write_text('{"overall_status":"PASS"}')
+            comment = subprocess.check_output(
+                ["node", "-e", script],
+                cwd=directory,
+                env=dict(os.environ, HARNESS_RESULT="failure", FAILED_BINDINGS=""),
+                text=True,
+            )
+        self.assertIn("**Overall Status:** FAIL", comment)
+        self.assertIn("harness failed", comment)
+        self.assertNotIn("Bindings whose own job did not pass", comment)
 
     def test_comparison_has_only_python(self):
         uses = {re.sub("@.*", "", s["uses"]) for s in self.compare["steps"] if "uses" in s}

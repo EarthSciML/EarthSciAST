@@ -1165,7 +1165,7 @@ jobs:
   # Lint is not among its needs: whether a file is well formatted has no
   # bearing on whether the bindings agree.
   standard-conformance-testing:
-    needs: [changes, julia-checks, typescript-tests, python-tests, rust-tests, go-tests]
+    needs: [changes, julia-checks, julia-tests, typescript-tests, python-tests, rust-tests, go-tests]
     if: ${{ always() && needs.changes.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1298,7 +1298,8 @@ jobs:
                 const failedBindings = process.env.FAILED_BINDINGS || '';
                 const notRun = analysis.not_run || [];
                 const comparisonStatus = analysis.overall_status || 'UNKNOWN';
-                const overallStatus = failedBindings ? 'FAIL' : comparisonStatus;
+                const harnessFailed = process.env.HARNESS_RESULT === 'failure';
+                const overallStatus = failedBindings || harnessFailed ? 'FAIL' : comparisonStatus;
                 const languagesTested = analysis.languages_tested || [];
                 const criticalDivergences = analysis.divergence_summary?.critical_divergences || [];
 
@@ -1314,7 +1315,9 @@ jobs:
                   comment += `**Not run (this pull request does not touch them):** ${notRun.join(', ')}\n`;
                 }
                 if (failedBindings) {
-                  comment += `**Bindings whose own job did not pass:** ${failedBindings}. The comparison itself: ${comparisonStatus}.\n`;
+                  comment += `**Bindings whose own job did not pass:** ${failedBindings}. The analysis reported ${comparisonStatus}.\n`;
+                } else if (harnessFailed && comparisonStatus !== 'FAIL') {
+                  comment += `The conformance harness failed even though the analysis reported ${comparisonStatus}. See the standard-conformance-testing job logs.\n`;
                 }
                 comment += `**Failing checks:** ${criticalDivergences.length}\n\n`;
 

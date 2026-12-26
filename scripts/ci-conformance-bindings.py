@@ -32,11 +32,13 @@ def classify(needs: dict) -> tuple[list[str], list[str]]:
     selected = needs["changes"]["outputs"]
     ran, failed = [], []
     for binding, job in JOBS.items():
-        result = needs[job]["result"]
-        if result == "skipped" and selected.get(binding) == "false":
+        results = {needs[job]["result"]}
+        if binding == "julia":
+            results.add(needs["julia-tests"]["result"])
+        if results == {"skipped"} and selected.get(binding) == "false":
             continue
         ran.append(binding)
-        if result != "success":
+        if results != {"success"}:
             failed.append(binding)
     return ran, failed
 
