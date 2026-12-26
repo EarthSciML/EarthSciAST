@@ -122,7 +122,7 @@ class Binding:
     optional: bool = False
 
 
-def detect_bindings() -> List[Binding]:
+def detect_bindings(*, saved: bool = False) -> List[Binding]:
     """Return the list of bindings with availability flags for the current host."""
     bindings: List[Binding] = []
 
@@ -217,7 +217,7 @@ def detect_bindings() -> List[Binding]:
     )
 
     for name in OPTIONAL_BINDINGS:
-        argv = _OPTIONAL_ADAPTERS.discover(name)
+        argv = None if saved else _OPTIONAL_ADAPTERS.discover(name)
         bindings.append(
             Binding(
                 name=name,
@@ -615,14 +615,14 @@ def main() -> int:
         type=Path,
         metavar="DIR",
         help="Compare the files --save-outputs wrote instead of running the bindings' "
-        "drivers. A configured optional participant is still driven here.",
+        "drivers. Optional participants join when their output is present.",
     )
     ap.add_argument(
         "--required-bindings",
         nargs="*",
         default=None,
         help="With --saved-outputs: the bindings whose saved output must exist (default: "
-        "every selected one). Any other binding without one is reported as not run.",
+        "every selected regular binding). Any other binding without one is reported as not run.",
     )
     args = ap.parse_args()
     if args.self_test:
@@ -642,7 +642,7 @@ def main() -> int:
         print(f"error: no fixtures in {corpus}", file=sys.stderr)
         return 1
 
-    bindings = detect_bindings()
+    bindings = detect_bindings(saved=args.saved_outputs is not None)
     if args.bindings:
         bindings = [b for b in bindings if b.name in args.bindings]
 
@@ -655,14 +655,19 @@ def main() -> int:
         required = names if args.required_bindings is None else args.required_bindings
         if unknown := sorted(set(required) - set(names)):
             ap.error(f"--required-bindings names {unknown}, which is not among {names}")
-        outputs, not_run, problems = load_saved_outputs(args.saved_outputs, names, required)
+        selected = [b.name for b in bindings]
+        outputs, not_run, problems = load_saved_outputs(args.saved_outputs, selected, required)
+        for name in selected:
+            if name in OPTIONAL_BINDINGS and name in not_run:
+                not_run.remove(name)
+                optional_exclusions.append(optional_exclusion(name, "no saved output"))
         for name in not_run:
             print(f"[skip] {name}: not run", file=sys.stderr)
         for problem in problems:
             print(f"[fail] {problem}", file=sys.stderr)
         if problems:
             return 1
-        bindings = [b for b in bindings if b.optional]
+        bindings = []
     for binding in bindings:
         if not binding.available:
             if binding.optional:
