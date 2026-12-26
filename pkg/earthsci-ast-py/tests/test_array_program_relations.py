@@ -273,3 +273,118 @@ def test_a_filter_keeps_the_conditions_that_are_not_equalities(jax) -> None:
         "and", op("==", index("right", "j"), index("left", "i")), op(">", "j", "u")
     )
     np.testing.assert_array_equal(observed(source, "s"), [0.0, 7.0, 11.0])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_guarded_skewed_groups_use_scatter(jax, reverse: bool) -> None:
+    bins = np.full(TERMS, 7.0)
+    bins[0] = 1
+    source = _grouped(bins, "+", "filter")
+    equation = next(e for e in source["models"]["M"]["equations"] if e["lhs"] == "s")
+    grouped = equation["rhs"]
+    grouped["expr"] = index("c", op("-", "j", 1))
+    group = op("-", GROUPS + 1, "h") if reverse else "h"
+    equation["rhs"] = faq(
+        op("ifelse", op(">", group, "u"), index(grouped, group), -1.0),
+        "h",
+        {"h": {"from": "x"}},
+    )
+    program = program_of(build_of(source), ["M.s"])
+    assert ScatterFold in {type(node) for node in program.body.nodes}
+    assert max(np.prod(t.shape) for t in program.body.types) <= TERMS
+    expected = np.zeros(GROUPS)
+    expected[:2] = -1.0
+    expected[6] = _values()[:-1].sum()
+    if reverse:
+        expected = expected[::-1]
+    assert_field(observed(source, "s"), expected, 1e-13)
+
+
+def test_joined_reverse_scan_folds_from_the_high_end(jax) -> None:
+    source = document(
+        {"x": 4},
+        {"a": ["x"], "b": ["x"], "c": ["x"], "s": ["x"]},
+        {
+            "a": const(np.ones(4)),
+            "b": const(np.ones(4)),
+            "c": const([1e16, 1.0, -1e16, 1.0]),
+            "s": faq(
+                index("c", "j"),
+                "i",
+                {"i": {"from": "x"}, "j": {"from": "x"}},
+                reduce="+",
+                filter=op(">=", "j", "i"),
+                join=[{"on": [["a", "b"]]}],
+            ),
+        },
+    )
+    assert observed(source, "s")[0] == 0.0
+
+
+@pytest.mark.parametrize(
+    "scale",
+    [1, 2, 0.5, 0.1, 0.10000000000000002, None],
+    ids=["anti_diagonal", "scaled", "half", "decimal", "rounded", "one_to_one"],
+)
+def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
+    from earthsci_ast.array_program import relations
+
+    n = 10000
+    condition = op("==", "i", "j")
+    positions = np.arange(1, n + 1)
+    if scale:
+        term = "i" if scale == 1 else op("*", scale, "i")
+        condition = op("==", op("+", term, "j"), op("+", n, 1))
+        scaled = scale * positions
+        positions = np.maximum(np.rint(n + 1 - scaled), 0)
+        # A rounded sum can equal the target even if scaled is nonintegral.
+        positions[scaled + positions != n + 1] = 0
+    source = document(
+        {"x": n},
+        {"s": ["x"]},
+        {
+            "s": faq(
+                op("*", "u", "j"),
+                "i",
+                {"i": {"from": "x"}, "j": {"from": "x"}},
+                reduce="+",
+                filter=condition,
+            )
+        },
+    )
+    grid = relations._Conditions.grid
+
+    def bounded_grid(self, symbols):
+        assert len(symbols) <= 1
+        return grid(self, symbols)
+
+    monkeypatch.setattr(relations._Conditions, "grid", bounded_grid)
+
+    class Construction:
+        rows = 0
+        additions = 0
+
+        def argsort(self, keys, *, kind):
+            assert kind == "stable" and keys.dtype.kind in "iu"
+            return np.argsort(keys, kind=kind)
+
+        def add(self, x, y, **kwargs):
+            self.additions += np.broadcast(x, y).size
+            return np.add(x, y, **kwargs)
+
+        def fromiter(self, keys, dtype, count):
+            self.rows += count
+            return np.fromiter(keys, dtype, count)
+
+        def __getattr__(self, name):
+            assert name not in ("unique", "searchsorted")
+            return getattr(np, name)
+
+    construction = Construction()
+    monkeypatch.setattr(relations, "np", construction)
+    program = program_of(build_of(source), ["M.s"])
+    assert 0 < construction.rows <= 4 * n
+    # Each of two bounds advances at most n times and stops once per row.
+    assert construction.additions <= 4 * n
+    assert max(np.prod(t.shape) for t in program.body.types) <= n
+    np.testing.assert_array_equal(observed(source, "s"), 2.0 * positions)

@@ -334,8 +334,13 @@ pub(crate) fn apply_shape_rewrites_with(
     if let Some(parent) = inherited {
         set_declared_shapes(model, parent.built());
     }
-    let lifted = crate::elementwise_lift::lift_elementwise_applications_with(model, registry)
-        .map_err(CompileError::build_err)?;
+    let size = |set: &str| {
+        let extent = crate::initialization::index_set_size(index_sets.get(set)?)?;
+        i64::try_from(extent).ok()
+    };
+    let lifted =
+        crate::elementwise_lift::lift_elementwise_applications_with(model, &size, registry)
+            .map_err(CompileError::build_err)?;
     crate::elementwise_lift::place_misaligned_references(model, index_sets, registry)
         .map_err(CompileError::build_err)?;
     let operators = crate::operator_refs::OperatorRegistry::from_json(registry.iter());
@@ -1368,7 +1373,7 @@ fn resolve_for_compile(
     // Range resolution erases the index-set names a producer's output
     // indices range over, so a producer an equation reads elementwise is put
     // in its target's frame by those names first.
-    place_named_producers(&mut model, shapes)?;
+    place_named_producers(&mut model, shapes, &vi_ops)?;
     let census = OpCensus::of(&model);
     if census.ranges {
         crate::faq::resolve_aggregate_ranges_with_extents(
@@ -1821,7 +1826,14 @@ pub(crate) fn build_instances(
     let sets = index_sets.clone();
     let sets2 = index_sets.clone();
     let extents = extents.clone();
+    let definitions = crate::operator_refs::Instances::new(registry.clone());
     crate::operator_refs::Instances::new(registry)
+        .with_rewrite(move |e| {
+            if let Some(even) = crate::shape_cover::arms_of_one_shape(e, &definitions) {
+                *e = even;
+            }
+            Ok(())
+        })
         .with_rewrite(move |e| {
             crate::join::resolve_expr_joins(e, &sets, &declared_shapes)
                 .map_err(|err| err.to_string())
@@ -6498,17 +6510,22 @@ pub(super) fn inline_region_aggregates(node: &ExpressionNode, loops: &[String]) 
 ///
 /// The right-hand `faq` of an equation with an indexed left-hand side
 /// (`faq(D(index(w, i, j)))`) is placed the same way, in that side's frame.
-fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), CompileError> {
+fn place_named_producers(
+    model: &mut Model,
+    shapes: &ShapeTable,
+    operators: &Instances,
+) -> Result<(), CompileError> {
+    use crate::shape_cover::Literals;
     for eq in &mut model.equations {
         let indexed_frame = faq_node(&eq.lhs).filter(|_| faq_node(&eq.rhs).is_some());
-        let target = match &eq.lhs {
-            Expr::Variable(name) => name,
+        let (target, literals) = match &eq.lhs {
+            Expr::Variable(name) => (name, Literals::AsWritten),
             Expr::Operator(d) if d.op == "D" && d.args.len() == 1 => match &d.args[0] {
-                Expr::Variable(name) => name,
+                Expr::Variable(name) => (name, Literals::ThroughIndex),
                 _ => continue,
             },
             _ => match indexed_frame.and_then(indexed_target) {
-                Some((name, _, _)) => name,
+                Some((name, _, _)) => (name, Literals::AsWritten),
                 None => continue,
             },
         };
@@ -6532,14 +6549,23 @@ fn place_named_producers(model: &mut Model, shapes: &ShapeTable) -> Result<(), C
         {
             continue;
         }
-        let placed = crate::shape_cover::place_in_frame(&eq.rhs, &axes).map_err(|foreign| {
-            CompileError::UnalignableArrayShape {
+        // Extents that do not fit are refused when the document is flattened.
+        let size = |_: &str| None;
+        let scalar = |name: &str| shapes.axes(name).is_none();
+        let unnamed = crate::shape_cover::place_unnamed_references(
+            &eq.rhs, &axes, &size, &scalar, literals, operators,
+        );
+        if let Some(rhs) = unnamed {
+            eq.rhs = rhs;
+        }
+        let placed = crate::shape_cover::place_in_frame(&eq.rhs, &axes, &size, literals).map_err(
+            |foreign| CompileError::UnalignableArrayShape {
                 operand: format!("faq over [{}]", foreign.sets.join(", ")),
                 axis: foreign.set,
                 result: target.to_string(),
                 result_axes: axes.to_vec(),
-            }
-        })?;
+            },
+        )?;
         if let Some(rhs) = placed {
             eq.rhs = rhs;
         }
@@ -8930,6 +8956,82 @@ mod same_row_key_column_tests {
             assert_eq!(of("M.u["), ramp);
             assert_eq!(of("M.v["), vec![100.0; n]);
             assert_eq!(walked, 3 * n as u64);
+        }
+    }
+
+    #[test]
+    fn broadcast_computed_profile_is_built_once() {
+        use super::super::eval::REGION_VISITS;
+        for n in [4, 32] {
+            let regions: Vec<_> = (1..=n).map(|i| [[i, i]]).collect();
+            let values: Vec<_> = (1..=n).collect();
+            let doc = json!({
+                "esm": "2.7.0", "metadata": {"name": "profile"},
+                "index_sets": {"X": {"kind": "interval", "size": n}, "Y": {"kind": "interval", "size": 2}},
+                "models": {"M": {
+                    "variables": {"u": {"type": "unknown", "shape": ["X", "Y"], "default": 0}},
+                    "operators": {"prof": {"params": [], "body": {"op": "*", "args": [2, {
+                        "op": "makearray", "args": [], "regions": regions, "values": values
+                    }]}}},
+                    "equations": [{
+                        "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                        "rhs": {"op": "apply_operator", "args": [], "name": "prof", "bindings": {}}
+                    }]
+                }}
+            });
+            let flat = crate::flatten(&crate::load_string(&doc.to_string()).unwrap()).unwrap();
+            let compiled = ArrayCompiled::from_flattened_with(
+                &flat,
+                crate::RuntimeArrayParameters::None,
+                crate::Compiler::Interpreter,
+            )
+            .unwrap();
+            let before = REGION_VISITS.get();
+            let (dy, _) = compiled.debug_eval_rhs(&vec![0.0; 2 * n], 0.0, &HashMap::new());
+            assert_eq!(
+                dy,
+                (1..=n)
+                    .map(|i| (2 * i) as f64)
+                    .collect::<Vec<_>>()
+                    .repeat(2)
+            );
+            assert_eq!(REGION_VISITS.get() - before, n);
+        }
+    }
+
+    #[test]
+    fn broadcast_operands_beside_and_inside_an_application() {
+        let mixed = json!({"op": "faq", "args": [], "ranges": {"i": {"from": "X"}, "j": [1,1]},
+            "output_idx": ["i","j"], "expr": "i"});
+        let row = json!({"op": "reshape", "args": [{"op": "const", "args": [], "value": [1,2,3]}], "shape": [1,3]});
+        for (operand, expected) in [
+            (mixed, [3., 4., 5., 6.].repeat(3)),
+            (row, [vec![3.; 4], vec![4.; 4], vec![5.; 4]].concat()),
+        ] {
+            let twice = json!({"op": "*", "args": [2,"x"]});
+            let call =
+                json!({"op": "apply_operator", "args": [], "name": "f", "bindings": {"x": "u"}});
+            let add = |x: &serde_json::Value| json!({"op": "+", "args": [x, operand]});
+            for (body, rhs) in [(twice.clone(), add(&call)), (add(&twice), call)] {
+                let doc = json!({
+                    "esm": "2.7.0", "metadata": {"name": "lift"},
+                    "index_sets": {"X": {"kind": "interval", "size": 4}, "Y": {"kind": "interval", "size": 3}},
+                    "models": {"M": {
+                        "variables": {"u": {"type": "unknown", "shape": ["X", "Y"], "default": 1}},
+                        "operators": {"f": {"params": ["x"], "body": body}},
+                        "equations": [{"lhs": {"op": "D", "wrt": "t", "args": ["u"]}, "rhs": rhs}]
+                    }}
+                });
+                let flat = crate::flatten(&crate::load_string(&doc.to_string()).unwrap()).unwrap();
+                let compiled = ArrayCompiled::from_flattened_with(
+                    &flat,
+                    crate::RuntimeArrayParameters::None,
+                    crate::Compiler::Interpreter,
+                )
+                .unwrap();
+                let (dy, _) = compiled.debug_eval_rhs(&[1.0; 12], 0.0, &HashMap::new());
+                assert_eq!(dy, expected, "{doc}");
+            }
         }
     }
 

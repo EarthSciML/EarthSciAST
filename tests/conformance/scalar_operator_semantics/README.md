@@ -106,6 +106,26 @@ number just below or above the whole one for many of them, and the operation
 then answers one out, an error no tolerance should admit. The assertions are
 counts of wrong answers, so every one is known without a division.
 
+## NaN, infinities and signed zeros
+
+Three fixtures have answers a document's `expected` cannot state. Their
+manifest entries declare each value and verdict in `cases`
+(`CONFORMANCE_SPEC.md` §5.45.7), so most of their assertions fail by design:
+
+* `ieee_special_values.esm`: the poles, overflows and out-of-domain operands of
+  `log`, `log10`, `sqrt`, `sin`, `cos`, `tan` and `^`, whose results are IEEE
+  754 / C99 Annex F's (esm-spec §4.2);
+* `signed_zero_literals.esm`: a `-0.0` literal, alone and as an element of an
+  inline table, keeps its sign, and `1/(p * -0.0)` and `1/(p * 0.0)` are two
+  values in one document;
+* `empty_reduction_identities.esm`: a scalar `faq` over no term is its
+  semiring's additive identity, over an empty range and over a join no pair of
+  members satisfies.
+
+Each also integrates `count`, whose tendency is the number of those values the
+right-hand side reads as declared, so a binding that evaluates an observed one
+way for the assertion and another way inside the right-hand side fails there.
+
 ## Named exclusions
 
 The tier found **three disagreements on its first run**, and each contested

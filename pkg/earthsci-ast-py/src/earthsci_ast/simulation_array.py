@@ -102,7 +102,6 @@ from .system_resolution import (  # noqa: F401
     _plan_initialization_system,
     _rebind_index_syms,
     _reconstruct_model_json,
-    _refuse_unalignable_arrays,
     _refuse_unalignable_operand,
     _refuse_unsized_scalar_broadcast,
     _resolve_index_set_shape,

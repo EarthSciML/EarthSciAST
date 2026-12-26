@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from math import prod
+from math import frexp, ldexp, prod
 from typing import Any, NoReturn
 
 import numpy as np
@@ -20,7 +20,7 @@ import numpy as np
 from ..compiler import CompilerRefusedRuleError
 from ..esm_types import Expr, ExprNode
 from ..expr_walk import iter_free_names
-from ..numpy_interpreter import EvalContext, _resolve_join
+from ..numpy_interpreter import EvalContext, _folds_descending, _resolve_join
 from ..sympy_bridge import SimulationError
 from .constants import constant_variable, evaluate_rows, fixed_observeds
 from .expressions import Lowering
@@ -145,16 +145,15 @@ def _numbered(
 def _shared_numbers(left: _Columns, right: _Columns) -> tuple[np.ndarray, np.ndarray]:
     """The rows of two relations as numbers that are equal where the columns the
     two share are."""
-    numbers = [np.zeros(_rows(side), dtype=np.int64) for side in (left, right)]
-    for name in left.keys() & right.keys():
-        split = len(numbers[0])
-        both = np.concatenate([left[name], right[name]])
-        values, codes = np.unique(both, return_inverse=True)
-        combined = np.concatenate(numbers) * len(values) + codes
-        # Numbered afresh each time, so that no product of extents overflows.
-        _, combined = np.unique(combined, return_inverse=True)
-        numbers = [combined[:split], combined[split:]]
-    return numbers[0], numbers[1]
+    shared = left.keys() & right.keys()
+    count = _rows(left) + _rows(right)
+    columns = [np.concatenate((left[name], right[name])) for name in shared]
+    if not columns:
+        return np.zeros(_rows(left), dtype=np.int64), np.zeros(_rows(right), dtype=np.int64)
+    codes: dict[Any, int] = {}
+    keys = columns[0] if len(columns) == 1 else zip(*columns)
+    numbers = np.fromiter((codes.setdefault(k, len(codes)) for k in keys), np.int64, count)
+    return numbers[: _rows(left)], numbers[_rows(left) :]
 
 
 def _rows(columns: _Columns) -> int:
@@ -165,9 +164,11 @@ def _matches(left: _Columns, right: _Columns) -> tuple[np.ndarray, np.ndarray, n
     """For each row of ``left``, where its matches start in the order ``right`` is
     returned in, and how many there are."""
     wanted, held = _shared_numbers(left, right)
+    # Stable integer argsort uses radix sort. Dense codes index the buckets directly.
     order = np.argsort(held, kind="stable")
-    first = np.searchsorted(held[order], wanted, side="left")
-    return order, first, np.searchsorted(held[order], wanted, side="right") - first
+    counts = np.bincount(held, minlength=len(wanted) + len(held))
+    first = np.cumsum(counts) - counts
+    return order, first[wanted], counts[wanted]
 
 
 def _natural_join(relations: Sequence[_Columns]) -> _Columns:
@@ -255,6 +256,42 @@ def _key_context(lowering: Lowering) -> EvalContext:
             if isinstance(definition, ExprNode) and definition.op == "const"
         ),
     )
+
+
+def _sum_matches(
+    x: np.ndarray, y: np.ndarray, total: float, op: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Match finite keys without rearranging a rounded sum or difference."""
+
+    def radix_order(keys: np.ndarray) -> np.ndarray:
+        # IEEE doubles sort as signed integers after reversing the magnitude
+        # bits of negative values. Stable integer argsort uses radix sort.
+        bits = keys.astype(np.float64, copy=False).view(np.int64)
+        return np.argsort(bits ^ ((bits >> 63) & 0x7FFFFFFFFFFFFFFF), kind="stable")
+
+    order = radix_order(x)
+    ordered = x[order]
+    partners = radix_order(y)
+    combine = np.add if op == "+" else np.subtract
+    if op == "+":
+        partners = partners[::-1]
+
+    # As y's contribution decreases, both ends of the interval of x
+    # values rounding to total move only forward.
+    first = np.empty(y.size, dtype=np.int64)
+    counts = np.empty_like(first)
+    low = high = 0
+    for j in partners:
+        while low < x.size and combine(ordered[low], y[j], dtype=np.float64) < total:
+            low += 1
+        high = max(low, high)
+        while high < x.size and combine(ordered[high], y[j], dtype=np.float64) <= total:
+            high += 1
+        first[j] = low
+        counts[j] = high - low
+    rows = np.repeat(np.arange(y.size), counts)
+    within = np.arange(rows.size) - np.repeat(np.cumsum(counts) - counts, counts)
+    return order[first[rows] + within], rows
 
 
 class _Conditions:
@@ -378,6 +415,14 @@ class _Conditions:
             return kept[0] if kept else None
         return ExprNode(op="and", args=kept)
 
+    def _index_key(self, term: Expr, symbol: str) -> tuple[_Columns, np.ndarray]:
+        values = self.values(symbol)
+        columns = {symbol: values}
+        if term == symbol:
+            return columns, values
+        keys = evaluate_rows(self.lowering, [term], columns, values.size)[0]
+        return columns, np.broadcast_to(keys, values.shape)
+
     def _key_sides(self, part: Expr) -> list[tuple[_Columns, np.ndarray]] | None:
         """The two sides of an equality that no run can change and that says which
         values of a contracted symbol to take."""
@@ -401,6 +446,45 @@ class _Conditions:
         ):
             return None
         try:
+            # Split a sum or difference of two indices across the join. Only
+            # rearrange arithmetic that is exact in float64.
+            for k, pair in enumerate(part.args):
+                if (
+                    not sides[1 - k]
+                    and isinstance(pair, ExprNode)
+                    and pair.op in ("+", "-")
+                    and len(pair.args) == len(sides[k]) == 2
+                ):
+                    a, b = pair.args
+                    left, right = sides[k]
+                    if right in iter_free_names(a, seen=set()) or left in iter_free_names(
+                        b, seen=set()
+                    ):
+                        continue
+                    target = evaluate_rows(self.lowering, [part.args[1 - k]], {}, 1)[0]
+                    if target.size != 1:
+                        continue
+                    total = float(target.item())
+                    first, x = self._index_key(a, left)
+                    second, y = self._index_key(b, right)
+                    # Use the largest common binary scale that leaves one
+                    # bit for the sum. If all scaled values are integers,
+                    # both the original sum and the rearrangement are exact.
+                    peaks = [np.max(np.abs(key), initial=0) for key in (x, y)]
+                    peak = np.max([abs(total), *peaks])
+                    if not np.isfinite(peak):
+                        continue
+                    if peak < 2**52:
+                        shift = 52 - frexp(peak)[1]
+                        scaled = ldexp(total, shift)
+                        u, v = (np.ldexp(key, shift, dtype=np.float64) for key in (x, y))
+                        if scaled.is_integer() and all(
+                            np.all(key == np.trunc(key)) for key in (u, v)
+                        ):
+                            wanted = scaled - v if pair.op == "+" else scaled + v
+                            return [(first, u), (second, wanted)]
+                    i, j = _sum_matches(x, y, total, pair.op)
+                    return [({left: first[left][i]}, j), (second, np.arange(y.size))]
             found = []
             for side, symbols in zip(part.args, sides):
                 columns = self.grid(symbols)
@@ -473,9 +557,14 @@ def find_relation(
             values = conditions.values(symbol)
             low = int(values.min()) if len(values) else 1
             groups[symbol] = (low, int(np.max(values, initial=low)) - low + 1)
+    outputs = [s for s in node.output_idx or [] if isinstance(s, str)]
+    reverse = _folds_descending(node.filter, contracted, outputs)
     order = np.lexsort(
         [
-            *(joined[symbol] for symbol in reversed(sorted(contracted))),
+            *(
+                -joined[symbol] if reverse else joined[symbol]
+                for symbol in reversed(sorted(contracted))
+            ),
             _numbered(joined, groups, _rows(joined)),
         ]
     )

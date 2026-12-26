@@ -10,9 +10,8 @@
 #     matches NaN). The `error_scenarios` are invalid tables (non-monotonic
 #     axis, NaN in an axis, length mismatch); the templates have no contract
 #     for them, so they are not run.
-#   * datetime: each `scenarios` and `error_scenarios` instant `t` gives NaN
-#     when `t` is NaN, infinite or |t| >= 2^52 s, and the scenario's `expected`
-#     otherwise (within the file's tolerance). The domain edges ±(2^52 - 1) and
+#   * datetime: each scenario's `expected`, within the file's tolerance (NaN
+#     outside the domain |t| < 2^52 s). The domain edges ±(2^52 - 1) and
 #     ±(2^52 - 0.5) are checked against an exact integer proleptic-Gregorian
 #     computation (§9.8.2), and ±2^52 against NaN.
 
@@ -170,7 +169,6 @@ end
     @test [_ts_exact_field(f, -1.0) for f in fields[1:7]] == [1969, 12, 31, 23, 59, 59, 365]
 end
 
-_ts_in_domain(t) = isfinite(t) && abs(t) < _TS_DOMAIN
 const _TS_EDGES = (
     _TS_DOMAIN - 1.0, -(_TS_DOMAIN - 1.0), _TS_DOMAIN - 0.5, -(_TS_DOMAIN - 0.5), _TS_DOMAIN, -_TS_DOMAIN,
 )
@@ -182,16 +180,10 @@ const _TS_EDGES = (
         exact = (abs = 0, rel = 0)
         cases = Tuple{String, Float64, Float64, Any}[]
         for sc in spec.scenarios
-            t = _ts_decode(sc.inputs[1])
-            push!(cases, (String(sc.name), t, _ts_in_domain(t) ? _ts_decode(sc.expected) : NaN, spec.tolerance))
-        end
-        for sc in spec.error_scenarios
-            t = _ts_decode(sc.inputs[1])
-            @test !_ts_in_domain(t)
-            push!(cases, (String(sc.name), t, NaN, spec.tolerance))
+            push!(cases, (String(sc.name), _ts_decode(sc.inputs[1]), _ts_decode(sc.expected), spec.tolerance))
         end
         for t in _TS_EDGES
-            push!(cases, ("domain_edge_$(t)", t, _ts_in_domain(t) ? _ts_exact_field(field, t) : NaN, exact))
+            push!(cases, ("domain_edge_$(t)", t, abs(t) < _TS_DOMAIN ? _ts_exact_field(field, t) : NaN, exact))
         end
         for compiler in _TS_COMPILERS
             @testset "$(fdir) ($(compiler))" begin

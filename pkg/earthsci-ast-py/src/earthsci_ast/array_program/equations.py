@@ -175,17 +175,19 @@ def _cell_values(lowering: Lowering, name: str, eq: FlattenedEquation, scope: Sc
     """The right-hand side over the box of the left-hand side. A ``faq`` has its
     own output axes, which stand for those of the left-hand side in order. So does
     arithmetic on them that reads no symbol of the left-hand side."""
-    rhs = eq.rhs
-    if not isinstance(rhs, ExprNode):
-        return lowering.value(rhs, scope)
-    aggregate = is_aggregate_op(rhs.op)
-    if not aggregate and not scope.symbols.keys().isdisjoint(iter_free_names(rhs, seen=set())):
-        return lowering.value(rhs, scope)
-    whole = Scope()
-    value = lowering.materialize(lowering.expression(rhs, whole), whole)
-    if not aggregate and lowering.builder.shape_of(value) not in ((), scope.box):
-        _refuse_extents(lowering, name, value, scope.box)
-    return _fit_derivative(lowering, name, value, scope.box)
+    if isinstance(eq.rhs, ExprNode) and (
+        is_aggregate_op(eq.rhs.op)
+        or set(scope.symbols).isdisjoint(iter_free_names(eq.rhs, seen=set()))
+    ):
+        whole = Scope()
+        value = lowering.materialize(lowering.expression(eq.rhs, whole), whole)
+        if not is_aggregate_op(eq.rhs.op) and lowering.builder.shape_of(value) not in (
+            (),
+            scope.box,
+        ):
+            _refuse_extents(lowering, name, value, scope.box)
+        return _fit_derivative(lowering, name, value, scope.box)
+    return lowering.value(eq.rhs, scope)
 
 
 def _fit_derivative(lowering: Lowering, name: str, value: ValueId, shape: Shape) -> ValueId:

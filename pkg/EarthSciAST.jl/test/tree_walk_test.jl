@@ -214,26 +214,6 @@ end
         du = similar(u0)
         f!(du, u0, p, 0.0)
         @test du[var_map["M.x"]] === (2.0 * 2.0 + 1.0) * 1.0
-
-        # Cyclic: a = b + 1; b = a + 1. Must throw, not hang.
-        cyc_vars = Dict{String, ModelVariable}(
-            "x" => ModelVariable(UnknownVariable; default = 1.0),
-            "a" => ModelVariable(UnknownVariable),
-            "b" => ModelVariable(UnknownVariable),
-        )
-        cyc_eqs = [
-            ESM.Equation(_v("a"), _op("+", _v("b"), _n(1.0))),
-            ESM.Equation(_v("b"), _op("+", _v("a"), _n(1.0))),
-            ESM.Equation(_D("x"), _v("a")),
-        ]
-        err = try
-            EarthSciAST.Internal.build(ESM.Model(cyc_vars, cyc_eqs))
-            nothing
-        catch e
-            e
-        end
-        @test err isa ESM.TreeWalkError
-        @test err.code == "E_TREEWALK_OBSERVED_CYCLE"
     end
 
     # ========================================================

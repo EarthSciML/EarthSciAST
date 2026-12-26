@@ -953,4 +953,16 @@ end
             end
         end
     end
+
+    @testset "solved_partial_supplied_covered" begin
+        c = only(filter(c -> c.id == "solved_partial_supplied_covered", M.cases))
+        u0 = Dict(String(k) => Float64(v) for (k, v) in pairs(c.u0))
+        err = try
+            esm_problem(joinpath(dir, String(c.fixture)), (0.0, 1.0); compiler = :mtk, u0)
+            nothing
+        catch e
+            e
+        end
+        @test err isa SimulateError && err.code == c.error_code
+    end
 end

@@ -101,12 +101,16 @@ def _json_has_id(v: Any) -> bool:
 
 
 def _lower_expr(e: Any, memo: dict, fired: list[int]) -> Any:
-    """``e`` with every power the pass rewrites rewritten, innermost first."""
+    """``e`` with every power the pass rewrites rewritten, innermost first. A
+    node object that occurs again is rewritten once and its powers are counted
+    at every occurrence, so the count does not depend on what is shared."""
     if not isinstance(e, ExprNode):
         return e
     hit = memo.get(id(e))
     if hit is not None and hit[0] is e:
+        fired[0] += hit[2]
         return hit[1]
+    before = fired[0]
     mapped = map_children(e, lambda c: _lower_expr(c, memo, fired))
     out = mapped
     if (
@@ -135,7 +139,7 @@ def _lower_expr(e: Any, memo: dict, fired: list[int]) -> Any:
                     template_call=mapped.template_call,
                     template_dead_shapes=mapped.template_dead_shapes,
                 )
-    memo[id(e)] = (e, out)
+    memo[id(e)] = (e, out, fired[0] - before)
     return out
 
 
@@ -184,6 +188,15 @@ def lower_flattened(flat: Any) -> int:
     def f(e: Any) -> Any:
         return _lower_expr(e, memo, fired)
 
+    # Rewritten alike, and not counted twice: an equation's contributions, which
+    # are its right-hand side's terms, and the conversion of a data-fed
+    # parameter, which its loader field also holds.
+    uncounted = [0]
+    of_fields = {id(field.unit_conversion) for field in flat.loader_fields}
+
+    def conversion(e: Any) -> Any:
+        return _lower_expr(e, memo, uncounted if id(e) in of_fields else fired)
+
     def update(rule: Any) -> Any:
         if isinstance(rule, ParameterUpdate):
             binding = rule.from_source
@@ -192,7 +205,7 @@ def lower_flattened(flat: Any) -> int:
                 when=f(rule.when),
                 expression=f(rule.expression),
                 from_source=(
-                    replace(binding, unit_conversion=f(binding.unit_conversion))
+                    replace(binding, unit_conversion=conversion(binding.unit_conversion))
                     if binding is not None
                     else None
                 ),
@@ -202,9 +215,6 @@ def lower_flattened(flat: Any) -> int:
     for field in flat.loader_fields:
         field.unit_conversion = f(field.unit_conversion)
 
-    # The contributions are the right-hand side's terms: rewritten alike, and
-    # not counted twice.
-    uncounted = [0]
     for eq in list(flat.equations) + list(flat.initialization_equations):
         eq.lhs = f(eq.lhs)
         eq.rhs = f(eq.rhs)

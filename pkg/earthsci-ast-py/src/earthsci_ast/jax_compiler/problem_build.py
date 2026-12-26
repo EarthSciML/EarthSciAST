@@ -281,8 +281,11 @@ class ArrayProblemBuild:
     def _observed_program(self, names: Sequence[str]) -> ArrayProgram:
         """A program that computes ``names``: one that is there already, or a new
         one that computes nothing else."""
+        # Checks for any extra output could fail at the requested state.
+        requested = set(names)
         for held, program in self._observed_programs.items():
-            if set(names) <= set(held):
+            available = set(held)
+            if requested == available or (not program.checks and requested < available):
                 return program
         program = self._lower(LoweringOptions(derivatives=False, observeds=tuple(names)))
         self._observed_programs[tuple(names)] = program

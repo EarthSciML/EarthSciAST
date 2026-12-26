@@ -1759,7 +1759,7 @@ pub(crate) fn flatten_with_original_maps(
 
     // Phase 5h: write each elementwise template application (esm-spec
     // §9.6.11) as its per-cell `faq`. See [`lift_elementwise_applications`].
-    lift_elementwise_applications(&mut parts, &mut flat_reg.registry);
+    lift_elementwise_applications(&mut parts, &index_sets, &mut flat_reg.registry);
 
     // Every lift is done: the cellwise variants they made take their final
     // names (esm-spec §9.6.11), at every site that references them.
@@ -1894,6 +1894,7 @@ fn reserved_liftings(file: &EsmFile) -> Vec<(String, String, String)> {
 /// Mirrors the Julia reference `_lift_elementwise_applications_flat!`.
 fn lift_elementwise_applications(
     flat: &mut AssembledParts,
+    index_sets: &IndexMap<String, IndexSet>,
     registry: &mut IndexMap<String, serde_json::Value>,
 ) {
     let holds = crate::elementwise_lift::holds_application;
@@ -1915,7 +1916,10 @@ fn lift_elementwise_applications(
             rhs: rhs.clone(),
             ..Default::default()
         }));
-    if crate::elementwise_lift::lift_elementwise_applications_with(&mut model, registry).is_err() {
+    let size = |set: &str| index_set_extent(index_sets, set);
+    if crate::elementwise_lift::lift_elementwise_applications_with(&mut model, &size, registry)
+        .is_err()
+    {
         return;
     }
     let unchanged = |a: &Expr, b: &Expr| match (a, b) {
@@ -3413,6 +3417,7 @@ fn place_initial_value(
     index_sets: &IndexMap<String, IndexSet>,
     name: &str,
     value: &Expr,
+    literals: crate::shape_cover::Literals,
 ) -> Result<Expr, FlattenError> {
     let shape = variables.get(name).and_then(|v| v.shape.as_deref());
     let Some(shape) = shape.filter(|s| !s.is_empty()) else {
@@ -3422,7 +3427,11 @@ fn place_initial_value(
     if let Some(cells) = crate::shape_cover::cells_set(value, shape, &size) {
         return Ok(cells);
     }
-    match crate::shape_cover::place_in_frame(value, shape) {
+    // An initial condition is evaluated whole, as a definition's body is.
+    let even =
+        crate::shape_cover::arms_of_one_shape(value, crate::operator_refs::Instances::empty());
+    let value = even.as_ref().unwrap_or(value);
+    match crate::shape_cover::place_in_frame(value, shape, &size, literals) {
         Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
         Err(foreign) => Err(FlattenError::Structural(Box::new(
             crate::validate::StructuralError {
@@ -3473,6 +3482,20 @@ fn place_initial_references(
     if found.is_empty() {
         return Ok(());
     }
+    let refused = |message: String| {
+        FlattenError::Structural(Box::new(crate::validate::StructuralError {
+            path: String::new(),
+            code: crate::validate::StructuralErrorCode::ArrayShapeMismatch,
+            message,
+            details: serde_json::Value::Null,
+        }))
+    };
+    for (k, u, on_left) in &found {
+        let eq = &parts.equations[*k].eq;
+        let value = if *on_left { &eq.lhs } else { &eq.rhs };
+        crate::elementwise_lift::refuse_anonymous_arrays_in_initial(u, value, registry)
+            .map_err(refused)?;
+    }
     let instances = crate::operator_refs::Instances::new(
         crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
     );
@@ -3488,12 +3511,28 @@ fn place_initial_references(
         .retain(|eq| !crate::initialization::is_initialization_equation(eq));
     let first = model.equations.len();
     let size = |set: &str| index_set_extent(index_sets, set);
+    let arrays = crate::structural::promoted_var_shapes(&model);
+    let scalar = |name: &str| arrays.get(name).is_none_or(|axes| axes.is_empty());
     for (k, u, on_left) in &found {
         let eq = &parts.equations[*k].eq;
         let value = if *on_left { &eq.lhs } else { &eq.rhs };
+        // An initial condition is evaluated whole, as a definition's body is.
+        let even = crate::shape_cover::arms_of_one_shape(value, &instances);
+        let value = even.as_ref().unwrap_or(value);
         let shape = model.variables.get(u).and_then(|v| v.shape.as_deref());
-        let cells = shape.and_then(|shape| {
-            crate::shape_cover::cells_set_by_reference(value, shape, &size, &instances)
+        let cells = shape.filter(|shape| !shape.is_empty()).and_then(|shape| {
+            crate::shape_cover::cells_set_by_reference(value, shape, &size, &instances).or_else(
+                || {
+                    crate::shape_cover::place_unnamed_references(
+                        value,
+                        shape,
+                        &size,
+                        &scalar,
+                        crate::shape_cover::Literals::ThroughIndex,
+                        &instances,
+                    )
+                },
+            )
         });
         model.equations.push(Equation {
             lhs: Expr::operator(ExpressionNode {
@@ -3506,16 +3545,8 @@ fn place_initial_references(
         });
     }
     let sets = index_sets.clone().into_iter().collect();
-    crate::elementwise_lift::place_references_from(first, &mut model, &sets, registry).map_err(
-        |message| {
-            FlattenError::Structural(Box::new(crate::validate::StructuralError {
-                path: String::new(),
-                code: crate::validate::StructuralErrorCode::ArrayShapeMismatch,
-                message,
-                details: serde_json::Value::Null,
-            }))
-        },
-    )?;
+    crate::elementwise_lift::place_references_from(first, &mut model, &sets, registry)
+        .map_err(refused)?;
     for ((k, _, on_left), placed) in found.into_iter().zip(model.equations.drain(first..)) {
         let eq = &mut parts.equations[k].eq;
         *(if on_left { &mut eq.lhs } else { &mut eq.rhs }) = placed.rhs;
@@ -3546,7 +3577,8 @@ fn extract_field_ics(
         if let Some((u, e)) = crate::initialization::explicit_form(&fe.eq)
             && !parts.observed_variables.contains_key(u)
         {
-            let placed = place_initial_value(&parts.state_variables, index_sets, u, e)?;
+            let literals = crate::shape_cover::Literals::AsWritten;
+            let placed = place_initial_value(&parts.state_variables, index_sets, u, e, literals)?;
             parts.field_ics.push((u.to_string(), placed));
             continue;
         }
@@ -3574,7 +3606,8 @@ fn extract_field_ics(
             } else {
                 &parts.state_variables
             };
-            let placed = place_initial_value(variables, index_sets, u, value)?;
+            let literals = crate::shape_cover::Literals::ThroughIndex;
+            let placed = place_initial_value(variables, index_sets, u, value, literals)?;
             *(if k == 0 { &mut eq.rhs } else { &mut eq.lhs }) = placed;
         }
         parts.initialization_equations.push(eq);
@@ -3977,7 +4010,14 @@ fn maybe_apply_pointwise_lift(
     for (name, axes) in &lifted.axes {
         read_shapes.insert(name.clone(), axes.clone());
     }
-    rewrite_lifted_equations(&mut parts.equations, &lifted, &read_shapes, &refs, registry)
+    rewrite_lifted_equations(
+        &mut parts.equations,
+        &lifted,
+        &read_shapes,
+        &refs,
+        registry,
+        index_sets,
+    )
 }
 
 /// Is `node` the STRUCTURAL time derivative — `D` with `wrt: "t"` or no `wrt`
@@ -8409,8 +8449,10 @@ fn rewrite_lifted_equations(
     read_shapes: &HashMap<String, Vec<String>>,
     refs: &crate::operator_refs::OperatorRegistry,
     registry: &mut IndexMap<String, serde_json::Value>,
+    index_sets: &IndexMap<String, IndexSet>,
 ) -> Result<(), FlattenError> {
-    let mut ctx = crate::elementwise_lift::EwContext::new(registry);
+    let size = |name: &str| index_set_extent(index_sets, name);
+    let mut ctx = crate::elementwise_lift::EwContext::with_sizes(registry, &size);
     let arrayvars: HashSet<String> = read_shapes.keys().cloned().collect();
     for fe in equations.iter_mut() {
         let Some(species) = extract_ddt_dependent(&fe.eq.lhs) else {
@@ -8972,6 +9014,7 @@ mod tests {
             &read_shapes,
             &refs,
             &mut IndexMap::new(),
+            lift.index_sets,
         )
     }
 

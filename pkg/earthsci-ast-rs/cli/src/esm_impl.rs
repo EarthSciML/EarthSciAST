@@ -50,7 +50,9 @@ pub(crate) fn fail(message: impl Into<String>) -> Box<dyn std::error::Error> {
 #[cfg(not(any(feature = "diffsol", feature = "integrator")))]
 pub(crate) fn needs_time_integrator(command: &str) -> Box<dyn std::error::Error> {
     fail(format!(
-        "{command} requires a solver: rebuild this release of `esm` with `--features diffsol`"
+        "{command} integrates with diffsol or EarthSciIntegrator, neither of which \
+         this build of `esm` has: rebuild with `--features diffsol` or \
+         `--features integrator`"
     ))
 }
 

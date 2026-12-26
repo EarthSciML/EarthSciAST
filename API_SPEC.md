@@ -1873,7 +1873,7 @@ cell.
 | `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | raises `compiler_unavailable` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | raises `compiler_unavailable` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them | raises `compiler_unavailable` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together | raises `compiler_unavailable` |
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | raises `compiler_unavailable` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | — |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
@@ -2270,6 +2270,29 @@ keep their global 1-based values.
   operand, a join that can reject the cell, a sum that can have no terms) whose
   subscript has no value at some cell, such as a quotient by zero, is not
   gathered ahead: it is evaluated only where the guard admits it.
+- **Lanes of columns with their own inputs (Rust).** `lanes_with_inputs(kind,
+  capacity, inputs)` builds a lane program whose lanes may belong to columns that
+  differ in the forcing slots and scalar parameters named in `inputs`; a
+  right-hand side of one column so serves many columns in one call. The program
+  reads none of the named ones, nor a state-free observed of them, directly:
+  each is among the values gathered for a lane, one value where a rule reads one
+  element that the lane's cell and state-free values decide, and the lane's own
+  row, over the axes that are not lane sets, where it reads more. A named array
+  may run over the lane sets.
+  `gather_lane_inputs` computes the values of a column's cells with that column's
+  parameters and forcing set, and `copy_lane_inputs(&self, &mut LaneInputs, lane,
+  from: &LaneInputs, from_lane)` (lanes counted from 0) copies one lane's into the
+  buffers of a call, whatever its other lanes hold; `from` may come from a program
+  of another capacity built with the same lane sets and names. Lane `l` of an
+  evaluation on buffers so filled is bitwise the evaluation with its own column's
+  parameters and forcing set. `LaneInputs::values` is a table of fixed shape, the
+  lanes by the values of one lane. What is not named is shared by the lanes of a
+  call: the parameters are those the evaluation is given, and a copy from a
+  forcing set in which a shared array that the program reads differs is refused.
+  The build is refused where a rule reads a named array along a lane set at a cell
+  the gather cannot find (one a state picks, or another cell inside an operator's
+  body), where an observed of `t` with no lane form reads one, and for a name that
+  is neither a scalar parameter nor a forcing slot.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
   and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`
