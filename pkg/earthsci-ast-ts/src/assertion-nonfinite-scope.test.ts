@@ -74,9 +74,8 @@ describe('conformance: assertion_nonfinite (scope)', () => {
       // satisfied by a binding that failed every assertion.
       const mustFailNonFinite = fx.cases.filter((c) => typeof c.actual === 'string' && !c.passed)
       const model = file.models?.[fx.model]
-      if (!model || isSubsystemRef(model)) throw new Error(`Expected inline model ${fx.model}`)
-      if (!model.tests) throw new Error(`Expected tests on model ${fx.model}`)
-      const tests = model.tests
+      if (!model || isSubsystemRef(model)) throw new Error(`Expected an inline model for ${fx.model}`)
+      const tests = model.tests ?? []
       const assertions = tests.flatMap((t) => t.assertions)
       expect(mustFailNonFinite.length).toBeGreaterThan(0)
       expect(assertions.length).toBeGreaterThan(fx.cases.length)

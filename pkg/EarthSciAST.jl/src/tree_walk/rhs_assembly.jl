@@ -28,6 +28,14 @@ struct _RhsStage{S, K, SC, AC, RS}
     scans::SC
     contractions::AC
     sweeps::RS
+
+    # Compiled once, not once per type of its stages.
+    Base.@nospecializeinfer _RhsStage(
+        @nospecialize(scalars), @nospecialize(kernels), @nospecialize(scans),
+        @nospecialize(contractions), @nospecialize(sweeps)
+    ) = new{typeof(scalars), typeof(kernels), typeof(scans), typeof(contractions), typeof(sweeps)}(
+        scalars, kernels, scans, contractions, sweeps
+    )
 end
 
 # `ue` is the slot space a stage reads (`u`) and `due` the one it writes
@@ -202,6 +210,16 @@ struct _RhsObserved{L, CL, FL, TL, LL, LD}
     time_levels::TL
     lane_levels::LL
     loads::LD
+
+    # Compiled once, not once per type of its stages.
+    Base.@nospecializeinfer _RhsObserved(
+        ext, n_states, @nospecialize(levels), @nospecialize(const_levels),
+        @nospecialize(forcing_levels), @nospecialize(time_levels),
+        @nospecialize(lane_levels), @nospecialize(loads)
+    ) = new{typeof(levels), typeof(const_levels), typeof(forcing_levels), typeof(time_levels), typeof(lane_levels), typeof(loads)}(
+        ext, n_states, levels, const_levels, forcing_levels, time_levels, lane_levels,
+        loads
+    )
 end
 
 # `nothing` when nothing is materialized.
@@ -233,6 +251,12 @@ struct _Rhs{ST, O, D} <: Function
     state::ST
     observed::O
     refill::D
+
+    # Compiled once, not once per type of its stages.
+    Base.@nospecializeinfer _Rhs(
+        @nospecialize(state), @nospecialize(observed), @nospecialize(refill)
+    ) =
+        new{typeof(state), typeof(observed), typeof(refill)}(state, observed, refill)
 end
 
 function (f::_Rhs)(du, u, p, t)
