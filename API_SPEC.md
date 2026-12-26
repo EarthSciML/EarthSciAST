@@ -2259,8 +2259,10 @@ keep their global 1-based values.
   evaluation on buffers so filled is bitwise the evaluation with its own column's
   parameters and forcing set. `LaneInputs::values` is a table of fixed shape, the
   lanes by the values of one lane. What is not named is shared by the lanes of a
-  call: the parameters are those the evaluation is given, and a copy from a
-  forcing set in which a shared array that the program reads differs is refused.
+  call: the parameters are those the evaluation is given, and a copy is refused
+  from a forcing set that does not hold the same buffer of a shared array that the
+  program reads, even where the values are equal. A caller makes the columns' sets
+  from one with `ForcingSet::replace`.
   The build is refused where a rule reads a named array along a lane set at a cell
   the gather cannot find (one a state picks, or another cell inside an operator's
   body), where an observed of `t` with no lane form reads one, and for a name that
