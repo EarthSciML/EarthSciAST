@@ -3274,6 +3274,7 @@ impl IndexGatherSpec {
 #[cfg(test)]
 thread_local! {
     pub(super) static SUBSCRIPT_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FULL_STRIDED_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The 0-based source position a data subscript `v` addresses along an axis

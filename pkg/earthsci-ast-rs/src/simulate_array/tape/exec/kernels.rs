@@ -1264,6 +1264,10 @@ unsafe fn index_gather_runs(
         row = shape[split];
     }
     let step = if strided { step_out[split] } else { 1 };
+    #[cfg(test)]
+    if step != 1 && row == run {
+        FULL_STRIDED_RUNS.set(FULL_STRIDED_RUNS.get() + 1);
+    }
     // Row steps of the output within one run.
     let mut rows: SmallVec<[(usize, i64, i64); 4]> = SmallVec::new();
     let mut out_step = run as i64;
