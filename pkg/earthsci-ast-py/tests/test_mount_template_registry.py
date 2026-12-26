@@ -151,9 +151,10 @@ class TestMountHostRule:
         assert _flat(_p(self.case, "fixture.esm")) == _golden(self.case, "flattened_registry.esm")
 
     def test_expanded(self):
+        from earthsci_ast.lower_expression_templates import expand_document
         from earthsci_ast.serialize import _serialize_esm_file
 
-        got = _serialize_esm_file(load_path(_p(self.case, "fixture.esm")))
+        got = expand_document(_serialize_esm_file(load_path(_p(self.case, "fixture.esm"))))
         assert got == json.loads(_golden(self.case, "expanded.esm"))
 
     def test_values(self):

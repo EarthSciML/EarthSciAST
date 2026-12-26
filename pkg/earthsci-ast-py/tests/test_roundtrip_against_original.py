@@ -47,16 +47,16 @@ from earthsci_ast.parse import rewrite_old_spellings
 # actually differ — an entry that starts round-tripping cleanly is a stale
 # exclusion and fails the test.
 # ---------------------------------------------------------------------------
-_EAGER_TEMPLATE_EXPANSION = (
-    "eager expression-template expansion at the call site (esm-spec §9.6.4 "
-    "rule 3), with the component-level `expression_templates` block dropped as "
-    "rule 5 requires"
+_CALL_REWRITE = (
+    "a call spelled as an operator and a node a `match` rule rewrote are saved as "
+    "references (esm-spec §9.6.4 rule 3), a rule nothing applied is dropped "
+    "(rule 5), and old spellings are saved as the new ones (§9.6.12)"
 )
 _METAPARAMETER_FOLDING = "metaparameter folding on emit (esm-spec §9.7.6)"
 _STDLIB_TEMPLATE_IMPORT = (
     "`expression_template_imports` of an `esm:std/...` library is consumed at "
-    "load and the imported bodies are expanded into their call sites, the same "
-    "transform as template_import_minimal.esm (esm-spec §9.7.6)"
+    "load and the imported definitions the component uses join its `operators`, "
+    "the same transform as template_import_minimal.esm (esm-spec §9.6.4 rule 5)"
 )
 _SUBSYSTEM_REF_RESOLUTION = (
     "subsystem `ref` resolution: the {ref} mount is replaced in place by the "
@@ -92,22 +92,20 @@ TRANSFORMING_FIXTURES: dict[str, str] = {
         "tests/conformance/data_source_url/manifest.json (CONFORMANCE_SPEC "
         "§5.22) rather than as a golden here"
     ),
-    "advection_reaction_loaded_ic_bc.esm": _EAGER_TEMPLATE_EXPANSION,
-    "bare_index_definition_called.esm": _EAGER_TEMPLATE_EXPANSION,
-    "derivative_trailing_boundary_operands.esm": _EAGER_TEMPLATE_EXPANSION,
-    "expression_templates_arrhenius.esm": _EAGER_TEMPLATE_EXPANSION,
-    "units_const_declared.esm": _EAGER_TEMPLATE_EXPANSION,
+    "advection_reaction_loaded_ic_bc.esm": _CALL_REWRITE,
+    "bare_index_definition_called.esm": _CALL_REWRITE,
+    "derivative_trailing_boundary_operands.esm": _CALL_REWRITE,
+    "expression_templates_arrhenius.esm": _CALL_REWRITE,
+    "units_const_declared.esm": _CALL_REWRITE,
     "template_import_minimal.esm": (
         "`expression_template_imports` is consumed at load and the imported "
-        "bodies are expanded into their call sites (esm-spec §9.7.6)"
+        "definitions the component uses join its `operators` (esm-spec §9.6.4 rule 5)"
     ),
     "cadence/pure_topology.esm": _STDLIB_TEMPLATE_IMPORT,
     "faq/edge_enumeration_area_eff.esm": _STDLIB_TEMPLATE_IMPORT,
     "faq/nearest_generator_argmin.esm": _STDLIB_TEMPLATE_IMPORT,
     "faq/nearest_generator_centroid.esm": _STDLIB_TEMPLATE_IMPORT,
-    "faq/ragged_member_gather_template.esm": _EAGER_TEMPLATE_EXPANSION,
     "faq/skolem_distinct_rank.esm": _STDLIB_TEMPLATE_IMPORT,
-    "faq/template_join_symbols.esm": _EAGER_TEMPLATE_EXPANSION,
     "geometry/bin_skolem_spatial_join.esm": _STDLIB_TEMPLATE_IMPORT,
     "geometry/conservative_regrid_assembly.esm": _STDLIB_TEMPLATE_IMPORT,
     "geometry/polygon_intersection_area_padded_ring.esm": _STDLIB_TEMPLATE_IMPORT,
@@ -505,7 +503,7 @@ def test_an_attrs_key_binds_a_match_rule_param_to_the_matched_literal() -> None:
     This is the half of ``attrs`` most likely to break silently — a rule that
     stops binding does not raise, it just stops firing, and the document then
     reaches evaluation with an unlowered op. Here ``g`` binds to ``1.4`` and
-    ``f`` to the operand, so the custom op lowers to ``1.4 * phi``.
+    ``f`` to the operand, so the custom op becomes a call of the rule with both.
     """
     document = {
         "esm": "1.0.0",
@@ -543,9 +541,16 @@ def test_an_attrs_key_binds_a_match_rule_param_to_the_matched_literal() -> None:
     }
     model = json.loads(ea.to_json(ea.load_document(document)))["models"]["HamiltonJacobi"]
     rhs = next(eq["rhs"] for eq in model["equations"] if eq["lhs"] == "H")
-    assert rhs == {"op": "*", "args": [1.4, "phi"]}
-    # §9.6.4 rule 5: the match-only registry is dropped once its rules fire.
-    assert "operators" not in model
+    assert rhs == {
+        "op": "apply_operator",
+        "args": [],
+        "name": "lower_godunov",
+        "bindings": {"f": "phi", "g": 1.4},
+    }
+    # §9.6.4 rule 5: a rule that fired is saved as a reference-only definition.
+    rule = model["operators"]["lower_godunov"]
+    assert rule["reference_only"] is True
+    assert "match" not in rule
 
 
 def test_a_node_carrying_an_annotation_has_no_canonical_form() -> None:

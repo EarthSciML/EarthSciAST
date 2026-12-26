@@ -336,11 +336,11 @@ def test_loader_api_bindings_and_defaults():
     )
 
 
-def test_round_trip_emits_expanded_folded_form():
-    """A CONSUMER file round-trips to its expanded, folded form (§9.7.6).
+def test_round_trip_consumes_imports_and_folds():
+    """A CONSUMER file is saved without its imports, folded (§9.7.6).
 
-    ``expression_template_imports`` IS an import edge and is consumed, along with
-    the ``apply_expression_template`` call sites it lowers. This fixture declares
+    ``expression_template_imports`` IS an import edge and is consumed; the
+    imported rule that fired is saved with the component as ``reference_only``. This fixture declares
     NO top-level ``expression_templates`` registry and NO top-level
     ``metaparameters`` block, so there is no DECLARATION here to preserve —
     contrast ``test_template_library_round_trips_to_itself``. NLON / NLAT are
@@ -350,8 +350,8 @@ def test_round_trip_emits_expanded_folded_form():
     text = to_json(f)
     assert "operator_imports" not in text
     assert "metaparameters" not in text
-    assert "operators" not in text
-    assert "apply_operator" not in text
+    rule = json.loads(text)["models"]["Advection"]["operators"]["central_D_lon_zero_grad_bc"]
+    assert rule["reference_only"] is True
     reloaded = load_string(text)
     assert reloaded.index_sets["lon"]["size"] == 288
     assert reloaded.models["Advection"].equations[0].rhs.args[1].op == "makearray"

@@ -1,0 +1,102 @@
+"""What a save writes for a document edited after its load: the calls of what was
+not edited, and every edit. Unedited documents are covered by the shared fixtures
+of ``tests/conformance/round_trip`` and ``tests/conformance/flatten_wire``."""
+
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import replace
+from typing import Any
+
+from earthsci_ast import load_document, to_json
+from earthsci_ast.esm_types import EsmFile
+
+
+def _call(name: str, a: Any) -> dict[str, Any]:
+    return {"op": "apply_operator", "args": [], "name": name, "bindings": {"a": a}}
+
+
+def _sum(*args: Any) -> dict[str, Any]:
+    return {"op": "+", "args": list(args)}
+
+
+def _product(*args: Any) -> dict[str, Any]:
+    return {"op": "*", "args": list(args)}
+
+
+OPERATORS = {
+    "half": {"defines": "half", "params": ["a"], "body": _product(0.5, "a")},
+    "ident": {"defines": "ident", "params": ["a"], "body": "a"},
+    "twice": {"defines": "twice", "params": ["a"], "body": _sum("a", "a")},
+}
+
+
+def _scoped(expression: Any) -> Any:
+    """``expression``, over ``k``, as a coupling transform reads it: over ``N.o``."""
+    return json.loads(json.dumps(expression).replace('"k"', '"N.o"'))
+
+
+def _load(expression: Any) -> EsmFile:
+    """A document with ``expression`` as an equation's right-hand side and, over
+    ``N.o``, as a coupling transform."""
+    return load_document(
+        {
+            "esm": "2.7.0",
+            "metadata": {"name": "edited"},
+            "models": {
+                "M": {
+                    "variables": {
+                        "y": {"type": "unknown"},
+                        "k": {"type": "parameter", "default": 2},
+                    },
+                    "operators": copy.deepcopy(OPERATORS),
+                    "equations": [{"lhs": "y", "rhs": expression}],
+                },
+                "N": {
+                    "variables": {"o": {"type": "unknown"}},
+                    "equations": [{"lhs": "o", "rhs": 1}],
+                },
+            },
+            "coupling": [
+                {
+                    "type": "variable_map",
+                    "from": "N.o",
+                    "to": "M.k",
+                    "transform": _scoped(expression),
+                }
+            ],
+        }
+    )
+
+
+def _saved(file: EsmFile) -> tuple[Any, Any, Any]:
+    document = json.loads(to_json(file))
+    model = document["models"]["M"]
+    return model["equations"][0]["rhs"], document["coupling"][0]["transform"], model["operators"]
+
+
+def test_calls_beside_and_inside_an_edited_expansion_are_kept():
+    file = _load(_sum(_call("half", "k"), _call("half", _call("ident", "k")), _call("ident", 3)))
+    equation, entry = file.models["M"].equations[0], file.coupling[0]
+    # In place, and by rebuilding the nodes around the edit.
+    equation.rhs.args[1].args[0] = 0.25
+    first, second, third = entry.transform.args
+    second = replace(second, args=[0.25, *second.args[1:]])
+    entry.transform = replace(entry.transform, args=[first, second, third])
+
+    want = _sum(_call("half", "k"), _product(0.25, _call("ident", "k")), _call("ident", 3))
+    assert _saved(file) == (want, _scoped(want), OPERATORS)
+
+
+def test_an_expansion_is_written_as_it_stands_once_its_definition_changed():
+    file = _load(_call("half", "k"))
+    file.component_templates["models.M"]["half"]["body"]["args"][0] = 0.75
+    assert _saved(file)[:2] == (_product(0.5, "k"), _product(0.5, "N.o"))
+
+
+def test_deeply_shared_calls_are_saved_without_walking_their_expansion():
+    nested: Any = "k"
+    for _ in range(36):
+        nested = _call("twice", nested)
+    assert _saved(_load(nested)) == (nested, _scoped(nested), OPERATORS)

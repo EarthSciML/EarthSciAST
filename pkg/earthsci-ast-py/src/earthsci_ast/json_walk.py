@@ -39,6 +39,10 @@ from .stdlib import in_bundle_ref_path, is_std_ref, std_ref_path
 #: by the §9.6 lowering pass and the §9.7 import machinery.
 APPLY_OP = "apply_operator"
 
+#: The private key on which a load keeps, in the object around them, the
+#: references of the literals an expansion gave (``ExprNode.template_literals``).
+TEMPLATE_LITERALS_KEY = "__esm_template_literals"
+
 
 def pointer_token(name: object) -> str:
     """One JSON-Pointer reference token (RFC 6901 escaping)."""

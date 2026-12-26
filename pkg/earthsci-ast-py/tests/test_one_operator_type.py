@@ -453,7 +453,7 @@ def test_a_reference_to_a_leaf_bodied_definition_is_typed_by_its_unit_expression
     codes = [e.code for e in validate(loaded).structural_errors]
     assert codes == ["definition_unit_mismatch"]
     # The holder that carries the record is not written back.
-    assert json.loads(to_json(loaded))["models"]["m"]["equations"][0]["rhs"] == "x"
+    assert json.loads(to_json(loaded))["models"]["m"]["equations"][0] == m["equations"][0]
 
 
 def _mount_docs(tmp_path, host_rhs):
