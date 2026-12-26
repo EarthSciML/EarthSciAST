@@ -165,7 +165,9 @@ All implementations MUST implement `substitute` with the following behavior:
    anywhere in the node's Expression-valued children (`args`, `expr`,
    `filter`, `key`, range bounds, `lower`, `upper`, nested nodes). The same
    binding still applies outside the node, and a nested node shadows only the
-   names it binds itself. Only a bare name is shadowed: a dotted key such as
+   names it binds itself. A `faq` that is an equation's left-hand side binds its
+   `output_idx` symbols in the right-hand side as well, so substituting in an
+   equation leaves them there too. Only a bare name is shadowed: a dotted key such as
    `j.x` is substituted inside a node that binds `j`. The binder names themselves (`output_idx` entries, `ranges`
    keys, `var`) are never rewritten (rule 3).
 
@@ -428,10 +430,9 @@ Outputs land in `conformance-results/`:
 All five bindings are REQUIRED, and the comparison step is never skipped for want
 of them. A binding named on `--languages` that produced no `results.json` is
 recorded as a coverage FAILURE against that binding, so the run goes red rather
-than quietly comparing whatever is left; with fewer than two results to compare
-at all the comparator errors out (`need at least 2 language implementations to
-compare`) and writes no analysis, which is likewise red. There has been no
-"at least two succeeded, carry on" clause since the harness audit.
+than quietly comparing whatever is left; with no result to check at all the
+comparator errors out and writes no analysis, which is likewise red. There has
+been no "at least two succeeded, carry on" clause since the harness audit.
 
 By default this re-runs each binding's own test suite before generating that
 binding's conformance outputs, which is what you want on a laptop: one command,
@@ -445,6 +446,26 @@ this job behind all five per-language jobs via `needs:` — skip the duplicate:
 That skips only the suite invocation. Every conformance producer still runs, and
 a producer that fails still fails the run. Do not pass it anywhere the suites
 have not actually been run: it removes a duplicate of the gate, not the gate.
+
+The run is the harness self-tests, then each binding's stages, then the
+comparison of what the bindings wrote. The parts can be run separately, on
+different machines if need be, by collecting the `conformance-results/`
+directories into one before the last step:
+
+```bash
+./scripts/test-conformance.sh --binding-only julia    # one binding's stages, graded
+./scripts/test-conformance.sh --binding-only rust
+./scripts/test-conformance.sh --compare-only julia,rust
+```
+
+`--binding-only` grades every output against its golden or pin, so it is a
+verdict on that binding by itself. `--compare-only` runs the harness self-tests
+and the two gates that compare bindings. The bindings it names MUST have
+outputs; any other binding without them is reported as not run, in the analysis
+(`not_run`) and in the HTML report, and does not fail the run.
+
+`--jobs <n>` runs up to `<n>` of a binding's stages at once. It changes neither
+which stages run nor how they are graded.
 
 Each stage's wall-clock is printed as it finishes, and again as a slowest-first
 table at the end of the run.
@@ -461,10 +482,11 @@ Re-run only the comparison against existing per-language results:
 python3 scripts/compare-conformance-outputs.py \
   --output-dir conformance-results \
   --languages julia typescript python \
+  --manifest conformance-results/corpus_manifest.json \
   --comparison-output analysis.json
 ```
 
-The pass/warn/fail thresholds used by the comparison are defined in `scripts/compare-conformance-outputs.py` — adjust them there if the overall consistency policy changes.
+Any divergence fails. There is no threshold (`scripts/compare-conformance-outputs.py`).
 
 ## 5. Cross-Language Comparison
 
@@ -817,13 +839,17 @@ arrays** — including adversarial inputs designed to break order-dependence:
 order**. All such variants MUST collapse to the identical canonical output.
 
 This is implemented by `scripts/run-determinism-conformance.py` against the
-golden example in `tests/conformance/determinism/manifest.json`, in two layers:
+golden example in `tests/conformance/determinism/manifest.json`, in three layers:
 
-- **The reference layer** (`--self-test`, always on): asserts the contract
-  against an embedded reference implementation of the primitives — byte-identity
-  to the committed golden, adversarial-variant collapse, rank base-pin
-  round-trip, and negative controls (it must *reject* unsorted output and float
-  keys). Wired into `scripts/test-conformance.sh`.
+- **The reference** is the executable Lean model of this specification
+  (`formal/Esm/Determinism.lean`, whose ordering, ranks and variant-independence
+  are proven). It computes every `expected` block (`--write-golden --bindings
+  lean`), and `scripts/formal-audit.py fixtures` fails when a committed block, or
+  its answer for any adversarial variant, differs.
+- **The self-test** (`--self-test`, always on, no producer needed): each golden
+  is coherent, the rank base-pin round-trips, and the negative controls hold (it
+  must *reject* unsorted output and float keys). Wired into
+  `scripts/test-conformance.sh`.
 - **The per-binding producer layer** (live — the M2 value-equality joins and the
   M3 relational engine have landed): each binding ships a thin adapter
   (discovered via `$EARTHSCI_DETERMINISM_ADAPTER_<BINDING>` or as
@@ -983,7 +1009,7 @@ The reason this is normative rather than a matter of taste is that the engines
 resolve these names against the **variable registry**, which after flattening is
 the namespaced one — not against a positional or component-local scope. This is
 the property that distinguishes them from the loop symbols in `output_idx` /
-`ranges` keys / an `integral`'s `int_var`, which a binding MUST NOT namespace
+`ranges` keys / an `integral`'s `var`, which a binding MUST NOT namespace
 because the array interpreter resolves those positionally against the loop
 bindings. Concretely, a materializer looks an envelope factor up as a variable
 (to read the first-axis shape index set that names its join range) and as a const array
@@ -3726,22 +3752,19 @@ because every other fixture's actuals are finite.
 
 #### 5.20.2 What is compared
 
-Each in-scope binding runs the fixture's inline test through its official
-inline-test runner (`run_inline_tests`) with the pinned integrator, and for each
-`(test_id, assertion_idx)` the manifest's `cases` entry declares:
+The category is an inline-test tier (§5.45): each in-scope binding runs the
+fixture's inline test through its official inline-test runner
+(`run_inline_tests`) with the pinned integrator, under every compiler the
+fixture's `required` map names. Every assertion but one is meant to fail, and
+the manifest's `cases` (§5.45.7) declare each of those:
 
 | Field | Contract |
 |---|---|
-| `actual_class` | `+inf` \| `-inf` \| `nan` \| `finite` — the class of the computed value. Pins that all three bindings' arithmetic produces the SAME non-finite value, not merely that they agree on a verdict. |
+| `actual` | The computed value: `"Infinity"`, `"-Infinity"`, `"NaN"`, or a finite number compared at `rtol 1e-9`. Pins that all three bindings' arithmetic produces the SAME non-finite value, not merely that they agree on a verdict. |
 | `passed` | The §6.6.3 verdict. **This is the contract.** |
-| `actual` | Present only for a `finite` case, compared at `rtol 1e-9`. |
 
-**Verdicts, not actuals, because `±Inf` and `NaN` are not
-JSON-representable.** A numeric golden of the shape §5.9/§5.14 use cannot state
-this category's expectations at all; encoding them as strings and re-parsing
-would make the golden's format the thing under test. The manifest's `cases`
-list is therefore the golden, in the shape §5.15 already uses for a category
-whose contract is a classification.
+The one assertion that passes is an ordinary one, held to the document's
+`expected` and to the golden.
 
 #### 5.20.3 Non-vacuity
 
@@ -3758,15 +3781,13 @@ that "fixed" the category by failing everything fails it.
 
 #### 5.20.4 Gate
 
-Per-binding runners drive the fixture and gate every case: **Julia** —
-`pkg/EarthSciAST.jl/test/conformance_assertion_nonfinite_test.jl`; **Python** —
-`pkg/earthsci-ast-py/tests/test_assertion_nonfinite_conformance.py`; **Rust** —
-`pkg/earthsci-ast-rs/tests/assertion_nonfinite_conformance.rs`. Each runner
-additionally pins the predicate directly at the boundary a document cannot
-spell — `expected = ±Inf`, reachable only through the API — where the same
-infinity matches and an opposite one does not. `bindings_required` is
-`["julia", "python", "rust"]`; Go and TypeScript are rewrite-only ports with no
-simulator and no assertion comparison, and are `scope_excluded` in the manifest.
+The stages of §5.45.5 run the tier for Julia, Python and Rust, whose grading of
+it is §5.45.7's. A document cannot spell the other boundary, `expected = ±Inf`,
+where the same infinity matches and an opposite one does not: §5.37 feeds it to
+each binding's predicate, and each binding's own predicate tests pin it too.
+`bindings_required` is `["julia", "python", "rust"]`; Go and TypeScript are
+rewrite-only ports with no simulator and no assertion comparison, and are
+`scope_excluded` in the manifest.
 
 **What this category does not cover.** It compares *verdicts* on a non-finite
 actual, so it is blind to a divergence in the tolerance arithmetic itself: two
@@ -3803,7 +3824,8 @@ exclusion — that their binding is named in `scope_excluded` with a reason and 
 absent from `bindings_required` — that the fixture still LOADS in their parser (a
 category whose document one binding cannot parse would be a format divergence
 hiding behind a scope exclusion), and that the case list stays non-vacuous (at
-least one must-fail non-finite case and one must-pass finite one). This is
+least one must-fail non-finite case, and at least one assertion no case
+declares, which must pass). This is
 deliberate, and it is the lesson of the shared rejection corpus that was being
 consumed by two of five bindings while reading as though it covered all five: an
 exclusion is invisible by construction, so it has to be asserted somewhere that
@@ -5848,7 +5870,7 @@ array, produces a number that looks like a result. Value-invention outputs (a
 `distinct` producer) are materialized by their own engine and are outside this
 rule.
 
-**Gate.** The category holds three more fixtures, driven by the same three
+**Gate.** The category holds six more fixtures, driven by the same three
 per-binding runners:
 
 * `fixtures/observed_bare_index_lhs.esm`, with the Julia-minted golden
@@ -5858,6 +5880,9 @@ per-binding runners:
   through the shaped state `z` it drives (`D(z) = wn`) rather than asserted
   directly, because an inline assertion needs a declared axis to address and
   Rust reports an unshaped array observed as having no cells.
+* `fixtures/observed_called_index_lhs.esm`, with the Julia-minted golden
+  `golden/observed_called_index_lhs.json` — the same form with a call on the
+  right, whose expansion is the `faq`, directly and through a second definition.
 * `fixtures/refuse_scalar_rhs.esm` — `w_scalar[k] ~ 5.0`, whose `k` nothing
   binds: `unbound_index_symbol`.
 * `fixtures/refuse_offset_subscript.esm` — `w_offset[k+1] ~ faq{k}(2*k)`.
@@ -5868,6 +5893,8 @@ per-binding runners:
   `faq` were the whole of `w_nested`) while Julia refused it with
   `E_TREEWALK_UNSUPPORTED_SHAPE` — a divergence window in the same class this
   section closes.
+* `fixtures/refuse_called_other_symbol.esm` — a call whose expansion is a `faq`
+  over `m`, for a subscript `k`: `unbound_index_symbol`, as written out.
 * `fixtures/refuse_derivative_bare_subscript.esm` — `D(u[k]) ~ faq{k}(k)`. A
   derivative is not a bare-index definition, so the right-hand `output_idx`
   binds nothing on its left: `unbound_index_symbol`.
@@ -7076,8 +7103,16 @@ Nothing here inspects an emitted program. Agreement is numerical, exactly as
 
 #### 5.45.2 The reference
 
-The reference is the **Julia `interpreter`**, and `--write-golden` refuses to
-mint from any other binding or any other compiler. It is the same reference
+The reference is an **`interpreter`**: Julia's, or that of the executable Lean
+model of this specification (`formal/`) where the manifest's
+`reference_binding` is `lean`. A fixture may name its own `reference_binding`,
+so a tier can have both. `--write-golden` mints only the goldens of the
+fixtures whose reference is the binding it is given, and refuses any other
+compiler. Lean is the reference where it computes the value exactly or with the
+document's own once-rounded operations; a document that integrates in time, or
+whose values come from a platform's math library, keeps the Julia interpreter.
+Lean is held to its own goldens bit for bit (`scripts/formal-audit.py
+fixtures`). The Julia interpreter is the same reference
 §5.38 and §5.44 use and for the same reason: the interpreter is complete over
 the evaluable core (`esm-libraries-spec.md` §2.5.10) and shares no code with the
 compiled or vectorized tiers it gates, so a compiled path that reproduces it has
@@ -7089,11 +7124,13 @@ key set does not match the document's, which is what keeps a golden from
 silently surviving an edit to the fixture it is about.
 
 `--write-golden` mints only from an assertion the reference itself PASSED with a
-finite `actual`. If any assertion of any fixture failed, or carries a `null` or
-non-finite `actual`, it names each one and writes NO golden at all, so a broken
-reference run cannot half-replace the committed set. A committed golden whose
-`actual` is not a finite number is a gated failure of the fixture that reads it,
-never a crash of the runner.
+finite `actual`, or from one the manifest declares (§5.45.7) whose declared
+value and verdict the reference gave. If any other assertion of any fixture
+failed, or carries a `null` or non-finite `actual`, it names each one and writes
+NO golden at all, so a broken reference run cannot half-replace the committed
+set. A committed golden whose `actual` is neither a finite number nor the
+declared value is a gated failure of the fixture that reads it, never a crash of
+the runner.
 
 **When the reference itself refuses a fixture** there is no reference actual to
 mint, and the fixture's `golden` is `null`. That is a statement, not an
@@ -7132,7 +7169,8 @@ named exclusion.
 
 The gate:
 
-* a **failed assertion** is RED, for every compiler and every binding — on the
+* a **failed assertion** is RED, for every compiler and every binding, unless
+  the manifest declares that it fails and on which value (§5.45.7) — on the
   BINDING's own verdict, and on the runner's own §6.6.3 verdict over the
   reported `actual`. A binding that reports `passed` on a value outside the
   document's band is RED, and so is a `passed` that is not a JSON boolean or an
@@ -7174,6 +7212,16 @@ a coverage gap indistinguishable from a missing runtime. A fixture
 that both REQUIRES and EXCLUDES the same `(binding, compiler)` is a manifest
 error the self-test rejects, because it says two things at once.
 
+**A fault fixture** carries `expected_fault` (a `code`, and `binding_codes` for
+a binding that spells it otherwise) and no golden: its conforming outcome is the
+refusal. A compiler its `required` map names passes only by declining with that
+code, and an answer to its assertions, the authored one included, is RED. A
+named exclusion there records a compiler that does NOT give the fault, and what
+it does instead: the `code` it declines with or, where there is none, an
+`outcome` that is `evaluated` (an assertion has a value) or `uncoded_failure`
+(every assertion failed with neither a value nor a code). Anything but the
+recorded one is RED. An exclusion whose compiler gives the fault is stale.
+
 An exclusion that no longer excludes anything — the binding ran the fixture
 cleanly — is reported as a **stale-exclusion note**, not a failure. Failing the
 binding that got better is the one way a ratchet can run backwards. The `jax`
@@ -7206,7 +7254,9 @@ runs through the ordinary binding adapters with the same golden.
 | Tier | What it gates |
 |---|---|
 | `broadcast_alignment` | esm-spec §4.3.4 name-based operand alignment in an array-level equation, its ANONYMOUS-shape boundary, and the one-operand `broadcast` node |
-| `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES |
+| `declared_shape_cover` | esm-spec §6.3 and §11.4.3: a right-hand side covers its unknown's declared shape, aligned by index-set name or repeated along a singleton, or is refused; an initial condition sets cells of it; and §4.3.1's distinct output symbols |
+| `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES, its NaN, infinite and signed-zero results included |
+| `assertion_nonfinite` | esm-spec §6.6.3's verdict on an `actual` that is NaN or an infinity (§5.20) |
 | `analytic_trajectories` | Scalar trajectory samples, conservation expressions and endpoint inequalities for first-order decay, reversible kinetics, autocatalysis and the stiff Robertson benchmark through `t = 4e4` (esm-spec §6.6.3). |
 | `analytic_trajectory_endpoints` | The conserved mass and near-equilibrium state of the stiff Robertson benchmark at `t = 4e10`, in Julia and Python. |
 | `faq_pointwise_filter` | a `faq` `filter` on a node with no contracted index: each output cell is one combination, and a false predicate makes it the semiring's 0̄ (esm-schema `filter`) |
@@ -7222,6 +7272,7 @@ runs through the ordinary binding adapters with the same golden.
 | `datetime_templates` | the nine pure-AST calendar definitions of `lib/calendar.esm` (esm-spec §9.7.1), each applied to the scenarios of `tests/closed_functions/datetime/<fn>/expected.json` inside the definitions' domain `|t| < 2^52` s: the expanded definition reproduces the scenario's pinned `binary64` result at tolerance 0, under every compiler |
 | `relational_templates` | the pure-AST `argmin` / `argmax` definitions of `lib/relational.esm` (esm-spec §4.2, §9.7.1): on ties, signed zeros, infinities and NaN candidates the expanded definition returns the smallest index attaining the extremum, or the first NaN index, at tolerance 0, and the nearest-generator document integrates to its golden, under every compiler; `rewrites/` holds the `pair_key` / `edge_key` / `rank_of` / `rank_of_set` / `argmin_where` documents, which Python, Julia and Rust check against `rewrites/golden/<id>.json` |
 | `geometry_templates` | the pure-AST convex overlap-area definitions of `lib/geometry.esm` (esm-spec §8.6.1, §9.7.1): `overlap_area_planar` applied inside a `faq` over cell pairs, and behind the overlap join gate, gives the exact planar areas of identical, adjacent, corner-touching, nested, partially overlapping, clockwise and repeated-vertex-padded cells at tolerance 0; `overlap_area_spherical` over unit-vector stacks built with `lonlat_to_unit` gives Girard's-theorem areas of a meridian fan within the §5.8.2 band, under every compiler |
+| `build_refusals` | documents a simulating binding declines, each with the coded diagnostic the manifest's `expected_fault` names (§5.45.3): an unlowered operator nothing reads, an observed cycle, an array-valued `bool_and_or` reduction, a gather or a scalar operator with the wrong number of operands, a state with no starting value, a join key that selects nothing, a declaration its equation contradicts |
 
 Each tier's `README.md` is its contract and records what did NOT move into it.
 The `interp_templates` and `datetime_templates` documents hold only the
@@ -7250,7 +7301,9 @@ refusal as a named exclusion. It also asserts the runner's own §6.6.3 verdict
 the document's band, a non-boolean `passed`, a boolean, `null` or non-finite
 `actual`, and an exact `{rel: 0, abs: 0}` band) with and without a golden; that a
 malformed golden is a failure rather than a crash; that `--write-golden` refuses
-a failed, `null` or non-finite reference assertion by name; and that
+a failed, `null` or non-finite reference assertion by name; that each value a
+manifest can declare (§5.45.7) is accepted where it is declared and every other
+one rejected, by the gate and by `--write-golden`; and that
 `unavailable` is RED only where required while a per-fixture
 `compiler_unavailable` is rejected. For the build properties (§5.45.6) it asserts
 that each one's failure, and each way of not reporting it, is RED unless the
@@ -7275,10 +7328,12 @@ file instead of launching the adapter, with `--reference-output <o>` naming the
 same binding's `interpreter` output where §5.45.6 compares the two, so the gate
 on every tier is unchanged:
 a tier whose output is missing or malformed fails as `no_output` /
-`invalid_output`, exactly as a single launch's would. The Julia stages use this,
-one launch per compiler over every tier, because nearly all of a Julia launch is
+`invalid_output`, exactly as a single launch's would. The Julia stages take
+every tier in one launch, because nearly all of a Julia launch is
 compiling the build-and-solve path on first call. The Rust and Python adapters
-take one pair, and their stages still launch per tier.
+take one pair, and their stages launch per tier. Every stage keeps its adapter's
+outputs, so a binding's `interpreter` stage runs before the stages that are
+compared with it.
 
 **Every stage NAMES its compiler**, on §5.44.5's terms and for §5.44.5's reason:
 `--compiler` is required by the runner and by every adapter, and a run that
@@ -7305,8 +7360,12 @@ checks that.
 
 **The right-hand side.** `f(u, p, t)` of that build with `u` the Problem's
 initial state, `p` its parameters and `t` the span's start, evaluated once
-before the run is integrated: every state element by its flattened element name.
-An element the right-hand side does not write is reported as NaN, never as 0.
+before the run is integrated: every state element by its flattened element name,
+the same string in every binding. The adapter hands an in-place right-hand side
+an output filled with NaN, so an element it leaves unwritten is reported as NaN,
+never as 0. A right-hand side that clears or creates its own output (Rust's and
+Python's do) reports its own value for every element, and which of them an
+equation derives is not visible from outside it.
 
 | Property | What holds |
 |---|---|
@@ -7329,20 +7388,21 @@ the map leaves out is reported as `not_required`:
 
 | Property | Compilers | Bindings gated |
 |---|---|---|
-| `whole_model_rhs` | every required one | Julia |
-| `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia |
-| `rhs_zero_allocation` | `native` | Julia |
+| `whole_model_rhs` | every required one | Julia, Rust, Python |
+| `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia, Rust, Python |
+| `rhs_zero_allocation` | `native` | Julia, Rust |
 
 A binding is gated from the day its adapter reports `builds`; the runner's
 `PROPERTIES` table holds the same list, and the report names each property a
-binding is not yet gated on. `rhs_zero_allocation` is a property of Julia's
-native build only: it is measured in the binding's own process by counting the
-bytes a call allocates.
+binding is not gated on. `rhs_zero_allocation` is a property of the `native`
+builds of Julia and Rust, measured in the adapter's own process by counting the
+bytes a call requests: Julia's runtime counts them, and the Rust adapter binary
+installs a counting allocator. Python's right-hand side returns a new array from
+every call, so the property cannot hold there and is not measured.
 
 **What an adapter reports.** Beside `assertions`, a fixture's entry carries
 `builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element
-name to number (a non-finite one as the string `"NaN"`, `"Infinity"` or
-`"-Infinity"`), and `allocated_bytes` where the adapter measures it. A build it
+name to number (a non-finite one in §5.45.7's spelling), and `allocated_bytes` where the adapter measures it. A build it
 could not evaluate is the row `{test_id, error}`. The adapter grades nothing and
 reads no exclusion.
 
@@ -7365,6 +7425,50 @@ makes it fail. An exclusion covers the one property it names, is printed with
 its reason on every run, never changes what the assertions are held to, and is a
 manifest error where that property does not gate that binding and compiler. One
 whose property now holds is a stale-exclusion note, as in §5.45.3.
+
+#### 5.45.7 NaN, infinities and signed zeros (normative)
+
+An assertion whose answer is NaN, an infinity, or a zero of one particular sign
+is stated in the manifest, because neither the document nor an ordinary golden
+can state it: a document writes a finite `expected`, no band can be drawn around
+a non-finite value, and §6.6.3 holds `-0.0` equal to `0.0`.
+
+**The spelling.** In an adapter's report, a golden and a manifest alike, a
+non-finite value is one of the strings `"NaN"`, `"Infinity"` and `"-Infinity"`;
+no other string is a number, and the bare tokens `NaN` and `Infinity` are not
+JSON. A zero is the JSON number `0.0` or `-0.0`. An adapter MUST report every
+`actual`, and every right-hand-side value of §5.45.6, in this spelling, with a
+zero's sign as computed.
+
+**The declaration.** A fixture's optional `cases` array holds one entry per such
+assertion, `{test_id, assertion_idx, variable, actual, passed}` with an optional
+`note`:
+
+| Field | Meaning |
+|---|---|
+| `actual` | the value every binding computes. A `"NaN"` is matched by any NaN, an infinity by the same infinity, a zero by a zero of the same sign, and a finite non-zero value within the tier's golden band |
+| `passed` | the verdict esm-spec §6.6.3 gives that value against the document's `expected`, which every binding must report. It is `false` for every non-finite value |
+
+The value is therefore the author's statement, outside every binding, as the
+document's `expected` is for an ordinary assertion. A reference run never
+introduces one: an undeclared non-finite `actual` still fails the gate and still
+stops `--write-golden` (§5.45.2), and a declared one is minted only when the
+reference gave exactly the declared value and verdict. The golden then holds the
+declared value, and the self-test holds the golden to the declaration.
+
+A case is a manifest error when it names no assertion of the document or the
+wrong variable, when its `passed` is not the verdict §6.6.3 gives, when a zero
+is written without its sign (`0`), or when it declares a passing assertion on a
+finite non-zero value, which an ordinary golden already carries. A finite value
+that the document's `expected` must fail on is declared the same way
+(`assertion_nonfinite` has one). An assertion with no case is graded as §5.45.1
+states, and a zero's sign is then free.
+
+**Writing such a fixture.** The document's `expected` for a non-finite value is a
+placeholder, conventionally `0.0`, and the assertion fails in every binding's own
+report. Where the value should also be read by the right-hand side, a state
+whose tendency counts the values that are as declared turns the same facts into
+one ordinary assertion.
 
 ### 5.46 A Data-Fed Parameter Nothing Bound: Its Default, or Missing Data (normative)
 
@@ -8497,11 +8601,12 @@ ever emitted it, and the code had zero real coverage.
 | `unit_parse_error` | Units | Unrecognized unit string — does not parse under the esm-spec §4.8.2 grammar, or names a symbol absent from the §4.8.1 registry. Hard error, NOT a warning. |
 | `units_dimensionless_literal_mismatch` | Units | **WARNING, not an error.** A check site (an equation, initialization equation or constraint equation, or a reaction rate, of any model or reaction system, inline subsystems included) that the current neutral-literal rule passes or skips fails once every bare numeric literal other than zero is read as dimensionless at scale 1 (esm-spec §4.8.6). Emitted once per site on `unit_warnings`, with `path` the site's pointer (`/models/<M>/equations/<i>`, `/models/<M>/subsystems/<Sub>/initialization_equations/<i>`, `/reaction_systems/<S>/reactions/<i>`, …), and never changes `is_valid`. A site the current rule already rejects carries no warning. A future version of EarthSciAST makes the dimensionless-literal rule the rule, and these sites become `unit_dimension_mismatch` errors. Fixtures: `tests/conformance/dimensionless_literal/` (its golden pins the exact warnings of every `tests/valid` file). |
 | `operator_param_unread` | Structural | **WARNING, not an error.** A definition without `match` and not `reference_only` has a parameter whose name is no string anywhere in its `body` and no key of its `where` (esm-spec §9.6.1). Every binding's `validate` reports it once per parameter on the non-unit `warnings` list (never on `unit_warnings`), with `path` the pointer of the `params` entry (`/models/<M>/operators/<name>/params/<i>`, `/reaction_systems/<R>/operators/…`, `/operators/…` in an operator-library file), for the top-level block and each block of a component of `models` or `reaction_systems`, as loaded, and never changes `is_valid`. Fixture: `tests/conformance/operator_param_unread/` (`expected.json` pins the `(code, path)` pairs; all five bindings assert it). |
-| `array_shape_mismatch` | Structural | An operand of a BARE array-level expression is declared over an index set the result is not shaped over (esm-spec §4.3.4). Operands align by index-set NAME: one declared over a SUBSET of the result's sets broadcasts along the missing axes and axis order is immaterial, but one carrying an EXTRA set has no axis to align to. Pointer: the containing expression field (`…/equations/i/rhs`, `…/variables/v/expression`). Both shapes are declared, so this is static — hard error, NOT a warning, and NOT a runtime concern. Fixture: `tests/invalid/array_broadcast/operand_index_set_not_in_result.esm`. |
+| `array_shape_mismatch` | Structural | An operand of a BARE array-level expression is declared over an index set the result is not shaped over (esm-spec §4.3.4). Operands align by index-set NAME: one declared over a SUBSET of the result's sets broadcasts along the missing axes and axis order is immaterial, but one carrying an EXTRA set has no axis to align to. Pointer: the containing expression field (`…/equations/i/rhs`, `…/variables/v/expression`). Both shapes are declared, so this is static — hard error, NOT a warning, and NOT a runtime concern. Fixture: `tests/invalid/array_broadcast/operand_index_set_not_in_result.esm`. The same code refuses a right-hand side whose extents are not the declared ones, and an initial condition that sets a cell its target does not have (esm-spec §6.3, §11.4.3): by `validate()` where every extent is known at load, with a definition application followed or left to the build, and at flatten in every binding. Fixtures: `tests/invalid/array_broadcast/*_extent_mismatch.esm`; values and refusals: `tests/conformance/declared_shape_cover/`. |
 | `observed_cycle` | Structural | A dependency cycle among a model's OBSERVED unknowns (esm-spec §4.9.6): each observed on the cycle is defined by an equation whose RHS names the next, so no evaluation order satisfies every definition. Decidable from the equations alone — hard error in `validate`, in EVERY binding, executing or not. Pointer: `/models/<M>` (a cycle belongs to no single equation). `details.cycle` is the path in traversal order with the entry node repeated to close it — a PATH, so it is ordered semantically, not by §7.1.0. The self-edge of a §4.3.1.1 recurrence CANDIDATE is dropped (§5.19.5); every other self-reference (`x ~ x + 1`, `s ~ s + 1`) is a cycle of length one and IS reported. Fixture: `tests/invalid/observed_cycle_array_elementwise.esm`. |
 | `circular_dependency` | Structural | A cycle among OBSERVED unknowns (esm-spec §4.9.7) that crosses a scope boundary: two top-level models, or a model and one of its subsystems. The graph is §4.9.6's, built over the whole document: nodes are observeds by full scoped name, and `V → W` when `W` occurs in `V`'s defining RHS. States, parameters, species, algebraic unknowns and undefined unknowns are not nodes, so reading them is never an edge. A cycle inside one model or subsystem is `observed_cycle`. Hard error in `validate` in EVERY binding; Rust and Python also refuse at load. Pointer: `/models`. `details.cycle` is the scoped names on the cycle with the entry node repeated, found by the pinned depth-first search of §4.9.7. Fixtures: `tests/invalid/circular_coupling.esm`, `tests/invalid/circular_coupling_subsystem.esm` (invalid); `tests/valid/cross_model_state_reads.esm`, `tests/valid/cross_model_mixing_observed_state_cycle.esm`, `tests/valid/cross_model_observed_reads_no_loop.esm` (valid). |
 | `ragged_values_not_gathered` | Structural | A `faq` that is not a value-invention node ranges over a `kind: "ragged"` index set, but its body never reads that set's `values` array (esm-spec §4.3.1 "Ragged ranges", §5.6.4). The range binds the POSITION k in 1..offsets[parent], so the body reads positions where members were meant — a plausible wrong number rather than a failure. Hard error in `validate()` in EVERY binding. Pointer: the containing expression field (`…/equations/i/rhs`). Fixture: `tests/invalid/faq/ragged_values_not_gathered.esm`. |
 | `faq_bare_array_operand` | Structural | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (esm-spec §4.3.1, §5.6.4). The read must say which of the node's symbols the variable's axes are, `index(v, i, …)`. `validate()` in every binding, on the authored equations of every model and inline subsystem, a definition application opaque; refused at build by every evaluating binding on the flattened, definition-expanded system. A derivative's left-hand side exempts nothing. Fixtures: `tests/invalid/faq/bare_array_operand_*.esm`. |
+| `repeated_output_index` | Structural | A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1). `validate()` in every binding, at the containing expression field; refused at flatten too. Fixture: `tests/invalid/faq/repeated_output_index.esm`. |
 | `recurrence_not_wellfounded` | Structural | A causal self-read (esm-spec §4.3.1.1) that is not strictly earlier along exactly one axis: a read provably at the same cell or later on its axis, an index argument that is not affine in its frame symbol with coefficient 1, an offset on more than one axis, self-reads disagreeing on the axis, a bare read of the variable in its own RHS, a recurrence axis that is ragged / derived / strided or does not start at 1, or an output index with no declared range. Hard error in EVERY binding, executing or not (§5.19.5) — the pre-1.0 behaviour was a plausible wrong number. Pointer: the containing expression field (`…/equations/i/rhs`). |
 | `recurrence_unsupported_form` | Structural | A self-read the runtime cannot restrict to one cell: reached through a `makearray` region value or a `reshape`/`transpose`/`concat` operand, or in an equation whose RHS is not a `faq` over the variable's frame or whose output ranges are not statically resolvable (esm-spec §4.3.1.1). Distinct from `recurrence_not_wellfounded`: the READ is causal, the CARRIER cannot sequence it. |
 | `recurrence_group_axis_mismatch` | Structural | The members of a recurrence group (esm-spec §4.3.1.2) — array observeds that read one another only through `index`, each read strictly earlier along one shared axis or, acyclically, at exactly the cell being written — do not share one cell frame (the same `output_idx` and ranges, compared as resolved bounds) and one recurrence axis. Pointer: the RHS of the first member, in equation order, whose frame differs from that of the first member, in equation order, that has a recurrence axis. |
@@ -8517,7 +8622,7 @@ ever emitted it, and the code had zero real coverage.
 | `empty_declaration_key` | Structural | An empty key in a map whose keys scoped references walk, the maps of `dotted_declaration_key` (esm-spec §4.9.1.6): the empty string is not a usable path segment. The schema refuses it too (`$defs/ComponentKey`); a loader, `validate()` and a build refuse it with this code. Pointer: the key, e.g. `/models/` for a model keyed `""`. Fixture: `tests/invalid/empty_declaration_key.esm`. |
 | `duplicate_component_key` | Structural | A key that names both a top-level model and a top-level reaction system (esm-spec §4.9.1.4). The first segment of a scoped reference is looked up in either map, so they share one namespace and the reference would be ambiguous. `validate()` reports it as a structural finding, and a build refuses the document with it. Pointer: the reaction system, e.g. `/reaction_systems/X`. Fixture: `tests/invalid/duplicate_component_key.esm`. |
 | `array_default_without_shape` | Structural | Inline array data as the `default` of a variable that declares no `shape` — omitted, `null` or empty (esm-spec §6.3). Inline array data is a shaped variable's value, so with no shape there is nothing for it to fill and no scalar reading of it. Covers both declared types and the `variables` of every INLINE subsystem, at any depth. Pointer: the offending `default`, e.g. `/models/M/variables/k/default`, `/models/M/subsystems/S/variables/x/default`. Hard error in every binding, and a structural check rather than a schema constraint because whether an array is legal depends on the sibling `shape` field. Fixture: `tests/invalid/array_default_without_shape.esm`. |
-| `conflicting_derivative` | Structural | A species is both the left-hand side of an explicit `D(X, t)` equation of a model and a reactant or product of a reaction, and no one `operator_compose` entry names both components (esm-libraries-spec §4.7.5, "Conflict detection"). It spans two top-level blocks, so it is reported at the document root, `""`, once per species. A document that still holds a `coupling_import`, whose library may supply that entry, is left to flatten. Fixtures: `tests/invalid/conflicting_derivative.esm`, `tests/invalid/conflicting_derivative_separate_composes.esm`. |
+| `conflicting_derivative` | Structural | A species is both the left-hand side of an explicit `D(X, t)` equation of a model and a reactant or product of a reaction, and no one `operator_compose` entry names both components (esm-libraries-spec §4.7.5, "Conflict detection"). It spans two top-level blocks, so it is reported at the document root, `""`, once per species. A document that still holds a `coupling_import`, whose library may supply that entry, is left to flatten. Flatten uses the same code for two equations of one variable, derivatives or definitions, that an `operator_compose` matches but that do not write the same elements in the same loops: it MUST refuse them, neither adding the right-hand sides nor keeping both equations (esm-libraries-spec §4.7.1 step 3). Fixtures: `tests/invalid/conflicting_derivative.esm`, `tests/invalid/conflicting_derivative_separate_composes.esm`, `tests/coupling/compose_per_cell_partial_range.esm`. |
 | `duplicate_node_id` | Structural | Two or more expression nodes in one document carry the same `id` (esm-spec §4.7). Reported at the pointer of EVERY node carrying the duplicated `id`, so no traversal order decides which one is the duplicate; the `id` is in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `variable_bound_shape_mismatch` | Structural | A variable's `lb` or `ub` references a variable whose declared shape is neither scalar nor the bounded variable's declared shape (esm-spec §6.3.2 rule 2). Shapes compare by ordered index-set name, so equal extents over different index sets still mismatch. Pointer: the offending bound, e.g. `/models/M/variables/x/ub`. Fixtures: `tests/invalid/variable_bound_shape_mismatch.esm`, `tests/invalid/variable_bound_shape_mismatch_axes.esm`. |
 | `variable_bound_circular` | Structural | A variable's `lb` or `ub` refers to the variable itself, or to an observed whose definition depends on it, transitively through observed definitions (esm-spec §6.3.2 rule 3). Pointer: the offending bound. Fixtures: `tests/invalid/variable_bound_circular_self.esm`, `tests/invalid/variable_bound_circular_observed.esm`. |

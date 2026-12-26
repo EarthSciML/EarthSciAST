@@ -3328,6 +3328,9 @@ fn run_component_tests(
             Built::TestError(msg) => Err(msg.clone()),
             Built::BuildFailed(msg) => Err(msg.clone()),
             Built::Problem(prob) => {
+                if let Some(on_problem) = &topts.on_problem {
+                    on_problem(t, prob);
+                }
                 // The build pipeline's own products, which `observed_field`
                 // reads back for a §6.6.5 array assertion. Taken BEFORE the
                 // solve so a state-free document — whose `solve` is a legitimate
@@ -3763,7 +3766,16 @@ pub struct InlineTestOptions {
     /// as a failed [`solve`] is; a `Solution` whose
     /// [`retcode`](crate::ReturnCode) is not a success likewise.
     pub external_solve: Option<std::sync::Arc<ExternalSolve>>,
+    /// Called with each test and the [`EsmProblem`] its assertions are read
+    /// from, before that Problem is integrated or evaluated, so a caller can
+    /// check the build the assertions run on. Consecutive tests that share a
+    /// build are each handed the same Problem; a test whose build failed is
+    /// not reported.
+    pub on_problem: Option<std::sync::Arc<OnProblem>>,
 }
+
+/// The signature of [`InlineTestOptions::on_problem`].
+pub type OnProblem = dyn Fn(&crate::types::ModelTest, &EsmProblem) + Send + Sync;
 
 /// One run's integration, handed to an [`ExternalSolve`]: a test's, through
 /// [`InlineTestOptions::external_solve`], or one run of an analysis, through
@@ -3902,6 +3914,7 @@ impl std::fmt::Debug for InlineTestOptions {
                 "external_solve",
                 &self.external_solve.as_ref().map(|_| "<fn>"),
             )
+            .field("on_problem", &self.on_problem.as_ref().map(|_| "<fn>"))
             .finish()
     }
 }

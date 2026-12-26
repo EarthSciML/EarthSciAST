@@ -1526,7 +1526,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[])
+        lanes::build(self, &kind, capacity, false, &[], &[])
     }
 
     /// [`Self::lanes`] with the forcing slots `arrays` held per lane instead of
@@ -1542,7 +1542,28 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, arrays)
+        lanes::build(self, &kind, capacity, false, arrays, &[])
+    }
+
+    /// [`Self::lanes`] whose lanes may belong to columns that differ in the
+    /// forcing slots and scalar parameters `inputs`. The lane program reads
+    /// none of them, nor a state-free observed of them, directly: each lane has
+    /// its own values, gathered with the whole program's parameters and
+    /// forcing set of its column ([`LaneProgram::gather_lane_inputs`]) and
+    /// brought together by [`LaneProgram::copy_lane_inputs`]. A named array may
+    /// run over the lane's sets: a lane then holds its own cell of it, whole
+    /// along the other axes where a rule reads more than one element. What is
+    /// not named is shared by all lanes of a call.
+    pub fn lanes_with_inputs(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+        inputs: &[String],
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, &[], inputs)
     }
 
     /// The program's column tiling, decided once ([`column_tiles`]).
@@ -2415,9 +2436,9 @@ mod tests {
         assert!(axis_set_names(None, &[5], &sizes).is_empty());
     }
 
-    /// `F` declared over `x` and defined in two parts, `F[1:n-1]` and
-    /// `F[n]`: each rule's loop lies inside `x`, so `F` is cut along `x` over
-    /// all of `x`'s cells.
+    /// `F` declared over `x` and defined over `F[2:n]`, with `F[1]` set to 0:
+    /// the rule's loop lies inside `x`, so `F` is cut along `x` over all of
+    /// `x`'s cells.
     #[test]
     fn an_observed_defined_over_part_of_its_set_is_cut_along_it() {
         let n = 8;
@@ -2439,8 +2460,8 @@ mod tests {
                 },
                 "equations": [
                     faq(ix("F", json!("i")), json!({"op": "*", "args": [2.0, ix("u", json!("i"))]}),
-                        json!({"i": [1, n - 1]})),
-                    faq(ix("F", json!("i")), ix("u", json!(1)), json!({"i": [n, n]})),
+                        json!({"i": [2, n]})),
+                    json!({"lhs": ix("F", json!(1)), "rhs": 0.0}),
                     faq(json!({"op": "D", "args": [ix("u", json!("i"))], "wrt": "t"}),
                         ix("F", json!("i")), json!({"i": {"from": "x"}}))
                 ]

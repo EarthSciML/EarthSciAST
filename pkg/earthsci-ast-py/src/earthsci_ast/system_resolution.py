@@ -5,7 +5,6 @@ forms of its equations, its extents, its data and its initial conditions.
 
 from __future__ import annotations
 import logging as _logging
-import math
 import time as _time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
@@ -15,14 +14,15 @@ from . import compiler as _compiler
 from ._show import show_equation, show_expr
 from .classification import (
     _derivative_targets,
-    faq_output_box,
+    anonymous_extent_mismatch,
+    written_extents,
     indexed_observed_extent_mismatch,
     is_implicit_lhs,
     walk,
 )
 from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM, ErrorCode
 from .esm_types import Expr, ExprNode, is_aggregate_op
-from .expr_walk import iter_children, map_children
+from .expr_walk import map_children, walk_once
 from .expression import UnsupportedConstructError
 from .flatten import (
     FlattenedEquation,
@@ -30,6 +30,7 @@ from .flatten import (
     _integrated_state_names,
 )
 from .index_alignment import (
+    ELEMENTWISE_OPS,
     align_expression,
     axis_sizes,
     first_unalignable_operand,
@@ -45,6 +46,7 @@ from .numpy_interpreter import (
 from .recurrence import RecurrenceError
 from .recurrence_group import stack_recurrence_groups, stacked_element_types
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
+from .shape_cover import place_in_frame
 from .serialize import _serialize_expression
 from .simulation_common import (
     coerce_inline_array,
@@ -514,8 +516,6 @@ def _assert_no_unsolved_algebraic_constraint(
 def _assert_driver_equations_are_appliable(
     equations: list[FlattenedEquation],
     state_layout: dict[str, slice],
-    shapes: dict[str, tuple[int, ...]],
-    index_sets: dict[str, Any],
 ) -> None:
     """Refuse a driver equation the per-step RHS would not apply.
 
@@ -538,9 +538,6 @@ def _assert_driver_equations_are_appliable(
             )
         target = _differentiated_lhs_target(lhs)
         if target is not None and target in state_layout:
-            shape = shapes.get(target)
-            if shape and whole_definition_target(lhs) == target:
-                _check_whole_faq_shape(target, eq.rhs, shape, index_sets)
             continue
         raise UnsupportedConstructError(
             "algebraic equation",
@@ -551,26 +548,17 @@ def _assert_driver_equations_are_appliable(
         )
 
 
-def _check_whole_faq_shape(
-    target: str, rhs: Expr, shape: tuple[int, ...], index_sets: dict[str, Any]
+def _refuse_unalignable_arrays(
+    name: str, lhs: Expr, rhs: Expr, shape: tuple[int, ...] | None, index_sets: dict[str, Any]
 ) -> None:
-    """Check the same shape and broadcast cases as the driver for a static FAQ box."""
-    try:
-        box = faq_output_box(rhs, index_sets)
-    except ValueError:
-        return  # The extents must be resolved at evaluation time.
-    if box is None:
+    """Refuse an equation for ``name`` whose right-hand side is, or combines
+    elementwise, an anonymous array that does not fit the cells it writes."""
+    extents = written_extents(lhs, shape, index_sets)
+    if extents is None:
         return
-    rhs_shape = tuple(max(0, hi - lo + 1) for lo, hi in box)
-    rhs_size = math.prod(rhs_shape)
-    if rhs_size in (1, math.prod(shape)) or (
-        len(rhs_shape) == len(shape) and all(a in (1, b) for a, b in zip(rhs_shape, shape))
-    ):
-        return
-    raise SimulationError(
-        f"D({target}): RHS produces {rhs_size} elements for a state of shape {shape} "
-        f"({math.prod(shape)} cells)"
-    )
+    mismatch = anonymous_extent_mismatch(name, extents, rhs, index_sets, ELEMENTWISE_OPS)
+    if mismatch is not None:
+        raise SimulationError(mismatch)
 
 
 def _expr_referenced_names(expr: Expr) -> set[str]:
@@ -585,13 +573,10 @@ def _expr_referenced_names(expr: Expr) -> set[str]:
     a dependency edge hidden in a bound is never dropped.
     """
     refs: set[str] = set()
-    stack: list[Any] = [expr]
-    while stack:
-        e = stack.pop()
+    for e in walk_once(expr):
         if isinstance(e, str):
             refs.add(e)
         elif isinstance(e, ExprNode):
-            stack.extend(iter_children(e))
             # A value-equality `join` reads its key columns: an observed column
             # (a per-component bin column) must be materialized first.
             for clause in getattr(e, "join", None) or []:
@@ -1618,6 +1603,9 @@ def _align_named_operands(
 
     for name, rhs in ordered_observed:
         _refuse_unalignable_operand(name, rhs, var_axes)
+    ordered_observed = [
+        (name, _repeat_singletons(rhs, var_axes.get(name))) for name, rhs in ordered_observed
+    ]
     aligned_observed = [
         (name, align_expression(rhs, var_axes.get(name), var_axes, sizes))
         for name, rhs in ordered_observed
@@ -1635,9 +1623,17 @@ def _align_named_operands(
         ):
             target = var_axes.get(lhs.args[0])
             _refuse_unalignable_operand(lhs.args[0], eq.rhs, var_axes)
-        new_rhs = align_expression(eq.rhs, target, var_axes, sizes) if target else eq.rhs
+        new_rhs = eq.rhs
+        if target:
+            new_rhs = align_expression(_repeat_singletons(eq.rhs, target), target, var_axes, sizes)
         aligned_equations.append(eq if new_rhs is eq.rhs else replace(eq, rhs=new_rhs))
     return aligned_equations, aligned_observed
+
+
+def _repeat_singletons(rhs: Expr, axes: tuple[str, ...] | None) -> Expr:
+    """``rhs`` with each singleton output index of an aggregation on its value
+    path repeated along the result's axis (esm-spec §4.3.1)."""
+    return place_in_frame(rhs, list(axes), by_name=False) if axes else rhs
 
 
 def _refuse_unalignable_operand(

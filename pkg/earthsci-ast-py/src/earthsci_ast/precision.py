@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from .classification import in_left_hand_frame
 from .esm_types import EsmFile, ExprNode, Model, ModelVariable, ReactionSystem
 from .expr_walk import iter_children
 from .json_walk import pointer_token
@@ -47,8 +48,9 @@ def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
 
     def equations(scope: str, pointer: str, block: str, eqs) -> None:
         for i, eq in enumerate(eqs or []):
-            for side in ("lhs", "rhs"):
-                expressions.append((scope, f"{pointer}/{block}/{i}/{side}", getattr(eq, side)))
+            at = f"{pointer}/{block}/{i}"
+            expressions.append((scope, f"{at}/lhs", eq.lhs))
+            expressions.append((scope, f"{at}/rhs", in_left_hand_frame(eq.lhs, eq.rhs)))
 
     def model(scope: str, pointer: str, m: Model) -> None:
         for name, var in m.variables.items():
@@ -77,6 +79,7 @@ def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
             reaction_system(name, f"/reaction_systems/{pointer_token(name)}", rs)
 
     sites: list[tuple[str, str]] = []
+    keyless: set[int] = set()
     for scope, pointer, expr in expressions:
 
         def found(key: str, op: str, scope=scope, pointer=pointer) -> None:
@@ -91,13 +94,17 @@ def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
                         )
                     return
 
-        _visit_keys(expr, [], found)
+        _visit_keys(expr, [], found, keyless)
     return sites
 
 
-def _visit_keys(expr: Any, bound: list[str], found) -> None:
-    if not isinstance(expr, ExprNode):
-        return
+def _visit_keys(expr: Any, bound: list[str], found, keyless: set[int]) -> bool:
+    """Report every key ``expr`` compares to ``found``, and return whether it has
+    an equality or a ``join``. ``keyless`` holds the nodes with neither, which
+    have none wherever they occur."""
+    if not isinstance(expr, ExprNode) or id(expr) in keyless:
+        return False
+    has_keys = expr.op in ("==", "!=") or bool(expr.join)
     outer = len(bound)
     bound.extend((expr.ranges or {}).keys())
     bound.extend(i for i in (expr.output_idx or []) if isinstance(i, str))
@@ -114,5 +121,8 @@ def _visit_keys(expr: Any, bound: list[str], found) -> None:
             for name in pair:
                 found(name, "join.on")
     for child in iter_children(expr):
-        _visit_keys(child, bound, found)
+        has_keys |= _visit_keys(child, bound, found, keyless)
     del bound[outer:]
+    if not has_keys:
+        keyless.add(id(expr))
+    return has_keys

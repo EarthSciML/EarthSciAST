@@ -1,0 +1,193 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_transform_target",
+    "description": "esm-spec §10.4: a transform into a component mounted by `ref` is rewritten by the mounted file's own rules. In the transform to A.L.x, `sin` meets L's rule (302), not the sibling S's (202), `g` is L's, and `f` is A's."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              101,
+              {
+                "op": "g",
+                "args": [
+                  "p"
+                ]
+              }
+            ]
+          }
+        },
+        "g": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              102,
+              "p"
+            ]
+          }
+        },
+        "h": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              103,
+              "p"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "x": {
+              "type": "parameter",
+              "units": "1",
+              "default": 1.5
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": "x"
+            }
+          ],
+          "operators": {
+            "g": {
+              "params": [
+                "p"
+              ],
+              "body": {
+                "op": "+",
+                "args": [
+                  201,
+                  {
+                    "op": "h",
+                    "args": [
+                      "p"
+                    ]
+                  }
+                ]
+              }
+            },
+            "r": {
+              "params": [
+                "p"
+              ],
+              "match": {
+                "op": "sin",
+                "args": [
+                  "p"
+                ]
+              },
+              "body": {
+                "op": "+",
+                "args": [
+                  202,
+                  "p"
+                ]
+              }
+            },
+            "h": {
+              "params": [
+                "p"
+              ],
+              "body": {
+                "op": "+",
+                "args": [
+                  203,
+                  "p"
+                ]
+              }
+            }
+          }
+        },
+        "L": {
+          "ref": "./components/receiver.esm"
+        }
+      }
+    },
+    "B": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "B.x",
+      "to": "A.L.x",
+      "transform": {
+        "op": "+",
+        "args": [
+          {
+            "op": "g",
+            "args": [
+              "B.x"
+            ]
+          },
+          {
+            "op": "sin",
+            "args": [
+              "B.x"
+            ]
+          },
+          {
+            "op": "f",
+            "args": [
+              "B.x"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

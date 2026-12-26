@@ -457,6 +457,321 @@
         ]
       },
       "named_exclusions": []
+    },
+    {
+      "id": "ieee_special_values",
+      "path": "fixtures/ieee_special_values.esm",
+      "model": "Special",
+      "golden": "golden/ieee_special_values.json",
+      "tags": [
+        "scalar",
+        "operators",
+        "esm-spec-4.2",
+        "non-finite"
+      ],
+      "note": "Authored here to pin esm-spec \u00a74.2's IEEE 754 / C99 Annex F values in the assertion's own `actual`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [],
+      "lean_assertion_exclusions": {
+        "count": "An integrated state.",
+        "pow_negzero_odd": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`.",
+        "pow_negzero_negodd": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`."
+      },
+      "cases": [
+        {
+          "test_id": "values",
+          "assertion_idx": 1,
+          "variable": "log_neg",
+          "actual": "NaN",
+          "passed": false,
+          "note": "log of a negative number"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 2,
+          "variable": "log_zero",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "the pole of log"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 3,
+          "variable": "log10_neg",
+          "actual": "NaN",
+          "passed": false,
+          "note": "log10 of a negative number"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 4,
+          "variable": "sqrt_neg",
+          "actual": "NaN",
+          "passed": false,
+          "note": "sqrt of a negative number"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 5,
+          "variable": "sin_inf",
+          "actual": "NaN",
+          "passed": false,
+          "note": "sin of an infinity"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 6,
+          "variable": "cos_inf",
+          "actual": "NaN",
+          "passed": false,
+          "note": "cos of an infinity"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 7,
+          "variable": "tan_inf",
+          "actual": "NaN",
+          "passed": false,
+          "note": "tan of an infinity"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 8,
+          "variable": "pow_zero_neg",
+          "actual": "Infinity",
+          "passed": false,
+          "note": "0^-1, runtime exponent"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 9,
+          "variable": "pow_neg_half",
+          "actual": "NaN",
+          "passed": false,
+          "note": "(-1)^0.5, runtime exponent"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 11,
+          "variable": "pow_zero_lit",
+          "actual": "Infinity",
+          "passed": false,
+          "note": "0^-1, literal exponent"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 12,
+          "variable": "pow_negzero_odd",
+          "actual": -0.0,
+          "passed": true,
+          "note": "an odd power keeps the sign of a negative zero"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 13,
+          "variable": "pow_negzero_negodd",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "a negative odd power of a negative zero"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 15,
+          "variable": "pow_neg_half_lit",
+          "actual": "NaN",
+          "passed": false,
+          "note": "(-1)^0.5, literal exponent"
+        }
+      ]
+    },
+    {
+      "id": "signed_zero_literals",
+      "path": "fixtures/signed_zero_literals.esm",
+      "model": "Zeros",
+      "golden": "golden/signed_zero_literals.json",
+      "tags": [
+        "scalar",
+        "const",
+        "signed-zero",
+        "non-finite"
+      ],
+      "note": "Authored here: a -0.0 literal keeps its sign, and is not shared with a 0.0.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [],
+      "lean_assertion_exclusions": {
+        "count": "An integrated state.",
+        "from_neg_zero": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`.",
+        "from_neg_element": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`.",
+        "element_times_one": "The Lean adapter reads a document's numbers as an integer mantissa and a decimal scale, which has no negative zero, so the `-0.0` this value depends on arrives as `0.0`."
+      },
+      "cases": [
+        {
+          "test_id": "values",
+          "assertion_idx": 1,
+          "variable": "from_neg_zero",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "1/(p * -0.0)"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 2,
+          "variable": "from_pos_zero",
+          "actual": "Infinity",
+          "passed": false,
+          "note": "1/(p * 0.0), the same expression but for the zero's sign"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 3,
+          "variable": "from_neg_element",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "the second element of [0.0, -0.0]"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 4,
+          "variable": "from_pos_element",
+          "actual": "Infinity",
+          "passed": false,
+          "note": "the second element of [0.0, 0.0]"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 5,
+          "variable": "element_times_one",
+          "actual": -0.0,
+          "passed": true,
+          "note": "a -0.0 table entry times a positive value"
+        }
+      ]
+    },
+    {
+      "id": "empty_reduction_identities",
+      "path": "fixtures/empty_reduction_identities.esm",
+      "model": "Empty",
+      "golden": "golden/empty_reduction_identities.json",
+      "tags": [
+        "faq",
+        "semiring",
+        "empty-reduction",
+        "non-finite"
+      ],
+      "note": "Authored here: each numeric semiring's additive identity, over an empty range and over an unsatisfied join.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [],
+      "lean_assertion_exclusions": {
+        "count": "An integrated state."
+      },
+      "cases": [
+        {
+          "test_id": "values",
+          "assertion_idx": 1,
+          "variable": "empty_sum_product",
+          "actual": 0.0,
+          "passed": true,
+          "note": "sum_product over an empty range"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 2,
+          "variable": "empty_min_sum",
+          "actual": "Infinity",
+          "passed": false,
+          "note": "min_sum over an empty range"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 3,
+          "variable": "empty_max_product",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "max_product over an empty range"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 4,
+          "variable": "empty_max_sum",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "max_sum over an empty range"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 5,
+          "variable": "unmatched_sum_product",
+          "actual": 0.0,
+          "passed": true,
+          "note": "sum_product over a join no pair of members satisfies"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 6,
+          "variable": "unmatched_min_sum",
+          "actual": "Infinity",
+          "passed": false,
+          "note": "min_sum over a join no pair of members satisfies"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 7,
+          "variable": "unmatched_max_product",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "max_product over a join no pair of members satisfies"
+        },
+        {
+          "test_id": "values",
+          "assertion_idx": 8,
+          "variable": "unmatched_max_sum",
+          "actual": "-Infinity",
+          "passed": false,
+          "note": "max_sum over a join no pair of members satisfies"
+        }
+      ]
     }
   ]
 }

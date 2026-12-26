@@ -64,11 +64,15 @@ The cross-language oracle is ``tests/conformance/classification/``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+import contextlib
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
 from itertools import product
 from typing import Any
 
 from .esm_types import EXPR_WIRE_SPEC, ExprNode
+from .expr_walk import iter_free_names, loop_symbols
 
 __all__ = [
     "SYSTEM_KINDS",
@@ -189,10 +193,19 @@ def children(node: Any) -> Iterator[Any]:
 
 
 def walk(node: Any) -> Iterator[Any]:
-    """Yield ``node`` and every descendant expression, depth first."""
-    yield node
-    for child in children(node):
-        yield from walk(child)
+    """Yield ``node`` and every descendant expression, depth first. A node
+    object that occurs again is yielded, with its descendants, only the first
+    time."""
+    seen: set[int] = set()
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (Mapping, ExprNode)):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(reversed(list(children(node))))
+        yield node
 
 
 def _variables(model: Any) -> dict[str, Any]:
@@ -206,10 +219,7 @@ def _equations(model: Any) -> list:
     equation that mentions ``ic`` anywhere holds at ``t0`` only (esm-spec
     §11.4.3) and takes no part in classification (§6.3.1) or the main balance
     (§4.9.4)."""
-    equations = _field(model, "equations", []) or []
-    if not isinstance(equations, (list, tuple)):
-        return []
-    return [eq for eq in equations if not is_initial_condition(eq)]
+    return list(_unknown_classes(model).equations)
 
 
 def _var_type(var: Any) -> str | None:
@@ -300,6 +310,51 @@ def lhs_targets(lhs: Any) -> set[str]:
     return {name} if name else set()
 
 
+@dataclass(frozen=True)
+class DottedTargets:
+    """The unknowns the models of a document target by a dotted name, each by its
+    full scoped name (esm-spec §4.6): ``M.c`` for ``M.c ~ …`` inside ``M``, and
+    ``P.S.c`` for ``S.c ~ …`` inside its parent ``P``. The per-model
+    classification reads a model's own names, so it does not see these."""
+
+    #: Named by a bare left-hand side, so inlined (:func:`inlined_unknowns`).
+    bare: frozenset[str] = frozenset()
+    #: Defined by a left-hand side of either form (:func:`observed_unknowns`).
+    defined: frozenset[str] = frozenset()
+    #: Under a time derivative (:func:`ode_states`).
+    differentiated: frozenset[str] = frozenset()
+
+
+def dotted_targets(models: Mapping[str, Any]) -> DottedTargets:
+    """The :class:`DottedTargets` of ``models`` and their subsystems."""
+    bare: set[str] = set()
+    defined: set[str] = set()
+    differentiated: set[str] = set()
+
+    def visit(path: str, model: Any) -> None:
+        subsystems = _field(model, "subsystems") or {}
+
+        def full(name: str) -> str:
+            # A subsystem's name is read here, any other from the top level.
+            return f"{path}.{name}" if name.partition(".")[0] in subsystems else name
+
+        for eq in _field(model, "equations") or ():
+            lhs = _lhs(eq)
+            targets = {name for name in lhs_targets(lhs) if "." in name}
+            if _derivative_targets(lhs):
+                differentiated.update(map(full, targets))
+            else:
+                defined.update(map(full, targets))
+                if isinstance(lhs, str):
+                    bare.update(map(full, targets))
+        for name, sub in subsystems.items():
+            visit(f"{path}.{name}", sub)
+
+    for name, model in models.items():
+        visit(name, model)
+    return DottedTargets(frozenset(bare), frozenset(defined), frozenset(differentiated))
+
+
 def is_implicit_lhs(lhs: Any) -> bool:
     """True for an equation LHS that constrains its operands only implicitly
     (``H*H*SO4 ~ Ksp``, ``s - f(s) ~ 0``, ``D(a + b) ~ 3``): not an unknown (bare,
@@ -332,6 +387,39 @@ def _lhs(equation: Any) -> Any:
 
 def _rhs(equation: Any) -> Any:
     return _field(equation, "rhs")
+
+
+def faq_loop_symbols(node: Any) -> frozenset[str]:
+    """The loop symbols a ``faq`` binds. Empty for any other node.
+
+    On an equation's left-hand side (``faq{k}(y[k]) ~ …``, or its ``D`` form) they
+    are bound over the whole equation: a bare ``k`` on the right-hand side is the
+    loop index, even when the component declares a ``k`` (esm-spec §4.3)."""
+    return frozenset(loop_symbols(node)) if _op(node) == "faq" else frozenset()
+
+
+def in_left_hand_frame(lhs: Any, rhs: Any) -> Any:
+    """The right-hand side ``rhs`` as an expression that stands by itself.
+
+    In ``faq{k}(y[k]) ~ 2*k`` the left-hand side binds the ``k`` of ``2*k``
+    (:func:`faq_loop_symbols`), so apart from its equation the right-hand side reads
+    ``faq{k}(2*k)``. One that reads no output symbol of the left-hand side is
+    returned as it is. Accepts the dict and :class:`ExprNode` spellings."""
+    if _op(lhs) != "faq":
+        return rhs
+    output_idx = _slot(lhs, "output_idx", "output_idx") or []
+    symbols = {s for s in output_idx if isinstance(s, str)}
+    if not symbols or symbols.isdisjoint(iter_free_names(rhs, seen=set())):
+        return rhs
+    ranges = _slot(lhs, "ranges", "ranges") or {}
+    frame = {
+        "output_idx": list(output_idx),
+        "ranges": {s: r for s, r in ranges.items() if s in symbols},
+        "expr": rhs,
+    }
+    if isinstance(lhs, Mapping):
+        return {"op": "faq", "args": [], **frame}
+    return ExprNode(op="faq", args=[], **frame)
 
 
 def mentions_ic(expr: Any) -> bool:
@@ -502,6 +590,24 @@ def inline_array_shape_fault(
     return None
 
 
+def faq_range_bounds(name: str, spec: Any, index_sets: Any) -> tuple[int, int]:
+    """Resolve one static FAQ range, including a contracted index."""
+    if isinstance(spec, Mapping) and "from" in spec:
+        entry = (index_sets or {}).get(spec["from"])
+        n = index_set_extent(entry) if entry is not None else None
+        if n is None:
+            raise ValueError(f"output index {name!r}: index set {spec['from']!r} has no size")
+        return (1, n)
+    elif (
+        isinstance(spec, (list, tuple))
+        and len(spec) == 2
+        and all(isinstance(b, int) and not isinstance(b, bool) for b in spec)
+    ):
+        return (int(spec[0]), int(spec[1]))
+    else:
+        raise ValueError(f"output index {name!r} has no static [lo, hi] range")
+
+
 def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
     """The 1-based inclusive ``(lo, hi)`` of each output index of ``node``, a
     ``faq`` with output indices, in ``output_idx`` order: a singleton ``1``,
@@ -520,20 +626,7 @@ def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
             box.append((1, 1))
             continue
         spec = ranges.get(name) if isinstance(ranges, Mapping) else None
-        if isinstance(spec, Mapping) and "from" in spec:
-            entry = (index_sets or {}).get(spec["from"])
-            n = index_set_extent(entry) if entry is not None else None
-            if n is None:
-                raise ValueError(f"output index {name!r}: index set {spec['from']!r} has no size")
-            box.append((1, n))
-        elif (
-            isinstance(spec, (list, tuple))
-            and len(spec) == 2
-            and all(isinstance(b, int) and not isinstance(b, bool) for b in spec)
-        ):
-            box.append((int(spec[0]), int(spec[1])))
-        else:
-            raise ValueError(f"output index {name!r} has no static [lo, hi] range")
+        box.append(faq_range_bounds(name, spec, index_sets))
     return box
 
 
@@ -576,6 +669,85 @@ def indexed_observed_extent_mismatch(
     )
 
 
+def _range_count(spec: Any, index_sets: Any) -> int | None:
+    """How many values a ``faq`` range takes, or ``None`` when that is not static."""
+    if isinstance(spec, Mapping):
+        entry = None if spec.get("of") else (index_sets or {}).get(spec.get("from"))
+        return index_set_extent(entry) if entry is not None else None
+    if not isinstance(spec, (list, tuple)) or any(type(b) is not int for b in spec):
+        return None
+    start, step, stop = spec if len(spec) == 3 else (spec[0], 1, spec[-1])
+    return len(range(start, stop + (1 if step > 0 else -1), step)) if step else None
+
+
+def anonymous_extents(node: Any, index_sets: Any) -> list[int] | None:
+    """The extents of ``node``, a ``faq`` with an output index over an inline range
+    or an inline ``const`` array: an array with no index sets of its own, which
+    aligns with others by position (esm-spec §4.3.4 rule 2). ``None`` for any
+    other node, a ``faq`` over index sets (rule 1) included, and for one with an
+    extent that is not static."""
+    if _op(node) == "const":
+        try:
+            dims = _nested_dims(_slot(node, "value", "value"))
+        except _NotNumeric:
+            return None
+        return list(dims) if dims else None
+    indices = _slot(node, "output_idx", "output_idx") if _op(node) == "faq" else None
+    if not indices:
+        return None
+    ranges = _slot(node, "ranges", "ranges") or {}
+    specs = [None if type(name) is int else ranges.get(name) for name in indices]
+    if all(isinstance(spec, Mapping) for spec in specs):
+        return None
+    extents = [
+        1 if type(name) is int else _range_count(spec, index_sets)
+        for name, spec in zip(indices, specs)
+    ]
+    return None if None in extents else extents
+
+
+def anonymous_extent_mismatch(
+    name: str, extents: Any, value: Any, index_sets: Any, elementwise: Any
+) -> str | None:
+    """Why ``value``, the right-hand side of an equation writing cells of ``name``
+    over ``extents``, has no element for some cell, or no cell for some element: it
+    is, or reads through the ops of ``elementwise``, an anonymous array
+    (:func:`anonymous_extents`) with more axes, or with an extent that is neither
+    the cells' nor 1. ``None`` when it has none."""
+    produced = anonymous_extents(value, index_sets)
+    if produced is not None:
+        if set(produced) <= {1} or (
+            len(produced) <= len(extents)
+            and all(n in (1, want) for n, want in zip(produced, extents))
+        ):
+            return None
+        return (
+            f"array_shape_mismatch: an equation for '{name}' writes cells over extents "
+            f"{list(extents)}, but its right-hand side reads an array of extents {produced} "
+            f"(esm-spec §4.3.4)"
+        )
+    if _op(value) in elementwise:
+        for arg in _args(value):
+            found = anonymous_extent_mismatch(name, extents, arg, index_sets, elementwise)
+            if found is not None:
+                return found
+    return None
+
+
+def written_extents(lhs: Any, shape: Any, index_sets: Any) -> list[int] | None:
+    """The extents of the cells an equation's left-hand side writes: the
+    ``shape`` of a variable written whole, the ranges of an indexed left-hand side,
+    or ``None`` when they are not static."""
+    if _op(lhs) != "faq":
+        return list(shape) if shape else None
+    ranges = _slot(lhs, "ranges", "ranges") or {}
+    extents = [
+        _range_count(ranges.get(name), index_sets)
+        for name in _slot(lhs, "output_idx", "output_idx") or []
+    ]
+    return None if not extents or None in extents else extents
+
+
 def cells_set(value: Any, extents: tuple[int, ...], index_sets: Any) -> list[int]:
     """The cells (0-based row-major offsets into a variable of ``extents``) an
     initial condition whose value side is ``value`` sets: the box of a ``faq``
@@ -589,16 +761,28 @@ def cells_set(value: Any, extents: tuple[int, ...], index_sets: Any) -> list[int
         total *= n
     if box is None:
         return list(range(total))
+    return box_offsets(box, extents)
+
+
+def box_offsets(
+    box: list[tuple[int, int]], extents: tuple[int, ...], subscripts: Iterable[Any] | None = None
+) -> list[int]:
+    """Row-major offsets for a 1-based inclusive box."""
     if len(box) != len(extents):
         raise ValueError(f"{len(box)} output indices for a {len(extents)}-D unknown")
     for (lo, hi), n in zip(box, extents):
         if lo < 1 or hi > n:
             raise ValueError(f"the output range [{lo}, {hi}] is outside 1..{n}")
     out: list[int] = []
-    for multi in product(*(range(lo, hi + 1) for lo, hi in box)):
+    # Repeated subscripts share one loop coordinate (e.g. the diagonal).
+    keys = list(subscripts) if subscripts is not None else list(range(len(box)))
+    bounds = dict(zip(keys, box, strict=True))
+    positions = {key: i for i, key in enumerate(bounds)}
+    projection = [positions[key] for key in keys]
+    for multi in product(*(range(lo, hi + 1) for lo, hi in bounds.values())):
         lin = 0
-        for i, n in zip(multi, extents):
-            lin = lin * n + (i - 1)
+        for axis, n in zip(projection, extents):
+            lin = lin * n + (multi[axis] - 1)
         out.append(lin)
     return out
 
@@ -643,14 +827,78 @@ def equation_shape(
     return list(frame.values())
 
 
+@dataclass(frozen=True)
+class _UnknownClasses:
+    """What the equations of one model node say about its unknowns: the one
+    computation behind the accessors below."""
+
+    #: The equations that are not initialization equations.
+    equations: list[Any]
+    unknowns: set[str]
+    states: set[str]
+    #: Each observed unknown's first defining right-hand side, over both
+    #: left-hand spellings and over the bare one alone.
+    definitions: dict[str, Any]
+    bare_definitions: dict[str, Any]
+
+
+#: The classes already computed in the enclosing :func:`reading_unchanged_models`
+#: block, by model node identity; each entry keeps its model alive.
+_CLASSES: ContextVar[dict[int, tuple[Any, _UnknownClasses]] | None] = ContextVar(
+    "unknown_classes", default=None
+)
+
+
+@contextlib.contextmanager
+def reading_unchanged_models() -> Iterator[None]:
+    """While active, each model node is classified once however often its
+    unknowns are asked for. For a pass that only reads: no model it asks about
+    may be edited before the block ends, and nothing outlives it."""
+    if _CLASSES.get() is not None:
+        yield
+        return
+    token = _CLASSES.set({})
+    try:
+        yield
+    finally:
+        _CLASSES.reset(token)
+
+
+def _unknown_classes(model: Any) -> _UnknownClasses:
+    known = _CLASSES.get()
+    if known is None:
+        return _classify_unknowns(model)
+    if id(model) not in known:
+        known[id(model)] = (model, _classify_unknowns(model))
+    return known[id(model)][1]
+
+
+def _classify_unknowns(model: Any) -> _UnknownClasses:
+    equations = _field(model, "equations", []) or []
+    if not isinstance(equations, (list, tuple)):
+        equations = []
+    equations = [eq for eq in equations if not is_initial_condition(eq)]
+    declared = set(unknowns(model))
+    states: set[str] = set()
+    for equation in equations:
+        states |= _derivative_targets(_lhs(equation)) & declared
+    definitions: dict[str, Any] = {}
+    bare_definitions: dict[str, Any] = {}
+    for equation in equations:
+        lhs = _lhs(equation)
+        name = _base_name(lhs)
+        if name is None or name not in declared or name in states:
+            continue
+        definitions.setdefault(name, in_left_hand_frame(lhs, _rhs(equation)))
+        if isinstance(lhs, str):
+            bare_definitions.setdefault(name, _rhs(equation))
+    return _UnknownClasses(equations, declared, states, definitions, bare_definitions)
+
+
 def ode_states(model: Any) -> list[str]:
     """Unknowns appearing under ``D(·, t)`` on some equation LHS (esm-spec
     §6.3.1), sorted."""
-    declared = set(unknowns(model))
-    found: set[str] = set()
-    for equation in _equations(model):
-        found |= _derivative_targets(_lhs(equation))
-    return sorted(found & declared)
+    return sorted(_unknown_classes(model).states)
 
 
 def is_ode_state(model: Any, name: str) -> bool:
@@ -663,7 +911,8 @@ def is_ode_state(model: Any, name: str) -> bool:
 
 
 def observed_definitions(model: Any, bare_only: bool = False) -> dict[str, Any]:
-    """Map each observed unknown to its DEFINING equation's RHS.
+    """Map each observed unknown to its DEFINING equation's RHS, as
+    :func:`in_left_hand_frame` gives it.
 
     An observed unknown is one an equation defines with a bare-variable LHS;
     its definition lives in the model's ``equations`` (esm-spec §6.3.1), and
@@ -677,20 +926,8 @@ def observed_definitions(model: Any, bare_only: bool = False) -> dict[str, Any]:
     ``bare_only`` to restrict to the strict ``y ~ f(…)`` form — see
     :func:`inlined_unknowns` for what that distinction is for.
     """
-    declared = set(unknowns(model))
-    states = set(ode_states(model))
-    definitions: dict[str, Any] = {}
-    for equation in _equations(model):
-        if is_initial_condition(equation):
-            continue
-        lhs = _lhs(equation)
-        if bare_only and not isinstance(lhs, str):
-            continue
-        name = _base_name(lhs)
-        if name is None or name not in declared or name in states:
-            continue
-        definitions.setdefault(name, _rhs(equation))
-    return definitions
+    classes = _unknown_classes(model)
+    return dict(classes.bare_definitions if bare_only else classes.definitions)
 
 
 def inlined_unknowns(model: Any) -> list[str]:
@@ -725,7 +962,8 @@ def algebraic_unknowns(model: Any) -> list[str]:
     Defined as the complement, which is what makes the three sets a partition by
     construction rather than by coincidence.
     """
-    return sorted(set(unknowns(model)) - set(ode_states(model)) - set(observed_definitions(model)))
+    classes = _unknown_classes(model)
+    return sorted(classes.unknowns - classes.states - classes.definitions.keys())
 
 
 # === Parameters ============================================================

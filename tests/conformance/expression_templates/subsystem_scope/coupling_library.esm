@@ -1,0 +1,145 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "coupling_library",
+    "description": "esm-spec \u00a79.6.4 rule 3, \u00a710.10.3: the transform of a coupling library is resolved at flatten, with the definitions in scope in the component it feeds. A's `f` is used at load only by its subsystem S, whose rule for `sin` makes its body 2 * (5 * F) there. That body does not replace the authored one, so F_in of the sibling T is 2 * sin(Src.F)."
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0
+        }
+      },
+      "equations": []
+    },
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": 1.0
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "sin",
+                "args": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "f",
+                "bindings": {
+                  "x": "F"
+                }
+              }
+            }
+          ],
+          "operators": {
+            "r": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "sin",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            }
+          }
+        },
+        "T": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "F_in": {
+              "type": "parameter",
+              "units": "1",
+              "default": 1.0
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "*",
+                "args": [
+                  "F",
+                  "F_in"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "coupling_import",
+      "ref": "./components/edge.esm",
+      "bind": {
+        "Giving": "Src",
+        "Receiving": "A"
+      }
+    }
+  ]
+}

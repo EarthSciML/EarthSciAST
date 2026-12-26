@@ -1,0 +1,76 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "PowerWithThreeOperands",
+    "description": "A derivative calls `^` with three operands. The operator registry allows two operands (esm-spec §4.2).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "models": {
+    "PowerWithThreeOperands": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 2
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "^",
+            "args": [
+              "y",
+              2,
+              "z"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "answers",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "y",
+              "time": 0,
+              "expected": 2
+            }
+          ],
+          "description": "Not an answer: y's default at t = 0. The build refuses the document."
+        }
+      ]
+    }
+  }
+}

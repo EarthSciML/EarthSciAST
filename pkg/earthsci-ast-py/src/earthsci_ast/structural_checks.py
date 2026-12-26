@@ -61,12 +61,15 @@ from .classification import (
     _variables,
     algebraic_unknowns,
     declared_system_kind,
+    ic_target,
     inline_array_shape_fault,
     is_initial_condition,
     load_time_extent,
     model_nodes,
+    in_left_hand_frame,
     observed_definitions,
     ode_states,
+    reading_unchanged_models,
     system_kind,
 )
 from .error_handling import (
@@ -78,6 +81,7 @@ from .error_handling import (
     RAGGED_VALUES_NOT_GATHERED,
     RECURRENCE_GROUP_AXIS_MISMATCH,
     REFERENCE_MENTIONS_TIME_MESSAGE,
+    REPEATED_OUTPUT_INDEX,
     ErrorCode,
 )
 from .index_alignment import (
@@ -88,6 +92,7 @@ from .index_alignment import (
 from .esm_types import ExprNode
 from .expr_walk import iter_children, iter_free_names, lift_loops, lift_stencils, loop_symbols
 from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
+from .shape_cover import INITIAL, WHOLE, first_repeated, mismatch, repeated_message
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
 # ``earthsci_ast.parse.SchemaValidationError``, can be imported without
@@ -332,7 +337,8 @@ def _equation_binders(
     under a ``D`` or not). When it differentiates a ``lifted`` state whole, it
     also sees the loops the pointwise lift puts around it (esm-spec §10.5). A
     bare-index definition's left-hand side sees the right-hand side's
-    ``output_idx`` (esm-spec §6.3.1)."""
+    ``output_idx`` (esm-spec §6.3.1); when that side is a call, only its expansion
+    tells which those are, so none is reported here."""
     target, symbols = eq.get("lhs"), set()
     while isinstance(target, dict):
         op, args = target.get("op"), target.get("args") or [None]
@@ -347,13 +353,24 @@ def _equation_binders(
             target = target.get("expr")
         else:
             break
-    return {"lhs": _rhs_output_idx(eq), "rhs": symbols}
-
-
-def _rhs_output_idx(eq: dict[str, Any]) -> set[str]:
-    """The right-hand ``faq``'s ``output_idx`` when ``eq`` is a bare-index
-    definition, the one form whose left-hand subscripts come from there."""
     lhs, rhs = eq.get("lhs"), eq.get("rhs")
+    if _is_bare_index(lhs) and _is_call(rhs):
+        subscripts = _bare_string_leaves(lhs)
+    else:
+        subscripts = _rhs_output_idx(lhs, rhs)
+    return {"lhs": subscripts, "rhs": symbols}
+
+
+def _is_call(expr: Any) -> bool:
+    """Whether ``expr`` is a call of a defined operator, by reference or by name."""
+    from .lower_expression_templates import _is_core_op
+
+    return isinstance(expr, dict) and not _is_core_op(expr.get("op"))
+
+
+def _rhs_output_idx(lhs: Any, rhs: Any) -> set[str]:
+    """The right-hand ``faq``'s ``output_idx`` in a bare-index definition
+    ``lhs ~ rhs``, the one form whose left-hand subscripts come from there."""
     if not (isinstance(rhs, dict) and rhs.get("op") == "faq" and _is_bare_index(lhs)):
         return set()
     return {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
@@ -392,15 +409,27 @@ def _models_and_subsystems(data: dict[str, Any]):
 
 
 def _iter_aggregate_nodes(expr, seen: set[int] | None = None):
-    """Yield every ``op:"faq"`` node reachable from ``expr`` (depth-first,
-    including aggregates nested inside another aggregate's child fields)."""
-    if not isinstance(expr, (dict, list)) or _already_seen(expr, seen):
-        return
-    if isinstance(expr, dict):
-        if expr.get("op") == "faq":
-            yield expr
-    for value in expr.values() if isinstance(expr, dict) else expr:
-        yield from _iter_aggregate_nodes(value, seen)
+    """Every ``op:"faq"`` node reachable from ``expr`` (depth-first,
+    including aggregates nested inside another aggregate's child fields), at
+    every place it occurs, or with ``seen`` only at its first."""
+    found: list[dict] = []
+    # The containers with no ``faq`` under them, which have none wherever they
+    # occur.
+    barren: set[int] = set()
+
+    def visit(expr) -> None:
+        if not isinstance(expr, (dict, list)) or id(expr) in barren or _already_seen(expr, seen):
+            return
+        before = len(found)
+        if isinstance(expr, dict) and expr.get("op") == "faq":
+            found.append(expr)
+        for value in expr.values() if isinstance(expr, dict) else expr:
+            visit(value)
+        if len(found) == before:
+            barren.add(id(expr))
+
+    visit(expr)
+    return found
 
 
 #: Body ops that make a ``faq`` a value-invention node. Over such a node a ragged
@@ -421,11 +450,10 @@ def _is_value_invention_faq(agg: dict[str, Any]) -> bool:
 def _contains_template_reference(expr: Any) -> bool:
     """Whether ``expr`` holds a surviving ``apply_expression_template`` reference
     (esm-spec §9.6.4), whose body a static walk of this document cannot see."""
-    if not isinstance(expr, dict):
-        return False
-    if expr.get("op") == "apply_operator":
-        return True
-    return any(_contains_template_reference(child) for _, child in iter_child_values(expr))
+    return any(
+        isinstance(node, dict) and node.get("op") == "apply_operator"
+        for node in walk_dict_exprs(expr)
+    )
 
 
 def _ragged_ranges_missing_values_gather(
@@ -451,7 +479,7 @@ def _ragged_ranges_missing_values_gather(
     body = [agg.get("expr"), agg.get("filter")]
     if not instance and any(_contains_template_reference(part) for part in body):
         return []
-    visited = set() if instance else None
+    visited: set[int] = set()
     refs = _bare_string_leaves(body[0], visited) | _bare_string_leaves(body[1], visited)
 
     def local_name(name: str) -> str:
@@ -780,7 +808,8 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
             lhs = eq.get("lhs")
             defined = faq_bare_exempt_names(lhs, _bare_string_leaves(lhs))
             axes_here = {n: a for n, a in bare_axes.items() if n not in defined}
-            for field_name, name, axes in faq_bare_array_operands(rhs, axes_here):
+            framed = in_left_hand_frame(lhs, rhs)
+            for field_name, name, axes in faq_bare_array_operands(framed, axes_here):
                 emit(
                     FAQ_BARE_ARRAY_OPERAND,
                     _pointer(f"models/{mname}/equations[{i}]/rhs"),
@@ -809,6 +838,18 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                         )
             for agg in _iter_aggregate_nodes(expr, set() if template_sites is not None else None):
                 ranges = agg.get("ranges") or {}
+
+                # --- repeated_output_index: a symbol names one loop (§4.3.1).
+                outputs = agg.get("output_idx")
+                outputs = outputs if isinstance(outputs, list) else []
+                repeated = first_repeated(outputs)
+                if repeated is not None:
+                    emit(
+                        REPEATED_OUTPUT_INDEX,
+                        pointer,
+                        repeated_message(outputs, repeated),
+                        {"output_idx": outputs, "symbol": repeated},
+                    )
 
                 # --- undefined_index_set: a {"from": NAME} not in the registry.
                 for spec in (
@@ -885,9 +926,23 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                         )
 
 
+def _validate_called_definitions(data: dict[str, Any], template_sites) -> None:
+    """Check each left-hand side against the expansion of its right-hand side,
+    in every component scope."""
+    found: list[tuple] = []
+    _check_equation_lhs_names(data, found, template_sites=template_sites)
+    _raise_structural_findings(
+        [(code, message) for code, _, message, _ in found],
+        [
+            {"code": code, "path": path, "message": message, "details": details}
+            for code, path, message, details in found
+        ],
+    )
+
+
 def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
     """Check joins reached through operator references in every component scope."""
-    from .lower_expression_templates import _variable_map_transforms
+    from .lower_expression_templates import _variable_map_transforms, awaits_mount
 
     index_sets = data.get("index_sets") or {}
     findings: list[tuple[str, str]] = []
@@ -972,7 +1027,7 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
         top = (data.get("models") or {}).get(name)
         if top is None:
             top = (data.get("reaction_systems") or {}).get(name)
-        if top is None or not top.get("operators"):
+        if top is None or not top.get("operators") or awaits_mount(top):
             continue
         if scoped_shapes is None:
             scoped_shapes = shapes(declared_scoped_members(data).items())
@@ -1511,9 +1566,13 @@ def _check_observed_cycles(data: dict[str, Any], errors: list) -> None:
             )
 
 
-def _check_expression_arity(expr, errors: list[str], path: str) -> None:
-    """Walk an expression tree and check operator arity."""
+def _check_expression_arity(expr, errors: list[str], path: str, clean: set[int]) -> None:
+    """Walk an expression tree and check operator arity. ``clean`` holds the
+    nodes found without an error, which have none wherever they occur."""
     if isinstance(expr, dict) and "op" in expr and "args" in expr:
+        if id(expr) in clean:
+            return
+        before = len(errors)
         op = expr["op"]
         args = expr["args"]
         # `D` is the ONE op whose operand contract depends on a FIELD of the node
@@ -1534,10 +1593,14 @@ def _check_expression_arity(expr, errors: list[str], path: str) -> None:
             elif max_args is not None and n > max_args:
                 errors.append(f"{path}: operator '{op}' accepts at most {max_args} args, got {n}")
         for i, arg in enumerate(args):
-            _check_expression_arity(arg, errors, f"{path}/args[{i}]")
+            _check_expression_arity(arg, errors, f"{path}/args[{i}]", clean)
+        if len(errors) == before:
+            clean.add(id(expr))
 
 
-def _check_broadcast_fn(data: dict[str, Any], errors: list, path: str = "") -> None:
+def _check_broadcast_fn(
+    data: Any, errors: list, path: str = "", clean: set[int] | None = None
+) -> None:
     """``broadcast`` nodes name a real scalar operator, applied at a legal arity
     (esm-spec §4.3.4).
 
@@ -1554,7 +1617,14 @@ def _check_broadcast_fn(data: dict[str, Any], errors: list, path: str = "") -> N
     ``fn`` requiring two operands given one is an error rather than a degenerate
     single-element fold. The n-ary ops keep folding over any operand count their
     bounds admit.
+
+    ``clean`` holds the containers found without an error, which have none
+    wherever they occur.
     """
+    clean = set() if clean is None else clean
+    if not isinstance(data, (dict, list)) or id(data) in clean:
+        return
+    before = len(errors)
     if isinstance(data, dict):
         if data.get("op") == "broadcast":
             fn = data.get("fn")
@@ -1592,10 +1662,12 @@ def _check_broadcast_fn(data: dict[str, Any], errors: list, path: str = "") -> N
                             f"operand(s), got {n}"
                         )
         for key, value in data.items():
-            _check_broadcast_fn(value, errors, f"{path}/{pointer_token(key)}")
-    elif isinstance(data, list):
+            _check_broadcast_fn(value, errors, f"{path}/{pointer_token(key)}", clean)
+    else:
         for i, value in enumerate(data):
-            _check_broadcast_fn(value, errors, f"{path}[{i}]")
+            _check_broadcast_fn(value, errors, f"{path}[{i}]", clean)
+    if len(errors) == before:
+        clean.add(id(data))
 
 
 def _index_frame_sites(m: dict[str, Any], mname: str, var_axes: dict):
@@ -1680,10 +1752,9 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
         for location, expr, target, target_axes in _index_frame_sites(
             m, pointer_token(mname), var_axes
         ):
-            for leaf, axes in index_alignment.iter_named_operands(expr, var_axes):
-                extra = index_alignment.unalignable_axes(axes, target_axes)
-                if not extra:
-                    continue
+            for leaf, axes, extra in index_alignment.unaligned_operands(
+                expr, var_axes, target_axes
+            ):
                 # First offending axis only, one finding per operand — Rust
                 # reports the same way, and a per-axis fan-out would make the
                 # two bindings' record COUNTS differ on the shared fixture.
@@ -1702,6 +1773,43 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
                             "result_shape": list(target_axes),
                             "missing_index_set": axis,
                         },
+                    )
+                )
+
+
+def _check_declared_shape_cover(
+    data: dict[str, Any], extents: dict[str, int], errors: list
+) -> None:
+    """A definition, a ``D(u)`` right-hand side or a solved initial
+    condition covers the unknown's declared shape (``array_shape_mismatch``,
+    :mod:`.shape_cover`). An operator reference is opaque here, and an axis
+    without a load-time extent (``extents``) is skipped; flatten checks both."""
+    for mname, m in (data.get("models") or {}).items():
+        if not isinstance(m, dict):
+            continue
+        variables = m.get("variables") or {}
+        for i, eq in enumerate(m.get("equations") or []):
+            if not isinstance(eq, dict):
+                continue
+            lhs, rhs = eq.get("lhs"), eq.get("rhs")
+            if (name := ic_target(lhs)) is not None:
+                value, side, target = rhs, "rhs", INITIAL
+            elif (name := ic_target(rhs)) is not None:
+                value, side, target = lhs, "lhs", INITIAL
+            else:
+                side, target = "rhs", WHOLE
+                if isinstance(lhs, dict) and lhs.get("op") == "D" and lhs.get("args"):
+                    lhs = lhs["args"][0]
+                name, value = lhs, rhs
+            var = variables.get(name) if isinstance(name, str) else None
+            shape = var.get("shape") if isinstance(var, dict) else None
+            found = mismatch(value, shape, target, extents)
+            if found is not None:
+                errors.append(
+                    (
+                        _pointer(f"models/{pointer_token(mname)}/equations[{i}]/{side}"),
+                        found.message(resolve_in_component(mname, m, name), shape, target),
+                        found.details(name, shape),
                     )
                 )
 
@@ -2138,10 +2246,9 @@ def _check_variable_references(
                 expr = template_sites(expr, m, location)
             if literal_map and template_sites is None:
                 expr = _strip_literal_bindings(expr, literal_map)
-            refs = unbound_references(
-                expr, *bound, seen=set() if template_sites is not None else None
-            )
-            for ref in refs:
+
+            def check(ref: str) -> None:
+                nonlocal parameter_suffixes
                 # `_var` is the reserved operator placeholder (spec §6.4): in an
                 # operator-style model it is substituted with each matching state
                 # variable of the target system at operator_compose time. It is
@@ -2149,7 +2256,7 @@ def _check_variable_references(
                 # nesting depth — not merely in the top-level `D(_var)` position
                 # but also nested, as in the advection idiom `D(_var, wrt: x)`.
                 if ref == "_var":
-                    continue
+                    return
                 if phrase == "assertion reference expression":
                     # The build resolves owner-relative and globally unique
                     # suffixes. Validate ambiguity after mounts are loaded.
@@ -2162,7 +2269,7 @@ def _check_variable_references(
                             for suffix in dotted_suffixes(name)
                         }
                     if ref in parameter_suffixes:
-                        continue
+                        return
                 if "." in ref:
                     # A ref whose HEAD is a SUBSYSTEM of the current model is
                     # relative to the model (esm-spec §4.6, "References inside a
@@ -2195,7 +2302,7 @@ def _check_variable_references(
                                     },
                                 )
                             )
-                        continue
+                        return
                     # Arbitrary depth (§4.6): _resolve_scoped_ref decides the
                     # depth-2 case and defers deeper ones once their head names a
                     # real system.
@@ -2205,7 +2312,7 @@ def _check_variable_references(
                     elif status == "no_var":
                         problem = f"system '{system}' declares no '{var}'"
                     else:
-                        continue
+                        return
                     errors.append(
                         (
                             "unresolved_scoped_ref",
@@ -2251,6 +2358,16 @@ def _check_variable_references(
                                 {"variable": ref},
                             )
                         )
+
+            # Each name read is checked once. Only an expression with a finding
+            # is walked in full, to report it at every occurrence.
+            before = len(errors)
+            for ref in unbound_references(expr, *bound, seen=set()):
+                check(ref)
+            if template_sites is None and len(errors) > before:
+                del errors[before:]
+                for ref in unbound_references(expr, *bound):
+                    check(ref)
 
 
 _ELEMENT_SUFFIX = re.compile(r"^(.*?)\[[^\]]*\]$")
@@ -4177,15 +4294,23 @@ def _lhs_free_index_symbols(lhs: Any, bound: set, names: set) -> list[str]:
     return out
 
 
-def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
+def _check_equation_lhs_names(data: dict[str, Any], errors: list, *, template_sites=None) -> None:
     """``equation_defines_parameter`` and ``unbound_index_symbol`` (esm-spec
     §6.3.1): an equation's left-hand side never defines a parameter, and an index
     symbol on it is bound by a ``faq`` (on the left, or the right-hand side's
-    ``output_idx`` for the bare-index definition)."""
+    ``output_idx`` for the bare-index definition). A name inside a subscript of a
+    definition by a call is ``undefined_variable`` when nothing binds it.
+
+    A right-hand side denotes its expansion (§9.6.4 rule 2). In a document with
+    operators, one that is not a ``faq`` as written may become one, so its
+    symbols are checked by the pass that is given ``template_sites``."""
+    from .lower_expression_templates import _has_template_machinery
+
+    rewrites = template_sites is None and _has_template_machinery(data)
     metas = data.get("metaparameters")
     meta_names = set(metas.keys()) if isinstance(metas, dict) else set()
 
-    def visit(model: dict, mpath: list[str], ptr: str) -> None:
+    def visit(model: dict, mpath: list[str], ptr: str, top: dict) -> None:
         names = set((model.get("variables") or {}).keys()) | meta_names | {"t"}
         qualify = partial(resolve_in_component, ".".join(mpath), model)
         for k, eq in enumerate(model.get("equations") or []):
@@ -4206,7 +4331,29 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                         {"variable": base},
                     )
                 )
-            free = _lhs_free_index_symbols(lhs, _rhs_output_idx(eq), names)
+            rhs = eq.get("rhs")
+            free = _lhs_free_index_symbols(lhs, _rhs_output_idx(lhs, rhs), names)
+            called = _is_bare_index(lhs) and _is_call(rhs)
+            if (free or called) and isinstance(rhs, dict) and rhs.get("op") != "faq":
+                if rewrites:
+                    continue
+                if template_sites is not None:
+                    rhs = template_sites(rhs, top, f"{'/'.join(mpath)}/equations[{k}]/rhs")
+                    free = _lhs_free_index_symbols(lhs, _rhs_output_idx(lhs, rhs), names)
+            if called:
+                # The names inside a subscript (`w[k+1]`), which
+                # `_equation_binders` leaves for the expansion to bind.
+                inner = _bare_string_leaves(lhs) - {base} - names - _rhs_output_idx(lhs, rhs)
+                errors.extend(
+                    (
+                        "undefined_variable",
+                        path,
+                        f"Variable '{qualify(name)}' referenced in equation is not declared",
+                        {"variable": name, "equation_index": k, "expected_in": "variables"},
+                    )
+                    for name in sorted(inner - set(free))
+                    if "." not in name
+                )
             defining = _lhs_defined_name(lhs) if free else None
             for sym in free:
                 what = f" (defining '{qualify(defining)}')" if defining else ""
@@ -4221,11 +4368,11 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                 )
         for sname, sub in (model.get("subsystems") or {}).items():
             if isinstance(sub, dict):
-                visit(sub, mpath + [sname], f"{ptr}/subsystems/{pointer_token(sname)}")
+                visit(sub, mpath + [sname], f"{ptr}/subsystems/{pointer_token(sname)}", top)
 
     for mname, m in (data.get("models") or {}).items():
         if isinstance(m, dict):
-            visit(m, [mname], f"/models/{pointer_token(mname)}")
+            visit(m, [mname], f"/models/{pointer_token(mname)}", m)
 
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$")
@@ -4349,8 +4496,13 @@ def _check_registered_function_calls(data: dict[str, Any], errors: list[str]) ->
     (esm-spec §4.4 / §9.2). Also checks arg_count against signature when declared.
     """
     registry = data.get("registered_functions") or {}
+    # The containers found without an error, which have none wherever they occur.
+    clean: set[int] = set()
 
     def walk(obj, path):
+        if not isinstance(obj, (dict, list)) or id(obj) in clean:
+            return
+        before = len(errors)
         if isinstance(obj, dict):
             if obj.get("op") == "call":
                 handler_id = obj.get("handler_id")
@@ -4373,9 +4525,11 @@ def _check_registered_function_calls(data: dict[str, Any], errors: list[str]) ->
                         )
             for k, v in obj.items():
                 walk(v, f"{path}/{pointer_token(k)}")
-        elif isinstance(obj, list):
+        else:
             for i, v in enumerate(obj):
                 walk(v, f"{path}[{i}]")
+        if len(errors) == before:
+            clean.add(id(obj))
 
     # Also sanity-check that each registered_functions entry's id matches its key
     # and its arg_units length agrees with signature.arg_count when both are present.
@@ -4411,6 +4565,7 @@ def _raise_structural_findings(findings: list, records: list) -> None:
         raise _structural_validation_error_cls()(blob, findings=findings, records=records)
 
 
+@reading_unchanged_models()
 def _validate_structural(
     data: dict[str, Any],
     file_path=None,
@@ -4481,10 +4636,12 @@ def _validate_structural(
         return
 
     # Operator arity check (walk all expressions)
+    arity_clean: set[int] = set()
+
     def walk_for_arity(errors, obj, path):
         if isinstance(obj, dict):
             if "op" in obj and "args" in obj:
-                _check_expression_arity(obj, errors, path)
+                _check_expression_arity(obj, errors, path, arity_clean)
                 return
             for k, v in obj.items():
                 walk_for_arity(errors, v, f"{path}/{pointer_token(k)}")
@@ -4521,6 +4678,7 @@ def _validate_structural(
 
         extent_bound_index_sets = _extent_bound(data)
     extents = _load_time_extents(data, extent_bound_index_sets)
+    collect("array_shape_mismatch", lambda sub: _check_declared_shape_cover(data, extents, sub))
     collect("inline_test_semantics", lambda sub: _check_inline_tests(data, sub, extents))
     # Three statically-decidable aggregate defects (join_key_invalid_type,
     # relational_node_in_continuous, undefined_index_set). Each finding carries

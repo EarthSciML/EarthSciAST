@@ -174,6 +174,8 @@ const ERROR_CODES = (
     # A `faq` `expr`/`filter` reads a variable declared with a non-empty `shape`
     # by BARE name in an elementwise position (esm-spec §4.3.1, issue #441).
     FAQ_BARE_ARRAY_OPERAND = "faq_bare_array_operand",
+    # A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1).
+    REPEATED_OUTPUT_INDEX = "repeated_output_index",
     # An output name -- an `observed` request handed to `derive_output_plan` --
     # that matches no variable exactly and whose last dotted segment is shared
     # by more than one variable (CONFORMANCE_SPEC §5.17.4). A last-segment match
@@ -290,6 +292,9 @@ const ERROR_CODES = (
     # definitions in scope, none taking its operand count; a definition whose
     # body unit disagrees with its unit expression; an old field spelling.
     OPERATOR_ARITY_MISMATCH = "operator_arity_mismatch",
+    # A loop around a call binds the name of a declared variable that the
+    # definition's body spells (esm-spec §9.6.3 constraint 5).
+    OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured",
     OPERATOR_DEFINES_CORE_OP = "operator_defines_core_op",
     DEFINITION_UNIT_MISMATCH = "definition_unit_mismatch",
     DEPRECATED_FIELD = "deprecated_field",

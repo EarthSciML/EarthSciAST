@@ -697,6 +697,14 @@
       "note": "Adapter rule for the build properties of the inline-test tiers."
     },
     {
+      "id": "conf.5.45.7.adapter-spells-nonfinite-and-zero",
+      "section": "5.45.7",
+      "quote": "An adapter MUST report every\n`actual`, and every right-hand-side value of §5.45.6, in this spelling",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Adapter rule for the reports of the inline-test tiers."
+    },
+    {
       "id": "conf.5.47.1.env-var-refused",
       "section": "5.47.1",
       "quote": "`fixtures/env_var.esm` MUST be rejected at load with `solver_external_unresolved`, and the message MUST contain both `/solver/external` and the offending string exactly as authored.",
@@ -917,6 +925,15 @@
       "class": "out_of_scope",
       "area": "conformance_harness",
       "note": "Harness rule: the one comparison of message text, for qualified names only."
+    },
+    {
+      "id": "conf.7.1.composed-derivatives-same-elements",
+      "section": "7.1",
+      "quote": "it MUST refuse them, neither adding the right-hand sides nor keeping both equations",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "Two derivative equations of one variable that an operator_compose matches are added only when they write the same elements in the same loops; otherwise the entry is conflicting_derivative."
     },
     {
       "id": "conf.7.1.unresolved-order-not-unbound",

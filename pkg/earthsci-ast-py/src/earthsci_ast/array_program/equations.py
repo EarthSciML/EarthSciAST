@@ -12,6 +12,7 @@ from . import arrays as _arrays  # noqa: F401
 from . import reductions as _reductions  # noqa: F401
 from ..classification import _derivative_targets
 from ..esm_types import ExprNode, is_aggregate_op
+from ..expr_walk import iter_free_names
 from ..simulation_array import rule_label
 from .constants import ConstantEvaluator, evaluate_observeds, fixed_observeds
 from .expressions import Lowering
@@ -171,7 +172,9 @@ def _output_scope(lowering: Lowering, lhs: ExprNode) -> Scope:
 def _cell_values(lowering: Lowering, eq: FlattenedEquation, scope: Scope) -> ValueId:
     """The right-hand side over the box of the left-hand side. A ``faq`` has its
     own output axes, which stand for those of the left-hand side in order."""
-    if isinstance(eq.rhs, ExprNode) and is_aggregate_op(eq.rhs.op):
+    if isinstance(eq.rhs, ExprNode) and (
+        is_aggregate_op(eq.rhs.op) or set(scope.symbols).isdisjoint(iter_free_names(eq.rhs))
+    ):
         whole = Scope()
         value = lowering.materialize(lowering.expression(eq.rhs, whole), whole)
         return lowering.fit(value, scope.box)

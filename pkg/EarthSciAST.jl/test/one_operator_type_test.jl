@@ -70,6 +70,7 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
     @testset "load errors by code" begin
         for (dir, fix, errf) in [
                 ("operator_arity_mismatch", "fixture.esm", "error.json"),
+                ("operator_arity_mismatch", "body_used_in_subsystem.esm", "error.json"),
                 ("operator_defines_core_op", "fixture.esm", "error.json"),
                 ("operator_defines_core_op", "explicit_defines.esm", "error_explicit_defines.json"),
                 # An esm 2.5.0 definition of `gamma`, a core op from 2.6.0.
@@ -80,6 +81,25 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
             @test _oot_code(err) == String(want.code)
         end
         @test load_path(_oot("operator_defines_core_op", "compound_rule_exempt.esm")) isa EsmFile
+    end
+
+    # esm-spec §9.6.3 constraint 5, "Captured names".
+    @testset "a loop may not capture a variable a called body reads" begin
+        at(name) = _oot("captured_free_name", name)
+        want = JSON3.read(read(at("expected.json"), String))
+        for name in want.load_refuses
+            @test _oot_code(_oot_err(() -> load_path(at(name)))) == want.code
+            report = validate_path(at(name))
+            @test !report.is_valid
+            @test [e.error_type for e in report.structural_errors] == [want.code]
+        end
+        for name in want.flatten_refuses
+            file = load_path(at(name))
+            @test _oot_code(_oot_err(() -> flatten(file))) == want.code
+        end
+        for name in want.valid
+            @test flatten(load_path(at(name))) isa FlattenedSystem
+        end
     end
 
     @testset "old spellings warn; new spellings do not" begin

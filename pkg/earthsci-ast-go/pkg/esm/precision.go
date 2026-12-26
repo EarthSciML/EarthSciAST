@@ -56,7 +56,7 @@ func unspecifiedKeys(file *ESMFile) []keySite {
 		for i, eq := range eqs {
 			exprs = append(exprs,
 				keyExpression{scope, fmt.Sprintf("%s/%s/%d/lhs", pointer, block, i), eq.LHS},
-				keyExpression{scope, fmt.Sprintf("%s/%s/%d/rhs", pointer, block, i), eq.RHS})
+				keyExpression{scope, fmt.Sprintf("%s/%s/%d/rhs", pointer, block, i), inLeftHandFrame(eq.LHS, eq.RHS)})
 		}
 	}
 	var model func(scope, pointer string, m *Model)

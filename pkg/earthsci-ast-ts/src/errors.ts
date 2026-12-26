@@ -132,6 +132,10 @@ export const ERROR_CODES = {
   //   The node names its axes by its range symbols, so the read must say which
   //   ones: `index(v, i, …)` (esm-spec §4.3.1, issue #441).
   FAQ_BARE_ARRAY_OPERAND: 'faq_bare_array_operand',
+  // `repeated_output_index` — a `faq`'s `output_idx` names one symbol more than
+  //   once. A symbol names one loop, so two output axes would share one index
+  //   (esm-spec §4.3.1).
+  REPEATED_OUTPUT_INDEX: 'repeated_output_index',
   // `invalid_broadcast_fn` — a `broadcast` node's `fn` is absent, does not name
   //   a SCALAR operator, or is applied to an argument count that operator's
   //   §4.2 arity does not admit (esm-spec §4.3.4 / §9.6.6). `broadcast` is the
@@ -501,6 +505,9 @@ export const ERROR_CODES = {
   //   undeterminable); an old field spelling read at the wire boundary
   //   (WARNING).
   OPERATOR_ARITY_MISMATCH: 'operator_arity_mismatch',
+  // A loop around a call binds the name of a declared variable that the
+  // definition's body spells (esm-spec §9.6.3 constraint 5).
+  OPERATOR_FREE_NAME_CAPTURED: 'operator_free_name_captured',
   OPERATOR_DEFINES_CORE_OP: 'operator_defines_core_op',
   DEFINITION_UNIT_MISMATCH: 'definition_unit_mismatch',
   DEPRECATED_FIELD: 'deprecated_field',

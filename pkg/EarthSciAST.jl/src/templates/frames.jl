@@ -143,6 +143,7 @@ function _tpl_def(tt::_TplTable, name)
     )
     push!(tt.preparing, String(name))
     try
+        _tpl_capture_decl!(tt, String(name))
         decl = _TemplateDecl(tt.reg[name])
         raw = decl.body
         typed = expression_from_json(raw)
@@ -564,8 +565,11 @@ end
 # The name of the instance of template `name` with the parameters in `S`
 # (parameter => raw value) substituted, registered in `tt.reg` on first use:
 # the declaration with those values substituted into its body and those
-# parameters dropped.
-function _tpl_register_instance!(tt::_TplTable, name::AbstractString, S::Dict{String, Any})
+# parameters dropped. The values read the parameters `added`, which are not the
+# template's own.
+function _tpl_register_instance!(
+        tt::_TplTable, name::AbstractString, S::Dict{String, Any}, added::Vector{String} = String[]
+    )
     skey = join(sort!([k * "=" * _stable_json(v) for (k, v) in S]), ",")
     iname = string(name, _TPL_INST, skey)
     if !haskey(tt.reg, iname)
@@ -575,7 +579,7 @@ function _tpl_register_instance!(tt::_TplTable, name::AbstractString, S::Dict{St
         for (k, v) in pairs(raw)
             nd[string(k)] = v
         end
-        nd["params"] = Any[p for p in decl.params if !haskey(S, p)]
+        nd["params"] = Any[(p for p in decl.params if !haskey(S, p))..., added...]
         body = _substitute(decl.body, S)
         # A nested reference the substitution gave name or number structural
         # bindings (`_tpl_feeds_structural`) reads its own instance, in the
@@ -583,6 +587,11 @@ function _tpl_register_instance!(tt::_TplTable, name::AbstractString, S::Dict{St
         tb = expression_from_json(body)
         rb = _tpl_structural_refs(tt, tb)
         nd["body"] = rb === tb ? body : serialize_expression(rb)
+        # A name the values read is the caller's, so a reference the body passes
+        # it on to captures it as one written in the caller does.
+        reads = Set{String}()
+        foreach(v -> union!(reads, _tpl_free_leaves(expression_from_json(v))), values(S))
+        _tpl_memo(tt, nothing, :instance_reads, () -> Dict{String, Set{String}}())[iname] = setdiff!(reads, added)
         _tpl_reg_add!(tt, iname, nd)
     end
     return iname
@@ -600,6 +609,142 @@ function _tpl_structural_refs(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, AS
     end
     memo[e] = r
     return r
+end
+
+# ---- Captured loop symbols ---------------------------------------------------
+# Applying a template substitutes each binding into the body as written, so a
+# name in a binding that the body binds around the parameter is the body's
+# (esm-spec §9.6.3 constraint 5): with `S(x) = Σ_k x*k`, the `S(x = k)` inside a
+# loop over `k` is `Σ_k k*k`, and does not read that loop. The build evaluates a
+# loop by giving its symbol a value in everything below it, bindings included,
+# which would hand such a name the caller's value. A reference with a captured
+# binding therefore reads an instance with that binding substituted
+# (`_tpl_register_instance!`): the name is then inside the body's loop, and what
+# is left of it outside one is an implicit parameter of the instance.
+
+# The names bound around some occurrence of the parameter `p` in the body of
+# `name`, directly or in the body of a reference the parameter is passed on to.
+function _tpl_param_captures(tt::_TplTable, name, p::AbstractString)
+    memo = _tpl_memo(tt, nothing, :param_captures, () -> Dict{Tuple{String, String}, Set{String}}())
+    return get!(memo, (String(name), String(p))) do
+        out = Set{String}()
+        sentinel = _TPL_ARG * p
+        function walk(e, bound)
+            if e isa VarExpr
+                e.name == sentinel && union!(out, bound)
+                return nothing
+            end
+            e isa OpExpr || return nothing
+            if _tpl_is_call(e) && e.bindings !== nothing
+                for (k, v) in e.bindings
+                    startswith(k, _TPL_FREE) && continue
+                    walk(v, union(bound, _tpl_param_captures(tt, e.name, k)))
+                end
+                return nothing
+            end
+            own = _bound_symbols(e)
+            inner = isempty(own) ? bound : union(bound, own)
+            return foreach_child(c -> walk(c, inner), e)
+        end
+        walk(_tpl_names_body(tt, name), Set{String}())
+        out
+    end
+end
+
+# `call`, or its instance when a binding reads a name of `bound` (loop symbols
+# of the caller) that the body captures. In a template's body, a substituted
+# value that also reads a parameter of that template (`params`) reads a parameter
+# of the instance instead, which the reference binds to it.
+function _tpl_capture_ref(tt::_TplTable, call::OpExpr, bound::Set{String}, params::Vector{String})
+    b = call.bindings
+    (b === nothing || isempty(bound)) && return call
+    declared = _tpl_def(tt, call.name).params
+    reads = Dict{String, Set{String}}(p => _tpl_free_leaves(b[p]) for p in declared if haskey(b, p))
+    captured(p) = any(n -> n in bound && n in _tpl_param_captures(tt, call.name, p), reads[p])
+    S = Set{String}(p for p in keys(reads) if captured(p))
+    isempty(S) && return call
+    # A substituted value that reads a caller's name spelled like a parameter
+    # would read the parameter, so that parameter is substituted with it.
+    pending = collect(S)
+    while !isempty(pending)
+        for n in reads[pop!(pending)]
+            (haskey(reads, n) && !(n in S)) || continue
+            push!(S, n)
+            push!(pending, n)
+        end
+    end
+    rest = Dict{String, ASTExpr}(k => v for (k, v) in b if !(k in S))
+    passed = String[q for q in params if !(q in bound) && any(p -> q in reads[p], S)]
+    added = String[]
+    if !isempty(passed)
+        used = _used_names!(Set{String}(declared), expression_from_json(_TemplateDecl(tt.reg[call.name]).body))
+        foreach(p -> union!(used, reads[p]), S)
+        for q in passed
+            n = "_" * q
+            while n in used
+                n = "_" * n
+            end
+            push!(used, n)
+            push!(added, n)
+            rest[n] = VarExpr(q)
+        end
+    end
+    renamed = Dict{String, ASTExpr}(q => VarExpr(n) for (q, n) in zip(passed, added))
+    raw = Dict{String, Any}(
+        p => serialize_expression(_tpl_subst_scoped(b[p], renamed, IdDict{OpExpr, ASTExpr}())) for p in S
+    )
+    return reconstruct(call; name = _tpl_register_instance!(tt, call.name, raw, added), bindings = rest)
+end
+
+# `e` with every reference under the loop symbols `bound` read through
+# `_tpl_capture_ref`, bindings first.
+function _tpl_capture_refs(tt::_TplTable, e::ASTExpr, bound::Set{String}, params::Vector{String} = String[])
+    memos = Dict{Set{String}, IdDict{OpExpr, ASTExpr}}()
+    function walk(x, scope, memo)
+        x isa OpExpr || return x
+        return get!(memo, x) do
+            own = _bound_symbols(x)
+            inner = issubset(own, scope) ? scope : union(scope, own)
+            inner_memo = inner === scope ? memo : get!(IdDict{OpExpr, ASTExpr}, memos, inner)
+            out = map_children(c -> walk(c, inner, inner_memo), x)
+            _tpl_is_call(out) ? _tpl_capture_ref(tt, out::OpExpr, inner, params) : out
+        end
+    end
+    return walk(e, bound, get!(IdDict{OpExpr, ASTExpr}, memos, bound))
+end
+
+# The same in the declaration of `name`, whose replacement is the table's own.
+function _tpl_capture_decl!(tt::_TplTable, name::String)
+    raw = tt.reg[name]
+    decl = _TemplateDecl(raw)
+    decl.body === nothing && return nothing
+    reads = _tpl_memo(tt, nothing, :instance_reads, () -> Dict{String, Set{String}}())
+    typed = expression_from_json(decl.body)
+    body = _tpl_capture_refs(tt, typed, get(reads, name, Set{String}()), decl.params)
+    body === typed && return nothing
+    nd = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(raw))
+    nd["body"] = serialize_expression(body)
+    _tpl_reg_add!(tt, name, nd)
+    return nothing
+end
+
+# The same through every expression of `model`. The symbols an equation's
+# left-hand side binds are given their values in its right-hand side too.
+function _tpl_capture_model!(tt::_TplTable, model)
+    none = Set{String}()
+    for eqs in (model.equations, model.initialization_equations)
+        for (i, eq) in enumerate(eqs)
+            frame = Set{String}()
+            visit(x) = (x isa OpExpr && union!(frame, _bound_symbols(x)); nothing)
+            visit(eq.lhs)
+            foreach_subexpr(visit, eq.lhs)
+            isempty(frame) && continue
+            rhs = _tpl_capture_refs(tt, eq.rhs, frame)
+            rhs === eq.rhs || (eqs[i] = Equation(eq.lhs, rhs; _comment = eq._comment))
+        end
+    end
+    map_expressions!(e -> _tpl_capture_refs(tt, e, none), model)
+    return model
 end
 
 # The array `const` the template `name` evaluates to, when its body is one
@@ -909,13 +1054,13 @@ function _tpl_bkey(tt::_TplTable, e::ASTExpr, fr::Union{Nothing, _TplFrame})
             print(io, ']')
         elseif spec.kind === :expr_map
             print(io, '{')
-            for kk in sort!(collect(keys(v)))
+            for kk in _str_keys(v)
                 print(io, kk, '=', _tpl_bkey(tt, v[kk], fr), ',')
             end
             print(io, '}')
         elseif f === :ranges
             print(io, '{')
-            for kk in sort!(collect(keys(v)))
+            for kk in _str_keys(v)
                 rv = v[kk]
                 print(io, kk, '=')
                 if rv isa AbstractVector
@@ -931,7 +1076,7 @@ function _tpl_bkey(tt::_TplTable, e::ASTExpr, fr::Union{Nothing, _TplFrame})
             end
             print(io, '}')
         elseif v isa AbstractDict
-            print(io, repr(sort!(collect(v); by = x -> string(first(x)))))
+            print(io, repr(sort!(_dict_entries(v); by = x -> string(first(x)))))
         else
             print(io, repr(v))
         end

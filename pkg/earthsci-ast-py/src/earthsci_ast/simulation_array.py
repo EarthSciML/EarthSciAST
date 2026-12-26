@@ -34,7 +34,7 @@ from .compiler import (
 )
 from .errors import IcReadsStateError
 from .esm_types import EsmFile, Expr, ExprNode, is_aggregate_op
-from .expr_walk import iter_children
+from .expr_walk import iter_children, iter_free_names
 from .expression import UnsupportedConstructError
 from .flatten import (
     FlattenedEquation,
@@ -74,7 +74,6 @@ from .system_resolution import (  # noqa: F401
     _assert_no_unsolved_algebraic_constraint,
     _bare_index_definition_rhs,
     _binning_coord_arrays,
-    _check_whole_faq_shape,
     _collect_algebraic_substitutions,
     _const_factor_alias_names,
     _const_input_boundaries,
@@ -372,7 +371,7 @@ def _scatter_faq_rhs(
 
     Two RHS shapes are supported:
 
-    * A SELF-CONTAINED aggregate RHS (the discretized-stencil / sum-product form,
+    * A SELF-CONTAINED RHS, usually one aggregate (the discretized-stencil / sum-product form,
       possibly carrying a named ``semiring``, ``{"from": ...}`` index sets, a
       ``join`` / ``filter`` gate, or contracted reduction indices): the full NumPy
       interpreter materializes the whole output-box array in ONE pass — reductions
@@ -380,7 +379,7 @@ def _scatter_faq_rhs(
       slot. The LHS and RHS output boxes share index symbols, so element ``multi``
       of the result maps to ``var[idx_exprs(multi)]`` (a scalar result broadcasts
       to every cell).
-    * A BARE-expression RHS that references the LHS output-index symbols: it is
+    * An expression that references the LHS output-index symbols: it is
       evaluated PER output cell with those symbols bound to the cell's index
       values, yielding one scalar per cell.
 
@@ -394,10 +393,19 @@ def _scatter_faq_rhs(
     layout_start = state_layout[head].start
     it = np.ndindex(*(len(r) for r in ranges)) if ranges else [()]
     # A self-contained aggregate binds its own output_idx internally and
-    # materializes the whole output box in one pass; a bare expression references
-    # the LHS output-index symbols and must be evaluated per cell with them bound.
-    rhs_is_box = isinstance(rhs, ExprNode) and is_aggregate_op(rhs.op)
+    # materializes the whole output box in one pass, as does arithmetic on such
+    # aggregates (the terms `operator_compose` adds up). An expression that reads
+    # the LHS output-index symbols is evaluated per cell with them bound.
+    rhs_is_box = isinstance(rhs, ExprNode) and (
+        is_aggregate_op(rhs.op) or set(syms).isdisjoint(iter_free_names(rhs))
+    )
     result = np.asarray(eval_expr(rhs, ctx), dtype=float) if rhs_is_box else None
+    box = tuple(len(r) for r in ranges)
+    if rhs_is_box and not is_aggregate_op(rhs.op) and result.ndim and result.shape != box:
+        raise SimulationError(
+            f"D({head}): the right-hand side has shape {result.shape} for a left-hand "
+            f"side over {box}"
+        )
     prev_locals = dict(ctx.locals)
     try:
         for multi in it:
@@ -503,11 +511,11 @@ def _apply_equation_to_dy(
                     # result for a 3-D state has the wrong rank and still errors
                     # rather than being right-aligned onto the last axis.
                     dy[start : start + n] = np.broadcast_to(arr, shape).reshape(-1)
-                elif arr.size == n:
+                elif arr.size == n and arr.ndim != len(shape):
                     dy[start : start + n] = arr.reshape(-1)
                 else:
                     raise SimulationError(
-                        f"D({inner}): RHS produced {arr.size} elements for a "
+                        f"array_shape_mismatch: D({inner}): RHS produced {arr.size} elements for a "
                         f"state of shape {shape} ({n} cells)"
                     )
                 return
@@ -2056,7 +2064,7 @@ def _observed_trajectory(
             expected = build.shapes.get(name)
             if expected and array.shape != expected:
                 raise SimulationError(
-                    f"observed '{name}' produces shape {array.shape}, expected {expected}"
+                    f"array_shape_mismatch: observed '{name}' produces shape {array.shape}, expected {expected}"
                 )
             return array
         if name in scalars:

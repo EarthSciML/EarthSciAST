@@ -85,6 +85,9 @@ Ensure you have the following installed:
 
    # Cross-language conformance tests
    ./scripts/test-conformance.sh
+   # ...or one binding against the shared fixtures, without the other four
+   # toolchains (--help lists every option)
+   ./scripts/test-conformance.sh --binding-only julia --skip-binding-suites
    ```
 
 ### Environment Configuration

@@ -27,8 +27,11 @@ reference implementation ``EarthSciAST.jl/src/template_imports.jl``.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from .error_handling import (
@@ -145,13 +148,11 @@ def reject_template_imports_pre_v08(view: Any) -> None:
         offences.append("/metaparameters")
     if "operator_imports" in view:
         offences.append("/operator_imports")
-    for compkind in _COMPONENT_KINDS:
-        comps = view.get(compkind)
-        if not _is_object(comps):
-            continue
-        for cname, comp in comps.items():
-            if _is_object(comp) and "operator_imports" in comp:
-                offences.append(f"/{compkind}/{pointer_token(cname)}/operator_imports")
+    offences += [
+        f"/{path}/operator_imports"
+        for path, comp in _component_scopes(view)
+        if "operator_imports" in comp
+    ]
     if offences:
         raise ExpressionTemplateError(
             OPERATOR_IMPORT_VERSION_TOO_OLD,
@@ -1195,7 +1196,41 @@ def _mount_rename_walk(x: Any, m: dict[str, str]) -> None:
         _mount_rename_walk(v, m)
 
 
-def apply_mount_index_set_rename(doc: Any, rename_raw: Any, where: str) -> None:
+@dataclass(frozen=True)
+class NestedAxisEdge:
+    """The mount edge that can rename an axis a document holds only through a
+    mount nested inside it (esm-spec §4.7 "Renaming is per edge")."""
+
+    #: The document that carries the edge.
+    file: str
+    #: The edge's ``ref``, as written there.
+    ref: str
+    #: The axis's name in the document the edge mounts: the key an
+    #: ``index_set_rename`` on this edge uses.
+    key: str
+
+
+def rename_advice(edges: list[NestedAxisEdge], axis: str, to: str) -> str:
+    prefix = "Rename all contributing edges together.\n" if len(edges) > 1 else ""
+    return prefix + "\n".join(
+        f"Index set '{axis}' reaches the mounted document only through a mount nested "
+        f"inside it, so rename it at that nested mount's edge, in {edge.file}, not at "
+        f"the outer edge: {rename_example(edge.ref, edge.key, to)}."
+        for edge in edges
+    )
+
+
+def rename_example(ref: str, key: str, to: str) -> str:
+    """A mount edge renaming one axis, as a diagnostic shows it."""
+    return json.dumps({"ref": ref, "index_set_rename": {key: to}})
+
+
+def apply_mount_index_set_rename(
+    doc: Any,
+    rename_raw: Any,
+    where: str,
+    nested_edge: Callable[[str], list[NestedAxisEdge] | None] = lambda _name: None,
+) -> None:
     """Apply a mount edge's ``index_set_rename`` to a FULLY RESOLVED mounted
     document, in place (esm-spec §4.7 "Mount-edge index-set renaming").
 
@@ -1207,7 +1242,10 @@ def apply_mount_index_set_rename(doc: Any, rename_raw: Any, where: str) -> None:
     ``rename`` speaks the import target's export vocabulary.
 
     An absent, ``None`` or empty map is the identity and leaves ``doc``
-    untouched, which is what makes the field purely additive."""
+    untouched, which is what makes the field purely additive.
+
+    ``nested_edge`` finds the edge an axis only a nested mount contributes is
+    renamed at, for the diagnostic that refuses to rename it here."""
     if rename_raw is None or not _is_object(doc):
         return
     requested = _name_map(rename_raw, "index_set_rename", where)
@@ -1215,15 +1253,17 @@ def apply_mount_index_set_rename(doc: Any, rename_raw: Any, where: str) -> None:
     declared = list((doc.get("index_sets") or {}).keys()) if _is_object(doc) else []
 
     # Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
-    for key in requested:
+    for key, to in requested.items():
         if key not in declared:
+            nested = nested_edge(key)
+            advice = "" if nested is None else f". {rename_advice(nested, key, to)}"
             raise ExpressionTemplateError(
                 SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,
                 f"{where}: `index_set_rename` names index set {key!r}, which the "
                 "resolved mounted document does not declare (it declares: "
                 f"{', '.join(declared) if declared else 'none'}). Keys speak the "
                 "MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 "
-                '"Mount-edge index-set renaming")',
+                f'"Mount-edge index-set renaming"){advice}',
             )
 
     rename_index_sets(doc, requested, where)
@@ -1510,10 +1550,10 @@ def _validate_import_target_schema(raw: Any, ref: str, origin: str) -> None:
     # template_imports is imported from parse.load — avoid a module cycle.
     import jsonschema
 
-    from .parse import _get_schema
+    from .schema_acceptance import require_valid
 
     try:
-        jsonschema.validate(raw, _get_schema())
+        require_valid(raw)
     except jsonschema.ValidationError as e:
         raise ExpressionTemplateError(
             OPERATOR_IMPORT_UNRESOLVED,
@@ -1926,14 +1966,27 @@ def _has_import_machinery(raw: Any) -> bool:
         return False
     if "operators" in raw or "metaparameters" in raw or "operator_imports" in raw:
         return True
-    for compkind in _COMPONENT_KINDS:
-        comps = raw.get(compkind)
+    return any("operator_imports" in comp for _path, comp in _component_scopes(raw))
+
+
+def _component_scopes(raw: Any) -> Iterator[tuple[str, dict]]:
+    """The scopes of ``raw`` that may carry ``operator_imports`` (esm-spec
+    §9.7.2): each model and reaction system and each subsystem below it at any
+    depth, a component before its subsystems, with its document path
+    (``models/A/subsystems/B``)."""
+
+    def walk(comps: Any, prefix: str) -> Iterator[tuple[str, dict]]:
         if not _is_object(comps):
-            continue
-        for comp in comps.values():
-            if _is_object(comp) and "operator_imports" in comp:
-                return True
-    return False
+            return
+        for name, comp in comps.items():
+            if _is_object(comp):
+                path = f"{prefix}/{pointer_token(name)}"
+                yield path, comp
+                yield from walk(comp.get("subsystems"), f"{path}/subsystems")
+
+    if _is_object(raw):
+        for compkind in _COMPONENT_KINDS:
+            yield from walk(raw.get(compkind), compkind)
 
 
 def _resolve_root_library(
@@ -1986,62 +2039,53 @@ def _resolve_component_imports(
     doc_meta: dict[str, Any],
     doc_isets: dict[str, Any],
 ) -> None:
-    """§9.7.2 (per-component imports): resolve each model / reaction-system
-    component's ``expression_template_imports`` in its own scope, fold the
-    effective template sequence into the component's ``expression_templates``
+    """§9.7.2 (per-component imports): resolve the ``operator_imports`` of each
+    model / reaction system, and of each inline subsystem below it, in that
+    scope, fold the
+    effective template sequence into the scope's ``operators``
     block, and merge imported index sets / metaparameters into ``doc_isets`` /
     ``doc_meta``. ``root`` and the two registries are mutated in place."""
-    for compkind in _COMPONENT_KINDS:
-        comps = root.get(compkind)
-        if not _is_object(comps):
+    for path, comp in _component_scopes(root):
+        # A §4.7 ref-stub component (``{"ref": ...}``) is a mount edge, not a
+        # concrete component: its optional ``expression_template_imports``
+        # are a §9.7.10 form-A injection to be applied to the REFERENCED leaf
+        # at ref-resolution time (parse._load_ref_data), never root-level
+        # template machinery for the stub itself — which carries no
+        # expression positions to lower. Consuming them here (folding into
+        # the stub's ``expression_templates``) would strand the discretization
+        # on the empty stub and leave the spliced leaf's rewrite-targets
+        # unlowered. Leave them intact so resolve_model_refs /
+        # resolve_subsystem_refs inject them into the spliced leaf.
+        if "ref" in comp:
             continue
-        for cname, comp in comps.items():
-            if not _is_object(comp):
-                continue
-            # A §4.7 ref-stub component (``{"ref": ...}``) is a mount edge, not a
-            # concrete component: its optional ``expression_template_imports``
-            # are a §9.7.10 form-A injection to be applied to the REFERENCED leaf
-            # at ref-resolution time (parse._load_ref_data), never root-level
-            # template machinery for the stub itself — which carries no
-            # expression positions to lower. Consuming them here (folding into
-            # the stub's ``expression_templates``) would strand the discretization
-            # on the empty stub and leave the spliced leaf's rewrite-targets
-            # unlowered. Leave them intact so resolve_model_refs /
-            # resolve_subsystem_refs inject them into the spliced leaf.
-            if "ref" in comp:
-                continue
-            imports = comp.get("operator_imports")
-            if imports is None:
-                continue
-            cscope = _TemplateScope()
-            corigin = f"{compkind}.{cname}"
-            if _is_array(imports):
-                for entry in imports:
-                    sub = _resolve_import_entry(entry, base_dir, stack, corigin)
-                    _merge_scope(cscope, sub, corigin)
-            tpl = comp.get("operators")
-            if _is_object(tpl):
-                own = {str(n): d for n, d in tpl.items()}
-                from .lower_expression_templates import _validate_templates
+        imports = comp.get("operator_imports")
+        if imports is None:
+            continue
+        cscope = _TemplateScope()
+        corigin = path.replace("/", ".")
+        if _is_array(imports):
+            for entry in imports:
+                sub = _resolve_import_entry(entry, base_dir, stack, corigin)
+                _merge_scope(cscope, sub, corigin)
+        tpl = comp.get("operators")
+        if _is_object(tpl):
+            own = {str(n): d for n, d in tpl.items()}
+            from .lower_expression_templates import _validate_templates
 
-                _validate_templates(own, corigin)
-                for n, d in own.items():
-                    _merge_named(
-                        cscope.templates, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "template", corigin
-                    )
-            for n, d in cscope.index_sets.items():
+            _validate_templates(own, corigin)
+            for n, d in own.items():
                 _merge_named(
-                    doc_isets, n, d, OPERATOR_IMPORT_INDEX_SET_CONFLICT, "index set", corigin
+                    cscope.templates, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "template", corigin
                 )
-            for n, d in cscope.metaparams.items():
-                _merge_named(
-                    doc_meta, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "metaparameter", corigin
-                )
-            # The effective sequence (imports depth-first post-order, then
-            # local declarations) becomes the component's template block; the
-            # dict insertion order IS the §9.6.3 declaration order.
-            comp["operators"] = cscope.templates
-            del comp["operator_imports"]
+        for n, d in cscope.index_sets.items():
+            _merge_named(doc_isets, n, d, OPERATOR_IMPORT_INDEX_SET_CONFLICT, "index set", corigin)
+        for n, d in cscope.metaparams.items():
+            _merge_named(doc_meta, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "metaparameter", corigin)
+        # The effective sequence (imports depth-first post-order, then
+        # local declarations) becomes the component's template block; the
+        # dict insertion order IS the §9.6.3 declaration order.
+        comp["operators"] = cscope.templates
+        del comp["operator_imports"]
 
 
 def _close_document_metaparameters(

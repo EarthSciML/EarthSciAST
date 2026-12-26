@@ -419,12 +419,17 @@ func elementwiseLifts(flat *FlattenedSystem, declared, shapes map[string][]strin
 
 	equations = map[int]Expression{}
 	for i, eq := range flat.Equations {
-		name, bare := eq.LHS.(string)
-		if !bare || !isElementwiseApplication(reads[i], shapes) {
+		if !isElementwiseApplication(reads[i], shapes) {
 			continue
 		}
+		name, defines := eq.LHS.(string)
+		if !defines {
+			name = structuralDerivativeTarget(eq.LHS)
+		}
 		axes, shaped := declared[name]
-		if !shaped {
+		// A state takes no shape from its derivative here: that is the
+		// pointwise lift's.
+		if defines && !shaped {
 			axes = unionAxes(reads[i], shapes)
 		}
 		if len(axes) == 0 {

@@ -685,7 +685,7 @@ jobs:
       # standard conformance job builds and runs the adapter binaries.
       FEATURES: >-
         earthsci-ast/wasm,earthsci-ast/benchmarks
-      FEATURES_ESIO: earthsci-ast/esio,earthsci-ast-cli/esio
+      FEATURES_NEWER: earthsci-ast/esio,earthsci-ast-cli/esio,earthsci-ast-cli/integrator
     defaults:
       run:
         working-directory: pkg/earthsci-ast-rs
@@ -745,9 +745,9 @@ jobs:
         working-directory: .
         run: scripts/check-browser-wasm-deps.sh
 
-      - name: Enable EarthSciIO on newer Rust toolchains
+      - name: Enable EarthSciIO and EarthSciIntegrator on newer Rust toolchains
         if: matrix.rust != '1.89.0'
-        run: echo "FEATURES_ALL=$FEATURES,$FEATURES_ESIO" >> "$GITHUB_ENV"
+        run: echo "FEATURES_ALL=$FEATURES,$FEATURES_NEWER" >> "$GITHUB_ENV"
 
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
@@ -784,6 +784,7 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
       - name: Run WASM test suite
+        shell: bash
         if: matrix.rust == 'stable'
         env:
           # Match the browser module SIMD setting and allow larger unoptimized stack frames.
@@ -792,7 +793,14 @@ jobs:
           # Run all browser integration targets enabled by the shipped features.
           # Use the browser workspace's default test profile for these small
           # correctness cases.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --tests
+          suite=(cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --tests)
+          # Node needs memory in proportion to a function's locals times its
+          # code. Check the modules before running them: past the machine's
+          # memory the runner is lost, with no message.
+          "${suite[@]}" --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.executable != null) | .executable' |
+            xargs python3 ../../scripts/check-wasm-function-size.py
+          "${suite[@]}"
 
       - name: Run Rust tests
         id: rust-tests
@@ -822,7 +830,8 @@ jobs:
         # for both: a second `cargo test -p earthsci-ast-cli` resolved the
         # library differently and recompiled it, which pushed this job past
         # its time limit. Each feature is qualified by its package. Off the
-        # MSRV leg also exercises the EarthSciIO bridge.
+        # MSRV leg the tool has both backends. The integrator pulls earthsciio
+        # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
         run: |
           # Use cheaper code generation for the native correctness suites.
           cargo test --verbose --timings --workspace \
@@ -1175,6 +1184,17 @@ jobs:
           key: ${{ steps.julia-cache-key.outputs.manifest-key }}
           restore-keys: ${{ steps.julia-cache-key.outputs.manifest-prefix }}
 
+      # The weekly depot still contains the image from its first main run.
+      # Overlay only the local package and its extensions when the dependency
+      # images and resolution are available. Julia validates them on load.
+      - name: Restore Julia conformance package images
+        id: julia-images
+        if: steps.julia-cache.outputs.cache-hit == 'true' && steps.julia-manifest.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: &standard-julia-images ~/.julia/compiled/v*/EarthSciAST*
+          key: ast-images-v1-${{ steps.julia-cache-key.outputs.key }}-${{ hashFiles('pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Manifest.toml', 'pkg/EarthSciAST.jl/src/**', 'pkg/EarthSciAST.jl/ext/**', 'pkg/EarthSciAST.jl/data/**') }}
+
       - *julia-precompile-mtimes
 
       # Install dependencies for all languages
@@ -1189,6 +1209,11 @@ jobs:
           if [ "$REFRESH_MANIFEST" = true ]; then
             rm -f "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml"
           fi
+          # activate_adapter_env can replace the manifest used in the image key.
+          if [ -f "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml" ]; then
+            sha256sum "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml" > "$RUNNER_TEMP/julia-manifest.sha256"
+          fi
+          touch "$RUNNER_TEMP/julia-install-start"
           julia -e '
             include("scripts/adapter_support.jl")
             ENV["REFRESH_MANIFEST"] == "true" && Pkg.Registry.update()
@@ -1211,6 +1236,25 @@ jobs:
         with:
           path: *standard-julia-manifest
           key: ${{ steps.julia-cache-key.outputs.manifest-key }}
+
+      # Avoid duplicating images already in the weekly depot. A cache hit
+      # can touch the .ji metadata, so check the native library instead.
+      - name: Check for rebuilt Julia conformance images
+        id: rebuilt-images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-images.outcome == 'success' && steps.julia-images.outputs.cache-hit != 'true'
+        run: |
+          if sha256sum --check --status "$RUNNER_TEMP/julia-manifest.sha256" &&
+             [[ -n "$(find ~/.julia/compiled/v*/EarthSciAST* -name '*.so' -newer "$RUNNER_TEMP/julia-install-start" -print -quit)" ]]; then
+            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Julia conformance package images
+        if: steps.rebuilt-images.outputs.rebuilt == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *standard-julia-images
+          key: ${{ steps.julia-images.outputs.cache-primary-key }}
 
       - name: Install TypeScript dependencies and build
         working-directory: pkg/earthsci-ast-ts

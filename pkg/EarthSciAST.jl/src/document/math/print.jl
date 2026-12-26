@@ -1008,7 +1008,7 @@ function faq_cand(kvs)
         st === nothing && return nothing
         (false, st)
     end
-    return FaqForm(red, ak[1], copy(out.xs), rs, e, look("filter", kvs), ak[2])
+    return FaqForm(red, ak[1], copy(out.xs)::Vector{Any}, rs, e, look("filter", kvs), ak[2])
 end
 
 """`Math.faqForm`: the parts of a `faq` node, when it is exactly the node they
