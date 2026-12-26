@@ -401,6 +401,10 @@ class UnresolvedScopedRefError(FlattenError):
     top level, so flattening it would leave a dangling name. ``load`` refuses
     such a document; this covers an :class:`EsmFile` assembled in memory, under
     the same code and the equation side's pointer.
+
+    Also raised, wherever the reference stands, for a name in an instance scope
+    of an operator model that is no instance (esm-spec §6.4, "Intermediate
+    equations", point 5).
     """
 
     code = "unresolved_scoped_ref"
@@ -3770,11 +3774,12 @@ def _check_variable_map_endpoints(
     esm_file: EsmFile,
     components: OrderedDict[str, _ComponentSystem],
     coupling_entries: list[CouplingEntry],
-    instances: Mapping[str, str],
+    in_instance_scope: Callable[[str], bool],
 ) -> None:
     """Preflight: every ``variable_map`` endpoint must name a state, parameter
-    or observed the collected system carries, under its FULL dot path, or an
-    instance the ``operator_compose`` entries make (``instances``, the keys).
+    or observed the collected system carries, under its FULL dot path. One
+    ``in_instance_scope`` can be read only after the ``operator_compose`` entries
+    made the instances (:func:`_check_instance_references`).
 
     This is the resolution half of the entry, and until it existed both halves
     failed silently: :func:`_apply_variable_map` substitutes ``to`` -> ``from``
@@ -3792,23 +3797,29 @@ def _check_variable_map_endpoints(
     maps ``param_to_var`` onto a declared unknown, and tightening that is a
     separate question from whether the endpoint resolves at all.
     """
-    declared: set[str] = set(instances)
+    declared: set[str] = set()
     for comp in components.values():
         declared |= set(comp.state_vars) | set(comp.parameters) | set(comp.observed)
     for entry in coupling_entries:
         if not isinstance(entry, VariableMapCoupling):
             continue
         for side, endpoint in (("from", entry.from_var), ("to", entry.to_var)):
-            if not endpoint or endpoint in declared:
+            if not endpoint or endpoint in declared or in_instance_scope(endpoint):
                 continue
-            raise VariableMapUnresolvedEndpointError(
-                f"variable_map({entry.from_var} -> {entry.to_var}): the "
-                f"'{side}' endpoint '{endpoint}' resolves to no variable, "
-                f"parameter or observed in the flattened system (esm-spec "
-                f"§4.6, §10.4). A scoped reference walks EVERY dot-separated "
-                f"segment, so a subsystem endpoint is spelled "
-                f"'<Model>.<Subsystem>.<name>'."
-            )
+            raise _unresolved_endpoint(entry, side, endpoint)
+
+
+def _unresolved_endpoint(
+    entry: VariableMapCoupling, side: str, endpoint: str
+) -> VariableMapUnresolvedEndpointError:
+    return VariableMapUnresolvedEndpointError(
+        f"variable_map({entry.from_var} -> {entry.to_var}): the "
+        f"'{side}' endpoint '{endpoint}' resolves to no variable, "
+        f"parameter or observed in the flattened system (esm-spec "
+        f"§4.6, §10.4). A scoped reference walks EVERY dot-separated "
+        f"segment, so a subsystem endpoint is spelled "
+        f"'<Model>.<Subsystem>.<name>'."
+    )
 
 
 def _apply_couplings(
@@ -3829,13 +3840,9 @@ def _apply_couplings(
     # Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
     # `translate` merge (§10.2) legitimately consumes one of two spellings of a
     # quantity, so checking after it ran would flag a well-formed endpoint.
-    planned = _planned_instances(components, coupling_entries)
-    _check_variable_map_endpoints(esm_file, components, coupling_entries, planned)
-    if planned:
-        # An instance has the authored declaration, and so its units.
-        _check_variable_map_units(
-            esm_file, [_retarget_pending_entry(e, planned) for e in coupling_entries]
-        )
+    dependent = _composed_placeholder_unknowns(components, coupling_entries)
+    in_instance_scope = _instance_scope_test(esm_file, components, dependent)
+    _check_variable_map_endpoints(esm_file, components, coupling_entries, in_instance_scope)
 
     operator_compose_entries: list[OperatorComposeCoupling] = []
     # `couple` and `variable_map` entries keep their position in the expanded
@@ -3863,33 +3870,32 @@ def _apply_couplings(
     # a merged-away spelling resolves to the survivor instead of dangling.
     merged_renames: dict[str, str] = {}
 
-    # The instances of operator models' intermediates (esm-spec §6.4).
+    # The instances of operator models' intermediates (esm-spec §6.4). Neither
+    # they nor the authored unknowns they replace are matched, by any entry.
     instances = metadata.placeholder_instances
-    instance_names: set[str] = set()
-
+    unmatched = {n for names in dependent.values() for n in names if not _is_single(components, n)}
+    for oc in operator_compose_entries:
+        _refuse_translated_unknown(oc, chain.from_iterable(dependent.values()))
     for oc in operator_compose_entries:
         made = _expand_operator_compose_placeholders(esm_file, components, oc)
         instances.update(made)
-        instance_names.update(chain.from_iterable(made.values()))
-        # The authored name names the instance when there is exactly one.
-        only = {name: names[0] for name, names in made.items() if len(names) == 1}
-        if only:
-            _retarget_merged_names(components, only)
-            for comp in components.values():
-                comp.guesses = {
-                    only.get(name, name): rename_names(value, only)
-                    for name, value in comp.guesses.items()
-                }
-            _compose_renames(merged_renames, only)
-        _compose_renames(
-            merged_renames,
-            _apply_operator_compose(
-                components, oc, merged_renames, esm_file.index_sets, instance_names
-            ),
+        unmatched.update(chain.from_iterable(made.values()))
+        merged = _apply_operator_compose(
+            components, oc, merged_renames, esm_file.index_sets, unmatched
         )
+        _compose_renames(merged_renames, merged)
+        moved = _rename_instance_scopes(esm_file, components, instances, merged)
+        unmatched.update(moved.values())
+        _compose_renames(merged_renames, moved)
+    # The authored name names the instance when there is exactly one.
+    only = {name: names[0] for name, names in instances.items() if len(names) == 1}
+    _rename_instances(components, only)
+    _compose_renames(merged_renames, only)
 
     metadata.merged_variable_renames.update(merged_renames)
-    _refuse_ambiguous_instances(components, coupling_entries, instances)
+    _check_instance_references(
+        esm_file, components, coupling_entries, instances, merged_renames, in_instance_scope
+    )
 
     independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
     promoted_components: set[str] = set()
@@ -4005,7 +4011,11 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
     """Collect events from components and their resolved subsystems in order."""
     # An instance is addressed by its full name, or by the authored one (esm-spec
     # §6.4), never by the last segment that all instances share.
-    several = _several_instances(flat.metadata.placeholder_instances)
+    made = flat.metadata.placeholder_instances
+    several = _several_instances(made)
+    in_instance_scope = _instance_scope_test(
+        esm_file, flat.metadata.source_systems, {name.split(".", 1)[0] for name in made}
+    )
     instance_names = set(chain.from_iterable(flat.metadata.placeholder_instances.values()))
     var_to_namespaced: dict[str, str] = {}
     for name in list(flat.state_variables) + list(flat.parameters):
@@ -4075,8 +4085,12 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
                 yield event, var_to_namespaced, ""
 
     for event, scope, path in events_with_scope():
-        if several:
-            _refuse_ambiguous_in_event(event, scope, path, several)
+        if made:
+            names = _event_names(event, scope)
+            _refuse_reader(names, path, f"the event {event.name!r}", several)
+            for name in sorted(filter(in_instance_scope, names)):
+                if name not in instance_names and name not in merged:
+                    raise _unresolved_instance(name, f"the event {event.name!r}")
         if isinstance(event, ContinuousEvent):
             new_conditions = [_namespace_expr(c, "", renames=scope) for c in event.conditions]
             new_affects = _namespace_event_affects(event.affects, scope)
@@ -5253,23 +5267,47 @@ def _composed_pair(
     return None if a is None or b is None else (a, b)
 
 
-def _planned_instances(
-    components: OrderedDict[str, _ComponentSystem], entries: list[CouplingEntry]
-) -> dict[str, str]:
-    """Every instance the ``operator_compose`` entries will make, mapped to the
-    authored name. A reference may give an instance's name wherever its entry
-    stands in ``coupling`` (esm-spec §6.4, point 5)."""
-    planned: dict[str, str] = {}
-    for entry in entries:
-        pair = _composed_pair(components, entry)
-        if pair is None:
-            continue
-        a, b = pair
-        states = _placeholder_targets(components, a)
-        for name in _placeholder_unknowns(b):
-            if name in b.observed:
-                planned.update((_instance_name(name, b.name, x), name) for x in states)
-    return planned
+def _composed_placeholder_unknowns(
+    components: OrderedDict[str, _ComponentSystem], entries: Iterable[CouplingEntry]
+) -> dict[str, list[str]]:
+    """The unknowns that depend on ``_var`` of every operator model that an
+    ``operator_compose`` entry applies, by the model's name."""
+    operators = dict.fromkeys(
+        pair[1].name for entry in entries if (pair := _composed_pair(components, entry))
+    )
+    found = {name: _placeholder_unknowns(components[name]) for name in operators}
+    return {name: names for name, names in found.items() if names}
+
+
+def _is_single(components: OrderedDict[str, _ComponentSystem], name: str) -> bool:
+    """Does the unknown ``name``, which depends on ``_var``, have no instances?
+    Only an observed one has them (esm-spec §6.4, points 1 and 7)."""
+    return name not in components[name.split(".", 1)[0]].observed
+
+
+def _subsystem_keys(esm_file: EsmFile, name: str) -> Container[str]:
+    component = esm_file.models.get(name) or esm_file.reaction_systems[name]
+    return component.subsystems
+
+
+def _instance_scope_test(
+    esm_file: EsmFile, components: Container[str], operators: Container[str]
+) -> Callable[[str], bool]:
+    """Whether a name stands in an instance scope of an operator model: its path
+    goes from the model on to the name of a component, which is no subsystem of
+    the model (esm-spec §6.4, points 2 and 3)."""
+
+    def test(name: str) -> bool:
+        operator, _, rest = name.partition(".")
+        head, dot, _ = rest.partition(".")
+        return (
+            bool(dot)
+            and operator in operators
+            and head in components
+            and head not in _subsystem_keys(esm_file, operator)
+        )
+
+    return test
 
 
 def _expand_operator_compose_placeholders(
@@ -5292,24 +5330,14 @@ def _expand_operator_compose_placeholders(
         return {}
     a, b = pair
     dependent = _placeholder_unknowns(b)
-    if dependent:
-        _check_placeholder_unknowns(entry, dependent)
     states = _placeholder_targets(components, a)
     if not states:
         return {}
 
     repeated = {name for name in dependent if name in b.observed}
     if dependent:
-        heads = {x.split(".", 1)[0] for x in states}
-        operator = esm_file.models.get(b.name) or esm_file.reaction_systems[b.name]
-        for key in operator.subsystems:
-            if key in heads:
-                raise PlaceholderScopeNameTakenError(
-                    f"[{PlaceholderScopeNameTakenError.code}] operator_compose({a.name} + "
-                    f"{b.name}): '{b.name}.{key}' is a subsystem, and also the start of the "
-                    f"scope '{b.name}.<state>' that holds the instances of {dependent[0]!r}, "
-                    "which depends on `_var` (esm-spec §6.4). Rename the subsystem."
-                )
+        for head in dict.fromkeys(x.split(".", 1)[0] for x in states):
+            _refuse_taken_scope_name(esm_file, b.name, head, dependent[0])
     single = [name for name in dependent if name not in repeated]
     if single and len(states) > 1:
         raise PlaceholderUnknownNotRepeatedError(
@@ -5385,18 +5413,97 @@ def _expand_operator_compose_placeholders(
     return made
 
 
-def _check_placeholder_unknowns(entry: OperatorComposeCoupling, dependent: list[str]) -> None:
-    """Refuse a ``translate`` value that names an unknown that depends on
+def _refuse_taken_scope_name(
+    esm_file: EsmFile, operator: str, head: str, intermediate: str
+) -> None:
+    """Refuse the instance scopes ``operator.head.…`` when ``head`` is a
+    subsystem of the operator model (esm-spec §6.4, point 3)."""
+    if head in _subsystem_keys(esm_file, operator):
+        raise PlaceholderScopeNameTakenError(
+            f"[{PlaceholderScopeNameTakenError.code}] '{operator}.{head}' is a subsystem, and "
+            f"also the start of the scope '{operator}.<state>' that holds the instances of "
+            f"{intermediate!r}, which depends on `_var` (esm-spec §6.4). Rename the subsystem."
+        )
+
+
+def _refuse_translated_unknown(entry: OperatorComposeCoupling, dependent: Iterable[str]) -> None:
+    """Refuse a ``translate`` endpoint that names an unknown that depends on
     ``_var``: instances are not matched, so it could have no effect (esm-spec
     §6.4, point 6)."""
-    for _a_q, b_q, _factor in _translate_pairs(entry.systems, entry.translate):
-        if b_q in dependent:
-            raise OperatorComposeUnresolvedTranslateError(
-                f"[{OperatorComposeUnresolvedTranslateError.code}] "
-                f"operator_compose({' + '.join(entry.systems[:2])}): the translate value "
-                f"{b_q!r} names an unknown that depends on `_var`, which takes no part in "
-                "the matching (esm-spec §6.4)."
+    unknowns = set(dependent)
+    for a_q, b_q, _factor in _translate_pairs(entry.systems, entry.translate):
+        for endpoint in (a_q, b_q):
+            if endpoint in unknowns:
+                raise OperatorComposeUnresolvedTranslateError(
+                    f"[{OperatorComposeUnresolvedTranslateError.code}] "
+                    f"operator_compose({' + '.join(entry.systems[:2])}): the translate endpoint "
+                    f"{endpoint!r} names an unknown that depends on `_var`, which takes no part "
+                    "in the matching (esm-spec §6.4)."
+                )
+
+
+def _rename_instances(
+    components: OrderedDict[str, _ComponentSystem], renames: dict[str, str]
+) -> None:
+    """Rename instances, or the authored names that stand for one, everywhere in
+    the component tables."""
+    if not renames:
+        return
+    _retarget_merged_names(components, renames)
+    for comp in components.values():
+        for table in ("state_vars", "observed"):
+            setattr(
+                comp,
+                table,
+                OrderedDict(
+                    (new, var if new == name else replace(var, name=new))
+                    for name, var in getattr(comp, table).items()
+                    for new in (renames.get(name, name),)
+                ),
             )
+        comp.declaration_order = list(
+            dict.fromkeys(renames.get(name, name) for name in comp.declaration_order)
+        )
+        comp.guesses = {
+            renames.get(name, name): rename_names(value, renames)
+            for name, value in comp.guesses.items()
+        }
+
+
+def _rename_instance_scopes(
+    esm_file: EsmFile,
+    components: OrderedDict[str, _ComponentSystem],
+    instances: dict[str, list[str]],
+    merged: Mapping[str, str],
+) -> dict[str, str]:
+    """Rename the instance scope of each state that ``merged`` renames, so that
+    it always carries the state's surviving name (esm-spec §6.4, point 2).
+    Returns the instances' renames.
+
+    Two states merged into one have one scope. Their instances of an unknown are
+    then the same definition, and the first stands for both.
+    """
+    moved: dict[str, str] = {}
+    if not merged:
+        return moved
+    for name, names in instances.items():
+        operator, tail = name.split(".", 1)
+        for instance in names:
+            state = instance[len(operator) + 1 : -len(tail) - 1]
+            if state in merged:
+                _refuse_taken_scope_name(esm_file, operator, merged[state].split(".", 1)[0], name)
+                moved[instance] = _instance_name(name, operator, merged[state])
+        kept = [n for n in names if n not in moved]
+        for instance in names:
+            if instance not in moved:
+                continue
+            if moved[instance] in kept:
+                b = components[operator]
+                b.equations = [e for e in b.equations if _lhs_dependent_var(e.lhs) != instance]
+            kept.append(moved[instance])
+        instances[name] = list(dict.fromkeys(moved.get(n, n) for n in names))
+    _rename_instances(components, moved)
+    return moved
 
 
 def _several_instances(instances: Mapping[str, list[str]]) -> dict[str, list[str]]:
@@ -5404,23 +5511,30 @@ def _several_instances(instances: Mapping[str, list[str]]) -> dict[str, list[str
     return {name: names for name, names in instances.items() if len(names) > 1}
 
 
-def _refuse_ambiguous_instances(
+def _check_instance_references(
+    esm_file: EsmFile,
     components: OrderedDict[str, _ComponentSystem],
     coupling_entries: list[CouplingEntry],
     instances: Mapping[str, list[str]],
+    renames: Mapping[str, str],
+    in_instance_scope: Callable[[str], bool],
 ) -> None:
     """Refuse a reference that gives the authored name of an intermediate with
-    several instances (esm-spec §6.4, point 5), wherever it stands: an equation,
-    a bound, a guess, a parameter's ``update`` or a coupling entry. Events are
-    checked where they are namespaced (:func:`_refuse_ambiguous_in_event`)."""
-    several = _several_instances(instances)
-    if not several:
+    several instances, or a name in an instance scope that is no instance
+    (esm-spec §6.4, point 5), wherever it stands: an equation, a bound, a guess,
+    a parameter's ``update`` or a coupling entry. Events are checked where they
+    are namespaced (:func:`_namespace_events`)."""
+    if not instances:
         return
+    several = _several_instances(instances)
+    known = set(chain.from_iterable(instances.values())) | renames.keys()
 
     def check(names: Iterable[str | None], where: str) -> None:
         for name in several:
             if name in names:
                 raise PlaceholderInstanceAmbiguousError(name, several[name], where)
+        for name in sorted(n for n in names if n and n not in known and in_instance_scope(n)):
+            raise _unresolved_instance(name, where)
 
     for comp in components.values():
         for eq in comp.equations:
@@ -5433,19 +5547,38 @@ def _refuse_ambiguous_instances(
         for name, var in comp.parameters.items():
             for rule in var.update if isinstance(var.update, list) else [var.update]:
                 if rule is not None:
+                    where = f"the update of {name!r}"
                     _refuse_ambiguous_in_update(name, var, rule, several)
+                    check(_names_read(rule.when, rule.expression), where)
         for name, value in comp.guesses.items():
             check({name} | _names_read(value), f"the guess for {name!r}")
     for index, entry in enumerate(coupling_entries):
         where = f"coupling[{index}]"
         if isinstance(entry, VariableMapCoupling):
             names = {entry.from_var, entry.to_var}
+            for side, endpoint in (("from", entry.from_var), ("to", entry.to_var)):
+                if endpoint not in known and in_instance_scope(endpoint):
+                    raise _unresolved_endpoint(entry, side, endpoint)
             if isinstance(entry.transform, (ExprNode, AppliedName)):
                 names |= _names_read(entry.transform)
             check(names, where)
         elif isinstance(entry, CouplingCouple) and entry.connector:
             for ceq in entry.connector.equations or []:
                 check({ceq.from_var, ceq.to_var} | _names_read(ceq.expression), where)
+
+    # An instance has the authored declaration, and so its units.
+    authored = {n: name for name, names in instances.items() for n in names}
+    authored.update((n, authored[to]) for n, to in renames.items() if to in authored)
+    _check_variable_map_units(
+        esm_file, [_retarget_pending_entry(e, authored) for e in coupling_entries]
+    )
+
+
+def _unresolved_instance(name: str, where: str) -> UnresolvedScopedRefError:
+    return UnresolvedScopedRefError(
+        where,
+        f"{name!r} names no instance of an operator model's intermediates (esm-spec §6.4)",
+    )
 
 
 def _in_component(path: str, name: str) -> bool:
@@ -5457,7 +5590,7 @@ def _in_component(path: str, name: str) -> bool:
 def _refuse_ambiguous_in_update(
     name: str, var: FlattenedVariable, rule: Any, several: Mapping[str, list[str]]
 ) -> None:
-    """:func:`_refuse_ambiguous_instances` for one ``update`` rule of the
+    """:func:`_check_instance_references` for one ``update`` rule of the
     parameter ``name``. A rule of the operator model itself is refused as not
     repeated (esm-spec §6.4, point 7)."""
     owner = var.source_system or ""
@@ -5469,11 +5602,8 @@ def _refuse_ambiguous_in_update(
     _refuse_reader(names, owner, f"the update of {name!r}", several)
 
 
-def _refuse_ambiguous_in_event(
-    event: Any, scope: Mapping[str, str], path: str, several: Mapping[str, list[str]]
-) -> None:
-    """:func:`_refuse_ambiguous_in_update` for an event of the component at
-    ``path`` (empty for an event of the document)."""
+def _event_names(event: Any, scope: Mapping[str, str]) -> set[str]:
+    """The flattened names an event reads or sets, by its component's ``scope``."""
     names = _names_read(*(getattr(event, "conditions", None) or ()))
     trigger = getattr(event, "trigger", None)
     if getattr(trigger, "type", None) == "condition":
@@ -5481,7 +5611,7 @@ def _refuse_ambiguous_in_event(
     for affect in (*event.affects, *(getattr(event, "affect_neg", None) or ())):
         if isinstance(affect, AffectEquation):
             names |= {affect.lhs} | _names_read(affect.rhs)
-    _refuse_reader({scope.get(n, n) for n in names}, path, f"the event {event.name!r}", several)
+    return {scope.get(n, n) for n in names}
 
 
 def _refuse_reader(

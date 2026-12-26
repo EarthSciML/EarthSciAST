@@ -733,9 +733,11 @@ def _resolve_asserted_instance(sim: Any, owner: str, local: str) -> tuple[str, s
         if len(made[qualified]) > 1:
             raise PlaceholderInstanceAmbiguousError(qualified, made[qualified], "an assertion")
         return made[qualified][0].rsplit(".", 1)[0], qualified
+    # A state merged away takes the scope's name with it.
+    instance = flat.metadata.merged_variable_renames.get(base, base)
     for authored, names in made.items():
-        if base in names:
-            return base.rsplit(".", 1)[0], authored
+        if instance in names:
+            return instance.rsplit(".", 1)[0], authored
     return None
 
 

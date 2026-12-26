@@ -25,6 +25,7 @@ from earthsci_ast.flatten import (
     PlaceholderInstanceAmbiguousError,
     PlaceholderScopeNameTakenError,
     PlaceholderUnknownNotRepeatedError,
+    UnresolvedScopedRefError,
     VariableMapUnresolvedEndpointError,
 )
 from earthsci_ast.inline_tests import run_inline_tests
@@ -36,12 +37,16 @@ MANIFEST = json.loads((CATEGORY_DIR / "manifest.json").read_text(encoding="utf-8
 ERROR_FOR_CODE = {
     error.code: error
     for error in (
-        OperatorComposeUnresolvedTranslateError,
         PlaceholderInstanceAmbiguousError,
         PlaceholderScopeNameTakenError,
         PlaceholderUnknownNotRepeatedError,
     )
 }
+# Two sites give one code: a `translate` endpoint, and any other reference.
+ERROR_FOR_CODE["unresolved_scoped_ref"] = (
+    OperatorComposeUnresolvedTranslateError,
+    UnresolvedScopedRefError,
+)
 
 
 def _by_id(entries):
@@ -84,6 +89,7 @@ def test_the_flattened_system_is_the_recorded_one(case):
     assert solved_for == case["state_variables"]
     assert list(flat.observed_variables) == case["observed_variables"]
     assert _equations(flat) == canonicalize_document(case["equations"])
+    assert flat.metadata.merged_variable_renames == case["merged_variable_renames"]
     for name, fields in case.get("declarations", {}).items():
         declared = flat.observed_variables[name]
         assert declared.name == name
@@ -174,6 +180,37 @@ def test_a_coupling_endpoint_that_names_no_instance_is_refused(name):
     document["coupling"][0]["from"] = name
     with pytest.raises(VariableMapUnresolvedEndpointError):
         _flat(document)
+
+
+def test_an_event_that_names_no_instance_is_refused():
+    document = _document("event_several_states")
+    event = document["models"]["Adv"]["continuous_events"][0]
+    event["conditions"][0]["args"][0] = "Adv.Chem.c.flux"
+    with pytest.raises(UnresolvedScopedRefError, match="Adv.Chem.c.flux"):
+        _flat(document)
+
+
+def test_a_scope_that_a_merge_renames_onto_a_subsystem_is_refused():
+    document = _document("state_merged_away_after")
+    document["models"]["Adv"]["subsystems"] = {
+        "Other": {"variables": {"p": {"type": "parameter", "default": 1.0}}, "equations": []}
+    }
+    with pytest.raises(PlaceholderScopeNameTakenError, match="Adv.Other"):
+        _flat(document)
+
+
+def test_two_states_merged_into_one_have_one_scope():
+    """Both instances are then the same definition, and one stands for both."""
+    document = _document("state_merged_away_after")
+    document["coupling"].append(copy.deepcopy(document["coupling"][1]))
+    document["coupling"][2]["translate"] = {"Other.y": "Chem.b"}
+    del document["models"]["Diag"]
+    flat = _flat(document)
+    assert list(flat.observed_variables) == ["Adv.twice", "Adv.Other.y.flux", "Adv.Other.y.slope"]
+    assert len(flat.equations) == 4
+    renames = flat.metadata.merged_variable_renames
+    assert renames["Adv.Chem.a.flux"] == renames["Adv.Chem.b.flux"] == "Adv.Other.y.flux"
+    assert renames["Adv.flux"] == "Adv.Other.y.flux"
 
 
 def test_the_authored_name_in_a_coupling_entry_names_the_one_instance():
@@ -284,6 +321,12 @@ def test_a_test_reads_an_instance_by_its_full_name(component):
     assert row.actual == pytest.approx(6.0)
     at = {"variable": "Adv.Chem.a.flux", "coords": {"x": 1}}
     assert _asserted(_document("arrayed"), component, at).actual == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("name", ["Adv.Chem.a.flux", "Adv.Other.y.flux"])
+def test_a_test_reads_the_instance_of_a_merged_state_by_either_name(name):
+    row = _asserted(_document("state_merged_away_after"), "Adv", {"variable": name})
+    assert row.actual == pytest.approx(9.0), row
 
 
 @pytest.mark.parametrize("name", ["flux", "Adv.flux"])
