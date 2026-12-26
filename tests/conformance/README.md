@@ -149,13 +149,20 @@ there is. Pick your shape deliberately:
 | **Cross-binding-agreeing** | All five bindings produce the same answer. | **A shared wrong answer.** Five bindings that all drop the same field agree perfectly. |
 | **Self-comparing** | One binding agrees with *itself* on a second pass (idempotence, fixed points). | **Anything lost on the first pass.** The second pass forgets exactly what the first forgot, so the equation holds over an already-damaged document. Weakest shape; never the only gate on a property. |
 
-Classification of every stage in `scripts/test-conformance.sh`:
+Classification of every stage in `scripts/test-conformance.sh`. The stages that
+name a binding are the ones `--binding-only <binding>` runs, followed by the
+comparison and property-corpus gates over that binding alone. The self-tests,
+the comparison, the report and the property-corpus gate are what `--compare-only
+<bindings>` runs over outputs that already exist. With `--jobs` above 1 the Julia
+inline-test producer is launched as one `inline-test <compiler> adapter (julia)`
+stage per compiler and graded once both have finished:
 
 | Stage | Shape |
 |---|---|
 | `binding:<lang>` (each binding's own test suite) | mixed — each suite decides; the per-binding round-trip *fidelity* tests are reference-comparing |
 | `cross-language comparison` (`compare_outputs`) | **reference-comparing** for declared outcomes and pinned error codes/paths; **cross-binding-agreeing** for `check_agreement` |
 | `conformance report` | neither — it renders, it does not assert |
+| `property-corpus producer (<binding>)` | neither — it saves what the binding's driver emitted, for the next stage to compare |
 | `property-corpus round-trip` | **reference-comparing** since the source fixture `F` became a participant (was cross-binding-agreeing only) |
 | `determinism self-test` | reference-comparing (embedded reference + static golden) |
 | `determinism producer (julia/rust/python)` | reference-comparing (byte-identity to the golden) |
