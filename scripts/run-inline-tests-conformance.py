@@ -1972,11 +1972,13 @@ def mint_golden(
 # === Lowering snapshots (CONFORMANCE_SPEC §5.45.6) ========================
 
 
-def snapshot_covers(fx: dict, binding: str) -> bool:
-    """Whether a binding's snapshot holds this fixture: the property gates it,
-    and its conforming outcome is a build rather than a fault."""
+def snapshot_covers(manifest: dict, fx: dict, binding: str) -> bool:
+    """Whether a binding's snapshot holds this fixture: the tier has the binding
+    in scope, the property gates it, and its conforming outcome is a build rather
+    than a fault."""
     return (
-        property_applies("lowering_snapshot", fx, binding, LOWERING_COMPILER)
+        binding not in manifest.get("scope_excluded", {})
+        and property_applies("lowering_snapshot", fx, binding, LOWERING_COMPILER)
         and expected_fault_code(fx, binding) is None
         and property_exclusion(fx, "lowering_snapshot", binding, LOWERING_COMPILER) is None
     )
@@ -1984,7 +1986,9 @@ def snapshot_covers(fx: dict, binding: str) -> bool:
 
 def write_lowering_mode(args: Any) -> int | None:
     """Rewrite one binding's snapshot from its own builds and print what
-    changed. Nothing is written unless every fixture's builds were described."""
+    changed. Nothing is written unless every fixture's builds were described. A
+    tier with no fixture to describe asks no adapter, and has its snapshot
+    removed."""
     if not args.write_lowering:
         return None
     binding = args.bindings.strip()
@@ -2000,13 +2004,15 @@ def write_lowering_mode(args: Any) -> int | None:
         authored = {
             fx["id"]: authored_assertions(args.manifest, fx)
             for fx in manifest["fixtures"]
-            if snapshot_covers(fx, binding)
+            if snapshot_covers(manifest, fx, binding)
         }
     except ManifestError as e:
         _eprint(f"manifest error: {e}")
         return 2
     harness = InlineTestsHarness(LOWERING_COMPILER)
-    if args.adapter_output is not None:
+    if not authored:
+        payload = {"adapter_status": "ok", "fixtures": {}}
+    elif args.adapter_output is not None:
         payload = harness.read_output(binding, args.adapter_output, None, None)
     else:
         payload = harness.collect([binding], args.manifest, args.timeout)[binding]
@@ -2234,7 +2240,7 @@ def self_test(manifest_path: Path) -> int:
             )
 
     for binding in PROPERTIES["lowering_snapshot"]:
-        want = {fx["id"] for fx in manifest["fixtures"] if snapshot_covers(fx, binding)}
+        want = {fx["id"] for fx in manifest["fixtures"] if snapshot_covers(manifest, fx, binding)}
         try:
             held = set(load_lowering(manifest_path, binding))
         except ManifestError as e:
@@ -2356,31 +2362,37 @@ def self_test(manifest_path: Path) -> int:
         "a refusal whose code moved away from the ledger was accepted",
     )
 
-    # The last covered fixture now refuses native compilation.
+    # A snapshot goes when its last fixture does: the fixture now refuses native
+    # compilation, or the tier no longer has the binding in scope.
     import argparse
 
-    with tempfile.TemporaryDirectory() as directory:
-        mp = Path(directory) / "manifest.json"
-        named.pop("property_exclusions", None)
-        named["named_exclusions"][0]["code"] = "unsupported_construct"
-        refusal = {**refusal, "code": "unsupported_construct"}
-        mp.write_text(json.dumps({**manifest, "bindings_required": ["julia"], "fixtures": [named]}))
-        snapshot = lowering_path(mp, "julia")
-        snapshot.parent.mkdir()
-        header = {"binding": "julia", "compiler": "native"}
-        snapshot.write_text(json.dumps({**header, "fixtures": {fx["id"]: []}}))
-        output = Path(directory) / "output.json"
-        output.write_text(json.dumps({**header, "fixtures": {fx["id"]: refusal}}))
-        rc = write_lowering_mode(
-            argparse.Namespace(
-                write_lowering=True,
-                manifest=mp,
-                bindings="julia",
-                compiler="native",
-                adapter_output=output,
+    named.pop("property_exclusions", None)
+    named["named_exclusions"][0]["code"] = "unsupported_construct"
+    only = {**manifest, "bindings_required": ["julia"], "fixtures": [named]}
+    built = {**named, "required": {"julia": ["native"]}, "named_exclusions": []}
+    out_of_scope = {"scope_excluded": {"julia": "self-test control"}, "fixtures": [built]}
+    for label, variant in (("refusal", only), ("scope-exclusion", {**only, **out_of_scope})):
+        with tempfile.TemporaryDirectory() as directory:
+            mp = Path(directory) / "manifest.json"
+            mp.write_text(json.dumps(variant))
+            snapshot = lowering_path(mp, "julia")
+            snapshot.parent.mkdir()
+            header = {"binding": "julia", "compiler": LOWERING_COMPILER}
+            snapshot.write_text(json.dumps({**header, "fixtures": {fx["id"]: []}}))
+            rc = write_lowering_mode(
+                argparse.Namespace(
+                    write_lowering=True,
+                    manifest=mp,
+                    bindings="julia",
+                    compiler=LOWERING_COMPILER,
+                    adapter_output=Path(directory) / "never-written.json",
+                )
             )
-        )
-        check(rc == 0 and not snapshot.exists(), "control/remove-last-lowering-snapshot")
+            check(
+                rc == 0 and not snapshot.exists(),
+                f"control/remove-last-lowering-snapshot/{label}",
+                f"--write-lowering exited {rc}; the snapshot exists: {snapshot.exists()}",
+            )
 
     _authored_verdict_controls(check, manifest, manifest_path, fx, authored, good, rtol, atol)
     _golden_controls(check, fx, authored, golden, good, rtol, atol)

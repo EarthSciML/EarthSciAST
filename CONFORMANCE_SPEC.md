@@ -7378,7 +7378,8 @@ fixture it lists the distinct summaries, each with the tests whose build has it.
 It holds exactly the fixtures the property gates that conform by building, which
 the self-test checks; a build with no reviewed entry fails. A fixture whose
 conforming outcome is a fault or a named refusal has no entry (its report record
-is `refused`), and a tier of only such fixtures has no snapshot file.
+is `refused`). A tier of only such fixtures, or one that scope-excludes the
+binding, has no snapshot file, and regenerating removes one it still has.
 
 A snapshot is not an oracle. It says that the compiled form did not change
 unnoticed, not that the form is the right one. A difference fails with a diff of
