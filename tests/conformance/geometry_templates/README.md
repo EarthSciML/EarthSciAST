@@ -19,7 +19,12 @@ right areas.
 | `spherical_fan` | `fixtures/spherical_fan.esm` | A meridian fan on the unit sphere: four 15° triangles tiling two 30° triangles along shared great-circle arcs, every ring padded to four slots, the unit-vector stacks built by a `faq` over `lonlat_to_unit`. Nested pairs give `π/12` sr by Girard's theorem (CONFORMANCE_SPEC §5.8.2 band), touching pairs exactly `0`, and each target's row sum `π/6`. |
 | `nested_overlap_regrid` | `fixtures/nested_overlap_regrid.esm` | The EarthSciDiscretizations conservative-overlap regrid (`regridding/conservative_overlap.esm`) as reseact's NEI emissions apply it: a definition whose body applies another definition (the narrow phase `A_ij` is the pairwise skeleton `pairs(area = area_ij(…))`, and `area_ij` reads the skeleton's loop symbols `i` and `j`), gated behind the overlap join and dense, then the gated row sum and apply; the rings live in a second component, and the gated skeleton takes its envelopes as parameters in a structural position. 3 × 3 unit cells onto 2 × 2 cells of side 1.5: every area exact, each target's covered area, and the regridded field integrated for one unit of time. Every definition is compiled as its own function, called from the one that applies it. |
 
-The goldens are the Julia interpreter's.
+The golden of `planar_overlap` is computed by the executable Lean model of the
+specification (its `reference_binding` is `lean`; `formal/README.md`, "Expected
+outputs Lean owns", says how to regenerate it). The other two are the Julia
+interpreter's: `spherical_fan` holds transcendental values, which each
+platform's math library rounds its own way, so Lean checks it within the golden
+band only; `nested_overlap_regrid` is outside the model.
 
 Rust and Python passed `nested_overlap_regrid` as authored. Julia failed it under
 both compilers, twice over: a structural instance a validation pass registered

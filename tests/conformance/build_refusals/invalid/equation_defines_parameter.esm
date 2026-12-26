@@ -1,0 +1,68 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "EquationDefinesParameter",
+    "description": "An equation's left-hand side names the parameter `k`, whose value is its default or a supplied one (esm-spec §6.3.1).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "models": {
+    "EquationDefinesParameter": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2
+        },
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": "k",
+          "rhs": 3
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "answers",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "x",
+              "time": 0,
+              "expected": 1
+            }
+          ],
+          "description": "Not an answer: x's default at t = 0, where the dropped equation does not show. The build refuses the document."
+        }
+      ]
+    }
+  }
+}

@@ -650,8 +650,9 @@ fn is_dense(b: &[Axis]) -> bool {
     b.iter().all(|axis| axis.step == 1)
 }
 
-/// Certify an exact strip partition by chaining intervals along its only
-/// varying axis. Invalid partitions go through the usual diagnostic sweep.
+/// Certify an exact strip partition by chaining ranges along its only varying
+/// axis, one chain per residue class of their common step. Invalid partitions go
+/// through the usual diagnostic sweep.
 fn strips_cover(boxes: &[(usize, &[Axis])], space: &[Axis]) -> bool {
     let [(_, first), _, ..] = boxes else {
         return false;
@@ -659,40 +660,42 @@ fn strips_cover(boxes: &[(usize, &[Axis])], space: &[Axis]) -> bool {
     let Some(axis) = first.iter().zip(space).position(|(a, b)| a != b) else {
         return false;
     };
+    let mut stride = None;
     let mut ends = HashMap::new();
     for &(_, b) in boxes {
         #[cfg(test)]
         tests::VISITS.with(|visits| visits.set(visits.get() + 1));
-        if !is_dense(b)
-            || b.iter()
-                .zip(space)
-                .enumerate()
-                .any(|(d, (a, s))| d != axis && a != s)
+        if b.iter()
+            .zip(space)
+            .enumerate()
+            .any(|(d, (a, s))| d != axis && a != s)
         {
             return false;
         }
-        let Axis { lo, hi, .. } = b[axis];
+        let Axis { lo, hi, step } = b[axis];
+        // A single index has no spacing and joins any chain.
+        if lo != hi && *stride.get_or_insert(step) != step {
+            return false;
+        }
         if ends.insert(lo, hi).is_some() {
             return false;
         }
     }
-    let Axis {
-        lo: mut next,
-        hi: last,
-        ..
-    } = space[axis];
-    for remaining in (0..boxes.len()).rev() {
-        #[cfg(test)]
-        tests::VISITS.with(|visits| visits.set(visits.get() + 1));
-        let Some(&end) = ends.get(&next) else {
-            return false;
-        };
-        if end == last {
-            return remaining == 0;
+    let stride = stride.unwrap_or(1);
+    let Axis { lo, hi: last, .. } = space[axis];
+    // A missing start fails at once, so a large step still costs O(boxes).
+    for class in lo..=last.min(lo.saturating_add(stride - 1)) {
+        let mut next = class;
+        while next <= last {
+            #[cfg(test)]
+            tests::VISITS.with(|visits| visits.set(visits.get() + 1));
+            let Some(end) = ends.remove(&next) else {
+                return false;
+            };
+            next = end.saturating_add(stride);
         }
-        next = end + 1;
     }
-    false
+    ends.is_empty()
 }
 
 fn volume(b: &[Axis]) -> u128 {
@@ -876,6 +879,25 @@ mod tests {
             assert!(
                 visits <= 2 * strips.len(),
                 "{visits} visits at width {width}"
+            );
+
+            // `[i, i + width]` with step `width`: every range crosses the others.
+            let interleaved: Vec<_> = (1..=width)
+                .rev()
+                .map(|i| {
+                    Region::Box(vec![Axis {
+                        lo: i,
+                        hi: i + width,
+                        step: width,
+                    }])
+                })
+                .collect();
+            VISITS.with(|visits| visits.set(0));
+            assert_eq!(check_cover(&interleaved, Some(&[2 * width])), None);
+            let visits = VISITS.with(std::cell::Cell::get);
+            assert!(
+                visits <= 2 * interleaved.len(),
+                "{visits} visits at step {width}"
             );
         }
         let cells: Vec<_> = (1..size).map(|i| b(&[[i, i]])).collect();

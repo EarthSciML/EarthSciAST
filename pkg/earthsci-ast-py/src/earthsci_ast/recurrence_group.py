@@ -32,7 +32,7 @@ from dataclasses import replace
 from typing import Any
 
 from .esm_types import Expr, ExprNode
-from .expr_walk import iter_children, map_children
+from .expr_walk import iter_children, map_children, walk_once
 from .recurrence import MEMBER_SYM, RecurrenceError, cell_restricted_body, peers_read_at_cell
 
 #: Prefix of the stacked array's name. Never authored.
@@ -220,14 +220,7 @@ def stack_recurrence_groups(
     produced = set(rhs_of)
     deps: dict[str, set[str]] = {}
     for name, rhs in observed_eqs:
-        refs: set[str] = set()
-        stack: list[Any] = [rhs]
-        while stack:
-            n = stack.pop()
-            if isinstance(n, str):
-                refs.add(n)
-            elif isinstance(n, ExprNode):
-                stack.extend(iter_children(n))
+        refs = {n for n in walk_once(rhs) if isinstance(n, str)}
         deps[name] = (refs & produced) - {name}
     groups: list[list[str]] = []
     for comp in _sccs(deps):

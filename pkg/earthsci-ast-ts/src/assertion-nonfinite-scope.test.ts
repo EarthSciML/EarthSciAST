@@ -21,13 +21,14 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { describe, it, expect } from 'vitest'
+import { isSubsystemRef } from './classification.js'
 import { loadString } from './parse.js'
 import { fixturesDir } from './test-helpers.js'
 
 interface NonfiniteCase {
   assertion_idx: number
   variable: string
-  actual_class: '+inf' | '-inf' | 'nan' | 'finite'
+  actual: number | 'NaN' | 'Infinity' | '-Infinity'
   passed: boolean
 }
 
@@ -68,13 +69,16 @@ describe('conformance: assertion_nonfinite (scope)', () => {
       expect(Object.keys(file.models ?? {})).toContain(fx.model)
 
       // Non-vacuity, checkable without a simulator: at least one non-finite
-      // case that MUST FAIL and at least one finite case that MUST PASS. A
-      // manifest of nothing but failures would be satisfied by a binding that
-      // failed every assertion.
-      const mustFailNonFinite = fx.cases.filter((c) => c.actual_class !== 'finite' && !c.passed)
-      const mustPassFinite = fx.cases.filter((c) => c.actual_class === 'finite' && c.passed)
+      // case that MUST FAIL and at least one assertion that MUST PASS, which is
+      // one no case declares. A fixture of nothing but failures would be
+      // satisfied by a binding that failed every assertion.
+      const mustFailNonFinite = fx.cases.filter((c) => typeof c.actual === 'string' && !c.passed)
+      const model = file.models?.[fx.model]
+      if (!model || isSubsystemRef(model)) throw new Error(`Expected inline model ${fx.model}`)
+      const tests = model.tests ?? []
+      const assertions = tests.flatMap((t) => t.assertions)
       expect(mustFailNonFinite.length).toBeGreaterThan(0)
-      expect(mustPassFinite.length).toBeGreaterThan(0)
+      expect(assertions.length).toBeGreaterThan(fx.cases.length)
     }
   })
 })

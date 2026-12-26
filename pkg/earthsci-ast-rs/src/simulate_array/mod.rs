@@ -1034,7 +1034,7 @@ impl<'a> EvalEnv<'a> {
 }
 
 struct EvalCtx<'a> {
-    /// Index nodes in the current derivative loop, keyed by their stable
+    /// Index nodes in the current aggregation loop, keyed by their stable
     /// address in the borrowed rule. Filled only when a branch reads them.
     invariant_gathers: HashMap<usize, Option<Box<ArrayD<f64>>>>,
     state_arrays: &'a ArrMap,

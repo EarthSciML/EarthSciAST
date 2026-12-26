@@ -15,14 +15,14 @@ from ._show import show_equation, show_expr
 from .classification import (
     _derivative_targets,
     anonymous_extent_mismatch,
+    written_extents,
     indexed_observed_extent_mismatch,
     is_implicit_lhs,
     walk,
-    written_extents,
 )
 from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM, ErrorCode
 from .esm_types import Expr, ExprNode, is_aggregate_op
-from .expr_walk import iter_children, map_children
+from .expr_walk import map_children, walk_once
 from .expression import UnsupportedConstructError
 from .flatten import (
     FlattenedEquation,
@@ -46,8 +46,8 @@ from .numpy_interpreter import (
 from .recurrence import RecurrenceError
 from .recurrence_group import stack_recurrence_groups, stacked_element_types
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
-from .serialize import _serialize_expression
 from .shape_cover import place_in_frame
+from .serialize import _serialize_expression
 from .simulation_common import (
     coerce_inline_array,
     is_inline_array_value,
@@ -573,13 +573,10 @@ def _expr_referenced_names(expr: Expr) -> set[str]:
     a dependency edge hidden in a bound is never dropped.
     """
     refs: set[str] = set()
-    stack: list[Any] = [expr]
-    while stack:
-        e = stack.pop()
+    for e in walk_once(expr):
         if isinstance(e, str):
             refs.add(e)
         elif isinstance(e, ExprNode):
-            stack.extend(iter_children(e))
             # A value-equality `join` reads its key columns: an observed column
             # (a per-component bin column) must be materialized first.
             for clause in getattr(e, "join", None) or []:

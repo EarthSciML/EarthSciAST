@@ -72,7 +72,7 @@ from .elementwise_lift import lift_elementwise_applications
 from .error_handling import CALLBACK_UNREGISTERED, JOIN_KEY_KIND
 from .errors import MissingDataError
 from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
-from .expr_walk import iter_children
+from .expr_walk import iter_children, walk_once
 from .expression import DataSourceUnboundError, UnsupportedConstructError, free_variables
 from .flatten import (
     EquationCountMismatchError,
@@ -107,6 +107,7 @@ from .pushdown_rewrite import (
     desugar_pushdown,
 )
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
+from .sharing import sharing_expressions
 from .simplification import simplify_flattened
 from .simulation_array import (
     BuildInspection,
@@ -921,16 +922,21 @@ def _esm_problem_under(
             )
 
     # ---- resolve the input carrier to a flattened system -------------------
-    if pushdown_rewrite:
-        file = load_document(rewritten, metaparameters=closed_metaparameters, base_path=base_path)
-    elif isinstance(input, FlattenedSystem):
-        file = None
-    elif isinstance(input, EsmFile):
-        file = input
-    elif isinstance(input, dict):
-        file = load_document(input, metaparameters=closed_metaparameters, base_path=base_path)
-    else:
-        file = load_path(input, metaparameters=closed_metaparameters)
+    # A document loaded here is this build's own and nothing edits its trees, so
+    # its equal subexpressions are one object.
+    with sharing_expressions():
+        if pushdown_rewrite:
+            file = load_document(
+                rewritten, metaparameters=closed_metaparameters, base_path=base_path
+            )
+        elif isinstance(input, FlattenedSystem):
+            file = None
+        elif isinstance(input, EsmFile):
+            file = input
+        elif isinstance(input, dict):
+            file = load_document(input, metaparameters=closed_metaparameters, base_path=base_path)
+        else:
+            file = load_path(input, metaparameters=closed_metaparameters)
 
     if file is not None:
         _refuse_ic_in_reaction_system(file)
@@ -939,7 +945,12 @@ def _esm_problem_under(
 
     # The composed system's count (esm-spec §4.9.4 layer 2) runs below, after
     # the refusals that name a defect more precisely than a count can.
-    flat = input if isinstance(input, FlattenedSystem) else _flatten_composed(file, ".", None)
+    if isinstance(input, FlattenedSystem):
+        flat = input
+    else:
+        # The flattened trees are this build's own too, and keep the sharing.
+        with sharing_expressions():
+            flat = _flatten_composed(file, ".", None)
     # esm-spec §4.7.6.12: an ODE backend MUST reject a system with a surviving
     # spatial dimension. A spatial independent variable means an unlowered
     # spatial operator reached the build, so this surfaces the uniform
@@ -988,7 +999,8 @@ def _esm_problem_under(
     balance_error = None
     if file is not None and not _strip.STRIP_TAKEN.get():
         try:
-            _check_flat_balance(flat)
+            with sharing_expressions():
+                _check_flat_balance(flat)
         except EquationCountMismatchError as e:
             balance_error = e
 
@@ -2281,17 +2293,30 @@ def _assert_no_unlowered_operator(flat: FlattenedSystem) -> None:
     carry ``code = "unlowered_operator"``.
     """
     registry = getattr(flat, "template_registry", None)
+    passed: set[tuple[int, bool, bool]] = set()
     for eq in flat.equations:
         _walk_for_unlowered(
-            eq.lhs, structural_derivative_ok=True, registry=registry, index_sets=flat.index_sets
+            eq.lhs,
+            structural_derivative_ok=True,
+            registry=registry,
+            index_sets=flat.index_sets,
+            passed=passed,
         )
         _walk_for_unlowered(
-            eq.rhs, structural_derivative_ok=False, registry=registry, index_sets=flat.index_sets
+            eq.rhs,
+            structural_derivative_ok=False,
+            registry=registry,
+            index_sets=flat.index_sets,
+            passed=passed,
         )
         _refuse_array_valued_bool_and_or(eq.rhs)
     for _target, rhs in flat.field_ics:
         _walk_for_unlowered(
-            rhs, structural_derivative_ok=False, registry=registry, index_sets=flat.index_sets
+            rhs,
+            structural_derivative_ok=False,
+            registry=registry,
+            index_sets=flat.index_sets,
+            passed=passed,
         )
 
 
@@ -2301,24 +2326,22 @@ def _refuse_array_valued_bool_and_or(expr: Any) -> None:
     another — at build, under every compiler. A scalar one runs. A
     value-invention node (``distinct``, a ``key``) or an addressable producer
     (``id``) yields an index set, not an array, and is not this."""
-    if not isinstance(expr, ExprNode):
-        return
-    if (
-        expr.op == "faq"
-        and expr.semiring == "bool_and_or"
-        and not expr.distinct
-        and expr.key is None
-        and expr.id is None
-    ):
-        out = [o for o in (expr.output_idx or []) if isinstance(o, str)]
-        if out and any(k not in out for k in (expr.ranges or {})):
-            raise SimulationError(
-                "array-valued `bool_and_or` reduction: the numeric evaluators reject a "
-                "`bool_and_or` faq that has output indices and contracts one "
-                "(CONFORMANCE_SPEC §5.6.1); a scalar one, with no output index, runs"
-            )
-    for child in iter_children(expr):
-        _refuse_array_valued_bool_and_or(child)
+    for node in walk_once(expr):
+        if (
+            isinstance(node, ExprNode)
+            and node.op == "faq"
+            and node.semiring == "bool_and_or"
+            and not node.distinct
+            and node.key is None
+            and node.id is None
+        ):
+            out = [o for o in (node.output_idx or []) if isinstance(o, str)]
+            if out and any(k not in out for k in (node.ranges or {})):
+                raise SimulationError(
+                    "array-valued `bool_and_or` reduction: the numeric evaluators reject a "
+                    "`bool_and_or` faq that has output indices and contracts one "
+                    "(CONFORMANCE_SPEC §5.6.1); a scalar one, with no output index, runs"
+                )
 
 
 #: Evaluable-core ops no Python pathway evaluates, refused at the front door with
@@ -2336,6 +2359,7 @@ def _walk_for_unlowered(
     inside_faq: bool = False,
     registry: Any = None,
     index_sets: dict[str, Any] | None = None,
+    passed: set[tuple[int, bool, bool]] | None = None,
 ) -> None:
     """Raise on the first non-evaluable-core node in ``expr`` (pre-order).
 
@@ -2344,10 +2368,17 @@ def _walk_for_unlowered(
     nested under an LHS ``faq`` is still structural. ``registry`` (the
     flattened system's merged definition registry) names, for an unresolved
     call of a defined operator, each definition of it in scope and why it was
-    not eligible (esm-spec §9.6.6).
+    not eligible (esm-spec §9.6.6). ``passed`` holds each node already accepted,
+    with the position it was accepted in, and is shared by the calls of one gate.
     """
     if not isinstance(expr, ExprNode):
         return
+    if passed is None:
+        passed = set()
+    position = (id(expr), structural_derivative_ok, inside_faq)
+    if position in passed:
+        return
+    passed.add(position)
     op = expr.op
     if op == "D":
         if not structural_derivative_ok or op_registry.is_rewrite_target_derivative(
@@ -2378,6 +2409,7 @@ def _walk_for_unlowered(
             inside_faq=inside_faq or op == "faq",
             registry=registry,
             index_sets=index_sets,
+            passed=passed,
         )
 
 
@@ -2471,7 +2503,8 @@ def solve(
         installed package that provides one, such as ``"earthsci_integrator"``.
         Only a Problem built with ``compiler="jax"`` can be handed over; any other,
         or a package that is not installed, is ``compiler_unavailable``. Callbacks
-        run only with SciPy, so naming both is an error.
+        run only with SciPy, so naming both is an error. Segmented runs with
+        loaders or discrete providers also require SciPy.
 
     Returns
     -------
@@ -2518,6 +2551,8 @@ def solve(
     with use_policy(policy_for(prob)), phase_scope("solve"):
         if backend is not None:
             run = resolve_backend(backend, prob.compiler)
+            if prob.engine in ("loaders", "discrete_providers"):
+                raise ValueError("solve: segmented problems cannot run with a backend")
             if cb is not None:
                 raise ValueError(
                     "solve: callbacks do not run with a backend; give one or the other"

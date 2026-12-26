@@ -44,6 +44,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import struct
@@ -435,6 +436,17 @@ def canonical_serialize(obj: Any) -> str:
     geometry runners first normalize their tuple *rows* to lists in a thin local
     wrapper; cadence serializes an arbitrary folded value straight through."""
     return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+
+def set_json_value(text: str, key: str, value: Any, start: int = 0) -> str:
+    """``text`` (a JSON file) with the value of the first ``key`` at or after
+    ``start`` replaced, and nothing else touched. The writers of expected values
+    use it so that a regenerated file differs only where a value does."""
+    match = re.compile(re.escape(json.dumps(key)) + r"\s*:\s*").search(text, start)
+    if match is None:
+        raise ManifestError(f"no {key!r} after offset {start}")
+    _, end = json.JSONDecoder().raw_decode(text, match.end())
+    return text[: match.end()] + json.dumps(value, ensure_ascii=False) + text[end:]
 
 
 # === Producer-suite driver ================================================

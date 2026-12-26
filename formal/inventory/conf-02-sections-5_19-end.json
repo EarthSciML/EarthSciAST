@@ -697,6 +697,22 @@
       "note": "Adapter rule for the build properties of the inline-test tiers."
     },
     {
+      "id": "conf.5.45.6.lowering-summary-is-deterministic",
+      "section": "5.45.6",
+      "quote": "A summary MUST be a function of the document and the compiler alone",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Adapter rule for the lowering snapshots of the inline-test tiers."
+    },
+    {
+      "id": "conf.5.45.7.adapter-spells-nonfinite-and-zero",
+      "section": "5.45.7",
+      "quote": "An adapter MUST report every\n`actual`, and every right-hand-side value of §5.45.6, in this spelling",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Adapter rule for the reports of the inline-test tiers."
+    },
+    {
       "id": "conf.5.47.1.env-var-refused",
       "section": "5.47.1",
       "quote": "`fixtures/env_var.esm` MUST be rejected at load with `solver_external_unresolved`, and the message MUST contain both `/solver/external` and the offending string exactly as authored.",

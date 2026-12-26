@@ -502,6 +502,6 @@ include("test_times.jl")
     child = TestTimes.FileTime(:threaded, "threaded_checks.jl", :private, 50, 1, 0, 1, (1, 0, 0, 0))
     @test split(TestTimes._row(child), '\t')[4:end] == ["50.0"; fill("N/A", 7)]
     summary = sprint(TestTimes._summary, [local_file, child], String[])
-    @test occursin("1.0 min: 50% compiling, 20% collecting garbage", summary)
+    @test occursin("1.0 min cumulative process time, 50% compiling, 20% collecting garbage", summary)
     @test occursin("50.0 | N/A | N/A | N/A | N/A |", summary)
 end

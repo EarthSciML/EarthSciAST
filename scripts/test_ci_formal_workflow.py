@@ -36,9 +36,9 @@ class FormalWorkflow(unittest.TestCase):
         for job, compile_step in (
             ("julia-tests", "Run Julia tests"),
             ("julia-checks", "Install Julia dependencies"),
-            ("standard-conformance-testing", "Install Julia dependencies"),
+            ("julia-checks", "Run the shared fixtures (Julia)"),
         ):
-            with self.subTest(job=job):
+            with self.subTest(job=job, step=compile_step):
                 job_steps = jobs[job]["steps"]
                 names = [step.get("name") for step in job_steps]
                 normalize = names.index(set_mtimes["name"])

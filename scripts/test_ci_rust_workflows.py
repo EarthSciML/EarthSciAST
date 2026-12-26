@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with Cargo, Git, jq, and PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -30,20 +30,22 @@ class RustWorkflows(unittest.TestCase):
         return matches[0]
 
     def test_compiler_cache_save_requires_successful_build(self):
+        save_tests = "Save Rust compiler cache"
         cases = (
-            ("conformance-testing", "rust-tests", "Run Rust tests"),
+            ("conformance-testing", "rust-tests", "Run Rust tests", save_tests),
             (
                 "conformance-testing",
-                "standard-conformance-testing",
+                "rust-tests",
                 "Build Rust conformance binaries",
+                "Save Rust adapter compiler cache",
             ),
-            ("xla-backends", "rust-xla", "Run Rust tests (lib + integration)"),
+            ("xla-backends", "rust-xla", "Run Rust tests (lib + integration)", save_tests),
         )
-        for workflow, job, build_name in cases:
-            with self.subTest(job=job):
+        for workflow, job, build_name, save_name in cases:
+            with self.subTest(job=job, save=save_name):
                 steps = job_steps(workflow, job)
                 build = self.step(steps, build_name)
-                save = self.step(steps, "Save Rust compiler cache")
+                save = self.step(steps, save_name)
                 self.assertLess(steps.index(build), steps.index(save))
                 self.assertIn("id", build)
                 self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
@@ -71,7 +73,7 @@ class RustWorkflows(unittest.TestCase):
         )
 
     def test_adapter_jobs_share_lockfile_keyed_cargo_downloads(self):
-        standard = job_steps("conformance-testing", "standard-conformance-testing")
+        standard = job_steps("conformance-testing", "rust-tests")
         formal = job_steps("formal", "lean")
         restores = []
         for steps, build_name in (
@@ -101,9 +103,9 @@ class RustWorkflows(unittest.TestCase):
         )
 
     def test_adapter_compiler_cache_refreshes_for_dev_opt0(self):
-        standard = job_steps("conformance-testing", "standard-conformance-testing")
+        standard = job_steps("conformance-testing", "rust-tests")
         formal = job_steps("formal", "lean")
-        inputs = self.step(standard, "Restore Rust compiler cache")["with"]
+        inputs = self.step(standard, "Restore Rust adapter compiler cache")["with"]
         self.assertEqual(inputs, self.step(formal, "Restore Rust compiler cache")["with"])
         self.assertEqual(inputs["profile"], "dev-opt0")
         for steps, build_name in (
@@ -115,8 +117,26 @@ class RustWorkflows(unittest.TestCase):
             self.assertIn("--features earthsci-ast/conformance-adapters", command)
             self.assertIn("--config 'profile.dev.package.earthsci-ast.opt-level=0'", command)
 
+        # Formal restores the key this leg saves.
+        restore = self.step(standard, "Restore Rust adapter compiler cache")
+        save = self.step(standard, "Save Rust adapter compiler cache")
+        self.assertEqual(save["with"]["key"], f"${{{{ steps.{restore['id']}.outputs.key }}}}")
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+
+        # One job restores the adapters' cache and then the tests' into the same
+        # directory: the first must be saved before the second replaces it, and
+        # the action must clear what the first left.
+        tests_restore = self.step(standard, "Restore Rust compiler cache")
+        self.assertNotEqual(tests_restore["with"]["scope"], inputs["scope"])
+        self.assertLess(standard.index(save), standard.index(tests_restore))
         action = WORKFLOWS.parent / "actions" / "rust-compiler-cache" / "action.yml"
         steps = yaml.safe_load(action.read_text())["runs"]["steps"]
+        clear = next(step for step in steps if "--stop-server" in step.get("run", ""))
+        cache = next(step for step in steps if step.get("id") == "cache")
+        self.assertLess(steps.index(clear), steps.index(cache))
+        self.assertIn('rm -rf "$RUNNER_TEMP/earthsci-sccache"', clear["run"])
+        self.assertEqual(cache["with"]["path"], "${{ runner.temp }}/earthsci-sccache")
+
         key_step = next(step for step in steps if step.get("id") == "key")
         restore = next(step for step in steps if step.get("id") == "cache")
         self.assertEqual(key_step["env"]["PROFILE"], "${{ inputs.profile }}")
@@ -286,25 +306,6 @@ class RustWorkflows(unittest.TestCase):
         self.assertIn("wasm", features.get("default", []))
         self.assertIn("earthsci-ast/wasm", features["wasm"])
 
-    def test_browser_dependency_check_refuses_mismatched_integrator(self):
-        check = ROOT / "scripts" / "check-browser-wasm-deps.sh"
-        subprocess.run([str(check)], check=True, capture_output=True, text=True)
-        result = subprocess.run(
-            [str(check), "--features", "integrator"], capture_output=True, text=True
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Browser planner and runner must both use", result.stderr)
-
-    def test_cli_release_omits_the_integrator_feature(self):
-        manifest = ROOT / "pkg/earthsci-ast-rs/cli/Cargo.toml"
-        metadata = subprocess.check_output(
-            ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]
-        )
-        cli = next(p for p in json.loads(metadata)["packages"] if p["name"] == "earthsci-ast-cli")
-        self.assertNotIn("integrator", cli["features"])
-        lint = yaml.safe_load((WORKFLOWS / "lint.yml").read_text())["jobs"]["lint"]
-        self.assertNotIn("--features integrator", lint["with"]["rust-clippy"])
-
     def test_wasm_function_size_limit(self):
         # Import f, then define kernel (function index 1) with 50,000 i32 locals.
         header = (
@@ -333,6 +334,21 @@ class RustWorkflows(unittest.TestCase):
                     self.assertIn("bytes: kernel", result.stdout)
                     if status:
                         self.assertIn("kernel has 50000 locals", result.stderr)
+
+    def test_cli_integrator_is_required_off_msrv(self):
+        workflow = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())
+        job = workflow["jobs"]["rust-tests"]
+        setup = next(step for step in job["steps"] if "FEATURES_ALL=" in step.get("run", ""))
+        self.assertEqual(setup["if"], "matrix.rust != '1.89.0'")
+        self.assertNotIn("integrator", job["env"]["FEATURES"])
+        with tempfile.NamedTemporaryFile() as env_file:
+            subprocess.run(
+                ["bash", "-ec", setup["run"]],
+                env={**os.environ, **job["env"], "GITHUB_ENV": env_file.name},
+                check=True,
+            )
+            features = env_file.read().decode().strip().removeprefix("FEATURES_ALL=")
+            self.assertIn("earthsci-ast-cli/integrator", features.split(","))
 
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")

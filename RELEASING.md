@@ -137,6 +137,20 @@ Both the Rust and Julia bindings depend on **EarthSciIO**:
 EarthSciAST.jl is still a **new** package to General, so its first registration
 sits in a **3-day AutoMerge waiting period**.
 
+## Coordinating Rust minor releases with EarthSciIntegrator
+
+The CLI and browser must link the same `earthsci-ast` as EarthSciIntegrator
+and its planner. If their published requirements exclude the next minor,
+follow the 0.23.0 / 0.23.1 sequence:
+
+1. Ship the minor without the CLI integrator feature and remove `integrator`
+   from the browser defaults. Update the Rust test and Clippy feature lists,
+   browser export checks, docs and release notes together to match what ships.
+2. Once the minor is on crates.io, publish compatible EarthSciIntegrator and
+   planner crates. Restore both entry points and their checks in a patch
+   release, updating both manifests and lockfiles. Run
+   `scripts/check-browser-wasm-deps.sh` to verify browser resolution.
+
 ## Cutting a release
 
 1. Bump the version in all **twelve** places **in one reviewed commit**:

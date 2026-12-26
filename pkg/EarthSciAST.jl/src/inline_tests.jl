@@ -879,15 +879,20 @@ end
 # time, as `(values, cells)` in row-major cell order, or `nothing` when it is
 # not an observed of that component. A compiler that built its own program
 # (`:mtk`) answers out of its compiled system's observed
-# equations, as `observed_field` does; otherwise `_observed_field` reads it.
+# equations, as `observed_field` does; otherwise `_observed_field` reads it, and
+# the read is reported as one of `observed_field`'s is.
 function _assertion_observed(
         prob, insp, file, owner, loc, ctx, state, t, var_map;
         current_forcing::Bool = false
     )
     backend = prob === nothing ? nothing : _compiler_backend(prob.f!)
-    backend === nothing && return _observed_field(
-        insp, file, owner, loc; ctx, u = state, t, var_map, data_problem = prob, current_forcing
-    )
+    if backend === nothing
+        return _observed_field(
+            insp, file, owner, loc;
+            ctx, u = state, t, var_map, data_problem = prob, current_forcing,
+            output_name = prob === nothing ? nothing : "$owner.$loc"
+        )
+    end
     # Any variable the compiled system does not integrate is one of its
     # observeds (its compilation may eliminate a state the document declares).
     model = _component_at(file, owner)

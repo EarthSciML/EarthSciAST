@@ -78,7 +78,11 @@ fn ic_system_cases() {
     let cases = m["cases"].as_array().unwrap();
     assert!(cases.len() >= 20, "the manifest must not go vacuous");
     let mut failures: Vec<String> = Vec::new();
-    for c in cases {
+    let partial: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../tests/conformance/ic_system/partial_cases.json"
+    ))
+    .unwrap();
+    for c in cases.iter().chain(&partial) {
         let id = c["id"].as_str().unwrap();
         if let Some(code) = c["error_code"].as_str() {
             match build(c).and_then(|p| initial_state(&p).map(|_| ())) {

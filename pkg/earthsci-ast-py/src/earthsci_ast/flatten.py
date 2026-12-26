@@ -11,9 +11,10 @@ This module is the Python equivalent of EarthSciAST.jl/src/flatten.jl.
 
 from __future__ import annotations
 
+import itertools
 import warnings
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import chain
@@ -50,6 +51,7 @@ from .error_handling import (
 )
 from .errors import EarthSciAstError
 from .esm_types import (
+    AppliedName,
     ARRAY_OPS,
     AffectEquation,
     CallbackCoupling,
@@ -71,9 +73,9 @@ from .esm_types import (
     ReactionSystem,
     VariableMapCoupling,
     is_aggregate_op,
+    is_named_transform,
 )
 from .expr_walk import (
-    any_child,
     fresh_loops,
     index_arg_loop,
     iter_children,
@@ -81,6 +83,7 @@ from .expr_walk import (
     lift_loops,
     map_children,
     walk,
+    walk_once,
 )
 
 # ``_expand_range`` moved to the dependency-free leaf :mod:`.index_ranges` (so
@@ -93,6 +96,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .json_walk import pointer_token
 from .reactions import derive_odes
+from .sharing import sharing_is_on
 from .region_cover import Box, lhs_region, same_cells, with_own_loops
 from .structural_checks import (
     declared_scoped_members,
@@ -1323,9 +1327,9 @@ def _stencil_loops(expr: Expr, locals_: set[str]) -> frozenset[str]:
     it is never one of these."""
     return frozenset(
         leaf
-        for node in walk(expr)
+        for node in walk_once(expr)
         if isinstance(node, ExprNode) and node.op == "makearray" and not node.output_idx
-        for gather in walk(node)
+        for gather in walk_once(node)
         if isinstance(gather, ExprNode) and gather.op == "index"
         for subscript in gather.args[1:]
         for leaf in walk(subscript)
@@ -1341,6 +1345,7 @@ def _namespace_expr(
     locals_: set[str] | None = None,
     bound: frozenset[str] = frozenset(),
     renames: dict[str, str] | None = None,
+    memo: dict[tuple[int, frozenset[str]], Expr] | None = None,
 ) -> Expr:
     """Recursively prefix every variable reference in ``expr`` with ``prefix.``.
 
@@ -1362,13 +1367,17 @@ def _namespace_expr(
 
     Event namespacing supplies ``renames`` for the free references, including
     names displaced by coupling. Unmapped names are kept as written.
+
+    With ``memo``, a node object that occurs again under the same bound names
+    becomes the same object. Every call given one ``memo`` must be over trees
+    that stay alive meanwhile, with the other arguments the same.
     """
     if locals_ is not None:
         # The lift's loop goes around the whole expression, so a stencil's loop
         # symbol is one outside the stencil too.
         bound = bound | _stencil_loops(expr, locals_)
     return _namespace_bound(
-        expr, prefix, leave_alone or set(), subsystem_keys, locals_, bound, renames
+        expr, prefix, leave_alone or set(), subsystem_keys, locals_, bound, renames, memo
     )
 
 
@@ -1380,6 +1389,7 @@ def _namespace_bound(
     locals_: set[str] | None,
     bound: frozenset[str],
     renames: dict[str, str] | None,
+    memo: dict[tuple[int, frozenset[str]], Expr] | None,
 ) -> Expr:
     """:func:`_namespace_expr` below a node, where ``bound`` is complete."""
     if expr is None or _is_number(expr):
@@ -1388,14 +1398,20 @@ def _namespace_bound(
         if expr in leave_alone or expr in bound:
             return expr
         if renames is not None:
-            return renames.get(expr, expr)
-        if "." in expr:
+            renamed = renames.get(expr, expr)
+        elif "." in expr:
             head = expr.split(".", 1)[0]
-            if head not in leave_alone and subsystem_keys and head in subsystem_keys:
-                return f"{prefix}.{expr}"  # subsystem-local reference -> qualify
-            return expr  # already fully namespaced -> leave alone
-        return f"{prefix}.{expr}"
+            if head in leave_alone or not subsystem_keys or head not in subsystem_keys:
+                return expr  # already fully namespaced -> leave alone
+            renamed = f"{prefix}.{expr}"  # subsystem-local reference -> qualify
+        else:
+            renamed = f"{prefix}.{expr}"
+        return expr.carry_to(renamed) if isinstance(expr, AppliedName) else renamed
     if isinstance(expr, ExprNode):
+        if memo is not None:
+            done = memo.get((id(expr), bound))
+            if done is not None:
+                return done
         # A node's loop symbols — its ``output_idx`` entries, ``ranges`` keys
         # and an ``integral``'s ``var``, whatever its ``op`` (``faq``,
         # ``integral``, …) — are local to
@@ -1439,7 +1455,7 @@ def _namespace_bound(
         out = map_children(
             expr,
             lambda c: _namespace_bound(
-                c, prefix, leave_alone, subsystem_keys, locals_, child_bound, renames
+                c, prefix, leave_alone, subsystem_keys, locals_, child_bound, renames, memo
             ),
         )
         if locals_ and getattr(expr, "join", None):
@@ -1449,6 +1465,8 @@ def _namespace_bound(
             # node-local set is what lets every binding implement one rule.
             binders = set(expr.output_idx or ()) | set((expr.ranges or {}).keys())
             out = replace(out, join=_namespace_join(expr.join, binders, prefix, locals_))
+        if memo is not None:
+            memo[id(expr), bound] = out
         return out
     return expr
 
@@ -1478,11 +1496,7 @@ def _derivative_node(lhs: Expr) -> ExprNode | None:
 
 def _has_array_op(expr: Expr) -> bool:
     """Return True if ``expr`` contains any array op node."""
-    if isinstance(expr, ExprNode):
-        if expr.op in _ARRAY_OPS:
-            return True
-        return any_child(expr, _has_array_op)
-    return False
+    return any(isinstance(node, ExprNode) and node.op in _ARRAY_OPS for node in walk_once(expr))
 
 
 def _spatial_dims_in_expr(expr: Expr) -> list[str]:
@@ -1507,7 +1521,7 @@ def _spatial_dims_in_expr(expr: Expr) -> list[str]:
     # For a PDE the axis order is not cosmetic: it is the order a downstream
     # array layout follows.
     out: list[str] = []
-    for node in walk(expr):
+    for node in walk_once(expr):
         if not isinstance(node, ExprNode):
             continue
         if node.dim:
@@ -1583,7 +1597,7 @@ def _describe_coupling(entry: CouplingEntry) -> str:
         # other binding can reproduce and which changes whenever the dataclass
         # gains a field. Julia, TypeScript and Go all render the word
         # `expression` here; match them.
-        transform = entry.transform if isinstance(entry.transform, str) else "expression"
+        transform = entry.transform if is_named_transform(entry.transform) else "expression"
         rule = f"variable_map({entry.from_var} -> {entry.to_var}, transform={transform})"
         if entry.factor is not None:
             rule += f" [factor={entry.factor}]"
@@ -1675,7 +1689,7 @@ def _check_variable_map_units(esm_file: EsmFile, coupling_entries: list[Coupling
     for entry in coupling_entries:
         if not isinstance(entry, VariableMapCoupling):
             continue
-        if entry.transform != "identity":
+        if entry.transform != "identity" or not is_named_transform(entry.transform):
             continue
         src_units = _lookup_variable_units(esm_file, entry.from_var or "")
         tgt_units = _lookup_variable_units(esm_file, entry.to_var or "")
@@ -1722,6 +1736,22 @@ class _ComponentSystem:
         self.equations.extend(other.equations)
         self.loader_fields.extend(other.loader_fields)
         self.guesses.update(other.guesses)
+
+    def in_declaration_order(
+        self, table: OrderedDict[str, FlattenedVariable]
+    ) -> OrderedDict[str, FlattenedVariable]:
+        """``table`` with the declared names first, in the order they are declared."""
+        ordered = OrderedDict((v, table[v]) for v in self.declaration_order if v in table)
+        for var, value in table.items():
+            ordered.setdefault(var, value)
+        return ordered
+
+    def make_state(self, name: str) -> None:
+        """File an observed as a state: a merge gave its definition a derivative."""
+        new = name not in self.state_vars
+        self.state_vars[name] = replace(self.observed.pop(name), type="state")
+        if new:
+            self.state_vars = self.in_declaration_order(self.state_vars)
 
 
 def _namespace_variable_update(
@@ -1827,14 +1857,20 @@ def _namespace_equations(
     declared = locals_ or set()
     ordinary = leave_alone | (coordinates - declared)
     initialization = ordinary | (_CONVENTIONAL_COORDINATES - declared)
-    for eq in equations:
-        namespace = partial(
+
+    def scope(names: set[str]) -> Callable[..., Expr]:
+        return partial(
             _namespace_expr,
             prefix=prefix,
-            leave_alone=initialization if is_initial_condition(eq) else ordinary,
+            leave_alone=names,
             subsystem_keys=subsystem_keys,
             locals_=locals_,
+            memo={} if sharing_is_on() else None,
         )
+
+    in_ordinary, in_initialization = scope(ordinary), scope(initialization)
+    for eq in equations:
+        namespace = in_initialization if is_initial_condition(eq) else in_ordinary
         lhs = _namespace_lhs(eq.lhs, eq.rhs, namespace)
         # Written out in its loops (esm-libraries-spec §4.7.5 step 2), so that a
         # later step may move it to another equation.
@@ -1895,7 +1931,9 @@ def _data_source_fields(
     return fields
 
 
-def _frame_symbol_occurs_free(expr: Expr, syms: set[str]) -> bool:
+def _frame_symbol_occurs_free(
+    expr: Expr, syms: Set[str], without: set[tuple[int, frozenset[str]]] | None = None
+) -> bool:
     """Does any of ``syms`` occur as a bare reference not rebound by an aggregate?
 
     The discriminator for :func:`normalize_indexed_definitions`: a right-hand
@@ -1904,18 +1942,26 @@ def _frame_symbol_occurs_free(expr: Expr, syms: set[str]) -> bool:
     expression, or an aggregate that binds those symbols itself) is already the
     whole array. Mirrors Julia's use of ``free_variables``, which subtracts
     aggregate binders — :func:`earthsci_ast.expression.free_variables` does not,
-    so the binder-aware walk lives here.
+    so the binder-aware walk lives here. ``without`` holds the nodes found to
+    have none of some symbols free, with those symbols.
     """
     if isinstance(expr, str):
         return expr in syms
     if not isinstance(expr, ExprNode):
         return False
-    inner = syms
+    without = set() if without is None else without
+    key = (id(expr), frozenset(syms))
+    if key in without:
+        return False
+    inner = key[1]
     if is_aggregate_op(expr.op):
-        inner = syms - (set(expr.output_idx or []) | set(expr.ranges or {}))
-        if not inner:
-            return False
-    return any(_frame_symbol_occurs_free(child, inner) for child in iter_children(expr))
+        inner = inner.difference(expr.output_idx or (), expr.ranges or ())
+    if inner and any(
+        _frame_symbol_occurs_free(child, inner, without) for child in iter_children(expr)
+    ):
+        return True
+    without.add(key)
+    return False
 
 
 def _indexed_definition_frame(
@@ -2499,7 +2545,7 @@ def _retarget_pending_entry(entry: CouplingEntry, renames: dict[str, str]) -> Co
         return replace(entry, connector=Connector(equations=eqs))
     if isinstance(entry, VariableMapCoupling):
         transform = entry.transform
-        if not isinstance(transform, str) and transform is not None:
+        if transform is not None and not is_named_transform(transform):
             transform = rename_names(transform, renames)
         return replace(
             entry,
@@ -2987,10 +3033,9 @@ def _reattribute_merged_equations(
             dep = _lhs_dependent_var(eq.lhs)
             if dep is not None:
                 owner = dep.split(".", 1)[0]
-                # Translation can turn the surviving definition into an ODE.
                 component = components.get(owner)
                 if component and dep in component.observed and _derivative_node(eq.lhs):
-                    component.state_vars[dep] = replace(component.observed.pop(dep), type="state")
+                    component.make_state(dep)
         if owner is None or owner == a_name or owner not in components:
             kept.append(eq)
         else:
@@ -3260,11 +3305,7 @@ def _apply_couple(
 
 def _contains_join(expr: Expr) -> bool:
     """True iff any node in ``expr`` carries a non-empty ``join``."""
-    if not isinstance(expr, ExprNode):
-        return False
-    if getattr(expr, "join", None):
-        return True
-    return any_child(expr, _contains_join)
+    return any(isinstance(node, ExprNode) and bool(node.join) for node in walk_once(expr))
 
 
 def _rename_join_names(expr: Expr, renames: dict[str, str]) -> Expr:
@@ -3346,7 +3387,7 @@ def _apply_variable_map(
     """
     if not entry.from_var or not entry.to_var:
         return
-    if isinstance(entry.transform, ExprNode):
+    if isinstance(entry.transform, (ExprNode, AppliedName)):
         _apply_variable_map_expression(components, entry, index, independent_variable)
         return
     factor = entry.factor if entry.factor is not None else 1.0
@@ -3518,11 +3559,7 @@ def _expr_references_var(expr: Expr, name: str) -> bool:
     specs) are NOT variable references and are excluded, as are scalar
     metadata fields (``wrt``, ``dim``, ``fn``, …).
     """
-    if isinstance(expr, str):
-        return expr == name
-    if isinstance(expr, ExprNode):
-        return any_child(expr, lambda c: _expr_references_var(c, name))
-    return False
+    return any(isinstance(node, str) and node == name for node in walk_once(expr))
 
 
 def _require_scoped_names(expr: Expr, pointer: str, what: str, independent_variable: str) -> None:
@@ -3797,12 +3834,7 @@ def _apply_couplings(
     # Restore declaration order once per component after all replacements.
     for name in promoted_components:
         comp = components[name]
-        ordered = OrderedDict(
-            (var, comp.observed[var]) for var in comp.declaration_order if var in comp.observed
-        )
-        for var, value in comp.observed.items():
-            ordered.setdefault(var, value)
-        comp.observed = ordered
+        comp.observed = comp.in_declaration_order(comp.observed)
 
     shapeless = _data_fed_without_shape(esm_file)
     replaced: dict[str, tuple[str, Expr]] = {}
@@ -4974,11 +5006,10 @@ def _deriv(
 
 def _has_time_derivative(expr: Expr) -> bool:
     """Does ``expr`` carry a structural ``D`` anywhere?"""
-    if not isinstance(expr, ExprNode):
-        return False
-    if _is_structural_time_derivative(expr):
-        return True
-    return any_child(expr, _has_time_derivative)
+    return any(
+        isinstance(node, ExprNode) and _is_structural_time_derivative(node)
+        for node in walk_once(expr)
+    )
 
 
 def _resolve_rhs_time_derivatives(flat: FlattenedSystem) -> None:
@@ -5117,8 +5148,11 @@ def _expand_operator_compose_placeholders(
 
 
 def _collect_makearrays(expr: Expr, acc: list[ExprNode]) -> list[ExprNode]:
-    """Collect every ``makearray`` node reachable from ``expr`` (pre-order)."""
-    acc.extend(node for node in walk(expr) if isinstance(node, ExprNode) and node.op == "makearray")
+    """Collect every ``makearray`` node reachable from ``expr`` (pre-order), a
+    node object that occurs again once."""
+    acc.extend(
+        node for node in walk_once(expr) if isinstance(node, ExprNode) and node.op == "makearray"
+    )
     return acc
 
 
@@ -5152,7 +5186,7 @@ def _lift_axis_names(
     for d, loop in enumerate(loops):
         dim_of[loop] = None if loop in dim_of else d
     for ma in mas:
-        for e in walk(ma):
+        for e in walk_once(ma):
             if not (
                 isinstance(e, ExprNode)
                 and e.op == "index"
@@ -5289,7 +5323,7 @@ def _lift_rhs_to_cell(
         if expr.op in ("index", "faq"):
             return expr
         if expr.op in _LIFT_WHOLE_ARRAY_OPS:
-            name = next((n for n in walk(expr) if isinstance(n, str) and n in arrayvars), None)
+            name = next((n for n in walk_once(expr) if isinstance(n, str) and n in arrayvars), None)
             if name is not None:
                 raise DimensionPromotionError(
                     f"pointwise lift: {name!r} is an operand of {expr.op!r} in the "
@@ -5840,7 +5874,7 @@ def _repeats_bound_symbol(expr: Expr, bounds: dict[str, tuple[int, int]]) -> boo
     the one case where the interval hull over-covers the true extremum
     (``i - i`` is pointwise 0 but hulls to ``[lo-hi, hi-lo]``)."""
     seen: set[str] = set()
-    for node in walk(expr):
+    for node in walk(expr, all_occurrences=True):
         if isinstance(node, str) and node in bounds:
             if node in seen:
                 return True
@@ -5853,6 +5887,7 @@ def _collect_index_uses_interval(
     state_vars: set[str],
     out: dict[str, list[list[int]]],
     bounds: dict[str, tuple[int, int]],
+    seen: set[int] | None = None,
 ) -> bool:
     """Interval-mode twin of :func:`_collect_index_uses`.
 
@@ -5868,11 +5903,18 @@ def _collect_index_uses_interval(
     skipped) exactly as the enumerating walk would; ``False`` means some
     subscript repeats a bound symbol, where the hull over-covers — the caller
     must fall back to pointwise enumeration of its box. Tuples recorded
-    before a ``False`` are themselves exact, so no rollback is needed."""
+    before a ``False`` are themselves exact, so no rollback is needed.
+
+    ``seen`` holds the nodes already recorded under these ``bounds``: a second
+    occurrence would add the tuples they gave again."""
     if _is_number(expr) or isinstance(expr, str) or expr is None:
         return True
     if not isinstance(expr, ExprNode):
         return True
+    seen = set() if seen is None else seen
+    if id(expr) in seen:
+        return True
+    seen.add(id(expr))
     if expr.op == "index" and expr.args:
         head = expr.args[0]
         if isinstance(head, str) and head in state_vars:
@@ -5889,7 +5931,7 @@ def _collect_index_uses_interval(
             if ok and tup:
                 out.setdefault(head, []).append(tup)
         for child in iter_children(expr):
-            if not _collect_index_uses_interval(child, state_vars, out, bounds):
+            if not _collect_index_uses_interval(child, state_vars, out, bounds, seen):
                 return False
         return True
     if expr.op == "faq":
@@ -5899,7 +5941,7 @@ def _collect_index_uses_interval(
             if k not in idx_syms:
                 idx_syms.append(k)
         dense_ranges = all(isinstance(ranges.get(s), (list, tuple)) for s in idx_syms)
-        inner = bounds
+        inner, inner_seen = bounds, seen
         if idx_syms and all(s in ranges for s in idx_syms) and dense_ranges:
             value_lists = [_expand_range(ranges[s]) for s in idx_syms]
             if any(not vl for vl in value_lists):
@@ -5909,125 +5951,118 @@ def _collect_index_uses_interval(
             inner = dict(bounds)
             for s, vl in zip(idx_syms, value_lists):
                 inner[s] = (min(vl), max(vl))
+            inner_seen = set()
         for child in iter_children(expr):
-            if not _collect_index_uses_interval(child, state_vars, out, inner):
+            if not _collect_index_uses_interval(child, state_vars, out, inner, inner_seen):
                 return False
         return True
     for child in iter_children(expr):
-        if not _collect_index_uses_interval(child, state_vars, out, bounds):
+        if not _collect_index_uses_interval(child, state_vars, out, bounds, seen):
             return False
     return True
 
 
+def _index_sites(roots: Iterable[Expr], state_vars: set[str]) -> list[ExprNode]:
+    """What a walk of ``roots`` under one set of index bindings has to act on,
+    each node object once: every ``index`` read directly off one of
+    ``state_vars``, and every ``faq``, not entered, since it binds indices of its
+    own."""
+    sites: list[ExprNode] = []
+    seen: set[int] = set()
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, ExprNode) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if node.op == "faq":
+            sites.append(node)
+            continue
+        # A nested array op (reshape/transpose/... wrapping a state variable)
+        # contributes via its inner operand: the outer index does not constrain
+        # the state variable's shape directly.
+        if node.op == "index" and node.args:
+            head = node.args[0]
+            if isinstance(head, str) and head in state_vars:
+                sites.append(node)
+        stack.extend(iter_children(node))
+    return sites
+
+
 def _collect_index_uses(
-    expr: Expr,
+    sites: list[ExprNode],
     state_vars: set[str],
     out: dict[str, list[list[int]]],
-    bound_indices: dict[str, int] | None = None,
+    bound_indices: dict[str, int],
+    bodies: dict[int, list[ExprNode]],
 ) -> None:
-    """Walk ``expr`` collecting concrete index tuples used against state vars.
+    """Collect the concrete index tuples ``sites`` (:func:`_index_sites`) use
+    against state vars.
 
-    For every ``index(var, i0, i1, ...)`` sub-expression where ``var`` is a
-    known state variable (post-namespacing), append the resolved integer
-    index tuple to ``out[var]``. ``bound_indices`` carries the current
-    faq index-symbol bindings (one entry per iterated point in the
-    output box) so offset indices like ``u[i-1]`` resolve to concrete ints.
+    For every ``index(var, i0, i1, ...)`` site append the resolved integer index
+    tuple to ``out[var]``. ``bound_indices`` carries the current faq
+    index-symbol bindings (one entry per iterated point in the output box) so
+    offset indices like ``u[i-1]`` resolve to concrete ints. ``bodies`` keeps the
+    sites of each ``faq`` body, which are the same at every point.
     """
-    bound_indices = bound_indices or {}
-    if _is_number(expr) or isinstance(expr, str) or expr is None:
-        return
-    if isinstance(expr, ExprNode):
-        if expr.op == "index" and expr.args:
-            head = expr.args[0]
-            # Only resolve direct state variable references. Nested array ops
-            # (reshape/transpose/... wrapping a state variable) still contribute
-            # via their inner operand — but the outer index doesn't constrain
-            # the state variable's shape directly. Keep it simple.
-            if isinstance(head, str) and head in state_vars:
-                # We need to enumerate index tuples across the current
-                # bound_indices iteration context. Caller sets bound_indices
-                # per sample point, so this walker just reads the current
-                # values. If any index_expr is non-literal and no binding is
-                # available, we skip.
-                tup: list[int] = []
-                ok = True
-                for idx_expr in expr.args[1:]:
-                    v = _eval_index_expr(idx_expr, bound_indices)
-                    if v is None:
-                        ok = False
-                        break
-                    tup.append(v)
-                if ok and tup:
-                    out.setdefault(head, []).append(tup)
-            # Regardless, recurse into children (e.g. indices may themselves
-            # have sub-expressions — shouldn't contain further `index` ops for
-            # state vars in practice, but be safe).
-            for child in iter_children(expr):
-                _collect_index_uses(child, state_vars, out, bound_indices)
-            return
+    for expr in sites:
+        if expr.op == "index":
+            # Caller sets bound_indices per sample point. If any index_expr is
+            # non-literal and no binding is available, the site is skipped.
+            values = [_eval_index_expr(idx_expr, bound_indices) for idx_expr in expr.args[1:]]
+            tup = [v for v in values if v is not None]
+            if tup and len(tup) == len(values):
+                out.setdefault(str(expr.args[0]), []).append(tup)
+            continue
 
-        if expr.op == "faq":
-            # Iterate the output box (via `ranges` if provided, else via the
-            # output_idx symbols we cannot resolve). For each concrete point
-            # inherit bound_indices and walk the body.
-            ranges = expr.ranges or {}
-            idx_syms = [s for s in (expr.output_idx or []) if isinstance(s, str)]
-            # Also include any ranges-only symbols (reduction indices).
-            for k in ranges.keys():
-                if k not in idx_syms:
-                    idx_syms.append(k)
-            # Only enumerate concretely when every index has a dense [lo, hi]
-            # range. Index-set references ({"from": ...}, RFC §5.2) are resolved
-            # by the evaluator against the registry, not here; fall back to a
-            # plain child walk so this collector never chokes on them.
-            dense_ranges = all(isinstance(ranges.get(s), (list, tuple)) for s in idx_syms)
-            if idx_syms and all(s in ranges for s in idx_syms) and dense_ranges:
-                # Enumerate Cartesian product of index ranges.
-                value_lists = [_expand_range(ranges[s]) for s in idx_syms]
+        body = bodies.get(id(expr))
+        if body is None:
+            body = bodies[id(expr)] = _index_sites(iter_children(expr), state_vars)
 
-                # Interval fast path: one body walk over (min, max) hulls
-                # instead of O(box) pointwise walks — exact for the affine
-                # single-occurrence subscripts every shipped rule uses (see
-                # _collect_index_uses_interval). Falls through to the
-                # enumeration below only when a subscript repeats a bound
-                # symbol (hull over-covers) or `compiler="interpreter"` has
-                # every fast tier off, which is what makes the pointwise
-                # enumeration the oracle this path is checked against.
-                if not _compiler.every_tier_off():
-                    if any(not vl for vl in value_lists):
-                        return  # empty box — enumeration visits no points
-                    ibounds: dict[str, tuple[int, int]] = {
-                        k: (v, v) for k, v in bound_indices.items()
-                    }
-                    for s, vl in zip(idx_syms, value_lists):
-                        ibounds[s] = (min(vl), max(vl))
-                    if all(
-                        _collect_index_uses_interval(child, state_vars, out, ibounds)
-                        for child in iter_children(expr)
-                    ):
-                        return
+        # Iterate the output box (via `ranges` if provided, else via the
+        # output_idx symbols we cannot resolve). For each concrete point
+        # inherit bound_indices and visit the body.
+        ranges = expr.ranges or {}
+        idx_syms = [s for s in (expr.output_idx or []) if isinstance(s, str)]
+        # Also include any ranges-only symbols (reduction indices).
+        for k in ranges.keys():
+            if k not in idx_syms:
+                idx_syms.append(k)
+        # Only enumerate concretely when every index has a dense [lo, hi]
+        # range. Index-set references ({"from": ...}, RFC §5.2) are resolved
+        # by the evaluator against the registry, not here; fall back to a
+        # plain body visit so this collector never chokes on them.
+        if not (idx_syms and all(isinstance(ranges.get(s), (list, tuple)) for s in idx_syms)):
+            _collect_index_uses(body, state_vars, out, bound_indices, bodies)
+            continue
 
-                def rec(pos: int, current: dict[str, int]) -> None:
-                    if pos == len(idx_syms):
-                        for child in iter_children(expr):
-                            _collect_index_uses(child, state_vars, out, current)
-                        return
-                    sym = idx_syms[pos]
-                    for v in value_lists[pos]:
-                        current[sym] = v
-                        rec(pos + 1, current)
-                        del current[sym]
+        value_lists = [_expand_range(ranges[s]) for s in idx_syms]
 
-                rec(0, dict(bound_indices))
-            else:
-                # Fall back: just walk children without bound indices.
-                for child in iter_children(expr):
-                    _collect_index_uses(child, state_vars, out, bound_indices)
-            return
+        # Interval fast path: one body walk over (min, max) hulls
+        # instead of O(box) pointwise walks — exact for the affine
+        # single-occurrence subscripts every shipped rule uses (see
+        # _collect_index_uses_interval). Falls through to the
+        # enumeration below only when a subscript repeats a bound
+        # symbol (hull over-covers) or `compiler="interpreter"` has
+        # every fast tier off, which is what makes the pointwise
+        # enumeration the oracle this path is checked against.
+        if not _compiler.every_tier_off():
+            if any(not vl for vl in value_lists):
+                continue  # empty box — enumeration visits no points
+            ibounds: dict[str, tuple[int, int]] = {k: (v, v) for k, v in bound_indices.items()}
+            for s, vl in zip(idx_syms, value_lists):
+                ibounds[s] = (min(vl), max(vl))
+            recorded: set[int] = set()
+            if all(
+                _collect_index_uses_interval(child, state_vars, out, ibounds, recorded)
+                for child in iter_children(expr)
+            ):
+                continue
 
-        # Default recursion: walk all children.
-        for child in iter_children(expr):
-            _collect_index_uses(child, state_vars, out, bound_indices)
+        if body:
+            for point in itertools.product(*value_lists):
+                current = {**bound_indices, **dict(zip(idx_syms, point))}
+                _collect_index_uses(body, state_vars, out, current, bodies)
 
 
 def infer_variable_shapes(flat: FlattenedSystem) -> dict[str, tuple[int, ...]]:
@@ -6061,9 +6096,8 @@ def infer_variable_shapes(flat: FlattenedSystem) -> dict[str, tuple[int, ...]]:
 
     state_names: set[str] = set(flat.state_variables.keys())
     uses: dict[str, list[list[int]]] = {}
-    for eq in flat.equations:
-        _collect_index_uses(eq.lhs, state_names, uses)
-        _collect_index_uses(eq.rhs, state_names, uses)
+    sides = (side for eq in flat.equations for side in (eq.lhs, eq.rhs))
+    _collect_index_uses(_index_sites(sides, state_names), state_names, uses, {}, {})
 
     shapes: dict[str, tuple[int, ...]] = {}
     for name in state_names:

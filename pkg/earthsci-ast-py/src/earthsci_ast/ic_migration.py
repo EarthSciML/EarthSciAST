@@ -61,7 +61,10 @@ def _is_node(x: Any) -> bool:
 
 def _local_of_type(model: dict, kind: str) -> set[str]:
     out: set[str] = set()
-    for name, var in (model.get("variables") or {}).items():
+    variables = model.get("variables")
+    if not isinstance(variables, dict):
+        return out  # the schema refuses it
+    for name, var in variables.items():
         if isinstance(var, dict) and var.get("type") == kind:
             out.add(name)
     return out

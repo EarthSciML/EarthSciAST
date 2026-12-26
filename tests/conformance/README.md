@@ -30,11 +30,17 @@ tests/conformance/
 │   ├── README.md                   #   the contract: what moved here, and what did not
 │   ├── manifest.json               #   `"runner": "inline_tests"`; fixtures, tolerances, the two ledgers
 │   ├── fixtures/<id>.esm           #   the three documents authored here (four more are REFERENCED)
+│   ├── lowering/<binding>.json     #   the reviewed compiled form of every native build (every inline-test tier has these)
 │   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 ├── scalar_operator_semantics/      # what each scalar core operator COMPUTES (CONFORMANCE_SPEC §5.45.4)
 │   ├── README.md                   #   the contract, and the three named exclusions it found
 │   ├── manifest.json               #   `"runner": "inline_tests"`
 │   ├── fixtures/<id>.esm           #   one algebraic document, plus a fixture per contested operator
+│   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
+├── assertion_nonfinite/            # the verdict on a NaN or infinite actual (CONFORMANCE_SPEC §5.20, §5.45.7)
+│   ├── README.md                   #   the contract
+│   ├── manifest.json               #   `"runner": "inline_tests"`; `cases` declares the value and verdict of each failing assertion
+│   ├── fixtures/<id>.esm
 │   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 ├── faq_pointwise_filter/           # a `faq` filter with no contracted index (CONFORMANCE_SPEC §5.45.4)
 │   ├── README.md                   #   the contract, and the divergence it pins
@@ -79,6 +85,10 @@ tests/conformance/
 │   ├── fixtures/<id>.esm
 │   ├── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 │   └── pairs.json                  #   every fixture's clipped cell pairs + reference areas, for the per-binding leaf-agreement tests (scripts/gen-geometry-template-pairs.py)
+├── build_refusals/                # documents every simulating binding declines, by code (CONFORMANCE_SPEC §5.45.4)
+│   ├── README.md                   #   the contract, and the binding that misses each fault
+│   ├── manifest.json               #   `"runner": "inline_tests"`; every fixture carries `expected_fault`
+│   └── invalid/<id>.esm            #   one document per refusal; no golden
 ├── interp_templates/              # lib/interp.esm templates bit-for-bit against the interp.* scenarios (CONFORMANCE_SPEC §5.45.4)
 │   ├── README.md                   #   the contract
 │   ├── manifest.json               #   `"runner": "inline_tests"`; its three documents are REFERENCED from tests/closed_functions/interp/<fn>/template.esm
@@ -140,13 +150,20 @@ there is. Pick your shape deliberately:
 | **Cross-binding-agreeing** | All five bindings produce the same answer. | **A shared wrong answer.** Five bindings that all drop the same field agree perfectly. |
 | **Self-comparing** | One binding agrees with *itself* on a second pass (idempotence, fixed points). | **Anything lost on the first pass.** The second pass forgets exactly what the first forgot, so the equation holds over an already-damaged document. Weakest shape; never the only gate on a property. |
 
-Classification of every stage in `scripts/test-conformance.sh`:
+Classification of every stage in `scripts/test-conformance.sh`. The stages that
+name a binding are the ones `--binding-only <binding>` runs, followed by the
+comparison and property-corpus gates over that binding alone. The self-tests,
+the comparison, the report and the property-corpus gate are what `--compare-only
+<bindings>` runs over outputs that already exist. With `--jobs` above 1 the Julia
+inline-test producer is launched as one `inline-test <compiler> adapter (julia)`
+stage per compiler and graded once both have finished:
 
 | Stage | Shape |
 |---|---|
 | `binding:<lang>` (each binding's own test suite) | mixed — each suite decides; the per-binding round-trip *fidelity* tests are reference-comparing |
 | `cross-language comparison` (`compare_outputs`) | **reference-comparing** for declared outcomes and pinned error codes/paths; **cross-binding-agreeing** for `check_agreement` |
 | `conformance report` | neither — it renders, it does not assert |
+| `property-corpus producer (<binding>)` | neither — it saves what the binding's driver emitted, for the next stage to compare |
 | `property-corpus round-trip` | **reference-comparing** since the source fixture `F` became a participant (was cross-binding-agreeing only) |
 | `determinism self-test` | reference-comparing (embedded reference + static golden) |
 | `determinism producer (julia/rust/python)` | reference-comparing (byte-identity to the golden) |
@@ -167,8 +184,8 @@ Classification of every stage in `scripts/test-conformance.sh`:
 | `compiler-agreement self-test` | reference-comparing (the committed goldens must reproduce every anchor each fixture carries from the tier it came from; the negative controls assert the harness rejects a value outside its band, a missing element, a missing save time, and a refusal from a `required` binding) |
 | `compiler-agreement <compiler> producer (<binding>)` | reference-comparing — the golden is the Julia *`interpreter`*, which shares no code with the compiled or vectorized tiers being gated. For the `interpreter` compiler in Rust and Python the golden leg is additionally **cross-binding-agreeing**; the carried anchors are what keep a shared wrong answer visible. A compiler that cannot run a document is a **named exclusion** in the report, never a silent skip, and never a fallback (CONFORMANCE_SPEC §5.44.3) |
 | `inline-test self-test` | reference-comparing — every committed golden must reproduce the DOCUMENT's own `expected` at each assertion's resolved §6.6.4 band, so a golden minted from a broken build cannot sit there agreeing with itself; the negative controls assert the harness rejects a value off its band, a missing assertion, an assertion the binding itself failed, a `passed` on a value outside the document's band, an error, an unnamed refusal, a refusal whose code drifted, a per-fixture `compiler_unavailable` and a malformed golden, and that `--write-golden` refuses a failed or non-finite reference assertion |
-| `inline-test <compiler> producer (<binding>)` | **reference-comparing** twice over: each binding's `actual` against the document's authored `expected` (an oracle outside every binding), by the runner's own §6.6.3 predicate with the binding's `passed` required to agree, and its `actual` against the Julia-`interpreter` golden. For Rust and Python the golden leg is additionally **cross-binding-agreeing**; the authored expectation is what keeps a shared wrong answer visible. A refusal is a **named exclusion** in the report, never a silent skip (CONFORMANCE_SPEC §5.45.3) |
-| `inline-test` build properties (inside each producer stage) | `rhs_agreement` is **reference-comparing**: each required compiler's right-hand side at the initial state of every test's whole-model build, against the same binding's interpreter's. `whole_model_rhs` (the build evaluates) and `rhs_zero_allocation` (a warm call allocates nothing) are invariants and compare nothing. A failure is red unless the fixture's `property_exclusions` names the property, with a reason (CONFORMANCE_SPEC §5.45.6) |
+| `inline-test <compiler> producer (<binding>)` | **reference-comparing** twice over: each binding's `actual` against the document's authored `expected` (an oracle outside every binding), by the runner's own §6.6.3 predicate with the binding's `passed` required to agree, and its `actual` against the golden of the reference `interpreter` the manifest names (Julia or Lean). For Rust and Python the golden leg is additionally **cross-binding-agreeing**; the authored expectation is what keeps a shared wrong answer visible. A refusal is a **named exclusion** in the report, never a silent skip (CONFORMANCE_SPEC §5.45.3) |
+| `inline-test` build properties (inside each producer stage) | `rhs_agreement` is **reference-comparing**: each required compiler's right-hand side at the initial state of every test's whole-model build, against the same binding's interpreter's. `whole_model_rhs` (the build evaluates) and `rhs_zero_allocation` (a warm call allocates nothing) are invariants and compare nothing. `lowering_snapshot` is **self-comparing** by design: a `native` build's compiled form against the same binding's reviewed `lowering/<binding>.json`, so it shows that the form changed and not whether it is right. A failure is red unless the fixture's `property_exclusions` names the property, with a reason (CONFORMANCE_SPEC §5.45.6) |
 | `recurrence` (`recurrence/`, an inline-test tier driven by `scripts/run-inline-tests-conformance.py`) | **reference-comparing** — every assertion is a value pinned at zero tolerance, several against an INDEPENDENT oracle (`07`'s ascending fold in Python) rather than against another binding. Bit-identity is available here (CONFORMANCE_SPEC §5.19.1), so cross-binding agreement is a consequence of each binding matching the reference, not the test |
 | `removed_spellings` (`removed_spellings/manifest.json`, driven by each binding's own suite) | **reference-comparing** — `canonical.esm` must load and emit byte-identically to itself; every other case is a rejection with `removed_op` (CONFORMANCE_SPEC §7). |
 | `dimensionless_literal` (`dimensionless_literal/manifest.json`, driven by each binding's own suite) | **reference-comparing** — the authored fixture's warning pointers follow from its construction (one equation per pattern class, each with a known verdict), and the ten `tests/valid` pins match the 2026-10-27 impact study, which ran a separately patched checker. All five bindings compare against the same golden, so a binding cannot pass by agreeing with itself. |
@@ -394,8 +411,13 @@ beyond that is the contract leaking into the adapter: push it back here.
 default run. When its adapter is not configured, it is reported as a named,
 unrequired exclusion (`optional_exclusions` in the report, `adapter_status`
 `not_configured`) and never fails the run. When it is configured, it is gated
-exactly like a binding. No manifest may list it in `bindings_required`, and
-`--write-golden` still mints only from the reference binding.
+exactly like a binding. No manifest may list it in `bindings_required`.
+
+Where a manifest (or an inline-test fixture) names `reference_binding: "lean"`,
+the model is also the owner of the expected outputs: they are minted from it, and
+`scripts/formal-audit.py fixtures` fails in the formal workflow when one is not
+what it computes. `formal/README.md` ("Expected outputs Lean owns") lists those
+tiers and how to regenerate each.
 
 | Runner | How to configure `lean` |
 |---|---|

@@ -31,6 +31,11 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 MANIFEST_PATH = CONFORMANCE_DIR / "scalar_operator_semantics" / "manifest.json"
 
 
+def test_refusal_code_matches_complete_arity_tokens() -> None:
+    for code in ("operator_arity", "operator_arity_mismatch"):
+        assert inline_tests_adapter.refusal_code(f"[{code}] invalid arguments") == code
+
+
 @pytest.fixture(scope="module")
 def manifest() -> dict:
     return json.loads(MANIFEST_PATH.read_text())

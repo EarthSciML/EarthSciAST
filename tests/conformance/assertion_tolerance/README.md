@@ -50,14 +50,10 @@ JSON number or one of exactly three strings**: `"+inf"`, `"-inf"`, `"nan"`.
 Nothing else is ever a string, and an adapter that meets an unrecognised one
 MUST fail rather than skip the case.
 
-CONFORMANCE_SPEC §5.20 declines this encoding for the `assertion_nonfinite`
-category, on the ground that re-parsing strings would make the golden's format
-the thing under test. That reasoning is specific to a category whose subject is
-*what a runner computes*: there, the string would stand in for a value the
-document was supposed to produce, and a mis-parse would look like a simulation
-divergence. Here the numbers are **inputs**, the vocabulary is three closed
-tokens, and a mis-parse cannot be mistaken for anything — it fails loudly in the
-adapter, before the predicate is called.
+The inline-test tiers spell a non-finite RESULT `"NaN"`, `"Infinity"` and
+`"-Infinity"` (CONFORMANCE_SPEC §5.45.7). Here the numbers are **inputs** to the
+predicate, read by this category's own adapters, and a mis-parse fails loudly
+before the predicate is called.
 
 ### Non-vacuity
 

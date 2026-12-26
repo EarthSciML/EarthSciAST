@@ -1,0 +1,57 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "scalar_bool_and_or": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 14
+          },
+          "passes": {
+            "fuse": 4,
+            "kept_reach": 3,
+            "prune": 4
+          },
+          "rules": [
+            "observed scalar_bool_and_or.any_hot: continuous, taped",
+            "observed scalar_bool_and_or.never: continuous, taped",
+            "observed scalar_bool_and_or.spread: continuous, taped",
+            "state derivative D(scalar_bool_and_or.hot_count): continuous, taped",
+            "state derivative D(scalar_bool_and_or.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "scalar_bool_and_or_t0",
+          "scalar_bool_and_or_t1"
+        ]
+      }
+    ],
+    "static_bool_and_or": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 8
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 9,
+            "value_numbering": 4
+          },
+          "rules": [
+            "observed StaticBooleanReduction.all_zero: const, taped",
+            "observed StaticBooleanReduction.empty: const, taped",
+            "observed StaticBooleanReduction.has_negative: const, taped",
+            "state derivative D(StaticBooleanReduction.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "default_cutoff",
+          "all_terms_excluded"
+        ]
+      }
+    ]
+  }
+}
