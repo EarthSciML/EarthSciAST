@@ -1,12 +1,18 @@
-# The free names of definition bodies that a loop around a call captures
-# (esm-spec §9.6.3 constraint 5, "Captured names").
+# What the body of a called definition does with the call (esm-spec §9.6.3
+# constraint 5): the two uses that are refused.
 #
-# A name a body spells that is neither a parameter nor a loop symbol the body
-# binds is read in the component where the call stands. When that component
-# declares it, and a node around the call binds it as a loop symbol, the
-# expansion would read the loop index where the body names the variable. Such a
-# document is refused with `operator_free_name_captured`. A free name that is not
-# declared is the loop index of the caller, which a body may read.
+# "Captured names". A name a body spells that is neither a parameter nor a loop
+# symbol the body binds is read in the component where the call stands. When
+# that component declares it, and a node around the call binds it as a loop
+# symbol, the expansion would read the loop index where the body names the
+# variable. Such a document is refused with `operator_free_name_captured`. A
+# free name that is not declared is the loop index of the caller, which a body
+# may read.
+#
+# "Calls in scalar fields". A parameter fills a scalar field when the body spells
+# it there, or passes it on to a parameter that does. A call bound to it is
+# refused with `operator_field_bound_to_call`: the field takes a literal, and a
+# call is none, even one whose body is just a name.
 
 """
     _CalledReads
@@ -14,37 +20,51 @@
 What the calls in a tree read, each name with the definition whose body spells
 it. `free` holds the names that no loop of the tree binds; `captured` those that
 a loop does bind, under `(loop, name)`. The loop is `nothing` when it has that
-name, else the parameter of the enclosing definition that names it.
+name, else the parameter of the enclosing definition that names it. `fields`
+holds the parameters of the body the tree is that fill a scalar field.
 """
 struct _CalledReads
     free::OrderedDict{String, String}
     captured::OrderedDict{Tuple{Union{Nothing, String}, String}, String}
+    fields::Set{String}
 end
 _CalledReads() = _CalledReads(
-    OrderedDict{String, String}(), OrderedDict{Tuple{Union{Nothing, String}, String}, String}()
+    OrderedDict{String, String}(), OrderedDict{Tuple{Union{Nothing, String}, String}, String}(),
+    Set{String}()
 )
 
 """
-    _CapturedNames(named)
+    _CalledBodies(named, owner)
 
-Checks the calls that `named`, one component's registry, resolves
-([`_check_captured_names`](@ref)). What a definition's body reads is computed
+Checks the calls that `named`, the registry of the component `owner`, resolves
+([`_check_called_bodies`](@ref)). What a definition's body reads is computed
 once.
 """
-struct _CapturedNames
+struct _CalledBodies
     named::AbstractDict
+    owner::String
+    fields_only::Bool
     bodies::Dict{String, _CalledReads}
 end
-_CapturedNames(named::AbstractDict) = _CapturedNames(named, Dict{String, _CalledReads}())
+_CalledBodies(named::AbstractDict, owner; fields_only = false) =
+    _CalledBodies(named, String(owner), fields_only, Dict{String, _CalledReads}())
+
+# Refuse a call in the body of any definition, called or not, that is bound to a
+# parameter which fills a scalar field.
+function _check_definition_bodies(c::_CalledBodies)
+    fields = _CalledBodies(c.named, c.owner; fields_only = true)
+    return foreach(name -> _body_reads(fields, string(name)), keys(c.named))
+end
 
 """
-    _check_captured_names(c, tree, declared, scope)
+    _check_called_bodies(c, tree, declared, scope)
 
 Refuse `tree`, an expression or a field of a component that declares `declared`,
-when a loop captures a declared name.
+when a loop captures a declared name, or when a call is bound to a parameter
+which fills a scalar field.
 """
-function _check_captured_names(c::_CapturedNames, tree, declared, scope::String)
-    captured = _called_reads(c, tree, nothing).captured
+function _check_called_bodies(c::_CalledBodies, tree, declared, scope::String)
+    captured = _called_reads(c, tree, nothing, scope).captured
     names = [name for (loop, name) in keys(captured) if loop === nothing && name in declared]
     isempty(names) && return
     name = minimum(names)
@@ -59,12 +79,23 @@ function _check_captured_names(c::_CapturedNames, tree, declared, scope::String)
     )
 end
 
+_refuse_field_call(scope, call, param, callee) = throw(
+    ExpressionTemplateError(
+        ERROR_CODES.OPERATOR_FIELD_BOUND_TO_CALL,
+        "$scope: a call of '$(_raw_get(call, "name"))' is bound to the parameter '$param' of " *
+            "definition '$callee', which fills a scalar field, where only a literal may stand. " *
+            "Write the literal in place of the call (esm-spec §9.6.3 constraint 5)"
+    )
+)
+
 # What the body of the definition `name` reads.
-function _body_reads(c::_CapturedNames, name::String)
+function _body_reads(c::_CalledBodies, name::String)
     return get!(c.bodies, name) do
         decl = _TemplateDecl(c.named[name])
         view = _BodyView(Set{String}(decl.params), Dict{String, Any}(), Dict{String, String}())
-        reads = _called_reads(c, decl.body, view)
+        reads = _called_reads(c, decl.body, view, "$(c.owner).operators.$name")
+        _structural_walk!(reads.fields, decl.body, view.params, true; dense_bounds = false)
+        c.fields_only && return reads
         for n in _raw_free_leaves!(Set{String}(), decl.body, _NO_LOOPS)
             n in view.params || occursin('.', n) || (reads.free[n] = name)
         end
@@ -74,8 +105,8 @@ end
 
 # What the references in `tree` read through the definitions they name. `bv`
 # views `tree` as a body with its parameters, and is `nothing` for a component's
-# field.
-function _called_reads(c::_CapturedNames, tree, bv::Union{Nothing, _BodyView})
+# field. `scope` names the tree in a refusal.
+function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, scope::String)
     out = _CalledReads()
     is_param(s) = bv !== nothing && s in bv.params
     capture!(loop, name, definition) = get!(out.captured, (loop, name), definition)
@@ -84,6 +115,13 @@ function _called_reads(c::_CapturedNames, tree, bv::Union{Nothing, _BodyView})
         callee = string(_raw_get(n, "name"))
         haskey(c.named, callee) || return
         inner = _body_reads(c, callee)
+        bindings = _raw_get(n, "bindings")
+        _is_object(bindings) || (bindings = Dict{String, Any}())
+        for (param, given) in pairs(bindings)
+            string(param) in inner.fields || continue
+            _is_apply_node(given) && _refuse_field_call(scope, given, param, callee)
+            given isa AbstractString && is_param(given) && push!(out.fields, String(given))
+        end
         for (name, definition) in inner.free
             if name in bound && !is_param(name)
                 capture!(nothing, name, definition)
@@ -92,13 +130,12 @@ function _called_reads(c::_CapturedNames, tree, bv::Union{Nothing, _BodyView})
             end
             foreach(s -> is_param(s) && capture!(s, name, definition), bound)
         end
-        bindings = _raw_get(n, "bindings")
         for ((loop, name), definition) in inner.captured
             if loop === nothing
                 capture!(nothing, name, definition)
                 continue
             end
-            given = _is_object(bindings) ? _raw_get(bindings, loop) : nothing
+            given = _raw_get(bindings, loop)
             given isa AbstractString || continue
             if is_param(given)
                 capture!(String(given), name, definition)

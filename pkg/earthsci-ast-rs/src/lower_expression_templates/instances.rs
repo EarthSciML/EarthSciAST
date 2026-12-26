@@ -159,15 +159,22 @@ pub(super) fn is_operand_field(fields: &[(String, Sv)], field: &str) -> bool {
 /// argument. An operand position is an element of `args` or `values` (but not
 /// an `enum` op's `args`), the value of `expr`, `filter`, `key`, `lower` or
 /// `upper`, a value of a nested reference's `bindings`, or the body itself.
-/// Mirrors `_structural_walk!`.
-fn structural_walk(out: &mut HashSet<String>, x: &SNode, p: &HashSet<String>, operand: bool) {
+/// Without `dense_bounds`, the bounds of a dense `ranges` entry are operands
+/// too, which leaves the scalar fields. Mirrors `_structural_walk!`.
+pub(super) fn structural_walk(
+    out: &mut HashSet<String>,
+    x: &SNode,
+    p: &HashSet<String>,
+    operand: bool,
+    dense_bounds: bool,
+) {
     match x {
         SNode::Str(s) if !operand && p.contains(s) => {
             out.insert(s.clone());
         }
         SNode::Arr(items) => {
             for v in items {
-                structural_walk(out, v, p, operand);
+                structural_walk(out, v, p, operand, dense_bounds);
             }
         }
         SNode::Obj(fields) => {
@@ -181,10 +188,24 @@ fn structural_walk(out: &mut HashSet<String>, x: &SNode, p: &HashSet<String>, op
                     && let SNode::Obj(b) = &**v
                 {
                     for (_, bv) in b {
-                        structural_walk(out, bv, p, true);
+                        structural_walk(out, bv, p, true, dense_bounds);
+                    }
+                } else if k == "attrs"
+                    && let SNode::Obj(attrs) = &**v
+                {
+                    for (_, value) in attrs {
+                        structural_walk(out, value, p, false, dense_bounds);
+                    }
+                } else if k == "ranges"
+                    && !dense_bounds
+                    && let SNode::Obj(entries) = &**v
+                {
+                    for (_, entry) in entries {
+                        let dense = matches!(&**entry, SNode::Arr(_));
+                        structural_walk(out, entry, p, dense, dense_bounds);
                     }
                 } else {
-                    structural_walk(out, v, p, is_operand_field(fields, k));
+                    structural_walk(out, v, p, is_operand_field(fields, k), dense_bounds);
                 }
             }
         }
@@ -295,7 +316,7 @@ fn template_structural(
     let params: HashSet<String> = decl_params(decl).into_iter().collect();
     let body = decl_body(decl);
     let mut s = HashSet::new();
-    structural_walk(&mut s, &body, &params, true);
+    structural_walk(&mut s, &body, &params, true, true);
     st.structural.insert(name.to_string(), s.clone());
     let mut applies = Vec::new();
     collect_apply_nodes(&body, &mut applies, &mut PtrSet::default());

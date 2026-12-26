@@ -159,10 +159,15 @@ func TestOneOperatorType_LoadErrorsByCode(t *testing.T) {
 	}
 }
 
-// A loop may not capture a variable that the body of a called definition reads
-// (esm-spec §9.6.3 constraint 5, "Captured names").
-func TestOneOperatorType_CapturedNames(t *testing.T) {
-	const dir = "captured_free_name"
+// The calls refused for what the called body does with them (esm-spec §9.6.3
+// constraint 5, "Captured names" and "Calls in scalar fields").
+func TestOneOperatorType_CalledBodies(t *testing.T) {
+	for _, dir := range []string{"captured_free_name", "call_in_scalar_field"} {
+		t.Run(dir, func(t *testing.T) { checkCalledBodies(t, dir) })
+	}
+}
+
+func checkCalledBodies(t *testing.T, dir string) {
 	var want struct {
 		Code           string   `json:"code"`
 		LoadRefuses    []string `json:"load_refuses"`

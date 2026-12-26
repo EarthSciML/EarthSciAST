@@ -5,13 +5,20 @@ import (
 	"strings"
 )
 
-// The free names of definition bodies that a loop around a call captures
-// (esm-spec §9.6.3 constraint 5, "Captured names"). A name a body spells that is
-// neither a parameter nor a loop symbol the body binds is read in the component
-// where the call stands. When that component declares it, and a node around the
-// call binds it as a loop symbol, the expansion would read the loop index where
-// the body names the variable: operator_free_name_captured. A free name that is
-// not declared is the loop index of the caller, which a body may read.
+// What the body of a called definition does with the call (esm-spec §9.6.3
+// constraint 5): the two uses that are refused.
+//
+// "Captured names". A name a body spells that is neither a parameter nor a loop
+// symbol the body binds is read in the component where the call stands. When
+// that component declares it, and a node around the call binds it as a loop
+// symbol, the expansion would read the loop index where the body names the
+// variable: operator_free_name_captured. A free name that is not declared is
+// the loop index of the caller, which a body may read.
+//
+// "Calls in scalar fields". A parameter fills a scalar field when the body
+// spells it there, or passes it on to a parameter that does. A call bound to it
+// is refused with operator_field_bound_to_call: the field takes a literal, and a
+// call is none, even one whose body is just a name.
 
 // capture is a loop and the free name it captures. `param` is empty when the
 // loop has that name, else the parameter of the definition that names the loop.
@@ -19,28 +26,62 @@ type capture struct{ param, name string }
 
 // calledReads is what the calls in a tree read. `free` holds each name some body
 // spells that no loop of the tree binds, with the definition whose body it is;
-// `captured` holds each such name a loop of the tree does bind.
+// `captured` holds each such name a loop of the tree does bind; `fields` holds
+// the parameters of the body the tree is that fill a scalar field; `refused` is
+// the error of a call bound to such a parameter, in the tree or below it.
 type calledReads struct {
 	free     map[string]string
 	captured map[capture]string
+	fields   map[string]struct{}
+	refused  error
 }
 
-// capturedNames checks the calls that `definitions`, one component's registry,
-// resolve. What a definition's body reads is computed once.
-type capturedNames struct {
+// refuse records `err`, or keeps the error there that sorts before it, so that
+// a document is refused with the same message every time.
+func (r *calledReads) refuse(err error) {
+	if err != nil && (r.refused == nil || err.Error() < r.refused.Error()) {
+		r.refused = err
+	}
+}
+
+// calledBodies checks the calls that `definitions`, the registry of the
+// component `owner`, resolve. What a definition's body reads is computed once.
+type calledBodies struct {
 	definitions map[string]any
+	owner       string
+	fieldsOnly  bool
 	bodies      map[string]*calledReads
 }
 
-func newCapturedNames(definitions map[string]any) *capturedNames {
-	return &capturedNames{definitions: definitions, bodies: map[string]*calledReads{}}
+func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
+	return &calledBodies{definitions: definitions, owner: owner, bodies: map[string]*calledReads{}}
+}
+
+// checkDefinitions refuses a call in the body of any definition, called or not,
+// that is bound to a parameter which fills a scalar field.
+func (c *calledBodies) checkDefinitions() error {
+	fields := newCalledBodies(c.definitions, c.owner)
+	fields.fieldsOnly = true
+	for _, name := range sortedKeys(c.definitions) {
+		if decl, ok := c.definitions[name].(map[string]any); ok {
+			if err := fields.body(name, decl).refused; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // check refuses `tree`, an expression or a field of a component that declares
-// `declared`, when a loop captures a declared name.
-func (c *capturedNames) check(tree any, declared nameSet, scope string) error {
+// `declared`, when a loop captures a declared name, or when a call is bound to a
+// parameter which fills a scalar field.
+func (c *calledBodies) check(tree any, declared nameSet, scope string) error {
+	reads := c.scan(tree, nil, scope)
+	if reads.refused != nil {
+		return reads.refused
+	}
 	hits := map[string]string{}
-	for at, definition := range c.scan(tree, nil).captured {
+	for at, definition := range reads.captured {
 		if at.param == "" && declared[at.name] {
 			hits[at.name] = definition
 		}
@@ -56,7 +97,7 @@ func (c *capturedNames) check(tree any, declared nameSet, scope string) error {
 
 // checkComponent runs check over the fields of `comp` and of its subsystems,
 // each with the names declared beside it.
-func (c *capturedNames) checkComponent(comp map[string]any, scope string) error {
+func (c *calledBodies) checkComponent(comp map[string]any, scope string) error {
 	declared := declaredNames(comp)
 	for _, k := range sortedKeys(comp) {
 		subs, nested := comp[k].(map[string]any)
@@ -80,7 +121,7 @@ func (c *capturedNames) checkComponent(comp map[string]any, scope string) error 
 }
 
 // body is what the body of the definition `name` reads.
-func (c *capturedNames) body(name string, decl map[string]any) *calledReads {
+func (c *calledBodies) body(name string, decl map[string]any) *calledReads {
 	if r, ok := c.bodies[name]; ok {
 		return r
 	}
@@ -88,12 +129,15 @@ func (c *capturedNames) body(name string, decl map[string]any) *calledReads {
 	for _, p := range liftStrings(decl["params"]) {
 		params[p] = struct{}{}
 	}
-	r := c.scan(decl["body"], &bodyView{params: params})
-	leaves := map[string]bool{}
-	tplFreeLeaves(decl["body"], map[string]bool{}, leaves)
-	for n := range leaves {
-		if _, isParam := params[n]; !isParam && !strings.Contains(n, ".") {
-			r.free[n] = name
+	r := c.scan(decl["body"], &bodyView{params: params}, c.owner+".operators."+name)
+	structuralWalk(r.fields, decl["body"], params, true, false)
+	if !c.fieldsOnly {
+		leaves := map[string]bool{}
+		tplFreeLeaves(decl["body"], map[string]bool{}, leaves)
+		for n := range leaves {
+			if _, isParam := params[n]; !isParam && !strings.Contains(n, ".") {
+				r.free[n] = name
+			}
 		}
 	}
 	c.bodies[name] = r
@@ -102,9 +146,11 @@ func (c *capturedNames) body(name string, decl map[string]any) *calledReads {
 
 // scan is what the references in `tree` read through the definitions they name.
 // `bv` views `tree` as a body with its parameters, and is nil for a component's
-// field.
-func (c *capturedNames) scan(tree any, bv *bodyView) *calledReads {
-	out := &calledReads{free: map[string]string{}, captured: map[capture]string{}}
+// field. `scope` names the tree in a refusal.
+func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
+	out := &calledReads{
+		free: map[string]string{}, captured: map[capture]string{}, fields: map[string]struct{}{},
+	}
 	visitInLoops(tree, bv, func(n map[string]any, bound nameSet) {
 		name, _ := n["name"].(string)
 		decl, ok := c.definitions[name].(map[string]any)
@@ -112,6 +158,23 @@ func (c *capturedNames) scan(tree any, bv *bodyView) *calledReads {
 			return
 		}
 		inner := c.body(name, decl)
+		out.refuse(inner.refused)
+		bindings, _ := n["bindings"].(map[string]any)
+		for param := range inner.fields {
+			switch given := bindings[param].(type) {
+			case string:
+				if bv.isParam(given) {
+					out.fields[given] = struct{}{}
+				}
+			case map[string]any:
+				if isApplyMap(given) {
+					out.refuse(newETErr(codeOperatorFieldBoundToCall, fmt.Sprintf(
+						"%s: a call of '%v' is bound to the parameter '%s' of definition '%s', which "+
+							"fills a scalar field, where only a literal may stand. Write the literal in "+
+							"place of the call (esm-spec §9.6.3 constraint 5)", scope, given["name"], param, name)))
+				}
+			}
+		}
 		for free, definition := range inner.free {
 			if bound[free] && !bv.isParam(free) {
 				keepFirst(out.captured, capture{name: free}, definition)
@@ -124,7 +187,6 @@ func (c *capturedNames) scan(tree any, bv *bodyView) *calledReads {
 				}
 			}
 		}
-		bindings, _ := n["bindings"].(map[string]any)
 		for at, definition := range inner.captured {
 			if at.param != "" {
 				loop, _ := bindings[at.param].(string)

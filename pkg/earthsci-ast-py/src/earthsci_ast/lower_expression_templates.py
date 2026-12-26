@@ -1403,7 +1403,7 @@ def _rule_reference(rule: MatchRule, captured: dict, keep_leaf: bool = False) ->
     rule whose body is a single leaf writes the leaf (for one of its
     parameters, what that parameter bound): there is no body to share.
     ``keep_leaf`` writes the reference all the same, for the check of captured
-    names (:mod:`earthsci_ast.captured_names`)."""
+    names (:mod:`earthsci_ast.called_bodies`)."""
     body = rule.body
     if not (keep_leaf or _is_object(body) or _is_array(body)):
         if isinstance(body, str) and body in rule.params:
@@ -2088,7 +2088,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
 
     Pre-condition: the input has been schema-validated.
     """
-    from .captured_names import CapturedNames
+    from .called_bodies import CalledBodies
     from .parse import wire_old_spellings
     from .template_instances import apply_rule3
 
@@ -2199,12 +2199,13 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             _check_call_arity(entry["transform"], Lt, f"{L.scope} coupling transform")
         for r in sorted(instances, key=lambda r: r.name):
             _check_call_arity(r.body, r.at, f"{L.scope}.operators.{r.name}")
-        captures = CapturedNames(L.named)
+        bodies = CalledBodies(L.named, L.scope)
+        bodies.check_definitions()
         for owner, k, _at, fscope in scoped_fields(comp, L):
-            captures.check(owner[k], _declared_names(owner), fscope)
+            bodies.check(owner[k], _declared_names(owner), fscope)
         for entry in transforms:
             owner = _subsystem_at(comp, _transform_subsystem(entry))
-            captures.check(
+            bodies.check(
                 entry["transform"], _declared_names(owner), f"{L.scope} coupling transform"
             )
         _mark_subsystem_owned(comp, L)

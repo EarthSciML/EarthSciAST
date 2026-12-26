@@ -164,6 +164,30 @@ the call.
 `expected.json` lists the documents refused at load, refused at flatten, and
 valid.
 
+### `call_in_scalar_field/` (expected.json, `operator_field_bound_to_call`)
+
+A call may not be passed for a parameter that fills a scalar field of the called
+body (esm-spec §9.6.3 constraint 5, "Calls in scalar fields"). In most of these
+documents `total(v, S)` sums over the index set `S`, and `which()` has the body
+`cells`, so the expansion alone would look valid.
+
+- `by_name`, `by_operator`, `rule_fires`: the three ways the call of `total` is
+  written. In `argument_by_operator` the argument is a call written as an
+  operator.
+- `derivative_variable`, `enum_argument`: the parameter is a `wrt`, or names an
+  enum member.
+- `passed_on`, `passed_on_by_operator`: `outer` passes its parameter on to `S`.
+- `definition_body`, `unused_definition`: the call is in the body of a
+  definition, called or not.
+- `subsystem`, `mounted_component` (mounts `mounted_caller.esm`).
+- `transform`, `transform_mounted` (mounts `receiver.esm`), `transform_library`
+  (uses `library.esm`): coupling transforms. A library's is refused at flatten.
+- `admitted` is valid: a literal for `S`, a call for an operand, a call for the
+  bound of a dense range, and `which()` called as an operator, which writes its
+  body in place of the call. A flatten golden pins it.
+
+`expected.json` has the form of that of `captured_free_name/`.
+
 ### `scalar_field_param/` (expanded.esm)
 
 Scalar-field template-parameter substitution (esm-spec §9.6.1 / §9.6.3

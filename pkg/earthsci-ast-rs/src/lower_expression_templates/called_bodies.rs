@@ -1,12 +1,18 @@
-//! The free names of definition bodies that a loop around a call captures
-//! (esm-spec §9.6.3 constraint 5, "Captured names").
+//! What the body of a called definition does with the call (esm-spec §9.6.3
+//! constraint 5): the two uses that are refused.
 //!
-//! A name a body spells that is neither a parameter nor a loop symbol the body
-//! binds is read in the component where the call stands. When that component
-//! declares it, and a node around the call binds it as a loop symbol, the
-//! expansion would read the loop index where the body names the variable. Such
-//! a document is refused with `operator_free_name_captured`. A free name that
-//! is not declared is the loop index of the caller, which a body may read.
+//! "Captured names". A name a body spells that is neither a parameter nor a
+//! loop symbol the body binds is read in the component where the call stands.
+//! When that component declares it, and a node around the call binds it as a
+//! loop symbol, the expansion would read the loop index where the body names
+//! the variable. Such a document is refused with `operator_free_name_captured`.
+//! A free name that is not declared is the loop index of the caller, which a
+//! body may read.
+//!
+//! "Calls in scalar fields". A parameter fills a scalar field when the body
+//! spells it there, or passes it on to a parameter that does. A call bound to it
+//! is refused with `operator_field_bound_to_call`: the field takes a literal,
+//! and a call is none, even one whose body is just a name.
 
 use super::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,32 +27,58 @@ struct CalledReads {
     /// is `None` when it has that name, else the parameter of the enclosing
     /// definition that names it.
     captured: BTreeMap<(Option<String>, String), String>,
+    /// The parameters of the body the tree is that fill a scalar field.
+    fields: HashSet<String>,
+    /// The first call bound to such a parameter, in the tree or below it.
+    refused: Option<ExpressionTemplateError>,
 }
 
-/// Checks the calls that `named`, one component's registry, resolves.
-pub(super) struct CapturedNames<'a> {
+/// Checks the calls that `named`, the registry of the component `owner`,
+/// resolves.
+pub(super) struct CalledBodies<'a> {
     named: &'a Named,
+    fields_only: bool,
+    owner: &'a str,
     /// What each definition's body reads, computed once.
     bodies: HashMap<&'a str, Rc<CalledReads>>,
 }
 
-impl<'a> CapturedNames<'a> {
-    pub(super) fn new(named: &'a Named) -> Self {
+impl<'a> CalledBodies<'a> {
+    pub(super) fn new(named: &'a Named, owner: &'a str) -> Self {
         Self {
             named,
+            owner,
             bodies: HashMap::new(),
+            fields_only: false,
         }
     }
 
+    /// Refuse a call in the body of any definition, called or not, that is
+    /// bound to a parameter which fills a scalar field.
+    pub(super) fn check_definitions(&mut self) -> Result<(), ExpressionTemplateError> {
+        let mut fields = Self::new(self.named, self.owner);
+        fields.fields_only = true;
+        for name in self.named.keys() {
+            if let Some(refused) = fields.body(name).and_then(|reads| reads.refused.clone()) {
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
     /// Refuse `tree`, an expression or a field of a component that declares
-    /// `declared`, when a loop captures a declared name.
+    /// `declared`, when a loop captures a declared name, or when a call is bound
+    /// to a parameter which fills a scalar field.
     pub(super) fn check(
         &mut self,
         tree: &Sv,
         declared: &HashSet<String>,
         scope: &str,
     ) -> Result<(), ExpressionTemplateError> {
-        let reads = self.scan(tree, None);
+        let reads = self.scan(tree, None, scope);
+        if let Some(refused) = reads.refused {
+            return Err(refused);
+        }
         let hit = reads
             .captured
             .iter()
@@ -113,12 +145,16 @@ impl<'a> CapturedNames<'a> {
         };
         let mut reads = CalledReads::default();
         if let Some(body) = obj_get(decl, "body") {
-            reads = self.scan(body, Some(&view));
-            let mut spelled = HashSet::new();
-            free_leaves(body, &HashSet::new(), &mut spelled);
-            for n in spelled {
-                if !view.params.contains(&n) && !n.contains('.') {
-                    reads.free.insert(n, name.clone());
+            let scope = format!("{}.operators.{name}", self.owner);
+            reads = self.scan(body, Some(&view), &scope);
+            structural_walk(&mut reads.fields, body, &view.params, true, false);
+            if !self.fields_only {
+                let mut spelled = HashSet::new();
+                free_leaves(body, &HashSet::new(), &mut spelled);
+                for n in spelled {
+                    if !view.params.contains(&n) && !n.contains('.') {
+                        reads.free.insert(n, name.clone());
+                    }
                 }
             }
         }
@@ -129,20 +165,50 @@ impl<'a> CapturedNames<'a> {
 
     /// What the references in `tree` read through the definitions they name.
     /// `bv` views `tree` as a body with its parameters, and is `None` for a
-    /// component's field.
-    fn scan(&mut self, tree: &Sv, bv: Option<&BodyView>) -> CalledReads {
+    /// component's field. `scope` names the tree in a refusal.
+    fn scan(&mut self, tree: &Sv, bv: Option<&BodyView>, scope: &str) -> CalledReads {
         let mut out = CalledReads::default();
         let is_param = |name: &str| bv.is_some_and(|view| view.params.contains(name));
         visit_in_loops(tree, bv, &mut |fields, bound| {
             if obj_op(fields) != Some(APPLY_OP) {
                 return;
             }
-            let Some(inner) = obj_get(fields, "name")
-                .and_then(as_name)
-                .and_then(|name| self.body(name))
-            else {
+            let Some(callee) = obj_get(fields, "name").and_then(as_name) else {
                 return;
             };
+            let Some(inner) = self.body(callee) else {
+                return;
+            };
+            let bindings: &[(String, Sv)] = match obj_get(fields, "bindings").map(|b| &**b) {
+                Some(SNode::Obj(bindings)) => bindings,
+                _ => &[],
+            };
+            if out.refused.is_none() {
+                out.refused.clone_from(&inner.refused);
+            }
+            for (param, given) in bindings.iter().filter(|(p, _)| inner.fields.contains(p)) {
+                match &**given {
+                    SNode::Str(s) if is_param(s) => {
+                        out.fields.insert(s.clone());
+                    }
+                    SNode::Obj(call) if obj_op(call) == Some(APPLY_OP) => {
+                        let called = obj_get(call, "name").and_then(as_name);
+                        out.refused.get_or_insert_with(|| {
+                            err(
+                                codes::OPERATOR_FIELD_BOUND_TO_CALL,
+                                format!(
+                                    "{scope}: a call of '{}' is bound to the parameter '{param}' \
+                                     of definition '{callee}', which fills a scalar field, where \
+                                     only a literal may stand. Write the literal in place of the \
+                                     call (esm-spec §9.6.3 constraint 5)",
+                                    called.map_or("", String::as_str)
+                                ),
+                            )
+                        });
+                    }
+                    _ => {}
+                }
+            }
             let mut capture = |by: Option<&String>, name: &String, definition: &String| {
                 out.captured
                     .entry((by.cloned(), name.clone()))
@@ -163,11 +229,7 @@ impl<'a> CapturedNames<'a> {
                     capture(None, name, definition);
                     continue;
                 };
-                let given = match obj_get(fields, "bindings").map(|b| &**b) {
-                    Some(SNode::Obj(bindings)) => obj_get(bindings, param).and_then(as_name),
-                    _ => None,
-                };
-                match given {
+                match obj_get(bindings, param).and_then(as_name) {
                     Some(symbol) if is_param(symbol) => capture(Some(symbol), name, definition),
                     Some(symbol) if symbol == name => capture(None, name, definition),
                     _ => {}

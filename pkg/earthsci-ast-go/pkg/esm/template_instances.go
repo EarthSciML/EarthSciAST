@@ -189,11 +189,14 @@ func structuralParams(body any, params []string) map[string]struct{} {
 		P[p] = struct{}{}
 	}
 	out := map[string]struct{}{}
-	structuralWalk(out, body, P, true)
+	structuralWalk(out, body, P, true, true)
 	return out
 }
 
-func structuralWalk(out map[string]struct{}, x any, P map[string]struct{}, operand bool) {
+// structuralWalk adds to `out` the parameters `P` in structural positions of `x`.
+// Without `denseBounds`, the bounds of a dense `ranges` entry are operands too,
+// which leaves the scalar fields.
+func structuralWalk(out map[string]struct{}, x any, P map[string]struct{}, operand, denseBounds bool) {
 	switch v := x.(type) {
 	case string:
 		if _, ok := P[v]; ok && !operand {
@@ -201,24 +204,34 @@ func structuralWalk(out map[string]struct{}, x any, P map[string]struct{}, opera
 		}
 	case []any:
 		for _, c := range v {
-			structuralWalk(out, c, P, operand)
+			structuralWalk(out, c, P, operand, denseBounds)
 		}
 	case map[string]any:
 		op, _ := v["op"].(string)
 		for k, c := range v {
+			entries, isMap := c.(map[string]any)
 			switch {
 			case k == "op" || (k == "name" && op == applyExpressionTemplateOp):
 				continue
+			case k == "attrs" && isMap:
+				for _, value := range entries {
+					structuralWalk(out, value, P, false, denseBounds)
+				}
+			case k == "ranges" && isMap && !denseBounds:
+				for _, entry := range entries {
+					_, dense := entry.([]any)
+					structuralWalk(out, entry, P, dense, denseBounds)
+				}
 			case k == "bindings" && op == applyExpressionTemplateOp:
 				if bm, ok := c.(map[string]any); ok {
 					for _, bvv := range bm {
-						structuralWalk(out, bvv, P, true)
+						structuralWalk(out, bvv, P, true, denseBounds)
 					}
 				} else {
-					structuralWalk(out, c, P, false)
+					structuralWalk(out, c, P, false, denseBounds)
 				}
 			default:
-				structuralWalk(out, c, P, isOperandField(v, k))
+				structuralWalk(out, c, P, isOperandField(v, k), denseBounds)
 			}
 		}
 	}

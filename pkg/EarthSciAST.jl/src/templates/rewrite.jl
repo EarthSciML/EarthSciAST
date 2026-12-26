@@ -924,7 +924,7 @@ constraint 7): a reference to the rule bound to what the match captured, a
 parameter the match never bound being bound to its own name. A rule whose body
 is a single leaf writes the leaf (for one of its parameters, what that
 parameter bound): there is no body to share. `keep_leaf` writes the reference all
-the same, for the check of captured names ([`_check_captured_names`](@ref)).
+the same, for the check of captured names ([`_check_called_bodies`](@ref)).
 """
 function _rule_reference(rule::_RewriteRule, captured::Dict{String, Any}, keep_leaf::Bool)
     body = rule.body
@@ -1925,16 +1925,17 @@ function _lower_expression_templates_kept(raw_data)
                 end
             end
         end
-        captures = _CapturedNames(L.named)
+        bodies = _CalledBodies(L.named, L.scope)
+        _check_definition_bodies(bodies)
         for (holder, k, path) in _component_sites(comp)
-            _check_captured_names(
-                captures, holder[k], L.declared[path], "$(L.scope).$(_site_label(path, k))"
+            _check_called_bodies(
+                bodies, holder[k], L.declared[path], "$(L.scope).$(_site_label(path, k))"
             )
         end
         for entry in transforms
             declared = get(L.declared, _written_subsystem(entry), _NO_LOOPS)
-            _check_captured_names(
-                captures, entry["transform"], declared, "$(L.scope) coupling transform"
+            _check_called_bodies(
+                bodies, entry["transform"], declared, "$(L.scope) coupling transform"
             )
         end
         _mark_subsystem_owned!(comp, L)

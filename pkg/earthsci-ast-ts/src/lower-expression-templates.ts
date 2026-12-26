@@ -109,7 +109,7 @@ import {
   substituteBindings,
   withDefines,
 } from './operator-definitions.js'
-import { CapturedNames, declaredNames, namesDeclaredBelow } from './captured-names.js'
+import { CalledBodies, declaredNames, namesDeclaredBelow } from './called-bodies.js'
 import {
   JSON_DESCEND,
   canonicalCompact,
@@ -1025,7 +1025,7 @@ function capturesLeafBody(
  * parameter the match never bound being bound to its own name. A rule whose
  * body is a single leaf writes the leaf (for one of its parameters, what that
  * parameter bound): there is no body to share. `keepLeaf` writes the reference
- * all the same, for the check of captured names ({@link CapturedNames}).
+ * all the same, for the check of captured names ({@link CalledBodies}).
  */
 function ruleReference(rule: MatchRule, captured: Record<string, Json>, keepLeaf: boolean): Json {
   const body = rule.body
@@ -1200,9 +1200,15 @@ function shapeEntry(shape: readonly string[]): string {
  * (`wrt`, `dim`, `fn`, …), a `ranges` bound or `from`, an `enum` argument. An
  * operand position is an element of `args` or `values` (but not an `enum` op's
  * `args`), the value of `expr`, `filter`, `key`, `lower` or `upper`, a value of
- * a nested reference's `bindings`, or the body itself.
+ * a nested reference's `bindings`, or the body itself. Without `denseBounds`, the
+ * bounds of a dense `ranges` entry are operands too, which leaves the scalar
+ * fields.
  */
-function structuralParams(body: Json, params: readonly string[]): Set<string> {
+export function structuralParams(
+  body: Json,
+  params: Iterable<string>,
+  denseBounds = true,
+): Set<string> {
   const P = new Set(params)
   const out = new Set<string>()
   const walk = (x: Json, operand: boolean): void => {
@@ -1217,6 +1223,10 @@ function structuralParams(body: Json, params: readonly string[]): Set<string> {
         if (k === 'op' || (k === 'name' && ops === APPLY_OP)) continue
         if (k === 'bindings' && ops === APPLY_OP && isObject(v)) {
           for (const bvv of Object.values(v)) walk(bvv, true)
+        } else if (k === 'attrs' && isObject(v)) {
+          for (const value of Object.values(v)) walk(value, false)
+        } else if (k === 'ranges' && !denseBounds && isObject(v)) {
+          for (const entry of Object.values(v)) walk(entry, Array.isArray(entry))
         } else {
           walk(v, isOperandField(x, k))
         }
@@ -2485,14 +2495,15 @@ export function lowerExpressionTemplates<T extends object>(
         checkCallArity(r.body, r.at, `${L.scope}.operators.${r.name}`)
       }
     }
-    const captures = new CapturedNames(L.named)
+    const bodies = new CalledBodies(L.named, L.scope)
+    bodies.checkDefinitions()
     mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
-      captures.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)
+      bodies.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)
       return node
     })
     for (const { entry, at } of transforms) {
       const declared = declaredNames(subsystemAt(comp, at))
-      captures.check(entry.transform, declared, `${L.scope} coupling transform`)
+      bodies.check(entry.transform, declared, `${L.scope} coupling transform`)
     }
     markSubsystemOwned(comp, L)
   }

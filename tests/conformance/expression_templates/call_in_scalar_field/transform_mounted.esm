@@ -1,0 +1,53 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "transform_mounted",
+    "description": "The same with the receiver mounted from a file (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.g",
+      "to": "Sink.f_in",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "total",
+        "bindings": {
+          "v": "Src.g",
+          "S": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "which",
+            "bindings": {}
+          }
+        }
+      }
+    }
+  ],
+  "models": {
+    "Src": {
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 4.0,
+          "description": "The source"
+        }
+      },
+      "equations": []
+    },
+    "Sink": {
+      "ref": "./receiver.esm"
+    }
+  }
+}

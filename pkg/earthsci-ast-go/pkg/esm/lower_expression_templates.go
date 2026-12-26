@@ -1173,7 +1173,7 @@ func (bv *bodyView) isParam(s string) bool {
 // name. A rule whose body is a single leaf writes the leaf (for one of its
 // parameters, what that parameter bound): there is no body to share. `keepLeaf`
 // writes the reference all the same, for the check of captured names
-// (capturedNames). Mirrors the Julia `_rule_reference`.
+// (calledBodies). Mirrors the Julia `_rule_reference`.
 func ruleReference(rule *matchRule, captured map[string]any, keepLeaf bool) any {
 	switch body := rule.body.(type) {
 	case map[string]any, []any:
@@ -2004,13 +2004,16 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 		if err := checkComponentArity(cl.comp, cl.L, cl.transforms, instances); err != nil {
 			return err
 		}
-		captures := newCapturedNames(cl.L.named)
-		if err := captures.checkComponent(cl.comp, cl.L.scope); err != nil {
+		bodies := newCalledBodies(cl.L.named, cl.L.scope)
+		if err := bodies.checkDefinitions(); err != nil {
+			return err
+		}
+		if err := bodies.checkComponent(cl.comp, cl.L.scope); err != nil {
 			return err
 		}
 		for _, entry := range cl.transforms {
 			declared := declaredNames(subsystemAt(cl.comp, transformSubsystem(entry)))
-			if err := captures.check(entry["transform"], declared, cl.L.scope+" coupling transform"); err != nil {
+			if err := bodies.check(entry["transform"], declared, cl.L.scope+" coupling transform"); err != nil {
 				return err
 			}
 		}

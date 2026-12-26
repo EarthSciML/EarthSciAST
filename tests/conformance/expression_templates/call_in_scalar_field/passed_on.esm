@@ -1,0 +1,98 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "passed_on",
+    "description": "`outer` passes its parameter `T` on to the `S` of `total`. The call of `outer` passes `which()` for `T` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer",
+            "bindings": {
+              "w": "a",
+              "T": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "which",
+                "bindings": {}
+              }
+            }
+          }
+        }
+      ],
+      "operators": {
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "which": {
+          "params": [],
+          "body": "cells"
+        },
+        "outer": {
+          "params": [
+            "w",
+            "T"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "w",
+              "S": "T"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -486,7 +486,7 @@ function _expand_edges(edges, bind::AbstractDict, file::EsmFile)::Vector{Couplin
             definitions, scope = _owned_definitions(file, owner), "$owner coupling transform"
             _check_surviving_refs(tr, definitions, scope)
             beside = _names_declared_beside(file, string(clone["to"]))
-            _check_captured_names(_CapturedNames(definitions), tr, beside, scope)
+            _check_called_bodies(_CalledBodies(definitions, owner), tr, beside, scope)
         end
         push!(expanded, coerce_coupling_entry(clone))
     end
