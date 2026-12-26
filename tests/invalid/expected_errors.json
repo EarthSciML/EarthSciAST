@@ -349,6 +349,25 @@
     ],
     "is_valid": false
   },
+  "undefined_variable_in_lhs.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/1/lhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.mm' referenced in equation is not declared",
+        "details": {
+          "variable": "mm",
+          "equation_index": 1,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.mm"
+        ]
+      }
+    ],
+    "is_valid": false
+  },
   "undefined_variable_in_gather.esm": {
     "schema_errors": [],
     "structural_errors": [

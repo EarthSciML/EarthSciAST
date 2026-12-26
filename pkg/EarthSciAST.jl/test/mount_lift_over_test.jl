@@ -385,7 +385,7 @@ end
     end
 
     @testset "$name, which the lifted equations cannot express, is refused" for name in
-        ("per-cell-only", "const", "siblings", "siblings-refused-axes", "siblings-bare-array", "siblings-nested", "siblings-subsystem")
+        ("per-cell-only", "reactions", "const", "siblings", "siblings-refused-axes", "siblings-bare-array", "siblings-nested", "siblings-subsystem")
         failure = validate_path(joinpath(dirname(host_path), "$name-host.esm"))
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
     end

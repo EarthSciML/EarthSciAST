@@ -440,6 +440,35 @@ function _mount_rename_walk!(x, m::AbstractDict{String, String})
 end
 
 """
+    _NestedAxisEdge
+
+The mount edge that can rename an axis a document holds only through a mount
+nested inside it (esm-spec §4.7 "Renaming is per edge"): the `file` carrying
+the edge, the edge's `ref`, and `key`, the axis's name in the document the edge
+mounts.
+"""
+struct _NestedAxisEdge
+    file::String
+    ref::String
+    key::String
+end
+
+# Where to rename `axis`, and how, for a diagnostic about an outer edge.
+function _rename_advice(edges, axis, to)
+    prefix = length(edges) > 1 ? "Rename all contributing edges together.\n" : ""
+    return prefix * join((_rename_advice(e, axis, to) for e in edges), "\n")
+end
+
+_rename_advice(e::_NestedAxisEdge, axis, to) =
+    "Index set '$(axis)' reaches the mounted document only through a mount nested " *
+    "inside it, so rename it at that nested mount's edge, in $(e.file), not at the " *
+    "outer edge: $(_rename_example(e.ref, e.key, to))."
+
+# A mount edge renaming one axis, as a diagnostic shows it.
+_rename_example(ref, key, to) =
+    "{\"ref\": $(JSON3.write(ref)), \"index_set_rename\": {$(JSON3.write(key)): $(JSON3.write(to))}}"
+
+"""
     apply_mount_index_set_rename(doc, rename_raw, where) -> native tree
 
 Apply a mount edge's `index_set_rename` to a FULLY RESOLVED mounted document
@@ -457,13 +486,13 @@ purely additive.
 """
 function apply_mount_index_set_rename(
         doc, rename_raw, where::AbstractString;
-        nested_contributed::AbstractSet{String} = Set{String}(), axis_sizes = Dict{String, Any}()
+        nested_axes = Dict{String, Vector{_NestedAxisEdge}}(), axis_sizes = Dict{String, Any}()
     )
     (rename_raw === nothing || !_is_object(doc)) && return doc
     requested = _name_map(rename_raw, "index_set_rename", where)
 
     isets = _raw_get(doc, "index_sets", nothing)
-    # `nested_contributed` names the index sets that reached this registry ONLY
+    # `nested_axes` holds the index sets that reached this registry ONLY
     # through a mount nested inside the referenced document. esm-spec §4.7 scopes
     # this edge to "what THIS referenced document declares and imports", so they
     # are held out of the edge's vocabulary: naming one is
@@ -471,10 +500,11 @@ function apply_mount_index_set_rename(
     # declares itself is not in the set and is renamed normally — the §4.7 merge
     # already made the two one axis, so the rename reaches the nested content.
     declared = _is_object(isets) ?
-        String[string(k) for k in keys(isets) if !(string(k) in nested_contributed)] : String[]
+        String[string(k) for k in keys(isets) if !haskey(nested_axes, string(k))] : String[]
 
     # Renames never invent names (esm-spec §4.7, mirroring §9.7.7).
-    for key in keys(requested)
+    for (key, to) in requested
+        nested = get(nested_axes, key, nothing)
         key in declared || throw(
             ExpressionTemplateError(
                 ERROR_CODES.SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME,
@@ -482,7 +512,8 @@ function apply_mount_index_set_rename(
                     "resolved mounted document does not declare (it declares: " *
                     "$(isempty(declared) ? "none" : join(declared, ", "))). Keys speak the " *
                     "MOUNTED document's own post-resolution vocabulary (esm-spec §4.7 " *
-                    "\"Mount-edge index-set renaming\")"
+                    "\"Mount-edge index-set renaming\")" *
+                    (nested === nothing ? "" : ". " * _rename_advice(nested, key, to))
             )
         )
     end
@@ -920,24 +951,53 @@ _MountEdge(r::SubsystemRef) = _MountEdge(
 )
 
 """
+    _AxisOrigin
+
+Which of a document's own mounts brought it an axis: the mount's `ref`, and
+`key`, the axis's name in the mounted document before the edge's
+`index_set_rename`. `nested` is the edge to rename the axis at when it reached
+the mounted document through a mount nested inside that one
+([`_NestedAxisEdge`](@ref)).
+"""
+struct _AxisOrigin
+    ref::String
+    key::String
+    nested::Union{Nothing, Vector{_NestedAxisEdge}}
+end
+
+"""
     _StagedIndexSets
 
 The `index_sets` a document's mounts contribute, held back until that document
 has closed its own metaparameters (§9.7.6 site 3, "subsystem refs resolve
-post-close"), with the contributing ref and any pre-fold symbolic size.
+post-close"), with the origin of each and any pre-fold symbolic size.
 """
 struct _StagedIndexSets
     decls::OrderedDict{String, Any}
-    refs::Dict{String, String}
+    origins::Dict{String, Vector{_AxisOrigin}}
     axis_sizes::Dict{String, Any}
 end
-_StagedIndexSets() = _StagedIndexSets(OrderedDict{String, Any}(), Dict{String, String}(), Dict{String, Any}())
+_StagedIndexSets() = _StagedIndexSets(OrderedDict{String, Any}(), Dict{String, Vector{_AxisOrigin}}(), Dict{String, Any}())
 
-function _stage_index_sets!(staged::_StagedIndexSets, comp, axis_sizes, ref)
+# Stage the index sets of the resolved leaf `comp`, mounted by `edge`.
+function _stage_index_sets!(staged::_StagedIndexSets, comp, axis_sizes, edge::_MountEdge, ref::String, nested_axes)
     for (name, sz) in axis_sizes
         haskey(staged.decls, name) || (staged.axis_sizes[name] = sz)
     end
-    return _merge_raw_index_sets!(staged.decls, get(comp, "index_sets", nothing), ref; refs = staged.refs)
+    decls = get(comp, "index_sets", nothing)
+    decls isa AbstractDict || return staged
+    authored = Dict{String, String}(
+        String(to) => String(from) for (from, to) in something(edge.index_set_rename, ())
+    )
+    origins = Dict{String, Vector{_AxisOrigin}}(
+        String(n) => [_AxisOrigin(ref, get(authored, n, n), get(nested_axes, n, nothing))]
+            for n in keys(decls)
+    )
+    _merge_raw_index_sets!(staged.decls, decls, origins)
+    for (n, contributions) in origins
+        append!(get!(Vector{_AxisOrigin}, staged.origins, n), contributions)
+    end
+    return staged
 end
 
 """
@@ -1140,23 +1200,23 @@ function _resolve_mount_edge(
     leaf_precision = _declared_element_type(comp)
     # What the leaf itself declares is checked and closed in the
     # leaf's own file; a diagnostic escaping this block names it.
-    comp, nested_contributed, axis_sizes = _in_file(target.key) do
+    comp, nested_axes, axis_sizes = _in_file(target.key) do
         _close_mounted_leaf(comp, edge, target, base, ctx, received, leaf_precision, mount_noun)
     end
     if edge.index_set_rename !== nothing
         comp = apply_mount_index_set_rename(
-            comp, edge.index_set_rename, mount_noun; nested_contributed, axis_sizes
+            comp, edge.index_set_rename, mount_noun; nested_axes, axis_sizes
         )
     end
     apply_mount_url_substitutions!(comp, edge.url_substitutions, _base_string(base), mount_noun)
     located = _in_file(() -> _resolve_data_source_urls(comp, target.base), target.key)
     located === nothing || (comp["data_sources"] = located["data_sources"])
-    return comp, leaf_precision, axis_sizes
+    return comp, leaf_precision, axis_sizes, nested_axes
 end
 
 # Steps 1 to 5 of `_resolve_mount_edge`, on the leaf `comp` read from `target`.
-# Returns the closed leaf, the index-set names contributed by its own
-# mounts, and the registry's symbolic sizes before folding.
+# Returns the closed leaf, the index sets only its own mounts contributed (each
+# with the edge to rename it at), and the registry's symbolic sizes before folding.
 function _close_mounted_leaf(
         comp, edge::_MountEdge, target::_RefTarget, base::_RefBase,
         ctx::_MountContext, received::_Received, leaf_precision, mount_noun::String
@@ -1199,11 +1259,11 @@ function _close_mounted_leaf(
     comp = _lower_mounted_enums_at_edge(comp, comp, mount_noun)
     comp isa AbstractDict{String, Any} || (comp = _to_ordered(comp))
 
-    nested_contributed = _land_staged_index_sets!(comp, child.staged, close.fold_env, target.ref)
+    nested_axes = _land_staged_index_sets!(comp, child.staged, close.fold_env, target.key)
     for (name, sz) in child.staged.axis_sizes
-        name in nested_contributed && (axis_sizes[name] = sz)
+        haskey(nested_axes, name) && (axis_sizes[name] = sz)
     end
-    return comp, nested_contributed, axis_sizes
+    return comp, nested_axes, axis_sizes
 end
 
 # The component of the leaf `comp` that `edge` mounts: the one its selector
@@ -1270,57 +1330,65 @@ function _mounted_registries!(comp, received::_Received)
 end
 
 # A leaf's own mounts have staged their index sets; the leaf has closed, so they
-# fold against `fold_env` and merge into its registry. Returns the names that
-# reached the registry only through those mounts.
-function _land_staged_index_sets!(comp::AbstractDict, staged::_StagedIndexSets, fold_env, ref::String)
-    isempty(staged.decls) && return Set{String}()
+# fold against `fold_env` and merge into its registry. Returns the ones that
+# reached the registry only through those mounts, each with the edge to rename
+# it at; `file` is the leaf, which carries the edges of its own mounts.
+function _land_staged_index_sets!(comp::AbstractDict, staged::_StagedIndexSets, fold_env, file::String)
+    nested_axes = Dict{String, Vector{_NestedAxisEdge}}()
+    isempty(staged.decls) && return nested_axes
     registry = get!(() -> OrderedDict{String, Any}(), comp, "index_sets")
-    before = Set{String}(String(k) for k in keys(registry))
     folded = OrderedDict{String, Any}(
         String(n) => fold_mount_contribution(d, fold_env) for (n, d) in staged.decls
     )
     _reject_negative_index_set_sizes(folded)
-    _merge_raw_index_sets!(registry, folded, ref)
-    return setdiff(Set{String}(String(k) for k in keys(registry)), before)
+    for n in _merge_raw_index_sets!(registry, folded, staged.origins)
+        edges = nested_axes[n] = _NestedAxisEdge[]
+        for o in staged.origins[n]
+            if o.nested === nothing
+                push!(edges, _NestedAxisEdge(file, o.ref, o.key))
+            else
+                append!(edges, o.nested)
+            end
+        end
+    end
+    return nested_axes
 end
 
 """
-    _merge_raw_index_sets!(registry, decls, ref; refs = nothing) -> registry
+    _merge_raw_index_sets!(registry, decls, origins) -> added
 
-Merge a mounted document's `index_sets` declarations `decls`, contributed by
-the mount of `ref`, into `registry` (esm-spec §4.7 "Index-set merge"): an
-absent name is added, a deep-equal redeclaration is idempotent (`==` on the
-post-wire carrier), anything else is `subsystem_index_set_conflict`. `refs`,
-when given, records which mount contributed each added name.
+Merge mounted `index_sets` declarations `decls`, each with its `origins` entry,
+into `registry` (esm-spec §4.7 "Index-set merge"): an absent name is added, a
+deep-equal redeclaration is idempotent (`==` on the post-wire carrier), anything
+else is `subsystem_index_set_conflict`. Returns the added names.
 """
 function _merge_raw_index_sets!(
-        registry::AbstractDict, decls, ref::String;
-        refs::Union{Nothing, AbstractDict{String, String}} = nothing
+        registry::AbstractDict, decls::AbstractDict, origins::AbstractDict{String, Vector{_AxisOrigin}}
     )
-    (decls isa AbstractDict && !isempty(decls)) || return registry
+    added = String[]
     for (n, decl) in decls
         if haskey(registry, n)
             _index_set_raw_equal(registry[n], decl) || throw(
                 ExpressionTemplateError(
                     ERROR_CODES.SUBSYSTEM_INDEX_SET_CONFLICT,
                     _subsystem_index_set_conflict_message(
-                        n, ref, _index_set_show(decl), _index_set_show(registry[n])
+                        n, first(origins[n]), _index_set_show(decl), _index_set_show(registry[n])
                     )
                 )
             )
         else
             registry[n] = decl
-            refs === nothing || (refs[String(n)] = ref)
+            push!(added, String(n))
         end
     end
-    return registry
+    return added
 end
 
 # The `subsystem_index_set_conflict` message, for every merge site (esm-spec
 # §4.7 requires it to name both contributors, both definitions and the
 # `index_set_rename` remedy).
-_subsystem_index_set_conflict_message(n, ref, decl_show, existing_show) =
-    "index set '$(n)' from subsystem ref '$(ref)' " *
+_subsystem_index_set_conflict_message(n, origin::_AxisOrigin, decl_show, existing_show) =
+    "index set '$(n)' from subsystem ref '$(origin.ref)' " *
     "($(decl_show)) collides with a non-deep-equal " *
     "declaration already in the importing document's registry " *
     "($(existing_show)) — contributed by the " *
@@ -1331,8 +1399,10 @@ _subsystem_index_set_conflict_message(n, ref, decl_show, existing_show) =
     "(esm-spec §4.7). If the two are genuinely different axes that " *
     "happen to share a name, rename one at its mount edge with " *
     "`index_set_rename` (esm-spec §4.7 \"Mount-edge index-set " *
-    "renaming\"), e.g. {\"ref\": \"$(ref)\", " *
-    "\"index_set_rename\": {\"$(n)\": \"$(n)_2\"}}."
+    "renaming\")" * (
+    origin.nested === nothing ? ", e.g. $(_rename_example(origin.ref, origin.key, "$(n)_2"))." :
+        ". " * _rename_advice(origin.nested, n, "$(n)_2")
+)
 
 # One-line display of an index-set declaration for the conflict message: a
 # typed `IndexSet`, or a post-wire declaration.
@@ -1476,7 +1546,7 @@ function _mount_subsystem!(
                     code = ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF
                 )
             ) do
-                comp, leaf_precision, axis_sizes = _resolve_mount_edge(
+                comp, leaf_precision, axis_sizes, nested_axes = _resolve_mount_edge(
                     edge, target, base, ctx, received; mount_noun = "subsystem ref '$(ref)'",
                     file_noun = "model", unreadable = _subsystem_unreadable
                 )
@@ -1495,7 +1565,7 @@ function _mount_subsystem!(
                 )
                 _carry_mounted_element_type!(cmodel, leaf_precision, ctx.precision, "subsystem ref '$(ref)'")
                 _absolutize_nested_refs!(cmodel, target.base)
-                _stage_index_sets!(ctx.staged, comp, axis_sizes, ref)
+                _stage_index_sets!(ctx.staged, comp, axis_sizes, edge, ref, nested_axes)
                 _hoist_mounted_sources!(host, comp, "models.$(parent_name).subsystems.$(sub_name) (ref '$(ref)')")
                 cmodel
             end
@@ -1583,7 +1653,7 @@ function _inline_toplevel_form!(
                 code = ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF
             )
         ) do
-            comp, leaf_precision, axis_sizes = _resolve_mount_edge(
+            comp, leaf_precision, axis_sizes, nested_axes = _resolve_mount_edge(
                 edge, target, base, ctx, get(_Received, ctx.received, String(name)); mount_noun = mount_noun, file_noun = form.noun,
                 unreadable = u -> _toplevel_unreadable(u, form)
             )
@@ -1632,7 +1702,7 @@ function _inline_toplevel_form!(
             _carry_mounted_element_type!(component, leaf_precision, ctx.precision, mount_noun)
             _absolutize_nested_refs!(component, target.base)
             components[name] = component
-            _stage_index_sets!(ctx.staged, comp, axis_sizes, ref)
+            _stage_index_sets!(ctx.staged, comp, axis_sizes, edge, ref, nested_axes)
             # `enums` do not travel up: they are file-local (esm-spec §9.3).
             _hoist_mounted_sources!(doc, comp, "$(form.block).$(name) (ref '$(ref)')")
             nothing
@@ -1691,8 +1761,7 @@ function _merge_staged_index_sets!(
                 ExpressionTemplateError(
                     ERROR_CODES.SUBSYSTEM_INDEX_SET_CONFLICT,
                     _subsystem_index_set_conflict_message(
-                        n, get(staged.refs, String(n), "a §4.7 mount"),
-                        _index_set_show(decl), _index_set_show(registry[n])
+                        n, first(staged.origins[String(n)]), _index_set_show(decl), _index_set_show(registry[n])
                     )
                 )
             )

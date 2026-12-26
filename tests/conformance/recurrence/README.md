@@ -41,6 +41,7 @@ covers a shape a cheaper implementation cannot express at all.
 | `16_recurrence_group_contracting_member` | a member whose own `faq` contracts over `j ∈ 1..3` | a binding that carries the contracted range onto the stacked recurrence or the slices, summing every member three more times |
 | `17_recurrence_group_frame_spellings` | one frame spelled `{from: lev}` and `[1, 4]`, the second member in the indexed-`faq` LHS form | a build that compares authored range specs instead of resolved bounds, or accepts only bare-LHS members |
 | `18_recurrence_group_same_cell_spellings` | same-cell reads between members spelled `k + 0` and `k + 1 − 1`, every reader declared before what it reads | a member order that recognizes a same-cell read by its spelling instead of its lag (§4.3.1.1's coefficient walk) |
+| `19_recurrence_step_of_one` | 01 with its axis spelled `[1, 1, 4]`, that is start 1, step 1, stop 4 (esm-spec §4.3.1): the same recurrence, `[1, 2, 4, 8]` | a binding that reads the three integers as a range with a hole, or refuses every three-integer axis |
 
 `11` and `12` carry `expected_fault` instead of a golden: their conforming outcome is the fault, so the runner passes a compiler their `required` map names only when it declines with that code, and an answer to their assertions — even the authored one — is red. A compiler the map leaves out is not held to the fault: what it did is reported, and gates nothing. The authored `expected` values are the laundered answer, so a binding that produced it would otherwise vouch for itself.
 

@@ -1168,6 +1168,16 @@ REFUSALS: list[dict[str, str]] = [
             "entry names both and none exempts the pair (esm-libraries-spec §4.7.5)."
         ),
     },
+    {
+        "fixture": "valid/two_components_define_one_unknown.esm",
+        "error": "ConflictingDerivativeError",
+        "reason": (
+            "`Mini` holds `D(Other.x) ~ 1` and `Other` holds `D(x) ~ 2`, and no coupling adds "
+            "the two (esm-libraries-spec §4.7.6.10). Each model has as many equations as "
+            "unknowns, so validate accepts the document (esm-spec §4.9.4, item 1): it is "
+            "refused at FLATTEN, and lives in tests/valid/."
+        ),
+    },
 ]
 
 # Tiers requested for this corpus that no fixture in the shared tree supports.

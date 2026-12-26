@@ -858,7 +858,14 @@ impl FlattenedSystem {
                 definitions.entry(name).or_insert(frame);
             }
         }
-        let lifted = HashMap::new();
+        // Recorded lifts keep the host-visible shapes on the cells after
+        // flattening removes their temporary parameter declarations.
+        let lifted = self
+            .lifted
+            .iter()
+            .flat_map(|cell| &cell.variables)
+            .filter_map(|(name, var)| Some((name.clone(), var.shape.clone()?)))
+            .collect();
         let mut inference = LiftShapes::new(
             &self.parameters,
             &self.observed_variables,
@@ -5408,14 +5415,14 @@ fn derivative_node(lhs: &Expr) -> Option<&ExpressionNode> {
 fn sides_writing_the_same_cells(
     a_equations: &[FlatEq],
     positions: &[usize],
-    (b_lhs, b_rhs): (&Expr, &Expr),
+    b_side: Option<std::borrow::Cow<'_, Expr>>,
     shape: Option<&[String]>,
     index_sets: &IndexMap<String, crate::types::IndexSet>,
     operators: &crate::operator_refs::Instances,
 ) -> Option<(usize, Expr, Expr)> {
     use crate::region_cover::{same_cells, with_own_loops};
     let size = |set: &str| interval_size(index_sets, set);
-    let b_side = with_own_loops(b_lhs, b_rhs, operators)?;
+    let b_side = b_side?;
     positions.iter().rev().find_map(|&i| {
         let a = &a_equations[i].eq;
         let a_side = with_own_loops(&a.lhs, &a.rhs, operators)?;
@@ -5676,6 +5683,27 @@ fn apply_operator_compose(
             a_index.entry(dep.to_string()).or_default().push(i);
         }
     }
+    // Whole or unresolved sides need the full same_cells search.
+    use crate::region_cover::{Region, lhs_region, with_own_loops};
+    let size = |set: &str| interval_size(index_sets, set);
+    let mut by_region = HashMap::new();
+    'variable: for (dep, positions) in &a_index {
+        if positions.len() < 2 {
+            continue;
+        }
+        let mut buckets = HashMap::new();
+        for &i in positions {
+            let eq = &per_system[a_idx].equations[i].eq;
+            let Some(lhs) = with_own_loops(&eq.lhs, &eq.rhs, operators) else {
+                continue 'variable;
+            };
+            let Region::Box(region) = lhs_region(&lhs, &size) else {
+                continue 'variable;
+            };
+            buckets.entry(region).or_insert_with(Vec::new).push(i);
+        }
+        by_region.insert(dep, buckets);
+    }
 
     let b_equations = std::mem::take(&mut per_system[b_idx].equations);
     let mut surviving: Vec<FlatEq> = Vec::new();
@@ -5735,11 +5763,18 @@ fn apply_operator_compose(
         let subs: HashMap<String, Expr> =
             std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
         let b_lhs = crate::substitute::substitute(&b_fe.eq.lhs, &subs);
+        let b_side = with_own_loops(&b_lhs, &b_fe.eq.rhs, operators);
+        let mut positions = positions.as_slice();
+        if let (Some(buckets), Some(side)) = (by_region.get(&target), &b_side)
+            && let Region::Box(region) = lhs_region(side, &size)
+        {
+            positions = buckets.get(&region).map_or(&[], Vec::as_slice);
+        }
         let shape = declared_shape(per_system, &target);
         let Some((i, a_side, b_side)) = sides_writing_the_same_cells(
             &per_system[a_idx].equations,
             positions,
-            (&b_lhs, &b_fe.eq.rhs),
+            b_side,
             shape.as_deref(),
             index_sets,
             operators,

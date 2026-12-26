@@ -142,6 +142,9 @@ differential equation (`D(X, t) = ...`) and as a substrate or product of any
 reaction in the same flattened file. Such a system is over-determined: the
 reaction contribution to `d[X]/dt` would silently shadow the user's equation.
 
+Also raised when two components define one unknown by different right-hand sides
+and no coupling entry adds them.
+
 Also raised when a state has more than one initial condition `ic(x)` after
 coupling (an authored one and an operator's `ic(_var)` expanded onto it, or two
 such templates): `field_ics` holds at most one entry per state

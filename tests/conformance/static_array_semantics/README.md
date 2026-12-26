@@ -17,3 +17,12 @@ The seven entries that point at `native_model_shapes` documents are graded for
 Julia and Rust in that tier as well. They are listed here because
 `native_model_shapes` requires neither Python nor Lean, and this tier is how
 those two participants reach them.
+
+`static_empty_output_axis` has output axes over the empty range `[5, 1]`: an
+array of no elements, whose sum is 0 (esm-spec §4.3.1).
+
+`captured_argument` applies operators to arguments that read a symbol the
+operator's body binds. The application is the body with the argument written in
+(esm-spec §9.6.3 constraint 5), so the symbol is the body's there and not the
+caller's. Lean does not evaluate a model that declares operators, which the
+manifest records.

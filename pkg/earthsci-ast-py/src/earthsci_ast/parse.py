@@ -131,6 +131,7 @@ from .mount_lift import (
     refuse_sibling_reads,
 )
 from .precision import _omitted_precision
+from .template_imports import NestedAxisEdge, rename_advice, rename_example
 
 
 class SchemaValidationError(EarthSciAstError):
@@ -2022,7 +2023,19 @@ def _load_ref_data(
         # (`_below_edge`). Absent or empty => identity. A lifting edge renames
         # once those mounts have merged instead (`_apply_edge_lift`).
         if not lifting:
-            _apply_edge_renames(doc, edge or {}, enclosing, rename_where)
+
+            def nested_edge(axis: str) -> list[NestedAxisEdge] | None:
+                return _find_nested_axis_edge(
+                    doc,
+                    axis,
+                    new_base,
+                    _ref_location(ref_str, base_path),
+                    api_meta=loader_metaparameters,
+                    forwarded=forward,
+                    env=_child_fold_env(parent_metaparameters, leaf_env),
+                )
+
+            _apply_edge_renames(doc, edge or {}, enclosing, rename_where, nested_edge)
         return doc
 
     # Option B (esm-spec §9.6.4): the §9.6.3 fixpoint lowers the leaf in its
@@ -2226,14 +2239,77 @@ def _apply_edge_renames(
     edge: dict[str, Any],
     enclosing: tuple[dict[str, str], ...],
     where: str,
+    nested_edge: Callable[[str], list[NestedAxisEdge] | None] = lambda _axis: None,
 ) -> None:
     """Apply ``edge``'s own ``index_set_rename`` to the document it mounts, then
-    the maps of the edges around it."""
+    the maps of the edges around it. ``nested_edge`` serves the diagnostic of
+    :func:`~earthsci_ast.template_imports.apply_mount_index_set_rename`."""
     from .template_imports import apply_mount_index_set_rename, rename_index_sets
 
-    apply_mount_index_set_rename(doc, edge.get("index_set_rename"), where)
+    apply_mount_index_set_rename(doc, edge.get("index_set_rename"), where, nested_edge)
     for renames in enclosing:
         rename_index_sets(doc, renames, where)
+
+
+#: Set while :func:`_find_nested_axis_edge` resolves a document, so a refusal
+#: met on the way does not start another search.
+_SEARCHING_NESTED_AXIS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_SEARCHING_NESTED_AXIS", default=False
+)
+
+
+def _find_nested_axis_edge(
+    doc: dict[str, Any],
+    axis: str,
+    base_path: str,
+    location: str,
+    *,
+    api_meta: dict[str, int] | None,
+    forwarded: dict[str, int] | None,
+    env: dict[str, int],
+) -> list[NestedAxisEdge] | None:
+    """The mount edge nested inside the mounted document ``doc`` (read from
+    ``location``) that contributes ``axis`` to it, or ``None``.
+
+    Only for the diagnostic that refuses to rename ``axis`` at the outer edge.
+    This binding renames a document before its own mounts resolve, so it
+    resolves them here, on a copy, to see what they contribute. When they do not
+    resolve there is nothing to point to, and the refusal stands on its own."""
+    if _SEARCHING_NESTED_AXIS.get():
+        return None
+    searching = _SEARCHING_NESTED_AXIS.set(True)
+    renames = _ENCLOSING_RENAMES.set(())
+    try:
+        parsed = _parse_esm_data(copy.deepcopy(doc))
+        host_index_sets = dict(parsed.index_sets)
+        resolve_model_refs(
+            parsed,
+            base_path,
+            loader_metaparameters=api_meta,
+            parent_metaparameters=env,
+            _mount_chain=(location,),
+            _forwarded=forwarded,
+        )
+        for model in parsed.models.values():
+            _resolve_model_subsystems(
+                model,
+                base_path,
+                {location},
+                _axis_target(parsed),
+                (location,),
+                api_meta=api_meta,
+                forwarded=forwarded,
+                root_env=env,
+                host_index_sets=host_index_sets,
+                lifted_siblings=parsed._lifted_mount_names,
+            )
+        origin = _axis_target(parsed).origins.get(axis)
+    except Exception:
+        return None
+    finally:
+        _ENCLOSING_RENAMES.reset(renames)
+        _SEARCHING_NESTED_AXIS.reset(searching)
+    return None if origin is None else _rename_edges(origin, location)
 
 
 def _apply_edge_lift(
@@ -2271,7 +2347,13 @@ def _apply_edge_lift(
             "data_sources": sources,
         }
         _apply_edge_renames(resolved, edge, enclosing, pointer)
-        parsed.index_sets = resolved["index_sets"]
+        renamed = _MountedAxes(resolved["index_sets"])
+        renamed.origins = {
+            n: origin
+            for n, origin in getattr(parsed.index_sets, "origins", {}).items()
+            if n in renamed
+        }
+        parsed.index_sets = renamed
         for key, source in sources.items():
             ds = _parse_data_source(source)
             ds.name = key
@@ -2653,20 +2735,61 @@ def _child_fold_env(
     return out
 
 
+@dataclass(frozen=True)
+class _AxisOrigin:
+    """Which of a document's own mounts brought it an axis: the mount's ``ref``,
+    and ``key``, the axis's name in the mounted document before the edge's
+    ``index_set_rename``. ``nested`` is the edge to rename the axis at when it
+    reached the mounted document through a mount nested inside that one."""
+
+    ref: str
+    key: str
+    nested: list[NestedAxisEdge] | None
+
+
+def _rename_edges(origins: list[_AxisOrigin], file: str) -> list[NestedAxisEdge]:
+    return [
+        edge
+        for origin in origins
+        for edge in (origin.nested or [NestedAxisEdge(file, origin.ref, origin.key)])
+    ]
+
+
+class _MountedAxes(dict):
+    """A document's ``index_sets`` while its mounts merge into it (esm-spec §4.7
+    "Index-set merge"), with the origin of each axis a mount added."""
+
+    def __init__(self, own: dict[str, Any]) -> None:
+        super().__init__(own)
+        self.origins: dict[str, list[_AxisOrigin]] = {}
+
+
+def _axis_target(doc: EsmFile) -> _MountedAxes:
+    """``doc.index_sets`` as the merge target of its mounts, created on first use."""
+    target = doc.index_sets
+    if not isinstance(target, _MountedAxes):
+        target = _MountedAxes(target if isinstance(target, dict) else {})
+        doc.index_sets = target
+    return target
+
+
 def _merge_subsystem_index_sets(
-    registry: dict[str, Any],
-    loaded_index_sets: dict[str, Any],
+    registry: _MountedAxes,
+    leaf: EsmFile,
+    leaf_file: str,
+    edge: dict[str, Any],
     ref: str,
     root_env: dict[str, int] | None = None,
 ) -> None:
-    """Merge a referenced subsystem file's top-level ``index_sets`` into the
+    """Merge the top-level ``index_sets`` of ``leaf``, the document read from
+    ``leaf_file`` that ``edge`` (a mount of ``ref``) references, into the
     importing document's registry (esm-spec §4.7, mirroring the §9.7.5
     template-import merge). Deep-equal redeclaration is idempotent; a non-equal
     collision raises ``subsystem_index_set_conflict`` (§9.6.6) — the mounted-mesh
     failure mode this makes loud: a mesh file whose axis size disagrees with the
     importer's declaration must fail at load, not silently resolve against the
     importer."""
-    if not isinstance(loaded_index_sets, dict):
+    if not isinstance(leaf.index_sets, dict):
         return
     from .lower_expression_templates import (
         ExpressionTemplateError,
@@ -2674,7 +2797,13 @@ def _merge_subsystem_index_sets(
     )
     from .template_imports import fold_mount_contribution
 
-    for n, decl in loaded_index_sets.items():
+    # Undo enclosing renames first, then this edge's own rename.
+    inverses = [
+        {new: old for old, new in renames.items()}
+        for renames in reversed((edge.get("index_set_rename") or {}, *_ENCLOSING_RENAMES.get()))
+    ]
+    leaf_origins = getattr(leaf.index_sets, "origins", {})
+    for n, decl in leaf.index_sets.items():
         # esm-spec §4.7 "Index-set merge": a §4.7 mount resolves POST-CLOSE, so
         # the registry side has already folded to integers. Fold the incoming
         # contribution against the MOUNTING document's closed environment before
@@ -2682,26 +2811,38 @@ def _merge_subsystem_index_sets(
         # contribution the leaf could not size is published still symbolic.
         decl = fold_mount_contribution(decl, root_env or {})
         reject_negative_index_set_sizes({n: decl})
-        if n in registry:
-            if not _index_set_deep_equal(registry[n], decl):
-                raise ExpressionTemplateError(
-                    "subsystem_index_set_conflict",
-                    f"index set '{n}' from subsystem ref '{ref}' "
-                    f"({_index_set_show(decl)}) collides with a non-deep-equal "
-                    "declaration already in the importing document's registry "
-                    f"({_index_set_show(registry[n])}) — contributed by the "
-                    "document's own `index_sets` or by an earlier mount. A "
-                    "referenced subsystem file's top-level index_sets merge into "
-                    "the importing document's registry; deep-equal redeclaration "
-                    "is idempotent, a size/kind disagreement is a load-time error "
-                    "(esm-spec §4.7). If the two are genuinely different axes "
-                    "that happen to share a name, rename one at its mount edge "
-                    'with `index_set_rename` (esm-spec §4.7 "Mount-edge '
-                    'index-set renaming"), e.g. '
-                    f'{{"ref": "{ref}", "index_set_rename": {{"{n}": "{n}_2"}}}}.',
-                )
-        else:
+        nested = _rename_edges(leaf_origins[n], leaf_file) if n in leaf_origins else None
+        key = n
+        for inverse in inverses:
+            key = inverse.get(key, key)
+        origin = _AxisOrigin(ref, key, nested)
+        if n not in registry:
             registry[n] = decl
+            registry.origins[n] = [origin]
+        elif _index_set_deep_equal(registry[n], decl):
+            if n in registry.origins:
+                registry.origins[n].append(origin)
+        else:
+            advice = (
+                f", e.g. {rename_example(ref, origin.key, f'{n}_2')}."
+                if nested is None
+                else f". {rename_advice(nested, n, f'{n}_2')}"
+            )
+            raise ExpressionTemplateError(
+                "subsystem_index_set_conflict",
+                f"index set '{n}' from subsystem ref '{ref}' "
+                f"({_index_set_show(decl)}) collides with a non-deep-equal "
+                "declaration already in the importing document's registry "
+                f"({_index_set_show(registry[n])}) — contributed by the "
+                "document's own `index_sets` or by an earlier mount. A "
+                "referenced subsystem file's top-level index_sets merge into "
+                "the importing document's registry; deep-equal redeclaration "
+                "is idempotent, a size/kind disagreement is a load-time error "
+                "(esm-spec §4.7). If the two are genuinely different axes "
+                "that happen to share a name, rename one at its mount edge "
+                'with `index_set_rename` (esm-spec §4.7 "Mount-edge '
+                f'index-set renaming"){advice}',
+            )
 
 
 # esm-spec §11.3: a document that declares no `domain.element_type` evaluates in
@@ -2782,7 +2923,7 @@ def _resolve_subsystems_generic(
     api_meta: dict[str, int] | None = None,
     forwarded: dict[str, int] | None = None,
     sources: _MountedSources | None = None,
-    registry: dict[str, Any] | None = None,
+    registry: _MountedAxes | None = None,
     host_index_sets: dict[str, Any],
     lifted_siblings: frozenset[str] = frozenset(),
     root_env: dict[str, int] | None,
@@ -2900,7 +3041,9 @@ def _resolve_subsystems_generic(
                         lifted_siblings,
                     )
                 if registry is not None:
-                    _merge_subsystem_index_sets(registry, parsed.index_sets, ref_str, root_env)
+                    _merge_subsystem_index_sets(
+                        registry, parsed, canonical, sub_value, ref_str, root_env
+                    )
                 # esm-spec §4.7 "A mounted document's data sources", at this
                 # form as at the top-level one: after the leaf's own mounts
                 # resolved (inside `resolve_ref`) and merged into it.
@@ -2934,7 +3077,7 @@ def _resolve_model_subsystems(
     model: Model,
     base_path: str,
     seen_refs: set,
-    registry: dict[str, Any],
+    registry: _MountedAxes,
     chain: tuple[str, ...] = (),
     *,
     api_meta: dict[str, int] | None = None,
@@ -3012,7 +3155,7 @@ def _resolve_model_subsystems(
                 sub_model,
                 new_base,
                 new_seen,
-                parsed.index_sets,
+                _axis_target(parsed),
                 new_chain,
                 api_meta=api_meta,
                 forwarded=forward,
@@ -3185,10 +3328,7 @@ def resolve_subsystem_refs(
     # down the model subsystem walk so every referenced subsystem file's
     # top-level index_sets merge into it (deep-equal-or-error). Reaction-system
     # subsystems do not merge (matching the Julia reference).
-    registry = esm_file.index_sets
-    if not isinstance(registry, dict):
-        registry = {}
-        esm_file.index_sets = registry
+    registry = _axis_target(esm_file)
     host_index_sets = dict(registry) if _host_index_sets is None else _host_index_sets
 
     # esm-spec §4.7 "Working precision crosses a mount": this document's own
@@ -3318,10 +3458,7 @@ def resolve_model_refs(
         SubsystemRefError: If a reference cannot be resolved or does not
             contain a top-level model
     """
-    registry = esm_file.index_sets
-    if not isinstance(registry, dict):
-        registry = {}
-        esm_file.index_sets = registry
+    registry = _axis_target(esm_file)
     host_index_sets = dict(registry)
     # esm-spec §4.7 "Working precision crosses a mount": THIS document's
     # effective precision — its own declaration, else its mounter's (the root
@@ -3460,7 +3597,7 @@ def _resolve_toplevel_mount(
     name: str,
     edge: dict[str, Any],
     base_path: str,
-    registry: dict[str, Any],
+    registry: _MountedAxes,
     host_index_sets: dict[str, Any],
     precision: str,
     *,
@@ -3587,7 +3724,7 @@ def _resolve_toplevel_mount(
                 component,
                 new_base,
                 seen,
-                parsed.index_sets,
+                _axis_target(parsed),
                 (canonical,),
                 api_meta=loader_metaparameters,
                 forwarded=forward,
@@ -3612,7 +3749,7 @@ def _resolve_toplevel_mount(
         name,
     )
     _merge_subsystem_index_sets(
-        registry, parsed.index_sets, ref_str, dict(parent_metaparameters or {})
+        registry, parsed, canonical, edge, ref_str, dict(parent_metaparameters or {})
     )
     # esm-spec §4.7 "A mounted document's data sources": the leaf's own
     # sources, plus what its own mounts (both forms, resolved above) merged

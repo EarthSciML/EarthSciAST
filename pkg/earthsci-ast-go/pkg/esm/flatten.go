@@ -2279,10 +2279,10 @@ func renameBindings(renames map[string]string) map[string]Expression {
 // the variable of bLHS, that B's equation is added to (esm-libraries-spec §4.7.1
 // step 3): the last that writes the same elements in the same loops. It returns
 // its position and the two left-hand sides, each with its own loops.
-func sidesWritingTheSameCells(aEquations []FlattenedEquation, positions []int, bLHS, bRHS Expression,
+func sidesWritingTheSameCells(aEquations []FlattenedEquation, positions []int, bLHS Expression,
 	shape []string, sizes map[string]int64) (i int, aSide, bSide Expression, ok bool) {
-	bSide, ok = withOwnLoops(bLHS, bRHS)
-	if !ok {
+	bSide = bLHS
+	if bSide == nil {
 		return 0, nil, nil, false
 	}
 	for _, i := range slices.Backward(positions) {
@@ -2357,6 +2357,26 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		}
 		aIndex[dep] = append(aIndex[dep], i)
 	}
+	// Narrow by bounds only for known boxes. sameCells still checks loops and steps.
+	byBounds := make(map[string]map[string][]int)
+	for dep, positions := range aIndex {
+		if len(positions) < 2 {
+			continue
+		}
+		buckets := make(map[string][]int)
+		for _, i := range positions {
+			eq := a.equations[i]
+			side, _ := withOwnLoops(eq.LHS, eq.RHS)
+			box, ok := lhsRegion(side, sizes)
+			if !ok || box.whole {
+				buckets = nil
+				break
+			}
+			key := fmt.Sprint(box.lo, box.hi)
+			buckets[key] = append(buckets[key], i)
+		}
+		byBounds[dep] = buckets
+	}
 
 	var surviving []FlattenedEquation
 	// bDep -> targetDep for every match that RENAMED the dependent variable.
@@ -2425,8 +2445,13 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		}
 		rename := map[string]Expression{bDep: targetDep}
 		shape := declaredShape(components, targetDep)
-		bLHS := substituteExpr(bEq.LHS, rename)
-		i, aSide, bSide, ok := sidesWritingTheSameCells(a.equations, positions, bLHS, bEq.RHS, shape, sizes)
+		bLHS, _ := withOwnLoops(substituteExpr(bEq.LHS, rename), bEq.RHS)
+		if buckets := byBounds[targetDep]; buckets != nil {
+			if box, known := lhsRegion(bLHS, sizes); known && !box.whole {
+				positions = buckets[fmt.Sprint(box.lo, box.hi)]
+			}
+		}
+		i, aSide, bSide, ok := sidesWritingTheSameCells(a.equations, positions, bLHS, shape, sizes)
 		if !ok {
 			return nil, &ConflictingDerivativeError{Message: fmt.Sprintf(
 				"operator_compose(%s + %s): the equations of %s and %s for '%s' are over different index ranges, "+

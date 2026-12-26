@@ -1,0 +1,7 @@
+{
+ "esm": "1.3.0",
+ "metadata": {"name": "sub_cells", "description": "Its mount of leaf.esm already renames src_cells to cells."},
+ "models": {
+  "Sub": {"ref": "./leaf.esm", "index_set_rename": {"src_cells": "cells"}}
+ }
+}
