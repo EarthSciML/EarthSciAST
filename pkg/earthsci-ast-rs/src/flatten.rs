@@ -4962,7 +4962,9 @@ impl<'a> Namespacer<'a> {
     /// one spelling of a name it binds could stand for (esm-spec §9.6.4 rule
     /// 2). The body may read that name both as its own loop symbol and as the
     /// site's variable (esm-spec §4.3, "Shadowing"), or in a field that stays as
-    /// written (an `integral`'s `var`, a `ranges` `from`) besides an operand.
+    /// written (an `integral`'s `var`, a `ranges` `from`) besides an operand. A
+    /// name a `join` spells takes the prefix of a local as an operand does, so
+    /// one spelling serves both and the reference stays.
     fn apart_from_reference(&self, node: &ExpressionNode, scope: usize) -> Option<Expr> {
         let refs = self.refs?;
         let r = crate::operator_refs::reference_node(node)?;
@@ -4975,10 +4977,6 @@ impl<'a> Namespacer<'a> {
         };
         let renamed =
             |n: &str| !n.contains('.') && n != VAR_PLACEHOLDER && !self.scopes[scope].contains(n);
-        let in_field = instance.instance_params.iter().any(|p| match r.binding(p) {
-            Some(Expr::Variable(n)) => renamed(n) && !field_only(p),
-            _ => false,
-        });
         let captures: HashSet<&str> = refs
             .captures
             .get(r.name)
@@ -4987,6 +4985,14 @@ impl<'a> Namespacer<'a> {
             .map(String::as_str)
             .filter(|n| renamed(n) && self.locals.contains(*n))
             .collect();
+        let as_written = ops.registry().as_written_params(r.name);
+        let in_field = instance.instance_params.iter().any(|p| match r.binding(p) {
+            Some(Expr::Variable(n)) => {
+                let one_spelling = self.locals.contains(n) && !captures.contains(n.as_str());
+                renamed(n) && !field_only(p) && (as_written.contains(p) || !one_spelling)
+            }
+            _ => false,
+        });
         // Without a captured name the instance's reads are not needed: they
         // take an instance of every reference below it.
         let in_part = || {

@@ -1,0 +1,275 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "definition_argument_named_by_join",
+    "description": "cell_weights reads x and w as operands and names them, with y, s, e and n, in its join's overlap. A join's names are variable references (CONFORMANCE_SPEC 5.5.6), so flatten prefixes them as it prefixes the operands, and both calls stay references."
+  },
+  "index_sets": {
+    "src": {
+      "kind": "interval",
+      "size": 4
+    },
+    "tgt": {
+      "kind": "interval",
+      "size": 2
+    },
+    "quad": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Grid": {
+      "variables": {
+        "px": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "src"
+          ],
+          "default": [
+            0.5,
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "py": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "src"
+          ],
+          "default": [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        },
+        "west": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "tgt"
+          ],
+          "default": [
+            0,
+            2
+          ]
+        },
+        "south": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "tgt"
+          ],
+          "default": [
+            0,
+            0
+          ]
+        },
+        "east": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "tgt"
+          ],
+          "default": [
+            2,
+            4
+          ]
+        },
+        "north": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "tgt"
+          ],
+          "default": [
+            1,
+            1
+          ]
+        },
+        "area": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "src",
+            "tgt"
+          ]
+        },
+        "twice": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "src",
+            "tgt"
+          ]
+        }
+      },
+      "operators": {
+        "cell_weights": {
+          "params": [
+            "x",
+            "y",
+            "w",
+            "s",
+            "e",
+            "n"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "x",
+              "y",
+              "w",
+              "s",
+              "e",
+              "n"
+            ],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "src"
+              },
+              "j": {
+                "from": "tgt"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [
+                "x",
+                "w"
+              ],
+              "output_idx": [],
+              "ranges": {
+                "q": {
+                  "from": "quad"
+                }
+              },
+              "expr": {
+                "op": "*",
+                "args": [
+                  0.5,
+                  {
+                    "op": "+",
+                    "args": [
+                      1.0,
+                      {
+                        "op": "*",
+                        "args": [
+                          0.1,
+                          "q",
+                          {
+                            "op": "-",
+                            "args": [
+                              {
+                                "op": "index",
+                                "args": [
+                                  "x",
+                                  "i"
+                                ]
+                              },
+                              {
+                                "op": "index",
+                                "args": [
+                                  "w",
+                                  "j"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "semiring": "sum_product"
+            },
+            "semiring": "sum_product",
+            "join": [
+              {
+                "overlap": {
+                  "src_env": [
+                    "x",
+                    "y"
+                  ],
+                  "tgt_env": [
+                    "w",
+                    "s",
+                    "e",
+                    "n"
+                  ],
+                  "eps": 1e-09
+                }
+              }
+            ]
+          }
+        },
+        "passed_on": {
+          "params": [
+            "x",
+            "y",
+            "w",
+            "s",
+            "e",
+            "n"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "cell_weights",
+            "bindings": {
+              "x": "x",
+              "y": "y",
+              "w": "w",
+              "s": "s",
+              "e": "e",
+              "n": "n"
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "area",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "cell_weights",
+            "bindings": {
+              "x": "px",
+              "y": "py",
+              "w": "west",
+              "s": "south",
+              "e": "east",
+              "n": "north"
+            }
+          }
+        },
+        {
+          "lhs": "twice",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "passed_on",
+            "bindings": {
+              "x": "px",
+              "y": "py",
+              "w": "west",
+              "s": "south",
+              "e": "east",
+              "n": "north"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
