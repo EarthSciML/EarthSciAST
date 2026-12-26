@@ -28,6 +28,7 @@ end
 "What `run_in_workers` leaves for `report_file` and `report_rest`."
 struct PoolResults
     files::Dict{String, Union{FileResult, String}}   # a string says why there is no result
+    worker_errors::Vector{String}
     not_run::Vector{String}     # no worker was left to run these
     threaded::Vector{String}    # the paths the threaded child ran
     threaded_passed::Bool
@@ -108,13 +109,14 @@ function _read_block(output)
 end
 
 # Start a worker and give it files from `queue` until there are none, or it dies.
-function _drive_worker!(files, times, queue, id::Int, results_dir::String)
+function _drive_worker!(files, worker_errors, times, queue, id::Int, results_dir::String)
     start = time()
     jobs = Pipe()
     process, output = _start(_worker_cmd(results_dir); stdin = jobs)
     close(jobs.out)
     text, alive = _read_block(output)
     _print_block("worker $id: starting", text)
+    started = alive
     loaded = time()
     count, peak_memory = 0, 0
     while alive && !isempty(queue)
@@ -138,7 +140,14 @@ function _drive_worker!(files, times, queue, id::Int, results_dir::String)
         end
     end
     close(jobs)
+    tail = read(output, String)
+    isempty(tail) || _print_block("worker $id: shutdown", tail)
     wait(process)
+    # A missing completion mark after startup was already charged to a file.
+    if !started || (alive && !success(process))
+        phase = started ? "shutdown" : "startup"
+        push!(worker_errors, "worker $id died during $phase ($(_ending(process)))")
+    end
     println(
         "── worker $id: loaded in $(round(Int, loaded - start)) s, ran $count files in ",
         "$(round(Int, time() - loaded)) s, peak memory $(round(peak_memory / 2^30; digits = 1)) GiB"
@@ -175,11 +184,12 @@ function run_in_workers(jobs::Vector, n::Int, times::Vector{TestTimes.FileTime})
     slow = TestTimes.slow_files()
     queue = sort(jobs; by = job -> !(job.file in slow))
     files = Dict{String, Union{FileResult, String}}()
+    worker_errors = String[]
     threaded = filter!(_has_threaded_checks, [joinpath(@__DIR__, job.file) for job in jobs])
     passed = mktempdir() do results_dir
         child = @async _drive_threaded_child(times, threaded)
         @sync for id in 1:n
-            @async _drive_worker!(files, times, queue, id, results_dir)
+            @async _drive_worker!(files, worker_errors, times, queue, id, results_dir)
         end
         fetch(child)
     end
@@ -187,7 +197,7 @@ function run_in_workers(jobs::Vector, n::Int, times::Vector{TestTimes.FileTime})
         result isa FileResult && !issubset(result.deferred, threaded) || continue
         files[file] = "$file must spell its call `threaded_checks(@__FILE__)`: its threaded checks did not run"
     end
-    return PoolResults(files, [job.file for job in queue], threaded, passed)
+    return PoolResults(files, worker_errors, [job.file for job in queue], threaded, passed)
 end
 
 "Put the results of `file` in the current test set, or an error if there are none."
@@ -200,8 +210,13 @@ function report_file(pool::PoolResults, file::String)
     end
 end
 
-"The same for the threaded child, and for the files no worker was left to run."
+"Report failures outside individual files."
 function report_rest(pool::PoolResults)
+    for message in pool.worker_errors
+        @testset "worker process" begin
+            error(message)
+        end
+    end
     isempty(pool.not_run) || @testset "files that did not run" begin
         error("every worker died before these files ran: $(join(pool.not_run, ", "))")
     end

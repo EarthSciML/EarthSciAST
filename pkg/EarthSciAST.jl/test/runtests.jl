@@ -44,6 +44,7 @@ const GROUPS = [
         "api_surface_test.jl",
         "error_hierarchy_test.jl",
         "test_file_prelude_test.jl",
+        "worker_pool_test.jl",
         "environments_test.jl",
         "compiler_census_test.jl",
     ],

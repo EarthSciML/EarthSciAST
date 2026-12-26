@@ -135,7 +135,7 @@ function _summary(io::IO, times::Vector{FileTime}, ceiling)
     )
     println(io, "### Julia test times (Julia $VERSION)\n")
     println(
-        io, length(times), " files, ", round(wall / 60; digits = 1), " min: ",
+        io, length(times), " files, ", round(wall / 60; digits = 1), " min cumulative process time, ",
         round(Int, 100 * compile / max(measured_wall, eps())), "% compiling, ",
         round(Int, 100 * gc / max(measured_wall, eps())), "% collecting garbage.\n"
     )
