@@ -1288,17 +1288,6 @@ var arrayOps = map[string]struct{}{
 	"reshape": {}, "transpose": {},
 }
 
-// addExprs sums two expressions, normalizing the trivial zero cases.
-func addExprs(left, right Expression) Expression {
-	if isNumericZero(left) {
-		return right
-	}
-	if isNumericZero(right) {
-		return left
-	}
-	return ExprNode{Op: "+", Args: []any{left, right}}
-}
-
 // multiplyExprs multiplies two expressions, normalizing the trivial 0/1 cases.
 func multiplyExprs(left, right Expression) Expression {
 	if isNumericOne(left) {
