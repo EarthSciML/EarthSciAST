@@ -1666,6 +1666,21 @@ whatever `esm` they declare. Each topic below is its own list.
 - To migrate: add the missing boundary equation, or narrow the overlapping
   range.
 
+**Arrays defined in pieces, and whole right-hand sides** (esm-spec §6.3.1,
+§4.3.4):
+
+- `semantics`: several equations with indexed left sides that cover an array
+  once now define that one array, stepped ranges and self-reads included. They
+  used to be refused.
+- `semantics`: an array without index sets that is the whole right-hand side is
+  placed by position as an operand is: an axis of one element repeats, and
+  missing trailing axes repeat. It used to be refused with
+  `array_shape_mismatch`.
+- `format`: under an indexed left side, a right-hand side over an index set the
+  array is not declared over is refused with `array_shape_mismatch`, whatever
+  its size or loop symbol.
+- To migrate: write the right-hand side over the array's own index set.
+
 **Loops around the call of a definition** (esm-spec §9.6.3 constraint 5):
 
 - `format`: a call is refused with `operator_free_name_captured` when the

@@ -5849,9 +5849,9 @@ A bare `index(V, k…) ~ rhs` runs exactly when the gather names `V` directly
 (not through a further `index`), every subscript is a plain symbol, `rhs` is a
 `faq` whose `output_idx` names those symbols in the same order, and the subscript
 count equals `V`'s rank if `V` declares a `shape`. It then means `V ~ rhs`
-(esm-spec §6.3.1). Any other bare-index definition of an observed MUST
-be **refused** with `indexed_definition_unsupported_form` (esm-spec §9.6.6) —
-or, when a subscript is a symbol no `faq` binds (not the right-hand `faq`'s
+(esm-spec §6.3.1). Any other bare-index equation with a subscript symbol, when it
+is the only one defining an observed, MUST be **refused** with
+`indexed_definition_unsupported_form` (esm-spec §9.6.6) — or, when a subscript is a symbol no `faq` binds (not the right-hand `faq`'s
 `output_idx`, and not an enclosing one), with `unbound_index_symbol`, since the
 document is then invalid (esm-spec §6.3.1):
 every assertion reports **no actual** and is not passed, and the message carries
@@ -5926,12 +5926,38 @@ document and the build refuses it with `indexed_definition_unsupported_form`.
 `tests/valid/bare_index_offset_subscript.esm`, the same definition with no
 inline test, pins that verdict in every binding's validation sweep.
 
-For either indexed spelling, a statically sized dense frame starting at 1 must
-have the same extents as the declared array it defines. The bare-index form
-gets this frame from the RHS `faq`. The shelled form gets it from the LHS `faq`.
+For either indexed spelling, a statically sized dense frame starting at 1 in the
+only equation that defines an array must have the same extents as that array. The
+bare-index form gets this frame from the RHS `faq`. The shelled form gets it from the LHS `faq`.
 If the extents disagree, the build refuses the definition with
 `array_shape_mismatch`, naming the observed variable. The shared refusal
 fixtures use a declared extent of 4 and a frame extent of 2.
+
+#### 5.36.3 A definition in pieces
+
+Several equations may define the cells of one observed array between them
+(esm-spec §6.3.1, §4.9.4). Every executing binding MUST run them as the one array
+they denote, and MUST refuse pieces that leave a cell unwritten or write one twice
+with `equation_count_mismatch`, stepped ranges included. The left-hand sides a piece
+may have, and the meaning of its right-hand side, are esm-spec §6.3.1's.
+
+Each binding rewrites the equations once, before anything reads the array, so its
+rule builders, recurrence detection and assertion readers see one whole-array
+definition: `piecewise_definitions.jl`, `piecewise_definitions.py`,
+`piecewise_definitions.rs` and the Lean adapter's `Pieces.lean`. Pieces that read
+other cells of the array become one `faq` over it whose body chooses the piece by
+the cell's index, which is then an ordinary recurrence (esm-spec §4.3.1.1). The
+flattened `equations` keep the authored pieces. `validate()` MUST accept a piece
+whose self-reads are earlier than the cell it writes, whatever symbol or offset its
+left-hand side uses, and MUST refuse one that reads that cell or a later one with
+`recurrence_not_wellfounded`.
+
+**Gate.** The `split_definition_*` fixtures of
+`tests/conformance/broadcast_alignment/`: values worked by hand in every executing
+binding under both compilers, and in the Lean model for the state-free ones; and the
+refusals `split_definition_gap`, `split_definition_overlap` and
+`split_definition_stepped_overlap`; and the `indexed_lhs_*` cases of
+`tests/conformance/recurrence/rejections.json`.
 
 ### 5.37 The §6.6.3 Assertion Predicate Itself (normative)
 
