@@ -2274,7 +2274,7 @@
     {
       "id": "intermediate_named_like_the_state",
       "path": "fixtures/intermediate_named_like_the_state.esm",
-      "note": "The bare-name fallback added the definition of `Loss.q` to the tendency of `Box.q`, with no error: dq/dt was 2 q - k q instead of -2 k q.",
+      "note": "The bare-name fallback added the definition of `Loss.q` to the tendency of `Box.q`, with no error: dq/dt was src + 2 q - k q instead of src - 2 k q.",
       "state_variables": [
         "Box.q"
       ],
@@ -2294,7 +2294,7 @@
           "rhs": {
             "op": "+",
             "args": [
-              0,
+              "Box.src",
               {
                 "op": "*",
                 "args": [
