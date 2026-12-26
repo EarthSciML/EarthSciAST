@@ -1780,6 +1780,8 @@ end
 
 function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
     e isa OpExpr || return nothing
+    literal = _constant_array_operand(tt, e)
+    literal === nothing || return literal
     if _is_faq_op(e.op) && e.output_idx !== nothing && !isempty(e.output_idx)
         # An output index is a name the view's loop binds, or an integer
         # literal (a singleton output position, `[1, "s"]`), which binds
@@ -1892,10 +1894,11 @@ _tpl_skel_glue(e::OpExpr) =
     e.op in _TPL_CALL_OPS && e.op != "const" && _tpl_structless(e) && isempty(_bound_symbols(e))
 
 # Whether the body node `a` holds an array a skeleton reads through its own
-# header: an array `faq`, a `makearray`, a whole-array reference, or an
+# header: an array literal, an array `faq`, a `makearray`, a whole-array reference, or an
 # elementwise operator over one of those.
 function _tpl_skel_holds_array(tt::_TplTable, a)
     a isa OpExpr || return false
+    _constant_array_operand(tt, a) === nothing || return true
     _is_faq_op(a.op) && return a.output_idx !== nothing && !isempty(a.output_idx)
     a.op == "makearray" && return true
     _tpl_is_call(a) && return !_tpl_is_elem(a) && !_tpl_scalar_call(tt, a)
