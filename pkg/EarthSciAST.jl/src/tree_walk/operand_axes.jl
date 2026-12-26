@@ -142,8 +142,11 @@ function _call_operand_axes(w::_AxisScope, call::OpExpr, params)
     info = _tpl_call_info(tt, call.name)
     info === nothing && return nothing
     isempty(info.outs) || return _faq_operand_axes(_tpl_def(tt, call.name).closed.body)
-    # A scalar body over scalar values; the array parameters are read at
-    # subscripts.
+    # Scalar arguments alone do not imply a scalar result. An elementwise
+    # body can also combine array literals, which a scalar call cannot read
+    # at the enclosing definition's subscripts.
+    axes = _operand_axes(w, _tpl_def(tt, call.name).closed.body)
+    axes === nothing || isempty(axes) || return nothing
     b = something(call.bindings, Dict{String, ASTExpr}())
     return all(p -> _operand_axes(w, _call_arg(b, p), params) == [], info.scalars) ? _Axis[] : nothing
 end
