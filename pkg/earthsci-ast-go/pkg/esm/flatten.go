@@ -2122,14 +2122,39 @@ func qualifyTranslateEndpoint(name, system string) string {
 	return system + "." + name
 }
 
+// placeholderTargets is the states of a that `_var` stands for: its ODE states
+// (esm-spec §6.3.1, §6.4), in document order. An equation of another component
+// may be the one that differentiates a state.
+func placeholderTargets(components map[string]*componentSystem, a *componentSystem) []string {
+	differentiated := map[string]bool{}
+	for _, comp := range components {
+		for _, eq := range comp.equations {
+			if _, ok := derivativeNode(eq.LHS); ok {
+				differentiated[lhsDependentVar(eq.LHS)] = true
+			}
+		}
+	}
+	var out []string
+	for _, name := range a.stateVars.keys {
+		if !a.observed.has(name) && (a.stateVars.m[name].Role == "species" || differentiated[name]) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // expandOperatorComposePlaceholders expands `_var` placeholders in B's equations
-// against A's state variables (esm-spec §4.7.1): an equation like
-// `D(_var, t) = -u·D(_var, wrt: x)` is cloned once per state variable of A, with
+// against A's ODE states (esm-spec §4.7.1): an equation like
+// `D(_var, t) = -u·D(_var, wrt: x)` is cloned once per ODE state of A, with
 // `_var` substituted for the actual namespaced name.
 func expandOperatorComposePlaceholders(components map[string]*componentSystem, entry OperatorComposeCoupling) {
 	a, aok := components[entry.Systems[0]]
 	b, bok := components[entry.Systems[1]]
-	if !aok || !bok || len(a.stateVars.keys) == 0 {
+	if !aok || !bok {
+		return
+	}
+	states := placeholderTargets(components, a)
+	if len(states) == 0 {
 		return
 	}
 	var out []FlattenedEquation
@@ -2139,7 +2164,7 @@ func expandOperatorComposePlaceholders(components map[string]*componentSystem, e
 			continue
 		}
 		// Each clone keeps B's contributions, and so B's component as their origin.
-		for _, varName := range a.stateVars.keys {
+		for _, varName := range states {
 			bindings := map[string]Expression{operatorPlaceholderVar: varName}
 			sub := func(e Expression) Expression { return substituteExpr(e, bindings) }
 			out = append(out, mapContributions(eq, sub, sub(eq.LHS)))
