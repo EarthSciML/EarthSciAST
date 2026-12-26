@@ -41,6 +41,7 @@ from .classification import (
     lhs_targets,
     observed_unknowns,
     ode_states,
+    reading_unchanged_models,
 )
 from .error_handling import (
     ARRAY_SHAPE_MISMATCH,
@@ -2095,9 +2096,11 @@ def _collect_model(
     # `inlined_unknowns` is the narrower strict `y ~ f(…)` set §6.3.1 sanctions
     # for INLINING specifically, so their difference is exactly the arrayed
     # observeds that materialize into a buffer instead of being substituted away.
-    observed = set(observed_unknowns(model))
-    inlined = set(inlined_unknowns(model))
-    states = set(ode_states(model))
+    with reading_unchanged_models():
+        observed = set(observed_unknowns(model))
+        inlined = set(inlined_unknowns(model))
+        states = set(ode_states(model))
+        _refuse_indexed_extent_mismatch(model, index_sets)
     for var_name in model.variables:
         full_name = f"{full_prefix}.{var_name}"
         if full_name in dotted.differentiated:
@@ -2107,7 +2110,6 @@ def _collect_model(
             if full_name in dotted.bare:
                 inlined.add(var_name)
     materialized = observed - inlined
-    _refuse_indexed_extent_mismatch(model, index_sets)
 
     # The namespacing scope, hoisted ABOVE the variable loop because a
     # parameter's `update` expressions are namespaced inside it (they are
