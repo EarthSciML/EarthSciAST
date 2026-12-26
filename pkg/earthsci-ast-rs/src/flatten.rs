@@ -4000,7 +4000,14 @@ fn maybe_apply_pointwise_lift(
     for (name, axes) in &lifted.axes {
         read_shapes.insert(name.clone(), axes.clone());
     }
-    rewrite_lifted_equations(&mut parts.equations, &lifted, &read_shapes, &refs, registry)
+    rewrite_lifted_equations(
+        &mut parts.equations,
+        &lifted,
+        &read_shapes,
+        &refs,
+        registry,
+        index_sets,
+    )
 }
 
 /// Is `node` the STRUCTURAL time derivative — `D` with `wrt: "t"` or no `wrt`
@@ -7701,7 +7708,6 @@ fn lift_rhs_to_cell(
                     grid.axes,
                     grid.loops,
                     cell.shapes,
-                    &|_| None,
                     grid.species,
                 );
                 return l
@@ -8433,8 +8439,10 @@ fn rewrite_lifted_equations(
     read_shapes: &HashMap<String, Vec<String>>,
     refs: &crate::operator_refs::OperatorRegistry,
     registry: &mut IndexMap<String, serde_json::Value>,
+    index_sets: &IndexMap<String, IndexSet>,
 ) -> Result<(), FlattenError> {
-    let mut ctx = crate::elementwise_lift::EwContext::new(registry);
+    let size = |name: &str| index_set_extent(index_sets, name);
+    let mut ctx = crate::elementwise_lift::EwContext::with_sizes(registry, &size);
     let arrayvars: HashSet<String> = read_shapes.keys().cloned().collect();
     for fe in equations.iter_mut() {
         let Some(species) = extract_ddt_dependent(&fe.eq.lhs) else {
@@ -8996,6 +9004,7 @@ mod tests {
             &read_shapes,
             &refs,
             &mut IndexMap::new(),
+            lift.index_sets,
         )
     }
 

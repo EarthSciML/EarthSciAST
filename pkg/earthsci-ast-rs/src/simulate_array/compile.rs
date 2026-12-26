@@ -8960,6 +8960,82 @@ mod same_row_key_column_tests {
     }
 
     #[test]
+    fn broadcast_computed_profile_is_built_once() {
+        use super::super::eval::REGION_VISITS;
+        for n in [4, 32] {
+            let regions: Vec<_> = (1..=n).map(|i| [[i, i]]).collect();
+            let values: Vec<_> = (1..=n).collect();
+            let doc = json!({
+                "esm": "2.7.0", "metadata": {"name": "profile"},
+                "index_sets": {"X": {"kind": "interval", "size": n}, "Y": {"kind": "interval", "size": 2}},
+                "models": {"M": {
+                    "variables": {"u": {"type": "unknown", "shape": ["X", "Y"], "default": 0}},
+                    "operators": {"prof": {"params": [], "body": {"op": "*", "args": [2, {
+                        "op": "makearray", "args": [], "regions": regions, "values": values
+                    }]}}},
+                    "equations": [{
+                        "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                        "rhs": {"op": "apply_operator", "args": [], "name": "prof", "bindings": {}}
+                    }]
+                }}
+            });
+            let flat = crate::flatten(&crate::load_string(&doc.to_string()).unwrap()).unwrap();
+            let compiled = ArrayCompiled::from_flattened_with(
+                &flat,
+                crate::RuntimeArrayParameters::None,
+                crate::Compiler::Interpreter,
+            )
+            .unwrap();
+            let before = REGION_VISITS.get();
+            let (dy, _) = compiled.debug_eval_rhs(&vec![0.0; 2 * n], 0.0, &HashMap::new());
+            assert_eq!(
+                dy,
+                (1..=n)
+                    .map(|i| (2 * i) as f64)
+                    .collect::<Vec<_>>()
+                    .repeat(2)
+            );
+            assert_eq!(REGION_VISITS.get() - before, n);
+        }
+    }
+
+    #[test]
+    fn broadcast_operands_beside_and_inside_an_application() {
+        let mixed = json!({"op": "faq", "args": [], "ranges": {"i": {"from": "X"}, "j": [1,1]},
+            "output_idx": ["i","j"], "expr": "i"});
+        let row = json!({"op": "reshape", "args": [{"op": "const", "args": [], "value": [1,2,3]}], "shape": [1,3]});
+        for (operand, expected) in [
+            (mixed, vec![3., 4., 5., 6.].repeat(3)),
+            (row, [vec![3.; 4], vec![4.; 4], vec![5.; 4]].concat()),
+        ] {
+            let twice = json!({"op": "*", "args": [2,"x"]});
+            let call =
+                json!({"op": "apply_operator", "args": [], "name": "f", "bindings": {"x": "u"}});
+            let add = |x: &serde_json::Value| json!({"op": "+", "args": [x, operand]});
+            for (body, rhs) in [(twice.clone(), add(&call)), (add(&twice), call)] {
+                let doc = json!({
+                    "esm": "2.7.0", "metadata": {"name": "lift"},
+                    "index_sets": {"X": {"kind": "interval", "size": 4}, "Y": {"kind": "interval", "size": 3}},
+                    "models": {"M": {
+                        "variables": {"u": {"type": "unknown", "shape": ["X", "Y"], "default": 1}},
+                        "operators": {"f": {"params": ["x"], "body": body}},
+                        "equations": [{"lhs": {"op": "D", "wrt": "t", "args": ["u"]}, "rhs": rhs}]
+                    }}
+                });
+                let flat = crate::flatten(&crate::load_string(&doc.to_string()).unwrap()).unwrap();
+                let compiled = ArrayCompiled::from_flattened_with(
+                    &flat,
+                    crate::RuntimeArrayParameters::None,
+                    crate::Compiler::Interpreter,
+                )
+                .unwrap();
+                let (dy, _) = compiled.debug_eval_rhs(&[1.0; 12], 0.0, &HashMap::new());
+                assert_eq!(dy, expected, "{doc}");
+            }
+        }
+    }
+
+    #[test]
     fn cached_operator_gathers_walk_makearray_regions_linearly() {
         use super::super::eval::REGION_VISITS;
 
