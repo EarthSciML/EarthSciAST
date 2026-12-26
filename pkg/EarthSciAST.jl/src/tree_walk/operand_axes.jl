@@ -146,7 +146,7 @@ function _call_operand_axes(w::_AxisScope, call::OpExpr, params)
     # body can also combine array literals, which a scalar call cannot read
     # at the enclosing definition's subscripts.
     axes = _operand_axes(w, _tpl_def(tt, call.name).closed.body)
-    axes === nothing || isempty(axes) || return nothing
+    axes == [] || return nothing
     b = something(call.bindings, Dict{String, ASTExpr}())
     return all(p -> _operand_axes(w, _call_arg(b, p), params) == [], info.scalars) ? _Axis[] : nothing
 end
