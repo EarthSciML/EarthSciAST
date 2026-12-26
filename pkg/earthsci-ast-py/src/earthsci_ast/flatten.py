@@ -4041,7 +4041,7 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
     for name in nonunique:
         var_to_namespaced.setdefault(name.rsplit(".", 1)[-1], name)
 
-    names = [
+    scope_names = [
         name
         for name in (*flat.state_variables, *flat.parameters, *flat.observed_variables, *nonunique)
         if name not in instance_names
@@ -4059,7 +4059,7 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
             for gone, survivor in merged.items():
                 if gone.startswith(prefix):
                     local[gone[len(prefix) :]] = survivor
-            for name in names:
+            for name in scope_names:
                 if name.startswith(prefix):
                     local[name[len(prefix) :]] = name
             for event in events:
@@ -5612,14 +5612,12 @@ def _refuse_ambiguous_in_update(
     if rule.from_source is not None:
         source = rule.from_source
         names |= _names_read(source.unit_conversion) - {source.file_variable}
-    expressions = names
     if rule.handler is not None:
-        names = names.copy()
         # The handler's names stay as authored, local to the component.
         for read in rule.handler.read_vars or ():
             names |= {read, f"{owner}.{read}"}
     _refuse_reader(names, owner, f"the update of {name!r}", several)
-    return expressions
+    return names
 
 
 def _event_names(event: Any, scope: Mapping[str, str]) -> set[str]:

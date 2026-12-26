@@ -260,8 +260,7 @@ def test_an_event_reads_an_instance_by_its_full_name():
     ids=["when", "expression", "read_vars"],
 )
 def test_an_update_of_the_operator_that_reads_a_repeated_unknown_is_refused(update):
-    def updating(name):
-        document = _document(name)
+    def updating(document):
         document["index_sets"] = {"cell": {"kind": "interval", "size": 2}}
         document["models"]["Adv"]["variables"]["held"] = {
             "type": "parameter",
@@ -273,8 +272,11 @@ def test_an_update_of_the_operator_that_reads_a_repeated_unknown_is_refused(upda
         return document
 
     with pytest.raises(PlaceholderUnknownNotRepeatedError, match="Adv.flux"):
-        _flat(updating("several_states"))
-    rule = _flat(updating("one_state")).parameters["Adv.held"].update
+        _flat(updating(_document("several_states")))
+    rule = _flat(updating(_document("one_state"))).parameters["Adv.held"].update
+    document, _ = _without_matched_states()
+    with pytest.raises(UnresolvedScopedRefError, match=r"Adv\.flux"):
+        _flat(updating(document))
     if "handler" not in update:
         named = rule.expression if update["kind"] == "schedule" else rule.when.args[0]
         assert named == "Adv.Chem.a.flux"
@@ -337,13 +339,18 @@ def test_a_test_reads_the_authored_name_when_it_has_one_instance(name):
     assert "placeholder_instance_ambiguous" in row.message
 
 
-def test_no_instances_after_the_only_state_is_merged_away():
+def _without_matched_states():
     document = _document("state_merged_away_after")
     diag = document["models"].pop("Diag")
     chem = document["models"]["Chem"]
     del chem["variables"]["b"], chem["equations"][1]
     document["coupling"].reverse()
     document["coupling"][1]["require_match"] = False
+    return document, diag
+
+
+def test_no_instances_after_the_only_state_is_merged_away():
+    document, diag = _without_matched_states()
     flat = _flat(document)
     assert list(flat.observed_variables) == ["Adv.twice"]
     assert len(flat.equations) == 2
@@ -355,6 +362,20 @@ def test_no_instances_after_the_only_state_is_merged_away():
     }
     with pytest.raises(UnresolvedScopedRefError, match=r"Adv\.flux"):
         _flat(document)
+
+
+def test_each_event_reads_its_local_observed_despite_a_removed_intermediate():
+    document, _ = _without_matched_states()
+    for name in ("First", "Second"):
+        source = _document("event_several_states")["models"]["Adv"]
+        source["continuous_events"][0]["name"] = name
+        document["models"][name] = {
+            "variables": {key: source["variables"][key] for key in ("count", "flux")},
+            "equations": [source["equations"][-1], {"lhs": "flux", "rhs": 1}],
+            "continuous_events": source["continuous_events"],
+        }
+    events = _flat(document).continuous_events
+    assert [event.conditions[0].args[0] for event in events] == ["First.flux", "Second.flux"]
 
 
 @pytest.mark.parametrize(
