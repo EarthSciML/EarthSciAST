@@ -914,6 +914,7 @@ impl<'m> TapeBuilder<'m> {
         self.tables.gather_tables.push(GatherTable {
             src_shape: src_shape.iter().copied().collect(),
             pos,
+            run: 1,
         });
         let sec = self.placement(self.lv_cadence(base));
         let out = self.new_slot(&bx.shape, &bx.lo, false, sec);
@@ -1029,6 +1030,7 @@ impl<'m> TapeBuilder<'m> {
         self.tables.gather_tables.push(GatherTable {
             src_shape: src_shape.iter().copied().collect(),
             pos,
+            run: 1,
         });
         let sec = self.placement(self.lv_cadence(base));
         let out = self.new_slot(&bx.shape, &bx.lo, false, sec);

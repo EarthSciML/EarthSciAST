@@ -11,7 +11,7 @@ use super::kernels::scan_leading_cols;
 use super::kernels::{
     copy_strided, count_bisects, count_many, count_one, data_gather, data_gather_sub, ew_select,
     ew1, ew2, exec_gather, fill_strided, index_gather, reduce_rows, reduce_strided, scan_axis,
-    seg_reduce, table_gather,
+    seg_reduce, seg_reduce_lanes, table_gather,
 };
 use super::resolve::{Rv, Slab, resolve_rv, resolve_scalar, resolve_src, rm_strides, src_base};
 use super::rows;
@@ -2170,7 +2170,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                 dispatch_bin_kernel!(op, fold_rows);
                 return;
             }
-            // Any other fold: the row-major walk, a row at a time.
+            // Any other fold: the walk in the order of `axes`, a row at a time.
             let (src, shape, strides) = (sv.ptr, sv.shape, sv.strides);
             macro_rules! fold_any {
                 ($f:expr) => {
@@ -2258,7 +2258,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let tbl = &prog.tables.gather_tables[*table as usize];
             debug_assert_eq!(sv.shape, &tbl.src_shape[..], "TableGather source box");
             let dst = slab.slot(*out);
-            unsafe { table_gather(dst, &sv, &tbl.pos) };
+            unsafe { table_gather(dst, &sv, &tbl.pos, tbl.run as usize) };
         }
         Instr::SegReduce {
             op,
@@ -2268,14 +2268,19 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             table,
             out,
         } => {
-            let rows = &prog.tables.seg_tables[*table as usize].rows;
+            let SegTable { rows, lanes } = &prog.tables.seg_tables[*table as usize];
+            let lanes = *lanes as usize;
             let src = slab.slot(*src) as *const f64;
             let mask = mask.map(|m| slab.slot(m) as *const f64);
             let dst = slab.slot(*out);
             let init = *init;
             macro_rules! fold {
                 ($f:expr) => {
-                    unsafe { seg_reduce(dst, src, mask, rows, 0, init, $f) }
+                    if lanes > 1 {
+                        unsafe { seg_reduce_lanes(dst, src, mask, rows, lanes, init, $f) }
+                    } else {
+                        unsafe { seg_reduce(dst, src, mask, rows, 0, init, $f) }
+                    }
                 };
             }
             dispatch_bin_kernel!(op, fold);
