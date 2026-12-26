@@ -72,7 +72,8 @@ describe('conformance: assertion_nonfinite (scope)', () => {
       // one no case declares. A fixture of nothing but failures would be
       // satisfied by a binding that failed every assertion.
       const mustFailNonFinite = fx.cases.filter((c) => typeof c.actual === 'string' && !c.passed)
-      const tests = file.models?.[fx.model]?.tests ?? []
+      const model = file.models?.[fx.model]
+      const tests = model && 'tests' in model ? model.tests ?? [] : []
       const assertions = tests.flatMap((t) => t.assertions)
       expect(mustFailNonFinite.length).toBeGreaterThan(0)
       expect(assertions.length).toBeGreaterThan(fx.cases.length)
