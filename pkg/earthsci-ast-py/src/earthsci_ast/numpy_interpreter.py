@@ -45,7 +45,7 @@ from .error_handling import (
     UNEVALUABLE_OPERATOR,
 )
 from .errors import EarthSciAstError
-from .esm_types import ARRAY_OPS, Expr, ExprNode, is_aggregate_op
+from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children, iter_free_names, walk_once
 from .index_ranges import expand_range as _expand_range
 from .index_ranges import is_empty_region, makearray_extents, region_value_axes
