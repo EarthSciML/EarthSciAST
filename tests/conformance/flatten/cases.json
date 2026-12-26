@@ -12638,6 +12638,500 @@
       "lifted_shapes": {}
     },
     {
+      "id": "placeholder_instances_intermediate_named_like_the_state",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/intermediate_named_like_the_state.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Box.q",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Box"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Box.src",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.25,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Box"
+        },
+        {
+          "name": "Loss.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.05,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Loss"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Loss.Box.q.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Loss"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Box.q"], "wrt": "t"},
+          "rhs": {"op": "+", "args": ["Box.src", {"op": "*", "args": [{"op": "-", "args": ["Loss.k"]}, "Loss.Box.q.q"]}]},
+          "source_system": "Box",
+          "contributions": [
+            {
+              "rhs": "Box.src",
+              "origins": [
+                {
+                  "component": "Box"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Loss.k"]}, "Loss.Box.q.q"]},
+              "origins": [
+                {
+                  "component": "Loss"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Loss.Box.q.q",
+          "rhs": {"op": "*", "args": [2, "Box.q"]},
+          "source_system": "Loss",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Box.q"]},
+              "origins": [
+                {
+                  "component": "Loss"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Box",
+          "Loss"
+        ],
+        "coupling_rules": [
+          "operator_compose(Box + Loss)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_species_without_an_equation",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/species_without_an_equation.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Rx.A",
+          "role": "species",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        },
+        {
+          "name": "Rx.inert",
+          "role": "species",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        },
+        {
+          "name": "Rx.B",
+          "role": "species",
+          "units": "1",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Rx.fixed",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        },
+        {
+          "name": "Rx.kr",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.A.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.inert.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.B.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.A.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.inert.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.B.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 10,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Rx.inert"], "wrt": "t"},
+          "rhs": {"op": "-", "args": ["Adv.Rx.inert.flux"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "-", "args": ["Adv.Rx.inert.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.A.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.A.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.A.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.inert.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.inert.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.inert.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.B.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.B.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.B.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.A.slope",
+          "rhs": {"op": "*", "args": [3, "Rx.A"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Rx.A"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.inert.slope",
+          "rhs": {"op": "*", "args": [3, "Rx.inert"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Rx.inert"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.B.slope",
+          "rhs": {"op": "*", "args": [3, "Rx.B"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Rx.B"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Rx.A"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Rx.kr", "Rx.A"]}]}, {"op": "-", "args": ["Adv.Rx.A.flux"]}]},
+          "source_system": "Rx",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [-1, {"op": "*", "args": ["Rx.kr", "Rx.A"]}]},
+              "origins": [
+                {
+                  "component": "Rx"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Rx.A.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Rx.B"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": ["Rx.kr", "Rx.A"]}, {"op": "-", "args": ["Adv.Rx.B.flux"]}]},
+          "source_system": "Rx",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Rx.kr", "Rx.A"]},
+              "origins": [
+                {
+                  "component": "Rx"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Rx.B.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Adv",
+          "Rx"
+        ],
+        "coupling_rules": [
+          "operator_compose(Rx + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "autocatalytic_reaction",
       "tier": "reaction_system",
       "fixture": "simulation/autocatalytic_reaction.esm",

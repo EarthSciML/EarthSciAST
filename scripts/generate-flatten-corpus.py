@@ -420,9 +420,8 @@ CASES: list[tuple[str, str, str]] = [
     # in the scope of that state (esm-spec §6.4, "Intermediate equations"). The
     # manifest beside these fixtures pins the names and the equations; here also
     # the metadata, the order of every map and the provenance of each term.
-    # Not here: `intermediate_named_like_the_state`, whose merged tendency has a
-    # literal-zero contribution, which a binding may keep in the right-hand side
-    # or drop (esm-libraries-spec §4.7.5).
+    # Not here: `require_match_satisfied` and `no_partial_merge_warning`, which
+    # differ from `several_states` in what flatten reports only.
     *[
         (
             "placeholder_instances",
@@ -445,6 +444,8 @@ CASES: list[tuple[str, str, str]] = [
             "state_merged_away_before",
             "bare_name_other_entry_after",
             "bare_name_other_entry_before",
+            "intermediate_named_like_the_state",
+            "species_without_an_equation",
         )
     ],
     # --- reaction system: species -> derived ODEs, initial values ------------
