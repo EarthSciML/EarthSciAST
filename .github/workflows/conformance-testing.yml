@@ -731,9 +731,9 @@ jobs:
             ~/.cargo/registry/cache
           key: ${{ runner.os }}-cargo-adapters-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
 
-      # The harness runs these binaries directly. They are kept apart from
-      # `target/debug`, where the test build below puts an `esm` with other
-      # features. Hard links, so they cost no disk.
+      # The harness runs these binaries directly. The rest of the build is
+      # deleted: it takes disk the suite needs, and crates the suite reused
+      # from it would be missing from the suite's own compiler cache.
       - name: Build Rust conformance binaries
         if: matrix.rust == 'stable'
         id: rust-build
@@ -748,7 +748,8 @@ jobs:
             --features earthsci-ast/conformance-adapters \
             "${bins[@]/#/--bin=}"
           mkdir -p target/conformance-bin
-          cp -l "${bins[@]/#/target/debug/}" target/conformance-bin/
+          mv "${bins[@]/#/target/debug/}" target/conformance-bin/
+          rm -rf target/debug
           sccache --show-stats
 
       - name: Save Rust adapter dependencies
