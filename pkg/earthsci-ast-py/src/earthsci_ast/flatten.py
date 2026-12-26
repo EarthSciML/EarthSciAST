@@ -5176,8 +5176,20 @@ def _resolve_rhs_time_derivatives(flat: FlattenedSystem) -> None:
 def _placeholder_targets(
     components: OrderedDict[str, _ComponentSystem], a: _ComponentSystem
 ) -> list[str]:
-    """The unknowns of ``a`` that ``_var`` stands for, in document order."""
-    return list(a.state_vars)
+    """The states of ``a`` that ``_var`` stands for: its ODE states (esm-spec
+    §6.3.1, §6.4), in document order. An equation of another component may be the
+    one that differentiates a state."""
+    differentiated = {
+        _lhs_dependent_var(eq.lhs)
+        for comp in components.values()
+        for eq in comp.equations
+        if _derivative_node(eq.lhs) is not None
+    }
+    return [
+        name
+        for name, var in a.state_vars.items()
+        if name not in a.observed and (var.type == "species" or name in differentiated)
+    ]
 
 
 def _names_read(*exprs: Expr) -> set[str]:

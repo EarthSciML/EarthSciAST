@@ -122,6 +122,52 @@ def _flat(document):
     return _flatten_reporting(load_string(json.dumps(document)))[0]
 
 
+def test_the_placeholder_stands_for_no_algebraic_unknown():
+    """``_var`` stands for the target's ODE states only (esm-spec §6.4). It used
+    to stand for ``Chem.h`` too: the operator then wrote a second equation for
+    it, and the document was refused with ``equation_count_mismatch``."""
+    document = _document("several_states")
+    chem = document["models"]["Chem"]
+    chem["variables"]["h"] = {"type": "unknown", "units": "1", "default": 1.0}
+    chem["equations"].append({"lhs": 0, "rhs": {"op": "-", "args": ["h", "a"]}})
+    flat = _flat(document)
+    assert "Adv.Chem.a.flux" in flat.observed_variables
+    assert not [n for n in flat.observed_variables if n.startswith("Adv.Chem.h")]
+    assert list(flat.algebraic_variables) == ["Chem.h"]
+
+
+def test_the_placeholder_stands_for_no_arrayed_observed():
+    """An arrayed observed is in ``state_variables`` too, and ``_var`` used to
+    stand for it: ``m[i] = i a`` silently became ``D(m) = i a + u m``."""
+
+    def over_cells(body):
+        return {"op": "faq", "args": [], "expr": body, "output_idx": ["i"], "ranges": {"i": [1, 2]}}
+
+    document = _document("several_states")
+    document["index_sets"] = {"x": {"kind": "interval", "size": 2}}
+    chem, operator = document["models"]["Chem"], document["models"]["Adv"]
+    chem["variables"]["m"] = {"type": "unknown", "units": "1", "shape": ["x"]}
+    definition = {
+        "lhs": over_cells({"op": "index", "args": ["m", "i"]}),
+        "rhs": over_cells({"op": "*", "args": ["i", "a"]}),
+    }
+    chem["equations"].append(definition)
+    operator["variables"] = {"u": operator["variables"]["u"]}
+    operator["equations"] = [
+        {
+            "lhs": {"op": "D", "args": ["_var"], "wrt": "t"},
+            "rhs": {"op": "*", "args": ["u", "_var"]},
+        }
+    ]
+    flat = _flat(document)
+    assert list(flat.observed_variables) == ["Chem.m"]
+    assert _equations(flat)[2] == json.loads(
+        json.dumps(canonicalize_document(definition))
+        .replace('"m"', '"Chem.m"')
+        .replace('"a"', '"Chem.a"')
+    )
+
+
 @pytest.mark.parametrize("name", ["Adv.Chem.a.nothing", "Adv.Chem.z.flux", "Adv.Chem.flux"])
 def test_a_coupling_endpoint_that_names_no_instance_is_refused(name):
     document = _document("read_by_full_name")
