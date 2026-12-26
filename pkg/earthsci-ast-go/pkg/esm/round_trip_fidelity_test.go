@@ -148,35 +148,32 @@ var transformingFixtures = map[string]string{
 	// block of a model with no time derivative is read into `guesses`; both
 	// unknowns already have one, so the block is dropped.
 	"nonlinear_isorropia_shape.esm": "initialization_equations migration",
-	// Eager `apply_operator` expansion (esm-spec §9.6, Option A):
-	// call sites are expanded at load and the component's own
-	// `operators` / `operator_imports` blocks are
-	// consumed, so the emitted equations are the expanded ones.
-	"advection_reaction_loaded_ic_bc.esm":       "eager expression-template expansion",
-	"bare_index_definition_called.esm":          "eager expression-template expansion",
-	"derivative_trailing_boundary_operands.esm": "eager expression-template expansion",
-	"expression_templates_arrhenius.esm":        "eager expression-template expansion",
-	"ragged_member_gather_template.esm":         "eager expression-template expansion",
-	"template_join_symbols.esm":                 "eager expression-template expansion",
-	"units_const_declared.esm":                  "eager expression-template expansion",
-	"template_import_minimal.esm":               "template-library import + eager expansion",
+	// Operator calls (esm-spec §9.6.4 rules 3 and 5, §9.6.12): a call spelled as
+	// an operator and a node a `match` rule rewrote are saved as references, a
+	// rule nothing applied is dropped, and old spellings are saved as the new
+	// ones. An import is consumed, and the definitions used join `operators`.
+	"advection_reaction_loaded_ic_bc.esm":       "operator calls saved as references",
+	"bare_index_definition_called.esm":          "operator calls saved as references",
+	"derivative_trailing_boundary_operands.esm": "operator calls saved as references",
+	"expression_templates_arrhenius.esm":        "operator calls saved as references",
+	"units_const_declared.esm":                  "operator calls saved as references",
+	"template_import_minimal.esm":               "template-library import consumed",
 	"template_import_faq_axis.esm":              "template-library import consumed + the imported axis merged and folded",
 
 	// Fixtures the esm 2.0.0 codemod converted from the retired built-in ops
 	// (skolem, rank, argmin, intersect_polygon, polygon_intersection_area) to
 	// `esm:std/*.esm` template calls: the standard-library import is consumed
-	// at load and every call site expands, exactly as for
-	// template_import_minimal.esm (esm-spec §9.7.6).
-	"pure_topology.esm":                         "esm:std template-library import + eager expansion",
-	"edge_enumeration_area_eff.esm":             "esm:std template-library import + eager expansion",
-	"nearest_generator_argmin.esm":              "esm:std template-library import + eager expansion",
-	"nearest_generator_centroid.esm":            "esm:std template-library import + eager expansion",
-	"skolem_distinct_rank.esm":                  "esm:std template-library import + eager expansion",
-	"bin_skolem_spatial_join.esm":               "esm:std template-library import + eager expansion",
-	"conservative_regrid_assembly.esm":          "esm:std template-library import + eager expansion",
-	"polygon_intersection_area_padded_ring.esm": "esm:std template-library import + eager expansion",
-	"polygon_intersection_area_planar.esm":      "esm:std template-library import + eager expansion",
-	"wildfire_atmosphere_ocean.esm":             "esm:std template-library import + eager expansion",
+	// at load, exactly as for template_import_minimal.esm.
+	"pure_topology.esm":                         "esm:std template-library import consumed",
+	"edge_enumeration_area_eff.esm":             "esm:std template-library import consumed",
+	"nearest_generator_argmin.esm":              "esm:std template-library import consumed",
+	"nearest_generator_centroid.esm":            "esm:std template-library import consumed",
+	"skolem_distinct_rank.esm":                  "esm:std template-library import consumed",
+	"bin_skolem_spatial_join.esm":               "esm:std template-library import consumed",
+	"conservative_regrid_assembly.esm":          "esm:std template-library import consumed",
+	"polygon_intersection_area_padded_ring.esm": "esm:std template-library import consumed",
+	"polygon_intersection_area_planar.esm":      "esm:std template-library import consumed",
+	"wildfire_atmosphere_ocean.esm":             "esm:std template-library import consumed",
 
 	// Metaparameter close+fold (esm-spec §9.7.1): symbolic extents such as
 	// `"size": "N"` are folded to their integer values at load.

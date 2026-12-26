@@ -434,7 +434,7 @@ func lowerExprNodeEnums(node ExprNode, enums map[string]map[string]int) (Express
 			return nil, newEnumLoweringError(CodeUnknownEnumSymbol,
 				fmt.Sprintf("symbol %q is not declared under enum %q", symName, enumName))
 		}
-		return ExprNode{Op: OpConst, Args: []any{}, Value: int64(v)}, nil
+		return ExprNode{Op: OpConst, Args: []any{}, Value: int64(v), origin: node.origin}, nil
 	}
 	// Recurse — lower every child through the shared field-preserving walker.
 	// The old rebuild covered only Args + TableAxes, so an `enum` op nested in

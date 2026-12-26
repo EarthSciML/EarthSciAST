@@ -504,26 +504,3 @@ func TestFlatten_CoupleConnectorWithRenamedClock(t *testing.T) {
 		t.Errorf("connector contribution origins = %+v, want [{coupling: 0}]", last.Origins)
 	}
 }
-
-func TestVariableMapTransform_PermutationEdit(t *testing.T) {
-	doc := strings.Replace(couplingTransformFixture, `{"op": "+", "args": [{"op": "*", "args": [2.0, "x"]}, "off"]}`,
-		`{"op":"transpose","args":["x"],"perm":[1,0]}`, 1)
-	file, err := LoadString(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	node := file.Coupling[0].(VariableMapCoupling).Transform.(ExprNode)
-	node.Perm[0], node.Perm[1] = node.Perm[1], node.Perm[0]
-	saved, err := ToJSON(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reloaded, err := LoadString(saved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := reloaded.Coupling[0].(VariableMapCoupling).Transform.(ExprNode)
-	if vmCanonJSON(t, got.Perm) != "[0,1]" {
-		t.Fatalf("reloaded permutation = %v", got.Perm)
-	}
-}

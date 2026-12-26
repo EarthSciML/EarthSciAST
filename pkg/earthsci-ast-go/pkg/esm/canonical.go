@@ -39,6 +39,8 @@ var jsonMarshalerType = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
 
 var jsonNumberType = reflect.TypeOf(json.Number(""))
 
+var variableBoundType = reflect.TypeOf((*VariableBound)(nil))
+
 // canonicalizeForJSON walks v via reflection and returns a tree of Go
 // primitives, []interface{}, and map[string]interface{} where every
 // float encountered has been replaced with a json.Number holding its
@@ -49,21 +51,31 @@ var jsonNumberType = reflect.TypeOf(json.Number(""))
 // are passed through untouched so that prior canonicalization inside
 // interface{} slots is preserved.
 func canonicalizeForJSON(v any) (any, error) {
-	return canonicalizeValue(reflect.ValueOf(v), false)
+	return canonicalWalk{}.value(reflect.ValueOf(v))
+}
+
+// canonicalWalk is the walk behind canonicalizeForJSON and jsonTree.
+type canonicalWalk struct {
+	// keepNonFinite keeps a NaN or infinite float as a float64 rather than
+	// returning an error.
+	keepNonFinite bool
+	// marks gives each object that holds the expansion of an operator call the
+	// call, as its text under templateOriginKey or its leafCalls under
+	// leafCallsKey (saved_calls.go). The result is not a document.
+	marks bool
+	// raw is where the marks of the maps a load leaves undecoded are.
+	raw markedMaps
 }
 
 // jsonTree is v as the same walk yields it, except that a non-finite float,
 // which no JSON holds, stays a float64 instead of failing the walk. It is the
 // in-memory tree of a typed value, not a value to serialize.
 func jsonTree(v any) any {
-	tree, _ := canonicalizeValue(reflect.ValueOf(v), true)
+	tree, _ := canonicalWalk{keepNonFinite: true}.value(reflect.ValueOf(v))
 	return tree
 }
 
-// canonicalizeValue is the walk behind canonicalizeForJSON and jsonTree;
-// keepNonFinite keeps a NaN or infinite float as a float64 rather than
-// returning an error.
-func canonicalizeValue(rv reflect.Value, keepNonFinite bool) (any, error) {
+func (w canonicalWalk) value(rv reflect.Value) (any, error) {
 	if !rv.IsValid() {
 		return nil, nil
 	}
@@ -72,6 +84,15 @@ func canonicalizeValue(rv reflect.Value, keepNonFinite bool) (any, error) {
 	// json.RawMessage). Check both value and addressable pointer receivers.
 	if rv.Kind() != reflect.Invalid {
 		t := rv.Type()
+		// A bound writes itself, without marks.
+		if w.marks && t == variableBoundType && !rv.IsNil() {
+			b := rv.Interface().(*VariableBound)
+			if _, isFloat := b.Number.(float64); isFloat {
+				text, err := b.MarshalJSON()
+				return json.Number(text), err
+			}
+			return w.value(reflect.ValueOf(boundExpression(b)))
+		}
 		// json.Number is NOT a json.Marshaler (encoding/json special-cases
 		// it), and its Kind is String, so without this it would be re-emitted
 		// as a JSON string: a raw numeric slot such as concat's `axis` would
@@ -92,10 +113,10 @@ func canonicalizeValue(rv reflect.Value, keepNonFinite bool) (any, error) {
 		if rv.IsNil() {
 			return nil, nil
 		}
-		return canonicalizeValue(rv.Elem(), keepNonFinite)
+		return w.value(rv.Elem())
 
 	case reflect.Struct:
-		return canonicalizeStruct(rv, keepNonFinite)
+		return w.object(rv)
 
 	case reflect.Map:
 		if rv.IsNil() {
@@ -111,11 +132,14 @@ func canonicalizeValue(rv reflect.Value, keepNonFinite bool) (any, error) {
 			} else {
 				ks = fmt.Sprintf("%v", key.Interface())
 			}
-			val, err := canonicalizeValue(iter.Value(), keepNonFinite)
+			val, err := w.value(iter.Value())
 			if err != nil {
 				return nil, err
 			}
 			result[ks] = val
+		}
+		if w.marks {
+			w.markMap(result, rv)
 		}
 		return result, nil
 
@@ -123,13 +147,13 @@ func canonicalizeValue(rv reflect.Value, keepNonFinite bool) (any, error) {
 		if rv.IsNil() {
 			return nil, nil
 		}
-		return canonicalizeSequence(rv, keepNonFinite)
+		return w.sequence(rv)
 
 	case reflect.Array:
-		return canonicalizeSequence(rv, keepNonFinite)
+		return w.sequence(rv)
 
 	case reflect.Float32, reflect.Float64:
-		if f := rv.Float(); keepNonFinite && (math.IsNaN(f) || math.IsInf(f, 0)) {
+		if f := rv.Float(); w.keepNonFinite && (math.IsNaN(f) || math.IsInf(f, 0)) {
 			return f, nil
 		}
 		s, err := canonicalFloat64String(rv.Float())
@@ -154,7 +178,7 @@ func canonicalizeValue(rv reflect.Value, keepNonFinite bool) (any, error) {
 	return rv.Interface(), nil
 }
 
-func canonicalizeSequence(rv reflect.Value, keepNonFinite bool) (any, error) {
+func (w canonicalWalk) sequence(rv reflect.Value) (any, error) {
 	// []byte is a special case: encoding/json emits it as a base64 string.
 	if rv.Type().Elem().Kind() == reflect.Uint8 {
 		if rv.Kind() == reflect.Slice {
@@ -169,7 +193,7 @@ func canonicalizeSequence(rv reflect.Value, keepNonFinite bool) (any, error) {
 	}
 	result := make([]any, rv.Len())
 	for i := 0; i < rv.Len(); i++ {
-		val, err := canonicalizeValue(rv.Index(i), keepNonFinite)
+		val, err := w.value(rv.Index(i))
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +202,7 @@ func canonicalizeSequence(rv reflect.Value, keepNonFinite bool) (any, error) {
 	return result, nil
 }
 
-func canonicalizeStruct(rv reflect.Value, keepNonFinite bool) (any, error) {
+func (w canonicalWalk) object(rv reflect.Value) (any, error) {
 	t := rv.Type()
 	result := make(map[string]any, t.NumField())
 	for i := 0; i < t.NumField(); i++ {
@@ -194,11 +218,20 @@ func canonicalizeStruct(rv reflect.Value, keepNonFinite bool) (any, error) {
 		if omitempty && isEmptyValue(fv) && !keepsEmptyContainer(field, fv) {
 			continue
 		}
-		val, err := canonicalizeValue(fv, keepNonFinite)
+		val, err := w.value(fv)
 		if err != nil {
 			return nil, err
 		}
 		result[name] = val
+	}
+	if holder, ok := rv.Interface().(expansionHolder); ok && w.marks {
+		origin, leaves := holder.expandedFrom()
+		if origin != nil && origin.Call != "" {
+			result[templateOriginKey] = origin.Call
+		}
+		if len(leaves) > 0 {
+			result[leafCallsKey] = leaves
+		}
 	}
 	return result, nil
 }
