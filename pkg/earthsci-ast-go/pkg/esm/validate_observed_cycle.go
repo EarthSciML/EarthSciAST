@@ -64,9 +64,7 @@ import (
 // defined by an equation whose RHS reads the next (esm-spec §4.9.6).
 //
 // UNEXPORTED, like validate_recurrence.go's two codes and for the same reason:
-// api-surface.json (pinned by api_surface_test.go) is the cross-language record
-// of the exported surface and is a SHARED file, so an exported constant absent
-// from it fails the build. Promoting this is a manifest edit, not a code edit.
+// an exported constant is part of the public API (API_SPEC.md §3).
 const codeObservedCycle = "observed_cycle"
 
 // validateObservedCycles reports ONE cycle in a model's observed dependency

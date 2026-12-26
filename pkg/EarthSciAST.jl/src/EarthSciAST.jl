@@ -237,8 +237,8 @@ include("internal.jl")
 
 export
     # The exported surface by group; API_SPEC.md §5 and §8 record the
-    # cross-binding names and the decisions behind them, and api-surface.json
-    # pins them.
+    # cross-binding names and the decisions behind them. Keep every export in
+    # this one block: scripts/extract-api-surface.py reads it as text.
     # Errors: the root of the hierarchy and the registry of code strings.
     EarthSciASTError, ERROR_CODES, error_code_names,
     error_code, error_message, error_path, error_file,
