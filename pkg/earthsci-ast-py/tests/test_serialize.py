@@ -1,10 +1,11 @@
 """Tests for the serialize module."""
 
 import json
+from pathlib import Path
 import tempfile
 import os
 
-from earthsci_ast import to_json, write_path
+from earthsci_ast import flatten, load_path, load_string, to_json, write_path
 from earthsci_ast.serialize import _serialize_expression
 from earthsci_ast.esm_types import (
     EsmFile,
@@ -169,3 +170,11 @@ def test_write_path():
         # Clean up
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
+
+
+def test_bare_transform_roundtrip():
+    fixtures = Path(__file__).resolve().parents[3] / "tests/conformance/flatten_wire/fixtures"
+    saved = to_json(load_path(fixtures / "transform_application.esm"))
+    flat = flatten(load_string(saved))
+    rhs = next(eq.rhs for eq in flat.equations if eq.lhs == "B.same")
+    assert _serialize_expression(rhs) == {"op": "+", "args": ["A.x"]}

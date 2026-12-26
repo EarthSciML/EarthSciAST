@@ -456,7 +456,9 @@ def _declared_shapes(esm_file: Any) -> dict[str, list[Any]]:
     return shapes
 
 
-def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any) -> None:
+def _expand_transform_references(
+    edge: dict[str, Any], index: int, esm_file: Any, shapes: dict[str, list[Any]]
+) -> None:
     """Expand the definitions the transform of the bound library edge ``edge``
     references, those of the component that owns its ``to`` (esm-spec §10.4), as
     an authored edge's are at load. In place; ``index`` is its position in the
@@ -476,9 +478,7 @@ def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any
         declared = _names_declared_beside(getattr(esm_file, section), entry["to"])
         CapturedNames(definitions).check(entry["transform"], declared, scope)
         with marking_template_origins():
-            entry["transform"] = expand_transform(
-                entry["transform"], definitions, scope, _declared_shapes(esm_file)
-            )
+            entry["transform"] = expand_transform(entry["transform"], definitions, scope, shapes)
 
 
 def expand_coupling_imports(
@@ -509,6 +509,7 @@ def expand_coupling_imports(
     # for a document that carries none (built in memory, or loaded without one).
     doc_base = getattr(esm_file, "coupling_import_base", None)
     out: list[Any] = []
+    shapes = _declared_shapes(esm_file)
     for entry in coupling:
         if not isinstance(entry, CouplingImport):
             out.append(entry)
@@ -528,6 +529,6 @@ def expand_coupling_imports(
                 f"coupling_import ref '{ref}' failed to load: {e}",
             ) from e
         for raw_edge in _expand_one(lib, ref, bind, esm_file):
-            _expand_transform_references(raw_edge, len(out), esm_file)
+            _expand_transform_references(raw_edge, len(out), esm_file, shapes)
             out.append(_parse_coupling_entry(raw_edge))
     return out

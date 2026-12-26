@@ -998,3 +998,13 @@ it('names a doubly-defined unknown and both its equations', () => {
   expect(err.message).toContain('`(dif M"."x)/(dif t) ~ M"."k`')
   expect(err.message).toContain('and by `M"."x ~ M"."k dot 3`')
 })
+
+it('refuses a foreign axis dropped by a bare application inside twice', () => {
+  const fixture = fixturesDir('conformance', 'flatten', 'fixtures', 'dropped_binding_mismatch.esm')
+  const { models, ...doc } = JSON.parse(readFileSync(fixture, 'utf8'))
+  models.M.operators.twice = { params: ['p'], body: { op: '+', args: ['p', 'p'] } }
+  const eq = models.M.equations[0]
+  eq.rhs = { op: 'apply_operator', args: [], name: 'twice', bindings: { p: eq.rhs } }
+  const flat = flatten(loadString(JSON.stringify({ ...doc, models })))
+  expect(flat.equations.map((e) => e.rhs)).toEqual([{ op: '+', args: ['M.x', 'M.x'] }, 'M.x'])
+})

@@ -21,7 +21,8 @@ export interface TemplateOrigin {
 /** Where an owner holds an expression: an operand's index, or a member's name. */
 type Position = number | 'lhs' | 'rhs' | 'expr' | 'transform'
 
-const bare = new WeakMap<object, ReadonlyMap<Position, TemplateOrigin>>()
+const bare = new WeakMap<object, Map<Position, TemplateOrigin>>()
+const shared = new WeakSet<Map<Position, TemplateOrigin>>()
 
 /** `owner`, with the bare name it holds at `position` marked as an expansion of `origin`. */
 export function markBareApplication<T extends object>(
@@ -29,7 +30,13 @@ export function markBareApplication<T extends object>(
   position: Position,
   origin: TemplateOrigin | undefined,
 ): T {
-  if (origin !== undefined) bare.set(owner, new Map(bare.get(owner)).set(position, origin))
+  if (origin === undefined) return owner
+  let positions = bare.get(owner)
+  if (!positions || shared.has(positions)) {
+    positions = new Map(positions)
+    bare.set(owner, positions)
+  }
+  positions.set(position, origin)
   return owner
 }
 
@@ -66,7 +73,10 @@ export function markTemplateOrigin(root: object, origin: TemplateOrigin): object
 /** Give `to`, a rebuilt copy of `from`, the origin `from` carries. */
 export function carryTemplateOrigin<T extends object>(from: object, to: T): T {
   const positions = bare.get(from)
-  if (positions) bare.set(to, positions)
+  if (positions) {
+    shared.add(positions)
+    bare.set(to, positions)
+  }
   const origin = origins.get(from)
   if (origin !== undefined) origins.set(to, origin)
   return to

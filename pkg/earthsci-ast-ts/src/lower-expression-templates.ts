@@ -814,20 +814,15 @@ function expandAllNode(
           for (const k of Object.keys(node)) newnode[k] = k === 'bindings' ? nb : node[k]
         }
       }
-      const body = expandApply(newnode, templates, scope)
+      // Splice the original references so each operand can record a bare
+      // application's origin. Their expansions are already in memo.
+      const body = expandApply(node, templates, scope)
       res = expandAllNode(body, templates, scope, shapeEnv, memo)
       if (shapeEnv !== undefined) {
         const origin = originOf(newnode, templates, shapeEnv)
         if (isObject(res)) res = markTemplateOrigin(res, origin)
         else if (typeof res === 'string') {
-          // Kept on the reference until its holder records the position. The name
-          // may be the expansion of the body, or of an argument it returns.
-          const args = Object.entries(isObject(b) ? b : {}).filter(
-            ([k]) => (newnode.bindings as Record<string, unknown>)[k] === res,
-          )
-          const inner = [body, ...args.map(([, arg]) => arg)].flatMap((e) =>
-            isObject(e) ? (bareApplication(e, 'expr')?.dead ?? []) : [],
-          )
+          const inner = isObject(body) ? (bareApplication(body, 'expr')?.dead ?? []) : []
           markBareApplication(node, 'expr', { dead: [...inner, ...origin.dead] })
         }
       }

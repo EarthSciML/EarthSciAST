@@ -1080,6 +1080,10 @@ def _serialize_coupling_entry(coupling: CouplingEntry) -> dict[str, Any]:
             # ExpressionNode losslessly; legacy enum strings pass through.
             if isinstance(coupling.transform, ExprNode):
                 result["transform"] = _serialize_expression(coupling.transform)
+            elif isinstance(coupling.transform, AppliedName):
+                # A plain string here denotes a named transform. Keep the
+                # expanded reference in expression form with unary plus.
+                result["transform"] = {"op": "+", "args": [str(coupling.transform)]}
             elif coupling.transform:
                 result["transform"] = coupling.transform
         if coupling.factor is not None:
