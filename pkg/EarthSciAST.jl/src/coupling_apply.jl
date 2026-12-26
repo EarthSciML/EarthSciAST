@@ -337,21 +337,28 @@ struct _ComposeMatch
 end
 
 """
-    _placeholder_targets(pool, states, observeds, species, a_name) -> Vector{String}
+    _placeholder_targets(pool, states, species, a_name) -> Vector{String}
 
 The states of the component `a_name` that `_var` stands for, in document order:
-its ODE states (esm-spec §6.3.1, §6.4), never an observed or algebraic unknown.
-An equation of another component may be the one that differentiates a state, and
-a species is an ODE state whether or not a reaction changes it.
+its ODE states (esm-spec §6.3.1, §6.4), and the `species` that nothing
+determines. An equation of another component may be the one that differentiates a
+state, or that determines a species: as its left-hand side, or as an algebraic
+constraint that reads it.
 """
-function _placeholder_targets(pool::Vector{_FlatEq}, states, observeds, species, a_name::AbstractString)
+function _placeholder_targets(pool::Vector{_FlatEq}, states, species, a_name::AbstractString)
     differentiated = Set{String}()
+    determined = Set{String}()
     for fe in pool
-        _derivative_node(fe.eq.lhs) === nothing || push!(differentiated, something(lhs_dependent_variable(fe.eq.lhs), ""))
+        dep = lhs_dependent_variable(fe.eq.lhs)
+        if dep !== nothing
+            push!(_derivative_node(fe.eq.lhs) === nothing ? determined : differentiated, dep)
+        elseif !_is_initialization_equation(fe.eq)
+            union!(determined, _names_read(fe.eq.lhs, fe.eq.rhs))
+        end
     end
     return String[
         name for name in keys(states) if _component_root(name) == a_name &&
-            !haskey(observeds, name) && (name in species || name in differentiated)
+            (name in differentiated || (name in species && !(name in determined)))
     ]
 end
 

@@ -209,7 +209,7 @@ different operator has its own.
 """
 function _expand_placeholders!(st, entry::CouplingOperatorCompose, species)
     a = entry.systems[1]
-    states = _placeholder_targets(st.equations, st.states, st.observeds, species, a)
+    states = _placeholder_targets(st.equations, st.states, species, a)
     for b in _operator_names((entry,))
         dependent = _placeholder_unknowns(st, b)
         if !isempty(dependent)
