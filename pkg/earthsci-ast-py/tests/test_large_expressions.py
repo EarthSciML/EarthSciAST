@@ -14,6 +14,7 @@ import copy
 import json
 import sys
 import warnings
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -155,24 +156,39 @@ def test_extents_are_compared_once_for_a_shared_operand(monkeypatch):
         lambda node, index_sets: asked.append(node) or extents_of(node, index_sets),
     )
     e = ExprNode(op="const", args=[], value=[1.0, 2.0, 3.0])
-    for _ in range(40):
+    depth = 10
+    for _ in range(depth):
         e = ExprNode(op="+", args=[e, e])
     message = classification.anonymous_extent_mismatch("u", [4], e, {}, {"+"})
     assert message is not None and "extents [3]" in message
     assert classification.anonymous_extent_mismatch("u", [3], e, {}, {"+"}) is None
-    assert len(asked) == 2 * 41
+    assert len(asked) == 2 * (depth + 1)
+
+
+def test_placement_handles_deep_elementwise_chains():
+    e = ExprNode(op="const", args=[], value=1.0)
+    for _ in range(400):
+        e = ExprNode(op="abs", args=[e])
+    assert shape_cover.place_in_frame(e, ["x"]) is e
 
 
 def test_a_shared_operand_is_placed_once():
-    """An array operand reached along 2**40 paths is put on its target's axes
-    once, stays shared, and is compared with the declared extents once."""
     inner = ExprNode(op="const", args=[], value=1.0)
     e = ExprNode(op="faq", args=[], output_idx=[1], ranges={}, expr=inner)
-    for _ in range(40):
+    depth = 10
+    for _ in range(depth):
         e = ExprNode(op="+", args=[e, e])
-    placed = shape_cover.place_in_frame(e, ["x"])
-    assert shape_cover.mismatch(placed, ["x"], shape_cover.WHOLE, {"x": 3}) is None
-    assert shape_cover.repeated_output_index(placed) is None
+    with patch.object(
+        shape_cover, "_with_trailing_axes", wraps=shape_cover._with_trailing_axes
+    ) as pad:
+        placed = shape_cover.place_in_frame(e, ["x"])
+        assert pad.call_count == depth
+    with patch.object(shape_cover, "_args", wraps=shape_cover._args) as args:
+        assert shape_cover.mismatch(placed, ["x"], shape_cover.WHOLE, {"x": 3}) is None
+        assert args.call_count == depth
+    with patch.object(shape_cover, "first_repeated", wraps=shape_cover.first_repeated) as check:
+        assert shape_cover.repeated_output_index(placed) is None
+        assert check.call_count == depth + 2  # operators, aggregation and its body
     while placed.op == "+":
         assert placed.args[0] is placed.args[1]
         placed = placed.args[0]

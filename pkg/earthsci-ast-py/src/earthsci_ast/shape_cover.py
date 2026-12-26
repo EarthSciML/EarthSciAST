@@ -347,19 +347,19 @@ def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
     target repeats along them (§4.3.4 rule 2)."""
     placed: dict[int, Any] = {}  # by node object, so a shared operand stays shared
 
-    def operand(arg: Any) -> Any:
-        if not isinstance(arg, ExprNode):
-            return arg
-        if id(arg) not in placed:
-            placed[id(arg)] = in_frame(_with_trailing_axes(arg, len(axes)))
-        return placed[id(arg)]
-
     def in_frame(node: ExprNode) -> ExprNode:
         if node.op == "faq":
             return _in_frame(node, axes, by_name)
         if node.op not in ELEMENTWISE_OPS or not node.args:
             return node
-        args = [operand(arg) for arg in node.args]
+        args = []
+        for arg in node.args:
+            if isinstance(arg, ExprNode):
+                key = id(arg)
+                if key not in placed:
+                    placed[key] = in_frame(_with_trailing_axes(arg, len(axes)))
+                arg = placed[key]
+            args.append(arg)
         if all(new is old for new, old in zip(args, node.args, strict=True)):
             return node
         return replace(node, args=args)
