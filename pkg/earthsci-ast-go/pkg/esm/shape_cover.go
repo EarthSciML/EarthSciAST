@@ -12,10 +12,9 @@ import (
 // `output_idx` names each of its symbols once (§4.3.1).
 //
 // flatten_balance.go reads the left-hand sides of the equations writing an
-// unknown and counts a whole-variable one (`u`, `D(u)`) as covering everything.
-// This file reads the right-hand side of such an equation: an array it builds
-// has extents of its own, and they must be the declared ones. Called at flatten
-// and by Validate. It also puts an initial condition's aggregations on the axes
+// unknown. This file reads the right-hand sides: an array one builds has extents
+// of its own, and they must fit the cells the left-hand side writes (§4.3.4).
+// Called at flatten and by Validate. It also puts an initial condition's aggregations on the axes
 // their index sets name (placeInFrame). Mirrors Rust's `shape_cover`.
 
 // coverTarget is what a right-hand side gives values to.
@@ -24,6 +23,8 @@ type coverTarget int
 const (
 	// coverWhole: every element of the unknown (a definition, or `D(u)`).
 	coverWhole coverTarget = iota
+	// coverCells: the elements an indexed left-hand side ranges over.
+	coverCells
 	// coverInitial: the elements an initial condition sets, which may be some
 	// of them (esm-spec §11.4.3).
 	coverInitial
@@ -37,38 +38,148 @@ type axisSpan struct {
 	known, repeats bool
 }
 
-// shapeMismatch is an array whose extents are not the declared ones.
-type shapeMismatch struct {
-	declared []int64
-	covered  [][2]int64
+// valueFrame is what a right-hand side aligns with (esm-spec §4.3.4): the axes
+// of the cells of the unknown name it gives values to, each with its index set
+// ("" for none) and its extent (-1 when not known).
+type valueFrame struct {
+	name    string
+	target  coverTarget
+	sets    []string
+	extents []int64
 }
 
-// message is the refusal's text for the unknown shown as name over shape.
-func (m *shapeMismatch) message(name string, shape []string, target coverTarget) string {
+// declaredFrame is the frame of the whole of the unknown name over shape.
+func declaredFrame(name string, shape []string, target coverTarget, extents map[string]int64) valueFrame {
+	frame := valueFrame{name: name, target: target, sets: shape}
+	for _, set := range shape {
+		frame.extents = append(frame.extents, extentOf(extents, set))
+	}
+	return frame
+}
+
+func extentOf(extents map[string]int64, set string) int64 {
+	if n, known := extents[set]; known {
+		return n
+	}
+	return -1
+}
+
+// equationFrame is the frame of the right-hand side of a definition or a
+// derivative, from its left-hand side (esm-spec §4.3.4, §6.3.1). shapeOf gives
+// each unknown's declared shape. ok is false for a left-hand side with no axes to
+// align with, or of a form not read here.
+//
+// Under `w` or `D(w)` it is the whole of `w`. Under `faq{k…}(w[…])` it is one axis
+// per output index, over the index set its range names, else the one `w` declares
+// where the index is a subscript. A bare `w[k…]` takes its ranges from the
+// right-hand `faq`, so only its index sets are known.
+func equationFrame(lhs, rhs Expression, shapeOf func(string) []string, extents map[string]int64) (frame valueFrame, ok bool) {
+	if name, whole := wholeArrayLHSTarget(lhs); whole {
+		shape := shapeOf(name)
+		return declaredFrame(name, shape, coverWhole, extents), len(shape) > 0
+	}
+	node, isNode := asExprNode(stripTimeDerivative(lhs))
+	if !isNode {
+		return frame, false
+	}
+	target, loops := node, node
+	if node.Op == opAggregate {
+		if node.Filter != nil || len(node.Join) > 0 || node.Key != nil {
+			return frame, false
+		}
+		if target, isNode = asExprNode(stripTimeDerivative(node.Expr)); !isNode {
+			return frame, false
+		}
+	} else if loops, isNode = asExprNode(rhs); !isNode || loops.Op != opAggregate {
+		return frame, false
+	}
+	if target.Op != opIndex || len(target.Args) < 2 {
+		return frame, false
+	}
+	name, isName := target.Args[0].(string)
+	if !isName {
+		return frame, false
+	}
+	shape := shapeOf(name)
+	declared := map[string]string{}
+	for d, sub := range target.Args[1:] {
+		if _, literal := integerLiteral(sub); literal {
+			continue
+		}
+		sym, _, shifted := shiftedIndex(sub)
+		if _, used := declared[sym]; !shifted || used {
+			return frame, false
+		}
+		declared[sym] = ""
+		if len(shape) == len(target.Args)-1 {
+			declared[sym] = shape[d]
+		}
+	}
+	if len(declared) != len(loops.OutputIdx) {
+		return frame, false
+	}
+	frame = valueFrame{name: name, target: coverCells}
+	for _, raw := range loops.OutputIdx {
+		sym, _ := raw.(string)
+		set, written := declared[sym]
+		if !written {
+			return frame, false
+		}
+		extent := int64(-1)
+		if node.Op == opAggregate {
+			if named := rangeSetName(node.Ranges[sym]); named != "" {
+				set = named
+			}
+			if span, known := outputSpan(node.Ranges[sym], extents, false); known {
+				extent = max(span[1]-span[0]+1, 0)
+			}
+		}
+		frame.sets = append(frame.sets, set)
+		frame.extents = append(frame.extents, extent)
+	}
+	return frame, len(frame.sets) > 0
+}
+
+// named reports whether every axis of the frame has an index set.
+func (frame valueFrame) named() bool { return !slices.Contains(frame.sets, "") }
+
+// shapeMismatch is an array whose extents do not fit its frame.
+type shapeMismatch struct {
+	valueFrame
+	covered [][2]int64
+}
+
+// message is the refusal's text for the unknown shown as name.
+func (m *shapeMismatch) message(name string) string {
+	declares := "declares shape [%s] with extents [%s]"
 	what := "the right-hand side defining it"
-	rule := "a right-hand side covers its declared shape exactly (esm-spec §6.3)"
-	if target == coverInitial {
+	rule := "a right-hand side has the declared extent or one element on each axis (esm-spec §6.3, §4.3.4)"
+	switch m.target {
+	case coverCells:
+		declares = "is written over [%s] with extents [%s]"
+		rule = "a right-hand side has the extent written or one element on each axis (esm-spec §4.3.4)"
+	case coverInitial:
 		what = "its initial condition"
 		rule = "an initial condition sets elements of its declared shape only (esm-spec §11.4.3)"
 	}
-	declared := make([]string, len(m.declared))
-	for i, n := range m.declared {
-		declared[i] = fmt.Sprint(n)
+	extents := make([]string, len(m.extents))
+	for i, n := range m.extents {
+		extents[i] = fmt.Sprint(n)
 	}
 	covered := make([]string, len(m.covered))
 	for i, span := range m.covered {
 		covered[i] = fmt.Sprintf("%d:%d", span[0], span[1])
 	}
-	return fmt.Sprintf("'%s' declares shape [%s] with extents [%s], but %s covers [%s]; %s",
-		name, strings.Join(shape, ", "), strings.Join(declared, ", "), what, strings.Join(covered, ", "), rule)
+	return fmt.Sprintf("'%s' "+declares+", but %s covers [%s]; %s",
+		name, strings.Join(m.sets, ", "), strings.Join(extents, ", "), what, strings.Join(covered, ", "), rule)
 }
 
 // details is the refusal's payload.
-func (m *shapeMismatch) details(name string, shape []string) map[string]any {
+func (m *shapeMismatch) details() map[string]any {
 	return map[string]any{
-		"variable":         name,
-		"result_shape":     shape,
-		"declared_extents": m.declared,
+		"variable":         m.name,
+		"result_shape":     m.sets,
+		"declared_extents": m.extents,
 		"covered":          m.covered,
 	}
 }
@@ -262,52 +373,40 @@ func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
 }
 
 // findShapeMismatch returns the first array on the value path of rhs whose
-// extents are not those of the declared shape, nil when there is none or an
-// extent is unknown. extents gives each index set's.
+// extents do not fit frame, nil when there is none or an extent is unknown.
+// extents gives each index set's.
 //
 // The value path is rhs itself and the operands of its elementwise operators.
 // An aggregation over distinct index sets is placed by name (esm-spec §4.3.4
-// rule 1), so it covers the shape in any order and repeats along the axes it
-// leaves out; one the shape lacks is refused where it is placed. Any other
-// array, a `makearray` and a literal one included, is placed by position. As the
-// whole right-hand side it has the declared extents, or for an initial condition
-// lies within them, a singleton output index repeating along its axis; as an
-// operand it may also have one element on an axis or leave out trailing axes
-// (§4.3.4 rule 2).
-func findShapeMismatch(rhs Expression, shape []string, target coverTarget, extents map[string]int64) *shapeMismatch {
-	if len(shape) == 0 {
+// rule 1), so it covers the frame in any order and repeats along the axes it
+// leaves out; one the frame lacks is refused where it is placed. Any other
+// array, a `makearray` and a literal one included, is placed by position: it has
+// the frame's extent or one element on each axis and may leave out trailing axes
+// (§4.3.4 rule 2). As the whole of an initial condition it lies within the
+// declared extents instead, a singleton output index repeating along its axis.
+func findShapeMismatch(rhs Expression, frame valueFrame, extents map[string]int64) *shapeMismatch {
+	rank := len(frame.sets)
+	if rank == 0 {
 		return nil
 	}
-	differs := func(span axisSpan, axis string, operand bool) bool {
-		want, declared := extents[axis]
-		if !declared || !span.known || span.repeats {
-			return false
-		}
-		extent := max(span.hi-span.lo+1, 0)
-		switch {
-		case operand:
-			return extent != want && extent != 1
-		case target == coverWhole:
-			return extent != want
-		}
-		return extent > 0 && (span.lo < 1 || span.hi > want)
-	}
-	compare := func(spans []axisSpan, operand bool) *shapeMismatch {
-		fits := len(spans) == len(shape) || (operand && len(spans) < len(shape))
+	compare := func(spans []axisSpan, byPosition bool) *shapeMismatch {
+		fits := len(spans) == rank || (byPosition && len(spans) < rank)
 		for d := 0; fits && d < len(spans); d++ {
-			fits = !differs(spans[d], shape[d], operand)
+			span, want := spans[d], frame.extents[d]
+			if want < 0 || !span.known || span.repeats {
+				continue
+			}
+			extent := max(span.hi-span.lo+1, 0)
+			if byPosition {
+				fits = extent == want || extent == 1
+			} else {
+				fits = extent == 0 || (span.lo >= 1 && span.hi <= want)
+			}
 		}
-		if fits {
+		if fits || slices.Contains(frame.extents, -1) {
 			return nil
 		}
-		m := &shapeMismatch{}
-		for _, axis := range shape {
-			n, known := extents[axis]
-			if !known {
-				return nil
-			}
-			m.declared = append(m.declared, n)
-		}
+		m := &shapeMismatch{valueFrame: frame}
 		for _, span := range spans {
 			if !span.known {
 				return nil
@@ -316,36 +415,56 @@ func findShapeMismatch(rhs Expression, shape []string, target coverTarget, exten
 		}
 		return m
 	}
-	var find func(e Expression, operand bool) *shapeMismatch
-	find = func(e Expression, operand bool) *shapeMismatch {
+	var found *shapeMismatch
+	eachValueArray(rhs, func(node ExprNode, whole bool) bool {
+		byPosition := !whole || frame.target != coverInitial
+		var spans []axisSpan
+		if node.Op == opAggregate {
+			var placed bool
+			if spans, placed = producerSpans(node, frame.sets, extents, !byPosition); !placed {
+				return true
+			}
+		} else {
+			for _, n := range assembledExtents(node) {
+				spans = append(spans, axisSpan{lo: 1, hi: n, known: true})
+			}
+			if spans == nil {
+				return true
+			}
+		}
+		found = compare(spans, byPosition)
+		return found == nil
+	})
+	return found
+}
+
+// eachValueArray calls visit for the operator nodes that end the value path of
+// expr, in order, until it returns false: expr itself (whole), or what the operands
+// of its elementwise operators lead to. Operands that share storage are visited
+// once.
+func eachValueArray(expr Expression, visit func(node ExprNode, whole bool) bool) {
+	seen := map[*any]bool{}
+	var walk func(e Expression, whole bool) bool
+	walk = func(e Expression, whole bool) bool {
 		node, ok := asExprNode(e)
 		if !ok {
-			return nil
-		}
-		if node.Op == opAggregate {
-			if spans, ok := producerSpans(node, shape, extents, target != coverWhole && !operand); ok {
-				return compare(spans, operand)
-			}
-			return nil
-		}
-		if covered := assembledExtents(node); covered != nil {
-			spans := make([]axisSpan, len(covered))
-			for d, n := range covered {
-				spans[d] = axisSpan{lo: 1, hi: n, known: true}
-			}
-			return compare(spans, operand)
+			return true
 		}
 		if !isElementwiseNode(node) {
-			return nil
+			return visit(node, whole)
 		}
+		if len(node.Args) == 0 || seen[&node.Args[0]] {
+			return true
+		}
+		seen[&node.Args[0]] = true
 		for _, arg := range node.Args {
-			if m := find(arg, true); m != nil {
-				return m
+			if !walk(arg, false) {
+				return false
 			}
 		}
-		return nil
+		return true
 	}
-	return find(rhs, false)
+	walk(expr, true)
 }
 
 // firstRepeatedIndex returns the first symbol an `output_idx` names twice (`1`
@@ -377,8 +496,8 @@ func repeatedIndexMessage(outputs []any, sym string) string {
 
 // checkShapeCovers refuses an `output_idx` that names a symbol twice
 // (repeated_output_index, esm-spec §4.3.1), and a definition, a `D(u)`
-// right-hand side or a solved initial condition that does not cover the
-// unknown's declared shape (array_shape_mismatch, §6.3, §11.4.3).
+// right-hand side or a solved initial condition that does not fit the cells it
+// gives values to (array_shape_mismatch, §4.3.4, §6.3, §11.4.3).
 func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 	var sides []Expression
 	for _, eqs := range [][]FlattenedEquation{flat.Equations, flat.InitializationEquations} {
@@ -402,34 +521,43 @@ func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 		}
 	}
 
-	extents := lookup.extents
-	check := func(name string, value Expression, target coverTarget) error {
-		shape := lookup.shapes[name]
-		// Placing by name refuses an index set the shape lacks. An initial
+	check := func(value Expression, frame valueFrame) error {
+		// Placing by name refuses an index set the frame lacks. An initial
 		// condition was placed when it was split out; a definition keeps the
 		// form it has.
-		if target == coverWhole && len(shape) > 0 {
-			if _, err := placeInFrame(value, name, shape); err != nil {
-				return err
+		if frame.target != coverInitial && frame.named() {
+			var foreign error
+			eachValueArray(value, func(node ExprNode, _ bool) bool {
+				if node.Op == opAggregate {
+					_, foreign = setsToPlace(node, frame.name, frame.sets)
+				}
+				return foreign == nil
+			})
+			if foreign != nil {
+				return foreign
 			}
 		}
-		m := findShapeMismatch(value, shape, target, extents)
+		m := findShapeMismatch(value, frame, lookup.extents)
 		if m == nil {
 			return nil
 		}
-		err := newETErr(CodeArrayShapeMismatch, "flatten: "+m.message(name, shape, target))
-		err.Details = m.details(name, shape)
+		err := newETErr(CodeArrayShapeMismatch, "flatten: "+m.message(m.name))
+		err.Details = m.details()
 		return err
 	}
+	shapeOf := func(name string) []string { return lookup.shapes[name] }
+	checkInitial := func(name string, value Expression) error {
+		return check(value, declaredFrame(name, shapeOf(name), coverInitial, lookup.extents))
+	}
 	for _, eq := range flat.Equations {
-		if name, ok := stripTimeDerivative(eq.LHS).(string); ok {
-			if err := check(name, eq.RHS, coverWhole); err != nil {
+		if frame, ok := equationFrame(eq.LHS, eq.RHS, shapeOf, lookup.extents); ok {
+			if err := check(eq.RHS, frame); err != nil {
 				return err
 			}
 		}
 	}
 	for _, ic := range flat.FieldICs {
-		if err := check(ic.State, ic.Expr, coverInitial); err != nil {
+		if err := checkInitial(ic.State, ic.Expr); err != nil {
 			return err
 		}
 	}
@@ -444,7 +572,7 @@ func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 		} else {
 			continue
 		}
-		if err := check(u, value, coverInitial); err != nil {
+		if err := checkInitial(u, value); err != nil {
 			return err
 		}
 	}
@@ -514,6 +642,27 @@ func placeInFrame(expr Expression, name string, axes []string) (Expression, erro
 	return node, nil
 }
 
+// setsToPlace returns the index sets by which node is placed over axes, the frame
+// of the target name, or nil when it keeps its own frame. One the target lacks is
+// refused with array_shape_mismatch (esm-spec §4.3.4 rule 1).
+func setsToPlace(node ExprNode, name string, axes []string) ([]string, error) {
+	sets, named := producerIndexSets(node)
+	if !named || slices.Equal(sets, axes) || hasRepeatedName(sets) || hasRepeatedName(axes) {
+		return nil, nil
+	}
+	for _, set := range sets {
+		if !slices.Contains(axes, set) {
+			err := newETErr(CodeArrayShapeMismatch, fmt.Sprintf(
+				"flatten: an equation giving '%s' its values holds an aggregation over [%s], and '%s', over [%s], "+
+					"has no index set '%s' (esm-spec §4.3.4)",
+				name, strings.Join(sets, ", "), name, strings.Join(axes, ", "), set))
+			err.Details = map[string]any{"variable": name, "result_shape": axes, "missing_index_set": set}
+			return nil, err
+		}
+	}
+	return sets, nil
+}
+
 func aggregationInFrame(node ExprNode, expr Expression, name string, axes []string) (Expression, error) {
 	own := make([]any, len(axes))
 	if len(node.OutputIdx) == len(axes) && slices.ContainsFunc(node.OutputIdx, isSingletonIndex) {
@@ -523,21 +672,15 @@ func aggregationInFrame(node ExprNode, expr Expression, name string, axes []stri
 			}
 		}
 	} else {
-		sets, named := producerIndexSets(node)
-		if !named || slices.Equal(sets, axes) || hasRepeatedName(sets) || hasRepeatedName(axes) {
+		sets, err := setsToPlace(node, name, axes)
+		if err != nil {
+			return nil, err
+		}
+		if sets == nil {
 			return expr, nil
 		}
 		for d, set := range sets {
-			at := slices.Index(axes, set)
-			if at < 0 {
-				err := newETErr(CodeArrayShapeMismatch, fmt.Sprintf(
-					"flatten: an equation giving '%s' its values holds an aggregation over [%s], and '%s', declared over [%s], "+
-						"has no index set '%s' (esm-spec §4.3.4)",
-					name, strings.Join(sets, ", "), name, strings.Join(axes, ", "), set))
-				err.Details = map[string]any{"variable": name, "result_shape": axes, "missing_index_set": set}
-				return nil, err
-			}
-			own[at] = node.OutputIdx[d]
+			own[slices.Index(axes, set)] = node.OutputIdx[d]
 		}
 	}
 	used := map[string]bool{}
@@ -569,7 +712,7 @@ func aggregationInFrame(node ExprNode, expr Expression, name string, axes []stri
 
 // validateDeclaredShapeCover reports, as array_shape_mismatch, every definition,
 // `D(u)` right-hand side and solved initial condition of a model that does not
-// cover the unknown's declared shape (findShapeMismatch). An axis without a
+// fit the cells it gives values to (findShapeMismatch). An axis without a
 // load-time extent is skipped here and checked at flatten.
 func (s *structuralScan) validateDeclaredShapeCover(modelName string, model *Model, basePath string) {
 	extents := map[string]int64{}
@@ -580,31 +723,27 @@ func (s *structuralScan) validateDeclaredShapeCover(modelName string, model *Mod
 			}
 		}
 	}
+	shapeOf := func(name string) []string {
+		variable := model.Variables[name]
+		return variable.Dims()
+	}
 	for i, eq := range model.Equations {
-		side, target := "rhs", coverWhole
-		name, value := "", eq.RHS
+		side, value := "rhs", eq.RHS
+		var frame valueFrame
 		if left, ok := icTarget(eq.LHS); ok {
-			name, target = left, coverInitial
+			frame = declaredFrame(left, shapeOf(left), coverInitial, extents)
 		} else if right, ok := icTarget(eq.RHS); ok {
-			name, value, target, side = right, eq.LHS, coverInitial, "lhs"
-		} else {
-			var ok bool
-			if name, ok = wholeArrayLHSTarget(eq.LHS); !ok {
-				continue
-			}
-			value = eq.RHS
-		}
-		variable, declared := model.Variables[name]
-		if !declared {
+			frame = declaredFrame(right, shapeOf(right), coverInitial, extents)
+			side, value = "lhs", eq.LHS
+		} else if frame, ok = equationFrame(eq.LHS, eq.RHS, shapeOf, extents); !ok {
 			continue
 		}
-		shape := variable.Dims()
-		if m := findShapeMismatch(value, shape, target, extents); m != nil {
+		if m := findShapeMismatch(value, frame, extents); m != nil {
 			s.addErr(StructuralError{
 				Path:    fmt.Sprintf("%s/equations/%d/%s", basePath, i, side),
 				Code:    CodeArrayShapeMismatch,
-				Message: m.message(scopedName(modelName, name), shape, target),
-				Details: m.details(name, shape),
+				Message: m.message(scopedName(modelName, m.name)),
+				Details: m.details(),
 			})
 		}
 	}
