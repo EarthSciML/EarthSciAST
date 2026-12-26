@@ -426,14 +426,18 @@ deliberate:
 
 The skip in the main workflow is legal because
 `tests/conformance/compiled_rhs/manifest.json` leaves
-`engines.compiled.bindings_required` empty and lists julia and rust under
+`engines.compiled.bindings_required` empty and lists julia, rust and python under
 `bindings_optional`. That also means the tier runner **exits 0 on a skip**,
 which is why `xla-backends.yml` asserts on the report rather than trusting the
 exit code. A *refusal* — a model an emitter cannot lower — is a hard failure in
 both workflows wherever the fixture lists the binding in `compiled_required`;
 optionality covers availability only.
 
-The two skips are not symmetric. Rust's compiled stage skips by itself: with no
+Python's compiled engine, its `jax` compiler, has a job in the main workflow
+instead, `python-jax`, because JAX installs as ordinary wheels. The next section
+describes it.
+
+The Rust and Julia skips are not symmetric. Rust's compiled stage skips by itself: with no
 `XLA_EXTENSION_DIR`, `test-conformance.sh` builds the adapter without the `xla`
 feature and the adapter answers `unavailable`. Julia's does not, because the
 adapter's compiled lane self-bootstraps
@@ -491,6 +495,26 @@ python3 scripts/assert-compiled-rhs-available.py \
 the full target is heavy, and `reactant_direct_emit_test.jl` is written to run
 standalone from the adapter's Reactant environment (its own header documents
 the invocation above). Everything runs from the repository root.
+
+#### The `python-jax` job of `conformance-testing.yml`
+
+The Python package's `jax` compiler needs the optional `jax` extra, Python 3.12
+or newer and JAX's 64-bit mode. The `python-tests` job installs without the
+extra, so tests that need JAX skip there, and this job runs them:
+
+| Stage | What it runs |
+|---|---|
+| the compiler's tests | `tests/test_jax_*.py`, `tests/test_array_program_*.py` and `tests/test_compiled_rhs_adapter.py`; `test_jax_function_accuracy.py` holds the elementary functions to the bounds of esm-spec §4.2 |
+| `./scripts/test-conformance.sh --jax-only` | the harness self-tests, the compiled leg of `compiled_rhs`, the `jax` leg of `compiler_agreement`, and every inline-test tier under Python's `interpreter` and `jax` |
+
+It runs on a CPU with JAX's default flags. Locally:
+
+```bash
+pip install -e 'pkg/earthsci-ast-py[test,jax]'
+export JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu
+(cd pkg/earthsci-ast-py && pytest tests/test_jax_*.py tests/test_array_program_*.py tests/test_compiled_rhs_adapter.py)
+./scripts/test-conformance.sh --jax-only
+```
 
 #### The third workflow: `mtk-compiler.yml`
 

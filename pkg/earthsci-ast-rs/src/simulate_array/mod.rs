@@ -739,7 +739,9 @@ impl RuntimeMode {
             crate::Compiler::Xla => RuntimeMode::Xla,
             // Not compilers of this binding: `esm_problem` answers
             // `compiler_unavailable` for them before anything is built.
-            crate::Compiler::Mtk | crate::Compiler::Sympy => RuntimeMode::Native,
+            crate::Compiler::Mtk | crate::Compiler::Sympy | crate::Compiler::Jax => {
+                RuntimeMode::Native
+            }
         }
     }
 }
