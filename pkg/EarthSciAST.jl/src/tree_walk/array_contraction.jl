@@ -1929,7 +1929,7 @@ function _cg_row_fold(
         inner, fnsym, seed = collect(Any, fold.refs), _cg_oplus_fn(fold.op), fold.zerobar
     end
     seed isa Float64 || return nothing
-    always = _ac_row_term(term, outs, oside)
+    always = _ac_row_term(ctx, term, outs, oside)
     always === nothing && return nothing
     percell, perrow, sums = Any[], Any[], _ac_row_sums(term, kc.nest.refs[1])
     # The term as the cells read it, with the row's sums already held.
@@ -1972,7 +1972,7 @@ end
 # when the reads and the writes share a buffer. Returns the constant gathers the
 # term evaluates at every cell whatever its values are, or `nothing` when the
 # term holds anything else.
-function _ac_row_term(term::_Node, outs::Vector{Int}, oside::Symbol)
+function _ac_row_term(ctx::_CGFunction, term::_Node, outs::Vector{Int}, oside::Symbol)
     always, seen = _NodeIdMap{Nothing}(), _NodeIdMap{Bool}()
     lo, hi = extrema(outs)
     apart(a, b) = oside === :s || b < lo || a > hi
@@ -1984,7 +1984,7 @@ function _ac_row_term(term::_Node, outs::Vector{Int}, oside::Symbol)
         if k === _NK_STATE_GATHER
             sg = n.payload::_StateGather
             a, b = sg.run_base != 0 ? (sg.run_base, sg.run_base + sg.len - 1) :
-                isempty(sg.slot_flat) ? (0, 0) : extrema(sg.slot_flat)
+                _cg_table_extent(ctx, sg.slot_flat)
             apart(a, b) || return false
         elseif k === _NK_STATE
             apart(n.idx, n.idx) || return false
@@ -2041,15 +2041,18 @@ _cg_percell_sub!(ctx::_CGFunction, kc, nd::_Node, child::_Node, ex) = ex
 function _cg_percell_sub!(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node, child::_Node, ex)
     pc = kc.nest === nothing ? nothing : kc.nest.percell[]
     (pc === nothing || !haskey(pc.always, nd)) && return ex
-    _reads_only_counters(child, kc.nest.refs) || return ex
+    _reads_only_counters(child, kc) || return ex
     col = _cg_name(ctx, "sub")
     push!(ctx.nest.sink, :(local $col = $(_cg_tab!(ctx, _ws_scratch!(zeros(Int, pc.n))))))
     push!(pc.stmts, :($col[$(kc.nest.cv)] = $ex))
     return :($col[$(kc.nest.cv)])
 end
-_reads_only_counters(n::_Node, refs) =
-    n.kind === _NK_LOOPVAR ? any(r -> r === n.payload, refs) :
-    n.kind !== _NK_CONTRACTION_LOOP && _allof(c -> _reads_only_counters(c, refs), n.children)
+# A shared subtree can name a local bound only inside the fold term.
+function _reads_only_counters(n::_Node, kc)
+    haskey(kc.loops, n) && return false
+    n.kind === _NK_LOOPVAR && return any(r -> r === n.payload, kc.nest.refs)
+    return n.kind !== _NK_CONTRACTION_LOOP && _allof(c -> _reads_only_counters(c, kc), n.children)
+end
 
 @inline function _run_acgen!(g::_ArrayContraction, du, u, p, t, ::Type{T}) where {T}
     g.mask === nothing || _ac_mask_refresh!(g.mask, g.tabs, du, u, p, t)
