@@ -1357,8 +1357,13 @@ function _cg_call_fn!(ctx::_CGFunction, tg::_CallTarget, axes_::Vector{Any} = An
     def = Expr(:macrocall, Symbol(small ? "@inline" : "@noinline"), ln, fdef)
     push!(ctx.helpers, def)
     variants[known] = (name, length(ctx.helpers), def)
-    ctx.callcounts[tg] = (copy(kc.ctabs), copy(kc.ctocc))
-    ctx.callconsts[tg] = copy(kc.consts)
+    # A call passes these tables by position, whichever of the target's
+    # functions it calls: every one must list the same.
+    counts, consts = (copy(kc.ctabs), copy(kc.ctocc)), copy(kc.consts)
+    before = get(ctx.callconsts, tg, nothing)
+    before === nothing || (ctx.callcounts[tg] == counts && length(before) == length(consts) && all(splat(===), zip(before, consts))) ||
+        error("a template's call functions list different tables")
+    ctx.callcounts[tg], ctx.callconsts[tg] = counts, consts
     _tally_cascade!(:cg_call_fn)
     return name
 end
