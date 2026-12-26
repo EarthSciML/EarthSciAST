@@ -462,6 +462,10 @@ pub(super) fn compare_tape_at(
 /// no parameters on warm scratches, at four states seeded in `[0.25, 2.5)`.
 /// Returns the fused program and the unfused one's length.
 pub(super) fn oracle_ab(doc: Value) -> (TapeProgram, usize) {
+    oracle_ab_at_times(doc, &[0.0, 0.37, 2.5])
+}
+
+pub(super) fn oracle_ab_at_times(doc: Value, times: &[f64]) -> (TapeProgram, usize) {
     let file = typed(doc);
     let env = crate::precision_infer::env_of_file(&file).expect("precision environment");
     let file = crate::precision_infer::annotated(&file)
@@ -474,7 +478,7 @@ pub(super) fn oracle_ab(doc: Value) -> (TapeProgram, usize) {
         seeds: 4,
         lo: 0.25,
         hi: 2.5,
-        times: &[0.0, 0.37, 2.5],
+        times,
         scratches: Scratches::Warm,
         row_major_and_split: false,
     };
