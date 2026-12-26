@@ -8519,6 +8519,29 @@ holds a referenced rule with a `where` and a compound rule keyed `exp` rooted at
 byte (emit → load → emit is exact). `constrained_match_scope` is no longer exempt from the
 emit-idempotency property of §9.6.7.
 
+### 5.63 Intermediate Equations of an Operator Model (normative)
+
+`tests/conformance/placeholder_instances/` pins esm-spec §6.4, "Intermediate
+equations": an observed unknown of an operator model that depends on `_var`
+exists once per state `operator_compose` matches, in the instance scope of that
+state (`Advection.Chemistry.O3.flux`).
+
+`manifest.json` has two lists. Every entry of `cases` flattens, and gives the
+names of its states and of its observeds, in order, and both sides of every
+equation, in order, with references expanded; `comparison` says how a binding
+reads each. `warning` is the code of the only warning flatten may report, and
+`warning_names` the unmatched variables it names: no instance is ever among
+them. Every entry of `refusals` is refused by flatten with `code`, and the
+message contains each of `message_names`.
+
+The expected systems are written by hand, not recorded from a binding. Pairs
+that differ in one thing keep a binding from passing by accident: one state and
+several give the same names; `require_match_satisfied` and
+`no_partial_merge_warning` hold only when instances are left out of the count;
+`authored_name_one_state` and `ambiguous_in_equation` read the same reference.
+
+**All five bindings** are in scope, because the expansion is a rewrite.
+
 ## 6. CI Integration
 
 ### 6.1 GitHub Actions Workflow

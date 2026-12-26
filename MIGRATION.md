@@ -2005,6 +2005,24 @@ new `to ~ e` for an unknown with none (which makes it an observed).
   the schema's `var` key; Rust no longer reads `to` or `target` there.
 - **Pinned by** `tests/coupling/compose_translate_endpoint_unresolved.esm`.
 
+### An operator model's intermediate equations have one instance per state
+
+- **What changes.** An observed unknown of an operator model that depends on
+  `_var` now exists once per state `operator_compose` matches (esm-spec §6.4).
+  With several states such a document was refused, because the variable was
+  written several times. With exactly one state it already flattened, and there
+  the flattened name changes: `Advection.flux` becomes
+  `Advection.Chemistry.O3.flux`. The equations' values do not change.
+- **What to write instead.** Nothing in the document: with one state the
+  authored name still names the instance. Code that looks a flattened variable
+  up by name needs the new name.
+- **Now refused.** An operator model with such an unknown and a subsystem whose
+  key is the first segment of a matched state's name
+  (`placeholder_scope_name_taken`); a `translate` value that names such an
+  unknown (`unresolved_scoped_ref`). A bare name no longer adds such an unknown
+  to the other system's equation of the same local name.
+- **Pinned by** `tests/conformance/placeholder_instances/`.
+
 ## Where the contract lives
 
 - `API_SPEC.md` §8 — the reconciliation ledger;
