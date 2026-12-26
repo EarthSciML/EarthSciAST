@@ -67,16 +67,14 @@ func (file *ESMFile) rememberTransforms() {
 
 // cloneExpression is a copy of expr that shares no node, list or map with it.
 func cloneExpression(expr Expression) Expression {
-	child := func(e Expression) (Expression, error) { return cloneExpression(e), nil }
 	switch e := expr.(type) {
 	case ExprNode:
-		out, _ := mapExprChildren(e, child)
-		return out
+		return cloneTransformNode(e)
 	case *ExprNode:
 		if e == nil {
 			return e
 		}
-		out, _ := mapExprChildren(*e, child)
+		out := cloneTransformNode(*e)
 		return &out
 	case []any:
 		out := cloneSlice(e)
@@ -92,6 +90,33 @@ func cloneExpression(expr Expression) Expression {
 		return out
 	}
 	return expr
+}
+
+func cloneTransformNode(node ExprNode) ExprNode {
+	out, _ := mapExprChildren(node, func(e Expression) (Expression, error) {
+		return cloneExpression(e), nil
+	})
+	// mapExprChildren leaves literal payloads and operator metadata untouched.
+	out.Value = cloneExpression(node.Value)
+	out.Axis = cloneExpression(node.Axis)
+	out.Shape = cloneExpression(node.Shape).([]any)
+	out.Perm = cloneExpression(node.Perm).([]any)
+	out.OutputIdx = cloneExpression(node.OutputIdx).([]any)
+	out.Wrt, out.Dim = clonePtr(node.Wrt), clonePtr(node.Dim)
+	out.Fn, out.Var = clonePtr(node.Fn), clonePtr(node.Var)
+	out.Name, out.Units = clonePtr(node.Name), clonePtr(node.Units)
+	out.Reduce, out.Semiring = clonePtr(node.Reduce), clonePtr(node.Semiring)
+	out.Distinct = clonePtr(node.Distinct)
+	out.ID, out.ExpectCadence = clonePtr(node.ID), clonePtr(node.ExpectCadence)
+	return out
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // savedTransform is the transform to save for v: the call it was expanded from,

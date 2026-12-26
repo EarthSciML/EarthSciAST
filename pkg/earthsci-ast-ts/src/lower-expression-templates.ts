@@ -541,14 +541,18 @@ export function validateTemplates(
 export const MAX_TEMPLATE_EXPANSION_DEPTH = 64
 
 /** Collect the `name`s of every `apply_operator` node in a tree. */
-export function collectApplyNames(x: Json, out: string[]): string[] {
+export function collectApplyNames(x: Json, out: string[], seen?: Set<object>): string[] {
+  if (seen && typeof x === 'object' && x !== null) {
+    if (seen.has(x)) return out
+    seen.add(x)
+  }
   if (Array.isArray(x)) {
-    for (const c of x) collectApplyNames(c, out)
+    for (const c of x) collectApplyNames(c, out, seen)
     return out
   }
   if (isObject(x)) {
     if (x.op === APPLY_OP && typeof x.name === 'string') out.push(x.name)
-    for (const k of Object.keys(x)) collectApplyNames(x[k], out)
+    for (const k of Object.keys(x)) collectApplyNames(x[k], out, seen)
   }
   return out
 }
@@ -2627,7 +2631,7 @@ export function rememberTransformSources(coupling: unknown, references: unknown)
     const call = (references[i] as { transform?: Json } | undefined)?.transform
     if (!isObject(entry) || entry.type !== 'variable_map' || !isObject(call)) return
     if (collectApplyNames(call, []).length === 0) return
-    if (collectApplyNames(entry.transform as Json, []).length > 0) return // awaits a mount
+    if (collectApplyNames(entry.transform as Json, [], new Set()).length > 0) return // awaits a mount
     rememberTransformSource(entry, call)
   })
 }

@@ -136,15 +136,20 @@ function withTransformCalls(
     const owner = entry.to.split('.', 1)[0]!
     const section = view.models?.[owner] !== undefined ? 'models' : 'reaction_systems'
     const registry = registries?.[`${section}.${owner}`]
-    const comps = out[section] as Record<string, Record<string, unknown>> | undefined
+    let comps = out[section] as Record<string, Record<string, unknown>> | undefined
     let transform: unknown
     if (call !== undefined && registry && comps?.[owner]) {
       const named = registry as Parameters<typeof refClosure>[1]
-      const operators = { ...(comps[owner].operators as object | undefined) }
+      // Copy each section and receiver only on its first restored call.
+      if (comps === view[section]) out[section] = comps = { ...comps }
+      const component = comps[owner]!
+      if (component === view[section]?.[owner]) {
+        setOwn(comps, owner, { ...component, operators: { ...(component.operators as object) } })
+      }
+      const operators = comps[owner]!.operators as Record<string, unknown>
       for (const n of refClosure(new Set(collectApplyNames(call, [])), named)) {
         setOwn(operators, n, named[n])
       }
-      out[section] = { ...comps, [owner]: { ...comps[owner], operators } }
       transform = call
     } else if (typeof entry.transform === 'string' && bareApplication(entry, 'transform')) {
       transform = { op: '+', args: [entry.transform] }
