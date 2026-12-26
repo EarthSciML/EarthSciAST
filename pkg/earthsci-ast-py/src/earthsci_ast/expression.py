@@ -13,7 +13,7 @@ from .classification import ode_states
 from .error_handling import DATA_SOURCE_UNBOUND, UNSUPPORTED_CONSTRUCT
 from .errors import EarthSciAstError, SimulationError
 from .esm_types import Expr, ExprNode, Model
-from .expr_walk import iter_children, map_children
+from .expr_walk import iter_children, map_children, walk_once
 from .numpy_interpreter import (
     NumpyInterpreterError,
     UnreachableSpatialOperatorError,
@@ -37,20 +37,7 @@ def free_variables(expr: Expr) -> set[str]:
     Returns:
         Set of variable names found in the expression
     """
-    if isinstance(expr, str):
-        # String is a variable name
-        return {expr}
-    if isinstance(expr, (int, float)):
-        # Numbers have no variables
-        return set()
-    if isinstance(expr, ExprNode):
-        # Recursively collect variables from every child expression
-        variables = set()
-        for child in iter_children(expr):
-            variables.update(free_variables(child))
-        return variables
-    # Unknown type, assume no variables
-    return set()
+    return {node for node in walk_once(expr) if isinstance(node, str)}
 
 
 def free_parameters(expr: Expr, model: Model) -> set[str]:

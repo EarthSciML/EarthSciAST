@@ -442,3 +442,280 @@ pub fn check_forms_beyond_a_column() {
         }
     }
 }
+
+/// Levels of a column whose rates read arrays over the level (`kz`, `tab`),
+/// a scalar (`gain`) and state-free observeds of them (`kf`, `tg`, `phase`):
+/// at the lane's own level, at another the level decides (`6 - k`, `ord[k]`),
+/// and in an observed of the time (`wave`); `extra` is one more term of the
+/// rate. `w`, `ord` and `b` are the same in every column.
+fn levels(extra: Value) -> Value {
+    let r = json!({"k": {"from": "lev"}, "s": {"from": "sp"}});
+    let at = |v: &str, subs: &[Value]| ix(json!(v), subs);
+    let (k, s) = (json!("k"), json!("s"));
+    let over = |expr: Value| faq(json!(["k"]), json!({"k": {"from": "lev"}}), expr);
+    let array = |shape: Value| json!({"type": "parameter", "shape": shape, "default": 0.5});
+    let q = at("q", &[k.clone(), s.clone()]);
+    json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "level_lanes", "authors": ["test"]},
+        "index_sets": {"lev": {"kind": "interval", "size": LEV},
+                       "sp": {"kind": "interval", "size": SP}},
+        "models": {"M": {
+            "operators": {"mix": {"params": ["r", "w", "k"], "body": faq(json!([]),
+                json!({"m": {"from": "sp"}}),
+                op("*", json!([at("r", &[k.clone(), json!("m")]), at("w", &[json!("m")])])))}},
+            "variables": {
+                "q": {"type": "unknown", "shape": ["lev", "sp"], "default": 1.0},
+                "kz": array(json!(["lev"])),
+                "tab": array(json!(["lev", "sp"])),
+                "w": array(json!(["sp"])),
+                "ord": {"type": "parameter", "shape": ["lev"], "default": [3, 1, 2, 5, 4]},
+                "gain": {"type": "parameter", "default": 0.3},
+                "offset": {"type": "parameter", "default": 1},
+                "b": {"type": "parameter", "default": 0.7},
+                "kf": {"type": "unknown", "shape": ["lev"]},
+                "tg": {"type": "unknown", "shape": ["lev", "sp"]},
+                "wave": {"type": "unknown", "shape": ["lev"]},
+                "phase": {"type": "unknown"}
+            },
+            "equations": [
+                {"lhs": "phase", "rhs": op("*", json!(["gain", 2]))},
+                {"lhs": "kf", "rhs": over(op("*", json!(["gain", at("kz", std::slice::from_ref(&k))])))},
+                {"lhs": "tg", "rhs": faq(json!(["k", "s"]), r.clone(),
+                    op("+", json!(["phase", at("tab", &[k.clone(), s.clone()])])))},
+                {"lhs": "wave", "rhs": over(op("*", json!([op("cos", json!(["t"])),
+                    at("kz", std::slice::from_ref(&k))])))},
+                {"lhs": {"op": "D", "args": ["q"], "wrt": "t"}, "rhs": faq(json!(["k", "s"]), r,
+                    op("+", json!([
+                        op("*", json!([op("-", json!([at("kf", std::slice::from_ref(&k))])), q])),
+                        op("*", json!(["gain", "b", at("kz", &[op("-", json!([LEV + 1, "k"]))])])),
+                        at("kz", &[at("ord", std::slice::from_ref(&k))]),
+                        // This shared lookup needs the offset gathered for this lane.
+                        at("ord", &[op("min", json!([LEV, op("+", json!(["k", "offset"]))]))]),
+                        at("wave", std::slice::from_ref(&k)),
+                        "phase",
+                        extra
+                    ])))}
+            ]
+        }}
+    })
+}
+
+/// Lanes of columns that differ in their arrays and scalars, in one call at
+/// their own times, against each column alone, bit for bit.
+pub fn check_lanes_of_many_columns() {
+    let build = |extra: Value| {
+        let names = ["M.kz", "M.tab", "M.w", "M.ord"].map(String::from).to_vec();
+        let options = ProblemOptions {
+            compiler: Some(Compiler::Native),
+            runtime_array_parameters: earthsci_ast::RuntimeArrayParameters::named(names),
+            ..Default::default()
+        };
+        rhs_program(&esm_problem(&levels(extra), (0.0, 1.0), options).expect("builds"))
+            .expect("program")
+    };
+    let picked = || {
+        let q = ix(json!("q"), &[json!("k"), json!("s")]);
+        op("ifelse", json!([op(">", json!([q, 1.5])), 1, 2]))
+    };
+    let mix = |r: &str| call("mix", json!({"r": r, "w": "w", "k": "k"}));
+    // The whole of the other axis in an operator's body, and an element of it
+    // that a state picks.
+    let rows = op(
+        "+",
+        json!([
+            mix("tg"),
+            mix("tab"),
+            ix(json!("tab"), &[json!("k"), picked()])
+        ]),
+    );
+    let pointwise = build(ix(json!("tg"), &[json!("k"), json!("s")]));
+    let with_rows = build(rows);
+    let own = ["M.kz", "M.tab", "M.gain", "M.offset"].map(String::from);
+    let level = || LaneKind::Columns {
+        sets: vec!["lev".into()],
+    };
+    let cell = || LaneKind::Cells {
+        sets: vec!["lev".into(), "sp".into()],
+    };
+    let n_columns = 3;
+    for (prog, kind, per_cell, reads_w) in [
+        (&with_rows, level(), SP, true),
+        (&pointwise, level(), SP, false),
+        (&pointwise, cell(), 1, false),
+    ] {
+        // Each column's parameters, forcing set, state and right-hand side.
+        let base = prog.default_forcing();
+        let slot = |name: &str| {
+            (prog.forcing_slots().iter())
+                .position(|s| s.name == name)
+                .expect("a slot")
+        };
+        let times = [0.5, 0.75, 1.25];
+        let columns: Vec<_> = (0..n_columns)
+            .map(|c| {
+                let params = [
+                    ("M.gain".to_string(), 0.2 + c as f64),
+                    ("M.offset".to_string(), 1.0 + c as f64),
+                ]
+                .into_iter()
+                .collect();
+                let p = prog.parameter_vector(&params).expect("parameters");
+                let set = (base
+                    .replace(slot("M.kz"), values(LEV, c + 20).into())
+                    .expect("kz"))
+                .replace(slot("M.tab"), values(LEV * SP, c + 40).into())
+                .expect("tab")
+                .replace(slot("M.w"), vec![0.5; SP].into())
+                .expect("independently allocated shared w");
+                let u = values(LEV * SP, c);
+                let mut du = vec![f64::NAN; u.len()];
+                prog.eval_into(
+                    &u,
+                    &[],
+                    &p,
+                    times[c],
+                    &set,
+                    &mut du,
+                    &mut prog.new_workspace(),
+                )
+                .expect("the column alone");
+                (p, set, u, du)
+            })
+            .collect();
+        let cells = LEV * SP / per_cell;
+        // The table of every column's cells, from a program of its own size.
+        let table = prog
+            .lanes_with_inputs(kind.clone(), cells, &own)
+            .expect("table");
+        let coordinates = |e: usize| match per_cell {
+            1 => vec![(e % LEV + 1) as i32, (e / LEV + 1) as i32],
+            _ => vec![e as i32 + 1],
+        };
+        let all: Vec<i32> = (0..cells).flat_map(coordinates).collect();
+        let tables: Vec<_> = columns
+            .iter()
+            .map(|(p, set, ..)| {
+                let mut inputs = table.lane_inputs();
+                table
+                    .gather_lane_inputs(&mut inputs, p, 0.0, set, &all, cells)
+                    .expect("gathers");
+                inputs
+            })
+            .collect();
+        for cap in [1, 4, 32] {
+            let lanes = prog
+                .lanes_with_inputs(kind.clone(), cap, &own)
+                .expect("lanes");
+            assert_eq!(lanes.n_lane_inputs(), table.n_lane_inputs());
+            let mut ws = lanes.new_workspace();
+            // Lanes of all columns in turn, their levels out of order.
+            let order: Vec<(usize, usize)> = (0..cells * n_columns)
+                .map(|i| (i % n_columns, (i * 7 + i / n_columns) % cells))
+                .collect();
+            for lot in order.chunks(cap) {
+                let mut inputs = lanes.lane_inputs();
+                let (mut u, mut du) = (vec![0.7; cap * per_cell], vec![f64::NAN; cap * per_cell]);
+                let (mut at, mut ts) = (Vec::new(), Vec::new());
+                for (l, &(c, e)) in lot.iter().enumerate() {
+                    lanes
+                        .copy_lane_inputs(&mut inputs, l, &tables[c], e)
+                        .expect("copies");
+                    at.extend(coordinates(e));
+                    ts.push(times[c]);
+                    for s in 0..per_cell {
+                        u[s * cap + l] = columns[c].2[s * cells + e];
+                    }
+                }
+                // Only `b` is read from these parameters.
+                let p = &columns[2].0;
+                lanes
+                    .eval_gathered_times_into(
+                        &u,
+                        &[],
+                        &inputs,
+                        p,
+                        &ts,
+                        &at,
+                        lot.len(),
+                        &mut du,
+                        &mut ws,
+                    )
+                    .expect("the lanes");
+                for (l, &(c, e)) in lot.iter().enumerate() {
+                    for s in 0..per_cell {
+                        let (got, want) = (du[s * cap + l], columns[c].3[s * cells + e]);
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "column {c}, element {}, {cap} lanes: {got:e}, alone {want:e}",
+                            s * cells + e
+                        );
+                    }
+                }
+            }
+        }
+        // One column's lanes that share its arrays: the same values.
+        let shared = prog.lanes(kind.clone(), cells).expect("lanes");
+        let (p, set, u, want) = &columns[0];
+        let mut du = vec![f64::NAN; u.len()];
+        (shared.eval_into(
+            u,
+            &[],
+            p,
+            times[0],
+            set,
+            &all,
+            cells,
+            &mut du,
+            &mut shared.new_workspace(),
+        ))
+        .expect("the lanes of one column");
+        assert_eq!(du, *want);
+        // An array that is shared and read may not differ between two columns.
+        let lanes = prog
+            .lanes_with_inputs(kind.clone(), 2, &own)
+            .expect("lanes");
+        let other = set.replace(slot("M.w"), vec![2.0; SP].into()).expect("w");
+        let mut theirs = table.lane_inputs();
+        table
+            .gather_lane_inputs(&mut theirs, p, 0.0, &other, &all, cells)
+            .expect("gathers");
+        let mut inputs = lanes.lane_inputs();
+        lanes
+            .copy_lane_inputs(&mut inputs, 0, &tables[0], 0)
+            .expect("copies");
+        match lanes.copy_lane_inputs(&mut inputs, 1, &theirs, 0) {
+            Ok(()) => assert!(!reads_w),
+            Err(e) => {
+                let e = e.to_string();
+                assert!(
+                    reads_w && e.contains("name `M.w` in `lanes_with_inputs`"),
+                    "{e}"
+                );
+            }
+        }
+        let less = prog.lanes_with_inputs(kind, 2, &own[..2]).expect("lanes");
+        let error = less.copy_lane_inputs(&mut less.lane_inputs(), 0, &tables[0], 0);
+        assert!(error.is_err(), "the rows of other names");
+    }
+    let unknown = pointwise.lanes_with_inputs(level(), 2, &["M.kf".to_string()]);
+    let error = unknown.expect_err("an unknown").to_string();
+    assert!(
+        error.contains("neither a scalar parameter nor a forcing slot"),
+        "{error}"
+    );
+    let prog = build(ix(json!("kz"), &[picked()]));
+    let error = (prog
+        .lanes_with_inputs(level(), 2, &own)
+        .expect_err("a level a state picks"))
+    .to_string();
+    assert!(
+        error.contains("reads `M.kz`, which differs between the lanes"),
+        "{error}"
+    );
+    assert!(
+        prog.lanes(level(), 2).is_ok(),
+        "a shared array may be read there"
+    );
+}

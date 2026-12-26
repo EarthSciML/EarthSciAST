@@ -114,6 +114,15 @@ end
 function _ic_default_cells(arr, val, cells)
     cur = Symbolics.getdefaultval(arr, nothing)
     out = Array{Any}(cur === nothing ? fill(0.0, size(arr)) : cur)
+    xs = _ic_cell_values(val, cells)
+    for (c, x) in zip(cells, xs)
+        v = SymUtils.unwrap_const(Symbolics.value(x))
+        out[c...] = v isa Real ? Float64(v) : x
+    end
+    return all(x -> x isa Float64, out) ? Array{Float64}(out) : out
+end
+
+function _ic_cell_values(val, cells)
     xs = Symbolics.scalarize(val)
     xs = xs isa AbstractArray ? vec(xs) : fill(xs, length(cells))
     length(xs) == length(cells) || throw(
@@ -122,11 +131,7 @@ function _ic_default_cells(arr, val, cells)
             ERROR_CODES.UNSUPPORTED_CONSTRUCT
         )
     )
-    for (c, x) in zip(cells, xs)
-        v = SymUtils.unwrap_const(Symbolics.value(x))
-        out[c...] = v isa Real ? Float64(v) : x
-    end
-    return all(x -> x isa Float64, out) ? Array{Float64}(out) : out
+    return xs
 end
 
 # Replace every cell of `old` in `states` with the same cell of `new`, keeping
@@ -325,7 +330,21 @@ function ModelingToolkit.System(
     # a second time.
     if !isempty(flat.initialization_equations)
         init_eqs = Vector{MTKEquation}()
+        sizes = EarthSciAST._index_set_sizes(flat.index_sets)
         for eq in flat.initialization_equations
+            role = EarthSciAST._ic_role(eq; isobserved = n -> haskey(flat.observed_variables, n))
+            if role.target !== nothing
+                cells = EarthSciAST._ic_cover_cells(role.oriented.rhs, sizes)
+                if cells !== nothing
+                    # The faq result is packed, but its target uses the original indices.
+                    lhs = var_dict[role.target]
+                    rhs = _esm_to_symbolic(EarthSciAST._ic_as_state(role.oriented.rhs), L)
+                    for (cell, value) in zip(cells, _ic_cell_values(rhs, cells))
+                        push!(init_eqs, lhs[cell...] ~ value)
+                    end
+                    continue
+                end
+            end
             _push_lowered_equation!(
                 init_eqs,
                 _esm_to_symbolic(EarthSciAST._ic_as_state(eq.lhs), L),

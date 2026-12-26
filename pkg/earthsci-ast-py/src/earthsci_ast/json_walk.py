@@ -359,11 +359,18 @@ def walk_dict_exprs(node: Any) -> Iterator[Any]:
     """Pre-order walk over a raw-dict expression tree, yielding every node — the
     root first, including ``str`` leaves and numeric literals — descending
     exactly the canonical child set via :func:`iter_child_values`. The raw-dict
-    counterpart to :func:`earthsci_ast.expr_walk.walk`."""
-    yield node
-    if isinstance(node, dict):
-        for _field_name, child in iter_child_values(node):
-            yield from walk_dict_exprs(child)
+    counterpart to :func:`earthsci_ast.expr_walk.walk_once`: an object that
+    occurs again is yielded, with everything under it, only the first time."""
+    seen: set[int] = set()
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(reversed([child for _field_name, child in iter_child_values(node)]))
+        yield node
 
 
 # ---------------------------------------------------------------------------

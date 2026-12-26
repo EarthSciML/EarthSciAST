@@ -61,7 +61,16 @@ a `--languages` binding whenever `<output-dir>/lean/results.json` exists. When
 it does not, it is listed under `optional_exclusions` in the analysis and on the
 console, and the run's verdict is unchanged. `--optional-languages` (no value)
 turns this off; naming `lean` in `--languages` makes its results required. It
-never counts toward the minimum of two bindings a comparison needs.
+never counts as one of the bindings a run needs.
+
+WHICH BINDINGS MUST BE PRESENT
+------------------------------
+Every `--languages` binding, unless `--required-languages` names a subset: a
+required binding without a `results.json` is a coverage failure. A binding
+outside that subset without one is listed under `not_run` in the analysis and on
+the console, and the rest are compared. With one binding, checks A to D are the
+whole verdict, because E has nothing to compare it with. No binding at all is an
+error, never a pass.
 """
 
 from __future__ import annotations
@@ -669,6 +678,15 @@ def main() -> int:
         help="Languages to compare",
     )
     parser.add_argument(
+        "--required-languages",
+        nargs="*",
+        default=None,
+        help=(
+            "The --languages whose results must exist (default: all of them). Any "
+            "other language without results is reported as not run."
+        ),
+    )
+    parser.add_argument(
         "--optional-languages",
         nargs="*",
         default=list(OPTIONAL_LANGUAGES),
@@ -685,15 +703,25 @@ def main() -> int:
         "--comparison-output", required=True, help="Output file for comparison analysis"
     )
     args = parser.parse_args()
+    required = args.languages if args.required_languages is None else args.required_languages
+    if unknown := sorted(set(required) - set(args.languages)):
+        parser.error(f"--required-languages names {unknown}, which --languages does not")
 
     output_dir = Path(args.output_dir)
     manifest = json.loads(Path(args.manifest).read_text())
 
     results: dict[str, dict[str, Any]] = {}
     missing_languages: list[str] = []
+    not_run: list[str] = []
     for language in args.languages:
         payload = load_language_results(output_dir, language)
-        if payload is None:
+        # A results file that exists but does not load is a failure of a binding
+        # that did run, whether or not it was required.
+        ran = (output_dir / language / "results.json").exists()
+        if payload is None and not ran and language not in required:
+            not_run.append(language)
+            print(f"- {language}: not run")
+        elif payload is None:
             missing_languages.append(language)
             print(f"✗ No results for {language}")
         else:
@@ -713,15 +741,10 @@ def main() -> int:
             results[language] = payload
             print(f"✓ Loaded results for {language} (optional participant)")
 
-    # Only bindings count toward the minimum: one binding checked against the
-    # Lean model alone is not a cross-binding comparison.
-    bindings_loaded = [lang for lang in results if lang not in OPTIONAL_LANGUAGES]
-    if len(bindings_loaded) < 2:
-        print(
-            "Error: need at least 2 language implementations to compare "
-            f"(optional participants do not count; got {bindings_loaded})",
-            file=sys.stderr,
-        )
+    # The optional participants do not count: a run that checked no binding must
+    # not pass.
+    if not any(lang not in OPTIONAL_LANGUAGES for lang in results):
+        print("Error: no language implementation produced results to check", file=sys.stderr)
         return 1
 
     print(
@@ -763,6 +786,8 @@ def main() -> int:
 
     analysis = build_analysis(list(results), manifest, failures, corpus_failures)
     analysis["optional_exclusions"] = optional_exclusions
+    if not_run:
+        analysis["not_run"] = not_run
 
     comparison_output = Path(args.comparison_output)
     comparison_output.parent.mkdir(parents=True, exist_ok=True)
