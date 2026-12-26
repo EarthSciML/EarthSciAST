@@ -3982,13 +3982,12 @@ fn ab_index_gather_unstructured() {
     assert_eq!(&spec.shape[..], &[3, n as usize], "the promoted (k, i) box");
 }
 
-#[test]
-fn index_gather_keeps_broadcast_subscripts_materialized() {
+fn broadcast_subscript_doc(cells: usize) -> serde_json::Value {
     // This box makes row[c] a chunk gather with strides [1, 0]:
     // the per-cell indices are broadcast across levels.
-    let (cells, levels, rows) = (10, 12, 3);
+    let (levels, rows) = (12, 3);
     let row = ix("row", vec![json!("c")]);
-    let doc = json!({
+    json!({
         "esm": "2.0.0",
         "metadata": {"name": "tape_broadcast_subscript"},
         "models": {"M": {
@@ -4007,7 +4006,21 @@ fn index_gather_keeps_broadcast_subscripts_materialized() {
                     ]))
             ]
         }}
-    });
+    })
+}
+
+#[test]
+fn wide_broadcast_subscript_spans_partial_blocks() {
+    let mut compiled = compile(broadcast_subscript_doc(257));
+    compiled.passes = compiled.passes.with_state_layout_min_row(1);
+    let prog = ab_check_compiled(&compiled, 1.0, 3.0, &[0.0]);
+    assert!(prog.col_major);
+    assert_eq!(opcount(&prog, "IndexGather"), 1);
+}
+
+#[test]
+fn index_gather_keeps_broadcast_subscripts_materialized() {
+    let doc = broadcast_subscript_doc(10);
     let compiled = compile(doc.clone());
     let (prog, _) = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), false));
     // Check before execution: folding a gather onto the short row input

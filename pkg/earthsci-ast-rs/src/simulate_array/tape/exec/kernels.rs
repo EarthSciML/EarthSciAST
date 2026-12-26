@@ -1206,29 +1206,36 @@ pub(super) unsafe fn index_gather(dst: *mut f64, spec: &IndexGatherSpec, src: &S
     // A subscript that varies along the last axis alone (one per lane) is
     // resolved once for all rows.
     if rows > 1 && (0..last).all(|a| shape[a] == 1 || istr[a] == 0) {
-        let at: Option<SmallVec<[i64; 64]>> = (0..row as i64)
-            .map(|j| {
-                // SAFETY: the caller's contract.
-                let v = unsafe { *ip.offset((j * i_step) as isize) };
-                Some(data_subscript(v, n_data)? as i64 * s_data + j * s_step)
-            })
-            .collect();
-        // A ghost read takes the loop below.
-        if let Some(at) = at {
-            let outer: SmallVec<[(usize, i64, i64); 4]> =
-                (0..last).map(|a| (shape[a], step_out[a], 0)).collect();
-            let mut k = 0usize;
-            for_rows(&outer, |soff, _| {
-                // SAFETY: the caller's contract; every position is in range.
-                unsafe {
-                    let from = src.ptr.offset((base + soff) as isize);
-                    let to = std::slice::from_raw_parts_mut(dst.add(k), row);
-                    for (d, &p) in to.iter_mut().zip(&at) {
-                        *d = *from.offset(p as isize);
-                    }
+        let outer: SmallVec<[(usize, i64, i64); 4]> =
+            (0..last).map(|a| (shape[a], step_out[a], 0)).collect();
+        let mut offsets = [0i64; 128];
+        'gather: {
+            for start in (0..row).step_by(offsets.len()) {
+                let len = (row - start).min(offsets.len());
+                let at = &mut offsets[..len];
+                for (i, offset) in at.iter_mut().enumerate() {
+                    let j = (start + i) as i64;
+                    // SAFETY: the caller's contract.
+                    let v = unsafe { *ip.offset((j * i_step) as isize) };
+                    let Some(p) = data_subscript(v, n_data) else {
+                        // A ghost read takes the general loop for the whole box.
+                        break 'gather;
+                    };
+                    *offset = p as i64 * s_data + j * s_step;
                 }
-                k += row;
-            });
+                let mut k = start;
+                for_rows(&outer, |soff, _| {
+                    // SAFETY: the caller's contract; every position is in range.
+                    unsafe {
+                        let from = src.ptr.offset((base + soff) as isize);
+                        let to = std::slice::from_raw_parts_mut(dst.add(k), len);
+                        for (d, &p) in to.iter_mut().zip(at.iter()) {
+                            *d = *from.offset(p as isize);
+                        }
+                    }
+                    k += row;
+                });
+            }
             return;
         }
     }

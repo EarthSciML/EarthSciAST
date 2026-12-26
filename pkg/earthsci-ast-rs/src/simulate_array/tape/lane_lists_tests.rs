@@ -120,6 +120,15 @@ fn a_term_list_is_grouped_by_lanes_reversed() {
             "the lanes of a term are read as one run"
         );
         let kept = program(doc(term, "a"), NC + 1);
+        assert_eq!(lists.len(), kept.tables.seg_tables.len());
+        assert_eq!(
+            reversed.tables.gather_tables.len(),
+            kept.tables.gather_tables.len()
+        );
+        assert_eq!(
+            reversed.tables.const_data.len(),
+            kept.tables.const_data.len()
+        );
         assert!(!kept.col_major);
         assert!(opcount(&kept, "SegReduce") > 0);
         assert!(kept.tables.seg_tables.iter().all(|t| t.lanes == 1));
@@ -145,5 +154,21 @@ fn lists_that_differ_between_lanes_are_folded_cell_by_cell() {
                 .any(|t| t.lanes == 1 && t.rows.len() == NC * NA + 1),
             "{lists:?}"
         );
+    });
+}
+
+#[test]
+fn grouped_terms_obey_each_lanes_runtime_mask() {
+    with_kept_permille(900, || {
+        let term = op("*", vec![at("k", &["a", "b", "e"]), pair()]);
+        let mut model = doc(term, "a");
+        model["models"]["M"]["equations"][3]["rhs"]["expr"]["filter"] =
+            op(">", vec![at("x", &["c", "b"]), json!(0)]);
+        let prog = program(model, NC);
+        assert!(prog.col_major);
+        assert!(prog.instrs.iter().any(|ins| matches!(ins,
+            Instr::SegReduce { mask: Some(_), table, .. }
+            if prog.tables.seg_tables[*table as usize].lanes as usize == NC
+        )));
     });
 }

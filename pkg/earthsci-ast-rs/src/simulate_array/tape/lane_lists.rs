@@ -24,7 +24,8 @@
 
 use super::ir::*;
 use super::layout::order_free;
-use rustc_hash::FxHashMap;
+use indexmap::IndexSet;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::sync::Arc;
 
 /// The regrouping of one program's lists.
@@ -37,7 +38,7 @@ pub(super) struct LaneLists {
     /// `orders`.
     order_of: FxHashMap<SlotId, usize>,
     /// Old position of each new one.
-    orders: Vec<Vec<u32>>,
+    orders: IndexSet<Vec<u32>, FxBuildHasher>,
 }
 
 /// The rows over the output box `shape` in the reversed box's order: the new
@@ -87,13 +88,20 @@ fn regroup(rows: &[u32], shape: &[usize]) -> Option<(Vec<u32>, Vec<u32>, u32)> {
 pub(super) fn plan(prog: &TapeProgram) -> Option<LaneLists> {
     let slots = &prog.tables.slots;
     let mut plan = LaneLists::default();
-    let folds: Vec<usize> = (0..prog.instrs.len())
-        .filter(|&i| {
-            matches!(&prog.instrs[i], Instr::SegReduce { out, .. }
-                if !order_free(&slots[*out as usize].shape))
-        })
-        .collect();
-    if folds.is_empty() {
+    let mut fold_orders = FxHashMap::default();
+    for (i, ins) in prog.instrs.iter().enumerate() {
+        if let Instr::SegReduce { out, table, .. } = ins {
+            let shape = &slots[*out as usize].shape;
+            if !order_free(shape) {
+                let (rows, order, lanes) =
+                    regroup(&prog.tables.seg_tables[*table as usize].rows, shape)?;
+                let (id, _) = plan.orders.insert_full(order);
+                fold_orders.insert(i, id);
+                plan.folds.push((i, rows, lanes));
+            }
+        }
+    }
+    if plan.folds.is_empty() {
         return Some(plan);
     }
     let tables = prog.slot_tables();
@@ -109,27 +117,12 @@ pub(super) fn plan(prog: &TapeProgram) -> Option<LaneLists> {
         // An exported list is read in its own order.
         readers.entry(*s).or_default().push(usize::MAX);
     }
-    for i in folds {
-        let Instr::SegReduce {
-            src,
-            mask,
-            table,
-            out,
-            ..
-        } = &prog.instrs[i]
-        else {
+    for &(i, _, _) in &plan.folds {
+        let Instr::SegReduce { src, mask, .. } = &prog.instrs[i] else {
             unreachable!("filtered above")
         };
-        let shape = &slots[*out as usize].shape;
-        let (rows, order, lanes) = regroup(&prog.tables.seg_tables[*table as usize].rows, shape)?;
-        let n = order.len();
-        let id = match plan.orders.iter().position(|o| *o == order) {
-            Some(id) => id,
-            None => {
-                plan.orders.push(order);
-                plan.orders.len() - 1
-            }
-        };
+        let id = fold_orders[&i];
+        let n = plan.orders[id].len();
         // Every value over the list, from this fold's operands through the
         // instructions that make them and those that read them.
         let mut todo: Vec<SlotId> = std::iter::once(*src).chain(*mask).collect();
@@ -152,13 +145,8 @@ pub(super) fn plan(prog: &TapeProgram) -> Option<LaneLists> {
             }
             for &p in readers.get(&s).into_iter().flatten() {
                 match prog.instrs.get(p)? {
-                    Instr::SegReduce { table, out, .. } => {
-                        let (_, o, _) = regroup(
-                            &prog.tables.seg_tables[*table as usize].rows,
-                            &slots[*out as usize].shape,
-                        )
-                        .filter(|_| !order_free(&slots[*out as usize].shape))?;
-                        if o != plan.orders[id] {
+                    Instr::SegReduce { .. } => {
+                        if fold_orders.get(&p) != Some(&id) {
                             return None;
                         }
                     }
@@ -169,7 +157,6 @@ pub(super) fn plan(prog: &TapeProgram) -> Option<LaneLists> {
                 }
             }
         }
-        plan.folds.push((i, rows, lanes));
     }
     Some(plan)
 }
@@ -202,9 +189,36 @@ fn list_operands(ins: &Instr, slots: &[SlotDesc], todo: &mut Vec<SlotId>) -> Opt
     }
 }
 
+/// Reuse the original entry once no other instruction needs its old order.
+fn replace_table<T>(tables: &mut Vec<T>, uses: &mut [usize], id: &mut u32, value: T) {
+    let i = *id as usize;
+    uses[i] -= 1;
+    if uses[i] == 0 {
+        tables[i] = value;
+    } else {
+        *id = tables.len() as u32;
+        tables.push(value);
+    }
+}
+
 /// Regroup the lists of `prog` as `plan` says. The caller then stores the
 /// program axis-reversed.
 pub(super) fn apply(prog: &mut TapeProgram, plan: LaneLists) {
+    if plan.folds.is_empty() {
+        return;
+    }
+    // SharedConstants runs after layout, so only ConstArray refers to a payload.
+    let mut constants = vec![0; prog.tables.const_data.len()];
+    let mut gathers = vec![0; prog.tables.gather_tables.len()];
+    let mut segments = vec![0; prog.tables.seg_tables.len()];
+    for ins in &prog.instrs {
+        match ins {
+            Instr::ConstArray { data, .. } => constants[*data as usize] += 1,
+            Instr::TableGather { table, .. } => gathers[*table as usize] += 1,
+            Instr::SegReduce { table, .. } => segments[*table as usize] += 1,
+            _ => {}
+        }
+    }
     for ins in &mut prog.instrs {
         let Some(order) = ins.out().and_then(|s| plan.order_of.get(&s)) else {
             continue;
@@ -215,22 +229,33 @@ pub(super) fn apply(prog: &mut TapeProgram, plan: LaneLists) {
             Instr::ConstArray { data, .. } => {
                 let mut d = prog.tables.const_data[*data as usize].clone();
                 d.values = Arc::new(order.iter().map(|&k| d.values[k as usize]).collect());
-                *data = prog.tables.const_data.len() as u32;
-                prog.tables.const_data.push(d);
+                replace_table(&mut prog.tables.const_data, &mut constants, data, d);
             }
             Instr::TableGather { table, .. } => {
-                let mut t = prog.tables.gather_tables[*table as usize].clone();
-                t.pos = order.iter().map(|&k| t.pos[k as usize]).collect();
-                *table = prog.tables.gather_tables.len() as u32;
-                prog.tables.gather_tables.push(t);
+                let t = &prog.tables.gather_tables[*table as usize];
+                let reordered = GatherTable {
+                    src_shape: t.src_shape.clone(),
+                    pos: order.iter().map(|&k| t.pos[k as usize]).collect(),
+                    run: t.run,
+                };
+                replace_table(
+                    &mut prog.tables.gather_tables,
+                    &mut gathers,
+                    table,
+                    reordered,
+                );
             }
             _ => {}
         }
     }
     for (i, rows, lanes) in plan.folds {
         if let Instr::SegReduce { table, .. } = &mut prog.instrs[i] {
-            *table = prog.tables.seg_tables.len() as u32;
-            prog.tables.seg_tables.push(SegTable { rows, lanes });
+            replace_table(
+                &mut prog.tables.seg_tables,
+                &mut segments,
+                table,
+                SegTable { rows, lanes },
+            );
         }
     }
 }
