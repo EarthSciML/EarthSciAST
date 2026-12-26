@@ -615,7 +615,7 @@ function stripsCover(boxes: readonly { box: Box }[], space: Box): boolean {
   // A missing start fails at once, so a large step still costs O(boxes).
   const [start, stop] = space[axis]!
   for (let first = start; first <= stop && first - start < stride; first++) {
-    for (let next = first; next <= stop; ) {
+    for (let next = first; next <= stop;) {
       const end = ends.get(next)
       if (end === undefined) return false
       ends.delete(next)

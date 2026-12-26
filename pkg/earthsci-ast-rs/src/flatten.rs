@@ -4251,6 +4251,21 @@ struct SystemBlock {
     discrete_events: Vec<DiscreteEvent>,
 }
 
+impl SystemBlock {
+    /// File an observed as a state, at its declared place (esm-libraries-spec
+    /// §4.7.5 step 4): a merge gave its definition a derivative.
+    fn make_state(&mut self, name: &str) {
+        let Some(var) = self.observed_vars.shift_remove(name) else {
+            return;
+        };
+        if self.state_vars.insert(name.to_string(), var).is_none() {
+            let declared = &self.declared_unknowns;
+            self.state_vars
+                .sort_by_cached_key(|name, _| declared.get_index_of(name));
+        }
+    }
+}
+
 /// The names every component reads without declaring them (esm-spec §4.9.1).
 struct DocumentNames {
     /// `domain.independent_variable`, or `t`.
@@ -6393,15 +6408,18 @@ fn reattribute_merged_equations(
     let a_name = per_system[a_idx].name.clone();
     let mut kept: Vec<FlatEq> = Vec::new();
     let mut moved: Vec<(String, FlatEq)> = Vec::new();
+    let mut differentiated: Vec<(String, String)> = Vec::new();
     for (i, eq) in std::mem::take(&mut per_system[a_idx].equations)
         .into_iter()
         .enumerate()
     {
         let owner = if merged_positions.contains(&i) {
             compose_dependent(&eq.eq.lhs).map(|dep| {
-                dep.split_once('.')
-                    .map_or(dep, |(root, _)| root)
-                    .to_string()
+                let root = dep.split_once('.').map_or(dep, |(root, _)| root);
+                if derivative_node(&eq.eq.lhs).is_some() {
+                    differentiated.push((root.to_string(), dep.to_string()));
+                }
+                root.to_string()
             })
         } else {
             None
@@ -6417,6 +6435,11 @@ fn reattribute_merged_equations(
     for (owner, eq) in moved {
         if let Some(blk) = per_system.iter_mut().find(|blk| blk.name == owner) {
             blk.equations.push(eq);
+        }
+    }
+    for (owner, dep) in differentiated {
+        if let Some(blk) = per_system.iter_mut().find(|blk| blk.name == owner) {
+            blk.make_state(&dep);
         }
     }
 }

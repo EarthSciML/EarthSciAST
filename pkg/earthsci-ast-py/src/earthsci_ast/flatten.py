@@ -1727,6 +1727,22 @@ class _ComponentSystem:
         self.loader_fields.extend(other.loader_fields)
         self.guesses.update(other.guesses)
 
+    def in_declaration_order(
+        self, table: OrderedDict[str, FlattenedVariable]
+    ) -> OrderedDict[str, FlattenedVariable]:
+        """``table`` with the declared names first, in the order they are declared."""
+        ordered = OrderedDict((v, table[v]) for v in self.declaration_order if v in table)
+        for var, value in table.items():
+            ordered.setdefault(var, value)
+        return ordered
+
+    def make_state(self, name: str) -> None:
+        """File an observed as a state: a merge gave its definition a derivative."""
+        new = name not in self.state_vars
+        self.state_vars[name] = replace(self.observed.pop(name), type="state")
+        if new:
+            self.state_vars = self.in_declaration_order(self.state_vars)
+
 
 def _namespace_variable_update(
     update: Any,
@@ -2991,10 +3007,9 @@ def _reattribute_merged_equations(
             dep = _lhs_dependent_var(eq.lhs)
             if dep is not None:
                 owner = dep.split(".", 1)[0]
-                # Translation can turn the surviving definition into an ODE.
                 component = components.get(owner)
                 if component and dep in component.observed and _derivative_node(eq.lhs):
-                    component.state_vars[dep] = replace(component.observed.pop(dep), type="state")
+                    component.make_state(dep)
         if owner is None or owner == a_name or owner not in components:
             kept.append(eq)
         else:
@@ -3801,12 +3816,7 @@ def _apply_couplings(
     # Restore declaration order once per component after all replacements.
     for name in promoted_components:
         comp = components[name]
-        ordered = OrderedDict(
-            (var, comp.observed[var]) for var in comp.declaration_order if var in comp.observed
-        )
-        for var, value in comp.observed.items():
-            ordered.setdefault(var, value)
-        comp.observed = ordered
+        comp.observed = comp.in_declaration_order(comp.observed)
 
     shapeless = _data_fed_without_shape(esm_file)
     replaced: dict[str, tuple[str, Expr]] = {}

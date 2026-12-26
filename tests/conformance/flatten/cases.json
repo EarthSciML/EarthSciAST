@@ -5627,6 +5627,149 @@
       "lifted_shapes": {}
     },
     {
+      "id": "compose_translated_definition_with_derivative",
+      "tier": "operator_compose",
+      "fixture": "conformance/array_expression_forms/fixtures/compose_translated_definition_with_derivative.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "A.v",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.z",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "A.w",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "D", "args": [{"op": "index", "args": ["A.v", "k"]}], "wrt": "t"}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}}, 1]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            },
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "B"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["A.z"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [3, "k"]}, "ranges": {"k": {"from": "x"}}}, 1]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [3, "k"]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            },
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "B"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "D", "args": [{"op": "index", "args": ["A.w", "k"]}], "wrt": "t"}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": "k", "ranges": {"k": {"from": "x"}}},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": "k", "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A",
+          "B"
+        ],
+        "coupling_rules": [
+          "operator_compose(A + B) [translate: A.v->B.u*1.0, A.z->B.q*1.0]"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "compose_definition_placeholder",
       "tier": "operator_compose",
       "fixture": "conformance/array_expression_forms/fixtures/compose_definition_placeholder.esm",

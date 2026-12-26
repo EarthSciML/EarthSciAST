@@ -2432,7 +2432,12 @@ function reattributeMergedEquations(
     let owner: string | undefined
     if (mergedPositions.has(i)) {
       const dep = lhsDependentVar(eq.lhs)
-      if (dep !== undefined) owner = dep.includes('.') ? dep.slice(0, dep.indexOf('.')) : dep
+      if (dep !== undefined) {
+        owner = dep.includes('.') ? dep.slice(0, dep.indexOf('.')) : dep
+        if (derivativeNode(eq.lhs) !== undefined && Object.hasOwn(components, owner)) {
+          makeState(components[owner], dep)
+        }
+      }
     }
     if (
       owner === undefined ||
@@ -2447,6 +2452,27 @@ function reattributeMergedEquations(
   if (moved.length === 0) return
   a.equations = kept
   for (const [owner, eq] of moved) components[owner].equations.push(eq)
+}
+
+/** `table`, a component's states or observeds, in the order they are declared. */
+function inDeclaredOrder(comp: ComponentSystem, table: FlattenedVariableMap): FlattenedVariableMap {
+  return Object.fromEntries(
+    comp.declaredUnknowns
+      .filter((name) => Object.hasOwn(table, name))
+      .map((name) => [name, table[name]]),
+  )
+}
+
+/**
+ * File an observed as a state, at its declared place (esm-libraries-spec §4.7.5
+ * step 4): a merge gave its definition a derivative.
+ */
+function makeState(comp: ComponentSystem, name: string): void {
+  if (!Object.hasOwn(comp.observed, name)) return
+  const isNew = !Object.hasOwn(comp.stateVars, name)
+  comp.stateVars[name] = { ...comp.observed[name], type: 'state' }
+  delete comp.observed[name]
+  if (isNew) comp.stateVars = inDeclaredOrder(comp, comp.stateVars)
 }
 
 /**
@@ -2659,13 +2685,7 @@ function applyCouple(
   }
 
   // Document order (§4.7.5 step 4): a new observed takes its declared place.
-  for (const comp of promoted) {
-    comp.observed = Object.fromEntries(
-      comp.declaredUnknowns
-        .filter((name) => Object.hasOwn(comp.observed, name))
-        .map((name) => [name, comp.observed[name]]),
-    )
-  }
+  for (const comp of promoted) comp.observed = inDeclaredOrder(comp, comp.observed)
 }
 
 /**

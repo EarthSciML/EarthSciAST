@@ -2803,6 +2803,9 @@ func reattributeMergedEquations(components map[string]*componentSystem, aName st
 				if root, _, found := strings.Cut(dep, "."); found {
 					owner = root
 				}
+				if _, isDerivative := derivativeNode(eq.LHS); isDerivative && components[owner] != nil {
+					components[owner].makeState(dep)
+				}
 			}
 		}
 		if _, ok := components[owner]; owner == "" || owner == aName || !ok {
@@ -2817,6 +2820,21 @@ func reattributeMergedEquations(components map[string]*componentSystem, aName st
 	a.equations = kept
 	for _, m := range moved {
 		components[m.owner].equations = append(components[m.owner].equations, m.eq)
+	}
+}
+
+// makeState files an observed as a state, at its declared place
+// (esm-libraries-spec §4.7.5 step 4): a merge gave its definition a derivative.
+func (c *componentSystem) makeState(name string) {
+	v, ok := c.observed.remove(name)
+	if !ok {
+		return
+	}
+	v.Role = "state"
+	isNew := !c.stateVars.has(name)
+	c.stateVars.set(v)
+	if isNew {
+		c.stateVars.keys = orderedKeys(c.stateVars.m, c.declaredUnknowns)
 	}
 }
 
