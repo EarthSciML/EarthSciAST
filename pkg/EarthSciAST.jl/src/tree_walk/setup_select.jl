@@ -181,15 +181,25 @@ end
 
 # The defined names that read a scalar parameter, directly or through other
 # definitions. A call may bring another value of it than the build had (`p` of
-# `rhs!`, a `remake`), so none of them is a constant reduction table, and none is
-# filled with the tables for reading one. The setup `join` reductions and what is
-# computed from them do read scalar parameters (a sliver filter's tolerance):
-# their build records each as read at the build (`_record_param_read`).
+# `rhs!`, a `remake`), so none of them is filled at setup. A reduction gated by
+# a `join` is the exception: no right-hand-side tier takes one, so it is filled
+# at setup with the build's value of every parameter it reads. It and what reads
+# a parameter through it alone are not among the names; the build records the
+# parameter as read at the build (`_record_param_read`), and `rhs!` refuses
+# another value of it (`_check_parameters`).
 function _parameter_readers(g::_DefGraph, model::Model)
-    return _readers_of(
-        g, (n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape))
-    )
+    out = Set{String}()
+    stack = String[n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)]
+    while !isempty(stack)
+        for n in get(g.readers, pop!(stack), String[])
+            (n in out || _is_gated_faq(g.defs[n])) && continue
+            push!(out, n)
+            push!(stack, n)
+        end
+    end
+    return out
 end
+_is_gated_faq(e) = e isa OpExpr && _is_faq_op(e.op) && (e.join !== nothing || e.join_gates !== nothing)
 
 # Build-once ARRAY observeds to materialize at setup: the gated / nested
 # reductions (`_is_setup_join_reduction`, `_is_setup_const_reduction`) over
@@ -268,27 +278,24 @@ function _geometry_setup_vars(
     setup = Set{String}()
     for (n, _) in defs
         (
-            is_arr_obs(n) && !(n in tainted) && !(n in dynamic) && !(n in blocked)
+            is_arr_obs(n) && !(n in tainted) && !(n in dynamic) && !(n in blocked) &&
+                !(n in parametric)
         ) || continue
         # A recurrence (esm-spec §4.3.1.1) reads its own earlier cells, so it is
         # materialized by its ordered sweep, never by a setup-time evaluation.
         n in refs_of(n) && continue
-        # The pure-AST overlap area, or a rank table, over inputs that read no state.
-        (
-            _is_setup_join_reduction(defs[n]) ||
-                (!(n in parametric) && _is_setup_const_reduction(defs[n], index_sets))
-        ) && push!(setup, n)
+        # The pure-AST overlap area, or a rank table, over inputs that move with
+        # no state, no time and no scalar parameter.
+        (_is_setup_join_reduction(defs[n]) || _is_setup_const_reduction(defs[n], index_sets)) &&
+            push!(setup, n)
     end
-    # What reads a table alone follows the scalar parameters at run time; only
-    # what is computed from a `join` reduction may read one at the build.
-    from_join = _readers_of(g, Iterators.filter(n -> _is_setup_join_reduction(defs[n]), setup))
     _saturate!() do   # SETUP-FORWARD pass: state-free dependents of setup vars
         changed = false
         for (n, rhs) in defs
             (
                 is_arr_obs(n) && !(n in setup) && !(n in tainted) &&
-                    !(n in dynamic) && !(n in blocked) && !(n in refs_of(n)) &&
-                    (!(n in parametric) || n in from_join)
+                    !(n in dynamic) && !(n in blocked) && !(n in parametric) &&
+                    !(n in refs_of(n))
             ) || continue
             if _anyof(f -> f in setup, intersect(refs_of(n), mvars))
                 push!(setup, n); changed = true

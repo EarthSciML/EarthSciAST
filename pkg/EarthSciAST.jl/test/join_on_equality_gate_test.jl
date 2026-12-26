@@ -558,6 +558,13 @@ end
         @test observed_field(prob, "M.total") == [2.0, 2.0]
         @test parameter_classes(prob)["M.off"] === :structural
         @test_throws EarthSciAST.SimulateError remake_parameters(prob, Dict("M.off" => 1.0))
+        # So does an evaluation: the rows that match were decided at the build.
+        prog = rhs_program(prob)
+        n = n_states(prog)
+        call(off) = rhs!(zeros(n), prog, rhs_workspace(prog), zeros(n), Float64[], [off], 0.0, default_forcing_set(prog))
+        @test [s.name for s in parameters(prog)] == ["M.off"]
+        @test length(call(0.0)) == n
+        @test_throws "'M.off' the value 1.0, but this program was built with 0.0" call(1.0)
         @test observed_field(
             esm_problem(doc(1.0), (0.0, 0.0); compiler = c),
             "M.total"

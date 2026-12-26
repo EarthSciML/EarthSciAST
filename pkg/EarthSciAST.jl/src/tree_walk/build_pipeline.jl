@@ -210,6 +210,8 @@ function _build_partition_and_materialize(
         # below (`_materialize_geometry_setup`, the `ic` evaluation) record the
         # names they resolve, which is what makes a parameter STRUCTURAL.
         param_reads::Union{Nothing, Set{String}} = nothing,
+        # The reads that decide the initial state alone.
+        ic_reads::Union{Nothing, Set{String}} = param_reads,
         # The start of the run and the sampler of the data-fed parameters'
         # values there (`_start_sampler`), which the `ic` right-hand sides
         # read (esm-spec §11.4.2).
@@ -316,11 +318,13 @@ function _build_partition_and_materialize(
                     ode_equations, index_sets, vi_maps,
                     join_key_arrays, join_var_shapes, join_obs_defs, derived_extents
                 ),
-                _resolve_join_gates(
-                    ic_seeds,
-                    index_sets, vi_maps, join_key_arrays,
-                    join_var_shapes, join_obs_defs, derived_extents
-                ),
+                _with_param_reads(ic_reads) do
+                    _resolve_join_gates(
+                        ic_seeds,
+                        index_sets, vi_maps, join_key_arrays,
+                        join_var_shapes, join_obs_defs, derived_extents
+                    )
+                end,
             )
         end
     end
@@ -413,7 +417,7 @@ function _build_partition_and_materialize(
             nothing, nothing, _EMPTY_IC_SYSTEM
         )
     end
-    ic_plan, ic_start, eq_ics, field_ics = _with_param_reads(param_reads) do
+    ic_plan, ic_start, eq_ics, field_ics = _with_param_reads(ic_reads) do
         plan = _ic_plan(
             model, scalar_ics, raw_field_ics;
             param_scope = param_scope, base_arrays = join_key_arrays,
@@ -465,9 +469,9 @@ end
 function _build_state_layout(
         model::Model, cls::_VariableClasses, parts::_EquationPartition;
         initial_conditions::AbstractDict, index_sets::AbstractDict, const_arrays::AbstractDict, vi_vars::Set{String},
-        # Build-time parameter-read sink (see `_record_param_read`): the field-ic fold
-        # below is the fourth build-time consumer of the parameter scope.
-        param_reads::Union{Nothing, Set{String}} = nothing,
+        # Build-time parameter-read sink (see `_record_param_read`) of the field-ic
+        # fold below, a build-time consumer of the parameter scope.
+        ic_reads::Union{Nothing, Set{String}} = nothing,
         # Filled with the slots nothing gave a starting value (`_build_u0`).
         unvalued::Union{Nothing, Vector{Int}} = nothing
     )
@@ -533,7 +537,7 @@ function _build_state_layout(
     # cells, are evaluated over its lane-shaped blocks.
     own_u0 = _range_initial_state(_range_spec_now())
     u0 = if own_u0
-        fold_fields! = set -> _with_param_reads(param_reads) do
+        fold_fields! = set -> _with_param_reads(ic_reads) do
             _fold_field_ics!(
                 set, parts.field_ics, array_cells, var_map,
                 parts.ic_start.scalars,
@@ -1611,7 +1615,10 @@ function _build_evaluator_impl_inner(
 
     # The build-time parameter-read sink: continued from the front door (which
     # already recorded binning-coordinate derivation + value invention) or fresh.
+    # What the initial state reads is kept apart: another value of it moves the
+    # initial state, not the right-hand side.
     param_reads = _param_reads === nothing ? Set{String}() : _param_reads
+    ic_reads = Set{String}()
 
     # ---- Phase 2: ODE partition + setup materialization + equation rewrites ----
     parts = _build_partition_and_materialize(
@@ -1620,7 +1627,7 @@ function _build_evaluator_impl_inner(
         const_array_boundaries = const_array_boundaries,
         param_arrays = param_arrays, parameter_overrides = parameter_overrides, vi_vars = _vi_vars,
         vi_extents = _vi_extents, vi_maps = _vi_maps,
-        param_reads = param_reads,
+        param_reads = param_reads, ic_reads = ic_reads,
         ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
         ic_sample = _ic_sample
     )
@@ -1653,7 +1660,7 @@ function _build_evaluator_impl_inner(
     layout = _build_state_layout(
         model, cls, parts;
         initial_conditions = initial_conditions, index_sets = index_sets, const_arrays = ic_const_arrays,
-        vi_vars = _vi_vars, param_reads = param_reads,
+        vi_vars = _vi_vars, ic_reads = ic_reads,
         unvalued = products === nothing ? nothing : empty!(products.unvalued_slots)
     )
 
@@ -1678,9 +1685,12 @@ function _build_evaluator_impl_inner(
     # ---- The parameter partition ----
     # Every build-time consumer has now run, so the read set is complete.
     # Published to whichever sinks the caller supplied; never changes the build.
+    for n in param_reads
+        haskey(parts.param_scope, n) && _range_note_fixed!(n, parts.param_scope[n])
+    end
     if _param_classes !== nothing || products !== nothing
         classes = _classify_parameters(
-            model, parts.param_names, param_reads,
+            model, parts.param_names, union(param_reads, ic_reads),
             const_arrays, param_arrays
         )
         if _param_classes !== nothing
