@@ -62,6 +62,15 @@ The same tests pin, in each binding:
 - that a hand-written `faq` reading a shaped variable by bare name, with no
   template application, is not lifted.
 
+## The refused form
+
+`refused/literal_argument_definition.esm` and `refused/literal_argument_tendency.esm`
+bind the literal array `[[7]]` to a parameter that the definition reads as a
+value. Each binding refuses them with `array_shape_mismatch`: the array has no
+index sets to say which element a cell reads. A literal array in the definition's
+own body is no argument, and `declared_shape_cover` has it as a legal operand
+(`*_operand_of_definition`).
+
 ## What is not here
 
 - An application in a differential equation's right-hand side: §9.6.11 lets a

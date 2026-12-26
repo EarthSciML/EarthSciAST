@@ -302,7 +302,7 @@ function _ic_var_slots(layout::StateLayout, name::String)::Vector{Int}
 end
 
 # The slots a supplied-value map names (`initial_conditions`, the caller's `u0`).
-function _ic_supplied_slots(layout::StateLayout, n::Int, sup)::Set{Int}
+function _ic_supplied_slots(layout::AbstractDict, n::Int, sup)::Set{Int}
     sup === nothing && return Set{Int}()
     sup isa AbstractVector && return Set{Int}(1:n)
     (sup isa AbstractDict && !isempty(sup)) || return Set{Int}()

@@ -1,6 +1,6 @@
 [package]
 name = "earthsci-ast-wasm"
-version = "0.23.0"
+version = "0.23.1"
 edition = "2024"
 rust-version = "1.89.0"
 authors = ["EarthSciML Authors and Contributors"]
@@ -33,10 +33,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # The shared suite checks the feature on the package that owns the test target.
-default = ["wasm"]
+default = ["wasm", "integrator"]
 wasm = ["earthsci-ast/wasm"]
-# Keep plan/run out of the default browser build until the planner and runner
-# both resolve to the browser API's earthsci-ast package.
+# EarthSciIntegrator's plan and run. The planner and the runner must resolve to
+# the browser API's earthsci-ast package (scripts/check-browser-wasm-deps.sh).
 integrator = [
     "dep:earthsci-integrator",
     "dep:earthsci-integrator-planner",
@@ -48,11 +48,11 @@ integrator = [
 
 [dependencies]
 # Keep the browser API available even with --no-default-features.
-earthsci-ast = { path = "..", version = "=0.23.0", features = ["wasm"] }
+earthsci-ast = { path = "..", version = "=0.23.1", features = ["wasm"] }
 # EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
 # not build for wasm32: a plan that reads data is refused.
-earthsci-integrator = { version = "0.10.0", default-features = false, optional = true }
-earthsci-integrator-planner = { version = "0.10.0", optional = true }
+earthsci-integrator = { version = "0.11.0", default-features = false, optional = true }
+earthsci-integrator-planner = { version = "0.11.0", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"], optional = true }
 wasm-bindgen = { version = "0.2", optional = true }

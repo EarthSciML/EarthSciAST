@@ -17,7 +17,11 @@ const katex = require("katex");
 require("katex/contrib/mhchem");
 
 // The escape form `\esm{op}{fields}{args}` (Notation.lean, design choice 10).
-const macros = { "\\esm": "\\operatorname{#1}_{#2}\\left(#3\\right)" };
+// In the operator name, escT writes a literal caret as \^. Scope its meaning
+// to that group so KaTeX still treats \^ as an accent elsewhere.
+const macros = {
+  "\\esm": String.raw`\operatorname{\def\^{\text{\textasciicircum}}#1}_{#2}\left(#3\right)`,
+};
 
 function pieces(text) {
   const out = [];
