@@ -1023,7 +1023,9 @@ def _serialize_registered_function(rf) -> dict[str, Any]:
     return result
 
 
-def _serialize_coupling_entry(coupling: CouplingEntry) -> dict[str, Any]:
+def _serialize_coupling_entry(
+    coupling: CouplingEntry, *, transform_source: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Serialize a coupling entry to JSON-compatible format."""
     result = {}
 
@@ -1075,7 +1077,9 @@ def _serialize_coupling_entry(coupling: CouplingEntry) -> dict[str, Any]:
             result["from"] = coupling.from_var
         if coupling.to_var:
             result["to"] = coupling.to_var
-        if coupling.transform is not None:
+        if transform_source is not None:
+            result["transform"] = transform_source
+        elif coupling.transform is not None:
             # Expression transform (in-progress-0.8.0 widening): re-emit the
             # ExpressionNode losslessly; legacy enum strings pass through.
             if isinstance(coupling.transform, ExprNode):
@@ -1246,7 +1250,20 @@ def _serialize_esm_file(esm_file: EsmFile) -> dict[str, Any]:
 
     # Serialize coupling
     if esm_file.coupling:
-        result["coupling"] = [_serialize_coupling_entry(coupling) for coupling in esm_file.coupling]
+        result["coupling"] = []
+        for edge in esm_file.coupling:
+            source = None
+            if isinstance(edge, VariableMapCoupling) and edge._transform_source:
+                # Expansion can erase bindings needed for elementwise shape checks.
+                target, call, expanded = edge._transform_source
+                if edge.to_var == target and edge.transform == expanded:
+                    receiver = target.split(".", 1)[0]
+                    section = "models" if receiver in esm_file.models else "reaction_systems"
+                    block = esm_file.component_templates.get(f"{section}.{receiver}")
+                    if block:
+                        result[section][receiver]["operators"] = block
+                        source = call
+            result["coupling"].append(_serialize_coupling_entry(edge, transform_source=source))
 
     # Component-owned events serialize inside their model/reaction system
     # (see _serialize_model/_serialize_reaction_system); EsmFile.events holds

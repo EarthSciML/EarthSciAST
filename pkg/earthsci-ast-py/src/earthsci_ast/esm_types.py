@@ -1209,6 +1209,10 @@ class VariableMapCoupling(BaseCouplingEntry):
     # takes no `factor`; every variable reference inside it is already a
     # fully-scoped reference into the flattened coupled system.
     transform: str | Expr | None = None
+    # The reference form and its expansion at load, for saving unedited calls.
+    _transform_source: tuple[str, dict[str, Any], Expr] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     factor: float | None = None
     # Spatial-lift strategy (esm-spec §10.5); see OperatorComposeCoupling. The
     # schema declares `lifting` on variable_map, couple AND operator_compose —

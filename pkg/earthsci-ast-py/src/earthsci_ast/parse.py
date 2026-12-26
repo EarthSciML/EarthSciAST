@@ -4381,6 +4381,17 @@ def _load_data(
 
     lower_enums_mut(esm_file)
 
+    if join_document is not None:
+        from .lower_expression_templates import _variable_map_transforms
+        from .template_imports import _collect_apply_names
+
+        for idx, entry, _ in _variable_map_transforms(join_document):
+            source = entry["transform"]
+            if _collect_apply_names([], source):
+                edge = esm_file.coupling[idx]
+                assert isinstance(edge, VariableMapCoupling) and edge.transform is not None
+                edge._transform_source = (entry["to"], source, copy.deepcopy(edge.transform))
+
     # Append top-level events that were stripped earlier
     if top_continuous_events:
         for ev in top_continuous_events:
