@@ -9,14 +9,15 @@ fails when a `stable` name is removed, changes kind, or leaves the `stable` tier
 (API_SPEC.md §10), unless the lines the branch adds to MIGRATION.md name it
 in any binding's spelling.
 
-Both manifests are built by this tree's scripts, so a change to the generator's
-rules is not reported as a change to the API.
+Each revision supplies its own generator so changes to tier and alias rules
+are included in the comparison.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -32,8 +33,10 @@ _spec.loader.exec_module(gen)
 
 ROOT = gen.ROOT
 
-# What the extractors read.
+# The generator and its inputs.
 SOURCES = (
+    "scripts/gen-api-surface.py",
+    "scripts/extract-api-surface.py",
     "pkg/EarthSciAST.jl/src/EarthSciAST.jl",
     "pkg/earthsci-ast-ts/src/index.ts",
     "pkg/earthsci-ast-py/src/earthsci_ast/__init__.py",
@@ -47,9 +50,15 @@ def git(*args: str) -> bytes:
 
 
 def manifest_at(commit: str) -> dict:
+    # Earlier releases committed the manifest and inferred Python kinds by
+    # importing the installed package, which a source archive cannot reproduce.
+    if git("ls-tree", "--name-only", commit, "--", "api-surface.json"):
+        return json.loads(git("show", f"{commit}:api-surface.json"))
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["tar", "-x", "-C", tmp], input=git("archive", commit, *SOURCES), check=True)
-        return gen.build(tmp)
+        return json.loads(subprocess.check_output(
+            [sys.executable, "scripts/gen-api-surface.py", "--stdout"], cwd=tmp
+        ))
 
 
 def names(manifest: dict) -> dict[tuple[str, str], tuple[str, str]]:

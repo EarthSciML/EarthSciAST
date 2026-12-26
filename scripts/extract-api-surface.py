@@ -21,6 +21,7 @@ Extraction points, one per binding, each the binding's single declaration of
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter
 import json
 import os
@@ -107,9 +108,19 @@ def extract_python(root: str = ROOT) -> list[str]:
     # The conditional `__all__.extend([...])` tiers are literal lists too.
     src = open(os.path.join(root, "pkg/earthsci-ast-py/src/earthsci_ast/__init__.py")).read()
     names: set[str] = set()
-    for m in re.finditer(r"__all__(?:\s*=\s*|\.extend\()\s*\[(.*?)\]", src, re.S):
-        names.update(re.findall(r'"([^"]+)"', m.group(1)))
-        names.update(re.findall(r"'([^']+)'", m.group(1)))
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+        ):
+            names.update(ast.literal_eval(node.value))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "extend"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "__all__"
+        ):
+            names.update(ast.literal_eval(node.args[0]))
     return sorted(names)
 
 

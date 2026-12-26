@@ -43,4 +43,5 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+      - run: python3 scripts/test-api-surface.py
       - run: python3 scripts/check-api-surface.py --base HEAD^1
