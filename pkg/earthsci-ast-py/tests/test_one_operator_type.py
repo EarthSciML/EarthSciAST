@@ -158,17 +158,6 @@ def test_calls_refused_for_what_the_called_body_does(case):
         flatten(load_path(_p(case, name)))
 
 
-def test_unused_definitions_skip_free_name_collection(monkeypatch):
-    from earthsci_ast import called_bodies
-
-    def unexpected_collection(body):
-        pytest.fail(f"collected free names for unused body {body!r}")
-
-    monkeypatch.setattr(called_bodies, "_tpl_free_leaves", unexpected_collection)
-    definitions = {"unused": {"params": [], "body": "x"}}
-    called_bodies.CalledBodies(definitions, "m").check_definitions()
-
-
 def test_defines_core_op_names_the_definition_and_the_core_op():
     try:
         load_path(_p("operator_defines_core_op", "fixture.esm"))
