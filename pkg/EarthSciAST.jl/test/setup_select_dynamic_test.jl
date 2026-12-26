@@ -8,7 +8,10 @@
 #   * a loop index named `t` is not a read of time: a reduction binding it is
 #     still a build-once table;
 #   * a join reduction reading an array observed that reads a computed scalar
-#     observed (never in the setup environment) stays out of setup.
+#     observed (never in the setup environment) stays out of setup;
+#   * a sum over an observed of a scalar parameter, and an observed that reads a
+#     setup table and a scalar parameter, stay out of setup: a call may change
+#     the parameter after the build.
 
 using Test
 include("testutils.jl")
@@ -148,5 +151,80 @@ end
         )
         @test !("R" in setup)
         @test !("Nb2" in setup)
+    end
+end
+
+# A table filled once holds for every parameter vector a call may bring, so
+# nothing that reads a scalar parameter, itself or through other observeds, may
+# be one. The values are checked at the parameter's default and at another value,
+# of the whole-domain program and of the cell program, against the interpreter.
+@testset "a table is filled once only if no scalar parameter reaches it" begin
+    # sums[i] = sum_m gain[m] * c[i]^2, a nested reduction of `gain`.
+    total(a) = _sd_faq(
+        _sd_faq(_sd_op("*", _sd_ix(a, "m"), _sd_op("^", _sd_ix("c", "i"), 2)), [], (:m => "x",); reduce = "+"),
+        ["i"], (:i => "x",)
+    )
+    each(e) = _sd_faq(e, ["i"], (:i => "x",))
+    scaled(a) = each(_sd_op("*", "dt", _sd_ix(a, "i")))
+    dt = Dict{String, Any}("type" => "parameter", "units" => "1", "default" => 1.0)
+    c = Dict{String, Any}("type" => "parameter", "units" => "1", "shape" => ["x"], "default" => [0.5, 1.25, 3.0])
+    cases = (
+        ("through another observed", ["gain" => scaled("c"), "sums" => total("gain"), "r" => each(_sd_ix("sums", "i"))], String[]),
+        (
+            "through two observeds",
+            ["g0" => scaled("c"), "gain" => each(_sd_op("+", _sd_ix("g0", "i"), 1.0)), "sums" => total("gain"), "r" => each(_sd_ix("sums", "i"))],
+            String[],
+        ),
+        ("beside a table", ["sums" => total("c"), "r" => scaled("sums")], ["sums"]),
+        (
+            "beside a table, through another observed",
+            ["sums" => total("c"), "gain" => scaled("c"), "r" => each(_sd_op("*", _sd_ix("sums", "i"), _sd_ix("gain", "i")))],
+            ["sums"],
+        ),
+    )
+    for (what, defs, tables) in cases
+        @testset "$what" begin
+            variables = merge(
+                Dict{String, Any}("dt" => dt, "c" => c), Dict{String, Any}(n => _sd_arr("x") for (n, _) in defs)
+            )
+            equations = Any[Dict("lhs" => n, "rhs" => e) for (n, e) in defs]
+            setup, _ = _sd_setup(equations, variables)
+            @test setup == Set(tables)
+            doc = Dict{String, Any}(
+                "esm" => "2.0.0", "metadata" => Dict("name" => "setup_table_parameter"),
+                "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => 3)),
+                "models" => Dict(
+                    "M" => Dict(
+                        "variables" => merge(
+                            variables,
+                            Dict("u" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"], "default" => 1.0))
+                        ),
+                        "equations" => [
+                            equations;
+                            Dict(
+                                "lhs" => each(_sd_op("D", _sd_ix("u", "i"); wrt = "t")),
+                                "rhs" => each(_sd_op("*", _sd_ix("r", "i"), _sd_ix("u", "i")))
+                            )
+                        ]
+                    )
+                )
+            )
+            prob = esm_problem(doc, (0.0, 1.0); compiler = :native)
+            @test parameter_classes(prob)["M.dt"] === :numeric
+            native = rhs_program(prob)
+            interpreter = rhs_program(esm_problem(doc, (0.0, 1.0); compiler = :interpreter))
+            u = [0.75, 1.5, 0.3]
+            function du(prog, p, cells...)
+                at = isempty(cells) ? prog : cell_program(prog, ["x"]; chunk = 2)
+                out = fill(NaN, 3)
+                return rhs!(out, at, rhs_workspace(at), u, Float64[], [p], 0.0, default_forcing_set(prog), cells...)
+            end
+            for p in (1.0, 2.5)
+                expected = du(interpreter, p)
+                @test du(native, p) ≈ expected rtol = 1.0e-14
+                @test du(native, p, Int32[3 1 2]) == du(native, p)
+            end
+            @test !(du(interpreter, 1.0) ≈ du(interpreter, 2.5))
+        end
     end
 end

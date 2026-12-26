@@ -171,14 +171,12 @@ end
 function _setup_geometry(setup::Set{String}, g::_DefGraph, model::Model, index_sets)
     geometry = Set{String}(n for n in setup if _is_setup_join_reduction(g.defs[n]))
     isempty(geometry) && return geometry
-    scalar_params = Set{String}(
-        n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)
-    )
+    parametric = _parameter_readers(g, model)
     tables = Set{String}()
     pending = Dict{String, Int}()
     for n in setup
         n in geometry && continue
-        if _is_setup_const_reduction(g.defs[n], index_sets, scalar_params)
+        if !(n in parametric) && _is_setup_const_reduction(g.defs[n], index_sets)
             push!(tables, n)
         else
             pending[n] = count(r -> r in setup, g.reads[n])
