@@ -1189,7 +1189,7 @@ with a pending question among its own clauses.
 - Readings: none; the corpus and all the bindings agree.
 - Ruling: Editorial (2026-12-23). DONE: the "solved-for vector" paragraph and the `state_variables` and `observed_variables` rows of §4.7.5 step 4 say which form of definition decides, and the `couple` replacement row of the step-3 table says that replacing an indexed definition takes the variable out of `state_variables`. No binding changes for the wording.
 
-## Q-178 esm-spec.md §9.8.2: which value do the calendar scenarios outside the domain, and `jd_plus_0_7_frac`, pin?
+## Q-182 esm-spec.md §9.8.2: which value do the calendar scenarios outside the domain, and `jd_plus_0_7_frac`, pin?
 - Clauses: `spec.9.8.2.calendar-domain`, `spec.9.8.2.julian-day-formula`
 - Phase: 1
 - Found by: comparing `tests/closed_functions/datetime/*/expected.json` with the Lean model, when it became their reference (issue #573)
