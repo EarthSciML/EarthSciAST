@@ -207,8 +207,11 @@ _is_gated_faq(e) = e isa OpExpr && _is_faq_op(e.op) && (e.join !== nothing || e.
 # Build-once ARRAY observeds to materialize at setup: the gated / nested
 # reductions (`_is_setup_join_reduction`, `_is_setup_const_reduction`) over
 # inputs that read no state, plus the closure of array observeds that depend on
-# them WITHOUT touching a state variable. Returns the set, the name → RHS map and
-# the live-tainted names.
+# them WITHOUT touching a state variable. Returns the set, the name → RHS map,
+# the live-tainted names, and the names that a scalar parameter alone keeps out
+# of the set (`_parameter_readers`), with what filling them would need: the
+# right-hand side computes these, and the build publishes their values at its
+# own parameters (`BuildInspection.setup_arrays`).
 function _geometry_setup_vars(
         model::Model, g::_DefGraph, state_var_names::Set{String},
         live_params::Set{String}; index_sets = nothing
@@ -278,12 +281,26 @@ function _geometry_setup_vars(
         end
         changed
     end
+    excluded = union(tainted, dynamic, blocked)
+    closure(following) = _setup_closure(g, mvars, is_arr_obs, excluded, following, index_sets)
+    setup = closure(parametric)
+    unmoved = isempty(parametric) ? setup : closure(Set{String}())
+    return setup, copy(defs), tainted, setdiff(unmoved, setup)
+end
+
+# The setup seeds among the array observeds outside `excluded`, with their
+# dependents (forward) and the array observeds they read (backward). A name in
+# `following` is neither a seed nor a dependent; it is filled where a seed or a
+# dependent reads it.
+function _setup_closure(
+        g::_DefGraph, mvars::Set{String}, is_arr_obs, excluded::Set{String},
+        following::Set{String}, index_sets
+    )
+    defs = g.defs
+    refs_of(n) = g.reads[n]
     setup = Set{String}()
     for (n, _) in defs
-        (
-            is_arr_obs(n) && !(n in tainted) && !(n in dynamic) && !(n in blocked) &&
-                !(n in parametric)
-        ) || continue
+        (is_arr_obs(n) && !(n in excluded) && !(n in following)) || continue
         # A recurrence (esm-spec §4.3.1.1) reads its own earlier cells, so it is
         # materialized by its ordered sweep, never by a setup-time evaluation.
         n in refs_of(n) && continue
@@ -296,8 +313,7 @@ function _geometry_setup_vars(
         changed = false
         for (n, rhs) in defs
             (
-                is_arr_obs(n) && !(n in setup) && !(n in tainted) &&
-                    !(n in dynamic) && !(n in blocked) && !(n in parametric) &&
+                is_arr_obs(n) && !(n in setup) && !(n in excluded) && !(n in following) &&
                     !(n in refs_of(n))
             ) || continue
             if _anyof(f -> f in setup, intersect(refs_of(n), mvars))
@@ -325,8 +341,7 @@ function _geometry_setup_vars(
         for n in collect(setup)
             for r in intersect(refs_of(n), mvars)
                 (
-                    is_arr_obs(r) && !(r in setup) &&
-                        !(r in tainted) && !(r in dynamic) && !(r in blocked) && haskey(defs, r) &&
+                    is_arr_obs(r) && !(r in setup) && !(r in excluded) && haskey(defs, r) &&
                         !(r in refs_of(r)) &&
                         !_is_const_op(defs[r]) && !(defs[r] isa VarExpr)
                 ) || continue
@@ -335,7 +350,7 @@ function _geometry_setup_vars(
         end
         changed
     end
-    return setup, copy(defs), tainted
+    return setup
 end
 
 # Whether `e` reads an `index` whose array operand the setup compiler cannot
