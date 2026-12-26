@@ -98,8 +98,7 @@ function _discover_geometry_vars(
     live_param_names = Set{String}(_key_names(param_arrays))
     has_setup_geometry = has_geometry_seed ||
         _model_has_setup_const_reduction(
-        model, g, index_sets,
-        union(pre_state_names, live_param_names)
+        g, index_sets, union(pre_state_names, live_param_names)
     )
     setup_vars = Set{String}()
     defs = Dict{String, ASTExpr}()

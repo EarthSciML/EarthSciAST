@@ -225,7 +225,9 @@ end
                     )
                 )
             )
-            prob = esm_problem(doc, (0.0, 1.0); compiler = :native)
+            insp = BuildInspection()
+            prob = esm_problem(doc, (0.0, 1.0); compiler = :native, inspect = insp)
+            @test haskey(insp.setup_arrays, "M.sums")
             @test parameter_classes(prob)["M.dt"] === :numeric
             native = rhs_program(prob)
             interpreter = rhs_program(esm_problem(doc, (0.0, 1.0); compiler = :interpreter))
@@ -313,6 +315,8 @@ end
         @test du(; k = 6.0, start = 2.0) == 2 .* du()
         @test_throws r"'M.dt' the value 2.0, but this program was built with 1.0" du(; dt = 2.0)
         @test_throws "'M.dt'" du(; dt = NaN)
+        changed = merge(prob.p, (; var"M.dt" = 2.0))
+        @test_throws "'M.dt'" rhs!(zeros(2), prog, rhs_workspace(prog), [1.0, 1.0], Float64[], changed, 0.0, fs)
         if compiler === :native
             @test du(; cells = true) == du()
             @test_throws "'M.dt'" du(; cells = true, dt = 2.0)
