@@ -317,6 +317,39 @@ def test_a_derivative_of_another_rank_fills_the_cells_in_order(jax) -> None:
     assert found == expected
 
 
+def _derivative_of_3_cells(count: int, compiler: str):
+    """``faq{k in 1:3}(D(w[k])) = b + b`` with ``b`` the values ``2*m`` for ``m in 1:count``."""
+    box = op("faq", output_idx=["m"], ranges={"m": [1, count]}, expr=op("*", 2, "m"))
+    cells = op(
+        "faq",
+        output_idx=["k"],
+        ranges={"k": [1, 3]},
+        expr=op("D", op("index", "w", "k"), wrt="t"),
+    )
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Boxes"},
+        "index_sets": {"x": {"kind": "interval", "size": 3}},
+        "models": {
+            "M": {
+                "variables": {"w": {"type": "unknown", "shape": ["x"], "default": 0.0}},
+                "equations": [{"lhs": cells, "rhs": op("+", box, box)}],
+            }
+        },
+    }
+    return esm_problem(load_string(json.dumps(document)), (0.0, 1.0), compiler=compiler)
+
+
+def test_a_sum_of_aggregates_is_the_whole_box_of_an_indexed_derivative(jax) -> None:
+    """One element does not repeat over the cells: the sum has their extents or is refused."""
+    for compiler in ("interpreter", "jax"):
+        assert list(initial_rhs(_derivative_of_3_cells(3, compiler)).values()) == [4, 8, 12]
+    with pytest.raises(SimulationError, match=r"array_shape_mismatch: .*\(1,\).*\(3,\)"):
+        _derivative_of_3_cells(1, "jax")
+    with pytest.raises(SimulationError, match=r"\(1,\).*\(3,\)"):
+        initial_rhs(_derivative_of_3_cells(1, "interpreter"))
+
+
 # --------------------------------------------------------------------------- #
 # The state at the start of the run
 # --------------------------------------------------------------------------- #
