@@ -261,6 +261,20 @@ fn conformance_round_trip_manifest() {
             }
         }
 
+        // 2c. SAVED DOCUMENT: the whole of what a required rewrite saves.
+        if let Some(want) = fixture.get("saves_as").and_then(|v| v.as_str()) {
+            let text = std::fs::read_to_string(tests_dir.join(want)).expect("saves_as");
+            let want = normalize(&serde_json::from_str(&text).expect("saves_as JSON"), "");
+            let mut changed = Vec::new();
+            value_diff("", &want, &emitted, &mut changed);
+            if !changed.is_empty() {
+                failures.push(format!(
+                    "{id}: save(load(F)) is not `saves_as`:\n    {}",
+                    changed.join("\n    ")
+                ));
+            }
+        }
+
         // 3. IDEMPOTENCE (esm-spec §9.6.4 rule 5) — still required, no longer
         //    alone. A ledger-excused fixture whose emit is not RE-LOADABLE (a
         //    drop that removed a schema-required field) is recorded as a known

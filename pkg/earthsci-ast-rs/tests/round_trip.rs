@@ -16,8 +16,9 @@
 //! what it reports is CORRECT behaviour that a future audit should not re-flag.
 //! Three load-time transforms are specified to change the document:
 //!
-//! * **Eager template expansion** (esm-spec §9.6.4 rule 3) — a reference whose
-//!   template is target-bearing expands before emit.
+//! * **Operator call rewriting** (esm-spec §9.6.4 rule 3) — a call spelled as an
+//!   operator, and a node a `match` rule rewrote, become `apply_operator`
+//!   references.
 //! * **Metaparameter folding** (§9.7.6) — `index_sets` sizes and bounds
 //!   spelled as open metaparameter expressions fold to integers.
 //! * **Subsystem `ref` resolution** (§4.7) — a `subsystems` entry's `ref` is
@@ -28,16 +29,6 @@
 //! dropped from the emitted component. `advection_reaction_loaded_ic_bc.esm`
 //! and `derivative_trailing_boundary_operands.esm` each lose a component
 //! `expression_templates` registry to exactly that rule; both are correct.
-//!
-//! The one genuine gap the sweep still shows is `expression_templates_arrhenius.esm`,
-//! whose component registry holds a **match-less** entry. Rule 5 says those
-//! "survive verbatim (they remain referenceable)", so emitting it expanded is a
-//! divergence from Option B — but a deliberate, documented one: this binding's
-//! typed IR is Expand-at-build (see the comment on `expand` in `parse.rs`), so
-//! the typed structs never see an `apply_expression_template` node or an
-//! `expression_templates` block, and a round-trip through them is Option-A by
-//! construction. Closing that needs the reference-preserving emit path, not a
-//! type change here.
 
 use crate::common;
 use earthsci_ast::*;

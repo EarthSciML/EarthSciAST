@@ -51,15 +51,6 @@
       "detail": "The three non-conformant bindings select the INSTANTIATING mode for a library root and fold the metaparameter default into the index-set size (cells.size 'N' -> 8; edges.size 'M' -> 3). Rule 5 states exactly why that is not a harmless normalization: 'the emitted file still carries metaparameters and so still LOOKS generic, while its index-set sizes have been frozen at their defaults, and a later import binding N = 16 is then ignored with no diagnostic.' Closing it needs the generic/instantiating mode split at each binding's library-root load entry point."
     },
     {
-      "id": "match_less_registry_entry_expanded",
-      "fixtures": ["valid/expression_templates_arrhenius"],
-      "rule": "esm-spec 9.6.4 rule 5",
-      "requirement": "A component-level authored MATCH-LESS expression_templates entry 'survives verbatim (it remains referenceable)'. Only a component-level `match` RULE is required to be dropped.",
-      "conformant": ["julia"],
-      "nonconformant": ["python", "rust", "go", "typescript"],
-      "detail": "The four non-conformant bindings expand the apply_expression_template call sites and drop the registry — Option A (always-expanded) emit, which 9.6.4's preamble names as the HISTORICAL model. Rust already records its own instance in the header of pkg/earthsci-ast-rs/tests/round_trip.rs: its typed IR is Expand-at-build, so the structs never see an apply_expression_template node, and closing it needs the reference-preserving emit path rather than a type change. Julia shows the target state is reachable."
-    },
-    {
       "id": "plot_y_array_desugared_on_emit",
       "fixtures": ["valid/tests_analyses_comprehensive"],
       "rule": "esm-spec 6.7.4 ('Inline multi-series shorthand for y')",
@@ -261,7 +252,22 @@
         { "transform": "subsystem_ref_resolution", "spec": "esm-spec 4.7, 'Resolution timing'", "detail": "the {ref} mount is inlined. TypeScript's loadString leaves the {ref} stub, so its adapter resolves the mounts before checking saved_esm." }
       ] },
 
-    { "id": "valid/expression_templates_arrhenius", "path": "valid/expression_templates_arrhenius.esm", "tags": ["expression_templates", "divergent", "transforming"], "load_transforms": [{ "transform": "old_spellings", "spec": "esm-spec 9.6.12", "detail": "`expression_templates` and `apply_expression_template` are read as `operators` and `apply_operator` (esm 2.4.0, 'Old names (no refusal)'); save writes only the new names, records each definition's `defines`, and stamps esm 2.4.0. All five bindings." }] },
+    { "id": "conformance/round_trip/saved_calls/equations", "path": "conformance/round_trip/fixtures/saved_calls/equations.esm", "tags": ["operators", "saved-calls"] },
+    { "id": "conformance/round_trip/saved_calls/components", "path": "conformance/round_trip/fixtures/saved_calls/components.esm", "tags": ["operators", "saved-calls", "events", "coupling", "reactions"] },
+    { "id": "conformance/round_trip/saved_calls/mounts", "path": "conformance/round_trip/fixtures/saved_calls/mounts.esm", "tags": ["operators", "saved-calls", "subsystems", "transforming"],
+      "saves_as": "conformance/round_trip/fixtures/saved_calls/mounts_saved.esm",
+      "load_transforms": [
+        { "transform": "subsystem_ref_resolution", "spec": "esm-spec 4.7, 'Resolution timing'", "detail": "the {ref} mounts are inlined with their calls. The definitions a mounted subsystem uses join the mounting component's `operators`." }
+      ] },
+    { "id": "conformance/round_trip/saved_calls/rewrites", "path": "conformance/round_trip/fixtures/saved_calls/rewrites.esm", "tags": ["operators", "saved-calls", "template-imports", "transforming"],
+      "saves_as": "conformance/round_trip/fixtures/saved_calls/rewrites_saved.esm",
+      "load_transforms": [
+        { "transform": "template_import_consumption", "spec": "esm-spec 9.6.4 rule 5", "detail": "`operator_imports` is consumed; the imported definitions the component uses join its `operators`." },
+        { "transform": "operator_call_reference", "spec": "esm-spec 9.6.4 rule 3", "detail": "a call spelled as an operator, and a node a `match` rule rewrote, become `apply_operator` references. The rule that fired stays, marked `reference_only`; the one that did not is dropped." },
+        { "transform": "enum_lowering", "spec": "esm-spec 9.3", "detail": "the enums the calls bind become `const` nodes." }
+      ] },
+
+    { "id": "valid/expression_templates_arrhenius", "path": "valid/expression_templates_arrhenius.esm", "tags": ["expression_templates", "transforming"], "load_transforms": [{ "transform": "old_spellings", "spec": "esm-spec 9.6.12", "detail": "`expression_templates` and `apply_expression_template` are read as `operators` and `apply_operator` (esm 2.4.0, 'Old names (no refusal)'); save writes only the new names, records each definition's `defines`, and stamps esm 2.4.0. All five bindings." }] },
     { "id": "valid/template_import_lib", "path": "valid/template_import_lib.esm", "tags": ["expression_templates", "template-library", "divergent", "transforming"], "load_transforms": [{ "transform": "old_spellings", "spec": "esm-spec 9.6.12", "detail": "The top-level `expression_templates` (and `apply_expression_template` in bodies) are read as `operators` / `apply_operator` (esm 2.4.0, 'Old names (no refusal)'); save writes only the new names. All five bindings." }] },
     { "id": "valid/template_import_rename_lib", "path": "valid/template_import_rename_lib.esm", "tags": ["expression_templates", "template-library", "divergent", "transforming"], "load_transforms": [{ "transform": "old_spellings", "spec": "esm-spec 9.6.12", "detail": "The top-level `expression_templates` (and `apply_expression_template` in bodies) are read as `operators` / `apply_operator` (esm 2.4.0, 'Old names (no refusal)'); save writes only the new names. All five bindings." }] }
   ]

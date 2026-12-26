@@ -1,0 +1,200 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "saved_calls_components",
+    "description": "Operator calls outside equations: variable bounds and updates, events, test assertions, a subsystem that uses the definitions above it, reaction rates and constraints, and coupling entries."
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {"type": "unknown", "default": 1.0},
+        "k": {
+          "type": "parameter",
+          "default": 2.0,
+          "ub": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": 40}}
+        },
+        "r": {
+          "type": "parameter",
+          "default": 1.0,
+          "shape": [],
+          "update": {
+            "kind": "schedule",
+            "interval": 5.0,
+            "expression": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "r"}}
+          }
+        },
+        "r2": {
+          "type": "parameter",
+          "default": 1.0,
+          "shape": [],
+          "update": {
+            "kind": "condition",
+            "when": {
+              "op": ">",
+              "args": [{"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "x"}}, 3]
+            },
+            "expression": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "quarter",
+              "bindings": {"a": {"op": "+", "args": ["x", "k"]}}
+            }
+          }
+        }
+      },
+      "operators": {
+        "half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}},
+        "quarter": {
+          "defines": "quarter",
+          "params": ["a"],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {"a": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "a"}}}
+          }
+        }
+      },
+      "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "k"}],
+      "continuous_events": [
+        {
+          "conditions": [
+            {
+              "op": "-",
+              "args": [{"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "x"}}, 5]
+            }
+          ],
+          "affects": [{"lhs": "x", "rhs": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "x"}}}]
+        }
+      ],
+      "discrete_events": [
+        {
+          "trigger": {
+            "type": "condition",
+            "expression": {
+              "op": ">",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "quarter",
+                  "bindings": {"a": {"op": "+", "args": ["x", "k"]}}
+                },
+                5
+              ]
+            }
+          },
+          "affects": [
+            {
+              "lhs": "x",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "quarter",
+                "bindings": {"a": {"op": "+", "args": ["x", "k"]}}
+              }
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {"start": 0, "end": 1},
+          "assertions": [
+            {
+              "expression": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "x"}},
+              "time": 1.0,
+              "expected": 1.5,
+              "tolerance": {"abs": 10.0}
+            }
+          ]
+        }
+      ],
+      "subsystems": {
+        "S": {
+          "variables": {"z": {"type": "unknown", "default": 1.0}, "w": {"type": "parameter", "default": 1.0}},
+          "equations": [
+            {
+              "lhs": {"op": "D", "args": ["z"], "wrt": "t"},
+              "rhs": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "w"}}
+            }
+          ]
+        }
+      }
+    },
+    "N": {
+      "variables": {"o": {"type": "unknown", "default": 0.0}, "g": {"type": "parameter", "default": 1.0}},
+      "operators": {"half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}}},
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["o"], "wrt": "t"},
+          "rhs": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "g"}}
+        }
+      ]
+    }
+  },
+  "reaction_systems": {
+    "R": {
+      "species": {"A": {"default": 1.0}, "B": {"default": 0.0}},
+      "parameters": {"k": {"default": 1.0}},
+      "operators": {
+        "half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}},
+        "quarter": {
+          "defines": "quarter",
+          "params": ["a"],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {"a": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "a"}}}
+          }
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [{"species": "A", "stoichiometry": 1}],
+          "products": [{"species": "B", "stoichiometry": 1}],
+          "rate": {"op": "apply_operator", "args": [], "name": "quarter", "bindings": {"a": "k"}}
+        }
+      ],
+      "constraint_equations": [{"lhs": "B", "rhs": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "A"}}}]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "N.o",
+      "to": "M.k",
+      "transform": {
+        "op": "+",
+        "args": [
+          {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "N.o"}},
+          {"op": "apply_operator", "args": [], "name": "quarter", "bindings": {"a": "N.o"}}
+        ]
+      }
+    },
+    {
+      "type": "couple",
+      "systems": ["M", "N"],
+      "connector": {
+        "equations": [
+          {
+            "from": "M.x",
+            "to": "N.o",
+            "transform": "additive",
+            "expression": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "M.x"}}
+          }
+        ]
+      }
+    },
+    {"type": "operator_compose", "systems": ["M", "N"], "translate": {"N.o": "M.x"}},
+    {
+      "type": "event",
+      "event_type": "continuous",
+      "conditions": [{"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "M.x"}}],
+      "affects": [{"lhs": "M.x", "rhs": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "M.x"}}}]
+    }
+  ]
+}
