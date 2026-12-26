@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,8 +27,9 @@ import (
 // one, or that some equation writes element-wise — counts as one unknown, and
 // all the equations writing it as one equation. When the count balances, the
 // regions those equations write must cover each arrayed unknown's index space
-// exactly once (checkRegionCover).
-func checkFlattenedBalance(flat *FlattenedSystem) error {
+// exactly once (checkRegionCover), and the right-hand side of a whole-variable
+// one its declared shape (checkShapeCovers).
+func checkFlattenedBalance(flat *FlattenedSystem, lookup shapeLookup) error {
 	arrayed := map[string]bool{}
 	for _, group := range [][]FlattenedVariable{flat.StateVariables, flat.ObservedVariables} {
 		for _, v := range group {
@@ -125,7 +127,7 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 		return err
 	}
 
-	sizes := intervalSizes(flat.IndexSets)
+	sizes := intervalSizes(flat.indexSetsByName())
 	for _, v := range unknowns {
 		if eqs := writers[v.Name]; len(eqs) > 0 {
 			if err := checkRegionCover(flat.Equations, v, eqs, sizes); err != nil {
@@ -133,7 +135,7 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 			}
 		}
 	}
-	return nil
+	return checkShapeCovers(flat, lookup)
 }
 
 // writesElements reports whether a left-hand side writes an array element
@@ -148,22 +150,34 @@ func writesElements(lhs Expression) bool {
 	return found
 }
 
+// indexSetsByName is the flattened system's index-set registry as a map.
+func (flat *FlattenedSystem) indexSetsByName() map[string]IndexSet {
+	sets := make(map[string]IndexSet, len(flat.IndexSets))
+	for _, s := range flat.IndexSets {
+		sets[s.Name] = s.Set
+	}
+	return sets
+}
+
 // intervalSizes maps every `interval` index set of known integer size to it.
-func intervalSizes(sets []FlattenedIndexSet) map[string]int64 {
+func intervalSizes(sets map[string]IndexSet) map[string]int64 {
 	out := map[string]int64{}
-	for _, s := range sets {
-		if s.Set.Kind == "interval" && s.Set.Size != nil {
-			out[s.Name] = int64(*s.Set.Size)
+	for name, s := range sets {
+		if s.Kind == "interval" && s.Size != nil {
+			out[name] = int64(*s.Size)
 		}
 	}
 	return out
 }
 
-// regionBox is the box of elements one equation writes: lo[k]..hi[k] on axis
-// k, both inclusive. whole marks a whole-variable left-hand side, whose box is
-// the index space itself. eq is the equation's position in the flattened list.
+// regionBox is the box of elements one equation writes: the indices lo[k],
+// lo[k]+step[k], …, hi[k] on axis k. hi[k] is one of them, step[k] is positive,
+// and it is 1 when there is a single index; a nil step is 1 on every axis. whole
+// marks a whole-variable left-hand side, whose box is the index space itself.
+// eq is the equation's position in the flattened list.
 type regionBox struct {
 	lo, hi []int64
+	step   []int64
 	whole  bool
 	eq     int
 }
@@ -257,7 +271,7 @@ func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []in
 		for i, b := range boxes {
 			if j := index.firstBefore(b, i); j < i {
 				a := boxes[j]
-				el, _ := boxIntersection(a, b)
+				el, _ := commonElement(a, b)
 				if b.eq < a.eq {
 					a, b = b, a
 				}
@@ -276,7 +290,7 @@ func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []in
 	if covered == space.volume() {
 		return nil
 	}
-	el := uncoveredElement(space, boxes, nil)
+	el := firstUncovered(space, boxes)
 	return newETErr(ErrorEquationCountMismatch, fmt.Sprintf(
 		"flatten: element %s of the arrayed unknown '%s' is written by no equation; "+
 			"the regions its equations write must cover its index space %s exactly once (esm-spec §4.9.4)",
@@ -292,12 +306,35 @@ func (b regionBox) empty() bool {
 	return false
 }
 
-func (b regionBox) volume() int64 {
+func (b regionBox) volume() int64 { return b.volumeFrom(0) }
+
+// volumeFrom is the number of elements the box holds on axis k and after.
+func (b regionBox) volumeFrom(k int) int64 {
 	vol := int64(1)
-	for k := range b.lo {
-		vol *= b.hi[k] - b.lo[k] + 1
+	for ; k < len(b.lo); k++ {
+		vol *= b.count(k, b.hi[k])
 	}
 	return vol
+}
+
+// count is the number of indices up to upto the box holds on axis k.
+func (b regionBox) count(k int, upto int64) int64 {
+	last := min(b.hi[k], upto)
+	if last < b.lo[k] {
+		return 0
+	}
+	return (last-b.lo[k])/b.stepAt(k) + 1
+}
+
+func (b regionBox) stepAt(k int) int64 {
+	if b.step == nil {
+		return 1
+	}
+	return b.step[k]
+}
+
+func (b regionBox) holds(k int, index int64) bool {
+	return b.lo[k] <= index && index <= b.hi[k] && (index-b.lo[k])%b.stepAt(k) == 0
 }
 
 // declaredIndexSpace is the index space a declared shape gives, when every
@@ -332,17 +369,47 @@ func elementOutside(b, space regionBox) ([]int64, bool) {
 	return el, outside
 }
 
-// boxIntersection returns the lowest element two boxes share, if they meet.
-func boxIntersection(a, b regionBox) ([]int64, bool) {
+// commonElement returns the lowest element two boxes share, if they meet.
+func commonElement(a, b regionBox) ([]int64, bool) {
 	el := make([]int64, len(a.lo))
 	for k := range a.lo {
-		lo, hi := max(a.lo[k], b.lo[k]), min(a.hi[k], b.hi[k])
-		if lo > hi {
+		index, ok := commonIndex(a, b, k)
+		if !ok {
 			return nil, false
 		}
-		el[k] = lo
+		el[k] = index
 	}
 	return el, true
+}
+
+// commonIndex is the smallest index two boxes share on axis k. a's indices are
+// lo + step·n; the ones b's step also reaches recur every least common multiple
+// of the two steps, which can pass an int64.
+func commonIndex(a, b regionBox, k int) (int64, bool) {
+	first, last := max(a.lo[k], b.lo[k]), min(a.hi[k], b.hi[k])
+	if first > last {
+		return 0, false
+	}
+	if a.stepAt(k) == 1 && b.stepAt(k) == 1 {
+		return first, true
+	}
+	step, other := big.NewInt(a.stepAt(k)), big.NewInt(b.stepAt(k))
+	var inverse, divisor, distance, rest big.Int
+	divisor.GCD(&inverse, nil, step, other)
+	distance.Sub(big.NewInt(b.lo[k]), big.NewInt(a.lo[k]))
+	distance.QuoRem(&distance, &divisor, &rest)
+	if rest.Sign() != 0 {
+		return 0, false
+	}
+	// The shared indices are lo + step·distance·inverse, modulo the multiple.
+	var multiple, index big.Int
+	multiple.Mul(step, other).Quo(&multiple, &divisor)
+	index.Mul(&distance, &inverse).Mul(&index, step).Add(&index, big.NewInt(a.lo[k]))
+	index.Sub(&index, big.NewInt(first)).Mod(&index, &multiple).Add(&index, big.NewInt(first))
+	if index.Cmp(big.NewInt(last)) > 0 {
+		return 0, false
+	}
+	return index.Int64(), true
 }
 
 // stripsCover certifies an exact strip partition by chaining projected intervals.
@@ -362,6 +429,9 @@ func stripsCover(boxes []regionBox, space regionBox) bool {
 	}
 	ends := make(map[int64]int64)
 	for _, b := range boxes {
+		if !b.dense() {
+			return false
+		}
 		for d := range space.lo {
 			if d != axis && (b.lo[d] != space.lo[d] || b.hi[d] != space.hi[d]) {
 				return false
@@ -387,6 +457,11 @@ func stripsCover(boxes []regionBox, space regionBox) bool {
 	return false
 }
 
+// dense reports whether every axis of the box has step 1.
+func (b regionBox) dense() bool {
+	return !slices.ContainsFunc(b.step, func(step int64) bool { return step != 1 })
+}
+
 // Sorted boxes with disjoint first-axis ranges need no spatial index.
 func sharesFirstAxis(boxes []regionBox) bool {
 	for i := 1; i < len(boxes); i++ {
@@ -400,16 +475,19 @@ func sharesFirstAxis(boxes []regionBox) bool {
 // regionIndex is a balanced k-d tree over the 2d endpoints of d-dimensional
 // boxes. An overlap is an orthogonal range query. A fully contained node gives
 // its earliest sweep rank directly, bounding visits by O(n^(1 - 1/(2d))) per
-// query for fixed d.
+// query for fixed d. Two stepped boxes can interleave, so a node holding one
+// (dense is false) is searched to its leaves.
 type regionIndex struct {
 	bounds, inner regionBox
 	earliest      int
+	dense         bool
 	left, right   *regionIndex
 }
 
 func newRegionIndex(boxes []regionBox, order []int, depth int) *regionIndex {
 	if len(order) == 1 {
-		return &regionIndex{bounds: boxes[order[0]], inner: boxes[order[0]], earliest: order[0]}
+		box := boxes[order[0]]
+		return &regionIndex{bounds: box, inner: box, earliest: order[0], dense: box.dense()}
 	}
 	rank := len(boxes[order[0]].lo)
 	axis := depth % rank
@@ -431,7 +509,7 @@ func newRegionIndex(boxes []regionBox, order []int, depth int) *regionIndex {
 		inner.lo[d] = max(left.inner.lo[d], right.inner.lo[d])
 		inner.hi[d] = min(left.inner.hi[d], right.inner.hi[d])
 	}
-	return &regionIndex{bounds, inner, min(left.earliest, right.earliest), left, right}
+	return &regionIndex{bounds, inner, min(left.earliest, right.earliest), left.dense && right.dense, left, right}
 }
 
 func (index *regionIndex) firstBefore(box regionBox, before int) int {
@@ -445,57 +523,49 @@ func (index *regionIndex) firstBefore(box regionBox, before int) int {
 		}
 		contained = contained && box.lo[d] <= index.inner.hi[d] && index.inner.lo[d] <= box.hi[d]
 	}
-	if contained {
+	if contained && index.dense && box.dense() {
 		return index.earliest
+	}
+	if index.left == nil {
+		if _, meets := commonElement(index.bounds, box); meets {
+			return index.earliest
+		}
+		return before
 	}
 	return index.right.firstBefore(box, index.left.firstBefore(box, before))
 }
 
-// uncoveredElement finds an element of space no box writes, given pairwise
-// disjoint boxes inside space whose total volume falls short of it; prefix is
-// the coordinates already fixed on the axes before space's. It cuts space
-// along its first axis into slabs at the boxes' boundaries; in a slab the boxes
-// crossing it project to disjoint boxes on the remaining axes, so the first
-// slab whose projected volume falls short holds the gap. Only the refusal path
-// runs it.
-func uncoveredElement(space regionBox, boxes []regionBox, prefix []int64) []int64 {
-	rest := regionBox{lo: space.lo[1:], hi: space.hi[1:]}
-	events := map[int64]int64{space.lo[0]: 0}
-	for _, b := range boxes {
-		volume := (regionBox{lo: b.lo[1:], hi: b.hi[1:]}).volume()
-		events[b.lo[0]] += volume
-		if b.hi[0] < space.hi[0] {
-			events[b.hi[0]+1] -= volume
-		}
-	}
-	var covered int64
-	target := rest.volume()
-	cuts := make([]int64, 0, len(events))
-	for at := range events {
-		cuts = append(cuts, at)
-	}
-	slices.Sort(cuts)
-	for _, at := range cuts {
-		covered += events[at]
-		if covered == target {
-			continue
-		}
-		point := append(slices.Clone(prefix), at)
-		if len(rest.lo) == 0 {
-			return point
-		}
-		var crossing []regionBox
-		for _, b := range boxes {
-			if b.lo[0] <= at && at <= b.hi[0] {
-				crossing = append(crossing, regionBox{lo: b.lo[1:], hi: b.hi[1:]})
+// firstUncovered is the first element of space that none of the disjoint boxes
+// inside it writes, when there is one. The shortfall of the slabs up to an index
+// only grows with the index, so bisection finds the first slab with a gap on
+// each axis in turn, however long the axis is. Only the refusal path runs it.
+func firstUncovered(space regionBox, boxes []regionBox) []int64 {
+	el := make([]int64, len(space.lo))
+	for k, first := range space.lo {
+		target := space.volumeFrom(k + 1)
+		lo, hi := first, space.hi[k]
+		for lo < hi {
+			mid := lo + (hi-lo)/2
+			var written int64
+			for _, b := range boxes {
+				written += b.count(k, mid) * b.volumeFrom(k+1)
+			}
+			if written < (mid-first+1)*target {
+				hi = mid
+			} else {
+				lo = mid + 1
 			}
 		}
-		if len(crossing) == 0 {
-			return append(point, rest.lo...)
+		el[k] = lo
+		var crossing []regionBox
+		for _, b := range boxes {
+			if b.holds(k, lo) {
+				crossing = append(crossing, b)
+			}
 		}
-		return uncoveredElement(rest, crossing, point)
+		boxes = crossing
 	}
-	return append(slices.Clone(prefix), space.lo...)
+	return el
 }
 
 // elementName renders one element, `Rod.u[9]` or `M.u[2, 3]`.
@@ -507,14 +577,18 @@ func elementName(name string, el []int64) string {
 	return name + "[" + strings.Join(parts, ", ") + "]"
 }
 
-// regionName renders a box, `u[2:9]`, `u[9]` or `u[1:4, 2]`.
+// regionName renders a box, `u[2:9]`, `u[9]`, `u[1:4, 2]` or `u[1:2:9]`.
 func regionName(name string, b regionBox) string {
 	parts := make([]string, len(b.lo))
 	for k := range b.lo {
 		if b.lo[k] == b.hi[k] {
 			parts[k] = strconv.FormatInt(b.lo[k], 10)
 		} else {
-			parts[k] = strconv.FormatInt(b.lo[k], 10) + ":" + strconv.FormatInt(b.hi[k], 10)
+			parts[k] = strconv.FormatInt(b.lo[k], 10) + ":"
+			if step := b.stepAt(k); step != 1 {
+				parts[k] += strconv.FormatInt(step, 10) + ":"
+			}
+			parts[k] += strconv.FormatInt(b.hi[k], 10)
 		}
 	}
 	return name + "[" + strings.Join(parts, ", ") + "]"
@@ -525,7 +599,7 @@ func regionName(name string, b regionBox) string {
 // with every subscript an integer literal, or its `D`; and a `faq` whose
 // `expr` is such a target (or its `D`) with each subscript an output index
 // `s`, `s + c` or `s - c` (c an integer literal), the output indices distinct
-// and each used once, each ranging over `[start, stop]`, `[start, 1, stop]` or
+// and each used once, each ranging over `[start, stop]`, `[start, step, stop]` or
 // `{"from": <interval of known size>}` without `of`. ok is false for any other
 // form.
 func lhsRegion(lhs Expression, sizes map[string]int64) (regionBox, bool) {
@@ -566,7 +640,7 @@ func faqRegion(node ExprNode, sizes map[string]int64) (regionBox, bool) {
 		len(node.OutputIdx) == 0 || len(node.Ranges) != len(node.OutputIdx) {
 		return regionBox{}, false
 	}
-	ranges := map[string][2]int64{}
+	ranges := map[string]indexRange{}
 	for _, raw := range node.OutputIdx {
 		name, ok := raw.(string)
 		if !ok {
@@ -589,7 +663,9 @@ func faqRegion(node ExprNode, sizes map[string]int64) (regionBox, bool) {
 		return regionBox{}, false
 	}
 	used := map[string]bool{}
-	b := regionBox{lo: make([]int64, len(ranges)), hi: make([]int64, len(ranges))}
+	b := regionBox{
+		lo: make([]int64, len(ranges)), hi: make([]int64, len(ranges)), step: make([]int64, len(ranges)),
+	}
 	for k, sub := range target.Args[1:] {
 		name, offset, ok := shiftedIndex(sub)
 		r, declared := ranges[name]
@@ -597,47 +673,66 @@ func faqRegion(node ExprNode, sizes map[string]int64) (regionBox, bool) {
 			return regionBox{}, false
 		}
 		used[name] = true
-		b.lo[k], b.hi[k] = r[0]+offset, r[1]+offset
+		b.lo[k], b.hi[k], b.step[k] = r.lo+offset, r.hi+offset, r.step
 	}
 	return b, true
 }
 
+// indexRange is the indices lo, lo+step, …, hi, as one axis of a regionBox.
+type indexRange struct{ lo, hi, step int64 }
+
+// steppedRange is the indices of `[start, step, stop]`; ok is false for a zero
+// step.
+func steppedRange(start, step, stop int64) (indexRange, bool) {
+	if step == 0 {
+		return indexRange{}, false
+	}
+	if (step > 0 && stop < start) || (step < 0 && stop > start) {
+		return indexRange{start, start - 1, 1}, true
+	}
+	last := start + (stop-start)/step*step
+	if last == start {
+		return indexRange{start, start, 1}, true
+	}
+	return indexRange{min(start, last), max(start, last), max(step, -step)}, true
+}
+
 // faqRange reads a `faq` output index's range: `[start, stop]`,
-// `[start, 1, stop]`, or `{"from": <interval of known size>}` (`[1, size]`)
+// `[start, step, stop]`, or `{"from": <interval of known size>}` (`[1, size]`)
 // without `of`.
-func faqRange(raw any, sizes map[string]int64) ([2]int64, bool) {
+func faqRange(raw any, sizes map[string]int64) (indexRange, bool) {
 	switch r := raw.(type) {
 	case []any:
 		ints := make([]int64, len(r))
 		for i, x := range r {
 			n, ok := integerLiteral(x)
 			if !ok {
-				return [2]int64{}, false
+				return indexRange{}, false
 			}
 			ints[i] = n
 		}
-		switch {
-		case len(ints) == 2:
-			return [2]int64{ints[0], ints[1]}, true
-		case len(ints) == 3 && ints[1] == 1:
-			return [2]int64{ints[0], ints[2]}, true
+		switch len(ints) {
+		case 2:
+			return steppedRange(ints[0], 1, ints[1])
+		case 3:
+			return steppedRange(ints[0], ints[1], ints[2])
 		}
 	case map[string]any:
 		if _, hasOf := r["of"]; hasOf || len(r) != 1 {
-			return [2]int64{}, false
+			return indexRange{}, false
 		}
 		name, ok := r["from"].(string)
 		if !ok {
-			return [2]int64{}, false
+			return indexRange{}, false
 		}
 		if size, ok := sizes[name]; ok {
-			return [2]int64{1, size}, true
+			return indexRange{1, size, 1}, true
 		}
 	}
-	return [2]int64{}, false
+	return indexRange{}, false
 }
 
-// shiftedIndex reads a `faq` subscript `s`, `s + c` or `s - c`, with c an
+// shiftedIndex reads a `faq` subscript `s`, `s + c`, `c + s` or `s - c`, with c an
 // integer literal, as (s, offset).
 func shiftedIndex(sub Expression) (string, int64, bool) {
 	if s, ok := sub.(string); ok {
@@ -647,8 +742,12 @@ func shiftedIndex(sub Expression) (string, int64, bool) {
 	if !ok || len(node.Args) != 2 || (node.Op != "+" && node.Op != "-") {
 		return "", 0, false
 	}
-	s, ok := node.Args[0].(string)
-	c, isInt := integerLiteral(node.Args[1])
+	symbol, literal := node.Args[0], node.Args[1]
+	if _, ok := symbol.(string); !ok && node.Op == "+" {
+		symbol, literal = literal, symbol
+	}
+	s, ok := symbol.(string)
+	c, isInt := integerLiteral(literal)
 	if !ok || !isInt {
 		return "", 0, false
 	}

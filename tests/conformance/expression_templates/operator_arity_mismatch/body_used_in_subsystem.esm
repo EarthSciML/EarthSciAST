@@ -1,0 +1,88 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "body_used_in_subsystem",
+    "description": "esm-spec §9.6.3 constraint 4, §9.6.12: the calls in a body are checked where the body is used. A's `f` calls `g` with one operand. `g` has no definition in A, where the call stays a placeholder, but S defines it with two operands and uses `f`."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "F"
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "g",
+                "args": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "f",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "g": {
+              "params": [
+                "x",
+                "y"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  "x",
+                  "y"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

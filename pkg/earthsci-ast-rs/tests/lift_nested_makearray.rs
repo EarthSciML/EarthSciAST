@@ -207,12 +207,12 @@ fn a_nested_makearray_over_one_axis_is_the_columns_own() {
             ),
         ),
         (
-            "gaps, and an array shorter than the axis",
+            "gaps, and a region of no element",
             makearray(
-                json!([[[2, 2]], [[4, 5]], [[3, 2]]]),
+                json!([[[2, 2]], [[4, 6]], [[3, 2]]]),
                 vec![
                     slice(1, 1, 3, 1.5),
-                    slice(2, 2, 1, 2.5),
+                    slice(2, 3, 1, 2.5),
                     slice(1, 1, 0, 9.0),
                 ],
             ),
@@ -264,9 +264,13 @@ fn a_nested_makearray_over_one_axis_is_the_columns_own() {
                 ],
             ),
         ),
-        ("no region with an element", {
-            makearray(json!([[[2, 1]]]), vec![slice(1, 1, 0, 1.0)])
-        }),
+        (
+            "a region of no element over the whole axis's",
+            makearray(
+                json!([[[1, 6]], [[2, 1]]]),
+                vec![slice(1, n, 0, 1.5), slice(1, 1, 0, 9.0)],
+            ),
+        ),
         (
             "an elementwise value",
             makearray(

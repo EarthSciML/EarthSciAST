@@ -176,10 +176,9 @@ an import prefix legitimately spells their names `prefix.name`.
 """
 function _declaration_key_errors(doc)::Vector{StructuralError}
     errors = StructuralError[]
-    sorted_keys(m) = sort!([String(k) for k in keys(m)])
     function report!(container, at, kind)
         _is_object(container) || return nothing
-        for name in sorted_keys(container)
+        for name in _str_keys(container)
             if isempty(name)
                 _report!(
                     errors, ERROR_CODES.EMPTY_DECLARATION_KEY, _pointer(at, name),
@@ -206,7 +205,7 @@ function _declaration_key_errors(doc)::Vector{StructuralError}
         end
         subs = _raw_get(c, "subsystems", nothing)
         if _is_object(subs)
-            for k in sorted_keys(subs)
+            for k in _str_keys(subs)
                 component!(_raw_get(subs, k, nothing), _pointer(at, "subsystems", k))
             end
         end
@@ -216,7 +215,7 @@ function _declaration_key_errors(doc)::Vector{StructuralError}
         comps = _raw_get(doc, field, nothing)
         _is_object(comps) || continue
         report!(comps, "/$field", kind)
-        for k in sorted_keys(comps)
+        for k in _str_keys(comps)
             component!(_raw_get(comps, k, nothing), _pointer("", field, k))
         end
     end
@@ -256,8 +255,8 @@ symbols, so one helper serves the wire form and the typed `EsmFile`.
 function _duplicate_component_key_errors(models, reaction_systems)::Vector{StructuralError}
     errors = StructuralError[]
     (_is_object(models) && _is_object(reaction_systems)) || return errors
-    model_keys = Set{String}(String(k) for k in keys(models))
-    for name in sort!([String(k) for k in keys(reaction_systems)])
+    model_keys = Set{String}(_key_names(models))
+    for name in _str_keys(reaction_systems)
         name in model_keys || continue
         _report!(
             errors, ERROR_CODES.DUPLICATE_COMPONENT_KEY, _pointer("", "reaction_systems", name),

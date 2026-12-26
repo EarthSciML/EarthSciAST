@@ -1,0 +1,108 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_beside_rule",
+    "description": "esm-spec \u00a79.6.3 constraint 4: a component mounted by `ref` does not change what its sibling's definitions mean. The body of S's `g` calls `sin`, which S's own rule rewrites, so u in S is 3 * (5 * F). The mounted L calls A's `tw`: 2 * F."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "F"
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "g",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "r": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "sin",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            },
+            "g": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  3,
+                  {
+                    "op": "sin",
+                    "args": [
+                      "x"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "L": {
+          "ref": "./components/caller.esm"
+        }
+      }
+    }
+  }
+}

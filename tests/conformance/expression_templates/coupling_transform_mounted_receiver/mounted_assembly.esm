@@ -1,0 +1,37 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "mounted_assembly",
+    "description": "esm-spec §10.4: a coupling transform resolves against the receiving component's definitions, mounted or not. The receiving parameter is in a subsystem of the mounted component, itself a mount. The top-level component `Asm` receives the transform. `twice` is one of its definitions, through its subsystem. `unused`, which no reference reaches, is dropped."
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0
+        }
+      },
+      "equations": []
+    },
+    "Asm": {
+      "ref": "./assembly.esm"
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Asm.Sink.F_in",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "twice",
+        "bindings": {
+          "x": "Src.F"
+        }
+      }
+    }
+  ]
+}

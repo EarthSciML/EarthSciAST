@@ -1,0 +1,96 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "authored_mount_mark",
+    "description": "The subsystem carries `__esm_mounted`, the key a loader puts on a component it mounted from a file. No document may write it: the schema has no such key (esm-spec §4.7)."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": 1.0
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "measure",
+                "args": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "__esm_mounted": true,
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "f",
+                "bindings": {
+                  "x": "F"
+                }
+              }
+            }
+          ],
+          "operators": {
+            "m": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "measure",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

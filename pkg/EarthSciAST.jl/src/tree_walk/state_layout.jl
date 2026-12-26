@@ -353,7 +353,9 @@ end
 
 function _cellset_push_point!(cs::_DiscoveredCells, idx::AbstractVector{<:Integer}, name)
     _cellset_rank!(cs, length(idx), name)
-    append!(cs.points, idx)
+    for i in idx
+        push!(cs.points, i)
+    end
     cs.npoints += 1
     return cs
 end
@@ -559,7 +561,7 @@ end
 # holds only whole-variable keys.
 _ics_may_name_cells(ics::_InlineICs) = true
 _ics_may_name_cells(ics::AbstractDict) =
-    any(k -> (s = String(k); !isempty(s) && last(s) == ']'), keys(ics))
+    _anyof(entry -> endswith(string(first(entry)), ']'), pairs(ics))
 
 """
     _apply_ics_by_slot!(set, L::StateLayout, ics)

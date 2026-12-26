@@ -1,0 +1,241 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "definition_binds_its_argument",
+    "description": "A parameter in an `integral`'s `var` stands for the name the call binds to it (esm-spec §9.6.1), so `accumulate(y)` is `integral(2*y; var y)`: `y` is the integral's own loop symbol there, not the component's parameter (§4.3), and flatten leaves both as written (esm-libraries-spec §4.7.5 step 2). `y` is a declared parameter in every call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "y": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "description": "Named as the variable of integration"
+        },
+        "direct": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Bound in the var and the integrand"
+        },
+        "beside": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same, and read outside the integral, where it is the parameter"
+        },
+        "through_reference": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same through a second definition"
+        },
+        "only_the_var": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Bound only in the var; the body's own `y` is then the variable of integration"
+        },
+        "only_the_var_through_reference": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same through a second definition"
+        },
+        "two_arguments": {
+          "type": "unknown",
+          "units": "1",
+          "description": "One argument is the var and the other, of the same name, is in the integrand"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "direct",
+          "rhs": {
+            "op": "accumulate",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "beside",
+          "rhs": {
+            "op": "beside_itself",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "through_reference",
+          "rhs": {
+            "op": "scaled",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "only_the_var",
+          "rhs": {
+            "op": "over",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "only_the_var_through_reference",
+          "rhs": {
+            "op": "over_scaled",
+            "args": [
+              "y"
+            ]
+          }
+        },
+        {
+          "lhs": "two_arguments",
+          "rhs": {
+            "op": "accumulate_over",
+            "args": [
+              "y",
+              "y"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "accumulate": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  2,
+                  "v"
+                ]
+              }
+            ],
+            "var": "v",
+            "lower": 0,
+            "upper": 1
+          },
+          "defines": "accumulate"
+        },
+        "beside_itself": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "v",
+              {
+                "op": "integral",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      2,
+                      "v"
+                    ]
+                  }
+                ],
+                "var": "v",
+                "lower": 0,
+                "upper": 1
+              }
+            ]
+          },
+          "defines": "beside_itself"
+        },
+        "scaled": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              3,
+              {
+                "op": "accumulate",
+                "args": [
+                  "w"
+                ]
+              }
+            ]
+          },
+          "defines": "scaled"
+        },
+        "over": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  2,
+                  "y"
+                ]
+              }
+            ],
+            "var": "v",
+            "lower": 0,
+            "upper": 1
+          },
+          "defines": "over"
+        },
+        "over_scaled": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              3,
+              {
+                "op": "over",
+                "args": [
+                  "w"
+                ]
+              }
+            ]
+          },
+          "defines": "over_scaled"
+        },
+        "accumulate_over": {
+          "params": [
+            "p",
+            "v"
+          ],
+          "body": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  2,
+                  "p"
+                ]
+              }
+            ],
+            "var": "v",
+            "lower": 0,
+            "upper": 1
+          },
+          "defines": "accumulate_over"
+        }
+      }
+    }
+  }
+}
