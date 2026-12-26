@@ -122,9 +122,10 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 			continue
 		}
 		sym, _ := raw.(string)
-		r, known := faqRange(node.Ranges[sym], extents)
+		r, known := steppedSpan(node.Ranges[sym], cells)
 		if !known {
-			r, known = steppedSpan(node.Ranges[sym], cells)
+			bounds, ok := faqRange(node.Ranges[sym], extents)
+			r, known = [2]int64{bounds.lo, bounds.hi}, ok
 		}
 		spans = append(spans, axisSpan{lo: r[0], hi: r[1], known: known})
 	}
@@ -237,9 +238,11 @@ func cellsSet(value Expression, axes []string, extents map[string]int64) Express
 
 // indexSetExtents gives the extent of each index set that has one.
 func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
-	extents := intervalSizes(flat.IndexSets)
+	extents := make(map[string]int64)
 	for _, s := range flat.IndexSets {
-		if s.Set.Kind == "categorical" {
+		if s.Set.Kind == "interval" && s.Set.Size != nil {
+			extents[s.Name] = int64(*s.Set.Size)
+		} else if s.Set.Kind == "categorical" {
 			extents[s.Name] = int64(len(s.Set.Members))
 		}
 	}

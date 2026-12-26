@@ -1361,7 +1361,11 @@ pub(crate) fn check_flattened_balance(
 /// Refuse an `output_idx` that names a symbol twice (esm-spec §4.3.1), and a
 /// definition, a `D(u)` right-hand side or an explicit initial condition that
 /// does not cover the declared shape ([`crate::shape_cover`]).
-fn check_shape_cover(flat: &FlattenedSystem) -> Result<(), FlattenError> {
+fn check_shape_cover(
+    flat: &AssembledParts,
+    index_sets: &IndexMap<String, IndexSet>,
+    registry: &IndexMap<String, serde_json::Value>,
+) -> Result<(), FlattenError> {
     use crate::shape_cover::{Target, mismatch, repeated_message, repeated_output_index};
     use crate::validate::StructuralErrorCode;
     let refusal = |code, message, details| {
@@ -1373,7 +1377,7 @@ fn check_shape_cover(flat: &FlattenedSystem) -> Result<(), FlattenError> {
         }))
     };
     let instances = crate::operator_refs::Instances::new(
-        crate::operator_refs::OperatorRegistry::from_json(flat.template_registry.iter()),
+        crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
     );
     let repeated = |site: &dyn Fn() -> String, e: &Expr| match repeated_output_index(e) {
         None => Ok(()),
@@ -1383,7 +1387,12 @@ fn check_shape_cover(flat: &FlattenedSystem) -> Result<(), FlattenError> {
             serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
         )),
     };
-    for eq in flat.equations.iter().chain(&flat.initialization_equations) {
+    for eq in flat
+        .equations
+        .iter()
+        .map(|fe| &fe.eq)
+        .chain(&flat.initialization_equations)
+    {
         let site = || match crate::region_cover::lhs_target(&eq.lhs) {
             Some((name, _)) => format!("the equation of {name}"),
             None => format!("the equation of {}", eq.lhs),
@@ -1400,14 +1409,14 @@ fn check_shape_cover(flat: &FlattenedSystem) -> Result<(), FlattenError> {
             repeated(&|| format!("the definition `{name}`"), body)?;
         }
     }
-    let size = |set: &str| index_set_extent(&flat.index_sets, set);
+    let size = |set: &str| index_set_extent(index_sets, set);
     let whole =
-        flat.equations
-            .iter()
-            .filter_map(|eq| match crate::region_cover::lhs_target(&eq.lhs) {
+        flat.equations.iter().map(|fe| &fe.eq).filter_map(
+            |eq| match crate::region_cover::lhs_target(&eq.lhs) {
                 Some((name, false)) => Some((name, &eq.rhs, Target::Whole)),
                 _ => None,
-            });
+            },
+        );
     let initial = flat
         .field_ics
         .iter()
@@ -1747,6 +1756,10 @@ pub(crate) fn flatten_with_original_maps(
     // (esm-spec §4.8.3, issue #409). See [`normalize_angle_arguments`].
     normalize_angle_arguments(&mut parts);
 
+    // Check whole arrays before the per-cell lift hides their operands
+    // inside a faq. Never defer this check, even during a Problem build.
+    check_shape_cover(&parts, &index_sets, &flat_reg.registry)?;
+
     // Phase 5h: write each elementwise template application (esm-spec
     // §9.6.11) as its per-cell `faq`. See [`lift_elementwise_applications`].
     lift_elementwise_applications(&mut parts, &mut flat_reg.registry);
@@ -1839,8 +1852,6 @@ pub(crate) fn flatten_with_original_maps(
     if !BALANCE_DEFERRED.with(Cell::get) {
         check_flattened_balance(file, &flat)?;
     }
-    // Never deferred: a build would read a short array outside its range.
-    check_shape_cover(&flat)?;
     Ok(flat)
 }
 
