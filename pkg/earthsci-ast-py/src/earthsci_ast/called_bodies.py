@@ -51,7 +51,9 @@ class CalledBodies:
     """Checks the calls that ``definitions``, the registry of the component
     ``owner``, resolve. What a definition's body reads is computed once."""
 
-    def __init__(self, definitions: dict[str, Any], owner: str, *, fields_only: bool = False) -> None:
+    def __init__(
+        self, definitions: dict[str, Any], owner: str, *, fields_only: bool = False
+    ) -> None:
         self._fields_only = fields_only
         self._definitions = definitions
         self._owner = owner

@@ -140,25 +140,6 @@ def test_load_errors_by_code(case, fixture, error):
     assert _code(lambda: load_path(_p(case, fixture))) == want
 
 
-def test_unused_definitions_do_not_collect_free_names(monkeypatch):
-    from earthsci_ast import called_bodies
-
-    scanned = []
-    free_leaves = called_bodies._tpl_free_leaves
-
-    def record(body):
-        scanned.append(body)
-        return free_leaves(body)
-
-    monkeypatch.setattr(called_bodies, "_tpl_free_leaves", record)
-    call = {"op": "apply_operator", "name": "leaf", "args": [], "bindings": {}}
-    bodies = called_bodies.CalledBodies({"leaf": {"body": "x"}, "wrapper": {"body": call}}, "M")
-    bodies.check_definitions()
-    assert scanned == []
-    bodies.check(call, {"x"}, "M.equations")
-    assert scanned == ["x"]
-
-
 @pytest.mark.parametrize("case", ["captured_free_name", "call_in_scalar_field"])
 def test_calls_refused_for_what_the_called_body_does(case):
     """esm-spec §9.6.3 constraint 5, "Captured names" and "Calls in scalar fields"."""

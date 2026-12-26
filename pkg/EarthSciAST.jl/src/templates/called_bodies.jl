@@ -53,7 +53,7 @@ _CalledBodies(named::AbstractDict, owner; fields_only = false) =
 # parameter which fills a scalar field.
 function _check_definition_bodies(c::_CalledBodies)
     fields = _CalledBodies(c.named, c.owner; fields_only = true)
-    foreach(name -> _body_reads(fields, string(name)), keys(c.named))
+    return foreach(name -> _body_reads(fields, string(name)), keys(c.named))
 end
 
 """
