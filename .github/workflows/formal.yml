@@ -435,8 +435,9 @@ jobs:
 
     - uses: dtolnay/rust-toolchain@stable
 
-    # The standard conformance job populates this cache. Both build the
-    # differential Rust adapter with the same toolchain and dev profile.
+    # The stable leg of conformance-testing.yml's `rust-tests` populates this
+    # cache and the next. Both jobs build the differential Rust adapter with the
+    # same toolchain and dev profile.
     - name: Restore Rust compiler cache
       uses: ./.github/actions/rust-compiler-cache
       with:

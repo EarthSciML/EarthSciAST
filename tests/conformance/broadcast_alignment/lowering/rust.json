@@ -1,0 +1,359 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "anonymous_shape_positional": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 7,
+            "state_layout": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed anonymous_shape_positional.w1: const, taped",
+            "state derivative D(anonymous_shape_positional.dp): continuous, taped",
+            "state derivative D(anonymous_shape_positional.dq): continuous, taped"
+          ]
+        },
+        "tests": [
+          "anonymous_shape_positional_t1"
+        ]
+      }
+    ],
+    "bare_axis_permuted_operand": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 5,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed bare_axis_permuted_operand.wT: const, taped",
+            "state derivative D(bare_axis_permuted_operand.dp): continuous, taped"
+          ]
+        },
+        "tests": [
+          "bare_axis_permuted_operand_t1"
+        ]
+      }
+    ],
+    "bare_mixed_rank_product": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 8,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed bare_mixed_rank_product.w2: const, taped",
+            "observed bare_mixed_rank_product.z1: const, taped",
+            "state derivative D(bare_mixed_rank_product.dp): continuous, taped"
+          ]
+        },
+        "tests": [
+          "bare_mixed_rank_product_t1"
+        ]
+      }
+    ],
+    "bare_rank_lift": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 4,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed bare_rank_lift.w1: const, taped",
+            "state derivative D(bare_rank_lift.dp): continuous, taped"
+          ]
+        },
+        "tests": [
+          "bare_rank_lift_t1"
+        ]
+      }
+    ],
+    "broadcast_node_mixed_rank": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 8,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed broadcast_node_mixed_rank.w2: const, taped",
+            "observed broadcast_node_mixed_rank.z1: const, taped",
+            "state derivative D(broadcast_node_mixed_rank.dp): continuous, taped"
+          ]
+        },
+        "tests": [
+          "broadcast_node_mixed_rank_t1"
+        ]
+      }
+    ],
+    "definition_sides_by_position": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 4,
+            "fuse": 2,
+            "kept_reach": 10
+          },
+          "rules": [
+            "observed DefinitionSidesByPosition.by_name: const, taped",
+            "observed DefinitionSidesByPosition.renamed: const, taped",
+            "observed DefinitionSidesByPosition.shifted: const, taped",
+            "observed DefinitionSidesByPosition.swapped: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "derivative_sides_by_position": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 8
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 3,
+            "kept_reach": 12,
+            "state_layout": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "state derivative D(DerivativeSidesByPosition.filtered): continuous, taped",
+            "state derivative D(DerivativeSidesByPosition.renamed): continuous, taped",
+            "state derivative D(DerivativeSidesByPosition.shifted): continuous, taped",
+            "state derivative D(DerivativeSidesByPosition.shifted): continuous, taped",
+            "state derivative D(DerivativeSidesByPosition.summed): continuous, taped",
+            "state derivative D(DerivativeSidesByPosition.swapped): continuous, taped",
+            "state derivative D(DerivativeSidesByPosition.tiled): continuous, taped",
+            "state derivative D(DerivativeSidesByPosition.tiled): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "nested_producer_union": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 16
+          },
+          "passes": {
+            "const_dedup": 7,
+            "fuse": 4,
+            "kept_reach": 20,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed NestedProducerUnion.c: const, taped",
+            "observed NestedProducerUnion.q: const, taped",
+            "observed NestedProducerUnion.v: const, taped",
+            "observed NestedProducerUnion.w: const, taped",
+            "observed NestedProducerUnion.xr: const, taped",
+            "observed NestedProducerUnion.zd: const, taped",
+            "observed NestedProducerUnion.zi: const, taped",
+            "observed NestedProducerUnion.zr: const, taped",
+            "observed NestedProducerUnion.zt: const, taped",
+            "observed NestedProducerUnion.zv: const, taped",
+            "observed NestedProducerUnion.zw: const, taped"
+          ]
+        },
+        "tests": [
+          "union_axes"
+        ]
+      }
+    ],
+    "observed_expression_aligned": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 9,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed observed_expression_aligned.q: const, taped",
+            "observed observed_expression_aligned.w2: const, taped",
+            "observed observed_expression_aligned.z1: const, taped",
+            "state derivative D(observed_expression_aligned.dp): continuous, taped"
+          ]
+        },
+        "tests": [
+          "observed_expression_aligned_t1"
+        ]
+      }
+    ],
+    "permuted_static_alias": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 4
+          },
+          "rules": [
+            "observed Probe.matrix: const, taped",
+            "observed Probe.permuted: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "reference_axes_permuted": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 5
+          },
+          "passes": {
+            "const_dedup": 6,
+            "fuse": 11,
+            "kept_reach": 24,
+            "shared_constants": 4,
+            "state_layout": 1,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed ReferenceAxesPermuted.w: const, taped",
+            "observed ReferenceAxesPermuted.x_array_argument: const, taped",
+            "observed ReferenceAxesPermuted.x_both_orders: const, taped",
+            "observed ReferenceAxesPermuted.x_fewer_axes: const, taped",
+            "observed ReferenceAxesPermuted.x_named_by_parameter: const, taped",
+            "observed ReferenceAxesPermuted.x_negated_inside: const, taped",
+            "observed ReferenceAxesPermuted.x_negated_outside: const, taped",
+            "observed ReferenceAxesPermuted.x_nested: const, taped",
+            "observed ReferenceAxesPermuted.x_reference_argument: const, taped",
+            "observed ReferenceAxesPermuted.x_reference_argument_in_order: const, taped",
+            "observed ReferenceAxesPermuted.x_whole: const, taped",
+            "state derivative D(ReferenceAxesPermuted.q_argument_beside_table): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_array_argument): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_both_orders): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_fewer_axes): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_named_by_parameter): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_negated_inside): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_negated_outside): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_nested): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_reference_argument): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_reference_argument_in_order): continuous, taped",
+            "state derivative D(ReferenceAxesPermuted.q_whole): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "static_named_broadcast": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 8
+          },
+          "rules": [
+            "observed StaticNamedBroadcast.c: const, taped",
+            "observed StaticNamedBroadcast.named: const, taped",
+            "observed StaticNamedBroadcast.product: const, taped",
+            "observed StaticNamedBroadcast.q: const, taped"
+          ]
+        },
+        "tests": [
+          "named_axes"
+        ]
+      }
+    ],
+    "unary_broadcast_fn": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 1,
+            "prune": 2,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed unary_broadcast_fn.flux_p: continuous, taped",
+            "observed unary_broadcast_fn.flux_q: continuous, taped",
+            "state derivative D(unary_broadcast_fn.dp): continuous, taped",
+            "state derivative D(unary_broadcast_fn.dq): continuous, taped"
+          ]
+        },
+        "tests": [
+          "unary_broadcast_applies_its_fn"
+        ]
+      }
+    ],
+    "undeclared_operand_state": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 7,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed UndeclaredOperandState.c: const, taped",
+            "observed UndeclaredOperandState.q: const, taped",
+            "observed UndeclaredOperandState.w: const, taped",
+            "state derivative D(UndeclaredOperandState.x): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ]
+  }
+}

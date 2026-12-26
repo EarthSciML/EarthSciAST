@@ -406,8 +406,9 @@ landed on, and every decline it collected getting there.
     compiled per cell at build and walked per cell at every data refresh;
     under `native` such a field is instead an `:observed` row on the
     right-hand-side tier its compiled fill landed on);
-  - output time, added by `observed_field` the first time it reads a name:
-    `:output_compiled_once` or `:output_percell`;
+  - output time, added the first time `observed_field` or an inline test's
+    assertion reads a name: `:output_compiled`, `:output_compiled_once` or
+    `:output_percell`;
   - and, on the `:rhs_program` row an `:xla` build adds, `:xla_direct_cpu` /
     `:xla_direct_gpu`, which name the emitter and the device together.
   Under a strict compiler `:interpreter`, `:setup_percell`,

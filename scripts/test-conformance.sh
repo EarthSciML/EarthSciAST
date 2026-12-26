@@ -71,8 +71,8 @@ CORPUS_MANIFEST="$OUTPUT_DIR/corpus_manifest.json"
 # binding's conformance outputs. On by default, which is what a developer
 # running this script on a laptop wants: one command, everything checked.
 #
-# CI uses `--skip-binding-suites` because the binding matrices handle their
-# suites in parallel with the conformance job.
+# CI uses `--skip-binding-suites` because each binding's job runs its suite
+# first, then its shared fixtures with `--binding-only`.
 #
 # It was not a cheap duplicate, either: it is why this harness had never once
 # finished. Every execution died at the 45-minute wall, and the log of the last
@@ -128,6 +128,9 @@ declare -a STAGE_TIMINGS=()
 # CONFORMANCE_SPEC §5.44.3 makes normative.
 COMPILER_AGREEMENT_ONLY=""
 
+# The binding `--write-lowering` rewrites the lowering snapshots of.
+WRITE_LOWERING=""
+
 # API_SPEC §5.8's closed vocabulary. A value outside it is a BROKEN INVOCATION,
 # not a compiler nobody implements, and the two must not arrive at the same
 # answer — so an unknown value exits 2 rather than running zero stages and
@@ -148,6 +151,7 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
        test-conformance.sh --compare-only <binding>[,<binding>...]
        test-conformance.sh --compiler-agreement-only <compiler>
        test-conformance.sh --jax-only
+       test-conformance.sh --write-lowering <binding>
 
   --skip-binding-suites   Do not re-run each binding's own test suite before
                           generating its conformance outputs. CI runs those
@@ -185,6 +189,12 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
                           `jax` compiler: the self-tests and the Python producer
                           of the compiled-RHS, compiler-agreement and inline-test
                           tiers. JAX must be installed; without it the run FAILS.
+  --write-lowering <binding>
+                          Rewrite the reviewed lowering snapshot
+                          (lowering/<binding>.json, CONFORMANCE_SPEC §5.45.6) of
+                          every inline-test tier from <binding>'s own native
+                          builds, print what changed, and run nothing else.
+                          <binding> is julia or rust.
   -h, --help              Show this message.
 USAGE
 }
@@ -1241,6 +1251,17 @@ print("\n".join(tiers))
 PY
 }
 
+load_inline_test_tiers() {
+    local tiers tier
+    if ! tiers="$(discover_inline_test_tiers)"; then
+        error "Could not discover inline-test conformance tiers"
+        return 1
+    fi
+    while IFS= read -r tier; do
+        INLINE_TESTS_TIERS+=("$tier")
+    done <<< "$tiers"
+}
+
 run_inline_tests_conformance_self_test() {
     local rc=0 tier manifest
     for tier in "${INLINE_TESTS_TIERS[@]}"; do
@@ -1450,6 +1471,35 @@ grade_inline_tests_julia() {
     _run_inline_tests_stage julia native || rc=1
     return "$rc"
 }
+
+# Rewrite one binding's lowering snapshot of every tier (CONFORMANCE_SPEC
+# §5.45.6) from one native launch per tier, or one for all of them where the
+# adapter takes several manifests.
+write_lowering_snapshots() {
+    local binding="$1" raw_dir="$OUTPUT_DIR/inline_tests/lowering_$1" tier manifest rc=0
+    local -a args=()
+    check_language_availability "$binding" "$(_inline_tests_binding_dir "$binding")" || return 1
+    rm -rf "$raw_dir" && mkdir -p "$raw_dir" || return 1
+    for tier in "${INLINE_TESTS_TIERS[@]}"; do
+        manifest="$TESTS_DIR/conformance/$tier/manifest.json"
+        _inline_tests_scope_excludes "$manifest" "$binding" && continue
+        args+=(--manifest "$manifest" --output "$raw_dir/$tier.json")
+        [ "$binding" = julia ] && continue
+        _launch_inline_tests_adapter "$binding" "$raw_dir/$tier.log" --compiler native "${args[@]}"
+        args=()
+    done
+    if [ "$binding" = julia ]; then
+        _launch_inline_tests_adapter julia "$raw_dir/adapter.log" --compiler native "${args[@]}"
+    fi
+    for tier in "${INLINE_TESTS_TIERS[@]}"; do
+        manifest="$TESTS_DIR/conformance/$tier/manifest.json"
+        _inline_tests_scope_excludes "$manifest" "$binding" && continue
+        python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" --bindings "$binding" \
+            --compiler native --write-lowering --adapter-output "$raw_dir/$tier.json" || rc=1
+    done
+    return $rc
+}
+
 run_inline_tests_interpreter_rust()   { _run_inline_tests_stage rust interpreter; }
 run_inline_tests_interpreter_python() { _run_inline_tests_stage python interpreter; }
 
@@ -1923,6 +1973,16 @@ main() {
                 esac
                 ;;
             --jax-only) JAX_ONLY=1 ;;
+            --write-lowering)
+                shift
+                case "${1:-}" in
+                    julia|rust) WRITE_LOWERING="$1" ;;
+                    *)
+                        error "--write-lowering needs a binding with lowering snapshots: julia or rust"
+                        exit 2
+                        ;;
+                esac
+                ;;
             --binding-only)
                 shift
                 BINDING_ONLY="${1:-}"
@@ -1952,12 +2012,12 @@ main() {
         esac
         [ $# -eq 0 ] || shift
     done
-    local mode modes=0
-    for mode in "$BINDING_ONLY" "$COMPARE_ONLY" "$COMPILER_AGREEMENT_ONLY"; do
+    local mode modes="$JAX_ONLY"
+    for mode in "$BINDING_ONLY" "$COMPARE_ONLY" "$COMPILER_AGREEMENT_ONLY" "$WRITE_LOWERING"; do
         [ -z "$mode" ] || modes=$((modes + 1))
     done
     if [ "$modes" -gt 1 ]; then
-        error "Give at most one of --binding-only, --compare-only and --compiler-agreement-only"
+        error "Give at most one of --binding-only, --compare-only, --compiler-agreement-only, --jax-only and --write-lowering"
         exit 2
     fi
 
@@ -1972,20 +2032,18 @@ main() {
         finish_run "Compiler-agreement conformance ($COMPILER_AGREEMENT_ONLY)"
     fi
 
-    local inline_test_tiers tier
-    if ! inline_test_tiers="$(discover_inline_test_tiers)"; then
-        error "Could not discover inline-test conformance tiers"
-        exit 1
-    fi
-    while IFS= read -r tier; do
-        INLINE_TESTS_TIERS+=("$tier")
-    done <<< "$inline_test_tiers"
+    load_inline_test_tiers || exit 1
 
     if [ "$JAX_ONLY" = 1 ]; then
         log "Starting conformance for the Python binding's jax compiler only..."
         log "Every other stage is SKIPPED, the per-binding test suites included."
         run_jax_only
         finish_run "Conformance of the jax compiler"
+    fi
+
+    if [ -n "$WRITE_LOWERING" ]; then
+        write_lowering_snapshots "$WRITE_LOWERING"
+        exit $?
     fi
 
     log "Starting cross-language conformance testing..."

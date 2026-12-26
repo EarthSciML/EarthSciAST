@@ -801,6 +801,74 @@ end
     end
 end
 
+# `D(u[i, j]) = -profile[j, i]·u[i, j]` over 3 by 4, with `profile` over [y, x]
+# defined by `rhs` from the live parameter `K` over [x, y].
+function _prt_alias_doc(rhs)
+    cell(e) = jfaq(e, ["i", "j"], Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y")))
+    vars = Dict{String, Any}(
+        "u" => Dict("type" => "unknown", "shape" => ["x", "y"], "default" => 1.0),
+        "K" => Dict(
+            "type" => "parameter", "shape" => ["x", "y"], "default" => [[10.0 * i + j for j in 1:4] for i in 1:3]
+        ),
+        "profile" => Dict("type" => "unknown", "shape" => ["y", "x"]),
+    )
+    eqs = Any[
+        Dict("lhs" => "profile", "rhs" => rhs),
+        Dict(
+            "lhs" => cell(jD(jidx("u", "i", "j"))),
+            "rhs" => cell(jop("*", jop("-", jidx("profile", "j", "i")), jidx("u", "i", "j")))
+        ),
+    ]
+    sets = Dict("x" => Dict("kind" => "interval", "size" => 3), "y" => Dict("kind" => "interval", "size" => 4))
+    return jdoc(vars, eqs; index_sets = sets)
+end
+
+@testset "a permuted alias of a live array follows a refresh ($compiler)" for compiler in (:interpreter, :native)
+    flat = flatten(load_document(_prt_alias_doc("K")))
+    live = esm_problem(flat, (0.0, 1.0); compiler, program_build = true, runtime_array_parameters = true)
+    prog = rhs_program(live)
+    p = parameter_vector(prog)
+    K2 = [100.0 * i + j for i in 1:3, j in 1:4]
+    first_K = [10.0 * i + j for i in 1:3, j in 1:4]
+    fs = default_forcing_set(prog)
+    at = [live.var_map["M.u[$i,$j]"] for i in 1:3, j in 1:4]
+    u = zeros(length(live.u0))
+    u[at] .= [Float64(i + 3j) for i in 1:3, j in 1:4]
+    for (K, set) in ((first_K, fs), (K2, replace_forcing(fs, 1, K2)))
+        du = fill(NaN, length(u))
+        rhs!(du, prog, rhs_workspace(prog), u, Float64[], p, 0.0, set)
+        @test du[at] == -K .* u[at]
+        compiler === :native || continue
+        # At cells, in lanes: every cell, and one lane past a chunk.
+        cp = cell_program(prog, ["x", "y"]; chunk = 5)
+        L = tile_layout(prog)
+        cells = reduce(hcat, [Int32[i, j] for j in 1:4 for i in 1:3])
+        U = zeros(length(u))
+        rhs!(U, cp, rhs_workspace(cp), u, zeros(L.n_aux), p, 0.0, set, cells)
+        @test sort(U) == sort(vec(-K .* u[at]))
+        @test U == du
+    end
+end
+
+@testset "only a bare name is an alias of a live array" begin
+    # What the build replaces by the live array `K` instead of storing it.
+    function replaced(rhs)
+        doc = _prt_ap_doc(4; array_aliases = true)
+        eqs = doc["models"]["M"]["equations"]
+        eqs[findfirst(eq -> eq["lhs"] == "profile", eqs)] = Dict("lhs" => "profile", "rhs" => rhs)
+        model = load_document(doc).models["M"]
+        _, names = EarthSciAST._fold_elementwise_array_observeds(model.equations, model; live_array_names = ["K"])
+        return names
+    end
+    @test replaced("K") == Set(["geometry", "profile"])
+    for rhs in (
+            jop("-", "K"), jop("*", 1, "K"), jop("+", "K"), jidx("K", 2),
+            jfaq(jidx("K", "i"), ["i"], Dict("i" => Dict("from" => "x"))),
+        )
+        @test replaced(rhs) == Set(["geometry"])
+    end
+end
+
 @testset "initial conditions read runtime array aliases" begin
     n = 4
     doc = _prt_ap_doc(n; array_aliases = true)
@@ -1097,4 +1165,90 @@ end
     rhs!(du, prog, rhs_workspace(prog), u, Float64[], pv, 0.0, s3)
     @test du[1] == 3.0 * 0.25
     @test du[2:end] == 3.0 .* 0.5 .- 0.25 .* u[2:end]
+end
+
+@testset "a right-hand side is assembled by code compiled once" begin
+    # Two models whose generated code, and so the types that hold it, differ.
+    probs = map((3, 4)) do n
+        doc = _prt_doc(n, n)
+        n == 4 && pop!(doc["models"]["M"]["equations"])      # no `w`
+        n == 4 && delete!(doc["models"]["M"]["variables"], "w")
+        # An array definition, so the right-hand side has an observed part.
+        cells = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
+        doc["models"]["M"]["variables"]["o"] = Dict("type" => "unknown", "shape" => ["x", "y"])
+        if n == 4
+            doc["models"]["M"]["variables"]["b"] = Dict("type" => "parameter", "default" => 1.0)
+        end
+        body = jop(n == 3 ? "*" : "+", n == 3 ? "k" : "b", jidx("u", "i", "j"))
+        push!(
+            doc["models"]["M"]["equations"], Dict(
+                "lhs" => "o", "rhs" => Dict(
+                    "op" => "faq", "args" => Any[], "output_idx" => Any["i", "j"],
+                    "ranges" => cells, "expr" => body
+                )
+            )
+        )
+        doc["models"]["M"]["equations"][2]["rhs"] = jidx("o", 1, 1)
+        esm_problem(
+            doc, (0.0, 1.0); program_build = n == 4,
+            param_arrays = Dict("M.F" => fill(2.0, n, n), "M.G" => [1.0, 2.0, 3.0])
+        )
+    end
+    progs = map(rhs_program, probs)
+    spaces = map(rhs_workspace, progs)
+    @test typeof(progs[1]) !== typeof(progs[2])
+    @test typeof(spaces[1]) !== typeof(spaces[2])
+
+    # Only an array-only operator can be restricted to a tile.
+    op = rhs_program(esm_problem(_prt_lane_doc(4, 4), (0.0, 1.0); param_arrays = Dict("M.F" => ones(4, 4))))
+    dec = Decomposition(axes = ["x" => (period = nothing,), "y" => (period = nothing,)])
+    box = ("x" => 1:2, "y" => 1:2)
+    tile = restrict(op, dec; owned = box, storage = box)
+
+    # The types of the two right-hand sides and of everything they hold.
+    held = Set{Any}()
+    function hold(T)
+        (T isa DataType && T !== Nothing && T !== Tuple{} && !(T in held)) || return nothing
+        push!(held, T)
+        foreach(hold, T.parameters)
+        return nothing
+    end
+    rhs_types = [typeof(f) for f in Iterators.flatten(((p.f! for p in probs), (p.f! for p in progs), (w.f! for w in spaces)))]
+    foreach(hold, rhs_types)
+    # A type without parameters is the same for every model.
+    filter!(T -> parentmodule(T) === EarthSciAST && !isempty(T.parameters), held)
+    @test length(held) > 6
+    @test any(T -> T <: EarthSciAST._RhsObserved, held)
+
+    push!(held, typeof(op), typeof(tile.f!), typeof(progs[2]))
+    @test typeof(probs[1].p) !== typeof(probs[2].p)
+    push!(held, typeof(probs[1].p), typeof(probs[2].p))
+
+    # Also inside a type of another module, such as a tuple of levels.
+    names_held(T) = T in held || (T isa DataType && any(names_held, T.parameters))
+
+    # `_make_rhs` and the constructors take those values without a compiled
+    # instance per type of them.
+    for name in (
+            :_make_rhs, :_Rhs, :_RhsObserved, :_RhsStage, :_KernelSection, :_CGBuilt,
+            :RhsProgram, :RhsWorkspace, :TileProgram, :_publish_program_slots!, :EsmProblem, :_new_typed,
+        )
+        f = getfield(EarthSciAST, name)
+        ms = name === :_new_typed ? methods(f, Tuple{Type{EsmProblem}, Vararg{Any}}) : methods(f)
+        @testset "$name" begin
+            @test !isempty(ms)
+            for m in ms
+                instances = [
+                    Base.unwrap_unionall(mi.specTypes).parameters[2:end]
+                        for mi in Base.specializations(m)
+                ]
+                @test !isempty(instances)
+                @test !any(args -> any(names_held, args), instances)
+                # Generated functions and their tables may belong to other modules.
+                if name in (:_KernelSection, :_CGBuilt)
+                    @test all(args -> args[1] === args[2] === Any, instances)
+                end
+            end
+        end
+    end
 end

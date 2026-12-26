@@ -52,17 +52,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Consistent versions across jobs. Each is an alias that follows its
-  # language's releases, so nothing here needs editing at a new release: the
-  # newest Node LTS, the newest Python 3, and Julia's long-term-support release.
-  NODE_VERSION: 'lts/*'
+  # The newest Python 3, for the jobs that run only the repository's scripts.
   PYTHON_VERSION: '3.x'
-  JULIA_VERSION: 'lts'
-  RUST_VERSION: 'stable'
-  # Resource limits for conformance testing
-  CONFORMANCE_MEMORY_LIMIT: '4g'
-  CONFORMANCE_CPU_LIMIT: '2.0'
-  CONFORMANCE_TIMEOUT: '300s'
   # Every Julia process here reads the CI preferences in .github/julia-ci: the
   # leading colon keeps the default load path in front of that directory.
   JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
@@ -115,7 +106,7 @@ jobs:
   # The shared lint and format gates run in lint.yml, through the workflow in
   # EarthSciML/.github, which pins the tool versions. What stays here are the
   # repository-specific consistency checks that used to ride along in that
-  # lint job; both are plain Python or shell.
+  # lint job, and the tests of the scripts CI itself runs.
   repo-checks:
     needs: approve
     name: Repository consistency checks
@@ -157,6 +148,25 @@ jobs:
           python3 -m pip install --quiet mpmath
           python3 scripts/gen-geometry-template-pairs.py --check
 
+      # Every scripts/test_*.py: the workflows' own shape, the cache keys they
+      # compute, and the modes of the conformance harness, on stand-in outputs.
+      # They run no binding, but need git, jq and Cargo, which the runner has.
+      # All of them run, so one failure does not hide another.
+      - name: Test the CI scripts and workflows
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet pyyaml
+          failed=()
+          for test in scripts/test_*.py; do
+            echo "::group::$test"
+            python3 "$test" || failed+=("$test")
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::Failed: ${failed[*]}"
+            exit 1
+          fi
+
   # Run each language's individual tests first.
   # Matrices absorbed from the per-language CI workflows (gt-9ju):
   #   python-package.yml, rust-ci.yml, julia-ci.yml, go-ci.yml, npm-publish.yml
@@ -182,7 +192,7 @@ jobs:
       JULIA_CPU_TARGET: generic
       # The optimization level of the test process, 0 to 3. Nearly all of this
       # suite's time is just-in-time compilation, which a low level shortens.
-      # The conformance job runs the inline-test fixtures at Julia's default, 2.
+      # `julia-checks` runs the shared fixtures at Julia's default, 2.
       JULIA_TEST_OPT_LEVEL: '0'
     steps:
       - uses: actions/checkout@v7
@@ -265,6 +275,10 @@ jobs:
           # contract group and the fixture-driven files; the other leg, and
           # both legs on every other event, run the whole suite.
           ESM_TEST_SCOPE: ${{ matrix.julia-version == 'lts' && github.event_name == 'pull_request' && 'fixtures' || 'all' }}
+          # How many processes test/runtests.jl spreads the files over. The
+          # runner has four cores: these, and the child process that repeats
+          # the threaded checks beside them.
+          ESM_TEST_WORKERS: '3'
           # Where test/runtests.jl writes its per-file timing table.
           ESM_TEST_TIMES: ${{ runner.temp }}/julia-test-times.tsv
         run: |
@@ -375,7 +389,9 @@ jobs:
   # run beside the suite, and neither wait on it nor get cancelled with it.
   #
   # This is also the one job that builds the package as a user does, with its
-  # precompile workload on, so it runs the check that needs the workload.
+  # precompile workload on, so it runs the check that needs the workload, and
+  # the shared fixtures: each of their stages is a fresh Julia process, which
+  # would otherwise compile the build pipeline the workload provides.
   julia-checks:
     runs-on: ubuntu-latest
     needs: changes
@@ -405,6 +421,7 @@ jobs:
       - *julia-precompile-mtimes
 
       - name: Install Julia dependencies
+        id: julia-install
         run: |
           julia --project=pkg/EarthSciAST.jl -e '
             using Pkg
@@ -470,6 +487,34 @@ jobs:
           python3 tests/conformance/scaling/check.py scaling-julia-serial.json \
             --hosted --require pr
 
+      # The binding's share of the cross-language conformance run
+      # (CONFORMANCE_SPEC.md §4.5): every shared fixture, graded here against
+      # its golden or pin. `standard-conformance-testing` compares what the
+      # bindings' jobs upload. The runner has four cores, and the stages are
+      # separate processes.
+      - name: Run the shared fixtures (Julia)
+        if: ${{ !cancelled() && steps.julia-install.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          # The Julia stages share one environment, solver included.
+          ESM_JULIA_CONFORMANCE_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/scripts/compiler_agreement_env
+        run: ./scripts/test-conformance.sh --binding-only julia --skip-binding-suites --jobs 4
+
+      # `always()`: the stage logs matter most when a stage failed or ran out of
+      # time. The comparison job makes the three excluded files itself.
+      - name: Upload the shared-fixture outputs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: binding-conformance-julia
+          path: &binding-conformance-paths |
+            conformance-results/
+            !conformance-results/comparison/**
+            !conformance-results/property_corpus_report.json
+            !conformance-results/corpus_manifest.json
+          if-no-files-found: warn
+          retention-days: 30
+
   typescript-tests:
     runs-on: ubuntu-latest
     needs: changes
@@ -503,10 +548,26 @@ jobs:
         run: npm run typecheck
 
       - name: Build TypeScript package
+        id: ts-build
         run: npm run build
 
       - name: Run TypeScript tests
         run: npm run test:ci
+
+      # As in `julia-checks`. One leg: the outputs do not depend on the version.
+      - name: Run the shared fixtures (TypeScript)
+        if: ${{ !cancelled() && matrix.node-version == 'lts/*' && steps.ts-build.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/test-conformance.sh --binding-only typescript --skip-binding-suites
+
+      - name: Upload the shared-fixture outputs
+        if: ${{ always() && matrix.node-version == 'lts/*' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: binding-conformance-typescript
+          path: *binding-conformance-paths
+          if-no-files-found: warn
+          retention-days: 30
 
   python-tests:
     runs-on: ubuntu-latest
@@ -546,6 +607,7 @@ jobs:
             ${{ runner.os }}-pip-${{ steps.setup-python.outputs.python-version }}-
 
       - name: Install Python dependencies
+        id: install-python
         if: needs.changes.outputs.python_lock != 'true'
         run: |
           python -m pip install --upgrade pip
@@ -587,6 +649,21 @@ jobs:
       - name: Run locked Ruff format check
         if: ${{ !cancelled() && steps.sync-python.outcome == 'success' && matrix.python-version == '3.x' }}
         run: ruff format --check --diff src tests ../../scripts
+
+      # As in `julia-checks`, on one leg.
+      - name: Run the shared fixtures (Python)
+        if: ${{ !cancelled() && matrix.python-version == '3.x' && (steps.install-python.outcome == 'success' || steps.sync-python.outcome == 'success') }}
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/test-conformance.sh --binding-only python --skip-binding-suites
+
+      - name: Upload the shared-fixture outputs
+        if: ${{ always() && matrix.python-version == '3.x' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: binding-conformance-python
+          path: *binding-conformance-paths
+          if-no-files-found: warn
+          retention-days: 30
 
   # The Python package's `jax` compiler, which needs the optional `jax` extra:
   # its tests, and its conformance legs (CONFORMANCE_SPEC.md §5.38, §5.44 and
@@ -663,7 +740,7 @@ jobs:
       matrix:
         rust: ['stable', 'beta', '1.89.0']  # 1.89.0 = MSRV
         # The checks that need one leg only, spread so that no leg runs long.
-        # The stable leg has the browser WASM checks.
+        # The stable leg has the browser WASM checks and the shared fixtures.
         include:
           - rust: 'beta'
             docs: true      # narrative crate tests, benchmark target, rustdoc
@@ -682,7 +759,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The tests, bench check and docs share one feature resolution. The
-      # standard conformance job builds and runs the adapter binaries.
+      # conformance adapters are a separate build, which Formal repeats.
       FEATURES: >-
         earthsci-ast/wasm,earthsci-ast/benchmarks
       FEATURES_NEWER: earthsci-ast/esio,earthsci-ast-cli/esio,earthsci-ast-cli/integrator
@@ -697,6 +774,69 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
 
+      # The CLI and the conformance adapters, in one workspace feature
+      # resolution, with the command, compiler cache and Cargo downloads of
+      # formal.yml's adapter build. Formal only restores those two caches; this
+      # leg fills them. It builds FIRST, into an empty target directory: a
+      # crate an earlier build had left there would be reused without passing
+      # through the compiler cache, and the saved cache would lack it.
+      - name: Restore Rust adapter compiler cache
+        if: matrix.rust == 'stable'
+        id: adapter-compiler-cache
+        uses: ./.github/actions/rust-compiler-cache
+        with:
+          scope: adapters
+          dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+          profile: dev-opt0
+
+      - name: Restore Rust adapter dependencies
+        if: matrix.rust == 'stable'
+        id: adapter-cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &rust-adapter-cache |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-adapters-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+
+      # The harness runs these binaries directly. The rest of the build is
+      # deleted: it takes disk the suite needs, and crates the suite reused
+      # from it would be missing from the suite's own compiler cache.
+      - name: Build Rust conformance binaries
+        if: matrix.rust == 'stable'
+        id: rust-build
+        run: |
+          bins=(esm)
+          for adapter in cadence property-corpus determinism pde-sim compiled-rhs \
+              compiler-agreement inline-tests; do
+            bins+=("earthsci-$adapter-adapter-rust")
+          done
+          cargo build --locked --workspace \
+            --config 'profile.dev.package.earthsci-ast.opt-level=0' \
+            --features earthsci-ast/conformance-adapters \
+            "${bins[@]/#/--bin=}"
+          mkdir -p target/conformance-bin
+          mv "${bins[@]/#/target/debug/}" target/conformance-bin/
+          rm -rf target/debug
+          sccache --show-stats
+
+      - name: Save Rust adapter dependencies
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.adapter-cargo-cache.outcome == 'success' && steps.adapter-cargo-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *rust-adapter-cache
+          key: ${{ steps.adapter-cargo-cache.outputs.cache-primary-key }}
+
+      - name: Save Rust adapter compiler cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.adapter-compiler-cache.outcome == 'success' && steps.adapter-compiler-cache.outputs.hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/earthsci-sccache
+          key: ${{ steps.adapter-compiler-cache.outputs.key }}
+
+      # The suite's own compiler cache replaces the adapters' from here on.
       - name: Restore Rust compiler cache
         if: matrix.rust == 'stable'
         id: compiler-cache
@@ -855,6 +995,23 @@ jobs:
         with:
           path: ${{ runner.temp }}/earthsci-sccache
           key: ${{ steps.compiler-cache.outputs.key }}
+
+      # As in `julia-checks`. Only the stable leg builds the adapters.
+      - name: Run the shared fixtures (Rust)
+        if: ${{ !cancelled() && steps.rust-build.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          ESM_RUST_CONFORMANCE_BIN_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target/conformance-bin
+        run: ./scripts/test-conformance.sh --binding-only rust --skip-binding-suites
+
+      - name: Upload the shared-fixture outputs
+        if: ${{ always() && matrix.rust == 'stable' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: binding-conformance-rust
+          path: *binding-conformance-paths
+          if-no-files-found: warn
+          retention-days: 30
 
       # The narrative crate (pkg/earthsci-narrative) prints its equations with
       # this library's document printers and runs its documents' tests with
@@ -1030,6 +1187,7 @@ jobs:
             ${{ runner.os }}-go-${{ matrix.go-version }}-
 
       - name: Download Go dependencies
+        id: go-modules
         run: go mod download
 
       - name: Verify Go dependencies
@@ -1046,289 +1204,71 @@ jobs:
       - name: Build Go binary
         run: go build -v ./...
 
-  # Cross-language conformance testing — runs concurrently with the per-language suites.
+      # As in `julia-checks`, on one leg.
+      - name: Run the shared fixtures (Go)
+        if: ${{ !cancelled() && matrix.go-version == 'stable' && steps.go-modules.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/test-conformance.sh --binding-only go --skip-binding-suites
+
+      - name: Upload the shared-fixture outputs
+        if: ${{ always() && matrix.go-version == 'stable' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: binding-conformance-go
+          path: *binding-conformance-paths
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The cross-language half of the conformance run. Each binding's own job runs
+  # every shared fixture and grades it; this job compares what they wrote, and
+  # runs the harness self-tests, so it needs Python and no other toolchain.
   #
-  # Deliberately NOT gated on lint (now its own workflow, lint.yml), and no
-  # longer gated on anything else either. Whether a file is prettier-clean has
-  # no bearing on whether the five bindings agree on a document. Gating this
-  # suite on style would put it back behind exactly the kind of nit that kept
-  # the whole workflow red for 40 runs.
+  # `always()`, because a pull request skips the jobs of the bindings it does
+  # not touch, and a skipped job would skip this one. `changes` must have
+  # succeeded: without it nothing was selected, and on a pull request nobody
+  # has approved the run.
   #
-  # `--skip-binding-suites` below is still load-bearing and still means what it
-  # always did (#224). The harness used to re-run all five suites itself before
-  # generating any conformance output, duplicating exactly the work the
-  # per-language jobs do — and at ONE pinned version apiece, where those
-  # matrices cover several versions of each language. Less coverage, for the
-  # whole cost. That duplication is why this job had NEVER completed: across
-  # 174 workflow runs it executed 28 times and all 28 died at the 45-minute
-  # wall, the most recent still inside the first suite (`Pkg.test()`) 38.6
-  # minutes in, with no conformance output produced. What still runs here is
-  # everything only this job can do — the per-binding conformance PRODUCERS,
-  # the cross-language comparison, and the determinism / geometry / cadence /
-  # PDE gates.
-  #
-  # This job used to carry `needs: [julia-tests, typescript-tests,
-  # python-tests, rust-tests, go-tests]`, which made the list a SUITE GATE: the
-  # harness did not start until every binding's suite was green, and a red
-  # suite left conformance `skipped` with no verdict at all. That gate cost a
-  # flat ~22 minutes of wall clock on EVERY run, because it could not start
-  # until the slowest julia leg finished, and julia was the long pole in every
-  # run measured. The gate is gone; this job now runs concurrently with the
-  # suites and finishes long before them.
-  #
-  # WHAT THAT CHANGES: a conformance verdict can now appear alongside a RED
-  # binding suite. That verdict is real — the producers and comparators ran —
-  # but it was computed against a binding whose own suite did not pass, so it
-  # is not evidence that the binding is correct. Read the two signals
-  # separately. Nothing here weakens the workflow's overall verdict: every
-  # per-language job still fails the workflow on its own, exactly as before.
+  # It fails if any of the bindings' jobs failed or was cancelled, whatever the
+  # comparison says. The comparison covers the validation, substitution and
+  # property corpora; the numerical tiers are graded only in those jobs.
+  # Lint is not among its needs: whether a file is well formatted has no
+  # bearing on whether the bindings agree.
   standard-conformance-testing:
-    needs: approve
+    needs: [changes, julia-checks, julia-tests, typescript-tests, python-tests, rust-tests, go-tests]
+    if: ${{ always() && needs.changes.result == 'success' }}
     runs-on: ubuntu-latest
-    # Julia batches the inline-test tiers in one process per compiler, but the
-    # conformance producers still need headroom for cold builds.
-    timeout-minutes: 90
-    env:
-      JULIA_CPU_TARGET: generic
-      # Julia's default load path, spelled out: without .github/julia-ci the
-      # package's precompile workload is on. This job starts a fresh Julia
-      # process per producer stage, and each one would otherwise compile the
-      # build pipeline the workload provides.
-      JULIA_LOAD_PATH: '@:@v#.#:@stdlib'
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # The standard Julia producers share one solver and binding resolution.
-      ESM_JULIA_CONFORMANCE_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/scripts/compiler_agreement_env
+    timeout-minutes: 15
+    outputs:
+      failed: ${{ steps.bindings.outputs.failed }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Setup Julia
-        id: setup-julia
-        uses: julia-actions/setup-julia@v3
-        with:
-          version: ${{ env.JULIA_VERSION }}
-
-      - name: Setup Node.js
-        id: setup-node
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: pkg/earthsci-ast-ts/package-lock.json
 
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: pkg/earthsci-ast-py/pyproject.toml
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-
-      - name: Restore Rust compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/rust-compiler-cache
-        with:
-          scope: adapters
-          dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
-          profile: dev-opt0
-
-      # Formal restores the same Cargo downloads. This job builds the full
-      # adapter set, so it populates the shared cache.
-      - name: Restore Rust adapter dependencies
-        id: cargo-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: &rust-adapter-cache |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-          key: ${{ runner.os }}-cargo-adapters-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
-
-      - name: Julia depot cache key
-        id: julia-cache-key
+      - name: Read which bindings ran
+        id: bindings
         env:
-          JULIA_VERSION_RESOLVED: ${{ steps.setup-julia.outputs.julia-version }}
-          DEPS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml') }}
-        run: |
-          prefix="$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED"
-          week=$(date -u +%G-W%V)
-          echo "prefix=ast-standard-julia-v2-$prefix" >> "$GITHUB_OUTPUT"
-          echo "previous=ast-standard-julia-v1-$prefix" >> "$GITHUB_OUTPUT"
-          echo "key=ast-standard-julia-v2-$prefix-$DEPS-$week" >> "$GITHUB_OUTPUT"
-          echo "manifest-prefix=ast-standard-julia-manifest-v1-$prefix-$DEPS-" >> "$GITHUB_OUTPUT"
-          echo "manifest-key=ast-standard-julia-manifest-v1-$prefix-$DEPS-$week" >> "$GITHUB_OUTPUT"
-      - name: Restore Julia depot
-        id: julia-cache
-        uses: actions/cache/restore@v6
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci-conformance-bindings.py >> "$GITHUB_OUTPUT"
+
+      - name: Download the bindings' outputs
+        uses: actions/download-artifact@v8
         with:
-          path: &standard-julia-cache |
-            ~/.julia/artifacts
-            ~/.julia/packages
-            ~/.julia/registries
-            ~/.julia/compiled
-            ~/.julia/scratchspaces
-          key: ${{ steps.julia-cache-key.outputs.key }}
-          restore-keys: |
-            ${{ steps.julia-cache-key.outputs.prefix }}-
-            ${{ steps.julia-cache-key.outputs.previous }}-
+          pattern: binding-conformance-*
+          path: conformance-results
+          merge-multiple: true
 
-      # Keep the depot's cache paths and version intact. A resolved manifest
-      # can fall back only to an entry for the same two projects.
-      - name: Restore Julia conformance manifest
-        id: julia-manifest
-        uses: actions/cache/restore@v6
-        with:
-          path: &standard-julia-manifest pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Manifest.toml
-          key: ${{ steps.julia-cache-key.outputs.manifest-key }}
-          restore-keys: ${{ steps.julia-cache-key.outputs.manifest-prefix }}
-
-      # The weekly depot still contains the image from its first main run.
-      # Overlay only the local package and its extensions when the dependency
-      # images and resolution are available. Julia validates them on load.
-      - name: Restore Julia conformance package images
-        id: julia-images
-        if: steps.julia-cache.outputs.cache-hit == 'true' && steps.julia-manifest.outputs.cache-hit == 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: &standard-julia-images ~/.julia/compiled/v*/EarthSciAST*
-          key: ast-images-v1-${{ steps.julia-cache-key.outputs.key }}-${{ hashFiles('pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Manifest.toml', 'pkg/EarthSciAST.jl/src/**', 'pkg/EarthSciAST.jl/ext/**', 'pkg/EarthSciAST.jl/data/**') }}
-
-      - *julia-precompile-mtimes
-
-      # Install dependencies for all languages
-      - name: Install Julia dependencies
-        id: julia-install
-        working-directory: pkg/EarthSciAST.jl
+      # A binding that ran must have uploaded its outputs. One that was skipped
+      # is reported as not run.
+      - name: Compare the bindings
+        if: ${{ !cancelled() && steps.bindings.outputs.ran != '' }}
         env:
-          REFRESH_MANIFEST: ${{ github.ref == 'refs/heads/main' && steps.julia-manifest.outputs.cache-hit != 'true' }}
-        run: |
-          # PRs reuse the resolution only when both projects match. Refresh
-          # it on the first main run of the week so dependencies keep moving.
-          if [ "$REFRESH_MANIFEST" = true ]; then
-            rm -f "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml"
-          fi
-          # activate_adapter_env can replace the manifest used in the image key.
-          if [ -f "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml" ]; then
-            sha256sum "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml" > "$RUNNER_TEMP/julia-manifest.sha256"
-          fi
-          touch "$RUNNER_TEMP/julia-install-start"
-          julia -e '
-            include("scripts/adapter_support.jl")
-            ENV["REFRESH_MANIFEST"] == "true" && Pkg.Registry.update()
-            activate_adapter_env(ENV["ESM_JULIA_CONFORMANCE_ENV"])'
+          RAN: ${{ steps.bindings.outputs.ran }}
+        run: ./scripts/test-conformance.sh --compare-only "$RAN"
 
-      # Bank the completed setup even when a newer push cancels the long
-      # conformance run. The depot key belongs to the project set up above.
-      - name: Save Julia depot
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-install.outcome == 'success' && steps.julia-cache.outcome == 'success' && steps.julia-cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: *standard-julia-cache
-          key: ${{ steps.julia-cache-key.outputs.key }}
-
-      - name: Save Julia conformance manifest
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-install.outcome == 'success' && steps.julia-manifest.outcome == 'success' && steps.julia-manifest.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: *standard-julia-manifest
-          key: ${{ steps.julia-cache-key.outputs.manifest-key }}
-
-      # Avoid duplicating images already in the weekly depot. A cache hit
-      # can touch the .ji metadata, so check the native library instead.
-      - name: Check for rebuilt Julia conformance images
-        id: rebuilt-images
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-images.outcome == 'success' && steps.julia-images.outputs.cache-hit != 'true'
-        run: |
-          if sha256sum --check --status "$RUNNER_TEMP/julia-manifest.sha256" &&
-             [[ -n "$(find ~/.julia/compiled/v*/EarthSciAST* -name '*.so' -newer "$RUNNER_TEMP/julia-install-start" -print -quit)" ]]; then
-            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save Julia conformance package images
-        if: steps.rebuilt-images.outputs.rebuilt == 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: *standard-julia-images
-          key: ${{ steps.julia-images.outputs.cache-primary-key }}
-
-      - name: Install TypeScript dependencies and build
-        working-directory: pkg/earthsci-ast-ts
-        run: |
-          npm ci
-          npm run build
-
-      - name: Install Python dependencies
-        working-directory: pkg/earthsci-ast-py
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e .[dev,test]
-
-      # Build the CLI and adapters in one workspace feature resolution. The
-      # harness executes these binaries directly, so a package-specific
-      # Cargo invocation cannot rebuild their shared dependencies.
-      # Match Formal's workspace resolution and binding optimization level
-      # so both jobs can reuse cached artifacts. Solver dependencies keep
-      # their dev-profile optimization.
-      - name: Build Rust conformance binaries
-        id: rust-build
-        working-directory: pkg/earthsci-ast-rs
-        run: |
-          cargo build --locked --workspace \
-            --config 'profile.dev.package.earthsci-ast.opt-level=0' \
-            --features earthsci-ast/conformance-adapters \
-            --bin esm \
-            --bin earthsci-cadence-adapter-rust \
-            --bin earthsci-property-corpus-adapter-rust \
-            --bin earthsci-determinism-adapter-rust \
-            --bin earthsci-pde-sim-adapter-rust \
-            --bin earthsci-compiled-rhs-adapter-rust \
-            --bin earthsci-compiler-agreement-adapter-rust \
-            --bin earthsci-inline-tests-adapter-rust
-
-      - name: Save Rust adapter dependencies
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: *rust-adapter-cache
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-
-      - name: Save Rust compiler cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/earthsci-sccache
-          key: ${{ steps.compiler-cache.outputs.key }}
-
-      # Make scripts executable
-      - name: Make conformance scripts executable
-        run: |
-          chmod +x scripts/test-conformance.sh
-          chmod +x scripts/run-julia-conformance.jl
-          chmod +x scripts/run-typescript-conformance.js
-          chmod +x scripts/run-python-conformance.py
-
-      # Run standard cross-language conformance testing.
-      #
-      # The binding matrices run concurrently. This job runs the conformance
-      # producers and checks their results.
-      - name: Run standard conformance tests
-        env:
-          ESM_RUST_CONFORMANCE_BIN_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target/debug
-        run: |
-          ./scripts/test-conformance.sh --skip-binding-suites
-
-      - name: Report Rust compiler cache statistics
-        if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' }}
-        run: sccache --show-stats
-
-      # Upload conformance results (best-effort — partial output is useful for debugging)
       - name: Upload standard conformance results
         uses: actions/upload-artifact@v7
         if: always()
@@ -1337,6 +1277,14 @@ jobs:
           path: |
             conformance-results/
           retention-days: 30
+
+      - name: Require every binding's own job
+        if: ${{ always() && (steps.bindings.outcome != 'success' || steps.bindings.outputs.failed != '' || steps.bindings.outputs.ran == '') }}
+        env:
+          FAILED: ${{ steps.bindings.outputs.failed }}
+        run: |
+          echo "::error title=A binding was not graded::${FAILED:-No binding ran}. The numerical fixtures are graded only in the bindings' own jobs, so this run is not a pass."
+          exit 1
 
   conformance-results:
     runs-on: ubuntu-latest
@@ -1362,18 +1310,15 @@ jobs:
       # Report NOT RUN and stop. No artifact exists to download, no verdict
       # exists to comment, and inventing either is the bug this guards against.
       #
-      # `skipped` used to be the common case: conformance was gated on the five
-      # binding suites, so a red suite skipped it. That gate is gone, and with
-      # no `needs:` left on the harness nothing can skip it any more — the
-      # branch is kept because a `skipped` result must never be read as a pass,
-      # whatever future edit reintroduces one.
+      # The comparison job is skipped only when `changes` did not succeed. A
+      # `skipped` result must never be read as a pass.
       - name: Report that conformance did not run
         if: ${{ needs.standard-conformance-testing.result == 'skipped' || needs.standard-conformance-testing.result == 'cancelled' }}
         run: |
           if [ "$HARNESS_RESULT" = "skipped" ]; then
             why="the harness job did not run at all"
           else
-            why="the harness was cancelled (its own 45-minute timeout, most likely)"
+            why="the harness was cancelled (its own time limit, most likely)"
           fi
           echo "::notice title=Conformance not run::$why — no conformance verdict was produced for this run."
           {
@@ -1399,13 +1344,14 @@ jobs:
       # a cancelled or never-run harness computed nothing, and a comment about
       # results that do not exist is the bug this guards against.
       #
-      # Since the suite gate was dropped, this comment CAN now appear on a PR
-      # whose python (or julia, or rust, …) job is red: the harness runs
-      # concurrently and reaches a verdict either way. That verdict stands on
-      # its own and is not a statement about the red binding.
+      # A binding whose own job failed makes the status FAIL here even when the
+      # comparison passed, and is named: the comparison does not see the
+      # numerical fixtures, or the binding's own suite.
       - name: Comment PR with enhanced conformance results
         if: ${{ github.event_name == 'pull_request' && (needs.standard-conformance-testing.result == 'success' || needs.standard-conformance-testing.result == 'failure') }}
         uses: actions/github-script@v9
+        env:
+          FAILED_BINDINGS: ${{ needs.standard-conformance-testing.outputs.failed }}
         with:
           script: |
             const fs = require('fs');
@@ -1418,7 +1364,11 @@ jobs:
               if (fs.existsSync(analysisPath)) {
                 const analysis = JSON.parse(fs.readFileSync(analysisPath, 'utf8'));
 
-                const overallStatus = analysis.overall_status || 'UNKNOWN';
+                const failedBindings = process.env.FAILED_BINDINGS || '';
+                const notRun = analysis.not_run || [];
+                const comparisonStatus = analysis.overall_status || 'UNKNOWN';
+                const harnessFailed = process.env.HARNESS_RESULT === 'failure';
+                const overallStatus = failedBindings || harnessFailed ? 'FAIL' : comparisonStatus;
                 const languagesTested = analysis.languages_tested || [];
                 const criticalDivergences = analysis.divergence_summary?.critical_divergences || [];
 
@@ -1430,6 +1380,14 @@ jobs:
                 let comment = `## ${statusEmoji} ${analysisType} Cross-Language Conformance Test Results\n\n`;
                 comment += `**Overall Status:** ${overallStatus}\n`;
                 comment += `**Languages Tested:** ${languagesTested.join(', ')}\n`;
+                if (notRun.length > 0) {
+                  comment += `**Not run (this pull request does not touch them):** ${notRun.join(', ')}\n`;
+                }
+                if (failedBindings) {
+                  comment += `**Bindings whose own job did not pass:** ${failedBindings}. The analysis reported ${comparisonStatus}.\n`;
+                } else if (harnessFailed && comparisonStatus !== 'FAIL') {
+                  comment += `The conformance harness failed even though the analysis reported ${comparisonStatus}. See the standard-conformance-testing job logs.\n`;
+                }
                 comment += `**Failing checks:** ${criticalDivergences.length}\n\n`;
 
                 // Performance summary if available
@@ -1522,6 +1480,8 @@ jobs:
       # is already red elsewhere in the run.
       - name: Check final conformance status
         if: ${{ needs.standard-conformance-testing.result == 'success' || needs.standard-conformance-testing.result == 'failure' }}
+        env:
+          FAILED_BINDINGS: ${{ needs.standard-conformance-testing.outputs.failed }}
         run: |
           ANALYSIS_FILE=""
           if [ -f "standard-results/comparison/analysis.json" ]; then
@@ -1535,6 +1495,11 @@ jobs:
 
             echo "Overall conformance status: $OVERALL_STATUS"
             echo "Consistency score: $(python3 -c "print(f'{float('$CONSISTENCY_SCORE') * 100:.1f}%')")"
+
+            if [ "$HARNESS_RESULT" = "failure" ] && [[ "$OVERALL_STATUS" =~ ^(PASS|WARN)$ ]]; then
+              echo "::error::The comparison itself did not fail, but standard-conformance-testing failed. Bindings whose own job did not pass: ${FAILED_BINDINGS:-none}. See that job."
+              exit 1
+            fi
 
             case "$OVERALL_STATUS" in
               "PASS")

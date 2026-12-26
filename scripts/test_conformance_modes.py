@@ -345,6 +345,8 @@ class Modes(unittest.TestCase):
             ["--compare-only", "julia,fortran"],
             ["--binding-only", "go", "--compare-only", "go"],
             ["--compare-only", "go", "--compiler-agreement-only", "xla"],
+            ["--jax-only", "--write-lowering", "rust"],
+            ["--binding-only", "python", "--jax-only"],
             ["--jobs", "0"],
             ["--jobs"],
         ):

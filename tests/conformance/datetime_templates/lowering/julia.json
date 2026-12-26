@@ -1,0 +1,542 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "day_of_year_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_day_of_year_template.t_century_1900",
+              "datetime_day_of_year_template.t_epoch",
+              "datetime_day_of_year_template.t_frac_epoch_below_ulp",
+              "datetime_day_of_year_template.t_frac_example_86399_9999999",
+              "datetime_day_of_year_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_day_of_year_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_day_of_year_template.t_frac_year_0000_below_half",
+              "datetime_day_of_year_template.t_frac_year_10000_above_ulp",
+              "datetime_day_of_year_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_day_of_year_template.t_frac_year_minus_4713_at",
+              "datetime_day_of_year_template.t_leap_2000_feb29",
+              "datetime_day_of_year_template.t_leap_2024_dec31",
+              "datetime_day_of_year_template.t_leap_2400_mar01",
+              "datetime_day_of_year_template.t_not_leap_2100_feb28",
+              "datetime_day_of_year_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_day_of_year_template.s: scalar_codegen",
+            "observed datetime_day_of_year_template.r_century_1900: output_compiled",
+            "observed datetime_day_of_year_template.r_epoch: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_day_of_year_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_day_of_year_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_day_of_year_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_day_of_year_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_day_of_year_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_day_of_year_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_day_of_year_template_t0"
+        ]
+      }
+    ],
+    "day_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_day_template.t_century_1900",
+              "datetime_day_template.t_epoch",
+              "datetime_day_template.t_frac_epoch_below_ulp",
+              "datetime_day_template.t_frac_example_86399_9999999",
+              "datetime_day_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_day_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_day_template.t_frac_year_0000_below_half",
+              "datetime_day_template.t_frac_year_10000_above_ulp",
+              "datetime_day_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_day_template.t_frac_year_minus_4713_at",
+              "datetime_day_template.t_leap_2000_feb29",
+              "datetime_day_template.t_leap_2024_dec31",
+              "datetime_day_template.t_leap_2400_mar01",
+              "datetime_day_template.t_not_leap_2100_feb28",
+              "datetime_day_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_day_template.s: scalar_codegen",
+            "observed datetime_day_template.r_century_1900: output_compiled",
+            "observed datetime_day_template.r_epoch: output_compiled",
+            "observed datetime_day_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_day_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_day_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_day_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_day_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_day_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_day_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_day_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_day_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_day_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_day_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_day_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_day_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_day_template_t0"
+        ]
+      }
+    ],
+    "exact_calendar": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "ExactCalendar.first_day",
+              "ExactCalendar.first_era"
+            ]
+          },
+          "passes": {
+            "interning": 8
+          },
+          "rules": [
+            "equation ExactCalendar.s: scalar_codegen",
+            "observed ExactCalendar.day_misses: output_compiled",
+            "observed ExactCalendar.hour_misses: output_compiled",
+            "observed ExactCalendar.midnights: output_compiled",
+            "observed ExactCalendar.minute_misses: output_compiled",
+            "observed ExactCalendar.month_misses: output_compiled",
+            "observed ExactCalendar.second_misses: output_compiled",
+            "observed ExactCalendar.year_misses: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 9,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "recent_days_and_eras",
+          "before_the_epoch"
+        ]
+      }
+    ],
+    "hour_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_hour_template.t_century_1900",
+              "datetime_hour_template.t_epoch",
+              "datetime_hour_template.t_frac_epoch_below_ulp",
+              "datetime_hour_template.t_frac_example_86399_9999999",
+              "datetime_hour_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_hour_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_hour_template.t_frac_year_0000_below_half",
+              "datetime_hour_template.t_frac_year_10000_above_ulp",
+              "datetime_hour_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_hour_template.t_frac_year_minus_4713_at",
+              "datetime_hour_template.t_leap_2000_feb29",
+              "datetime_hour_template.t_leap_2024_dec31",
+              "datetime_hour_template.t_leap_2400_mar01",
+              "datetime_hour_template.t_not_leap_2100_feb28",
+              "datetime_hour_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_hour_template.s: scalar_codegen",
+            "observed datetime_hour_template.r_century_1900: output_compiled",
+            "observed datetime_hour_template.r_epoch: output_compiled",
+            "observed datetime_hour_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_hour_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_hour_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_hour_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_hour_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_hour_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_hour_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_hour_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_hour_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_hour_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_hour_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_hour_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_hour_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_hour_template_t0"
+        ]
+      }
+    ],
+    "is_leap_year_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_is_leap_year_template.t_century_1900",
+              "datetime_is_leap_year_template.t_epoch",
+              "datetime_is_leap_year_template.t_frac_epoch_below_ulp",
+              "datetime_is_leap_year_template.t_frac_example_86399_9999999",
+              "datetime_is_leap_year_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_is_leap_year_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_is_leap_year_template.t_frac_year_0000_below_half",
+              "datetime_is_leap_year_template.t_frac_year_10000_above_ulp",
+              "datetime_is_leap_year_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_is_leap_year_template.t_frac_year_minus_4713_at",
+              "datetime_is_leap_year_template.t_leap_2000_feb29",
+              "datetime_is_leap_year_template.t_leap_2024_dec31",
+              "datetime_is_leap_year_template.t_leap_2400_mar01",
+              "datetime_is_leap_year_template.t_not_leap_2100_feb28",
+              "datetime_is_leap_year_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_is_leap_year_template.s: scalar_codegen",
+            "observed datetime_is_leap_year_template.r_century_1900: output_compiled",
+            "observed datetime_is_leap_year_template.r_epoch: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_is_leap_year_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_is_leap_year_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_is_leap_year_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_is_leap_year_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_is_leap_year_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_is_leap_year_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_is_leap_year_template_t0"
+        ]
+      }
+    ],
+    "julian_day_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_julian_day_template.t_century_1900",
+              "datetime_julian_day_template.t_epoch",
+              "datetime_julian_day_template.t_frac_epoch_below_ulp",
+              "datetime_julian_day_template.t_frac_example_86399_9999999",
+              "datetime_julian_day_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_julian_day_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_julian_day_template.t_frac_year_0000_below_half",
+              "datetime_julian_day_template.t_frac_year_10000_above_ulp",
+              "datetime_julian_day_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_julian_day_template.t_frac_year_minus_4713_at",
+              "datetime_julian_day_template.t_jd_minus_100000_06_15T18_00",
+              "datetime_julian_day_template.t_jd_zero",
+              "datetime_julian_day_template.t_leap_2000_feb29",
+              "datetime_julian_day_template.t_leap_2024_dec31",
+              "datetime_julian_day_template.t_leap_2400_mar01",
+              "datetime_julian_day_template.t_not_leap_2100_feb28",
+              "datetime_julian_day_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_julian_day_template.s: scalar_codegen",
+            "observed datetime_julian_day_template.r_century_1900: output_compiled",
+            "observed datetime_julian_day_template.r_epoch: output_compiled",
+            "observed datetime_julian_day_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_julian_day_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_julian_day_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_julian_day_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_julian_day_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_julian_day_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_julian_day_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_julian_day_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_julian_day_template.r_jd_minus_100000_06_15T18_00: output_compiled",
+            "observed datetime_julian_day_template.r_jd_zero: output_compiled",
+            "observed datetime_julian_day_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_julian_day_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_julian_day_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_julian_day_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_julian_day_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 17,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_julian_day_template_t0"
+        ]
+      }
+    ],
+    "minute_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_minute_template.t_century_1900",
+              "datetime_minute_template.t_epoch",
+              "datetime_minute_template.t_frac_epoch_below_ulp",
+              "datetime_minute_template.t_frac_example_86399_9999999",
+              "datetime_minute_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_minute_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_minute_template.t_frac_year_0000_below_half",
+              "datetime_minute_template.t_frac_year_10000_above_ulp",
+              "datetime_minute_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_minute_template.t_frac_year_minus_4713_at",
+              "datetime_minute_template.t_leap_2000_feb29",
+              "datetime_minute_template.t_leap_2024_dec31",
+              "datetime_minute_template.t_leap_2400_mar01",
+              "datetime_minute_template.t_not_leap_2100_feb28",
+              "datetime_minute_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_minute_template.s: scalar_codegen",
+            "observed datetime_minute_template.r_century_1900: output_compiled",
+            "observed datetime_minute_template.r_epoch: output_compiled",
+            "observed datetime_minute_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_minute_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_minute_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_minute_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_minute_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_minute_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_minute_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_minute_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_minute_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_minute_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_minute_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_minute_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_minute_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_minute_template_t0"
+        ]
+      }
+    ],
+    "month_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_month_template.t_century_1900",
+              "datetime_month_template.t_epoch",
+              "datetime_month_template.t_frac_epoch_below_ulp",
+              "datetime_month_template.t_frac_example_86399_9999999",
+              "datetime_month_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_month_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_month_template.t_frac_year_0000_below_half",
+              "datetime_month_template.t_frac_year_10000_above_ulp",
+              "datetime_month_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_month_template.t_frac_year_minus_4713_at",
+              "datetime_month_template.t_leap_2000_feb29",
+              "datetime_month_template.t_leap_2024_dec31",
+              "datetime_month_template.t_leap_2400_mar01",
+              "datetime_month_template.t_not_leap_2100_feb28",
+              "datetime_month_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_month_template.s: scalar_codegen",
+            "observed datetime_month_template.r_century_1900: output_compiled",
+            "observed datetime_month_template.r_epoch: output_compiled",
+            "observed datetime_month_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_month_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_month_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_month_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_month_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_month_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_month_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_month_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_month_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_month_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_month_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_month_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_month_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_month_template_t0"
+        ]
+      }
+    ],
+    "second_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_second_template.t_century_1900",
+              "datetime_second_template.t_epoch",
+              "datetime_second_template.t_frac_epoch_below_ulp",
+              "datetime_second_template.t_frac_example_86399_9999999",
+              "datetime_second_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_second_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_second_template.t_frac_year_0000_below_half",
+              "datetime_second_template.t_frac_year_10000_above_ulp",
+              "datetime_second_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_second_template.t_frac_year_minus_4713_at",
+              "datetime_second_template.t_leap_2000_feb29",
+              "datetime_second_template.t_leap_2024_dec31",
+              "datetime_second_template.t_leap_2400_mar01",
+              "datetime_second_template.t_not_leap_2100_feb28",
+              "datetime_second_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_second_template.s: scalar_codegen",
+            "observed datetime_second_template.r_century_1900: output_compiled",
+            "observed datetime_second_template.r_epoch: output_compiled",
+            "observed datetime_second_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_second_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_second_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_second_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_second_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_second_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_second_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_second_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_second_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_second_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_second_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_second_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_second_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_second_template_t0"
+        ]
+      }
+    ],
+    "year_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "datetime_year_template.t_century_1900",
+              "datetime_year_template.t_epoch",
+              "datetime_year_template.t_frac_epoch_below_ulp",
+              "datetime_year_template.t_frac_example_86399_9999999",
+              "datetime_year_template.t_frac_leap_day_end_2000_03_01_at",
+              "datetime_year_template.t_frac_leap_day_start_2000_02_29_below_ulp",
+              "datetime_year_template.t_frac_year_0000_below_half",
+              "datetime_year_template.t_frac_year_10000_above_ulp",
+              "datetime_year_template.t_frac_year_minus_100000_below_ulp",
+              "datetime_year_template.t_frac_year_minus_4713_at",
+              "datetime_year_template.t_leap_2000_feb29",
+              "datetime_year_template.t_leap_2024_dec31",
+              "datetime_year_template.t_leap_2400_mar01",
+              "datetime_year_template.t_not_leap_2100_feb28",
+              "datetime_year_template.t_pre_epoch_1969"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "equation datetime_year_template.s: scalar_codegen",
+            "observed datetime_year_template.r_century_1900: output_compiled",
+            "observed datetime_year_template.r_epoch: output_compiled",
+            "observed datetime_year_template.r_frac_epoch_below_ulp: output_compiled",
+            "observed datetime_year_template.r_frac_example_86399_9999999: output_compiled",
+            "observed datetime_year_template.r_frac_leap_day_end_2000_03_01_at: output_compiled",
+            "observed datetime_year_template.r_frac_leap_day_start_2000_02_29_below_ulp: output_compiled",
+            "observed datetime_year_template.r_frac_year_0000_below_half: output_compiled",
+            "observed datetime_year_template.r_frac_year_10000_above_ulp: output_compiled",
+            "observed datetime_year_template.r_frac_year_minus_100000_below_ulp: output_compiled",
+            "observed datetime_year_template.r_frac_year_minus_4713_at: output_compiled",
+            "observed datetime_year_template.r_leap_2000_feb29: output_compiled",
+            "observed datetime_year_template.r_leap_2024_dec31: output_compiled",
+            "observed datetime_year_template.r_leap_2400_mar01: output_compiled",
+            "observed datetime_year_template.r_not_leap_2100_feb28: output_compiled",
+            "observed datetime_year_template.r_pre_epoch_1969: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 15,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "datetime_year_template_t0"
+        ]
+      }
+    ]
+  }
+}

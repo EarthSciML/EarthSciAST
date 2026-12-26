@@ -1,0 +1,77 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "autocatalysis": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "reroll": 2
+          },
+          "rules": [
+            "state derivative D(Autocatalysis.A): continuous, taped",
+            "state derivative D(Autocatalysis.B): continuous, taped"
+          ]
+        },
+        "tests": [
+          "k_1",
+          "k_2"
+        ]
+      }
+    ],
+    "decay": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "reroll": 2
+          },
+          "rules": [
+            "state derivative D(Decay.A): continuous, taped",
+            "state derivative D(Decay.B): continuous, taped"
+          ]
+        },
+        "tests": [
+          "k_0.1",
+          "k_0.5"
+        ]
+      }
+    ],
+    "reversible": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "reroll": 2
+          },
+          "rules": [
+            "state derivative D(Reversible.A): continuous, taped",
+            "state derivative D(Reversible.B): continuous, taped"
+          ]
+        },
+        "tests": [
+          "closed_form"
+        ]
+      }
+    ],
+    "robertson": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "reroll": 2
+          },
+          "rules": [
+            "state derivative D(Robertson.A): continuous, taped",
+            "state derivative D(Robertson.B): continuous, taped",
+            "state derivative D(Robertson.C): continuous, taped"
+          ]
+        },
+        "tests": [
+          "hairer_wanner"
+        ]
+      }
+    ]
+  }
+}

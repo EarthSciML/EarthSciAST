@@ -1,0 +1,139 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "stepped_definition_body": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 4
+          },
+          "rules": [
+            "observed SteppedDefinitionBody.by_three: const, taped",
+            "observed SteppedDefinitionBody.by_two: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_derivative_lhs": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 4
+          },
+          "rules": [
+            "state derivative D(SteppedDerivativeLhs.w): continuous, taped",
+            "state derivative D(SteppedDerivativeLhs.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_join_keys": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 6,
+            "instructions": 31
+          },
+          "passes": {
+            "fuse": 6,
+            "kept_reach": 30,
+            "shared_constants": 24
+          },
+          "rules": [
+            "observed SteppedJoinKeys.against_index_set: const, taped",
+            "observed SteppedJoinKeys.against_unit: const, taped",
+            "observed SteppedJoinKeys.both_stepped: const, taped",
+            "observed SteppedJoinKeys.descending: const, taped",
+            "observed SteppedJoinKeys.negative: const, taped",
+            "observed SteppedJoinKeys.negative_unit: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_output_axes": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 21
+          },
+          "passes": {
+            "const_dedup": 10,
+            "fuse": 4,
+            "kept_reach": 19,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed SteppedOutputAxes.a: const, taped",
+            "observed SteppedOutputAxes.grid: const, taped",
+            "observed SteppedOutputAxes.overshoots: const, taped",
+            "observed SteppedOutputAxes.partial_sums: const, taped",
+            "observed SteppedOutputAxes.read_by_position: const, taped",
+            "observed SteppedOutputAxes.reversed: const, taped",
+            "observed SteppedOutputAxes.tens: const, taped",
+            "observed SteppedOutputAxes.unit_step: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_reductions": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 14,
+            "instructions": 46
+          },
+          "passes": {
+            "const_dedup": 14,
+            "fuse": 14,
+            "kept_reach": 50,
+            "value_numbering": 15
+          },
+          "rules": [
+            "observed SteppedReductions.a: const, taped",
+            "observed SteppedReductions.descending: const, taped",
+            "observed SteppedReductions.filtered: const, taped",
+            "observed SteppedReductions.gather: const, taped",
+            "observed SteppedReductions.lands: const, taped",
+            "observed SteppedReductions.largest: const, taped",
+            "observed SteppedReductions.negative_start: const, taped",
+            "observed SteppedReductions.nested: const, taped",
+            "observed SteppedReductions.no_terms: const, taped",
+            "observed SteppedReductions.offset: const, taped",
+            "observed SteppedReductions.overshoots: const, taped",
+            "observed SteppedReductions.product: const, taped",
+            "observed SteppedReductions.rebound: const, taped",
+            "observed SteppedReductions.shifted_gather: const, taped",
+            "observed SteppedReductions.single: const, taped",
+            "observed SteppedReductions.two_symbols: const, taped",
+            "observed SteppedReductions.unit_step: const, taped",
+            "observed SteppedReductions.wide: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ]
+  }
+}

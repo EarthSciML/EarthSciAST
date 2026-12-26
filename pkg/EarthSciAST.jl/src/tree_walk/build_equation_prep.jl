@@ -1,6 +1,6 @@
 # tree_walk/build_equation_prep.jl — equation preparation before classification: `broadcast` lowering,
 # indexed observed left-hand sides, the whole-array derivative lift and the
-# elementwise array-observed fold.
+# elementwise array definitions.
 
 # ---- `broadcast` lowering (esm-spec §4.3.4) -----------------------------------
 # `{"op":"broadcast","fn":F,"args":[…]}` applies the SCALAR operator `F`
@@ -107,7 +107,7 @@ _lower_broadcast_model(model::Model)::Model = map_expressions(_lower_broadcast, 
 # arrayed definition is observed exactly as its scalar counterpart is".
 #
 # Every downstream owner-bucket collector in this build, though, tests the
-# SYNTACTIC `eq.lhs isa VarExpr` — the WS4 elementwise fold, the promoted-faq
+# SYNTACTIC `eq.lhs isa VarExpr` — the elementwise definitions, the promoted-faq
 # inline set (`_collect_array_inline_vars`), the bare-alias array registration.
 # An ARRAY-shaped observed written with the indexed spelling therefore landed in
 # no bucket at all and fell through to `_partition_variables` as
@@ -496,24 +496,6 @@ function _lift_wholearray_deriv_equations(
     return out
 end
 
-# Elementwise scalar ops whose ARRAY-shaped observed the WS4 fold may inline: the
-# arithmetic / transcendental functions that broadcast per cell. An array observed
-# whose top-level op is anything else — a producer (`makearray`/`faq`/
-# `faq`), a `const` field, a gather/reshape (`index`, `reshape`, `transpose`,
-# `concat`, `broadcast`), a value-invention op (`distinct`), or a bare alias — is left to
-# its own dedicated handler (const_arrays, `_array_inline_vars`, geometry setup,
-# the bare-alias path).
-#
-# INVARIANT: every op here MUST have a scalar arm in `_eval_node_op` (and hence a
-# matching arm in `_eval_acc_op`) — the fold inlines the op into a state RHS,
-# so a non-evaluable op would convert a clear build-time UNSUPPORTED_SHAPE error
-# into a runtime UNSUPPORTED_OP after folding. The set therefore holds only the
-# esm-spec §4.2 evaluable-core elementwise ops (plus the deprecated `neg`/`pow`
-# word spellings, which an AST built in code may still carry). Membership is declared per-op in src/op_registry.jl
-# (flag `:ws4_foldable`) and pinned by op_registry_test.jl; the containment
-# invariant above is pinned by tree_walk_op_table_test.jl.
-const _WS4_FOLDABLE_ELEMENTWISE_OPS = _ops_with(:ws4_foldable)
-
 # Identity-memoized `substitute` with FULL field coverage: shared input nodes
 # map to ONE shared output node, so substituting into a structurally-shared
 # DAG yields a DAG of the same shape instead of re-inflating it into an
@@ -524,8 +506,8 @@ const _WS4_FOLDABLE_ELEMENTWISE_OPS = _ops_with(:ws4_foldable)
 #
 # NOT `_sub_preserving` (expression.jl): that helper substitutes only
 # through args / expr_body / values / filter / ranges — the fields its
-# per-cell faq callers need — while the fold below rewrites arbitrary
-# READER equations, which may reference a folded name inside an integral
+# per-cell faq callers need — while the live-alias rewrite covers arbitrary
+# READER equations, which may reference an alias inside an integral
 # bound, a value-invention `key`, or a `bindings` value.
 # Routing through the `map_children` generated full field walk covers every
 # expression-bearing field exactly as `substitute` does (and inherits its
@@ -573,10 +555,8 @@ end
 #   * an ELEMENTWISE combination (`_is_scalar_op`) that is array-valued by this
 #     same rule at any depth.
 #
-# The last clause matters: testing only the immediate operands would miss `index(1 + cos(pi*zc), j)` — the shape an elementwise-defined
-# array observed (`f = 1 + cos(pi*zc)`) takes once
-# `_fold_elementwise_array_observeds` inlines it into a reader that gathers it,
-# `index(f, j)` — matched nothing: `1` is a literal and `cos(pi*zc)` is neither a
+# The last clause matters: testing only the immediate operands would miss `index(1 + cos(pi*zc), j)` — a gather of an
+# elementwise combination. It would match nothing: `1` is a literal and `cos(pi*zc)` is neither a
 # producer node nor a variable, so no operand was wrapped, the gather was
 # dropped, and the array leaf `zc` survived bare into `_compile` as
 # `E_TREEWALK_UNBOUND_VARIABLE: zc`. Recursing through elementwise
@@ -586,7 +566,7 @@ end
 # elementwise op, so this is the same value the explicit gather spelling would
 # have produced.
 #
-# IDENTITY-MEMOIZED over `OpExpr`: the folded body is a
+# IDENTITY-MEMOIZED over `OpExpr`: the body can be a
 # structurally-shared DAG, and `any` over a shared subtree would otherwise be
 # re-walked once per path. One memo per push-down decision — `is_array_leaf` is
 # fixed within it.
@@ -649,73 +629,49 @@ end
 
 # The elementwise array definition `rhs` (operators over variables and
 # numbers) of an observed of declared shape `shape`, as the producer it
-# denotes: `faq` over `shape` (one output index per axis) whose term reads
-# each shaped variable at the output indices. An operand over a subset of
-# `shape`'s index sets (`rh` over `[lev]` in an observed over `[lev, bin]`)
-# is read at the output indices of its own index sets, aligned by name, so it
-# repeats along the others (esm-spec §4.3.4 rule 1). A scalar `rhs` (no shaped
-# operand: a number, a scalar variable) is that `faq` with no operands, its
-# value replicated over `shape`. `nothing` when a shaped operand names an index
-# set `shape` does not have, or names one twice, or a node is not an
-# elementwise (scalar) operator: arithmetic, a comparison, a logical operator,
-# `ifelse`, an elementary function. `nothing` too when an operand declares no
-# `shape` but may hold an array all the same (`may_be_array`, see
-# `_undeclared_array_test`): its axes have no names to align by, so the body
-# gather, which reads the build's shapes, keeps it.
-function _lift_elementwise_array_def(
-        rhs::ASTExpr, shape, model::Model;
-        may_be_array = _undeclared_array_test(model, _bare_definitions(model.equations))
-    )
+# denotes: `faq` over `shape` (one output index per axis) whose term reads each
+# array operand at its own subscripts (`_operand_subscripts`, esm-spec §4.3.4):
+# a named axis by its index set, so `rh` over `[lev]` in an observed over
+# `[lev, bin]` repeats along `bin`, and one without a name by position. A scalar
+# is read as it stands, its value replicated over `shape`. An operand that
+# cannot be placed is refused by name.
+function _lift_elementwise_array_def(name::String, rhs::ASTExpr, shape, w::_AxisScope)
     sh = String[String(x) for x in shape]
     idx = String["__esm_lift_$k" for k in eachindex(sh)]
     reads = String[]
-    ok = Ref(true)
-    function lift(x)
-        ok[] || return x
-        if x isa VarExpr
-            v = get(model.variables, x.name, nothing)
-            v === nothing && return x
-            if !_is_array_shape(v.shape)
-                v.shape === nothing && may_be_array(x.name) && (ok[] = false)
-                return x
-            end
-            at = Int[something(findfirst(==(String(a)), sh), 0) for a in v.shape]
-            if any(==(0), at) || !allunique(at)
-                ok[] = false
-                return x
-            end
-            x.name in reads || push!(reads, x.name)
-            return OpExpr("index", ASTExpr[x, (VarExpr(idx[d]) for d in at)...])
-        end
-        (x isa NumExpr || x isa IntExpr) && return x
-        # A scalar literal written as a `const` (one carrying `units`, say).
-        x isa OpExpr && x.op == "const" && x.value isa Number && return x
-        # A full gather of a declared array at scalar subscripts (`u[1]`,
-        # the surface value): a scalar, broadcast over the cell as it stands.
-        if x isa OpExpr && x.op == "index" && _scalar_gather(x::OpExpr, model, may_be_array)
-            return x
-        end
-        # An array producer over the observed's axes (a folded observed's
-        # `makearray` or `faq`, a reference's view): its element at the cell.
-        # A `faq` whose output ranges name index sets must name `shape`'s, in
-        # order; a `makearray` has no names and is read positionally, as the
-        # gather of the folded body reads it.
-        if _is_array_producer(x)
-            _producer_rank(x::OpExpr) == length(sh) && _producer_axes_match((x::OpExpr), sh) ||
-                (ok[] = false; return x)
-            return OpExpr("index", ASTExpr[x, (VarExpr(i) for i in idx)...])
-        end
-        # `Pre` is a `:control` op but not elementwise (esm-spec §4.3.4): it
-        # reads the value before an event, not a cell.
-        if x isa OpExpr && _is_scalar_op(x.op) && x.op != "Pre" && _constant_array_operand(x) === nothing && _tpl_structless(x) &&
+    # On node identity, so that a subexpression read twice stays one node.
+    lifted = IdDict{OpExpr, ASTExpr}()
+    lift(x) = x isa OpExpr ? get!(() -> place(x), lifted, x) : place(x)
+    function place(x)
+        # Recurse through the elementwise operators to the operands they
+        # combine. `Pre` is a `:control` op but not elementwise (esm-spec
+        # §4.3.4): it reads the value before an event, not a cell.
+        if x isa OpExpr && _is_scalar_op(x.op) && x.op != "Pre" && x.op != "index" &&
+                _constant_array_operand(x) === nothing && _tpl_structless(x) &&
                 isempty(_bound_symbols(x)) && !_tpl_is_call(x)
             return reconstruct(x; args = ASTExpr[lift(a) for a in x.args])
         end
-        ok[] = false
-        return x
+        axes = _operand_axes(w, x)
+        axes == [] && return x
+        axes === nothing && _refuse_operand(
+            "E_TREEWALK_UNSUPPORTED_SHAPE", name, sh, x,
+            "the build cannot tell which axes it has (one subscript per axis reads an element of an array, " *
+                "esm-spec §4.3.3)"
+        )
+        subs = _operand_subscripts(w, axes, sh, idx)
+        subs isa String && _refuse_operand(ERROR_CODES.ARRAY_SHAPE_MISMATCH, name, sh, x, subs)
+        if x isa VarExpr
+            x.name in reads || push!(reads, x.name)
+            lo = get(w.lower_bounds, x.name, nothing)
+            if lo !== nothing
+                for d in eachindex(subs)
+                    subs[d] = _shift_index_position(subs[d], lo[d] - 1)
+                end
+            end
+        end
+        return OpExpr("index", ASTExpr[x, subs...])
     end
     body = lift(rhs)
-    ok[] || return nothing
     return OpExpr(
         "faq", ASTExpr[VarExpr(n) for n in reads];
         output_idx = Any[idx...],
@@ -724,100 +680,27 @@ function _lift_elementwise_array_def(
     )
 end
 
-# Whether `g = index(a, s…)` reads one element: `a` a declared array of rank
-# `length(s)` and each subscript scalar (no shaped name read but as the array
-# of a gather, and no name declared without a shape that `may_be_array` says
-# may hold an array at build: a data-fed parameter, say).
-function _scalar_gather(g::OpExpr, model::Model, may_be_array)
-    (length(g.args) >= 2 && g.args[1] isa VarExpr && _tpl_structless(g)) || return false
-    v = get(model.variables, (g.args[1]::VarExpr).name, nothing)
-    (v !== nothing && _is_array_shape(v.shape) && length(v.shape) == length(g.args) - 1) || return false
-    function scalar(x)
-        (x isa NumExpr || x isa IntExpr) && return true
-        if x isa VarExpr
-            n = (x::VarExpr).name
-            w = get(model.variables, n, nothing)
-            w === nothing && return true
-            _is_array_shape(w.shape) && return false
-            return !(w.shape === nothing && may_be_array(n))
-        end
-        x isa OpExpr || return false
-        o = x::OpExpr
-        o.op == "index" && return _scalar_gather(o, model, may_be_array)
-        (_is_scalar_op(o.op) && _tpl_structless(o) && !_tpl_is_call(o)) || return false
-        return all(scalar, o.args)
-    end
-    return all(scalar, @view g.args[2:end])
-end
-
-# Whether `e` holds an array producer (`_is_array_producer`) anywhere, a
-# template call's bindings included.
-_holds_array_producer(e::ASTExpr) = _any_subexpr_once(_is_array_producer, e)
-
-# Whether the output ranges of the producer `p` name the index sets `sh` in
-# order, where they name any (a `makearray`, or a range written as bounds,
-# names none).
-function _producer_axes_match(p::OpExpr, sh::Vector{String})
-    (p.op == "makearray" || p.ranges === nothing || p.output_idx === nothing) && return true
-    # Positions are the output's axes: a non-name entry keeps its place.
-    for (d, o) in enumerate(p.output_idx)
-        o isa AbstractString || continue
-        d <= length(sh) || return false
-        r = get(p.ranges, o, nothing)
-        r === nothing && (r = get(p.ranges, Symbol(o), nothing))
-        r isa IndexSetRef && (isempty(r.of) && r.from == sh[d] || return false)
-    end
-    return true
-end
-
-# A test of whether a name `model` declares with no `shape` may hold an array
-# at build (esm-spec §4.3.4: an undeclared shape is the data's, or the one its
-# definition evaluates to): a data-fed or externally fed parameter, or a name
-# whose bare definition in `defs` reads such a name or a shaped variable as a
-# whole array, or writes a `faq` with output indices. A name `model` does not
-# declare (a loop symbol) and an explicit `shape: []` are scalars. Erring
-# toward "array" only sends a gather back through the body push-down.
-function _undeclared_array_test(model::Model, defs::AbstractDict)
-    memo = Dict{String, Bool}()
-    function is_array(e)
-        if e isa VarExpr
-            n = (e::VarExpr).name
-            v = get(model.variables, n, nothing)
-            v === nothing && return false
-            v.shape === nothing || return _is_array_shape(v.shape)
-            haskey(memo, n) && return memo[n]
-            memo[n] = false  # a cyclic definition is refused elsewhere
-            d = get(defs, n, nothing)
-            r = _is_data_fed(v) || _externally_fed(v) || (d !== nothing && is_array(d))
-            memo[n] = r
-            return r
-        end
-        e isa OpExpr || return false
-        o = e::OpExpr
-        _is_faq_op(o.op) && return !isempty(_output_idx_strings(o))
-        if o.op == "index" && !isempty(o.args) && o.args[1] isa VarExpr
-            v = get(model.variables, (o.args[1]::VarExpr).name, nothing)
-            (v !== nothing && _is_array_shape(v.shape) && length(o.args) - 1 < length(v.shape)) &&
-                return true
-            return any(is_array, @view o.args[2:end])
-        end
-        _constant_array_operand(o) !== nothing && return true
-        return any(is_array, o.args)
-    end
-    return n -> is_array(VarExpr(n))
-end
+_refuse_operand(code, name, sh, operand, why) = throw(
+    TreeWalkError(
+        code, "'$name' is defined over [$(join(sh, ", "))], and its operand " *
+            "$(first(sprint(show, operand), 200)) cannot be read there: $why (esm-spec §4.3.4)"
+    )
+)
 
 # Whether `rhs`, the definition of an array observed, is ELEMENTWISE: its
-# top-level operator is one of `_WS4_FOLDABLE_ELEMENTWISE_OPS`, or it is a
-# scalar (a number, or a reference to an unshaped declared variable of
-# `variables`), the zero-operand case of the same rule, which replicates along
-# every axis of the observed's declared shape (esm-spec §4.3.4), or it is an
-# alias of another array observed `is_elementwise(name)` accepts. A reference
-# to any other shaped variable is a bare alias, not elementwise. This is what
-# the elementwise fold folds (`_fold_elementwise_array_observeds`) and what the
-# start-of-run plan writes as the `faq` it denotes (`_ic_plan`).
-function _is_elementwise_array_def(rhs::ASTExpr, variables::AbstractDict, is_elementwise)
-    rhs isa OpExpr && return rhs.op in _WS4_FOLDABLE_ELEMENTWISE_OPS
+# top-level operator is a scalar one (`_is_scalar_op`, except `Pre`, which
+# reads the value before an event and not a cell), or it is a scalar (a
+# number, a reference to an unshaped declared variable of `variables`, or an
+# expression without axes in `scope`: one element of an array, a reduction, a
+# call), the zero-operand case of the same rule, which replicates along every
+# axis of the observed's declared shape (esm-spec §4.3.4), or it is an alias of
+# another array observed `is_elementwise(name)` accepts. A reference to any
+# other shaped variable is a bare alias, not elementwise. This is what the
+# build stores as the producer it denotes (`_fold_elementwise_array_observeds`)
+# and what the start-of-run plan writes as the `faq` it denotes (`_ic_plan`).
+function _is_elementwise_array_def(rhs::ASTExpr, variables::AbstractDict, is_elementwise, scope::_AxisScope)
+    rhs isa OpExpr && return (_is_scalar_op(rhs.op) && rhs.op != "Pre") ||
+        (!_is_const_op(rhs) && _operand_axes(scope, rhs) == [])
     (rhs isa NumExpr || rhs isa IntExpr) && return true
     rhs isa VarExpr || return false
     var = get(variables, rhs.name, nothing)
@@ -868,34 +751,33 @@ function _live_array_alias_sources(model::Model, defs, observed_here, live_array
     return sources
 end
 
-# ---- Elementwise array-observed fold (WS4: readable PDE-leaf decomposition) ----
-# Fold every ARRAY-shaped observed whose (already-discretization-lowered) defining
-# equation RHS is an ELEMENTWISE expression — top-level op in
-# `_WS4_FOLDABLE_ELEMENTWISE_OPS`, or a scalar that replicates over the declared
-# shape — into the equations that read it, in dependency order, returning
+# ---- Elementwise array definitions (readable PDE-leaf decomposition) ----
+# Write every ARRAY-shaped observed whose (already-discretization-lowered)
+# defining right-hand side is ELEMENTWISE (`_is_elementwise_array_def`) as the
+# producer it denotes, `faq` over its declared shape
+# (`_lift_elementwise_array_def`), returning
 # `(rewritten_equations, folded_names, live_alias_fold)`.
 #
-# This lets a library PDE leaf be authored with readable intermediate array fields
+# So a library PDE leaf can be authored with readable intermediate array fields
 # (a level-set's `grad_safe = grad_mag + ε`, `U_n = (u·∇ψ)/grad_safe`,
-# `S_n = R_0·(1+φ_W+φ_S)`) instead of one monolithic inlined `D(ψ,t)` RHS — the
-# evaluator otherwise rejects such an observed as `E_TREEWALK_UNSUPPORTED_SHAPE`
-# (only a producer-defined array observed inlines, via `_array_inline_vars`).
-# Array observeds defined by a bare array PRODUCER
-# (the discretized `psi_x = D(ψ,x)`, `grad_mag = sqrt(D(ψ,x)²+D(ψ,y)²)`, both
-# lowered to `makearray` by the mounted scheme) are LEFT UNTOUCHED — they define
-# their own per-cell indexing and are inlined by the `_array_inline_vars` index
-# beta-reduction downstream. So the fold pulls only the elementwise combinators
-# into the state equation, whose whole-array lift then indexes the surviving
-# producer refs per cell, as a hand-inlined RHS would.
+# `S_n = R_0·(1+φ_W+φ_S)`), and each is stored and evaluated over its whole
+# range like any other arrayed observed (esm-spec §4.3.3): a fault in one of
+# its elements is raised whether or not a reader takes that element. Neither
+# what the definition contains nor how it is read makes a difference.
 #
-# This is the model-level counterpart of `inline_elementwise_array_observeds`
-# (shape_promotion.jl). Runs after observed-equation synthesis and before the
-# whole-array derivative lift. Byte-identical (empty fold, same equations vector)
-# for any model with no elementwise array observed.
+# One form is replaced by what it names instead of being stored: a bare alias
+# of a live array (`theta = met_theta`, with at most a permutation of the
+# axes). It computes nothing, and its readers follow a refresh of the source by
+# reading the source. These are the `folded_names`.
+#
+# Array observeds defined by a bare array PRODUCER (the discretized
+# `psi_x = D(ψ,x)`, lowered to `makearray` by the mounted scheme) are left
+# untouched. Runs after observed-equation synthesis and before the whole-array
+# derivative lift.
 function _fold_elementwise_array_observeds(
         equations::Vector{Equation}, model::Model; index_sets = nothing, live_array_names = (),
         initial_conditions = Dict{String, Float64}(), derived_extents = _EMPTY_DERIVED_EXTENTS,
-        derived_set_extents = _EMPTY_DERIVED_EXTENTS
+        derived_set_extents = _EMPTY_DERIVED_EXTENTS, supplied = Dict{String, Vector{Int}}()
     )
     observed_here = Set{String}(observed_unknowns(model))
     function is_array_obs(name)
@@ -911,10 +793,13 @@ function _fold_elementwise_array_observeds(
             if model.variables[n].shape === nothing
     )
     sources = Set{String}()
-    for eq in equations
-        lhs, rhs = eq.lhs, eq.rhs
-        lhs isa VarExpr && rhs isa VarExpr && is_array_obs(lhs.name) &&
-            rhs.name in inferred_states && push!(sources, rhs.name)
+    sizes = copy(supplied)
+    lower_bounds = Dict{String, Vector{Int}}()
+    if !isempty(inferred_states)
+        for eq in equations
+            eq.lhs isa VarExpr && is_array_obs(eq.lhs.name) &&
+                union!(sources, intersect(free_variables(eq.rhs), inferred_states))
+        end
     end
     if !isempty(sources)
         sets = something(index_sets, OrderedDict{String, IndexSet}())
@@ -927,6 +812,12 @@ function _fold_elementwise_array_observeds(
             push!(source_equations, Equation(lhs, eq.rhs; _comment = eq._comment))
         end
         cells = _discover_array_cells(source_equations, initial_conditions, sources)
+        for (n, cs) in cells
+            isempty(cs) && continue
+            lo, hi = _cellset_bbox(cs)
+            sizes[n] = hi .- lo .+ 1
+            lower_bounds[n] = lo
+        end
         equations = map(equations) do eq
             lhs, rhs = eq.lhs, eq.rhs
             lhs isa VarExpr && rhs isa VarExpr && is_array_obs(lhs.name) &&
@@ -949,7 +840,8 @@ function _fold_elementwise_array_observeds(
             defs[lhs.name] = eq.rhs
         end
     end
-    may_be_array = _undeclared_array_test(model, defs)
+    # What fixes the axes of the definitions' operands.
+    scope = _AxisScope(model, defs; index_sets, derived_extents = derived_set_extents, sizes, lower_bounds)
     live_aliases = _live_array_alias_sources(model, defs, observed_here, live_array_names)
     function live_alias_expr(name)
         source = live_aliases[name]
@@ -967,43 +859,6 @@ function _fold_elementwise_array_observeds(
             Dict(source => model.variables[source].shape)
         )
     end
-    # An array observed a template reference binds BY NAME (an argument the
-    # call passes whole, `K` in `flux(u = u, K = K)`, or a name its body reads
-    # from the caller, which the build's references carry as a binding,
-    # `_tpl_augment`) is not folded: its substituted body would reach the call
-    # as an expression, which the build passes as no array (it compiles a
-    # reference as a call, never expanding it). Such a name is kept out of the
-    # fold targets, and a definition that would have folded (an elementwise
-    # one, a scalar, an alias of a target) is lifted to the producer it
-    # denotes, `faq` over its declared shape (`_lift_elementwise_array_def`),
-    # so it is a producer-defined array observed (materialized, read by name).
-    # The lift reads each target it names through that target's resolved
-    # body, so it reads no name the fold removes. A definition the lift cannot
-    # write folds as before.
-    function select_targets(kept)
-        targets = Dict{String, ASTExpr}()
-        # Selection runs to a FIXED POINT, because an observed that merely
-        # ALIASES another target (`chain = lit`, `lit = 1.5`) has to fold with
-        # it: the substitution below rewrites every surviving reader, so
-        # folding only the referent would leave the alias behind as a shaped
-        # observed carrying the referent's body — exactly the form this fold
-        # exists to remove, and the one the evaluator rejects as
-        # `E_TREEWALK_UNSUPPORTED_SHAPE`. An alias of a NON-target (`a = col`,
-        # a const-array producer) is untouched and stays with the bare-alias
-        # handler.
-        while true
-            grew = false
-            for (name, rhs) in defs
-                (haskey(targets, name) || name in kept || !is_array_obs(name)) && continue
-                if would_fold(name, rhs, targets)
-                    targets[name] = rhs
-                    grew = true
-                end
-            end
-            grew || break
-        end
-        return targets
-    end
     # Over identical declared axes, a bare alias of a state or a computed
     # observed reads its referent cell for cell. Live aliases have their own
     # source and axis mapping. `_register_bare_alias_arrays!` handles const data.
@@ -1020,147 +875,77 @@ function _fold_elementwise_array_observeds(
         d = get(defs, ref, nothing)
         return is_array_obs(ref) && d isa OpExpr && !_is_const_op(d)
     end
-    function would_fold(name, rhs, targets)
-        haskey(live_aliases, name) && return true
-        eligible(n) = !haskey(live_aliases, n) && (haskey(targets, n) || aliases_array(name, rhs, n))
-        return _is_elementwise_array_def(rhs, model.variables, eligible)
-    end
-    # Dependency order among the targets (the chain is feed-forward; a cycle is
-    # a genuine authoring error), and each target's fully-resolved body. Only
-    # target→target edges are ordered; references to producer observeds /
-    # params / state are leaves left in place. `_substitute_shared`, not plain
-    # `substitute`: a raw target body can be a DAG (template lowering shares
-    # subtrees by reference), and the per-path rebuild would materialize it as
-    # an exponentially large tree.
-    function resolve_targets(targets)
-        deps = Dict(
-            name => intersect(free_variables(rhs), keys(targets))
-                for (name, rhs) in targets
+    # Whether `name` is an elementwise definition, followed through bare
+    # aliases: an alias of one (`chain = lit`, `lit = 1.5`) is one too.
+    stored = Dict{String, Bool}()
+    function is_stored(name)
+        haskey(stored, name) && return stored[name]
+        stored[name] = false  # a cyclic definition is refused elsewhere
+        (is_array_obs(name) && haskey(defs, name) && !haskey(live_aliases, name)) || return false
+        rhs = defs[name]
+        return stored[name] = _is_elementwise_array_def(
+            rhs, model.variables, n -> !haskey(live_aliases, n) && (aliases_array(name, rhs, n) || is_stored(n)), scope
         )
-        order = _dependency_order(
-            collect(keys(targets)), name -> deps[name];
-            on_cycle = _ -> throw(
-                TreeWalkError(
-                    "E_TREEWALK_CYCLIC_ARRAY_OBSERVED",
-                    "cyclic elementwise array-observed dependency among $(collect(keys(targets)))"
-                )
+    end
+    names = Set{String}(n for n in keys(defs) if is_stored(n))
+    _dependency_order(
+        names, Dict(n => intersect(free_variables(defs[n]), names) for n in names);
+        on_cycle = _ -> throw(
+            TreeWalkError(
+                "E_TREEWALK_CYCLIC_ARRAY_OBSERVED",
+                "cyclic elementwise array-observed dependency among $(sort!(collect(names)))"
             )
         )
-        resolved = Dict{String, ASTExpr}()
-        for name in order
-            # Keep live aliases by name while lifting other targets. The lift
-            # aligns each operand using its own declared axes.
-            haskey(live_aliases, name) && continue
-            resolved[name] = _substitute_shared(targets[name], resolved)
-        end
-        return resolved
-    end
+    )
+    lifted = Dict{String, ASTExpr}(
+        n => _lift_elementwise_array_def(n, defs[n], model.variables[n].shape, scope) for n in names
+    )
+    # A live alias a template reference binds BY NAME (an argument the call
+    # passes whole, `K` in `flux(u = u, K = K)`, or a name its body reads from
+    # the caller, which the build's references carry as a binding,
+    # `_tpl_augment`) is stored too: the call takes the array by its name.
     bound = _names_bound_to_references(equations)
-    kept = Set{String}(n for n in bound if is_array_obs(n) && haskey(defs, n))
-    # A definition whose body (its targets substituted) holds an array
-    # producer (a `makearray`, a `faq` over output indices, a reference's
-    # view) is kept too: folded, every reader would splice the producer and
-    # read it cell by cell, a reduction once per reader cell and a gather at a
-    # run-time subscript as a run-time choice among its regions. Kept, it is
-    # lifted to the producer it denotes and filled once. One whose lift fails
-    # folds as before (`dropped`).
-    dropped = Set{String}()
-    local targets, resolved
-    lifted = Dict{String, ASTExpr}()
-    while true
-        targets = select_targets(kept)
-        resolved = resolve_targets(targets)
-        heavy = String[n for (n, rhs) in resolved if !(n in dropped) && _holds_array_producer(rhs)]
-        if !isempty(heavy)
-            union!(kept, heavy)
-            continue
-        end
-        empty!(lifted)
-        unlifted = String[]
-        for name in kept
-            if haskey(live_aliases, name)
-                lifted[name] = live_alias_producer(name)
-                continue
-            end
-            rhs = defs[name]
-            would_fold(name, rhs, targets) || continue
-            f = _lift_elementwise_array_def(
-                _substitute_shared(rhs, resolved), model.variables[name].shape, model;
-                may_be_array = may_be_array
-            )
-            f === nothing ? push!(unlifted, name) : (lifted[name] = f)
-        end
-        isempty(unlifted) && break
-        setdiff!(kept, unlifted)
-        union!(dropped, unlifted)
+    folded = Set{String}()
+    for n in keys(live_aliases)
+        n in bound ? (lifted[n] = live_alias_producer(n)) : push!(folded, n)
     end
     if !isempty(lifted)
-        equations = copy(equations)
-        for (k, eq) in enumerate(equations)
-            lhs = eq.lhs
-            (lhs isa VarExpr && haskey(lifted, lhs.name)) || continue
-            equations[k] = Equation(lhs, lifted[lhs.name]; _comment = eq._comment)
-        end
+        equations = Equation[
+            eq.lhs isa VarExpr && haskey(lifted, eq.lhs.name) ?
+                Equation(eq.lhs, lifted[eq.lhs.name]; _comment = eq._comment) : eq
+                for eq in equations
+        ]
     end
-    isempty(targets) && return (equations, Set{String}(), nothing)
+    isempty(folded) && return (equations, folded, nothing)
 
-    # Drop each folded definition and substitute its fully-resolved RHS into
-    # every remaining reader (sharing-preserving, as above). A reader that
-    # gathers a folded observed, `index(f, k…)`, gathers the producer its
-    # definition denotes, the `faq` over its declared shape whose operands are
-    # read at the cell aligned by index-set name
-    # (`_lift_elementwise_array_def`): the gather resolves by substituting the
-    # subscripts for the output indices. Gathering the bare body instead,
-    # `index(rh * c / kel, k, b)`, leaves the push-down to rediscover each
-    # operand's subscripts, positionally, which reads `rh` over `[lev]` with
-    # both, and finds no array operand at all when every operand is a
-    # one-element field (index sets of size 1). The producer ranges over the
-    # document's index sets, so an observed over one the registry
-    # (`index_sets`) does not declare is gathered from its body as before.
-    # An `ic` right-hand side is not such a reader: it is evaluated once, at
-    # the start of the run, in a scope where each observed it reads is
-    # evaluated as a whole field from its definition and read by name
-    # (`_ic_plan`, esm-spec §11.4.2), by the field fold or, for a `faq` over
-    # some of its target's cells, by the initialization-equation seed
-    # (`_ic_seed_scope`). Its whole-array body substituted there is no form the
-    # field-`ic` seed reads: bare, it is neither a loaded field nor a
-    # coordinate expression, and under the `faq` an alignment wrote over the
-    # target's shape (`_ic_aligned_rhs`) it is an `index` of an expression.
-    folded = Set{String}(keys(targets))
+    # Drop each replaced alias. A reader that gathers one, `index(f, k…)`,
+    # gathers the `faq` over its declared shape, which reads the source by
+    # index-set name. An `ic` right-hand side is not such a reader: it is
+    # evaluated once, at the start of the run, in a scope where each observed
+    # it reads is evaluated as a whole field from its definition and read by
+    # name (`_ic_plan`, esm-spec §11.4.2).
     producers = Dict{String, ASTExpr}()
-    for name in folded
-        shape = model.variables[name].shape
-        (index_sets !== nothing && all(a -> haskey(index_sets, String(a)), shape)) || continue
-        f = haskey(live_aliases, name) ? live_alias_producer(name) :
-            _lift_elementwise_array_def(resolved[name], shape, model; may_be_array = may_be_array)
-        f === nothing || (producers[name] = f)
+    for n in folded
+        shape = model.variables[n].shape
+        index_sets !== nothing && all(a -> haskey(index_sets, String(a)), shape) &&
+            (producers[n] = live_alias_producer(n))
     end
     out = Equation[]
     for eq in equations
         lhs = eq.lhs
-        if lhs isa VarExpr && lhs.name in folded
-            continue
-        end
-        if lhs isa OpExpr && (lhs::OpExpr).op == "ic"
-            push!(out, eq)
-            continue
-        end
-        rhs = isempty(producers) ? eq.rhs : _gather_producers(eq.rhs, producers, model)
+        lhs isa VarExpr && lhs.name in folded && continue
         push!(
-            out, Equation(
-                lhs, _substitute_shared(rhs, resolved);
-                _comment = eq._comment
-            )
+            out, isempty(producers) || lhs isa OpExpr && lhs.op == "ic" ? eq :
+                Equation(lhs, _gather_producers(eq.rhs, producers, model); _comment = eq._comment)
         )
     end
     # Keep aliases named through the whole-array derivative lift, which needs
     # their declared axes. Afterwards, rewrite them to their forcing source
     # with an explicit permutation for whole-array readers.
-    aliases = intersect(folded, keys(live_aliases))
-    alias_fold = isempty(aliases) ? nothing : (
-            substitutions = Dict{String, ASTExpr}(n => live_alias_expr(n) for n in aliases),
-            producers = Dict{String, ASTExpr}(n => producers[n] for n in aliases if haskey(producers, n)),
-        )
+    alias_fold = (
+        substitutions = Dict{String, ASTExpr}(n => live_alias_expr(n) for n in folded),
+        producers = producers,
+    )
     return (out, folded, alias_fold)
 end
 
