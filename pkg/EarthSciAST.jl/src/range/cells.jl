@@ -89,11 +89,17 @@ function _lane_load!(U, ::Vector{_LaneCopy}, b::_CellBuffer, L::Int, s0::Int, m:
     vals = b.values
     for mv in b.moves
         column, slot1 = mv.at.column, mv.slot1
-        for c in 1:w
-            off = _cell_offset(mv.at, b.cells, s0 + (c <= m ? c : 1))
+        for c in 1:m
+            off = _cell_offset(mv.at, b.cells, s0 + c)
             to = (c - 1) * mv.lstride
-            @inbounds for e in eachindex(column, slot1)
+            @inbounds for e in eachindex(column)
                 U[slot1[e] + to] = vals[column[e] + off]
+            end
+        end
+        for c in (m + 1):w
+            to = (c - 1) * mv.lstride
+            @inbounds for slot in slot1
+                U[slot + to] = U[slot]
             end
         end
     end
@@ -107,7 +113,7 @@ function _lane_store!(b::_CellBuffer, ::Vector{_LaneCopy}, D, L::Int, s0::Int, m
         for c in 1:m
             off = _cell_offset(mv.at, b.cells, s0 + c)
             from = (c - 1) * mv.lstride
-            @inbounds for e in eachindex(column, slot1)
+            @inbounds for e in eachindex(column)
                 vals[column[e] + off] = D[slot1[e] + from]
             end
         end

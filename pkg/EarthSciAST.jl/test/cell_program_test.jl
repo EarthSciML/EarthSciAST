@@ -22,6 +22,26 @@ const _CP_NBIN = 3
 
 include("cell_program_models.jl")
 
+mutable struct _CellReadCounter <: AbstractVector{Float64}
+    reads::Int
+end
+Base.size(::_CellReadCounter) = (6,)
+function Base.getindex(v::_CellReadCounter, i::Int)
+    v.reads += 1
+    return Float64(i)
+end
+
+@testset "padding reuses the first active workspace lane" begin
+    at = EarthSciAST._CellCopy(0, [1, 4], [1], [1])
+    plan = EarthSciAST._LaneCopy(0, [1, 5], 1)
+    vals = _CellReadCounter(0)
+    buf = EarthSciAST._CellBuffer(vals, [EarthSciAST._CellMove(at, plan)], [3 2 1])
+    U = zeros(8)
+    EarthSciAST._lane_load!(U, [plan], buf, 3, 1, 2, 4)
+    @test vals.reads == 4
+    @test U == [2, 1, 2, 2, 5, 4, 5, 5]
+end
+
 function _cp_e_rate()
     return Dict(
         "op" => "-", "args" => Any[
