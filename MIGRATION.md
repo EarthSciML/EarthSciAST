@@ -2018,9 +2018,14 @@ new `to ~ e` for an unknown with none (which makes it an observed).
   up by name needs the new name.
 - **Now refused.** An operator model with such an unknown and a subsystem whose
   key is the first segment of a matched state's name
-  (`placeholder_scope_name_taken`); a `translate` value that names such an
-  unknown (`unresolved_scoped_ref`). A bare name no longer adds such an unknown
-  to the other system's equation of the same local name.
+  (`placeholder_scope_name_taken`); a `translate` key or value that names such an
+  unknown (`unresolved_scoped_ref`).
+- **Wrong values repaired.** An intermediate with the local name of a matched
+  state was added to that state's tendency by the bare-name fallback, without an
+  error. And `_var` stood, in some bindings, for more than §6.4 says: for an
+  algebraic unknown, which was then refused as written twice, and for an arrayed
+  observed, which silently became a state. It stands for the target's ODE states
+  and for a reaction-system species that no equation determines.
 - **Pinned by** `tests/conformance/placeholder_instances/`.
 
 ## Where the contract lives

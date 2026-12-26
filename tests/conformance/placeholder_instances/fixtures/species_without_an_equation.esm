@@ -2,7 +2,7 @@
   "esm": "2.6.0",
   "metadata": {
     "name": "species_without_an_equation",
-    "description": "A species in no reaction is matched; a reservoir species and one that a constraint equation defines are not.",
+    "description": "A species in no reaction is matched; one held fixed is not.",
     "authors": [
       "EarthSciAST test suite"
     ]
@@ -105,10 +105,6 @@
           "units": "1",
           "default": 3.0,
           "constant": true
-        },
-        "C": {
-          "units": "1",
-          "default": 0.25
         }
       },
       "parameters": {
@@ -133,18 +129,6 @@
             }
           ],
           "rate": "kr"
-        }
-      ],
-      "constraint_equations": [
-        {
-          "lhs": "C",
-          "rhs": {
-            "op": "*",
-            "args": [
-              2,
-              "A"
-            ]
-          }
         }
       ]
     }

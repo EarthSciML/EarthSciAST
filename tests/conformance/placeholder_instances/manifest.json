@@ -2328,7 +2328,7 @@
     {
       "id": "species_without_an_equation",
       "path": "fixtures/species_without_an_equation.esm",
-      "note": "`derive_odes` gives `Rx.inert` no equation (esm-libraries-spec 4.6.1); the operator's is its whole tendency. `Rx.fixed` lowers to a parameter and `Rx.C` is defined by the constraint equation, so neither has an instance.",
+      "note": "`derive_odes` gives `Rx.inert` no equation (esm-libraries-spec 4.6.1); the operator's is its whole tendency. `Rx.fixed` lowers to a parameter, so it has no instance.",
       "state_variables": [
         "Rx.A",
         "Rx.inert",
@@ -2341,8 +2341,7 @@
         "Adv.Rx.B.flux",
         "Adv.Rx.A.slope",
         "Adv.Rx.inert.slope",
-        "Adv.Rx.B.slope",
-        "Rx.C"
+        "Adv.Rx.B.slope"
       ],
       "warning": "operator_compose_partial_merge",
       "equations": [
@@ -2488,16 +2487,6 @@
                   "Adv.Rx.B.flux"
                 ]
               }
-            ]
-          }
-        },
-        {
-          "lhs": "Rx.C",
-          "rhs": {
-            "op": "*",
-            "args": [
-              2,
-              "Rx.A"
             ]
           }
         }

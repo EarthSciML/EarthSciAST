@@ -8548,6 +8548,14 @@ several give the same names; `require_match_satisfied` and
 `state_merged_away_*` and `bare_name_other_entry_*` differ in the order of their
 entries only.
 
+`species_without_an_equation` has a species in no reaction, which is matched, and
+one held fixed, which is not. It follows from §6.4 that a species a constraint
+equation defines is not matched either, but no case pins it: where the flattened
+system lists such a species is open (how a reaction system's
+`constraint_equations` join the derived model, esm-libraries-spec), and the
+bindings differ. Rust lists it with the observed unknowns, Python, TypeScript and
+Go with the states, and Julia's flattened system has no constraint equation.
+
 **All five bindings** are in scope, because the expansion is a rewrite.
 
 ## 6. CI Integration
