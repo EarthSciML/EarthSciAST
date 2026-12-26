@@ -150,7 +150,7 @@ func writesElements(lhs Expression) bool {
 	return found
 }
 
-// indexSetsByName is the flattened system's index sets, by name.
+// indexSetsByName is the flattened system's index-set registry as a map.
 func (flat *FlattenedSystem) indexSetsByName() map[string]IndexSet {
 	sets := make(map[string]IndexSet, len(flat.IndexSets))
 	for _, s := range flat.IndexSets {

@@ -137,21 +137,22 @@ func outputSpan(raw any, extents map[string]int64, cells bool) (span [2]int64, o
 		r, known := faqRange(raw, extents)
 		return [2]int64{r.lo, r.hi}, known
 	}
-	ints := make([]int64, len(list))
+	if len(list) != 2 && len(list) != 3 {
+		return span, false
+	}
+	var ints [3]int64
 	for i, x := range list {
 		if ints[i], ok = integerLiteral(x); !ok {
 			return span, false
 		}
 	}
-	switch {
-	case len(ints) == 2:
+	if len(list) == 2 {
 		return [2]int64{ints[0], ints[1]}, true
-	case len(ints) == 3 && ints[1] == 1:
-		return [2]int64{ints[0], ints[2]}, true
-	case len(ints) == 3:
-		return steppedSpan(ints[0], ints[1], ints[2], cells)
 	}
-	return span, false
+	if ints[1] == 1 {
+		return [2]int64{ints[0], ints[2]}, true
+	}
+	return steppedSpan(ints[0], ints[1], ints[2], cells)
 }
 
 // steppedSpan is the positions an output axis over `[start, step, stop]`
