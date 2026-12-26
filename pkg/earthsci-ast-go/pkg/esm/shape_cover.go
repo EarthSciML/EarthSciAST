@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"slices"
@@ -137,40 +138,127 @@ func outputSpan(raw any, extents map[string]int64, cells bool) (span [2]int64, o
 		r, known := faqRange(raw, extents)
 		return [2]int64{r.lo, r.hi}, known
 	}
-	if len(list) != 2 && len(list) != 3 {
+	v, ok := inlineValues(list)
+	if !ok {
 		return span, false
 	}
-	var ints [3]int64
-	for i, x := range list {
-		if ints[i], ok = integerLiteral(x); !ok {
-			return span, false
-		}
+	if v.step == 1 {
+		stop, _ := integerLiteral(list[len(list)-1])
+		return [2]int64{v.start, stop}, true
 	}
-	if len(list) == 2 {
-		return [2]int64{ints[0], ints[1]}, true
-	}
-	if ints[1] == 1 {
-		return [2]int64{ints[0], ints[2]}, true
-	}
-	return steppedSpan(ints[0], ints[1], ints[2], cells)
+	return steppedSpan(v, cells), true
 }
 
-// steppedSpan is the positions an output axis over `[start, step, stop]`
-// covers: one element per value, numbered `1..n` (esm-spec §4.3.1). With cells,
-// the whole right-hand side of an initial condition, it sets the cells its
-// values name.
-func steppedSpan(start, step, stop int64, cells bool) (span [2]int64, ok bool) {
-	if step == 0 {
-		return span, false
+// steppedSpan numbers non-unit steps by position unless an initial condition
+// sets the cells named by the values themselves.
+func steppedSpan(v rangeValues, cells bool) [2]int64 {
+	if last := v.start + (v.count-1)*v.step; cells && v.count > 0 {
+		return [2]int64{min(v.start, last), max(v.start, last)}
 	}
-	var n int64
+	return [2]int64{1, v.count}
+}
+
+// rangeValues is the count values from start by step an inline range takes.
+type rangeValues struct{ start, step, count int64 }
+
+// inlineValues reads `[start, stop]` or `[start, step, stop]`; ok is false for
+// any other range.
+func inlineValues(raw any) (values rangeValues, ok bool) {
+	r, _ := raw.([]any)
+	var v []int64
+	for _, x := range r {
+		n, isInt := integerLiteral(x)
+		if !isInt {
+			return values, false
+		}
+		v = append(v, n)
+	}
+	if len(v) == 2 {
+		v = []int64{v[0], 1, v[1]}
+	}
+	if len(v) != 3 || v[1] == 0 {
+		return values, false
+	}
+	start, step, stop := v[0], v[1], v[2]
+	values = rangeValues{start: start, step: step}
 	if start == stop || (stop > start) == (step > 0) {
-		n = (stop-start)/step + 1
+		values.count = (stop-start)/step + 1
 	}
-	if last := start + (n-1)*step; cells && n > 0 {
-		return [2]int64{min(start, last), max(start, last)}, true
+	return values, true
+}
+
+// meets reports whether two ranges take a value in common.
+func (v rangeValues) meets(o rangeValues) bool {
+	if v.count > o.count {
+		v, o = o, v
 	}
-	return [2]int64{1, n}, true
+	for k := range v.count {
+		d := v.start + k*v.step - o.start
+		if d%o.step == 0 && d/o.step >= 0 && d/o.step < o.count {
+			return true
+		}
+	}
+	return false
+}
+
+// initialCoverage indexes individual cells by coordinate and keeps wider
+// ranges compact. A zero step denotes an unrestricted axis (§11.4.3).
+type initialCoverage struct {
+	cells   map[string][]rangeValues
+	rank    int
+	regions [][]rangeValues
+}
+
+// add records a nonempty condition and reports overlap with an earlier one.
+func (c *initialCoverage) add(expr Expression) bool {
+	var axes []rangeValues
+	point := true
+	if node, ok := asExprNode(expr); ok && node.Op == "faq" {
+		for _, output := range node.OutputIdx {
+			sym, _ := output.(string)
+			v, inline := inlineValues(node.Ranges[sym])
+			if inline && v.count == 0 {
+				return false
+			}
+			axes = append(axes, v)
+			point = point && v.count == 1
+		}
+	}
+	meets := func(before []rangeValues) bool {
+		for d := range min(len(axes), len(before)) {
+			a, b := axes[d], before[d]
+			if a.step != 0 && b.step != 0 && !a.meets(b) {
+				return false
+			}
+		}
+		return true
+	}
+	if slices.ContainsFunc(c.regions, meets) {
+		return true
+	}
+	// Missing trailing axes cover every value, so only compare keys at equal rank.
+	if point && c.cells == nil {
+		c.cells = make(map[string][]rangeValues)
+		c.rank = len(axes)
+	}
+	if point && len(axes) == c.rank {
+		var key []byte
+		for _, v := range axes {
+			key = binary.AppendVarint(key, v.start)
+		}
+		if _, found := c.cells[string(key)]; found {
+			return true
+		}
+		c.cells[string(key)] = axes
+		return false
+	}
+	for _, cell := range c.cells {
+		if meets(cell) {
+			return true
+		}
+	}
+	c.regions = append(c.regions, axes)
+	return false
 }
 
 // literalExtents returns the extents of a literal array's nested lists; ok is
